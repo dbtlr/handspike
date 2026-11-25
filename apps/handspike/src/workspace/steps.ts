@@ -82,7 +82,7 @@ const toolName = (tool: string): string => tool.split('@')[0] ?? tool;
 export class WorkspaceConflictError extends FatalError {}
 
 /**
- * The steps that create a workspace, local first and GitHub last (ADR-0015), each marked done when
+ * The steps that create a workspace, local first and GitHub last (ADR-0025), each marked done when
  * the observed state already has it. Throws when the state holds something handspike did not create.
  */
 export function planSteps(ws: NewWorkspace, seen: Observed): Step[] {
@@ -120,7 +120,7 @@ export function planSteps(ws: NewWorkspace, seen: Observed): Step[] {
             done: pendingTools.length === 0,
           },
         ]),
-    // Templates and tools write mise.toml; trusting and installing it follows ADR-0012.
+    // Templates and tools write mise.toml; trusting and installing it follows ADR-0022.
     ...(ws.templates.length === 0 && ws.tools.length === 0
       ? []
       : [

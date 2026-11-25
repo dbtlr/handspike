@@ -58,7 +58,7 @@ export const codex: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', name],
   },
-  // mise's `codex` is the prebuilt CLI on macOS and Linux; `latest` keeps it current (ADR-0006).
+  // mise's `codex` is the prebuilt CLI on macOS and Linux; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'codex' },
   skillsAgent: 'codex',
   instructionsPath: '~/.codex/AGENTS.md',

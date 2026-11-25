@@ -57,7 +57,7 @@ export const antigravity: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', name],
   },
-  // mise's `antigravity-cli` is Google's prebuilt release; `latest` keeps it current (ADR-0010).
+  // mise's `antigravity-cli` is Google's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'antigravity-cli' },
   skillsAgent: 'antigravity',
   instructionsPath: '~/.gemini/GEMINI.md',

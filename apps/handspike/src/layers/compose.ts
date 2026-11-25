@@ -10,7 +10,10 @@ import { isDir } from '../capture/files.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import type { Host } from '../fleet/schema.js';
 
-/** The layers a host composes, in order, later winning (ADR-0002). */
+/**
+ * The layers a host composes, in order, later winning. These are hq's layers, which ADR-0005
+ * replaces (see docs/decisions/README.md).
+ */
 export function layerNames(host: Host): string[] {
   return ['base', `os-${host.os}`, ...host.roles.map((r) => `role-${r}`), `host-${host.name}`];
 }
@@ -33,7 +36,7 @@ export type Composed = {
   data: Record<string, unknown>;
   /** Every other file, keyed by its path in the layer. A later layer's file replaces an earlier one. */
   files: Map<string, LayerFile>;
-  /** Rules and skills from `agents/`, before each harness filters them by target (ADR-0013). */
+  /** Rules and skills from `agents/`, before each harness filters them by target (ADR-0023). */
   agents: AgentContent;
 };
 
@@ -46,13 +49,13 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
   return match === null ? null : (match[1] as 'toml' | 'json');
 }
 
-/** Agent instructions and repo skills moved from layers to `agents/` (ADR-0013). */
+/** Agent instructions and repo skills moved from layers to `agents/` (ADR-0023). */
 function retiredPath(path: string): string | null {
   if (path.startsWith('harnesses/skills/')) {
-    return 'repo skills live in agents/skills/<name>/ now (ADR-0013)';
+    return 'repo skills live in agents/skills/<name>/ now (ADR-0023)';
   }
   if (/^harnesses\/[^/]+\/(CLAUDE|AGENTS)\.md$/.test(path)) {
-    return 'instructions are compiled from agents/rules/ now (ADR-0013)';
+    return 'instructions are compiled from agents/rules/ now (ADR-0023)';
   }
   return null;
 }
@@ -104,7 +107,7 @@ function mergeLists(base: unknown[], over: unknown[]): unknown[] {
   return result;
 }
 
-/** ADR-0002: maps deep-merge, lists union (`!name` removes), scalars are replaced by the later layer. */
+/** Maps deep-merge, lists union (`!name` removes), scalars are replaced by the later layer (the merge rule ADR-0005 keeps for scopes). */
 export function mergeValue(base: unknown, over: unknown): unknown {
   if (over === undefined) {
     return base;

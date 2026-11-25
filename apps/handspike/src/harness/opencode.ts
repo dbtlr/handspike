@@ -26,7 +26,7 @@ export const opencode: HarnessAdapter = {
     }),
     removeMcp: () => [],
   },
-  // mise's `opencode` is OpenCode 2 (npm:@opencode/cli); `latest` keeps it current (ADR-0010).
+  // mise's `opencode` is OpenCode 2 (npm:@opencode/cli); `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'opencode' },
   skillsAgent: 'opencode',
   instructionsPath: '~/.config/opencode/AGENTS.md',

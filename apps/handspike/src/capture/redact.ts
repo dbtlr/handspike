@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 /**
- * Redaction for captured state (ADR-0005). A secret is replaced by a short fingerprint, so drift
+ * Redaction for captured state (ADR-0028). A secret is replaced by a short fingerprint, so drift
  * in the value is still visible while the value itself never reaches the repository.
  */
 

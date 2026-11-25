@@ -9,7 +9,7 @@ import type { harnessNames } from '../fleet/schema.js';
 export type HarnessName = (typeof harnessNames)[number];
 
 /**
- * The file handspike writes into every skill folder it installs from agents/skills (ADR-0017), so a later
+ * The file handspike writes into every skill folder it installs from agents/skills (ADR-0027), so a later
  * plan can tell its own folders, which it removes once undeclared, from skills added another way.
  */
 export const SKILL_MARKER = '.handspike-managed';
@@ -29,11 +29,11 @@ export type CapturedSkill = {
 
 /**
  * What every harness adapter reports, in one shape so later phases diff and apply harnesses
- * generically (ADR-0007). Every value is redacted.
+ * generically (ADR-0018). Every value is redacted.
  */
 export type HarnessObservation = {
   version: string | null;
-  /** The settings file the harness shares with handspike (ADR-0003), parsed. */
+  /** The settings file the harness shares with handspike, parsed. ADR-0013 governs how the rebuild shares it. */
   settings: { path: string; exists: boolean; values: Record<string, unknown> };
   /** The instructions file handspike will own. */
   instructions: CapturedFile;
@@ -54,7 +54,7 @@ export type HarnessInstall = { via: 'mise'; tool: string } | { via: 'script'; co
 /** Arguments for one run of the harness CLI, or why the declaration cannot become one. */
 export type CliArgs = string[] | { error: string };
 
-/** How handspike drives a harness's own CLI for the entries it declares (ADR-0006). */
+/** How handspike drives a harness's own CLI for the entries it declares (ADR-0017). */
 export type HarnessCli = {
   program: string;
   addMarketplace(name: string, declared: unknown): CliArgs;
@@ -66,7 +66,7 @@ export type HarnessCli = {
 export type HarnessAdapter = {
   name: HarnessName;
   label: string;
-  /** The settings file shared with the harness (ADR-0003), home-relative, and its format. */
+  /** The settings file shared with the harness, home-relative, and its format. ADR-0013 governs how the rebuild shares it. */
   settingsFile: string;
   settingsFormat: 'json' | 'toml';
   /** Where handspike installs skills written in this repo, home-relative. */
@@ -75,7 +75,7 @@ export type HarnessAdapter = {
   install: HarnessInstall;
   /** This harness's `--agent` name in the skills CLI (vercel-labs/skills). */
   skillsAgent: string;
-  /** The instructions file handspike owns, compiled from agents/rules (ADR-0013), home-relative: `~/.claude/CLAUDE.md`. */
+  /** The instructions file handspike owns, compiled from agents/rules (ADR-0023), home-relative: `~/.claude/CLAUDE.md`. */
   instructionsPath: string;
   /**
    * Where MCP servers live in the settings file, for a harness whose CLI cannot remove one. handspike then

@@ -41,7 +41,7 @@ export const skills: Provider = {
           },
         ]),
     );
-    // `skills check` exits 1 when a source has moved on (ADR-0010). Null when the CLI is missing or the check failed.
+    // `skills check` exits 1 when a source has moved on (ADR-0020). Null when the CLI is missing or the check failed.
     let updates: boolean | null = null;
     if (Object.keys(installed).length > 0) {
       const check = await ctx.run('mise', ['exec', '--', 'skills', 'check', '-g'], {

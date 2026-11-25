@@ -1,6 +1,7 @@
 /**
- * The operations an agent performs on its own host (ADR-0004). The controller derives them from a
- * plan and sends them as JSON; the agent runs them in `operationOrder` and reports each result.
+ * The operations an agent performs on its own host. The controller derives them from a plan and
+ * sends them as JSON; the agent runs them in `operationOrder` and reports each result. This is
+ * hq's controller and agent, which ADR-0001 replaces; see docs/decisions/README.md.
  * They are typed, never shell text, so the agent runs exactly what the plan showed.
  */
 export type Operation =
@@ -20,7 +21,7 @@ export type Operation =
   /**
    * Copy a build from the controller into place, replacing it atomically. Used for handspike's own binary,
    * which is rebuilt from the repo, so the copy it replaces is not backed up. Skipped when the
-   * source no longer has the hash the plan saw. Local only until remote delivery (phase 7).
+   * source no longer has the hash the plan saw. Local only until remote delivery arrives in a later phase.
    */
   | { kind: 'install-file'; path: string; source: string; sha256: string; mode: number }
   | { kind: 'mise-install'; tools: string[] }
@@ -32,15 +33,18 @@ export type Operation =
   | { kind: 'brew-cask'; cask: string; adopt: boolean }
   /** `skills add <source> --skill <skill> -g -a <agent>…`, through mise so the CLI is the managed one. */
   | { kind: 'skills-add'; source: string; skill: string; agents: string[] }
-  /** `skills remove <skill> -g -y`: drop a skills CLI copy that a repo skill replaces (ADR-0013). */
+  /** `skills remove <skill> -g -y`: drop a skills CLI copy that a repo skill replaces (ADR-0023). */
   | { kind: 'skills-remove'; skill: string }
   /** `skills update -g -y`: every global skill to its source's latest. */
   | { kind: 'skills-update' }
   /** Install a tool with its vendor's installer script, a fixed command handspike owns: a harness, or mise itself. */
   | { kind: 'install-script'; tool: string; command: string }
-  /** `git config --global --replace-all <key> <value>` for each declared key; the rest of the config is kept (ADR-0003). */
+  /** `git config --global --replace-all <key> <value>` for each declared key; the rest of the config is kept (ADR-0024). */
   | { kind: 'git-config'; set: { key: string; value: string }[] }
-  /** Set declared keys in a file the harness shares with handspike (ADR-0003); every other key is kept. */
+  /**
+   * Set declared keys in a file the harness shares with handspike; every other key is kept. This
+   * is hq's shared-file rule, which ADR-0013 replaces (see docs/decisions/README.md).
+   */
   | {
       kind: 'merge-settings';
       path: string;
@@ -54,7 +58,7 @@ export type Operation =
   | { kind: 'harness-cli'; program: string; launcher: string[]; args: string[] }
   /** Clone a workspace; then, when it has a mise config and `trust` is set, trust it and install its tools. */
   | { kind: 'git-clone'; remote: string; dir: string; branch: string | null; trust: boolean }
-  /** Trust the mise config in a workspace (ADR-0012). */
+  /** Trust the mise config in a workspace (ADR-0022). */
   | { kind: 'mise-trust'; dir: string }
   /** Install the tools a workspace's mise config asks for. */
   | { kind: 'mise-install-dir'; dir: string }
@@ -62,7 +66,7 @@ export type Operation =
   | { kind: 't3-project-add'; program: string; dir: string; title: string }
   /** Replace a skill folder handspike owns with the repo's copy. Files are base64 so they cross SSH intact. */
   | { kind: 'install-skill'; name: string; dir: string; files: Record<string, string> }
-  /** Back up and delete a skill folder handspike installed whose skill agents/skills no longer gives this harness (ADR-0017). */
+  /** Back up and delete a skill folder handspike installed whose skill agents/skills no longer gives this harness (ADR-0027). */
   | { kind: 'remove-skill'; name: string; dir: string };
 
 /** Files first, so tools see their new configuration; then tools; then packages; then apps. */

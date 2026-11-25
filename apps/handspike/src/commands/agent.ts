@@ -3,8 +3,9 @@ import { Command } from '@loomcli/core';
 import { agentApply, agentCapture } from '../actions/agent.js';
 
 /**
- * The target-side half of handspike (ADR-0004). A controller runs these over SSH, or in-process for its
- * own machine. They read a host description on stdin and write JSON to stdout.
+ * The target-side half of handspike. A controller runs these over SSH, or in-process for its own
+ * machine. They read a host description on stdin and write JSON to stdout. This is hq's controller
+ * and agent, which ADR-0001 replaces; see docs/decisions/README.md.
  */
 export const capture = new Command('capture', {
   description: 'Capture this machine for a controller. Reads the host as JSON on stdin.',

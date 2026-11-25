@@ -11,7 +11,7 @@ import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
-/** One config file handspike owns in the home folder, from `files/` in the layers (ADR-0014). */
+/** One config file handspike owns in the home folder, from `files/` in the layers (ADR-0024). */
 export type OwnedFile = {
   /** Home-relative: `~/.config/tmux/tmux.conf`. */
   path: string;

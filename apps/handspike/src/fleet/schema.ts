@@ -10,7 +10,7 @@ export const accessModes = ['admin', 'user'] as const;
 export const lifecycles = ['long-lived', 'ephemeral'] as const;
 export const harnessNames = ['claude', 'codex', 'opencode', 'grok', 'antigravity'] as const;
 
-/** One host in the fleet, as `fleet/hosts/<name>.yaml` declares it (ADR-0008). */
+/** One host in the fleet, as `fleet/hosts/<name>.yaml` declares it. */
 export const hostSchema = z.strictObject({
   name: fleetName,
   os: z.enum(operatingSystems),
@@ -20,7 +20,7 @@ export const hostSchema = z.strictObject({
   /** `user@address` for a remote host; omitted for a controller's own machine. */
   ssh: z.string().min(1).optional(),
   harnesses: z.array(z.enum(harnessNames)).default([]),
-  /** Free labels that `targets.tags` in `agents/` matches, such as `agent-runner` (ADR-0013). */
+  /** Free labels that `targets.tags` in `agents/` matches, such as `agent-runner` (ADR-0023). */
   tags: z.array(fleetName).default([]),
   notes: z.string().optional(),
 });
