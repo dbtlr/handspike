@@ -1,4 +1,4 @@
 [tools]
 bun = "1.4.5"
-# Vite+ runs vitest, oxlint, and oxfmt on Node.
+# Vite+ runs vitest, oxlint, and oxfmt on Node.js.
 node = "26.13.1"
