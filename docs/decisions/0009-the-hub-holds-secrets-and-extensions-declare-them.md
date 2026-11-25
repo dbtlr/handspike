@@ -1,0 +1,35 @@
+---
+type: adr
+title: "ADR-0009 - The Hub holds secrets, and extensions declare the ones they need"
+description: "The Hub's own encrypted store is the source of truth for secrets. An extension declares the secrets it needs and never queries the store."
+status: proposed
+created: 2026-11-24
+modified: 2026-11-24
+---
+# ADR-0009 - The Hub holds secrets, and extensions declare the ones they need
+
+## Context
+
+`fleet` resolved secrets from an outside password manager on its controlling machine. The automation account there could read secrets and not create them, so each new secret had to be created from another machine. Many of the secrets were ones the fleet made up itself, such as passwords between its own services.
+
+## Decision
+
+The Hub is the source of truth for secrets and keeps them in its own encrypted store. The Fleet configuration holds only names, never values.
+
+- Secrets are written through handspike. The Hub generates the ones the fleet makes up, and a person enters outside keys once.
+- Agents receive secret values over the paired connection when they apply. Values stay out of logs and out of recorded state.
+- An extension declares the secrets it needs, and handspike supplies them. An extension never queries the store. `doctor` reports an extension that lacks a required secret, and the operator provides one or links it to an existing shared secret.
+- Recovery passwords, which a person must read when the fleet is down, are also copied somewhere reachable without the fleet.
+- The store is backed up encrypted, with a recovery key the fleet's owner holds.
+
+The native store may later become a local projection of an upstream source of truth.
+
+## Considered options
+
+- **An outside secret manager as the source of truth.** It avoids writing storage code, and every release then depends on that service being reachable and on its limits.
+- **Encrypted secret values in the Fleet configuration.** History and backup come with git, and old ciphertext stays in history after a key is rotated.
+- **Letting extensions read any secret.** One extension's defect would expose every secret.
+
+## Consequences
+
+- The Hub already reaches every Node, so holding the secrets adds no new exposure. The new risk is loss, which the backup and the outside copy of recovery passwords cover.

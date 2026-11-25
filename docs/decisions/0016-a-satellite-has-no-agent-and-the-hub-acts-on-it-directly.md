@@ -1,0 +1,43 @@
+---
+type: adr
+title: "ADR-0016 - A Satellite has no Agent, and the Hub acts on it directly"
+description: "A place the fleet runs things that cannot run an Agent is a Satellite, not a Node. The Hub orchestrates a Satellite itself, through whatever the Satellite offers."
+status: proposed
+created: 2026-11-25
+modified: 2026-11-25
+---
+# ADR-0016 - A Satellite has no Agent, and the Hub acts on it directly
+
+## Context
+
+Every Node runs an Agent ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)). Some places a fleet runs things cannot run one. An appliance has an operating system its vendor owns, where installing a service of handspike's is not possible or not wise. A hosted platform, such as one that runs a serverless function, has no machine at all. A fleet still deploys to these places and needs to see what is on them.
+
+## Decision
+
+A **Satellite** is a place the fleet runs things that has no Agent. A machine that runs an Agent is a Node; everything else the fleet runs things on is a Satellite.
+
+The difference is whether an Agent is installed, not what kind of machine it is. A Satellite is anything that needs direct management. A machine that is a Satellite becomes a Node when an Agent is installed on it.
+
+The Hub orchestrates a Satellite directly, using whatever the Satellite offers: SSH for an appliance, the platform's own CLI or API for a hosted platform. The work runs on the Hub, through declared actions, OpenTofu modules, or an extension ([ADR-0008](0008-new-capability-starts-as-configuration.md)). For a Satellite the request flow of [ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md) ends at the Hub:
+
+```
+Request → CLI → Hub → Action
+```
+
+A Satellite is declared in the Fleet configuration with an identity. It can carry tags and has its own scope, so a declaration can be placed on it as on a Node ([ADR-0005](0005-tags-are-the-only-grouping.md)).
+
+A Satellite gives up what an Agent provides:
+
+- It does not pull. It changes only when the Hub acts, so the Hub must be able to reach it.
+- It does not report. The Hub learns its state by asking, when it acts or on a schedule.
+- It sends no requests. It has no CLI and holds no grants.
+
+## Considered options
+
+- **Widening Node to cover anything the fleet runs things on, with the Agent optional.** Every statement about a Node would then need "if it has an Agent". Two terms keep "every Node runs an Agent" true.
+- **Giving a hosted service no place at all, and operating it only through actions on the Hub.** A service with no place cannot be targeted by tag or have its state recorded beside the others.
+
+## Consequences
+
+- A Satellite's state is only as fresh as the last time the Hub asked.
+- Whatever the Hub needs to reach a Satellite, such as an SSH key or a platform credential, is a secret the Hub holds ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).

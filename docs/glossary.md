@@ -1,0 +1,160 @@
+---
+description: Handspike's domain model. The terms used in its code, documentation, and decision records, with the words to avoid for each.
+---
+
+# Handspike Glossary
+
+Handspike manages the configuration of a single machine and of a distributed fleet. These terms describe what it manages and how a change travels.
+
+## The fleet
+
+**Fleet**:
+One Hub and the Nodes paired to it.
+
+**Hub**:
+The one controlling Node of a fleet, and the service it runs. It holds the Fleet configuration, the recorded state of every Node, the secrets, and the keys that reach every Node.
+_Avoid_: Center, controller, master, server
+
+**Node**:
+A machine that runs an Agent, through which handspike manages it. The Hub's machine is also a Node.
+_Avoid_: System, host, machine, box
+
+**Satellite**:
+A place the fleet runs things that has no Agent, so the Hub acts on it directly. A hosted platform is a Satellite, and so is a machine with no Agent installed.
+_Avoid_: Agentless node, target, appliance
+
+**Agent**:
+The handspike service that runs on a Node, paired to the Hub, and acts on that Node on the Hub's behalf.
+_Avoid_: Client, worker, minion, daemon
+
+**CLI**:
+The handspike program an operator runs. It sends requests to the Hub and does no work itself.
+_Avoid_: Client, controller, remote
+
+**Operator**:
+A person or an AI that sends requests through the CLI.
+_Avoid_: User, agent
+
+**Orchestrator**:
+An AI operator that manages a fleet through the Hub.
+_Avoid_: Agent, fleet agent
+
+**Request**:
+Something the CLI asks the Hub to do, carrying the identity of the Node it was sent from.
+_Avoid_: Command, call
+
+**Grant**:
+A named ability, declared at a scope, that lets a Node make one kind of request.
+_Avoid_: Permission, role, capability
+
+**Identity**:
+The stable name by which the Hub addresses a Node.
+_Avoid_: Hostname, address
+
+**Pairing**:
+The one-time exchange in which an Agent or a CLI redeems a token from the Hub and receives its credential.
+_Avoid_: Enrollment, registration
+
+**Tag**:
+A label a Node declares. Tags are the only way to group Nodes.
+_Avoid_: Role, group
+
+## Configuration
+
+**Fleet configuration**:
+The repository that states what every Node in a fleet should look like.
+_Avoid_: Config repo, desired state, manifest
+
+**Scope**:
+A level at which configuration is declared: the fleet, an operating system, a tag, or one Node.
+_Avoid_: Layer, level
+
+**Declaration**:
+One statement in the Fleet configuration of something a scope should have.
+_Avoid_: Unit, resource
+
+**Transaction**:
+One proposed change to the Fleet configuration, isolated from every other change until it is released or dropped.
+_Avoid_: Change set, session
+
+**Plan**:
+The statement of what a proposed change would do on every Node, shown before the change is released.
+_Avoid_: Diff, preview, dry run
+
+**Release**:
+The moment a planned change becomes the upstream Fleet configuration, and so eligible to reach Nodes.
+_Avoid_: Deploy, publish
+
+## State
+
+**Observed state**:
+What an Agent found on its Node, declared or not.
+_Avoid_: Facts, snapshot, inventory
+
+**Managed item**:
+Something on a Node that the Fleet configuration declares.
+
+**Unmanaged item**:
+Something observed on a Node that the Fleet configuration does not declare.
+_Avoid_: Foreign, unknown
+
+**Drift**:
+A difference between a Node's observed state and what the Fleet configuration declares for it.
+
+**Report**:
+A Agent's message to the Hub stating what it changed or observed.
+
+## Delivery
+
+**Push**:
+A run on a Node that the Hub starts.
+
+**Pull**:
+A run that an Agent starts after checking in with the Hub on its schedule.
+_Avoid_: Sync, poll
+
+**Operation**:
+One typed change an Agent makes to its Node.
+_Avoid_: Action, step, task
+
+**Routine operation**:
+An operation that may run with nobody watching, on push or on pull.
+
+**Attended operation**:
+An operation that runs only in a push someone started.
+_Avoid_: Manual, privileged
+
+## Workspaces
+
+**Workspace**:
+A project checkout that exists on one or more Nodes.
+_Avoid_: Project, repo, clone
+
+**Bootstrap**:
+The single step, run on the Hub, that creates a new workspace's repository, its first files, and its shared records.
+_Avoid_: Init, scaffold, create
+
+**Link**:
+The step, run on each Node that holds a workspace, that binds its clone to what bootstrap created.
+_Avoid_: Setup, install
+
+**Integration**:
+An outside tool that a workspace is bootstrapped into and linked with.
+
+## Extending handspike
+
+**Extension**:
+A package that adds a provider, an integration, a kind of service or job, a command, or configuration to handspike.
+_Avoid_: Plugin, module, add-on
+
+**Provider**:
+The part of handspike or of an extension that captures, plans, and applies one domain of a Node.
+_Avoid_: Driver, adapter
+
+**Declared action**:
+A named command, stated in the Fleet configuration, that handspike runs on request and records.
+_Avoid_: Script, task, job
+
+**Harness**:
+An AI coding program installed on a Node whose settings, instructions, and skills handspike manages.
+_Avoid_: Agent, assistant
