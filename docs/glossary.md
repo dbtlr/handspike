@@ -16,8 +16,12 @@ The one controlling Node of a fleet, and the service it runs. It holds the Fleet
 _Avoid_: Center, controller, master, server
 
 **Node**:
-A machine that handspike manages. The Hub's machine is also a Node.
+A machine that runs an Agent, through which handspike manages it. The Hub's machine is also a Node.
 _Avoid_: System, host, machine, box
+
+**Satellite**:
+A place the fleet runs things that has no Agent, so the Hub acts on it directly. An appliance and a hosted platform are Satellites.
+_Avoid_: Agentless node, target, appliance
 
 **Agent**:
 The handspike service that runs on a Node, paired to the Hub, and acts on that Node on the Hub's behalf.

@@ -28,6 +28,8 @@ Two tags that set the same single value differently are a validation error. The 
 
 Handspike can show which scope each composed value came from.
 
+A Satellite carries tags and has its own scope in the same way ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
+
 ## Considered options
 
 - **Roles beside tags.** Roles carry a listed order, so two roles can disagree and the later one wins silently.

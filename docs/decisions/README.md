@@ -6,7 +6,7 @@ description: Index of handspike's architecture decision records, with the status
 
 Each record states one decision, why it was made, and what it rules out.
 
-Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0015 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
+Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
 | Status | How it binds |
 |---|---|
@@ -32,3 +32,4 @@ Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the 
 | [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) | Handspike holds only what it wrote in a file another program also writes | proposed |
 | [0014](0014-the-cli-is-a-remote-control-for-the-hub.md) | The CLI is a remote control for the Hub | proposed |
 | [0015](0015-grants-set-what-a-node-may-ask.md) | Grants set what a Node may ask | proposed |
+| [0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md) | A Satellite has no Agent, and the Hub acts on it directly | proposed |

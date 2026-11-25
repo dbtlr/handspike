@@ -28,6 +28,8 @@ A request travels one way:
 Request → CLI → Hub → Agent → Action
 ```
 
+For a Satellite, which has no Agent, the Hub takes the action itself ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
+
 The Hub's own command line exists to run and manage the Hub service. It is not where configuration commands live.
 
 MCP exposes the same requests as the CLI. An AI operator on any Node that has the CLI reaches the Hub through it.

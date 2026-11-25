@@ -34,6 +34,8 @@ No connection between the Hub and an Agent is held open. The Hub pushes to a Nod
 
 The Hub can always reach a Node over SSH. This covers first contact with a Node that has no Agent, and lets an operator act where handspike has no capability yet.
 
+A place the fleet runs things that cannot run an Agent is not a Node. It is a Satellite, and the Hub acts on it directly ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
+
 Operators do not run the Hub or the Agent directly. They ask the Hub through the CLI ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)).
 
 ## Considered options
