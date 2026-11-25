@@ -8,7 +8,7 @@
   "type": "module",
   "scripts": {
     "build": "loom build --target node && loom build --out dist/handspike",
-    "test": "bun test"
+    "test": "bun --bun vp test"
   },
   "dependencies": {
     "@loomcli/core": "0.20.0",

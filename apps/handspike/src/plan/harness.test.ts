@@ -1,8 +1,8 @@
-import { expect, test } from 'bun:test';
-/// <reference types="bun" />
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
 
 import { skillHash } from '../agents/content.js';
 import { mergeOperations } from '../apply/ops.js';

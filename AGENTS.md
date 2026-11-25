@@ -33,13 +33,11 @@ CI runs `bun run verify` on every pull request and every push to `main`, as the 
 A package is a directory under `apps/`, `packages/`, or `extensions/` with a `package.json`. Give it:
 
 - A `tsconfig.json` that extends the base and sets no `include`, so that it covers the package's TypeScript files wherever they sit in it.
-- A `test` script that runs `vp test`, and at least one test. `bun run test` runs only the packages that have the script, so the tests of a package without it never run. `vp test` fails when it finds no test file.
-
-`apps/handspike` is the one exception: its tests use Bun's APIs, so its `test` script runs `bun test` until they move to Vitest.
+- A `test` script that runs `bun --bun vp test`, and at least one test. `bun run test` runs only the packages that have the script, so the tests of a package without it never run. `vp test` fails when it finds no test file.
 
 A TypeScript file that no `tsconfig.json` covers is still type-checked, but with the compiler's default options, not the base's strict ones. A `tsconfig.json` skips every file and folder whose name starts with a dot, so keep TypeScript out of those. The one exception is a dot-folder at the repository root, such as `.github/`, which the root `tsconfig.json` names. `apps/`, `packages/`, and `extensions/` hold only packages: a TypeScript file directly in one of them is not covered.
 
-Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`. Vitest runs them on Node.js, not on Bun, so a test that loads a `bun:` module or uses the `Bun` global fails.
+Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`, not from `bun:test`. Vitest runs them on the Bun runtime ([ADR-0030](docs/decisions/0030-tests-run-on-vitest-on-the-bun-runtime.md)), so a test can load a `bun:` module or use the `Bun` global. Without `bun --bun`, `vp test` runs them on Node.js, where those fail. Bun's own matchers, such as `toStartWith`, do not exist in Vitest.
 
 ## Rules
 

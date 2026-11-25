@@ -1,8 +1,8 @@
-import { expect, test } from 'bun:test';
-/// <reference types="bun" />
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
 
 import { readJson } from '../capture/files.js';
 import { readCapture, writeCapture } from './store.js';

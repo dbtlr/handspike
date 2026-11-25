@@ -1,5 +1,4 @@
-/// <reference types="bun" />
-import { expect, test } from 'bun:test';
+import { expect, test } from 'vite-plus/test';
 
 import { fingerprint, redactText, redactValue } from './redact.js';
 
