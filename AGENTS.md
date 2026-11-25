@@ -19,7 +19,7 @@ The pre-commit hook runs `vp check --fix` on the staged files only, and rejects 
 - `packages/`: code the programs share.
 - `extensions/`: extensions, one npm package each.
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override.
-- `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` covers the TypeScript files at the repository root.
+- `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` covers every TypeScript file outside `apps/`, `packages/`, and `extensions/`.
 - `.vite-hooks/`: git hooks. `bun install` points git at them.
 
 A package is a directory under `apps/`, `packages/`, or `extensions/` with a `package.json`. Give it:
