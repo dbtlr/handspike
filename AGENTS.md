@@ -11,7 +11,7 @@ mise installs Bun and Node from `mise.toml`. `bun install` installs Vite+ (`vp`)
 - `bun run fix`: format, and apply the safe lint fixes.
 - `bun run test`: run the `test` script of every package.
 
-The pre-commit hook runs `vp check --fix` on the staged files and rejects the commit when an issue remains.
+The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 
 ## Layout
 
@@ -19,7 +19,12 @@ The pre-commit hook runs `vp check --fix` on the staged files and rejects the co
 - `packages/`: code the programs share.
 - `extensions/`: extensions, one npm package each.
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override.
-- `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it.
+- `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` covers the TypeScript files at the repository root.
 - `.vite-hooks/`: git hooks. `bun install` points git at them.
 
-A package is a directory under `apps/`, `packages/`, or `extensions/` with a `package.json`. Give it a `tsconfig.json` that extends the base and a `test` script that runs `vp test`. Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`.
+A package is a directory under `apps/`, `packages/`, or `extensions/` with a `package.json`. Give it:
+
+- A `tsconfig.json` that extends the base and sets no `include`, so that it covers every TypeScript file in the package. A file that no `tsconfig.json` covers is type-checked with the compiler's default options, not the base's strict ones.
+- A `test` script that runs `vp test`, and at least one test. `bun run test` runs only the packages that have the script, so the tests of a package without it never run. `vp test` fails when it finds no test file.
+
+Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`. Vitest runs them on Node, not on Bun, so a test that loads a `bun:` module or uses the `Bun` global fails.

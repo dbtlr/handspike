@@ -34,8 +34,8 @@ const RELAXED_DEFAULTS = {
   'unicorn/numeric-separators-style': 'off',
 } as const;
 
-// Every file name vitest discovers.
-const TEST_FILES = ['**/*.test.ts', '**/*.spec.ts'];
+// Tests are named `<module>.test.ts`.
+const TEST_FILES = ['**/*.test.ts'];
 
 export default defineConfig({
   fmt: {
@@ -82,7 +82,7 @@ export default defineConfig({
       'typescript/consistent-type-definitions': ['warn', 'type'],
       'unicorn/no-null': 'off',
       'unicorn/prefer-ternary': 'off',
-      // Vitest and Vite APIs come from `vite-plus`, the one installed toolchain package.
+      // Import Vitest and Vite APIs from `vite-plus`, not from `vitest` or `vite`.
       'vite-plus/prefer-vite-plus-imports': 'error',
       ...RELAXED_DEFAULTS,
     },
