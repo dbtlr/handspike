@@ -20,7 +20,7 @@ Handspike is three programs.
 |---|---|
 | Hub | A long-running service. It does the work: it changes the configuration, plans, releases, and directs Agents. |
 | Agent | A long-running service on every Node. It makes the changes to its own Node and reports. |
-| CLI | What an operator runs. It is paired to the Hub, sends requests to the Hub's API, and shows the answers. It does no work itself. |
+| CLI | What an operator runs. It is paired to the Hub, with a credential the Hub writes when it pairs the Node's Agent ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). It sends requests to the Hub's API and shows the answers. It does no work itself. |
 
 A request travels one way:
 

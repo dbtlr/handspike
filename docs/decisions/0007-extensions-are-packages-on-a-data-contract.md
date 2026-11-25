@@ -4,7 +4,7 @@ title: "ADR-0007 - Extensions are packages on a data-in, data-out contract"
 description: "An extension is an npm package that receives JSON and returns typed operations and results. Extensions are statically linked first; dynamic loading can follow."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-24
+modified: 2026-11-25
 ---
 # ADR-0007 - Extensions are packages on a data-in, data-out contract
 
@@ -16,7 +16,7 @@ Fleets differ in what they integrate with, and no single set of capabilities fit
 
 An **extension** adds one or more of these to handspike:
 
-- a provider: capture, plan, and apply for one domain;
+- a provider: capture, plan, and apply for one domain, including the formulas that carry out its operations ([ADR-0032](0032-operations-are-carried-out-by-formulas.md));
 - a workspace integration: a bootstrap part, a link part, or both ([ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md));
 - a kind of service or job;
 - a command;
@@ -27,6 +27,8 @@ The contract is data in, data out. An extension receives JSON and returns typed 
 An extension is an npm package. Extensions live in the `extensions/` directory of this repository and are statically linked into handspike. A fleet turns each one on in its configuration.
 
 Dynamic loading of extensions from outside this repository can be added later without changing the contract.
+
+A fleet's own formulas are the exception to static linking. They live in the Fleet configuration, and the Hub bundles them and delivers them to Agents with each release ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)).
 
 ## Considered options
 

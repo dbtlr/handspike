@@ -48,3 +48,4 @@ Where a harness's CLI cannot do what a declaration needs, such as removing an MC
 ## Gives way to
 
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md). mise also writes its global config, for example with `mise use -g`. The copied code owns that file whole, so such an entry is lost at the next apply. The rebuild holds only what handspike wrote there.
+- [ADR-0032](0032-operations-are-carried-out-by-formulas.md). This record says bootstrapping a workspace is not an operation but a sequence of typed steps. Under formulas, creating a workspace is an operation whose formula holds those steps. The copied code runs bootstrap outside the operation list; the rebuild of workspaces makes it a formula.

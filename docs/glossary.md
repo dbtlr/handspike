@@ -52,7 +52,7 @@ The stable name by which the Hub addresses a Node.
 _Avoid_: Hostname, address
 
 **Pairing**:
-The one-time exchange in which an Agent or a CLI redeems a token from the Hub and receives its credential.
+The exchange, run by the Hub over SSH when it installs an Agent, that gives the Agent, the Hub, and the Node's CLI their credentials for each other.
 _Avoid_: Enrollment, registration
 
 **Tag**:
@@ -102,23 +102,42 @@ _Avoid_: Foreign, unknown
 A difference between a Node's observed state and what the Fleet configuration declares for it.
 
 **Report**:
-A Agent's message to the Hub stating what it changed or observed.
+An Agent's message to the Hub stating what it observed, what it changed, or where its Node has drifted.
 
 ## Delivery
 
 **Push**:
-A run on a Node that the Hub starts.
+The Hub sending a run to an Agent.
 
 **Pull**:
-A run that an Agent starts after checking in with the Hub on its schedule.
+An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind.
 _Avoid_: Sync, poll
 
+**Run**:
+The operations the Hub sends an Agent together, each with its prerequisites.
+_Avoid_: Job, batch
+
 **Operation**:
-One typed change an Agent makes to its Node.
-_Avoid_: Action, step, task
+One typed change to a Node or a Satellite, stating the desired state of one thing and carried out by a formula.
+_Avoid_: Action, step, task, unit
+
+**Operation status**:
+Where an operation stands in its run: pending, working, completed, failed, or skipped. Any status can carry detail about what happened.
+_Avoid_: State, result
+
+**Formula**:
+Code that says how to reach one kind of desired state: what to probe, how to check it, the steps to take, and how to verify the result.
+_Avoid_: Recipe, playbook, script, module
+
+**Executor**:
+What a formula runs its probes and steps through: on the Node itself when an Agent runs it, or over SSH when the Hub does.
+_Avoid_: Runner, transport
+
+**Barrier**:
+An operation whose failure stops the rest of its run.
 
 **Routine operation**:
-An operation that may run with nobody watching, on push or on pull.
+An operation that may run with nobody watching, in any push.
 
 **Attended operation**:
 An operation that runs only in a push someone started.

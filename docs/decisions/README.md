@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied into `apps/handspike`. That code enforces them, so they are `accepted`. Records 0030 onward are decisions made while building handspike.
+Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied into `apps/handspike`. That code enforces them, so they are `accepted`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 extend the design and bind the same way as 0001 to 0016.
 
 | Status | How it binds |
 |---|---|
@@ -28,7 +28,7 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0007](0007-extensions-are-packages-on-a-data-contract.md) | Extensions are packages on a data-in, data-out contract | proposed |
 | [0008](0008-new-capability-starts-as-configuration.md) | New capability starts as configuration | proposed |
 | [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | The Hub holds secrets, and extensions declare the ones they need | proposed |
-| [0010](0010-pairing-establishes-trust-including-ssh.md) | Pairing establishes trust, including SSH | proposed |
+| [0010](0010-the-hub-pairs-an-agent-over-ssh.md) | The Hub pairs an Agent over SSH, and keeps SSH trust to itself | proposed |
 | [0011](0011-the-hub-polls-for-pull-requests.md) | The pull-request route is optional, and the Hub polls for it | proposed |
 | [0012](0012-handspike-changes-nodes-and-heimdall-watches-them.md) | Handspike changes Nodes; Heimdall watches them | proposed |
 | [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) | Handspike holds only what it wrote in a file another program also writes | proposed |
@@ -49,13 +49,16 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md) | Capture redacts credentials and keeps a fingerprint | accepted |
 | [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md) | Shell startup files are built from ordered fragments | accepted |
 | [0030](0030-tests-run-on-vitest-on-the-bun-runtime.md) | Tests run on Vitest, on the Bun runtime | accepted |
+| [0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) | The Hub plans each change and pushes it to the Agent as a run of operations | proposed |
+| [0032](0032-operations-are-carried-out-by-formulas.md) | Operations are carried out by formulas, which never guess | proposed |
+| [0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) | The Hub makes a machine a Node over SSH | proposed |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code in `apps/handspike` follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016) describes the system being built.
+- A **founding record** (0001 to 0016, and 0031 to 0033) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 
@@ -97,6 +100,9 @@ The code in `apps/handspike` still behaves as `hq` did in these places. Each rec
 |---|---|
 | [0001](0001-one-hub-and-an-agent-on-every-node.md), [0014](0014-the-cli-is-a-remote-control-for-the-hub.md) | One program does the work where it runs. Its `agent` command captures and applies on the machine it runs on, and applying to another machine is not built. |
 | [0002](0002-handspike-acts-only-on-upstream-configuration.md) | `plan` and `apply` read the Fleet configuration from the working checkout as it stands, uncommitted edits included. `workspace new` and `workspace add` write their declaration into `layers/base/workspaces.yaml` in place, without a commit. |
+| [0010](0010-the-hub-pairs-an-agent-over-ssh.md), [0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) | Nothing installs handspike on another machine or pairs it. It runs as one program wherever it is installed, and it manages no SSH keys, accounts, or sudo rules. |
+| [0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) | `apply` plans and applies in one process on the machine it changes. Operations carry no prerequisites, and the result is reported once, at the end, not per operation. |
+| [0032](0032-operations-are-carried-out-by-formulas.md) | Each operation kind is carried out by its own handler in `apply/`, which runs programs directly. There is no formula interface, no executor, and no way for a fleet to add its own. |
 | [0003](0003-observed-state-and-history-live-in-the-hubs-database.md) | Captured state is written into the Fleet configuration under `state/<host>/`. |
 | [0005](0005-tags-are-the-only-grouping.md) | Configuration composes from `base`, `os-<os>`, `role-<role>`, and `host-<host>` layers, so roles still group Nodes beside tags. |
 | [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md), [0015](0015-grants-set-what-a-node-may-ask.md) | Creating or adding a workspace runs on the machine where it is invoked, declares it for the whole fleet, and links it there in the same command. |
