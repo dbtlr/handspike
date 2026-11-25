@@ -11,17 +11,17 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@loomcli/core": "0.18.0",
-    "@loomcli/plugins": "0.18.0",
-    "@loomcli/prompts": "0.18.0",
-    "@loomcli/validators": "0.18.0",
+    "@loomcli/core": "0.20.0",
+    "@loomcli/plugins": "0.20.0",
+    "@loomcli/prompts": "0.20.0",
+    "@loomcli/validators": "0.20.0",
     "diff": "^9.0.0",
     "smol-toml": "^1.9.1",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@loomcli/loom": "0.18.0",
-    "@loomcli/testing": "0.18.0"
+    "@loomcli/loom": "0.20.0",
+    "@loomcli/testing": "0.20.0"
   }
 }

@@ -49,7 +49,7 @@ export function captureContext(
       } catch {
         return undefined;
       }
-      if (exit.kind === 'unstarted') {
+      if (exit.kind !== 'exited') {
         return undefined;
       }
       return { code: exit.code, stdout: exit.stdout.text, stderr: exit.stderr.text };
