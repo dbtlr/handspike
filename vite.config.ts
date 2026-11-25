@@ -34,6 +34,44 @@ const RELAXED_DEFAULTS = {
   'unicorn/numeric-separators-style': 'off',
 } as const;
 
+// Rules the handspike app, brought in from hq as it was, does not meet yet. Each is relaxed for
+// a reason; the app tightens them as it is reshaped. Keys are sorted, as `sort-keys` asks.
+const HANDSPIKE_APP_RELAXED = {
+  // Directory walks, per-file reads, and operation runs are ordered on purpose: each step reads
+  // what the one before it wrote, and output order is part of the behavior.
+  'eslint/no-await-in-loop': 'off',
+  // Nested expressions and ternaries read as written throughout the code.
+  'eslint/no-nested-ternary': 'off',
+  // Key order decides the order of rendered files, layer merges, and state JSON, and the
+  // autofix reordered it, which changed test results.
+  'eslint/sort-keys': 'off',
+  // The app is a Node CLI. Its fs, path, and process modules are the platform.
+  'import/no-nodejs-modules': 'off',
+  // Synchronous fs calls are part of the code as it stands; moving them to async is a rewrite.
+  'node/no-sync': 'off',
+  // The maps are over a handful of entries.
+  'oxc/no-map-spread': 'off',
+  // Action handlers return `out.fatal(...)` (which never returns) on some paths and nothing on the
+  // rest, and a few exhaustive switches return from every case without a final return.
+  'typescript/consistent-return': 'off',
+  // The app's adapter, capture, plan, and run context types declare methods; switching them to
+  // property style changes them from bivariant to strict parameter checking for every implementer.
+  'typescript/method-signature-style': 'off',
+  // The `'done' | string` status type documents the one value that means success.
+  'typescript/no-redundant-type-constituents': 'off',
+  // Parsed JSON, YAML, and child-process output come in as `unknown` or `any` and are asserted
+  // to a known shape at the boundary; replacing each with a validator is a behavior change.
+  'typescript/no-unsafe-type-assertion': 'off',
+  // The methods Loom and the capture context hand out are closures that never read `this`.
+  'typescript/unbound-method': 'off',
+  // Small helpers sit next to the test or function that uses them.
+  'unicorn/consistent-function-scoping': 'off',
+  // Calls are nested in place, such as a join over a map over a filter, throughout the code.
+  'unicorn/max-nested-calls': 'off',
+  // The same rule as `eslint/no-nested-ternary` above, from the unicorn plugin.
+  'unicorn/no-nested-ternary': 'off',
+} as const;
+
 // Tests are named `<module>.test.ts`.
 const TEST_FILES = ['**/*.test.ts'];
 
@@ -60,6 +98,10 @@ export default defineConfig({
     options: { denyWarnings: true, typeAware: true, typeCheck: true },
     overrides: [
       {
+        files: ['apps/handspike/**'],
+        rules: HANDSPIKE_APP_RELAXED,
+      },
+      {
         files: TEST_FILES,
         rules: {
           // Tests force loose types on purpose to drive error paths.
@@ -67,6 +109,12 @@ export default defineConfig({
           // Nested matchers are the idiomatic way to assert structure.
           'unicorn/max-nested-calls': 'off',
         },
+      },
+      {
+        // The app's tests run on `bun test`, whose types make `expect(...).rejects` a non-promise,
+        // so awaiting it looks wrong to the linter.
+        files: ['apps/handspike/**/*.test.ts'],
+        rules: { 'typescript/await-thenable': 'off' },
       },
     ],
     // Every package runs on Bun, so the `node` plugin applies everywhere.
