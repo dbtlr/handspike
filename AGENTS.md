@@ -18,18 +18,30 @@ The pre-commit hook runs `vp check --fix` on the staged files only, and rejects 
 
 ## Layout
 
-- `apps/`: the programs.
+- `apps/`: the programs. `apps/handspike` is the command-line tool handspike starts from.
 - `packages/`: code the programs share.
 - `extensions/`: extensions, one npm package each.
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override.
 - `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` extends it for the TypeScript outside `apps/`, `packages/`, and `extensions/`.
 - `.vite-hooks/`: git hooks. `bun install` points git at them.
+- `docs/decisions/`: the decision records. `docs/decisions/README.md` lists them with their status.
+- `docs/glossary.md`: the terms handspike uses, and the words to avoid for each.
+- `.agents/skills/` and `.claude/skills/`: skills for agents working in the repository.
 
 A package is a directory under `apps/`, `packages/`, or `extensions/` with a `package.json`. Give it:
 
 - A `tsconfig.json` that extends the base and sets no `include`, so that it covers the package's TypeScript files wherever they sit in it.
 - A `test` script that runs `vp test`, and at least one test. `bun run test` runs only the packages that have the script, so the tests of a package without it never run. `vp test` fails when it finds no test file.
 
+`apps/handspike` is the one exception: its tests use Bun's APIs, so its `test` script runs `bun test` until they move to Vitest.
+
 A TypeScript file that no `tsconfig.json` covers is still type-checked, but with the compiler's default options, not the base's strict ones. A `tsconfig.json` skips every file and folder whose name starts with a dot, so keep TypeScript out of those. The one exception is a dot-folder at the repository root, such as `.github/`, which the root `tsconfig.json` names. `apps/`, `packages/`, and `extensions/` hold only packages: a TypeScript file directly in one of them is not covered.
 
 Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`. Vitest runs them on Node, not on Bun, so a test that loads a `bun:` module or uses the `Bun` global fails.
+
+## Rules
+
+- The decision records in `docs/decisions/` and the glossary in `docs/glossary.md` bind every change. Check a plan against the records, and use the glossary's terms in code, documentation, and records: a managed machine is a Node, not a System or a host.
+- A decision record is `proposed` until the code that enforces it lands.
+- Handspike is built on Loom. When Loom lacks a feature handspike needs, request it from the Loom project. Work around it here only when that is agreed, and say so where the workaround lives, as the `skills:loom` entry does.
+- The repository may be published. Source, tests, fixtures, and documentation name no person, private machine, address, or secret. Use neutral placeholders such as `node-a`, `user`, and `example.com`.
