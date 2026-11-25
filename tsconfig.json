@@ -1,4 +1,14 @@
 {
   "extends": "./tsconfig.base.json",
-  "exclude": ["apps", "packages", "extensions", "node_modules", "dist", "coverage"]
+  "include": ["**/*", ".*/**/*"],
+  "exclude": [
+    "apps",
+    "packages",
+    "extensions",
+    "node_modules",
+    "dist",
+    "coverage",
+    ".git",
+    ".scratch"
+  ]
 }
