@@ -16,6 +16,8 @@ mise installs Bun and Node from `mise.toml`. `bun install` installs Vite+ (`vp`)
 
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 
+CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node from `mise.toml`, so a version bump there reaches CI too. No branch rule requires the check yet, because GitHub's free plan has no branch rules for a private repository. Merge a pull request only when `verify` passes.
+
 ## Layout
 
 - `apps/`: the programs. `apps/handspike` is the command-line tool handspike starts from.
