@@ -12,6 +12,7 @@
     "fix": "vp check --fix",
     "test": "vp run -r test",
     "verify": "bun run check && bun run test",
+    "skills:loom": "test -x apps/handspike/node_modules/.bin/loom || (echo 'skills:loom: run bun install first.' >&2 && exit 1) && rm -rf apps/handspike/.agents/skills/loom apps/handspike/.agents/skills/loom-changelog .agents/skills/loom .agents/skills/loom-changelog && cd apps/handspike && node_modules/.bin/loom init --only skill --only changes && cd ../.. && mkdir -p .agents/skills && cp -R apps/handspike/.agents/skills/loom apps/handspike/.agents/skills/loom-changelog .agents/skills/",
     "prepare": "vp config"
   },
   "devDependencies": {

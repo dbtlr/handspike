@@ -10,6 +10,9 @@ mise installs Bun and Node from `mise.toml`. `bun install` installs Vite+ (`vp`)
 - `bun run check`: run the format check, lint, and type check.
 - `bun run fix`: format, and apply the safe lint fixes.
 - `bun run test`: run the `test` script of every package.
+- `bun run skills:loom`: install Loom's `loom` and `loom-changelog` skills for agents. Run it after every Loom update.
+
+`loom init` cannot yet install a skill at a repository root. So `skills:loom` lets it write the skills into `apps/handspike/.agents/skills/`, then copies them to `.agents/skills/` at the root, which `.claude/skills/` links to. The `loom-changelog` skill describes the `.changes/` folder of `apps/handspike`.
 
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 
