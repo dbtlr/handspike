@@ -2,9 +2,9 @@
 
 ## Commands
 
-mise installs Bun and Node from `mise.toml`. `bun install` installs Vite+ (`vp`), which runs the other tools.
+mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`vp`), which runs the other tools.
 
-- `mise install`: install the pinned Bun and Node.
+- `mise install`: install the pinned Bun and Node.js.
 - `bun install`: install dependencies and the git hooks.
 - `bun run verify`: run the format check, lint, type check, and tests. Run it before every push.
 - `bun run check`: run the format check, lint, and type check.
@@ -16,7 +16,7 @@ mise installs Bun and Node from `mise.toml`. `bun install` installs Vite+ (`vp`)
 
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 
-CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node from `mise.toml`, so a version bump there reaches CI too. No branch rule requires the check yet, because GitHub's free plan has no branch rules for a private repository. Merge a pull request only when `verify` passes.
+CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. No branch rule requires the check yet, because GitHub's free plan has no branch rules for a private repository. Merge a pull request only when `verify` passes.
 
 ## Layout
 
@@ -39,7 +39,7 @@ A package is a directory under `apps/`, `packages/`, or `extensions/` with a `pa
 
 A TypeScript file that no `tsconfig.json` covers is still type-checked, but with the compiler's default options, not the base's strict ones. A `tsconfig.json` skips every file and folder whose name starts with a dot, so keep TypeScript out of those. The one exception is a dot-folder at the repository root, such as `.github/`, which the root `tsconfig.json` names. `apps/`, `packages/`, and `extensions/` hold only packages: a TypeScript file directly in one of them is not covered.
 
-Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`. Vitest runs them on Node, not on Bun, so a test that loads a `bun:` module or uses the `Bun` global fails.
+Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`. Vitest runs them on Node.js, not on Bun, so a test that loads a `bun:` module or uses the `Bun` global fails.
 
 ## Rules
 
