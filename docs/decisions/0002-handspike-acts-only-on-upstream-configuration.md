@@ -22,10 +22,12 @@ Two routes reach upstream:
 
 | Route | Steps |
 |---|---|
-| CLI or MCP | A transaction opens a worktree. Changes are made in it. Handspike shows the plan. On confirmation, handspike's commit command commits, pushes upstream, and releases. |
+| Request | An operator or agent asks the Hub for a change through the CLI or MCP ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)). The request is either a typed one, such as adding a workspace, or a plan of edits made in a checkout of the Fleet configuration. The Hub shows the plan. On confirmation the Hub commits, pushes upstream, and releases. |
 | Pull request | A change is pushed as a pull request. The Hub plans it and reports the plan as a merge gate. Merging releases it. See [ADR-0011](0011-the-hub-polls-for-pull-requests.md). |
 
-The Hub holds a checkout. To apply, it pulls the latest upstream commit, validates it, and applies it. Reachable Systems are pushed at once and the rest pull at their next check-in. Rollback is releasing an earlier state.
+The Hub holds a checkout and prepares each proposed change apart from every other. To apply, it pulls the latest upstream commit, validates it, and applies it. Systems that are online are pushed at once and the rest pull at their next check-in. Rollback is releasing an earlier state.
+
+Editing the Fleet configuration is not a separate command. The Fleet configuration is a workspace, and a System that holds the grant to manage it ([ADR-0015](0015-grants-set-what-a-system-may-ask.md)) has that workspace and asks the Hub to plan and apply its changes.
 
 Everything is possible from the CLI alone, without the operator knowing what git does underneath.
 
@@ -40,5 +42,5 @@ Free-form text may live in the configuration: commands, scripts, rules, and dotf
 ## Consequences
 
 - Each change lives in its own worktree or branch, so unfinished work never appears in another agent's view.
-- The Fleet configuration can be checked out and edited on a System other than the Hub.
+- The Fleet configuration can be checked out and edited on a System other than the Hub, when that System holds the grant.
 - Planning can run code from a change, so the Hub plans only changes from sources it trusts.

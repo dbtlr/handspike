@@ -27,7 +27,7 @@ The fleet declares which integrations it uses. A workspace supplies each integra
 
 - **One create-or-link step for everything, run at every placement.** It treats creating the repository like any other step. Bootstrapping files is work done once, and building it as a repeatable step adds complexity for nothing.
 - **Letting link create a shared record when it is missing.** Two Systems could create the same record at once, and a System cannot easily tell which identifiers are free.
-- **Bootstrapping on the System that asked.** It makes a Client the author of configuration, which [ADR-0001](0001-one-hub-and-a-client-on-every-system.md) rules out.
+- **Bootstrapping on the System that asked.** A System can ask for a workspace through the CLI ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)), and the Hub still does the bootstrap. Doing it on the asking System would make a Client the author of configuration, which [ADR-0001](0001-one-hub-and-a-client-on-every-system.md) rules out.
 
 ## Consequences
 

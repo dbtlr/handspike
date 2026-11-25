@@ -12,7 +12,7 @@ Handspike manages the configuration of a single machine and of a distributed fle
 One Hub and the Systems paired to it.
 
 **Hub**:
-The one controlling System of a fleet, and the service it runs. It holds the Fleet configuration, the recorded state of every System, and the secrets.
+The one controlling System of a fleet, and the service it runs. It holds the Fleet configuration, the recorded state of every System, the secrets, and the keys that reach every System.
 _Avoid_: Center, controller, master, server
 
 **System**:
@@ -20,11 +20,27 @@ A machine that handspike manages. The Hub is also a System.
 _Avoid_: Host, node, machine, box
 
 **Client**:
-The handspike process that runs on a System and is paired to the Hub.
+The handspike service that runs on a System, paired to the Hub, and makes the changes to that System.
 _Avoid_: Agent, worker, minion
 
+**CLI**:
+The handspike program an operator or agent runs. It sends requests to the Hub and does no work itself.
+_Avoid_: Client, controller, remote
+
+**Request**:
+Something the CLI asks the Hub to do, carrying the identity of the System it was sent from.
+_Avoid_: Command, call
+
+**Grant**:
+A named ability, declared at a scope, that lets a System make one kind of request.
+_Avoid_: Permission, role, capability
+
+**Identity**:
+The stable name by which the Hub addresses a System.
+_Avoid_: Hostname, address
+
 **Pairing**:
-The one-time exchange in which a Client redeems a token from the Hub and receives its credential.
+The one-time exchange in which a Client or a CLI redeems a token from the Hub and receives its credential.
 _Avoid_: Enrollment, registration
 
 **Tag**:

@@ -6,7 +6,7 @@ description: Index of handspike's architecture decision records, with the status
 
 Each record states one decision, why it was made, and what it rules out.
 
-Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0013 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
+Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0015 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
 | Status | How it binds |
 |---|---|
@@ -30,3 +30,5 @@ Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the 
 | [0011](0011-the-hub-polls-for-pull-requests.md) | The pull-request route is optional, and the Hub polls for it | proposed |
 | [0012](0012-handspike-changes-systems-and-heimdall-watches-them.md) | Handspike changes Systems; Heimdall watches them | proposed |
 | [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) | Handspike holds only what it wrote in a file another program also writes | proposed |
+| [0014](0014-the-cli-is-a-remote-control-for-the-hub.md) | The CLI is a remote control for the Hub | proposed |
+| [0015](0015-grants-set-what-a-system-may-ask.md) | Grants set what a System may ask | proposed |

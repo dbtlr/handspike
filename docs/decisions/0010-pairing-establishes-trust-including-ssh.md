@@ -16,6 +16,8 @@ A Client must prove which System it is before the Hub gives it configuration and
 
 A Client joins a fleet by **pairing**. Installing the Client puts it in pairing mode with the Hub's address and a pairing token the Hub generated. The Client redeems the token and stores a private credential. The Hub can revoke a Client.
 
+The CLI on a System is paired the same way. Every request it sends carries the identity of the System it was sent from ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)).
+
 Pairing also exchanges SSH trust in both directions. A private key is generated on the System that uses it and never travels.
 
 - The Hub has one key pair. At pairing a Client authorizes the Hub's public key for its account.
@@ -31,4 +33,4 @@ Pairing also exchanges SSH trust in both directions. A private key is generated 
 ## Consequences
 
 - First contact with a System happens before pairing and uses whatever credentials that System starts with.
-- Grants that limit what a paired Client may do can be added to the credential later.
+- What a paired System may ask of the Hub is set by grants ([ADR-0015](0015-grants-set-what-a-system-may-ask.md)).
