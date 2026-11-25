@@ -20,10 +20,10 @@ Capability is added at the lowest level that works.
 
 | Level | For | How |
 |---|---|---|
-| Declared action | Things with their own CLI | The configuration declares a thing and its named actions: a command or shell script, the System it runs on, and the secrets it receives. Handspike exposes each action as a command and over MCP and records every run. There is no plan and no convergence. |
+| Declared action | Things with their own CLI | The configuration declares a thing and its named actions: a command or shell script, the Node it runs on, and the secrets it receives. Handspike exposes each action as a command and over MCP and records every run. There is no plan and no convergence. |
 | OpenTofu module | Things with an API and a desired state | One extension drives OpenTofu on the Hub. Its plan appears in the release plan and it applies at release. |
 | Extension | A pattern that has earned typed handling | A package against the extension contract ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)). |
-| Reaching in over SSH | The last resort | An operator acts directly ([ADR-0001](0001-one-hub-and-a-client-on-every-system.md)). |
+| Reaching in over SSH | The last resort | An operator acts directly ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)). |
 
 Declared actions are themselves an extension, so the extension contract lets an extension define configuration and commands.
 

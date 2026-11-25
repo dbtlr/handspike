@@ -10,7 +10,7 @@ modified: 2026-11-24
 
 ## Context
 
-[ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md) allows a change to reach upstream through a pull request. For the plan to gate the merge, the Hub must learn about pull requests and report back. The Hub reaches every System and holds every secret, so it is the last machine that should accept connections from the internet.
+[ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md) allows a change to reach upstream through a pull request. For the plan to gate the merge, the Hub must learn about pull requests and report back. The Hub reaches every Node and holds every secret, so it is the last machine that should accept connections from the internet.
 
 ## Decision
 

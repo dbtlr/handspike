@@ -17,7 +17,7 @@ modified: 2026-11-24
 The Hub is the source of truth for secrets and keeps them in its own encrypted store. The Fleet configuration holds only names, never values.
 
 - Secrets are written through handspike. The Hub generates the ones the fleet makes up, and a person enters outside keys once.
-- Clients receive secret values over the paired connection when they apply. Values stay out of logs and out of recorded state.
+- Agents receive secret values over the paired connection when they apply. Values stay out of logs and out of recorded state.
 - An extension declares the secrets it needs, and handspike supplies them. An extension never queries the store. `doctor` reports an extension that lacks a required secret, and the operator provides one or links it to an existing shared secret.
 - Recovery passwords, which a person must read when the fleet is down, are also copied somewhere reachable without the fleet.
 - The store is backed up encrypted, with a recovery key the fleet's owner holds.
@@ -32,4 +32,4 @@ The native store may later become a local projection of an upstream source of tr
 
 ## Consequences
 
-- The Hub already reaches every System, so holding the secrets adds no new exposure. The new risk is loss, which the backup and the outside copy of recovery passwords cover.
+- The Hub already reaches every Node, so holding the secrets adds no new exposure. The new risk is loss, which the backup and the outside copy of recovery passwords cover.

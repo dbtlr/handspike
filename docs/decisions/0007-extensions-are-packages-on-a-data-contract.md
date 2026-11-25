@@ -17,7 +17,7 @@ Fleets differ in what they integrate with, and no single set of capabilities fit
 An **extension** adds one or more of these to handspike:
 
 - a provider: capture, plan, and apply for one domain;
-- a workspace integration: a bootstrap part, a link part, or both ([ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-system.md));
+- a workspace integration: a bootstrap part, a link part, or both ([ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md));
 - a kind of service or job;
 - a command;
 - its own section of the Fleet configuration.
