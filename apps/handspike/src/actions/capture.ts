@@ -20,7 +20,7 @@ export const captureHost: ActionHandler<typeof captureCommand> = async ({
   const target = await targetHost(fleet, options.host, host.home);
   if (!target.local) {
     return out.fatal(
-      `${target.host.name} is not this machine. Remote capture over SSH arrives in phase 7; run handspike capture on ${target.host.name} for now.`,
+      `${target.host.name} is not this Node. Handspike captures only the Node it runs on for now; run handspike capture on ${target.host.name}.`,
     );
   }
   const selected =

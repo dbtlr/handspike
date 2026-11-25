@@ -78,7 +78,7 @@ export const gitPlanner: Planner = {
           provider: 'git',
           action: now === undefined ? 'install' : 'update',
           item: key,
-          detail: 'uses an op:// secret; secret delivery arrives in phase 7',
+          detail: 'uses an op:// secret; handspike cannot deliver that secret yet',
         });
         continue;
       }

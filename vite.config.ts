@@ -45,7 +45,7 @@ const HANDSPIKE_APP_RELAXED = {
   // Key order decides the order of rendered files, layer merges, and state JSON, and the
   // autofix reordered it, which changed test results.
   'eslint/sort-keys': 'off',
-  // The app is a Node CLI. Its fs, path, and process modules are the platform.
+  // The app is a Node.js CLI. Its fs, path, and process modules are the platform.
   'import/no-nodejs-modules': 'off',
   // Synchronous fs calls are part of the code as it stands; moving them to async is a rewrite.
   'node/no-sync': 'off',

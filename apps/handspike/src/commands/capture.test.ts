@@ -66,5 +66,7 @@ test('capture of another host explains that remote capture is not built yet', as
     env: { HOME: mkdtempSync(join(tmpdir(), 'h-')) },
   });
   expect(await handspike.run({ process: mock })).toBe(1);
-  expect(mock.stderr.text).toContain('Remote capture over SSH arrives in phase 7');
+  expect(mock.stderr.text).toContain(
+    'box is not this Node. Handspike captures only the Node it runs on for now; run handspike capture on box.',
+  );
 });
