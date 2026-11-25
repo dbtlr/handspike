@@ -32,7 +32,7 @@ export const applyHost: ActionHandler<typeof applyCommand> = async (context) => 
   const target = await targetHost(fleet, options.host, host.home);
   if (!target.local) {
     return out.fatal(
-      `${target.host.name} is not this machine. Remote apply over SSH arrives in phase 7.`,
+      `${target.host.name} is not this Node. Handspike applies only on the Node it runs on for now; run handspike apply on ${target.host.name}.`,
     );
   }
   // A fresh context per capture, so the capture after apply does not reuse reads from before it.

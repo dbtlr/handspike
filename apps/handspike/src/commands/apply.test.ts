@@ -61,3 +61,18 @@ test('apply off a terminal without --yes changes nothing', async () => {
   expect(mock.stderr.text).toContain('--yes');
   expect(readFileSync(join(home, '.zshrc'), 'utf8')).toBe('old\n');
 });
+
+test('apply to another host explains that remote apply is not built yet', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
+  mkdirSync(join(repo, 'fleet', 'hosts'), { recursive: true });
+  writeFileSync(join(repo, 'fleet', 'hosts', 'box.yaml'), 'name: box\nos: debian\nssh: me@box\n');
+  const mock = mockProcess({
+    argv: ['apply', '--host', 'box', '--yes'],
+    cwd: repo,
+    env: { HOME: mkdtempSync(join(tmpdir(), 'h-')) },
+  });
+  expect(await handspike.run({ process: mock })).toBe(1);
+  expect(mock.stderr.text).toContain(
+    'box is not this Node. Handspike applies only on the Node it runs on for now; run handspike apply on box.',
+  );
+});

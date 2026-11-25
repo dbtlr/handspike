@@ -83,7 +83,7 @@ function planSection(
         provider,
         action,
         item: key,
-        detail: `${label} uses an op:// secret; secret delivery arrives in phase 7`,
+        detail: `${label} uses an op:// secret; handspike cannot deliver that secret yet`,
       });
       continue;
     }
@@ -194,7 +194,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
             provider,
             action,
             item,
-            detail: 'uses an op:// secret; secret delivery arrives in phase 7',
+            detail: 'uses an op:// secret; handspike cannot deliver that secret yet',
           });
           continue;
         }

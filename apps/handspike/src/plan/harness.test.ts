@@ -362,7 +362,7 @@ test('grok and agy add MCP servers with their own flags; OpenCode servers merge 
       set: [{ key: ['mcp', 'servers', 'db'], value: { type: 'local', command: ['db-mcp', '-y'] } }],
     },
     ['grok', 'mcp', 'add', '--scope', 'user', '--env', 'MODE=ro', 'db', '--', 'db-mcp', '-y'],
-    'MCP server uses an op:// secret; secret delivery arrives in phase 7',
+    'MCP server uses an op:// secret; handspike cannot deliver that secret yet',
     ['grok', 'mcp', 'add', '--scope', 'user', 'docs', 'https://d/mcp'],
     ['agy', 'mcp', 'add', '--env', 'MODE=ro', 'db', '--', 'db-mcp', '-y'],
     ['agy', 'mcp', 'add', '--header', 'X-Key: k', 'docs', 'https://d/mcp'],

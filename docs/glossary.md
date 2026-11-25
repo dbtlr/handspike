@@ -16,7 +16,7 @@ The one controlling Node of a fleet, and the service it runs. It holds the Fleet
 _Avoid_: Center, controller, master, server
 
 **Node**:
-A machine that runs an Agent, through which handspike manages it. The Hub's machine is also a Node.
+A machine that runs an Agent, through which handspike manages it. The Hub's machine is also a Node. Write the JavaScript runtime as Node.js, so that Node means only a managed machine.
 _Avoid_: System, host, machine, box
 
 **Satellite**:
