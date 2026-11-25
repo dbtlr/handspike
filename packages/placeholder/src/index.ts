@@ -5,3 +5,7 @@
 export function greet(name: string): string {
   return `Hello, ${name}.`;
 }
+
+export function probe(): void {
+  debugger;
+}
