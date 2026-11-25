@@ -2,7 +2,7 @@
 
 ## Development
 
-Install [mise](https://mise.jdx.dev), then:
+Install [mise](https://mise.jdx.dev) and activate it in your shell, so that the pinned Bun and Node are on your `PATH`. Then:
 
 ```sh
 mise install     # the pinned Bun and Node
