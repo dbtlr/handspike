@@ -9,6 +9,8 @@
     "dist",
     "coverage",
     ".git",
-    ".scratch"
+    ".scratch",
+    ".claude",
+    ".codex"
   ]
 }
