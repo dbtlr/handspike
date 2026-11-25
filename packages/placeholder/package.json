@@ -1,0 +1,15 @@
+{
+  "name": "@handspike/placeholder",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vp test"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  }
+}

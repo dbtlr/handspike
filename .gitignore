@@ -1,0 +1,9 @@
+.scratch/
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.local
+.claude/settings.local.json
