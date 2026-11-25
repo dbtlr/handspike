@@ -1,5 +1,3 @@
-import { expect, test } from 'bun:test';
-/// <reference types="bun" />
 import {
   existsSync,
   mkdirSync,
@@ -12,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { mockProcess } from '@loomcli/testing';
+import { expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 

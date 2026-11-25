@@ -1,8 +1,8 @@
-import { expect, test } from 'bun:test';
-/// <reference types="bun" />
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
 
 import type { Host } from '../fleet/schema.js';
 import { compose, layerNames, mergeValue } from './compose.js';

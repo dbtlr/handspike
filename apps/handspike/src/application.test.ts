@@ -1,7 +1,5 @@
-/// <reference types="bun" />
-import { test } from 'bun:test';
-
 import { assertAssembles } from '@loomcli/testing';
+import { test } from 'vite-plus/test';
 
 import { handspike } from './application.js';
 

@@ -1,8 +1,8 @@
-import { expect, test } from 'bun:test';
-/// <reference types="bun" />
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
 
 import { mergeOperations } from '../apply/ops.js';
 import { sha256 } from '../capture/files.js';
@@ -381,7 +381,7 @@ test('files: copies keep their bytes, .toml.yaml data merges across layers, and 
   ]);
   expect(changes[0]?.file?.after).toBe('copied: true\n');
   const starship = changes[1]?.file?.after ?? '';
-  expect(starship).toStartWith('# Managed by handspike.');
+  expect(starship).toMatch(/^# Managed by handspike\./);
   expect(starship).toContain('accent = "#b16286"');
   expect(starship).toContain('fg = "#fbf1c7"');
 });

@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "vp test"
+    "test": "bun --bun vp test"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

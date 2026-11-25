@@ -1,5 +1,4 @@
-/// <reference types="bun" />
-import { expect, test } from 'bun:test';
+import { expect, test } from 'vite-plus/test';
 
 import { planSteps, WorkspaceConflictError } from './steps.js';
 import type { NewWorkspace, Observed } from './steps.js';

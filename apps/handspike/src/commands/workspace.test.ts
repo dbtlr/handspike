@@ -1,11 +1,10 @@
-import { expect, test } from 'bun:test';
-/// <reference types="bun" />
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { mockProcess } from '@loomcli/testing';
 import type { ProgramCall } from '@loomcli/testing';
+import { expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 
@@ -466,7 +465,8 @@ test('a repo from an owner repositories.yaml does not declare is declared untrus
       programs: cloning([]),
     });
     expect(await handspike.run({ process: mock })).toBe(0);
-    expect(readFileSync(join(repo, 'layers', 'base', 'workspaces.yaml'), 'utf8')).toEndWith(entry);
+    const workspaces = readFileSync(join(repo, 'layers', 'base', 'workspaces.yaml'), 'utf8');
+    expect(workspaces.slice(-entry.length)).toBe(entry);
   }
 });
 
@@ -482,9 +482,9 @@ test('add adopts a folder already cloned from the repo: it declares the folder o
     programs: cloning(calls, { [dir]: 'git@github.com:user/fleet.git' }),
   });
   expect(await handspike.run({ process: mock })).toBe(0);
-  expect(readFileSync(join(repo, 'layers', 'base', 'workspaces.yaml'), 'utf8')).toEndWith(
-    '  - { name: fleet, remote: git@github.com:user/fleet.git }\n',
-  );
+  const entry = '  - { name: fleet, remote: git@github.com:user/fleet.git }\n';
+  const workspaces = readFileSync(join(repo, 'layers', 'base', 'workspaces.yaml'), 'utf8');
+  expect(workspaces.slice(-entry.length)).toBe(entry);
   expect(calls.filter((c) => c.args[0] === 'clone')).toEqual([]);
 });
 

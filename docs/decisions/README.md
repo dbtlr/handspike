@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 onward restate the decisions of `hq` that still bind the code copied into `apps/handspike`. That code enforces them, so they are `accepted`.
+Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied into `apps/handspike`. That code enforces them, so they are `accepted`. Records 0030 onward are decisions made while building handspike.
 
 | Status | How it binds |
 |---|---|
@@ -48,12 +48,13 @@ Records 0017 onward restate the decisions of `hq` that still bind the code copie
 | [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md) | Handspike marks the skills it installs and removes them once undeclared | accepted |
 | [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md) | Capture redacts credentials and keeps a fingerprint | accepted |
 | [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md) | Shell startup files are built from ordered fragments | accepted |
+| [0030](0030-tests-run-on-vitest-on-the-bun-runtime.md) | Tests run on Vitest, on the Bun runtime | accepted |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
-- A **restated record** (0017 onward) describes a rule the copied code in `apps/handspike` follows today. It binds every change made to that code now.
+- A **restated record** (0017 to 0029) describes a rule the copied code in `apps/handspike` follows today. It binds every change made to that code now.
 - A **founding record** (0001 to 0016) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
