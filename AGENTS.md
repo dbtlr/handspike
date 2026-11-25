@@ -34,6 +34,7 @@ A package is a directory under `apps/`, `packages/`, or `extensions/` with a `pa
 
 - A `tsconfig.json` that extends the base and sets no `include`, so that it covers the package's TypeScript files wherever they sit in it.
 - A `test` script that runs `bun --bun vp test`, and at least one test. `bun run test` runs only the packages that have the script, so the tests of a package without it never run. `vp test` fails when it finds no test file.
+- A `src/runtime.test.ts` that checks the tests run on Bun, copied from an existing package. Vitest reads each package's own configuration, so no shared setup can check this for every package.
 
 A TypeScript file that no `tsconfig.json` covers is still type-checked, but with the compiler's default options, not the base's strict ones. A `tsconfig.json` skips every file and folder whose name starts with a dot, so keep TypeScript out of those. The one exception is a dot-folder at the repository root, such as `.github/`, which the root `tsconfig.json` names. `apps/`, `packages/`, and `extensions/` hold only packages: a TypeScript file directly in one of them is not covered.
 

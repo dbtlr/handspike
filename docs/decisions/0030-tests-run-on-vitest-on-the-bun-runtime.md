@@ -27,5 +27,5 @@ The `--bun` flag makes Bun run `vp` and Vitest's workers in place of Node, so te
 ## Consequences
 
 - vite-plus supports Bun as a package manager, not as the runtime for `vp`. A vite-plus or Vitest upgrade can break tests on Bun without notice upstream. `bun run verify` is the alarm. Switching Vitest's pool between `forks` and `threads` is the first thing to try.
-- `packages/placeholder/src/runtime.test.ts` loads `bun:sqlite`, so it fails when that package's `test` script runs Vitest on Node. It guards one package's script, not every package's.
+- Every package has a `src/runtime.test.ts` that fails when its `test` script runs Vitest on Node, so dropping `bun --bun` fails `bun run verify`.
 - Bun-only matchers, such as `toStartWith` and `toEndWith`, are not available.

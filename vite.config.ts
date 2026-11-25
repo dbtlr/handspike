@@ -110,12 +110,6 @@ export default defineConfig({
           'unicorn/max-nested-calls': 'off',
         },
       },
-      {
-        // The app's tests run on `bun test`, whose types make `expect(...).rejects` a non-promise,
-        // so awaiting it looks wrong to the linter.
-        files: ['apps/handspike/**/*.test.ts'],
-        rules: { 'typescript/await-thenable': 'off' },
-      },
     ],
     // Every package runs on Bun, so the `node` plugin applies everywhere.
     plugins: ['typescript', 'import', 'eslint', 'unicorn', 'oxc', 'promise', 'node'],
