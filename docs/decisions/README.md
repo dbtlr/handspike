@@ -6,7 +6,7 @@ description: Index of handspike's architecture decision records, with the status
 
 Each record states one decision, why it was made, and what it rules out.
 
-Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0012 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
+Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0013 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
 | Status | How it binds |
 |---|---|
@@ -29,3 +29,4 @@ Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the 
 | [0010](0010-pairing-establishes-trust-including-ssh.md) | Pairing establishes trust, including SSH | proposed |
 | [0011](0011-the-hub-polls-for-pull-requests.md) | The pull-request route is optional, and the Hub polls for it | proposed |
 | [0012](0012-handspike-changes-systems-and-heimdall-watches-them.md) | Handspike changes Systems; Heimdall watches them | proposed |
+| [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) | Handspike holds only what it wrote in a file another program also writes | proposed |

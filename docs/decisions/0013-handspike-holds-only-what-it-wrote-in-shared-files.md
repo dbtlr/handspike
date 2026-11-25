@@ -1,0 +1,49 @@
+---
+type: adr
+title: "ADR-0013 - Handspike holds only what it wrote in a file another program also writes"
+description: "In a settings file or shell startup file that another program also writes, handspike manages only its own entries, records what it wrote, and never asserts that something is absent."
+status: proposed
+created: 2026-11-24
+modified: 2026-11-24
+---
+# ADR-0013 - Handspike holds only what it wrote in a file another program also writes
+
+## Context
+
+Some files have more than one writer. A harness rewrites its own settings file during normal use. Installers and other tools append lines to shell startup files. `hq` set each declared settings key and left sibling keys alone, which had four gaps: a list was replaced whole, so entries another writer added were lost; every declared key was reset on each apply, so a change made inside the harness was reverted; a key that stopped being declared was never removed, because nothing recorded what had been written; and a rewritten file lost its comments. `hq` owned shell startup files entirely, so a line another tool appended was lost at the next apply.
+
+Clients apply on a schedule ([ADR-0001](0001-one-hub-and-a-client-on-every-system.md)), which would turn each of these into a recurring fight with the other writer.
+
+## Decision
+
+In a file another program also writes, handspike holds only what it wrote.
+
+**Settings files.** Each declared setting states how handspike holds it.
+
+| Hold | Meaning |
+|---|---|
+| Enforce | Handspike sets the value and resets it when it changes. |
+| Default | Handspike sets the value only when it is absent. A later change is kept and reported. |
+| Contain | For a list or a map: handspike makes sure its own entries are present and leaves every other entry alone. |
+
+The Client records what it wrote. For any setting, handspike knows one of three things: it added it, it expects it to have a certain value, or it needs to remove something it added. Removing a declaration removes what handspike wrote for it.
+
+Handspike never asserts that a key does not exist. It removes only what it added.
+
+What another writer puts in the file is observed state: recorded, unmanaged, and available to manage later.
+
+Handspike edits a file in place and keeps its comments and formatting. Where a harness reads a separate layered settings file of its own, handspike uses that file for enforced values in place of patching. Whether a harness has one is checked per harness.
+
+**Shell startup files.** Handspike compiles a System's shell configuration into a file of its own, which it owns entirely. In the startup file itself, handspike holds one marked section that loads the compiled file, and leaves the rest of the startup file alone.
+
+## Considered options
+
+- **Enforce every declared key.** Simple, and it fights the harness and its user over every key on every scheduled apply.
+- **Declaring that a key must be absent.** Handspike cannot tell a key it should remove from one another writer legitimately added, so it would delete other writers' entries.
+- **Owning the whole shell startup file.** Exact and predictable, and it deletes whatever another tool appended.
+
+## Consequences
+
+- A value held as a default can differ between Systems without being drift.
+- The record of what handspike wrote is part of a System's state ([ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md)). Losing it means handspike can no longer tell its entries from another writer's.
+- Other content in a shell startup file can run before or after handspike's section, so its position matters.
