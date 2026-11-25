@@ -1,0 +1,93 @@
+import { join } from 'node:path';
+
+import { parse } from 'smol-toml';
+
+import { captureFile, readText, tilde } from '../capture/files.js';
+import { redactValue } from '../capture/redact.js';
+import {
+  asObject,
+  captureSkills,
+  flagPairs,
+  isObject,
+  pluginsNotSupported,
+  versionOf,
+} from './adapter.js';
+import type { HarnessAdapter } from './adapter.js';
+
+/**
+ * Grok Build (xai-org/grok-build), the `grok` CLI. ~/.grok/config.toml holds settings and MCP
+ * servers, and grok writes it too (`/settings`, `grok mcp add`). Every `*.md` in ~/.grok/rules/
+ * is a global rule, so handspike owns one file there.
+ */
+export const grok: HarnessAdapter = {
+  name: 'grok',
+  label: 'Grok Build',
+  settingsFile: '~/.grok/config.toml',
+  settingsFormat: 'toml',
+  ownSkillsDir: '~/.grok/skills',
+  cli: {
+    program: 'grok',
+    ...pluginsNotSupported('Grok Build'),
+    // Declared as config.toml records a server: { command, args, env } or { url, headers, transport? }.
+    addMcp(name, declared) {
+      if (!isObject(declared)) {
+        return { error: `MCP server ${name} must be an object` };
+      }
+      if (typeof declared.url === 'string') {
+        const transport =
+          typeof declared.transport === 'string' ? ['--transport', declared.transport] : [];
+        return [
+          'mcp',
+          'add',
+          '--scope',
+          'user',
+          ...transport,
+          ...flagPairs('--header', declared.headers, ': '),
+          name,
+          declared.url,
+        ];
+      }
+      if (typeof declared.command !== 'string') {
+        return { error: `MCP server ${name} needs a command or a url` };
+      }
+      const args = Array.isArray(declared.args) ? declared.args.map(String) : [];
+      return [
+        'mcp',
+        'add',
+        '--scope',
+        'user',
+        ...flagPairs('--env', declared.env),
+        name,
+        '--',
+        declared.command,
+        ...args,
+      ];
+    },
+    removeMcp: (name) => ['mcp', 'remove', '--scope', 'user', name],
+  },
+  // mise's `grok` is xAI's prebuilt release; `latest` keeps it current (ADR-0010).
+  install: { via: 'mise', tool: 'grok' },
+  skillsAgent: 'grok',
+  instructionsPath: '~/.grok/rules/AGENTS.md',
+  isAppManaged: () => false,
+  needsInstall: (observed) => observed?.version == null,
+  home: (ctx) => join(ctx.home, '.grok'),
+  async capture(ctx) {
+    const root = join(ctx.home, '.grok');
+    const configFile = join(root, 'config.toml');
+    const text = await readText(configFile);
+    const config = asObject(redactValue(text === undefined ? {} : parse(text)));
+    // Plugins and marketplaces stay settings until handspike drives them.
+    const { mcp_servers: mcpServers, ...settings } = config;
+    return {
+      version: await versionOf(ctx, 'grok'),
+      settings: { path: tilde(ctx.home, configFile), exists: text !== undefined, values: settings },
+      instructions: await captureFile(ctx.home, join(root, 'rules', 'AGENTS.md')),
+      skills: await captureSkills(ctx, join(root, 'skills')),
+      marketplaces: {},
+      plugins: {},
+      mcpServers: asObject(mcpServers),
+      extras: {},
+    };
+  },
+};

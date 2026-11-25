@@ -1,0 +1,426 @@
+import { expect, test } from 'bun:test';
+/// <reference types="bun" />
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+import { skillHash } from '../agents/content.js';
+import { mergeOperations } from '../apply/ops.js';
+import type { CaptureOutcome } from '../capture/types.js';
+import type { Host } from '../fleet/schema.js';
+import { compose } from '../layers/compose.js';
+import { plan } from './index.js';
+
+const host: Host = {
+  name: 'mac',
+  os: 'darwin',
+  roles: [],
+  access: 'admin',
+  lifecycle: 'long-lived',
+  harnesses: ['claude', 'codex'],
+  tags: [],
+};
+
+function repo(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'handspike-harness-'));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+
+const harness = (
+  provider: string,
+  over: Record<string, unknown> = {},
+): [string, CaptureOutcome] => [
+  provider,
+  {
+    provider,
+    status: 'captured',
+    summary: '',
+    data: {
+      version: '1.0',
+      settings: { values: {} },
+      instructions: { exists: false, path: '' },
+      skills: [],
+      marketplaces: {},
+      plugins: {},
+      mcpServers: {},
+      extras: { cliOnPath: true },
+      ...over,
+    },
+  },
+];
+
+test('Claude Code is installed with its native installer when it is missing', async () => {
+  const changes = await plan(await compose(repo({}), host), new Map(), ['harness.claude']);
+  expect(changes[0]?.op).toEqual({
+    kind: 'install-script',
+    tool: 'claude',
+    command: 'curl -fsSL https://claude.ai/install.sh | bash',
+  });
+});
+
+test('declared marketplaces, plugins, and MCP servers become harness CLI runs, marketplaces first', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/harnesses/claude/plugins.yaml':
+        'marketplaces:\n  m: { source: github, repo: o/m }\nplugins:\n  "p@m": {}\n',
+      'layers/base/harnesses/claude/mcp.yaml': 'db: { command: db-mcp, args: [--ro] }\n',
+      'layers/base/harnesses/codex/mcp.yaml':
+        'db: { command: db-mcp, args: [--ro], env: { MODE: ro } }\nweb: { url: https://x/mcp }\n',
+    }),
+    host,
+  );
+  const changes = await plan(
+    composed,
+    new Map([harness('harness.claude'), harness('harness.codex')]),
+    ['harness.claude', 'harness.codex'],
+  );
+  expect(
+    changes.map((c) =>
+      c.op?.kind === 'harness-cli' ? [c.op.program, ...c.op.launcher, ...c.op.args] : c.op?.kind,
+    ),
+  ).toEqual([
+    ['claude', 'plugin', 'marketplace', 'add', 'o/m', '--scope', 'user'],
+    ['claude', 'plugin', 'install', 'p@m', '--scope', 'user'],
+    ['claude', 'mcp', 'add-json', 'db', '{"command":"db-mcp","args":["--ro"]}', '--scope', 'user'],
+    ['codex', 'mise', 'exec', '--', 'mcp', 'add', 'db', '--env', 'MODE=ro', '--', 'db-mcp', '--ro'],
+    ['codex', 'mise', 'exec', '--', 'mcp', 'add', 'web', '--url', 'https://x/mcp'],
+  ]);
+});
+
+test('an MCP server matches when its declared keys match, whatever the harness added', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/harnesses/claude/mcp.yaml': 'db: { command: db-mcp }\n' }),
+    host,
+  );
+  const observations = new Map([
+    harness('harness.claude', {
+      mcpServers: { db: { type: 'stdio', command: 'db-mcp', args: [], env: {} } },
+    }),
+  ]);
+  expect(await plan(composed, observations, ['harness.claude'])).toEqual([]);
+});
+
+test('a changed MCP server is removed, then added as declared', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/harnesses/claude/mcp.yaml': 'db: { command: db-mcp }\n' }),
+    host,
+  );
+  const observations = new Map([
+    harness('harness.claude', { mcpServers: { db: { command: 'old' } } }),
+  ]);
+  const changes = await plan(composed, observations, ['harness.claude']);
+  expect(
+    changes.map((c) => (c.op?.kind === 'harness-cli' ? c.op.args.slice(0, 2).join(' ') : '')),
+  ).toEqual(['mcp remove', 'mcp add-json']);
+});
+
+test('settings with an op:// secret are planned but not applied yet', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/harnesses/claude/settings.yaml':
+        'env:\n  TOKEN: op://Private/x/token\n  MODE: fast\n',
+    }),
+    host,
+  );
+  const changes = await plan(composed, new Map([harness('harness.claude')]), ['harness.claude']);
+  expect(changes.map((c) => [c.item, c.op?.kind ?? null])).toEqual([
+    ['settings.env.TOKEN', null],
+    ['settings.env.MODE', 'merge-settings'],
+  ]);
+});
+
+test('rules compile into each harness instructions file and skills install into its folder, by target', async () => {
+  const composed = await compose(
+    repo({
+      'agents/rules/00-head.md': '---\norder: 0\n---\n# Head\n',
+      'agents/rules/50-claude.md':
+        '---\norder: 50\ntargets:\n  harnesses: [claude-code]\n---\nClaude only.\n',
+      'agents/rules/20-runner.md':
+        '---\norder: 20\ntargets:\n  tags: [agent-runner]\n---\nRunners only.\n',
+      'agents/skills/deploy/SKILL.md': '---\nname: deploy\n---\n',
+      'agents/skills/shape/SKILL.md': '---\ntargets:\n  tags: [agent-runner]\nname: shape\n---\n',
+    }),
+    { ...host, tags: ['agent-runner'] },
+  );
+  const changes = await plan(
+    composed,
+    new Map([harness('harness.claude'), harness('harness.codex')]),
+    ['harness.claude', 'harness.codex'],
+  );
+  expect(changes.map((c) => [c.provider, c.item, c.op?.kind])).toEqual([
+    ['harness.claude', '~/.claude/CLAUDE.md', 'write-file'],
+    ['harness.claude', 'skill deploy', 'install-skill'],
+    ['harness.claude', 'skill shape', 'install-skill'],
+    ['harness.codex', '~/.codex/AGENTS.md', 'write-file'],
+    ['harness.codex', 'skill deploy', 'install-skill'],
+    ['harness.codex', 'skill shape', 'install-skill'],
+  ]);
+  expect(changes[0]?.file?.after).toBe('# Head\n\nRunners only.\n\nClaude only.\n');
+  expect(changes[3]?.file?.after).toBe('# Head\n\nRunners only.\n');
+  const shape = changes[5]?.op;
+  expect(
+    shape?.kind === 'install-skill'
+      ? [shape.dir, Buffer.from(shape.files['SKILL.md'] ?? '', 'base64').toString()]
+      : [],
+  ).toEqual(['~/.codex/skills/shape', '---\nname: shape\n---\n']);
+
+  const untagged = await compose(
+    repo({ 'agents/skills/shape/SKILL.md': '---\ntargets:\n  tags: [agent-runner]\n---\n' }),
+    host,
+  );
+  expect(await plan(untagged, new Map([harness('harness.claude')]), ['harness.claude'])).toEqual(
+    [],
+  );
+});
+
+test('an installed repo skill matches when its folder holds the rendered files', async () => {
+  const composed = await compose(
+    repo({ 'agents/skills/shape/SKILL.md': '---\ntargets:\n  harnesses: [claude]\n---\nbody\n' }),
+    host,
+  );
+  const skill = composed.agents.skills[0];
+  const installed = {
+    name: 'shape',
+    path: '~/.claude/skills/shape',
+    linkTo: null,
+    sha256: skill ? skillHash(skill) : '',
+    description: null,
+    managed: true,
+  };
+  expect(
+    await plan(composed, new Map([harness('harness.claude', { skills: [installed] })]), [
+      'harness.claude',
+    ]),
+  ).toEqual([]);
+
+  // The same files without handspike's marker are reinstalled once, so a later removal can recognize the folder.
+  const unmarked = await plan(
+    composed,
+    new Map([harness('harness.claude', { skills: [{ ...installed, managed: false }] })]),
+    ['harness.claude'],
+  );
+  expect(unmarked.map((c) => [c.action, c.item, c.op?.kind])).toEqual([
+    ['update', 'skill shape', 'install-skill'],
+  ]);
+});
+
+test('a skill handspike installed that agents/skills no longer gives this harness is removed; an unmarked one is left unmanaged', async () => {
+  const composed = await compose(
+    repo({ 'agents/skills/codex-only/SKILL.md': '---\ntargets:\n  harnesses: [codex]\n---\n' }),
+    host,
+  );
+  const skill = (name: string, managed: boolean) => ({
+    name,
+    path: `~/.claude/skills/${name}`,
+    linkTo: null,
+    sha256: 'x',
+    description: null,
+    managed,
+  });
+  const skills = [skill('deleted', true), skill('codex-only', true), skill('by-hand', false)];
+  const changes = await plan(composed, new Map([harness('harness.claude', { skills })]), [
+    'harness.claude',
+  ]);
+  expect(changes.map((c) => [c.action, c.item, c.op])).toEqual([
+    [
+      'remove',
+      'skill deleted',
+      { kind: 'remove-skill', name: 'deleted', dir: '~/.claude/skills/deleted' },
+    ],
+    [
+      'remove',
+      'skill codex-only',
+      { kind: 'remove-skill', name: 'codex-only', dir: '~/.claude/skills/codex-only' },
+    ],
+    ['unmanaged', 'skill by-hand', undefined],
+  ]);
+});
+
+test('a repo skill replaces a skills CLI copy of the same name, removed once before either harness installs', async () => {
+  const composed = await compose(
+    repo({ 'agents/skills/grilling/SKILL.md': '---\nname: grilling\n---\nmine\n' }),
+    host,
+  );
+  const cliCopy = {
+    name: 'grilling',
+    path: '~/.claude/skills/grilling',
+    linkTo: '~/.agents/skills/grilling',
+    sha256: 'x',
+    description: null,
+  };
+  const observations = new Map<string, CaptureOutcome>([
+    [
+      'skills',
+      {
+        provider: 'skills',
+        status: 'captured',
+        summary: '',
+        data: { installed: { grilling: { source: 'o/skills' } } },
+      },
+    ],
+    harness('harness.claude', { skills: [cliCopy] }),
+    harness('harness.codex', {
+      skills: [{ ...cliCopy, path: '~/.agents/skills/grilling', linkTo: null }],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['skills', 'harness.claude', 'harness.codex']);
+  expect(changes.map((c) => [c.provider, c.action, c.op?.kind])).toEqual([
+    ['harness.claude', 'convert', 'skills-remove'],
+    ['harness.claude', 'update', 'install-skill'],
+    ['harness.codex', 'convert', 'skills-remove'],
+    ['harness.codex', 'install', 'install-skill'],
+  ]);
+  expect(
+    mergeOperations(changes.flatMap((c) => (c.op ? [c.op] : []))).map((op) => op.kind),
+  ).toEqual(['skills-remove', 'install-skill', 'install-skill']);
+});
+
+test('a layer that still holds a skill or an instructions file is rejected', async () => {
+  await expect(
+    compose(repo({ 'layers/base/harnesses/skills/x/SKILL.md': '' }), host),
+  ).rejects.toThrow();
+  await expect(
+    compose(repo({ 'layers/base/harnesses/claude/CLAUDE.md': '' }), host),
+  ).rejects.toThrow();
+});
+
+test('upstream skill updates are planned as skills update', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/skills.yaml': 'install:\n  - { name: grilling, source: a/b }\n' }),
+    host,
+  );
+  const observations = new Map<string, CaptureOutcome>([
+    [
+      'skills',
+      {
+        provider: 'skills',
+        status: 'captured',
+        summary: '',
+        data: { installed: { grilling: { source: 'a/b' } }, updates: true },
+      },
+    ],
+    ...['harness.claude', 'harness.codex'].map((p) =>
+      harness(p, {
+        skills: [{ name: 'grilling', path: '', linkTo: null, sha256: 'h', description: null }],
+      }),
+    ),
+  ]);
+  const changes = await plan(composed, observations, ['skills']);
+  expect(changes.map((c) => c.op)).toEqual([{ kind: 'skills-update' }]);
+});
+
+test('a rule can target roles, and an empty settings map the harness left behind is not unmanaged', async () => {
+  const composed = await compose(
+    repo({ 'agents/rules/a.md': '---\norder: 1\ntargets:\n  roles: [team]\n---\nTeam only.\n' }),
+    { ...host, roles: ['team'] },
+  );
+  const observations = new Map([
+    harness('harness.claude', { settings: { values: { enabledPlugins: {}, hooks: [] } } }),
+  ]);
+  const changes = await plan(composed, observations, ['harness.claude']);
+  expect(changes.map((c) => [c.action, c.item, c.file?.after])).toEqual([
+    ['install', '~/.claude/CLAUDE.md', 'Team only.\n'],
+  ]);
+  expect(
+    await plan(
+      await compose(
+        repo({ 'agents/rules/a.md': '---\norder: 1\ntargets:\n  roles: [team]\n---\nx\n' }),
+        host,
+      ),
+      new Map([harness('harness.claude')]),
+      ['harness.claude'],
+    ),
+  ).toEqual([]);
+});
+
+test('grok and agy add MCP servers with their own flags; OpenCode servers merge into opencode.json', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/harnesses/grok/mcp.yaml':
+        'db: { command: db-mcp, args: [-y], env: { MODE: ro } }\nweb: { url: https://x/mcp, headers: { Authorization: op://v/i/f } }\ndocs: { url: https://d/mcp }\n',
+      'layers/base/harnesses/antigravity/mcp.yaml':
+        'db: { command: db-mcp, args: [-y], env: { MODE: ro } }\ndocs: { serverUrl: https://d/mcp, headers: { X-Key: k } }\n',
+      'layers/base/harnesses/opencode/mcp.yaml': 'db: { type: local, command: [db-mcp, -y] }\n',
+    }),
+    { ...host, harnesses: ['opencode', 'grok', 'antigravity'] },
+  );
+  const providers = ['harness.opencode', 'harness.grok', 'harness.antigravity'];
+  const changes = await plan(composed, new Map(providers.map((p) => harness(p))), providers);
+  expect(
+    changes.map((c) =>
+      c.op?.kind === 'harness-cli' ? [c.op.program, ...c.op.args] : (c.op ?? c.detail),
+    ),
+  ).toEqual([
+    {
+      kind: 'merge-settings',
+      path: '~/.config/opencode/opencode.json',
+      format: 'json',
+      set: [{ key: ['mcp', 'servers', 'db'], value: { type: 'local', command: ['db-mcp', '-y'] } }],
+    },
+    ['grok', 'mcp', 'add', '--scope', 'user', '--env', 'MODE=ro', 'db', '--', 'db-mcp', '-y'],
+    'MCP server uses an op:// secret; secret delivery arrives in phase 7',
+    ['grok', 'mcp', 'add', '--scope', 'user', 'docs', 'https://d/mcp'],
+    ['agy', 'mcp', 'add', '--env', 'MODE=ro', 'db', '--', 'db-mcp', '-y'],
+    ['agy', 'mcp', 'add', '--header', 'X-Key: k', 'docs', 'https://d/mcp'],
+  ]);
+});
+
+test('a plugin declared for a harness whose plugins handspike does not drive is reported, not run', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/harnesses/grok/plugins.yaml': 'plugins:\n  deploy-tools: {}\n' }),
+    { ...host, harnesses: ['grok'] },
+  );
+  const changes = await plan(composed, new Map([harness('harness.grok')]), ['harness.grok']);
+  expect(changes.map((c) => [c.item, c.detail, c.op])).toEqual([
+    ['deploy-tools', 'handspike does not install Grok Build plugins yet', undefined],
+  ]);
+});
+
+test('a skills CLI skill installs only into the harnesses that do not have it yet', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/skills.yaml': 'install:\n  - { name: wfa, source: o/skills }\n' }),
+    { ...host, harnesses: ['claude', 'grok'] },
+  );
+  const skill = {
+    name: 'wfa',
+    path: '~/.claude/skills/wfa',
+    linkTo: '~/.agents/skills/wfa',
+    sha256: 'x',
+    description: null,
+  };
+  const observations = new Map([
+    [
+      'skills',
+      {
+        provider: 'skills',
+        status: 'captured',
+        summary: '',
+        data: { installed: { wfa: { source: 'o/skills' } } },
+      },
+    ] as [string, CaptureOutcome],
+    harness('harness.claude', { skills: [skill] }),
+    harness('harness.grok'),
+  ]);
+  const changes = await plan(composed, observations, ['skills']);
+  expect(changes.map((c) => [c.action, c.item, c.op])).toEqual([
+    ['install', 'wfa', { kind: 'skills-add', source: 'o/skills', skill: 'wfa', agents: ['grok'] }],
+  ]);
+});
+
+test('the settings Claude Code writes when handspike installs plugins are not unmanaged', async () => {
+  const composed = await compose(repo({}), host);
+  const values = {
+    enabledPlugins: { 'p@m': true },
+    extraKnownMarketplaces: { m: { source: { source: 'directory', path: '~/m' } } },
+  };
+  const changes = await plan(
+    composed,
+    new Map([harness('harness.claude', { settings: { values } })]),
+    ['harness.claude'],
+  );
+  expect(changes.filter((c) => c.action === 'unmanaged')).toEqual([]);
+});

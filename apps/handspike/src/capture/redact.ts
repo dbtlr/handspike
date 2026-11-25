@@ -1,0 +1,84 @@
+import { createHash } from 'node:crypto';
+
+/**
+ * Redaction for captured state (ADR-0005). A secret is replaced by a short fingerprint, so drift
+ * in the value is still visible while the value itself never reaches the repository.
+ */
+
+/** Key names whose values are treated as secrets. */
+const secretKey =
+  /(token|secret|passw(or)?d|api[_-]?key|apikey|authorization|credential|private[_-]?key|bearer|cookie|session[_-]?key)/i;
+
+/** Values that look like credentials whatever key holds them. */
+const secretValue = [
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g, // GitHub tokens
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g, // OpenAI / Anthropic style keys
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, // Slack
+  /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key ids
+  /\bops_[A-Za-z0-9_-]{20,}/g, // 1Password service account tokens
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWTs
+];
+
+export function fingerprint(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+export function redacted(value: string): string {
+  return `<redacted ${fingerprint(value)}>`;
+}
+
+/** An `op://` reference is a pointer, not a secret, so it stays readable. */
+const isReference = (value: string): boolean => value.startsWith('op://');
+
+export function redactString(value: string): string {
+  let out = value;
+  for (const pattern of secretValue) {
+    out = out.replace(pattern, (match) => redacted(match));
+  }
+  return out;
+}
+
+/** Redacts a parsed JSON or TOML value: secret-named keys lose their values, every string is scanned. */
+export function redactValue(value: unknown, key?: string): unknown {
+  if (typeof value === 'string') {
+    if (key !== undefined && secretKey.test(key) && value !== '' && !isReference(value)) {
+      return redacted(value);
+    }
+    return redactString(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, key));
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactValue(v, k)]));
+  }
+  return value;
+}
+
+/** `export NAME=value`, `NAME=value`, and `set -x NAME value` style assignments in shell text. */
+const assignment = /^(\s*(?:export\s+|declare\s+-x\s+)?)([A-Za-z_][A-Za-z0-9_]*)(=)(.*)$/;
+
+/** Redacts shell or env-file text line by line: secret-named assignments lose their values. */
+export function redactText(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      const match = assignment.exec(line);
+      if (match !== null) {
+        const [, lead, name, eq, rest] = match as unknown as [
+          string,
+          string,
+          string,
+          string,
+          string,
+        ];
+        const bare = rest.trim().replace(/^["']|["']$/g, '');
+        if (secretKey.test(name) && bare !== '' && !isReference(bare) && !bare.startsWith('$')) {
+          return `${lead}${name}${eq}${redacted(bare)}`;
+        }
+      }
+      return redactString(line);
+    })
+    .join('\n');
+}

@@ -1,0 +1,287 @@
+import { expect, test } from 'bun:test';
+/// <reference types="bun" />
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { capture } from '../capture/run.js';
+import type { CaptureContext, RunResult } from '../capture/types.js';
+import type { Host } from '../fleet/schema.js';
+import { harnessProvider, SKILL_MARKER } from '../harness/adapter.js';
+import type { CapturedSkill } from '../harness/adapter.js';
+import { claude } from '../harness/claude.js';
+import { codex } from '../harness/codex.js';
+import { opencode } from '../harness/opencode.js';
+import { brew } from './brew.js';
+import { files } from './files.js';
+import { git, parseGitConfig } from './git.js';
+import { shell } from './shell.js';
+import { workspaces } from './workspaces.js';
+
+type Programs = Record<string, (args: readonly string[]) => RunResult>;
+
+function context(
+  home: string,
+  programs: Programs = {},
+  harnesses: Host['harnesses'] = [],
+): CaptureContext {
+  const memos = new Map<string, Promise<unknown>>();
+  return {
+    host: {
+      name: 'box',
+      os: 'darwin',
+      roles: [],
+      access: 'admin',
+      lifecycle: 'long-lived',
+      harnesses,
+      tags: [],
+    },
+    home,
+    env: { SHELL: '/bin/zsh' },
+    workspaceRoot: '~/workspaces',
+    files: [],
+    run: async (command, args) => programs[command]?.(args),
+    memo: <T>(key: string, read: () => Promise<T>) => {
+      if (!memos.has(key)) {
+        memos.set(key, read());
+      }
+      return memos.get(key) as Promise<T>;
+    },
+  };
+}
+
+const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' });
+const home = () => mkdtempSync(join(tmpdir(), 'handspike-home-'));
+
+test('shell records present startup files, redacted, and lists the missing ones', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'export NPM_TOKEN=abc123\n');
+  const [outcome] = await capture([shell], context(dir));
+  expect(outcome).toMatchObject({ status: 'captured', summary: '1 startup files (.zshrc)' });
+  const data = (
+    outcome as { data: { files: { path: string; content: string }[]; missing: string[] } }
+  ).data;
+  expect(data.files[0]?.path).toBe('~/.zshrc');
+  expect(data.files[0]?.content).not.toContain('abc123');
+  expect(data.missing).toContain('~/.bashrc');
+});
+
+test('brew separates requested formulae from dependencies', async () => {
+  const info = {
+    formulae: [
+      {
+        name: 'gh',
+        full_name: 'gh',
+        tap: 'homebrew/core',
+        installed: [{ version: '2.0', installed_on_request: true }],
+      },
+      {
+        name: 'pcre',
+        full_name: 'pcre',
+        tap: 'homebrew/core',
+        installed: [{ version: '8', installed_on_request: false }],
+      },
+    ],
+    casks: [{ token: 'ghostty', full_token: 'ghostty', tap: 'homebrew/cask', installed: '1.4' }],
+  };
+  const [outcome] = await capture(
+    [brew],
+    context(home(), {
+      brew: (args) =>
+        args[0] === 'info'
+          ? ok(JSON.stringify(info))
+          : args[0] === '--prefix'
+            ? ok('/opt/homebrew\n')
+            : ok(''),
+    }),
+  );
+  expect(outcome).toMatchObject({
+    status: 'captured',
+    data: {
+      formulae: [{ name: 'gh', version: '2.0' }],
+      dependencies: ['pcre'],
+      casks: [{ name: 'ghostty', version: '1.4' }],
+    },
+  });
+});
+
+test('brew reports absent when Homebrew is not installed', async () => {
+  const [outcome] = await capture([brew], context(home()));
+  expect(outcome).toMatchObject({ status: 'absent' });
+});
+
+test('claude records settings, skills, and user MCP servers, redacted and home-relative', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.claude', 'skills', 'deploy'), { recursive: true });
+  writeFileSync(join(dir, '.claude', 'settings.json'), JSON.stringify({ theme: 'dark' }));
+  writeFileSync(
+    join(dir, '.claude', 'skills', 'deploy', 'SKILL.md'),
+    '---\nname: deploy\ndescription: Ship it.\n---\n',
+  );
+  writeFileSync(
+    join(dir, '.claude.json'),
+    JSON.stringify({
+      oauthAccount: { email: 'x' },
+      mcpServers: { db: { command: join(dir, 'bin', 'db'), env: { DB_TOKEN: 's3cret' } } },
+    }),
+  );
+  const [outcome] = await capture(
+    [harnessProvider(claude)],
+    context(dir, { claude: () => ok('2.1.0 (Claude Code)\n') }, ['claude']),
+  );
+  expect(outcome).toMatchObject({
+    status: 'captured',
+    summary: '2.1.0 (Claude Code), 1 skills, 0 plugins, 1 MCP servers',
+    data: {
+      settings: { values: { theme: 'dark' } },
+      skills: [{ name: 'deploy', description: 'Ship it.' }],
+      mcpServers: { db: { command: '~/bin/db' } },
+    },
+  });
+  const text = JSON.stringify(outcome);
+  expect(text).not.toContain('s3cret');
+  expect(text).not.toContain('oauthAccount');
+});
+
+test('capture marks the skill folders handspike installed, and hashes them without the marker', async () => {
+  const dir = home();
+  for (const name of ['by-handspike', 'by-hand']) {
+    mkdirSync(join(dir, '.claude', 'skills', name), { recursive: true });
+    writeFileSync(join(dir, '.claude', 'skills', name, 'SKILL.md'), 'same\n');
+  }
+  writeFileSync(
+    join(dir, '.claude', 'skills', 'by-handspike', SKILL_MARKER),
+    'installed by handspike\n',
+  );
+  const [outcome] = await capture(
+    [harnessProvider(claude)],
+    context(dir, { claude: () => ok('2.1.0 (Claude Code)\n') }, ['claude']),
+  );
+  const skills =
+    outcome?.status === 'captured' ? (outcome.data as { skills: CapturedSkill[] }).skills : [];
+  expect(skills.map((s) => [s.name, s.managed])).toEqual([
+    ['by-hand', false],
+    ['by-handspike', true],
+  ]);
+  expect(skills[0]?.sha256).toBe(skills[1]?.sha256 ?? '');
+});
+
+test('a harness that has never run is absent, and says when the host file expects it', async () => {
+  const [outcome] = await capture([harnessProvider(codex)], context(home(), {}, ['codex']));
+  expect(outcome).toEqual({
+    provider: 'harness.codex',
+    status: 'absent',
+    summary: 'Codex has not run here, but the host file lists it',
+  });
+});
+
+test('a provider that throws is reported as failed and the rest still run', async () => {
+  const outcomes = await capture(
+    [
+      {
+        id: 'broken',
+        description: '',
+        appliesTo: () => true,
+        capture: () => Promise.reject(new Error('boom')),
+      },
+      shell,
+    ],
+    context(home()),
+  );
+  expect(outcomes.map((o) => o.status)).toEqual(['failed', 'captured']);
+});
+
+test('git config listings keep every value of a repeated key, and a bare key reads as empty', () => {
+  expect(
+    parseGitConfig(
+      'user.name\nExample\0credential.x.helper\n\0credential.x.helper\n!gh auth\0core.bare\0',
+    ),
+  ).toEqual({
+    'user.name': ['Example'],
+    'credential.x.helper': ['', '!gh auth'],
+    'core.bare': [''],
+  });
+});
+
+test('git with no global config file captures an empty config', async () => {
+  const [outcome] = await capture(
+    [git],
+    context(home(), {
+      git: (args) =>
+        args[0] === '--version'
+          ? ok('git version 2.50.0\n')
+          : { code: 128, stdout: '', stderr: 'fatal' },
+    }),
+  );
+  expect(outcome).toMatchObject({ status: 'captured', data: { version: '2.50.0', values: {} } });
+});
+
+test('files reads only the paths the controller names', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config', 'tmux'), { recursive: true });
+  writeFileSync(join(dir, '.config', 'tmux', 'tmux.conf'), 'set -g mouse on\n');
+  writeFileSync(join(dir, '.unrelated'), 'x');
+  const [outcome] = await capture([files], {
+    ...context(dir),
+    files: ['~/.config/tmux/tmux.conf', '~/.config/starship.toml'],
+  });
+  const data = (outcome as { data: { files: { path: string; exists: boolean }[] } }).data;
+  expect(data.files.map((f) => [f.path, f.exists])).toEqual([
+    ['~/.config/tmux/tmux.conf', true],
+    ['~/.config/starship.toml', false],
+  ]);
+});
+
+test('OpenCode reports mcp.servers as MCP servers and the rest of opencode.json as settings', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config', 'opencode'), { recursive: true });
+  writeFileSync(
+    join(dir, '.config', 'opencode', 'opencode.json'),
+    JSON.stringify({
+      $schema: 's',
+      theme: 'dark',
+      mcp: { servers: { db: { type: 'local', command: ['db'] } } },
+    }),
+  );
+  const [outcome] = await capture(
+    [harnessProvider(opencode)],
+    context(dir, { opencode: () => ok('opencode v2.2.7\n') }, ['opencode']),
+  );
+  expect(outcome).toMatchObject({
+    status: 'captured',
+    data: {
+      version: 'opencode v2.2.7',
+      settings: { values: { $schema: 's', theme: 'dark' } },
+      mcpServers: { db: { type: 'local', command: ['db'] } },
+    },
+  });
+});
+
+test('workspaces records which are T3 Code projects when the host has t3, and null for each when it does not', async () => {
+  const dir = home();
+  for (const name of ['api', 'web']) {
+    mkdirSync(join(dir, 'workspaces', name), { recursive: true });
+  }
+  const read = async (programs: Programs) => {
+    const [outcome] = await capture([workspaces], context(dir, programs));
+    return (
+      outcome as {
+        data: { t3: string | null; workspaces: { name: string; t3Project: boolean | null }[] };
+      }
+    ).data;
+  };
+  expect((await read({})).workspaces.map((w) => w.t3Project)).toEqual([null, null]);
+
+  mkdirSync(join(dir, '.t3', 'bin'), { recursive: true });
+  writeFileSync(join(dir, '.t3', 'bin', 't3'), '');
+  const t3 = (args: readonly string[]): RunResult =>
+    args.at(-2)?.endsWith('api')
+      ? ok('[]')
+      : { code: 1, stdout: '', stderr: `No T3 Code project matches '${args.at(-2)}'.` };
+  const data = await read({ [join(dir, '.t3', 'bin', 't3')]: t3 });
+  expect(data.t3).toBe('~/.t3/bin/t3');
+  expect(data.workspaces.map((w) => [w.name, w.t3Project])).toEqual([
+    ['api', true],
+    ['web', false],
+  ]);
+});

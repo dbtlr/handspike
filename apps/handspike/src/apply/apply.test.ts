@@ -1,0 +1,412 @@
+import { expect, test } from 'bun:test';
+/// <reference types="bun" />
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { sha256 } from '../capture/files.js';
+import { commandEnv } from '../capture/run.js';
+import type { RunResult } from '../capture/types.js';
+import { SKILL_MARKER } from '../harness/adapter.js';
+import { mergeOperations } from './ops.js';
+import { applyOperations } from './run.js';
+import type { ApplyContext } from './run.js';
+
+type Programs = Record<string, (args: readonly string[], input?: string) => RunResult>;
+
+function context(home: string, programs: Programs = {}): ApplyContext & { calls: string[][] } {
+  const calls: string[][] = [];
+  return {
+    calls,
+    host: {
+      name: 'box',
+      os: 'darwin',
+      roles: [],
+      access: 'admin',
+      lifecycle: 'long-lived',
+      harnesses: [],
+      tags: [],
+    },
+    home,
+    env: {},
+    backupDir: join(home, 'backups'),
+    starting: async () => {},
+    run: async (command, args, options) => {
+      calls.push([command, ...args]);
+      return programs[command]?.(args, options?.input);
+    },
+    workspaceRoot: '~/workspaces',
+    files: [],
+    memo: (_key, read) => read(),
+  };
+}
+
+const ok: RunResult = { code: 0, stdout: '', stderr: '' };
+const home = () => mkdtempSync(join(tmpdir(), 'handspike-apply-'));
+
+test('operations merge batches and run files first, then tools, then packages, then apps', () => {
+  const ops = mergeOperations([
+    { kind: 'brew-cask', cask: 'ghostty', adopt: true },
+    { kind: 'mise-install', tools: ['codex'] },
+    { kind: 'write-file', path: '~/.zshrc', content: 'x', expectSha256: null },
+    { kind: 'mise-install', tools: ['node', 'codex'] },
+  ]);
+  expect(ops).toEqual([
+    { kind: 'write-file', path: '~/.zshrc', content: 'x', expectSha256: null },
+    { kind: 'mise-install', tools: ['codex', 'node'] },
+    { kind: 'brew-cask', cask: 'ghostty', adopt: true },
+  ]);
+});
+
+test('a write replaces the file and backs up the old one', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'old\n');
+  const ctx = context(dir, { zsh: () => ok });
+  const [result] = await applyOperations(ctx, [
+    {
+      kind: 'write-file',
+      path: '~/.zshrc',
+      content: 'new\n',
+      expectSha256: sha256('old\n'),
+      check: 'zsh',
+    },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('new\n');
+  expect(readFileSync(join(dir, 'backups', '.zshrc'), 'utf8')).toBe('old\n');
+  expect(ctx.calls).toEqual([['zsh', '-n']]);
+});
+
+test('a file changed since the plan is skipped and left alone', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'edited meanwhile\n');
+  const [result] = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/.zshrc', content: 'new\n', expectSha256: sha256('old\n') },
+  ]);
+  expect(result).toMatchObject({ status: 'skipped' });
+  expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('edited meanwhile\n');
+});
+
+test('a shell file that fails its syntax check is not written', async () => {
+  const dir = home();
+  const [result] = await applyOperations(
+    context(dir, { bash: () => ({ code: 2, stdout: '', stderr: 'syntax error near fi' }) }),
+    [
+      {
+        kind: 'write-file',
+        path: '~/.bashrc',
+        content: 'if then fi',
+        expectSha256: null,
+        check: 'bash',
+      },
+    ],
+  );
+  expect(result).toMatchObject({ status: 'failed' });
+  expect(result?.detail).toContain('syntax error near fi');
+  expect(existsSync(join(dir, '.bashrc'))).toBe(false);
+});
+
+test('a failed adopt says the app was left alone, and later operations still run', async () => {
+  const ctx = context(home(), {
+    brew: (args) =>
+      args.includes('claude')
+        ? { code: 1, stdout: '', stderr: 'Error: It seems there is already an App' }
+        : ok,
+  });
+  const results = await applyOperations(ctx, [
+    { kind: 'brew-cask', cask: 'claude', adopt: true },
+    { kind: 'brew-cask', cask: 'ghostty', adopt: true },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'done']);
+  expect(results[0]?.detail).toContain('left as it is');
+});
+
+test('a brew tap passes its url after the name', async () => {
+  const seen: (readonly string[])[] = [];
+  const ctx = context(home());
+  ctx.run = async (command, args) => {
+    seen.push([command, ...args]);
+    return ok;
+  };
+  await applyOperations(ctx, [
+    { kind: 'brew-tap', tap: 'me/tools', url: 'https://example.com/tools.git' },
+    { kind: 'brew-tap', tap: 'me/plain' },
+  ]);
+  expect(seen).toEqual([
+    ['brew', 'tap', 'me/tools', 'https://example.com/tools.git'],
+    ['brew', 'tap', 'me/plain'],
+  ]);
+});
+
+test('a failure reports the error line, not the rollback after it', async () => {
+  const ctx = context(home(), {
+    brew: () => ({
+      code: 1,
+      stdout: '==> Installing\n',
+      stderr: 'Error: permission denied @ apply2files\n==> Purging files\n==> Done\n',
+    }),
+  });
+  const [result] = await applyOperations(ctx, [{ kind: 'brew-cask', cask: 'x', adopt: false }]);
+  expect(result?.detail).toBe('Error: permission denied @ apply2files');
+});
+
+test('skills add runs the managed CLI through mise with telemetry off', async () => {
+  const seen: { args: readonly string[]; env?: Record<string, string> | undefined }[] = [];
+  const ctx = context(home());
+  ctx.run = async (command, args, options) => {
+    seen.push({ args: [command, ...args], env: options?.env });
+    return ok;
+  };
+  const [result] = await applyOperations(ctx, [
+    { kind: 'skills-add', source: 'a/b', skill: 'grilling', agents: ['claude-code', 'codex'] },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(seen[0]?.args).toEqual([
+    'mise',
+    'exec',
+    '--',
+    'skills',
+    'add',
+    'a/b',
+    '--skill',
+    'grilling',
+    '-g',
+    '-a',
+    'claude-code',
+    '-a',
+    'codex',
+    '-y',
+  ]);
+  expect(seen[0]?.env).toEqual({ DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' });
+});
+
+test('settings merge sets declared keys and keeps every other key, in JSON and TOML', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.claude'), { recursive: true });
+  writeFileSync(
+    join(dir, '.claude/settings.json'),
+    JSON.stringify({ theme: 'light', model: 'x', env: { A: '1' } }),
+  );
+  writeFileSync(join(dir, 'config.toml'), 'notify = ["x"]\n\n[desktop]\nmode = "a"\n');
+  const results = await applyOperations(
+    context(dir),
+    mergeOperations([
+      {
+        kind: 'merge-settings',
+        path: '~/.claude/settings.json',
+        format: 'json',
+        set: [{ key: ['theme'], value: 'dark' }],
+      },
+      {
+        kind: 'merge-settings',
+        path: '~/.claude/settings.json',
+        format: 'json',
+        set: [{ key: ['env', 'B'], value: '2' }],
+      },
+      {
+        kind: 'merge-settings',
+        path: '~/config.toml',
+        format: 'toml',
+        set: [{ key: ['model'], value: 'gpt' }],
+      },
+    ]),
+  );
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(JSON.parse(readFileSync(join(dir, '.claude/settings.json'), 'utf8'))).toEqual({
+    theme: 'dark',
+    model: 'x',
+    env: { A: '1', B: '2' },
+  });
+  const toml = readFileSync(join(dir, 'config.toml'), 'utf8');
+  expect(toml).toContain('model = "gpt"');
+  expect(toml).toContain('mode = "a"');
+  expect(existsSync(join(dir, 'backups/.claude/settings.json'))).toBe(true);
+});
+
+test('install-skill replaces the folder with the repo copy and backs up the old one', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.claude/skills/deploy'), { recursive: true });
+  writeFileSync(join(dir, '.claude/skills/deploy/old.md'), 'old');
+  const [result] = await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'deploy',
+      dir: '~/.claude/skills/deploy',
+      files: {
+        'SKILL.md': Buffer.from('new').toString('base64'),
+        'refs/a.md': Buffer.from('a').toString('base64'),
+      },
+    },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(readFileSync(join(dir, '.claude/skills/deploy/SKILL.md'), 'utf8')).toBe('new');
+  expect(readFileSync(join(dir, '.claude/skills/deploy/refs/a.md'), 'utf8')).toBe('a');
+  expect(existsSync(join(dir, '.claude/skills/deploy/old.md'))).toBe(false);
+  expect(existsSync(join(dir, `.claude/skills/deploy/${SKILL_MARKER}`))).toBe(true);
+  expect(readFileSync(join(dir, 'backups/.claude/skills/deploy/old.md'), 'utf8')).toBe('old');
+});
+
+test('remove-skill backs up the folder and deletes it', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.claude/skills/gone'), { recursive: true });
+  writeFileSync(join(dir, '.claude/skills/gone/SKILL.md'), 'old');
+  const [result] = await applyOperations(context(dir), [
+    { kind: 'remove-skill', name: 'gone', dir: '~/.claude/skills/gone' },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(existsSync(join(dir, '.claude/skills/gone'))).toBe(false);
+  expect(readFileSync(join(dir, 'backups/.claude/skills/gone/SKILL.md'), 'utf8')).toBe('old');
+});
+
+test('every command runs with ~/.local/bin first on PATH, once, keeping the rest', () => {
+  expect(
+    commandEnv({ PATH: '/usr/bin:/h/.local/bin:/bin', HOME: '/h', GONE: undefined }, '/h', {
+      X: '1',
+    }),
+  ).toEqual({
+    PATH: '/h/.local/bin:/usr/bin:/bin',
+    HOME: '/h',
+    X: '1',
+  });
+});
+
+test('a clone with a mise config is trusted and its tools installed; one without is just cloned', async () => {
+  const dir = home();
+  const ctx = context(dir, {
+    git: (args) => {
+      const target = args.at(-1) ?? '';
+      mkdirSync(target, { recursive: true });
+      if (target.endsWith('api')) {
+        writeFileSync(join(target, 'mise.toml'), '[tools]\nnode = "22"\n');
+      }
+      return ok;
+    },
+    mise: () => ok,
+  });
+  const results = await applyOperations(ctx, [
+    { kind: 'git-clone', remote: 'r/api', dir: '~/code/api', branch: 'main', trust: true },
+    { kind: 'git-clone', remote: 'r/web', dir: '~/code/web', branch: null, trust: true },
+  ]);
+  expect(results.map((r) => r.detail)).toEqual([
+    'cloned, trusted, and installed its mise tools',
+    '',
+  ]);
+  expect(ctx.calls).toEqual([
+    ['git', 'clone', '--branch', 'main', 'r/api', join(dir, 'code/api')],
+    ['mise', 'trust', '--yes'],
+    ['mise', 'install'],
+    ['git', 'clone', 'r/web', join(dir, 'code/web')],
+  ]);
+});
+
+test('git-config backs up ~/.gitconfig once, then sets each key with git', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '[user]\n\tname = Example\n');
+  const ctx = context(dir, { git: () => ok });
+  const [result] = await applyOperations(ctx, [
+    {
+      kind: 'git-config',
+      set: [
+        { key: 'init.defaultbranch', value: 'main' },
+        { key: 'alias.st', value: 'status' },
+      ],
+    },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(ctx.calls).toEqual([
+    ['git', 'config', '--global', '--replace-all', 'init.defaultbranch', 'main'],
+    ['git', 'config', '--global', '--replace-all', 'alias.st', 'status'],
+  ]);
+  expect(readFileSync(join(dir, 'backups', '.gitconfig'), 'utf8')).toContain('name = Example');
+});
+
+test('a settings value under the home folder is written as an absolute path, at any depth', async () => {
+  const dir = home();
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'merge-settings',
+      path: '~/config.toml',
+      format: 'toml',
+      set: [{ key: ['desktop', 'git-worktree-root'], value: '~/.worktrees' }],
+    },
+    {
+      kind: 'merge-settings',
+      path: '~/s.json',
+      format: 'json',
+      set: [{ key: ['hooks'], value: [{ command: '~/.local/bin/h create', note: 'a ~/b' }] }],
+    },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, 'config.toml'), 'utf8')).toContain(
+    `git-worktree-root = "${dir}/.worktrees"`,
+  );
+  expect(JSON.parse(readFileSync(join(dir, 's.json'), 'utf8'))).toEqual({
+    hooks: [{ command: `${dir}/.local/bin/h create`, note: 'a ~/b' }],
+  });
+});
+
+test('a write with a mode sets it, on a new file and on an existing one', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'old'), 'x');
+  const results = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/new', content: 'y', expectSha256: null, mode: 0o755 },
+    { kind: 'write-file', path: '~/old', content: 'x', expectSha256: sha256('x'), mode: 0o755 },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(statSync(join(dir, 'new')).mode & 0o777).toBe(0o755);
+  expect(statSync(join(dir, 'old')).mode & 0o777).toBe(0o755);
+});
+
+test('a harness CLI argument under the home folder is passed as an absolute path', async () => {
+  const dir = home();
+  const ctx = context(dir, { claude: () => ok });
+  await applyOperations(ctx, [
+    {
+      kind: 'harness-cli',
+      program: 'claude',
+      launcher: [],
+      args: ['plugin', 'marketplace', 'add', '~/.local/share/m', '--scope', 'user'],
+    },
+  ]);
+  expect(ctx.calls).toEqual([
+    ['claude', 'plugin', 'marketplace', 'add', `${dir}/.local/share/m`, '--scope', 'user'],
+  ]);
+});
+
+test('install-file copies a build into place with its mode, and skips a source that changed since the plan', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'build'), 'v1');
+  const ok1 = await applyOperations(context(dir), [
+    {
+      kind: 'install-file',
+      path: '~/.local/bin/handspike',
+      source: join(dir, 'build'),
+      sha256: sha256('v1'),
+      mode: 0o755,
+    },
+  ]);
+  expect(ok1[0]?.status).toBe('done');
+  expect(readFileSync(join(dir, '.local/bin/handspike'), 'utf8')).toBe('v1');
+  expect(statSync(join(dir, '.local/bin/handspike')).mode & 0o777).toBe(0o755);
+  const stale = await applyOperations(context(dir), [
+    {
+      kind: 'install-file',
+      path: '~/.local/bin/handspike',
+      source: join(dir, 'build'),
+      sha256: sha256('other'),
+      mode: 0o755,
+    },
+  ]);
+  expect(stale[0]?.status).toBe('skipped');
+});
+
+test('a workspace is added to T3 Code with its own CLI, titled by its name', async () => {
+  const dir = home();
+  const t3 = join(dir, '.t3/bin/t3');
+  const ctx = context(dir, { [t3]: () => ok });
+  const results = await applyOperations(ctx, [
+    { kind: 't3-project-add', program: '~/.t3/bin/t3', dir: '~/code/api', title: 'api' },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done']);
+  expect(ctx.calls).toEqual([[t3, 'project', 'add', join(dir, 'code/api'), '--title', 'api']]);
+});

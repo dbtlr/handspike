@@ -1,0 +1,106 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { parse } from 'smol-toml';
+
+import { captureFile, readText, tilde } from '../capture/files.js';
+import { redactValue } from '../capture/redact.js';
+import { captureSkills, versionOf } from './adapter.js';
+import type { HarnessAdapter } from './adapter.js';
+
+type Json = Record<string, unknown>;
+const asObject = (value: unknown): Json =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
+
+/** Entries the ChatGPT app writes into config.toml on its own, and rewrites on every update. */
+const appPluginSources = ['@openai-bundled', '@openai-primary-runtime'];
+const appSettings = new Set(['notify', 'desktop']);
+const appMcpServers = new Set(['node_repl']);
+
+/** Codex ships inside these apps when its CLI is not installed on its own. */
+const bundlingApps = ['/Applications/Codex.app', '/Applications/ChatGPT.app'];
+
+const isObject = (v: unknown): v is Json =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+
+export const codex: HarnessAdapter = {
+  name: 'codex',
+  label: 'Codex',
+  settingsFile: '~/.codex/config.toml',
+  settingsFormat: 'toml',
+  ownSkillsDir: '~/.codex/skills',
+  cli: {
+    program: 'codex',
+    // A marketplace is declared as config.toml records it: { source_type, source }.
+    addMarketplace(name, declared) {
+      const source = isObject(declared) ? declared.source : undefined;
+      return typeof source === 'string'
+        ? ['plugin', 'marketplace', 'add', source]
+        : { error: `marketplace ${name} needs a source` };
+    },
+    installPlugin: (id) => ['plugin', 'add', id],
+    // An MCP server is declared as config.toml records it: { command, args, env } or { url }.
+    addMcp(name, declared) {
+      if (!isObject(declared)) {
+        return { error: `MCP server ${name} must be an object` };
+      }
+      if (typeof declared.url === 'string') {
+        return ['mcp', 'add', name, '--url', declared.url];
+      }
+      if (typeof declared.command !== 'string') {
+        return { error: `MCP server ${name} needs a command or a url` };
+      }
+      const env = isObject(declared.env)
+        ? Object.entries(declared.env).flatMap(([k, v]) => ['--env', `${k}=${String(v)}`])
+        : [];
+      const args = Array.isArray(declared.args) ? declared.args.map(String) : [];
+      return ['mcp', 'add', name, ...env, '--', declared.command, ...args];
+    },
+    removeMcp: (name) => ['mcp', 'remove', name],
+  },
+  // mise's `codex` is the prebuilt CLI on macOS and Linux; `latest` keeps it current (ADR-0006).
+  install: { via: 'mise', tool: 'codex' },
+  skillsAgent: 'codex',
+  instructionsPath: '~/.codex/AGENTS.md',
+  isAppManaged(section, key) {
+    if (section === 'settings') {
+      return appSettings.has(key);
+    }
+    if (section === 'marketplaces') {
+      return key.startsWith('openai-');
+    }
+    if (section === 'plugins') {
+      return appPluginSources.some((source) => key.endsWith(source));
+    }
+    return appMcpServers.has(key);
+  },
+  needsInstall: (observed) => observed?.extras.cliOnPath !== true,
+  home: (ctx) => join(ctx.home, '.codex'),
+  async capture(ctx) {
+    const root = join(ctx.home, '.codex');
+    const configFile = join(root, 'config.toml');
+    const text = await readText(configFile);
+    const config = asObject(redactValue(text === undefined ? {} : parse(text)));
+
+    // config.toml holds settings, plugins, marketplaces, and MCP servers together; split them so
+    // every harness reports the same shape.
+    const { plugins, marketplaces, mcp_servers: mcpServers, ...settings } = config;
+
+    const cli = await versionOf(ctx, 'codex');
+    const app = bundlingApps.find((path) => existsSync(path));
+    return {
+      version: cli ?? (app === undefined ? null : `bundled with ${app.split('/').pop()}`),
+      settings: { path: tilde(ctx.home, configFile), exists: text !== undefined, values: settings },
+      instructions: await captureFile(ctx.home, join(root, 'AGENTS.md')),
+      // Codex reads its own skills folder and the shared ~/.agents/skills, where the skills CLI installs.
+      skills: [
+        ...(await captureSkills(ctx, join(root, 'skills'))),
+        ...(await captureSkills(ctx, join(ctx.home, '.agents', 'skills'))),
+      ],
+      marketplaces: asObject(marketplaces),
+      plugins: asObject(plugins),
+      mcpServers: asObject(mcpServers),
+      extras: { cliOnPath: cli !== null },
+    };
+  },
+};

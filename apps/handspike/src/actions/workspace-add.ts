@@ -1,0 +1,165 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+import type { ActionHandler } from '@loomcli/core';
+import { confirm } from '@loomcli/prompts';
+
+import { describe, mergeOperations } from '../apply/ops.js';
+import type { Operation, OperationResult } from '../apply/ops.js';
+import { applyOperations, backupDirFor } from '../apply/run.js';
+import { capture, captureContext } from '../capture/run.js';
+import type { addCommand } from '../commands/workspace.js';
+import { loadFleet, locateRepo } from '../fleet/repo.js';
+import { targetHost } from '../fleet/target.js';
+import { compose } from '../layers/compose.js';
+import { captureScope } from '../layers/root.js';
+import { document, workspacesSchema } from '../plan/schemas.js';
+import { workspacesPlanner } from '../plan/workspaces.js';
+import { workspaces } from '../providers/workspaces.js';
+import { checkWorkspaceName } from '../workspace/answers.js';
+import { declareWorkspace, declaredEntry } from '../workspace/entry.js';
+import { ghLogin, ghProtocol, repoExists } from '../workspace/github.js';
+import {
+  githubUrl,
+  parseGithubRepo,
+  resolveOwners,
+  sameRepo,
+  workspaceName,
+} from '../workspace/owners.js';
+
+/**
+ * Adds a workspace from an existing GitHub repo (ADR-0015): declares it in base, then runs the
+ * workspaces plan for it alone, which clones it, sets up mise, and adds it to T3 Code, as
+ * `handspike apply` would. A folder already cloned from the repo is adopted, not cloned again.
+ * Repos from owners in repositories.yaml are trusted; others need --trust.
+ */
+export const addWorkspace: ActionHandler<typeof addCommand> = async (context) => {
+  const { args, host, options, out, signal } = context;
+  const fleet = await loadFleet(locateRepo(options.repo, host.cwd));
+  const { host: self } = await targetHost(fleet, undefined, host.home);
+  const composed = await compose(fleet.repo, self);
+  const ctx = captureContext(host, self, signal, captureScope(composed));
+
+  const github = parseGithubRepo(args.repo);
+  if (github === null) {
+    return out.fatal(
+      `${args.repo} is not a GitHub repo. Give its URL, https://github.com/<owner>/<repo> or git@github.com:<owner>/<repo>.git, or <owner>/<repo>.`,
+    );
+  }
+  const full = `${github.owner}/${github.repo}`;
+  const login = await ghLogin(ctx.run);
+  if (!(await repoExists(ctx.run, full))) {
+    return out.fatal(
+      `gh cannot read ${full}. Check the URL, and that gh auth status shows an account with access to it.`,
+    );
+  }
+  const owner = resolveOwners(composed.data).owners.find(
+    (o) => o.name.toLowerCase() === github.owner.toLowerCase(),
+  );
+  const name = options.name ?? workspaceName(owner, github.repo, login);
+  checkWorkspaceName(name);
+  const trust = owner !== undefined || options.trust;
+
+  const { root, repos } = document(composed.data, 'workspaces', workspacesSchema);
+  const shown = `${root.replace(/\/$/, '')}/${name}`;
+  const dir = root.startsWith('~/') ? join(host.home, root.slice(2), name) : join(root, name);
+  const url = githubUrl(github.owner, github.repo, await ghProtocol(ctx.run));
+  const entry = await declaredEntry(fleet.repo, name);
+  if (entry !== undefined && entry.remote !== null && !sameRepo(entry.remote, url)) {
+    return out.fatal(
+      `${name} is already declared in layers/base/workspaces.yaml with remote ${entry.remote}. Pick another name with --name.`,
+    );
+  }
+  if (entry === undefined && repos.some((r) => r.name === name)) {
+    return out.fatal(
+      `${name} is declared in a layer other than base. Workspaces are declared in base; move it there, or pick another name with --name.`,
+    );
+  }
+  let origin: string | null = null;
+  if (existsSync(dir)) {
+    const got = existsSync(join(dir, '.git'))
+      ? await ctx.run('git', ['-C', dir, 'remote', 'get-url', 'origin'])
+      : undefined;
+    origin = got?.code === 0 ? got.stdout.trim() || null : null;
+    if (origin === null || !sameRepo(origin, url)) {
+      return out.fatal(
+        `${shown} ${origin === null ? 'already exists with no origin' : `has origin ${origin}`}, not ${url}. handspike leaves it to you; pick another name with --name.`,
+      );
+    }
+  }
+  // An existing clone keeps its origin as written, so the plan does not report it as changed.
+  const remote = origin ?? entry?.remote ?? url;
+  const declaring = entry?.remote !== remote;
+
+  const wanted = {
+    name,
+    remote,
+    trust,
+    t3: true,
+    ...(options.branch === undefined ? {} : { branch: options.branch }),
+  };
+  const planned =
+    entry === undefined
+      ? [...repos, wanted]
+      : repos.map((r) => (r.name === name ? { ...r, remote } : r));
+  const observations = new Map((await capture([workspaces], ctx)).map((o) => [o.provider, o]));
+  const changes = await workspacesPlanner.plan(
+    { ...composed, data: { ...composed.data, workspaces: { root, repos: planned } } },
+    observations,
+  );
+  const ops = mergeOperations(
+    changes
+      .filter((c) => c.item === shown || c.item.startsWith(`${shown} (`))
+      .flatMap((c): Operation[] => (c.op === undefined ? [] : [c.op])),
+  );
+  if (!declaring && ops.length === 0) {
+    await out.info(`${shown} is already added.`);
+    return out.results([]);
+  }
+
+  const declare = `declare ${name} in layers/base/workspaces.yaml with remote ${remote}${trust ? '' : ', untrusted'}`;
+  const lines = [...(declaring ? [declare] : []), ...ops.map(describe)].map(
+    (line, i) => `${i + 1}. ${line}`,
+  );
+  await out.info(`Adding ${full} as ${shown}. This runs, in order:\n${lines.join('\n')}`);
+  if (!trust) {
+    await out.info(
+      `${github.owner} is not an owner in repositories.yaml, so handspike does not trust its mise config. Pass --trust to trust it.`,
+    );
+  }
+  const go = await confirm(context, {
+    message: `Add workspace ${name}?`,
+    default: false,
+    option: 'yes',
+  });
+  if (!go) {
+    await out.info('Nothing was changed.');
+    return out.results([]);
+  }
+
+  const results: OperationResult[] = [];
+  if (declaring) {
+    await declareWorkspace(fleet.repo, name, remote, { branch: options.branch, trust });
+    results.push({ operation: declare, status: 'done', detail: '' });
+  }
+  results.push(
+    ...(await applyOperations(
+      {
+        ...ctx,
+        backupDir: backupDirFor(host.home, new Date()),
+        starting: (op) => out.info(`→ ${describe(op)}`),
+      },
+      ops,
+    )),
+  );
+  await out.results(results);
+  const failed = results.filter((r) => r.status === 'failed').length;
+  if (failed > 0) {
+    return out.fatal(
+      `${failed} steps failed; see the table for why. Fix the cause and run the same command again; it continues from there.`,
+    );
+  }
+  await out.success(
+    `Added ${shown}.${declaring ? ' layers/base/workspaces.yaml now declares it; commit that change in the handspike repo.' : ''}`,
+  );
+};
