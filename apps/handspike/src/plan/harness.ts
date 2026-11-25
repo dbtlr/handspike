@@ -20,7 +20,10 @@ const isObject = (v: unknown): v is Json =>
 /** Equal as data: key order does not matter, since stored state sorts its keys. */
 const same = (a: unknown, b: unknown): boolean => stableJson(a ?? null) === stableJson(b ?? null);
 
-/** Every declared leaf as a dotted path, so a declared key is enforced and its siblings are left alone (ADR-0003). */
+/**
+ * Every declared leaf as a dotted path, so a declared key is enforced and its siblings are left
+ * alone: hq's shared-file rule, which ADR-0013 replaces (see docs/decisions/README.md).
+ */
 function leaves(value: unknown, prefix: string[] = []): [string[], unknown][] {
   if (isObject(value) && Object.keys(value).length > 0) {
     return Object.entries(value).flatMap(([k, v]) => leaves(v, [...prefix, k]));
@@ -40,7 +43,7 @@ function matches(declared: unknown, current: unknown): boolean {
   return leaves(declared).every(([path, value]) => same(at(current, path), value));
 }
 
-/** Secret references are resolved by the controller and pushed in phase 7 (ADR-0005). */
+/** Secret references are resolved by the Hub and delivered to the Node in a later phase (ADR-0009). */
 const hasSecretReference = (value: unknown): boolean =>
   JSON.stringify(value ?? null).includes('"op://');
 
@@ -85,7 +88,8 @@ function planSection(
       continue;
     }
     if (section === 'mcpServers' && adapter.mcpSettingsKey !== undefined) {
-      // Replaces the whole server entry in the settings file; every other key is kept (ADR-0003).
+      // Replaces the whole server entry in the settings file; every other key is kept. This is
+      // hq's shared-file rule, which ADR-0013 replaces (see docs/decisions/README.md).
       const op: Operation = {
         kind: 'merge-settings',
         path: adapter.settingsFile,
@@ -174,7 +178,8 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
         });
       }
 
-      // Settings: only declared leaves are enforced, merged into the shared file (ADR-0003).
+      // Settings: only declared leaves are enforced, merged into the shared file. This is hq's
+      // shared-file rule, which ADR-0013 replaces (see docs/decisions/README.md).
       const settings = document(composed.data, `${prefix}/settings`, looseRecord);
       const values = current?.settings.values ?? {};
       for (const [path, value] of leaves(settings)) {
@@ -224,7 +229,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
         }
       }
 
-      // Instructions: owned when any rule in agents/rules/ applies here (ADR-0013).
+      // Instructions: owned when any rule in agents/rules/ applies here (ADR-0023).
       const after = compileInstructions(composed.agents, composed.host, adapter);
       if (after !== null) {
         const exists = current?.instructions.exists === true;
@@ -256,7 +261,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
         });
       }
 
-      // Skills written in this repo: handspike copies each into the harness's own skills folder (ADR-0007, ADR-0013).
+      // Skills written in this repo: handspike copies each into the harness's own skills folder (ADR-0018, ADR-0023).
       const skills = skillsFor(composed.agents, composed.host, adapter);
       const installed = new Map((current?.skills ?? []).map((s) => [s.name, s]));
       // Codex also reads ~/.agents/skills; handspike's copy is the one in the harness's own folder.

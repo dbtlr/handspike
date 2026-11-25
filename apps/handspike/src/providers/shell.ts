@@ -38,7 +38,7 @@ export const shell: Provider = {
         loginShell: ctx.env.SHELL ?? null,
         files: present,
         missing: files.filter((f) => !f.exists).map((f) => f.path),
-        // Machine-only files are never read (ADR-0003); state records only that they exist.
+        // Machine-only files are never read (ADR-0029); state records only that they exist.
         local,
       },
     };

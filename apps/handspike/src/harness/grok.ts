@@ -65,7 +65,7 @@ export const grok: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', '--scope', 'user', name],
   },
-  // mise's `grok` is xAI's prebuilt release; `latest` keeps it current (ADR-0010).
+  // mise's `grok` is xAI's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'grok' },
   skillsAgent: 'grok',
   instructionsPath: '~/.grok/rules/AGENTS.md',

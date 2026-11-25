@@ -27,7 +27,7 @@ export type Given = {
   tool: readonly string[];
 };
 
-/** One question `handspike workspace new` asks, and the flag that answers it (ADR-0015). */
+/** One question `handspike workspace new` asks, and the flag that answers it (ADR-0025). */
 export type Question = {
   name: string;
   /** How to pass the answer: `<name>` is the positional argument. */

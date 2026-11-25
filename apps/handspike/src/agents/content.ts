@@ -12,7 +12,7 @@ import type { HarnessAdapter } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
 
 /**
- * Agent instructions this repo owns (ADR-0013): `agents/rules/*.md`, compiled into each
+ * Agent instructions this repo owns (ADR-0023): `agents/rules/*.md`, compiled into each
  * harness's instructions file, and `agents/skills/<name>/`, installed into each harness's
  * skills folder. A `targets` block in the front matter limits where one applies.
  */

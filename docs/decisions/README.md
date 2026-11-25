@@ -8,6 +8,8 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
+Records 0017 onward restate the decisions of `hq` that still bind the code copied into `apps/handspike`. That code enforces them, so they are `accepted`.
+
 | Status | How it binds |
 |---|---|
 | `proposed` | The early shape of a decision. A violation is a warning to revisit the decision or the work. |
@@ -33,3 +35,72 @@ Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the 
 | [0014](0014-the-cli-is-a-remote-control-for-the-hub.md) | The CLI is a remote control for the Hub | proposed |
 | [0015](0015-grants-set-what-a-node-may-ask.md) | Grants set what a Node may ask | proposed |
 | [0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md) | A Satellite has no Agent, and the Hub acts on it directly | proposed |
+| [0017](0017-handspike-drives-native-tools.md) | Handspike drives native tools rather than replacing them | accepted |
+| [0018](0018-each-harness-is-one-provider.md) | Each harness is one provider, and skills are harness-neutral | accepted |
+| [0019](0019-every-app-on-a-node-has-a-declared-source.md) | Every app on a Node has a declared source, and some belong to another party | accepted |
+| [0020](0020-tools-and-harnesses-track-their-latest-release.md) | Tools and harnesses track their latest release by default | accepted |
+| [0021](0021-outside-skills-are-installed-with-the-skills-cli.md) | Outside skills are installed with the skills CLI | accepted |
+| [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md) | A workspace on a Node is a declared clone whose mise config handspike trusts | accepted |
+| [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md) | Harness rules and skills live in one agents/ folder and target by front matter | accepted |
+| [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md) | Config files come from a files/ folder, and git config is set by key | accepted |
+| [0025](0025-new-workspaces-bootstrap-from-owners-and-copier-templates.md) | New workspaces bootstrap from declared owners and Copier templates | accepted |
+| [0026](0026-declared-workspaces-are-t3-code-projects.md) | Declared workspaces are T3 Code projects on Nodes with its CLI | accepted |
+| [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md) | Handspike marks the skills it installs and removes them once undeclared | accepted |
+| [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md) | Capture redacts credentials and keeps a fingerprint | accepted |
+| [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md) | Shell startup files are built from ordered fragments | accepted |
+
+## Founding and restated records
+
+The two kinds of record bind different work.
+
+- A **restated record** (0017 onward) describes a rule the copied code in `apps/handspike` follows today. It binds every change made to that code now.
+- A **founding record** (0001 to 0016) describes the system being built.
+
+Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
+
+Where a founding record and a restated record conflict, the phase that rebuilds that area follows the founding record. That rebuild supersedes the restated record: it marks the restated record `superseded` and links the record that replaces it. Until then, the restated record binds the copied code.
+
+Each restated record that conflicts with a founding record names it in a `Gives way to` section, with the case they disagree on.
+
+## Where `hq`'s records went
+
+The code in `apps/handspike` came from `hq` with `hq`'s 17 records. Each one is restated here, partly restated, or replaced by a founding record.
+
+| `hq` record | Disposition |
+|---|---|
+| 0001: the repo holds desired state, and the CLI reconciles hosts to it | Replaced by [0002](0002-handspike-acts-only-on-upstream-configuration.md); where observed state lives, by [0003](0003-observed-state-and-history-live-in-the-hubs-database.md). |
+| 0002: desired state composes from base, os, role, and host layers | Replaced by [0005](0005-tags-are-the-only-grouping.md). Its shell-fragment rule is restated as [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md). |
+| 0003: files are either owned by `hq` or shared with the tool that writes them | Replaced by [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) for files another program also writes. Gap: no founding record covers a file that only handspike writes. The copied code owns such files whole, and [0017](0017-handspike-drives-native-tools.md), [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md), [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md), and [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md) say which. Its rule for the machine-only `.local` shell files is restated in 0029. |
+| 0004: a controller pushes to an agent on each host | Replaced by [0001](0001-one-hub-and-an-agent-on-every-node.md) and [0014](0014-the-cli-is-a-remote-control-for-the-hub.md). |
+| 0005: secrets are resolved by the controller and never stored in the repo | Replaced by [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md). Its capture redaction is restated as [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md). |
+| 0006: drive native package tools | Restated as [0017](0017-handspike-drives-native-tools.md). |
+| 0007: harnesses plug in through adapters | Restated as [0018](0018-each-harness-is-one-provider.md). |
+| 0008: hosts declare access and lifecycle | Not restated. The fields remain, and nothing acts on them; see the differences below. |
+| 0009: every app has a declared source | Restated as [0019](0019-every-app-on-a-node-has-a-declared-source.md). |
+| 0010: latest by default | Restated as [0020](0020-tools-and-harnesses-track-their-latest-release.md). |
+| 0011: skills from the skills CLI | Restated as [0021](0021-outside-skills-are-installed-with-the-skills-cli.md). |
+| 0012: workspaces are declared clones | Restated as [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md). |
+| 0013: agent rules and skills live in `agents/` | Restated as [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md). |
+| 0014: config files and git config | Restated as [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md). |
+| 0015: creating workspaces | Restated as [0025](0025-new-workspaces-bootstrap-from-owners-and-copier-templates.md). |
+| 0016: workspaces are T3 Code projects | Restated as [0026](0026-declared-workspaces-are-t3-code-projects.md). |
+| 0017: repo skills are marked and removed | Restated as [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md). |
+
+Comments and messages in `apps/handspike` cite these handspike numbers, not `hq`'s.
+
+## Where the copied code differs from these records
+
+The code in `apps/handspike` still behaves as `hq` did in these places. Each record below is `proposed`, so the difference is a warning, not an error, until the code is rebuilt to the record. The last row names behavior no record covers.
+
+| Record | What the copied code does instead |
+|---|---|
+| [0001](0001-one-hub-and-an-agent-on-every-node.md), [0014](0014-the-cli-is-a-remote-control-for-the-hub.md) | One program does the work where it runs. Its `agent` command captures and applies on the machine it runs on, and applying to another machine is not built. |
+| [0002](0002-handspike-acts-only-on-upstream-configuration.md) | `plan` and `apply` read the Fleet configuration from the working checkout as it stands, uncommitted edits included. `workspace new` and `workspace add` write their declaration into `layers/base/workspaces.yaml` in place, without a commit. |
+| [0003](0003-observed-state-and-history-live-in-the-hubs-database.md) | Captured state is written into the Fleet configuration under `state/<host>/`. |
+| [0005](0005-tags-are-the-only-grouping.md) | Configuration composes from `base`, `os-<os>`, `role-<role>`, and `host-<host>` layers, so roles still group Nodes beside tags. |
+| [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md), [0015](0015-grants-set-what-a-node-may-ask.md) | Creating or adding a workspace runs on the machine where it is invoked, declares it for the whole fleet, and links it there in the same command. |
+| [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md), [0007](0007-extensions-are-packages-on-a-data-contract.md) | The T3 Code project step runs on every Node where the T3 Code CLI is present. Nothing at the fleet level declares the integration, and it is built into the workspaces provider, not an extension. |
+| [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | A declared value that names a secret is reported in the plan and not applied. |
+| [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) | Shell startup files are owned whole: each is rendered from fragments and ends by loading a `.local` file the operator keeps, so a line another tool appends is lost at the next apply. In a shared settings file each declared key is set and reset on every apply, a list is replaced whole, nothing records what was written, and a key that stops being declared is not removed. |
+| [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) | Other files another program also writes are owned whole: the global mise config, each harness's instructions file, and each file from `files/`. An entry the other program writes there is lost at the next apply. |
+| No record (`hq`'s 0008) | A Node's file still carries `access` and `lifecycle`. Nothing acts on them. |

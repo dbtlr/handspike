@@ -15,7 +15,7 @@ export type Template = {
   description: string;
 };
 
-/** Values handspike knows and passes to every template, so they are never template questions (ADR-0015). */
+/** Values handspike knows and passes to every template, so they are never template questions (ADR-0025). */
 export const handspikeData = ['name', 'description', 'owner', 'repo'] as const;
 
 type Declared = z.output<typeof templatesSchema>['templates'][number];
@@ -104,7 +104,7 @@ export async function templateQuestions(template: Template): Promise<TemplateQue
 
 /**
  * handspike's record of the templates rendered into a workspace, one name per line. Templates write no
- * Copier answers file, so this lives in `.git`, where it is never committed (ADR-0015).
+ * Copier answers file, so this lives in `.git`, where it is never committed (ADR-0025).
  */
 const renderedFile = (dir: string): string => join(dir, '.git', 'handspike-templates');
 

@@ -19,7 +19,7 @@ function find(doc: Document, name: string): YAMLMap | undefined {
   return repos.items.find((item): item is YAMLMap => isMap(item) && item.get('name') === name);
 }
 
-/** The workspace's entry in the base layer, which is where handspike declares the workspaces it creates (ADR-0015). */
+/** The workspace's entry in the base layer, which is where handspike declares the workspaces it creates (ADR-0025). */
 export async function declaredEntry(
   repo: string,
   name: string,

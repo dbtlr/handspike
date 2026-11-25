@@ -39,7 +39,7 @@ export const mise: Provider = {
           })),
         ]),
     );
-    // Newer releases than what is installed, so `latest` shows up as planned updates (ADR-0010).
+    // Newer releases than what is installed, so `latest` shows up as planned updates (ADR-0020).
     const outdatedRun = await ctx.run('mise', ['outdated', '--json'], { cwd: ctx.home });
     const outdatedRaw =
       outdatedRun?.code === 0

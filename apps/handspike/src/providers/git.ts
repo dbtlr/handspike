@@ -19,7 +19,7 @@ export function parseGitConfig(listing: string): Record<string, string[]> {
   return values;
 }
 
-/** The user's global git config, which handspike shares with git and gh (ADR-0003). */
+/** The user's global git config, which handspike shares with git and gh (ADR-0024). */
 export const git: Provider = {
   id: 'git',
   description: 'Global git config: the keys in ~/.gitconfig and ~/.config/git/config.',

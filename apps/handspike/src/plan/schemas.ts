@@ -43,7 +43,7 @@ export const workspacesSchema = z.strictObject({
         remote: z.string().nullable().default(null),
         /** Checked out when cloning. An existing clone's branch is never switched. */
         branch: z.string().optional(),
-        /** Trust the workspace's mise config, letting it set env and run hooks and tasks (ADR-0012). */
+        /** Trust the workspace's mise config, letting it set env and run hooks and tasks (ADR-0022). */
         trust: z.boolean().default(true),
         /** Add the workspace as a T3 Code project on hosts with the t3 CLI. handspike never removes or renames one. */
         t3: z.boolean().default(true),
@@ -54,7 +54,7 @@ export const workspacesSchema = z.strictObject({
 
 export const visibilities = ['private', 'internal', 'public'] as const;
 
-/** GitHub owners `handspike workspace new` may create repos under (ADR-0015). */
+/** GitHub owners `handspike workspace new` may create repos under (ADR-0025). */
 export const repositoriesSchema = z.strictObject({
   /** The owner used when none is given. Absent means `none`: no GitHub repo. */
   default: z.string().optional(),
@@ -72,7 +72,7 @@ export const repositoriesSchema = z.strictObject({
     .default([]),
 });
 
-/** Copier templates `handspike workspace new` renders (ADR-0015). Sources are paths in this repo. */
+/** Copier templates `handspike workspace new` renders (ADR-0025). Sources are paths in this repo. */
 export const templatesSchema = z.strictObject({
   /** Rendered into every new workspace, before the stack template. */
   common: z.strictObject({ source: z.string() }).optional(),

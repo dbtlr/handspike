@@ -28,7 +28,7 @@ import {
 } from '../workspace/owners.js';
 
 /**
- * Adds a workspace from an existing GitHub repo (ADR-0015): declares it in base, then runs the
+ * Adds a workspace from an existing GitHub repo (ADR-0025): declares it in base, then runs the
  * workspaces plan for it alone, which clones it, sets up mise, and adds it to T3 Code, as
  * `handspike apply` would. A folder already cloned from the repo is adopted, not cloned again.
  * Repos from owners in repositories.yaml are trusted; others need --trust.
