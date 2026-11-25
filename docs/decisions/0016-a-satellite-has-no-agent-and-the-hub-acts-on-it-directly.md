@@ -16,6 +16,8 @@ Every Node runs an Agent ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)
 
 A **Satellite** is a place the fleet runs things that has no Agent. A machine that runs an Agent is a Node; everything else the fleet runs things on is a Satellite.
 
+The difference is whether an Agent is installed, not what kind of machine it is. A Satellite is anything that needs direct management. A machine that is a Satellite becomes a Node when an Agent is installed on it.
+
 The Hub orchestrates a Satellite directly, using whatever the Satellite offers: SSH for an appliance, the platform's own CLI or API for a hosted platform. The work runs on the Hub, through declared actions, OpenTofu modules, or an extension ([ADR-0008](0008-new-capability-starts-as-configuration.md)). For a Satellite the request flow of [ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md) ends at the Hub:
 
 ```

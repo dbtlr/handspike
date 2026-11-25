@@ -20,7 +20,7 @@ A machine that runs an Agent, through which handspike manages it. The Hub's mach
 _Avoid_: System, host, machine, box
 
 **Satellite**:
-A place the fleet runs things that has no Agent, so the Hub acts on it directly. An appliance and a hosted platform are Satellites.
+A place the fleet runs things that has no Agent, so the Hub acts on it directly. A hosted platform is a Satellite, and so is a machine with no Agent installed.
 _Avoid_: Agentless node, target, appliance
 
 **Agent**:
