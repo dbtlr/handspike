@@ -101,9 +101,10 @@ export default defineConfig({
       {
         files: ['apps/handspike/**'],
         // Loom's author-guidance rules, such as host-bypass, as the plugin's oxlint preset sets
-        // them. The rule set follows the plugin version, which moves with @loomcli/core.
+        // them. The rule set follows the plugin version, which moves with @loomcli/core. The app's
+        // relaxations come last, so one of them can relax a Loom rule.
         jsPlugins: loom.configs.oxlint.jsPlugins,
-        rules: { ...HANDSPIKE_APP_RELAXED, ...loom.configs.oxlint.rules },
+        rules: { ...loom.configs.oxlint.rules, ...HANDSPIKE_APP_RELAXED },
       },
       {
         files: TEST_FILES,
