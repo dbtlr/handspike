@@ -293,13 +293,16 @@ function prepare(
   if (formula === undefined) {
     return { ...given, failure: `no formula named ${op.formula} is held here` };
   }
-  const parsed = formula.inputs.safeParse(op.inputs);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.join('.') || 'inputs'}: ${i.message}`);
-    return { ...given, failure: `its inputs do not fit ${formula.name}: ${issues.join('; ')}` };
-  }
-  const inputs = parsed.data;
   try {
+    // Inside the try: a schema's own refinement can throw, which fails only this operation.
+    const parsed = formula.inputs.safeParse(op.inputs);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map(
+        (i) => `${i.path.join('.') || 'inputs'}: ${i.message}`,
+      );
+      return { ...given, failure: `its inputs do not fit ${formula.name}: ${issues.join('; ')}` };
+    }
+    const inputs = parsed.data;
     const shown = formula.redact === undefined ? redactValue(inputs) : formula.redact(inputs);
     const values = textual([...secrets, ...removedBy(inputs, shown)]);
     const prepared = redaction(id, values, formula.describe(removeFromStrings(shown, values)));

@@ -196,6 +196,20 @@ test('an unknown formula and inputs its schema rejects each fail the operation b
   expect(ctx.started).toEqual([]);
 });
 
+test('an inputs schema that throws fails only its operation, and independent ones carry on', async () => {
+  const { formula } = machine();
+  const throwing = z.object({ key: z.string(), value: z.string() }).refine(() => {
+    throw new Error('the validator broke');
+  });
+  const ctx = context([formula('t.set'), { ...formula('t.bad'), inputs: throwing }]);
+  const results = await runOperations(ctx, [
+    { id: 't.bad:x', formula: 't.bad', inputs: { key: 'x', value: 'v' }, requires: [] },
+    op('t.set', 'free'),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
+  expect(results[0]?.detail).toContain('the validator broke');
+});
+
 test('a probe that finds an unknown shape fails with its findings, and nothing is applied', async () => {
   const { calls, formula } = machine();
   const ctx = context([

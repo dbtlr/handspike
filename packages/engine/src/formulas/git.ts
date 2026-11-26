@@ -50,16 +50,17 @@ async function envValue(ctx: FormulaContext, name: string): Promise<string | und
 }
 
 /**
- * The XDG config file git reads: `$XDG_CONFIG_HOME/git/config` when the variable is absolute,
- * else `~/.config/git/config`, since git and the XDG spec ignore a relative or empty value. The
- * path is kept as written, not normalized, so a linked folder followed by `..` is judged by what
- * the filesystem finds.
+ * The XDG config file git 2.56 reads: `$XDG_CONFIG_HOME/git/config` when the variable is
+ * absolute, `~/.config/git/config` when it is unset or empty, and none at all when it is
+ * relative, since git then reads no XDG file. The path is kept as written, not normalized, so a
+ * linked folder followed by `..` is judged by what the filesystem finds.
  */
-async function xdgConfigFile(ctx: FormulaContext): Promise<string> {
+async function xdgConfigFile(ctx: FormulaContext): Promise<string | null> {
   const value = (await envValue(ctx, 'XDG_CONFIG_HOME')) ?? '';
-  return value.startsWith('/')
-    ? `${value.replace(/\/+$/, '')}/git/config`
-    : `${ctx.executor.home}/.config/git/config`;
+  if (value === '') {
+    return `${ctx.executor.home}/.config/git/config`;
+  }
+  return value.startsWith('/') ? `${value.replace(/\/+$/, '')}/git/config` : null;
 }
 
 /**
@@ -104,7 +105,7 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
     }
     if (found === null) {
       const xdg = await xdgConfigFile(ctx);
-      const info = await ctx.executor.stat(xdg);
+      const info = xdg === null ? null : await ctx.executor.stat(xdg);
       if (info !== null) {
         return {
           known: false,

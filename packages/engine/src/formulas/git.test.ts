@@ -25,9 +25,17 @@ const home = () => mkdtempSync(join(tmpdir(), 'handspike-git-'));
 /** Where the fake reads the environment: the XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL it gives. */
 type Env = { xdgConfigHome?: string; gitConfigGlobal?: string };
 
-/** The XDG config file, as git finds it. */
-const xdgFile = (dir: string, env: Env) =>
-  join(env.xdgConfigHome ?? join(dir, '.config'), 'git/config');
+/**
+ * The XDG config file, as git 2.56 finds it: under an absolute XDG_CONFIG_HOME, under ~/.config
+ * when the variable is unset or empty, and none at all when it is relative.
+ */
+const xdgFile = (dir: string, env: Env): string | null => {
+  const value = env.xdgConfigHome ?? '';
+  if (value === '') {
+    return join(dir, '.config/git/config');
+  }
+  return value.startsWith('/') ? join(value, 'git/config') : null;
+};
 
 /**
  * A scripted git with one global config: `values` maps a key to its (origin file, value) pairs.
@@ -39,7 +47,8 @@ function git(dir: string, values: Record<string, [string, string][]>, env: Env =
   return (args: readonly string[]): RunResult => {
     const key = args.at(-1) ?? '';
     if (args.includes('--get-all')) {
-      const read = new Set([join(dir, '.gitconfig'), xdgFile(dir, env)]);
+      const xdg = xdgFile(dir, env);
+      const read = new Set([join(dir, '.gitconfig'), ...(xdg === null ? [] : [xdg])]);
       const pairs = (values[key] ?? []).filter(
         ([origin]) => args.includes('--includes') || read.has(origin),
       );
@@ -55,7 +64,9 @@ function git(dir: string, values: Record<string, [string, string][]>, env: Env =
       const [k, v] = args.slice(-2) as [string, string];
       const gitconfig = join(dir, '.gitconfig');
       const written =
-        !existsSync(gitconfig) && existsSync(xdgFile(dir, env)) ? xdgFile(dir, env) : gitconfig;
+        !existsSync(gitconfig) && xdgFile(dir, env) !== null && existsSync(xdgFile(dir, env) ?? '')
+          ? (xdgFile(dir, env) ?? gitconfig)
+          : gitconfig;
       if (!existsSync(written)) {
         writeFileSync(written, '');
       }
@@ -282,13 +293,22 @@ test('an XDG_CONFIG_HOME of a linked folder and .. is judged by what the filesys
   expect(readFileSync(join(outside, 'real-config'), 'utf8')).toBe('[core]\n');
 });
 
-test('a relative XDG_CONFIG_HOME is unset, as git and the XDG spec treat it: ~/.config/git/config is read', async () => {
+test('a relative XDG_CONFIG_HOME means no XDG file, as git 2.56 reads it, so ~/.gitconfig is written', async () => {
   const dir = home();
   mkdirSync(join(dir, '.config/git'), { recursive: true });
   writeFileSync(join(dir, '.config/git/config'), '[core]\n');
-  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
-    xdgConfigHome: 'xdg',
-  });
+  const { results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome: 'xdg' });
+  const [result] = await results;
+  expect(result?.status).toBe('completed');
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(true);
+  expect(readFileSync(join(dir, '.config/git/config'), 'utf8')).toBe('[core]\n');
+});
+
+test('an empty XDG_CONFIG_HOME is unset, so ~/.config/git/config is the XDG file', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome: '' });
   const [result] = await results;
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain(join(dir, '.config/git/config'));
