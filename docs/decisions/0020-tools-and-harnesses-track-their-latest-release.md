@@ -4,7 +4,7 @@ title: "ADR-0020 - Tools and harnesses track their latest release by default"
 description: "Global tools and harnesses follow their latest release unless a declaration pins a version for a reason. Listing a harness on a Node is the one switch that installs it and keeps it current."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0020 - Tools and harnesses track their latest release by default
 
@@ -39,3 +39,7 @@ mise itself is installed with its own installer and updates itself.
 
 - [ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md), which requires every change to pass a plan before it reaches a Node. A `latest` upgrade is compatible with it because the release that declared `latest` covers the upgrade. The two part on rollback: under ADR-0002 rolling back is releasing an earlier state, which does not restore an earlier version of a `latest` tool. The rebuild follows ADR-0002 there.
 - [ADR-0005](0005-tags-are-the-only-grouping.md), for where harnesses are listed.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.

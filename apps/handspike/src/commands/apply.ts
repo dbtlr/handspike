@@ -1,10 +1,10 @@
+import type { OperationResult } from '@handspike/engine/apply/ops.js';
+import { providerIds } from '@handspike/engine/providers/index.js';
 import { Command } from '@loomcli/core';
 import { table } from '@loomcli/plugins/table';
 import { oneOf } from '@loomcli/validators';
 
 import { applyHost } from '../actions/apply.js';
-import type { OperationResult } from '../apply/ops.js';
-import { providerIds } from '../providers/index.js';
 
 export const applyCommand = new Command('apply', {
   description: 'Change a host to match its layers. Shows the plan and asks first.',

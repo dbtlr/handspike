@@ -1,21 +1,21 @@
+import { describe, mergeOperations } from '@handspike/engine/apply/ops.js';
+import type { Operation } from '@handspike/engine/apply/ops.js';
+import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { targetHost } from '@handspike/engine/fleet/target.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { captureScope } from '@handspike/engine/layers/root.js';
+import { plan } from '@handspike/engine/plan/index.js';
+import { providers } from '@handspike/engine/providers/index.js';
+import { writeCapture } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
 import { table } from '@loomcli/plugins/table';
 import { confirm } from '@loomcli/prompts';
 
 import Package from '../../package.json' with { type: 'json' };
-import { describe, mergeOperations } from '../apply/ops.js';
-import type { Operation } from '../apply/ops.js';
-import { applyOperations, backupDirFor } from '../apply/run.js';
-import { capture, captureContext } from '../capture/run.js';
 import type { applyCommand } from '../commands/apply.js';
 import type { PlanRow } from '../commands/plan.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { targetHost } from '../fleet/target.js';
-import { compose } from '../layers/compose.js';
-import { captureScope } from '../layers/root.js';
-import { plan } from '../plan/index.js';
-import { providers } from '../providers/index.js';
-import { writeCapture } from '../state/store.js';
 
 const planTable = table<PlanRow>({
   columns: [

@@ -4,7 +4,7 @@ title: "ADR-0021 - Outside skills are installed with the skills CLI"
 description: "Skills from outside the Fleet configuration are declared by name and source and installed with the skills CLI, whose lock file is the record of what is installed."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0021 - Outside skills are installed with the skills CLI
 
@@ -34,3 +34,7 @@ Skills written in the Fleet configuration are installed by handspike itself, not
 ## Consequences
 
 - A skill runs with its harness's full permissions. Read a skill before declaring it.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.

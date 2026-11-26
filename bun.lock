@@ -12,6 +12,22 @@
         "vite-plus": "catalog:",
       },
     },
+    "apps/agent": {
+      "name": "@handspike/agent",
+      "version": "0.0.0",
+      "bin": {
+        "handspike-agent": "dist/handspike-agent",
+      },
+      "dependencies": {
+        "@loomcli/core": "0.20.0",
+        "@loomcli/plugins": "0.20.0",
+      },
+      "devDependencies": {
+        "@loomcli/loom": "0.20.0",
+        "@loomcli/testing": "0.20.0",
+        "vite-plus": "catalog:",
+      },
+    },
     "apps/handspike": {
       "name": "handspike",
       "version": "0.0.0",
@@ -19,23 +35,51 @@
         "handspike": "dist/main.js",
       },
       "dependencies": {
+        "@handspike/engine": "workspace:*",
         "@loomcli/core": "0.20.0",
         "@loomcli/plugins": "0.20.0",
         "@loomcli/prompts": "0.20.0",
         "@loomcli/validators": "0.20.0",
         "diff": "^9.0.0",
-        "smol-toml": "^1.9.1",
-        "yaml": "^2.9.1",
-        "zod": "^4.6.7",
       },
       "devDependencies": {
         "@loomcli/loom": "0.20.0",
         "@loomcli/testing": "0.20.0",
+        "vite-plus": "catalog:",
       },
     },
-    "packages/placeholder": {
-      "name": "@handspike/placeholder",
+    "apps/hub": {
+      "name": "@handspike/hub",
       "version": "0.0.0",
+      "bin": {
+        "handspike-hub": "dist/handspike-hub",
+      },
+      "dependencies": {
+        "@loomcli/core": "0.20.0",
+        "@loomcli/plugins": "0.20.0",
+      },
+      "devDependencies": {
+        "@loomcli/loom": "0.20.0",
+        "@loomcli/testing": "0.20.0",
+        "vite-plus": "catalog:",
+      },
+    },
+    "packages/api": {
+      "name": "@handspike/api",
+      "version": "0.0.0",
+      "devDependencies": {
+        "vite-plus": "catalog:",
+      },
+    },
+    "packages/engine": {
+      "name": "@handspike/engine",
+      "version": "0.0.0",
+      "dependencies": {
+        "@loomcli/core": "0.20.0",
+        "smol-toml": "^1.9.1",
+        "yaml": "^2.9.1",
+        "zod": "^4.6.7",
+      },
       "devDependencies": {
         "vite-plus": "catalog:",
       },
@@ -57,7 +101,13 @@
 
     "@blazediff/core": ["@blazediff/core@1.10.0", "", {}, "sha512-AOQff0zgR7cGsZL+4E7hVkmujoPUpm0J9xzWGWZj5wCjd3gmxESXAPfKyuzs93VdpQNFhHlBhfOjrcZ+XTERtQ=="],
 
-    "@handspike/placeholder": ["@handspike/placeholder@workspace:packages/placeholder"],
+    "@handspike/agent": ["@handspike/agent@workspace:apps/agent"],
+
+    "@handspike/api": ["@handspike/api@workspace:packages/api"],
+
+    "@handspike/engine": ["@handspike/engine@workspace:packages/engine"],
+
+    "@handspike/hub": ["@handspike/hub@workspace:apps/hub"],
 
     "@jridgewell/resolve-uri": ["@jridgewell/resolve-uri@3.1.3", "", {}, "sha512-lhTtjtoEArWBjismtfS761S9Hlyn+nIZqOZVYoZ1Xn82PMNMVnk+jj/NhC4fAXGTs7ydONcJiR5vyQBTMDu27g=="],
 

@@ -4,7 +4,7 @@ title: "ADR-0027 - Handspike marks the skills it installs and removes them once 
 description: "Handspike writes a marker file into each skill folder it installs from agents/skills, and removes a marked folder once no skill there applies to that harness. An unmarked folder is never removed."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0027 - Handspike marks the skills it installs and removes them once undeclared
 
@@ -32,3 +32,7 @@ The marker travels with the folder. It needs no record on the Node besides the f
 ## Gives way to
 
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md). The rebuild records what handspike wrote, and removes a skill folder only when that record says handspike installed it.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.

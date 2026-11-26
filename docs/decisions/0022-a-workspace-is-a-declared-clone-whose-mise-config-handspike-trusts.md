@@ -4,7 +4,7 @@ title: "ADR-0022 - A workspace on a Node is a declared clone whose mise config h
 description: "Handspike clones each workspace declared for a Node, trusts and installs its mise config, and never switches, pulls, or rewrites an existing clone."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0022 - A workspace on a Node is a declared clone whose mise config handspike trusts
 
@@ -42,3 +42,7 @@ Trust is the default because declaring a workspace for a Node is the decision to
 ## Gives way to
 
 - [ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md), for where and when a workspace is placed and linked.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.

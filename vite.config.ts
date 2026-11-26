@@ -35,9 +35,10 @@ const RELAXED_DEFAULTS = {
   'unicorn/numeric-separators-style': 'off',
 } as const;
 
-// Rules the handspike app, brought in from hq as it was, does not meet yet. Each is relaxed for
-// a reason; the app tightens them as it is reshaped. Keys are sorted, as `sort-keys` asks.
-const HANDSPIKE_APP_RELAXED = {
+// Rules the code brought in from hq as it was does not meet yet: the CLI in apps/handspike and
+// the engine it was split into. Each is relaxed for a reason; the code tightens them as it is
+// reshaped. Keys are sorted, as `sort-keys` asks.
+const FROM_HQ_RELAXED = {
   // Directory walks, per-file reads, and operation runs are ordered on purpose: each step reads
   // what the one before it wrote, and output order is part of the behavior.
   'eslint/no-await-in-loop': 'off',
@@ -46,7 +47,7 @@ const HANDSPIKE_APP_RELAXED = {
   // Key order decides the order of rendered files, layer merges, and state JSON, and the
   // autofix reordered it, which changed test results.
   'eslint/sort-keys': 'off',
-  // The app is a Node.js CLI. Its fs, path, and process modules are the platform.
+  // The code is built on the Node.js APIs: its fs, path, and process modules are the platform.
   'import/no-nodejs-modules': 'off',
   // Synchronous fs calls are part of the code as it stands; moving them to async is a rewrite.
   'node/no-sync': 'off',
@@ -55,7 +56,7 @@ const HANDSPIKE_APP_RELAXED = {
   // Action handlers return `out.fatal(...)` (which never returns) on some paths and nothing on the
   // rest, and a few exhaustive switches return from every case without a final return.
   'typescript/consistent-return': 'off',
-  // The app's adapter, capture, plan, and run context types declare methods; switching them to
+  // The adapter, capture, plan, and run context types declare methods; switching them to
   // property style changes them from bivariant to strict parameter checking for every implementer.
   'typescript/method-signature-style': 'off',
   // The `'done' | string` status type documents the one value that means success.
@@ -72,6 +73,9 @@ const HANDSPIKE_APP_RELAXED = {
   // The same rule as `eslint/no-nested-ternary` above, from the unicorn plugin.
   'unicorn/no-nested-ternary': 'off',
 } as const;
+
+// The code brought in from hq, which FROM_HQ_RELAXED covers.
+const FROM_HQ = ['apps/handspike/**', 'packages/engine/**'];
 
 // Tests are named `<module>.test.ts`.
 const TEST_FILES = ['**/*.test.ts'];
@@ -99,12 +103,17 @@ export default defineConfig({
     options: { denyWarnings: true, typeAware: true, typeCheck: true },
     overrides: [
       {
-        files: ['apps/handspike/**'],
         // Loom's author-guidance rules, such as host-bypass, as the plugin's oxlint preset sets
-        // them. The rule set follows the plugin version, which moves with @loomcli/core. The app's
-        // relaxations come last, so one of them can relax a Loom rule.
+        // them, for every program and every package they share. The rule set follows the plugin
+        // version, which moves with @loomcli/core.
+        files: ['apps/**', 'packages/**'],
         jsPlugins: loom.configs.oxlint.jsPlugins,
-        rules: { ...loom.configs.oxlint.rules, ...HANDSPIKE_APP_RELAXED },
+        rules: loom.configs.oxlint.rules,
+      },
+      {
+        // The relaxations come after Loom's rules, so one of them can relax a Loom rule.
+        files: FROM_HQ,
+        rules: FROM_HQ_RELAXED,
       },
       {
         files: TEST_FILES,

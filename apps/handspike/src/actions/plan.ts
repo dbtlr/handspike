@@ -1,16 +1,16 @@
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { targetHost } from '@handspike/engine/fleet/target.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { captureScope } from '@handspike/engine/layers/root.js';
+import { plan } from '@handspike/engine/plan/index.js';
+import { actions } from '@handspike/engine/plan/types.js';
+import { providers } from '@handspike/engine/providers/index.js';
+import { readCapture } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
 import { createTwoFilesPatch } from 'diff';
 
-import { capture, captureContext } from '../capture/run.js';
 import type { planCommand } from '../commands/plan.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { targetHost } from '../fleet/target.js';
-import { compose } from '../layers/compose.js';
-import { captureScope } from '../layers/root.js';
-import { plan } from '../plan/index.js';
-import { actions } from '../plan/types.js';
-import { providers } from '../providers/index.js';
-import { readCapture } from '../state/store.js';
 
 export const planHost: ActionHandler<typeof planCommand> = async ({
   host,

@@ -1,14 +1,14 @@
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { targetHost } from '@handspike/engine/fleet/target.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { captureScope } from '@handspike/engine/layers/root.js';
+import { providers } from '@handspike/engine/providers/index.js';
+import { writeCapture } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
-import { capture, captureContext } from '../capture/run.js';
 import type { captureCommand } from '../commands/capture.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { targetHost } from '../fleet/target.js';
-import { compose } from '../layers/compose.js';
-import { captureScope } from '../layers/root.js';
-import { providers } from '../providers/index.js';
-import { writeCapture } from '../state/store.js';
 
 export const captureHost: ActionHandler<typeof captureCommand> = async ({
   host,

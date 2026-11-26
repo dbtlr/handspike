@@ -1,14 +1,14 @@
+import { rulesFor, skillsFor } from '@handspike/engine/agents/content.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { targetHost } from '@handspike/engine/fleet/target.js';
+import { adapters } from '@handspike/engine/harness/index.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { desiredTools } from '@handspike/engine/plan/mise.js';
+import { renderShell } from '@handspike/engine/plan/shell.js';
+import { stableJson } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
 
-import { rulesFor, skillsFor } from '../agents/content.js';
 import type { composeCommand } from '../commands/compose.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { targetHost } from '../fleet/target.js';
-import { adapters } from '../harness/index.js';
-import { compose } from '../layers/compose.js';
-import { desiredTools } from '../plan/mise.js';
-import { renderShell } from '../plan/shell.js';
-import { stableJson } from '../state/store.js';
 
 export const composeHost: ActionHandler<typeof composeCommand> = async ({ host, options, out }) => {
   const fleet = await loadFleet(locateRepo(options.repo, host.cwd));

@@ -12,7 +12,7 @@ A change is planned before it becomes the upstream configuration. The Hub pushes
 
 ## Status
 
-Handspike is in its first phase, and nothing is deployable yet. `apps/handspike` holds the command-line tool that handspike starts from: one program that plans and applies configuration on the machine it runs on. Later phases split it into the Hub, the Agent, and the CLI.
+Handspike is in its first phase, and nothing is deployable yet. `apps/handspike` holds the command-line tool that handspike starts from: one program that plans and applies configuration on the machine it runs on, over the engine in `packages/engine`. `apps/hub` and `apps/agent` are the Hub and the Agent, each with only a placeholder `serve` command until their services are built.
 
 ## Development
 

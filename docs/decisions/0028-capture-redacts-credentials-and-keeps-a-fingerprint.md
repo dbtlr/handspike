@@ -4,7 +4,7 @@ title: "ADR-0028 - Capture redacts credentials and keeps a fingerprint"
 description: "Before captured state is recorded, every value under a secret-named key and every value that looks like a credential is replaced by a short fingerprint. op:// references stay readable."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0028 - Capture redacts credentials and keeps a fingerprint
 
@@ -30,3 +30,7 @@ Redaction works only by key name and value shape. A secret under an ordinary key
 ## Gives way to
 
 - [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md). In the rebuild the Hub holds the secrets and delivers their values, so it knows which recorded values are secrets, and secrets are named in the Fleet configuration, not given as `op://` references. ADR-0009 governs how secret values are kept out of recorded state.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.

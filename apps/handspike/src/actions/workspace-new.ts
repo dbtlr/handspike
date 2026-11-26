@@ -1,19 +1,19 @@
 import { relative } from 'node:path';
 
+import { captureContext } from '@handspike/engine/capture/run.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { targetHost } from '@handspike/engine/fleet/target.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { workspaceRoot } from '@handspike/engine/layers/root.js';
+import { stableJson } from '@handspike/engine/state/store.js';
+import { resolveAnswers } from '@handspike/engine/workspace/answers.js';
+import { observe, runSteps } from '@handspike/engine/workspace/run.js';
+import { planSteps } from '@handspike/engine/workspace/steps.js';
+import { resolveTemplates } from '@handspike/engine/workspace/templates.js';
 import type { ActionHandler } from '@loomcli/core';
 import { confirm } from '@loomcli/prompts';
 
-import { captureContext } from '../capture/run.js';
 import type { newCommand, questionsCommand, templatesCommand } from '../commands/workspace.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { targetHost } from '../fleet/target.js';
-import { compose } from '../layers/compose.js';
-import { workspaceRoot } from '../layers/root.js';
-import { stableJson } from '../state/store.js';
-import { resolveAnswers } from '../workspace/answers.js';
-import { observe, runSteps } from '../workspace/run.js';
-import { planSteps } from '../workspace/steps.js';
-import { resolveTemplates } from '../workspace/templates.js';
 
 type AnswerContext = Parameters<ActionHandler<typeof questionsCommand>>[0];
 

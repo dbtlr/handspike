@@ -1,0 +1,22 @@
+{
+  "name": "@handspike/hub",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "handspike-hub": "dist/handspike-hub"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "loom build --out dist/handspike-hub",
+    "test": "bun --bun vp test"
+  },
+  "dependencies": {
+    "@loomcli/core": "0.20.0",
+    "@loomcli/plugins": "0.20.0"
+  },
+  "devDependencies": {
+    "@loomcli/loom": "0.20.0",
+    "@loomcli/testing": "0.20.0",
+    "vite-plus": "catalog:"
+  }
+}

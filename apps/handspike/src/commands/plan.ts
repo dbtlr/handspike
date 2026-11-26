@@ -1,10 +1,10 @@
+import type { Change } from '@handspike/engine/plan/types.js';
+import { providerIds } from '@handspike/engine/providers/index.js';
 import { Command } from '@loomcli/core';
 import { table } from '@loomcli/plugins/table';
 import { oneOf } from '@loomcli/validators';
 
 import { planHost } from '../actions/plan.js';
-import type { Change } from '../plan/types.js';
-import { providerIds } from '../providers/index.js';
 
 export type PlanRow = Omit<Change, 'file'>;
 
