@@ -11,7 +11,7 @@ const fileInputs = z.object({
   path: z.string().startsWith('~/'),
   content: z.string(),
   /** Permission bits to set, such as 0o755 for a script. Absent keeps the file's own, or 0o644 for a new one. */
-  mode: z.number().int().min(0).max(0o7777).optional(),
+  mode: z.number().int().min(0).max(0o777).optional(),
   /** The sha256 of the file the plan saw, or null when it saw no file. */
   replaces: z.string().nullable(),
   /** Syntax-check the content with this shell before writing. */
@@ -39,7 +39,13 @@ export const filesFile: Formula<FileInputs, FileFound> = {
     const path = resolvePath(ctx.executor, inputs.path);
     const info: FileInfo | null = await ctx.executor.stat(path);
     if (info === null) {
-      return { known: true, found: { exists: false } };
+      return inputs.replaces === null
+        ? { known: true, found: { exists: false } }
+        : {
+            known: false,
+            reason: `${inputs.path} changed since the plan: deleted; run handspike plan again`,
+            findings: { path: inputs.path, exists: false, planSaw: inputs.replaces },
+          };
     }
     if (info.type !== 'file') {
       return {
@@ -50,7 +56,7 @@ export const filesFile: Formula<FileInputs, FileFound> = {
     }
     const bytes = await ctx.executor.readFile(path);
     const hash = sha256(bytes ?? new Uint8Array());
-    const mode = info.mode & 0o7777;
+    const mode = info.mode & 0o777;
     if (hash !== sha256(inputs.content) && hash !== inputs.replaces) {
       return {
         known: false,

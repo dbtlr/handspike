@@ -106,7 +106,7 @@ export const applyHost: ActionHandler<typeof applyCommand> = async (context) => 
   );
   const failed = results.filter((r) => r.status === 'failed').length;
   const skipped = results.filter((r) => r.status === 'skipped').length;
-  if (failed > 0 || skipped > 0) {
+  if (failed > 0) {
     out.fatal(
       `${failed} operations failed${skipped > 0 ? `, and ${skipped} that need them were skipped` : ''}; see the table for why. The others completed.`,
     );

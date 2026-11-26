@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import type { z } from 'zod';
+import { z } from 'zod';
 
 import { redactString } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
@@ -23,12 +23,24 @@ export type Operation = {
   inputs: unknown;
   /**
    * The ids of the operations in the same run that must complete first. A planner names every
-   * operation the thing depends on; the step that combines the planners' operations drops each id
-   * no planner produced, because its owner found it already true or the request left it out. The
-   * runner fails an operation that still requires an id the run does not hold.
+   * operation the thing depends on. `combineOperations` drops each id no planner produced whose
+   * owning planner reported it already true or was not selected, and throws on any other, so a
+   * misspelled prerequisite never opens its gate. `runOperations` fails an operation that still
+   * requires an id the run does not hold.
    */
   requires: readonly string[];
 };
+
+/**
+ * The shape of an operation that arrives from elsewhere, such as an Agent's request, checked
+ * before it runs. Its inputs are checked later, by its formula's own schema.
+ */
+export const operationSchema = z.object({
+  id: z.string(),
+  formula: z.string(),
+  inputs: z.unknown(),
+  requires: z.array(z.string()),
+});
 
 /**
  * What a formula needs to be carried out (ADR-0032). The planner compares it with what the Agent may
@@ -71,9 +83,9 @@ export type FormulaContext = {
    */
   backup(path: string): Promise<string | null>;
   /**
-   * Shares one expensive read, such as `brew info`, between probes. The runner forgets every
-   * memo after every apply, including one that fails or throws, so a verify or a later probe never
-   * reads what was there before. A key starts with the provider's name, such as `brew:info`, so
+   * Shares one expensive read, such as `brew info`, between probes. `runOperations` forgets
+   * every memo after every apply, including one that fails or throws, so a verify or a later probe
+   * never reads what was there before. A key starts with the provider's name, such as `brew:info`, so
    * the formulas of one provider share it and no other provider's collide with it, and names the
    * folder a read ran in when it depends on one.
    */
@@ -81,18 +93,19 @@ export type FormulaContext = {
 };
 
 /**
- * Everything handspike knows about reaching one kind of desired state (ADR-0032). The runner carries
- * an operation out in five parts:
+ * Everything handspike knows about reaching one kind of desired state (ADR-0032). `runOperations`
+ * carries an operation out in five parts:
  *
  * 1. Inputs: parse the operation's inputs with `inputs`. Inputs that do not parse fail it.
  * 2. Probe: `probe` reads the current state and the facts the formula depends on. It reads live
- *    values, unredacted, since redaction happens only when results leave the runner. `check` is
- *    handed the executor's home, so it compares live values with the inputs after making their
- *    `~/` paths absolute.
+ *    values, unredacted, since redaction happens only when results leave `runOperations`.
+ *    `check` is handed the executor's home, so it compares live values with the inputs after
+ *    making their `~/` paths absolute.
  * 3. Check: `check` compares what was found with the inputs. When it holds, the operation completes
  *    with nothing changed.
  * 4. Apply: `apply` runs fixed programs, chosen from what was found, through the executor.
- * 5. Verify: the runner probes again and checks again. A check that still fails fails the operation.
+ * 5. Verify: `runOperations` probes again and checks again. A check that still fails fails the
+ *    operation.
  *
  * A provider supplies the formulas its planner's operations name, and states the configuration it
  * reads.
@@ -106,20 +119,20 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /**
    * The schema of the desired state the operation carries. Its input and output are the same
    * type, and parsing inputs it has already parsed gives them back unchanged, so the inputs a
-   * planner builds are the inputs the runner reads. `operation` checks this.
+   * planner builds are the inputs `runOperations` reads. `operation` checks this.
    */
   inputs: z.ZodType<Inputs, Inputs>;
   /** The thing these inputs name, unique for this formula: a package name, a file path, a key. */
   subject(inputs: Inputs): string;
   /**
-   * One line for the operator, such as `brew install jq`. The runner hands it the inputs already
-   * redacted as structure, so a secret in them never reaches the line.
+   * One line for the operator, such as `brew install jq`. `runOperations` hands it the inputs
+   * already redacted as structure, so a secret in them never reaches the line.
    */
   describe(inputs: Inputs): string;
   /**
    * The inputs with every secret value in them replaced, for a formula whose inputs name a secret
-   * as data rather than as a key, such as a git key `github.token` with its value. Absent, the
-   * runner redacts the inputs by key, as capture does (ADR-0028).
+   * as data rather than as a key, such as a git key `github.token` with its value. Absent,
+   * `runOperations` redacts the inputs by key, as capture does (ADR-0028).
    */
   redact?(inputs: Inputs): Inputs;
   probe(ctx: FormulaContext, inputs: Inputs): Promise<Probed<Found>>;
@@ -132,8 +145,8 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /**
    * Applies several of this formula's operations together, in as few program calls as their
    * changes allow, such as one `brew install a b` and one `brew upgrade c`. Each item probed and
-   * failed its check on its own. The runner then verifies each item on its own, and the verify
-   * alone decides each one's status, even when `applyMany` reports a failure or throws, so one
+   * failed its check on its own. `runOperations` then verifies each item on its own, and the
+   * verify alone decides each one's status, even when `applyMany` reports a failure or throws, so one
    * bad item fails only itself; the detail is shared.
    * Absent applies them one at a time.
    */
@@ -145,7 +158,7 @@ export type Formula<Inputs = unknown, Found = unknown> = {
 
 /**
  * Builds an operation for a formula. It parses the inputs first, so the operation carries them as
- * the runner will read them and its id comes from their canonical form. Throws, because the
+ * `runOperations` will read them and its id comes from their canonical form. Throws, because the
  * planner that built them is wrong, on inputs the schema rejects, on a schema whose second parse
  * changes them, and on a subject that capture's redaction would change, since an id is recorded
  * unredacted.

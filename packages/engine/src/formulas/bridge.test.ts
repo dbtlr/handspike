@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -74,22 +74,60 @@ test('a bridged operation runs hq code once, and done completes it', async () =>
   expect(executor.calls).toEqual([['brew', 'install', 'jq']]);
 });
 
-test('a bridged operation that fails fails, and one hq skipped completes, saying it was skipped', async () => {
+test('a bridged operation that fails fails, and so does one hq skipped short of its state', async () => {
   const dir = home();
   writeFileSync(join(dir, '.zshrc'), 'edited\n');
+  writeFileSync(join(dir, 'build'), 'rebuilt\n');
   const results = await run(
     dir,
     [
       { kind: 'write-file', path: '~/.zshrc', content: 'new\n', expectSha256: sha256('old\n') },
+      {
+        kind: 'install-file',
+        path: '~/.local/bin/tool',
+        source: join(dir, 'build'),
+        sha256: sha256('built\n'),
+        mode: 0o755,
+      },
       { kind: 'brew-install', formulae: ['jq'] },
     ],
     { brew: () => ({ code: 1, stdout: '', stderr: 'Error: no such formula' }) },
   ).results;
   expect(results.map((r) => [r.status, r.detail])).toEqual([
-    ['completed', 'skipped: changed since the plan; run handspike plan again'],
+    ['failed', 'changed since the plan; run handspike plan again'],
+    ['failed', 'the build changed since the plan; run handspike plan again'],
     ['failed', 'Error: no such formula'],
   ]);
   expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('edited\n');
+  expect(existsSync(join(dir, '.local/bin/tool'))).toBe(false);
+});
+
+test('a skill hq found already gone completes, saying it was skipped', async () => {
+  const dir = home();
+  const [result] = await run(dir, [
+    { kind: 'remove-skill', name: 'old', dir: '~/.claude/skills/old' },
+  ]).results;
+  expect([result?.status, result?.detail]).toEqual(['completed', 'skipped: already gone']);
+});
+
+test('a clone hq found already there completes, saying it was skipped', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'workspaces/app'), { recursive: true });
+  const { executor, results } = run(dir, [
+    {
+      kind: 'git-clone',
+      remote: 'https://example.com/app.git',
+      dir: '~/workspaces/app',
+      branch: null,
+      trust: true,
+    },
+  ]);
+  const [result] = await results;
+  expect([result?.status, result?.detail]).toEqual([
+    'completed',
+    'skipped: the folder already exists',
+  ]);
+  expect(executor.calls).toEqual([]);
 });
 
 test('what one run applied is not true for the next run', async () => {

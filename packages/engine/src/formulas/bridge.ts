@@ -17,12 +17,17 @@ const hqInputs = z.custom<HqOperation>(
   { message: 'not one of hq operations' },
 );
 
+/** The kinds whose skip by hq means the desired state already holds. */
+const skipHolds: ReadonlySet<HqOperation['kind']> = new Set(['remove-skill', 'git-clone']);
+
 /**
  * Transitional: runs one of hq's old operations (apply/ops.ts) with hq's own code, so the
- * planners not yet ported to formulas run through the runner. It runs no real probe, check, or
- * verify: the probe always finds a known shape, and the check holds only once this run has
- * applied that operation, so verify passes after hq's code reports it done or skipped. hq's
- * failed is a failed apply. HSPK-55 ports the remaining planners to formulas and removes it.
+ * planners not yet ported to formulas run through `runOperations`. It runs no real probe, check,
+ * or verify: the probe always finds a known shape, and the check holds only once this run has
+ * applied that operation, so verify passes after hq's code reports it done. hq's failed is a
+ * failed apply, and so is its skipped, except where the skip means the state holds: a skill
+ * already gone, and a clone whose folder already exists. HSPK-55 ports the remaining planners to
+ * formulas and removes it.
  */
 export const hqOperation: Formula<HqOperation, { applied: boolean }> = {
   name: 'hq.operation',
@@ -40,7 +45,7 @@ export const hqOperation: Formula<HqOperation, { applied: boolean }> = {
   check: (_op, found) => found.applied,
   async apply(ctx, op) {
     const result = await applyOperation({ executor: ctx.executor, backup: ctx }, op);
-    if (result.status === 'failed') {
+    if (result.status === 'failed' || (result.status === 'skipped' && !skipHolds.has(op.kind))) {
       return { ok: false, detail: result.detail };
     }
     const applied = appliedIn.get(ctx) ?? new Set<string>();

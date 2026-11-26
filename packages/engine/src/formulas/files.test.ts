@@ -119,6 +119,27 @@ test('a file where the plan saw none is changed since the plan too', async () =>
   expect(result?.detail).toContain('changed since the plan');
 });
 
+test('a file deleted since the plan is changed since the plan, and nothing is written', async () => {
+  const dir = home();
+  const [result] = await run(dir, [
+    write({ path: '~/.zshrc', content: 'new\n', replaces: sha256('old\n') }),
+  ]).results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('changed since the plan: deleted');
+  expect(existsSync(join(dir, '.zshrc'))).toBe(false);
+});
+
+test('an existing file keeps only its permission bits, not setuid, setgid, or sticky', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'tool'), 'old\n');
+  chmodSync(join(dir, 'tool'), 0o4755);
+  const [result] = await run(dir, [
+    write({ path: '~/tool', content: 'new\n', replaces: sha256('old\n') }),
+  ]).results;
+  expect(result?.status).toBe('completed');
+  expect(statSync(join(dir, 'tool')).mode & 0o7777).toBe(0o755);
+});
+
 test('a symbolic link, a folder, or anything else at the path is an unknown shape', async () => {
   const dir = home();
   writeFileSync(join(dir, 'real'), 'x');

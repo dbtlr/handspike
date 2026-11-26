@@ -160,9 +160,9 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   await out.results(results);
   const failed = results.filter((r) => r.status === 'failed').length;
   const skipped = results.filter((r) => r.status === 'skipped').length;
-  if (failed > 0 || skipped > 0) {
+  if (failed > 0) {
     return out.fatal(
-      `${failed} steps failed${skipped > 0 ? `, and ${skipped} that need them were skipped` : ''}; see the table for why. Fix the cause and run the same command again; it continues from there.`,
+      `${failed} operations failed${skipped > 0 ? `, and ${skipped} that need them were skipped` : ''}; see the table for why. Fix the cause and run the same command again; it continues from there.`,
     );
   }
   await out.success(

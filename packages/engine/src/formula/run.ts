@@ -85,6 +85,8 @@ export async function runOperations(
   };
   const forget = () => memos.clear();
   const secrets = textual(ctx.secrets);
+  // An operation failed or skipped before it starts is still described by its formula.
+  const unstarted = (op: Operation): Prepared => prepare(op, ctx.formulas.get(op.formula), secrets);
   const resolve = (index: number, prepared: Prepared, status: Status, detail: string): void => {
     results.set(index, {
       id: prepared.id,
@@ -95,14 +97,14 @@ export async function runOperations(
   };
 
   for (const [index, reason] of planFailures(ops)) {
-    resolve(index, bare(ops[index]!, secrets), 'failed', reason);
+    resolve(index, unstarted(ops[index]!), 'failed', reason);
   }
   const indexOf = new Map(ops.map((op, index) => [op.id, index]));
   const pending = () => ops.flatMap((op, index) => (results.has(index) ? [] : [{ op, index }]));
 
   for (let left = pending(); left.length > 0; left = pending()) {
     skipDependents(ops, indexOf, results, (index, detail) =>
-      resolve(index, bare(ops[index]!, secrets), 'skipped', detail),
+      resolve(index, unstarted(ops[index]!), 'skipped', detail),
     );
     const ready = pending().filter(({ op }) =>
       op.requires.every((id) => results.get(indexOf.get(id)!)?.status === 'completed'),
@@ -111,7 +113,7 @@ export async function runOperations(
     if (first === undefined) {
       // Unreachable once cycles and missing ids have failed; kept so the loop always ends.
       for (const { op, index } of pending()) {
-        resolve(index, bare(op, secrets), 'failed', 'what it requires never completed');
+        resolve(index, unstarted(op), 'failed', 'what it requires never completed');
       }
       break;
     }
@@ -151,8 +153,12 @@ export async function runOperations(
             resolve(index, prepared, 'failed', applied.detail);
             continue;
           }
-          const [status, detail] = await verify(formulaCtx, prepared, applied.detail);
-          resolve(index, prepared, status, detail);
+          try {
+            const [status, detail] = await verify(formulaCtx, prepared, applied.detail);
+            resolve(index, prepared, status, detail);
+          } catch (error) {
+            resolve(index, prepared, 'failed', `${messageOf(error)}; ${applied.detail}`);
+          }
         } else {
           toApply.push({ index, prepared, inputs, found: probed.found });
         }
@@ -186,8 +192,8 @@ export async function runOperations(
 }
 
 /**
- * The one-line description the runner reports for an operation, redacted as its result is: what
- * the operator sees in a plan before the run starts. The id when no formula describes it.
+ * The one-line description `runOperations` reports for an operation, redacted as its result is:
+ * what the operator sees in a plan before the run starts. The id when no formula describes it.
  */
 export function describeOperation(
   formulas: ReadonlyMap<string, Formula>,
@@ -270,11 +276,6 @@ function redaction(id: string, values: readonly string[], description = id): Pre
     scrub,
     structure: (value) => removeFromStrings(redactValue(value), values),
   };
-}
-
-/** An operation the runner fails or skips without reading its inputs. */
-function bare(op: Operation, secrets: readonly string[]): Prepared {
-  return redaction(removeValues(op.id, secrets), secrets);
 }
 
 /** Parses the inputs, redacts them, and describes the operation; a failure is recorded, not thrown. */
@@ -450,7 +451,7 @@ export function combineOperations(
     const prior = combined.get(op.id);
     if (prior === undefined) {
       combined.set(op.id, { ...op, requires: [...new Set(op.requires)] });
-    } else if (!isDeepStrictEqual(prior.inputs, op.inputs) || prior.formula !== op.formula) {
+    } else if (!isDeepStrictEqual(prior.inputs, op.inputs)) {
       throw new Error(`two planners give ${op.id} different inputs`);
     } else {
       combined.set(op.id, {

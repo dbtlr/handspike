@@ -17,7 +17,7 @@ const inputs = z.object({ key: z.string(), value: z.string() });
 
 /**
  * A formula over an in-memory machine: `state` maps a key to its value. `calls` records what the
- * formula did, in order, so a test can see the runner's sequence.
+ * formula did, in order, so a test can see the order runOperations works in.
  */
 function machine(state: Record<string, string> = {}) {
   const calls: string[] = [];
@@ -538,7 +538,7 @@ test('combineOperations throws on one id with different inputs, and on a require
   ).toThrow('t.set:typo');
 });
 
-test('describeOperation gives the description the runner reports, redacted, or the id without a formula', () => {
+test('describeOperation gives the description runOperations reports, redacted, or the id without a formula', () => {
   const { formula } = machine();
   const formulas = new Map([['t.set', formula('t.set') as Formula]]);
   const delivered = 'delivered-secret-2';
@@ -546,4 +546,168 @@ test('describeOperation gives the description the runner reports, redacted, or t
     `set a to x ${redacted(delivered)}`,
   );
   expect(describeOperation(formulas, op('t.missing', 'a'))).toBe('t.missing:a');
+});
+
+test('a verify that throws after a single apply keeps what the apply reported', async () => {
+  const { formula } = machine();
+  let probes = 0;
+  const ctx = context([
+    formula('t.set', {
+      async probe() {
+        if (++probes > 1) {
+          throw new Error('the connection dropped');
+        }
+        return { known: true, found: null };
+      },
+      apply: async () => ({ ok: true, detail: 'set a' }),
+    }),
+  ]);
+  const [result] = await runOperations(ctx, [op('t.set', 'a')]);
+  expect([result?.status, result?.detail]).toEqual(['failed', 'the connection dropped; set a']);
+});
+
+test('a skipped or plan-failed operation is described by its formula, or by its id when it has none', async () => {
+  const { formula } = machine();
+  const ctx = context([formula('t.set', { apply: async () => ({ ok: false, detail: 'no' }) })]);
+  const results = await runOperations(ctx, [
+    op('t.set', 'bad'),
+    op('t.set', 'child', 'v', ['t.set:bad']),
+    op('t.set', 'twice'),
+    op('t.set', 'twice', 'w'),
+    op('t.missing', 'gone', 'v', ['t.set:bad']),
+    { id: 't.set:odd', formula: 't.set', inputs: { key: 3 }, requires: ['t.set:bad'] },
+  ]);
+  expect(results.map((r) => [r.status, r.operation])).toEqual([
+    ['failed', 'set bad to v'],
+    ['skipped', 'set child to v'],
+    ['failed', 'set twice to v'],
+    ['failed', 'set twice to w'],
+    ['skipped', 't.missing:gone'],
+    ['skipped', 't.set:odd'],
+  ]);
+});
+
+test('memos are forgotten after applyMany, so each verify reads again', async () => {
+  const { state, formula } = machine();
+  let reads = 0;
+  const ctx = context([
+    formula('t.many', {
+      async probe(c, i) {
+        const all = await c.memo('t:all', async () => (reads++, { ...state }));
+        return { known: true, found: all[i.key] ?? null };
+      },
+      async applyMany(_c, items) {
+        for (const { inputs: i } of items) {
+          state[i.key] = i.value;
+        }
+        return { ok: true, detail: 'set both' };
+      },
+    }),
+  ]);
+  const results = await runOperations(ctx, [op('t.many', 'a'), op('t.many', 'b')]);
+  expect(results.map((r) => r.status)).toEqual(['completed', 'completed']);
+  expect(reads).toBe(2);
+});
+
+test('a memo read that fails is tried again by the next probe that asks', async () => {
+  const { formula } = machine();
+  let reads = 0;
+  const ctx = context([
+    formula('t.memo', {
+      async probe(c, i) {
+        const all = await c.memo('t:all', async () => {
+          if (++reads === 1) {
+            throw new Error('brew info failed');
+          }
+          return { [i.key]: i.value };
+        });
+        return { known: true, found: all[i.key] ?? null };
+      },
+    }),
+  ]);
+  const results = await runOperations(ctx, [op('t.memo', 'a'), op('t.memo', 'b')]);
+  expect(results.map((r) => [r.status, r.detail])).toEqual([
+    ['failed', 'brew info failed'],
+    ['completed', 'already holds'],
+  ]);
+  expect(reads).toBe(2);
+});
+
+test('a secret that begins another is removed after the longer one, so no tail is left', async () => {
+  const short = 'abcd1234';
+  const long = 'abcd1234wxyz';
+  const { formula } = machine();
+  const ctx = context(
+    [formula('t.set', { apply: async () => ({ ok: false, detail: `saw ${long}` }) })],
+    { secrets: [short, long] },
+  );
+  const [result] = await runOperations(ctx, [op('t.set', 'a')]);
+  expect(result?.detail).toBe(`saw ${redacted(long)}`);
+});
+
+test('an input value redaction removed is removed from findings as structure, even where JSON escapes it', async () => {
+  const secret = 'pa55"word\nvalue';
+  const formula: Formula<{ name: string; password: string }, null> = {
+    name: 't.account',
+    version: 1,
+    privilege: 'user',
+    inputs: z.object({ name: z.string(), password: z.string() }),
+    subject: (i) => i.name,
+    describe: (i) => `create ${i.name}`,
+    probe: async () => ({ known: false, reason: 'odd', findings: { echoed: secret } }),
+    check: () => false,
+    apply: async () => ({ ok: true, detail: '' }),
+  };
+  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const [result] = await runOperations(
+    {
+      executor: scriptedExecutor(home),
+      formulas: new Map([[formula.name, formula as Formula]]),
+      backupDir: join(home, 'b'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [operation(formula, { name: 'ada', password: secret })],
+  );
+  expect(result?.detail).not.toContain(JSON.stringify(secret).slice(1, -1));
+  expect(result?.detail).toContain(redacted(secret));
+});
+
+test('inputs that do not parse still have what redaction removes from them removed from the result', async () => {
+  const secret = 'pa55word-value';
+  const formula: Formula<{ name: string; password: string }, null> = {
+    name: 't.account',
+    version: 1,
+    privilege: 'user',
+    inputs: z.object({
+      name: z.string(),
+      password: z.string().min(100, { error: (issue) => `got ${issue.input as string}` }),
+    }),
+    subject: (i) => i.name,
+    describe: (i) => `create ${i.name}`,
+    probe: async () => ({ known: true, found: null }),
+    check: () => false,
+    apply: async () => ({ ok: true, detail: '' }),
+  };
+  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const [result] = await runOperations(
+    {
+      executor: scriptedExecutor(home),
+      formulas: new Map([[formula.name, formula as Formula]]),
+      backupDir: join(home, 'b'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [
+      {
+        id: 't.account:ada',
+        formula: 't.account',
+        inputs: { name: 'ada', password: secret },
+        requires: [],
+      },
+    ],
+  );
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(redacted(secret));
+  expect(result?.detail).not.toContain(secret);
 });

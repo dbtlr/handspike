@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { redactValue } from '../capture/redact.js';
 import { errorLines } from '../executor/output.js';
-import type { Formula } from '../formula/formula.js';
+import type { Formula, FormulaContext } from '../formula/formula.js';
 
 const gitInputs = z.object({
   /** As git names it: section and key lowercased, such as `init.defaultbranch`. */
@@ -14,8 +14,11 @@ const gitInputs = z.object({
 
 export type GitInputs = z.infer<typeof gitInputs>;
 
-/** Each value the global config gives the key, with the file it is set in. */
-export type GitFound = { origin: string; value: string }[];
+/**
+ * Each value the global config gives the key, with the file it is set in, and the XDG config
+ * file git reads, absolute.
+ */
+export type GitFound = { values: { origin: string; value: string }[]; xdg: string };
 
 /** The last part of a key, which names what its value is: `token` in `github.token`. */
 const lastSegment = (key: string): string => key.slice(key.lastIndexOf('.') + 1);
@@ -29,9 +32,9 @@ const shownValue = (key: string, value: string): string => {
 /**
  * Parses `git config --null --show-origin` output: `file:<path>` and the value, each ended by NUL.
  */
-function parseOrigins(stdout: string): GitFound {
+function parseOrigins(stdout: string): GitFound['values'] {
   const parts = stdout.split('\0');
-  const found: GitFound = [];
+  const found: GitFound['values'] = [];
   for (let i = 0; i + 1 < parts.length; i += 2) {
     found.push({ origin: parts[i]!.replace(/^file:/, ''), value: parts[i + 1]! });
   }
@@ -39,9 +42,30 @@ function parseOrigins(stdout: string): GitFound {
 }
 
 /**
+ * The XDG config file git reads: `$XDG_CONFIG_HOME/git/config` when the variable is set and not
+ * empty, else `~/.config/git/config`. The variable is read with `printenv`, since a formula
+ * reads the account's environment only through the executor.
+ */
+async function xdgConfigFile(ctx: FormulaContext): Promise<string> {
+  const { home } = ctx.executor;
+  const result = await ctx.executor.run('printenv', ['XDG_CONFIG_HOME'], { cwd: home });
+  if (result === undefined) {
+    throw new Error('printenv is not installed to find the XDG config file');
+  }
+  const value = result.code === 0 ? result.stdout.replace(/\n$/, '') : '';
+  return posix.join(
+    value === '' ? posix.join(home, '.config') : posix.resolve(home, value),
+    'git/config',
+  );
+}
+
+/**
  * One key of the global git config, set to exactly one value with git itself (ADR-0024); every
- * other key is kept. `--replace-all` writes ~/.gitconfig, so a value set anywhere else, such as
- * ~/.config/git/config or an included file, is a shape it does not know.
+ * other key is kept. `--replace-all` writes ~/.gitconfig when it exists, the XDG config file when
+ * only that exists, and a new ~/.gitconfig when neither does. Only ~/.gitconfig is a shape it
+ * knows to write: an XDG config file with no ~/.gitconfig, either file as a symbolic link or
+ * anything else that is not a file, and a value set anywhere but ~/.gitconfig, such as the XDG
+ * file or an included file, each fail before anything is applied.
  */
 export const gitConfig: Formula<GitInputs, GitFound> = {
   name: 'git.config',
@@ -53,6 +77,31 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
   redact: (inputs) => ({ ...inputs, value: shownValue(inputs.key, inputs.value) }),
   async probe(ctx, inputs) {
     const { home } = ctx.executor;
+    const gitconfig = posix.join(home, '.gitconfig');
+    const xdg = await xdgConfigFile(ctx);
+    const files = {
+      gitconfig: await ctx.executor.stat(gitconfig),
+      xdg: await ctx.executor.stat(xdg),
+    };
+    for (const [path, info] of [
+      [gitconfig, files.gitconfig],
+      [xdg, files.xdg],
+    ] as const) {
+      if (info !== null && info.type !== 'file') {
+        return {
+          known: false,
+          reason: `a ${info.type} is at ${path}, not a file, and git config would write through or fail on it`,
+          findings: { path, type: info.type, linkTarget: info.linkTarget },
+        };
+      }
+    }
+    if (files.gitconfig === null && files.xdg !== null) {
+      return {
+        known: false,
+        reason: `there is no ${gitconfig}, so git config --global would write ${xdg}`,
+        findings: { gitconfig: null, xdg },
+      };
+    }
     const result = await ctx.executor.run(
       'git',
       ['config', '--global', '--null', '--show-origin', '--get-all', inputs.key],
@@ -62,13 +111,12 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
       throw new Error('git is not installed');
     }
     if (result.code === 1 && result.stdout === '' && result.stderr === '') {
-      return { known: true, found: [] };
+      return { known: true, found: { values: [], xdg } };
     }
     if (result.code !== 0) {
       throw new Error(`git could not read ${inputs.key}: ${errorLines(result)}`);
     }
     const found = parseOrigins(result.stdout);
-    const gitconfig = posix.join(home, '.gitconfig');
     const elsewhere = found.filter((f) => f.origin !== gitconfig);
     if (elsewhere.length > 0) {
       return {
@@ -78,14 +126,13 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
         findings: found.map((f) => ({ origin: f.origin, [lastSegment(inputs.key)]: f.value })),
       };
     }
-    return { known: true, found };
+    return { known: true, found: { values: found, xdg } };
   },
-  check: (inputs, found) => found.length === 1 && found[0]?.value === inputs.value,
-  async apply(ctx, inputs) {
-    const saved = [
-      await ctx.backup('~/.gitconfig'),
-      await ctx.backup('~/.config/git/config'),
-    ].filter((s) => s !== null);
+  check: (inputs, found) => found.values.length === 1 && found.values[0]?.value === inputs.value,
+  async apply(ctx, inputs, found) {
+    const saved = [await ctx.backup('~/.gitconfig'), await ctx.backup(found.xdg)].filter(
+      (s) => s !== null,
+    );
     const result = await ctx.executor.run(
       'git',
       ['config', '--global', '--replace-all', inputs.key, inputs.value],

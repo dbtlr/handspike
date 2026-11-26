@@ -2,7 +2,7 @@ import { backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { hostSchema } from '@handspike/engine/fleet/schema.js';
-import type { Operation } from '@handspike/engine/formula/formula.js';
+import { operationSchema } from '@handspike/engine/formula/formula.js';
 import { runOperations } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { providers } from '@handspike/engine/providers/index.js';
@@ -41,11 +41,18 @@ export const agentApply: ActionHandler<typeof applyCommand> = async ({
 }) => {
   const request = JSON.parse(await args.request.text()) as {
     host: unknown;
-    operations: Operation[];
+    operations: unknown;
   };
   const parsed = hostSchema.safeParse(request.host);
   if (!parsed.success) {
     return out.fatal('The host description on stdin is not a valid host.');
+  }
+  const operations = operationSchema.array().safeParse(request.operations);
+  if (!operations.success) {
+    const [issue] = operations.error.issues;
+    return out.fatal(
+      `The operations on stdin are not valid operations: ${issue?.path.join('.') || 'operations'}: ${issue?.message ?? 'not an array'}. Each needs an id, a formula, inputs, and requires.`,
+    );
   }
   const results = await runOperations(
     {
@@ -55,7 +62,7 @@ export const agentApply: ActionHandler<typeof applyCommand> = async ({
       secrets: [],
       starting: async () => {},
     },
-    request.operations,
+    operations.data,
   );
   await out.print(stableJson(results).trimEnd());
 };
