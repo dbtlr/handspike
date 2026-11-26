@@ -4,7 +4,7 @@ title: "ADR-0003 - Observed state and history live in the Hub's database, not in
 description: "The repository holds settled configuration. Observed state, the release log, and the state-shift log live in a database on the Hub."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-24
+modified: 2026-11-25
 ---
 # ADR-0003 - Observed state and history live in the Hub's database, not in git
 
@@ -22,7 +22,7 @@ The repository holds settled configuration: what each Node should look like. Eve
 | Release log | The exact consequence of every release: what changed, from what, to what | Debugging a problem; rolling back correctly |
 | State-shift log | An append-only record of every change to each Node's state | Knowing how each Node's state moved over time |
 
-Each Agent keeps its own state-shift log locally and can push it to the Hub at any time. After a lost connection the Agent replays what changed and when.
+Each Agent keeps its own state-shift log locally and can send it to the Hub at any time. After a lost connection the Agent replays what changed and when.
 
 ## Considered options
 
@@ -31,4 +31,4 @@ Each Agent keeps its own state-shift log locally and can push it to the Hub at a
 ## Consequences
 
 - The database needs its own backup. The configuration's git remote does not cover it.
-- A plan for an offline Node is computed from its last reported state and can be stale. The Agent plans again against its real state when it applies.
+- A plan is only as fresh as the state it was computed from. The Hub keeps no planned run for a Node it cannot reach, and plans from the state the Agent replays when it returns ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). Each formula also probes and checks the real state before it changes anything ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)).

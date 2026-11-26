@@ -6,7 +6,7 @@ Handspike manages the configuration of a single machine and of a distributed fle
 - An **Agent** is a service on each Node that acts there on the Hub's behalf.
 - The **CLI** sends an operator's requests to the Hub and does no work itself.
 
-A change is planned before it becomes the upstream configuration, and the Hub pushes it to the Nodes that are online. A Node that is offline pulls it when it next checks in.
+A change is planned before it becomes the upstream configuration. The Hub pushes it to each Node that is online as a run of operations, and the Node's Agent reports each one as it goes. A Node that is offline is recorded as behind and gets the change when it next checks in.
 
 `docs/decisions/` records the design and `docs/glossary.md` defines its terms.
 

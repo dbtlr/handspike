@@ -20,15 +20,15 @@ Handspike is three programs.
 |---|---|
 | Hub | A long-running service. It does the work: it changes the configuration, plans, releases, and directs Agents. |
 | Agent | A long-running service on every Node. It makes the changes to its own Node and reports. |
-| CLI | What an operator runs. It is paired to the Hub, sends requests to the Hub's API, and shows the answers. It does no work itself. |
+| CLI | What an operator runs. It is paired to the Hub, with a credential the Hub writes when it pairs the Node's Agent ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). It sends requests to the Hub's API and shows the answers. It does no work itself. |
 
 A request travels one way:
 
 ```
-Request → CLI → Hub → Agent → Action
+Request → CLI → Hub → Agent → Operation
 ```
 
-For a Satellite, which has no Agent, the Hub takes the action itself ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
+An operation on SSH access, or part of locking a new Node down, is carried out by the Hub itself over SSH, so its flow ends at the Hub ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). For a Satellite, which has no Agent, the Hub takes the action itself ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
 
 The Hub's own command line exists to run and manage the Hub service. It is not where configuration commands live.
 

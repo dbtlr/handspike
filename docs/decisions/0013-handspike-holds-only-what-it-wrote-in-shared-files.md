@@ -4,7 +4,7 @@ title: "ADR-0013 - Handspike holds only what it wrote in a file another program 
 description: "In a settings file or shell startup file that another program also writes, handspike manages only its own entries, records what it wrote, and never asserts that something is absent."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-24
+modified: 2026-11-25
 ---
 # ADR-0013 - Handspike holds only what it wrote in a file another program also writes
 
@@ -12,7 +12,7 @@ modified: 2026-11-24
 
 Some files have more than one writer. A harness rewrites its own settings file during normal use. Installers and other tools append lines to shell startup files. `hq` set each declared settings key and left sibling keys alone, which had four gaps: a list was replaced whole, so entries another writer added were lost; every declared key was reset on each apply, so a change made inside the harness was reverted; a key that stopped being declared was never removed, because nothing recorded what had been written; and a rewritten file lost its comments. `hq` owned shell startup files entirely, so a line another tool appended was lost at the next apply.
 
-Agents apply on a schedule ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)), which would turn each of these into a recurring fight with the other writer.
+Agents check in on a schedule, and the Hub then applies what a Node is behind on ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)), which would turn each of these into a recurring fight with the other writer.
 
 ## Decision
 

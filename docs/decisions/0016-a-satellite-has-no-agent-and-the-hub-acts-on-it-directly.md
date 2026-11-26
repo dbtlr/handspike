@@ -14,14 +14,14 @@ Every Node runs an Agent ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)
 
 ## Decision
 
-A **Satellite** is a place the fleet runs things that has no Agent. A machine that runs an Agent is a Node; everything else the fleet runs things on is a Satellite.
+A **Satellite** is a place the fleet runs things that has no Agent reporting to the Hub. A machine whose Agent has reported to the Hub is a Node; everything else the fleet runs things on is a Satellite.
 
-The difference is whether an Agent is installed, not what kind of machine it is. A Satellite is anything that needs direct management. A machine that is a Satellite becomes a Node when an Agent is installed on it.
+The difference is whether an Agent has reported to the Hub, not what kind of machine it is. A Satellite is anything that needs direct management. A machine that is a Satellite becomes a Node when the Hub installs an Agent on it and that Agent first reports ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 
-The Hub orchestrates a Satellite directly, using whatever the Satellite offers: SSH for an appliance, the platform's own CLI or API for a hosted platform. The work runs on the Hub, through declared actions, OpenTofu modules, or an extension ([ADR-0008](0008-new-capability-starts-as-configuration.md)). For a Satellite the request flow of [ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md) ends at the Hub:
+The Hub orchestrates a Satellite directly, using whatever the Satellite offers: SSH for an appliance, the platform's own CLI or API for a hosted platform. The work runs on the Hub, through declared actions, OpenTofu modules, formulas run over SSH ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)), or an extension ([ADR-0008](0008-new-capability-starts-as-configuration.md)). For a Satellite the request flow of [ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md) ends at the Hub:
 
 ```
-Request → CLI → Hub → Action
+Request → CLI → Hub → Operation
 ```
 
 A Satellite is declared in the Fleet configuration with an identity. It can carry tags and has its own scope, so a declaration can be placed on it as on a Node ([ADR-0005](0005-tags-are-the-only-grouping.md)).

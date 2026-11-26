@@ -4,7 +4,7 @@ title: "ADR-0012 - Handspike changes Nodes; Heimdall watches them"
 description: "Handspike and Heimdall stay two products with one seam. Handspike owns configuration, releases, and installed state; Heimdall owns vitals, health, alerts, and session transcripts."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-24
+modified: 2026-11-25
 ---
 # ADR-0012 - Handspike changes Nodes; Heimdall watches them
 
@@ -19,7 +19,7 @@ Handspike and Heimdall are two products with one seam.
 - **Handspike changes Nodes.** It owns configuration, releases, and the record of what is installed.
 - **Heimdall watches Nodes.** It owns vitals, health, alerts, and session transcripts.
 
-Each Node runs a handspike Agent and a Heimdall Collector, each with its own pairing.
+Each Node runs a handspike Agent and a Heimdall Collector, each paired to its own Hub.
 
 Installed facts live once, in the handspike Hub. Heimdall reads them from there.
 

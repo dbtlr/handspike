@@ -16,11 +16,11 @@ The one controlling Node of a fleet, and the service it runs. It holds the Fleet
 _Avoid_: Center, controller, master, server
 
 **Node**:
-A machine that runs an Agent, through which handspike manages it. The Hub's machine is also a Node. Write the JavaScript runtime as Node.js, so that Node means only a managed machine.
+A machine whose Agent, installed and paired by the Hub, has reported to it. Handspike manages it through that Agent. The Hub's machine is also a Node. Write the JavaScript runtime as Node.js, so that Node means only a managed machine.
 _Avoid_: System, host, machine, box
 
 **Satellite**:
-A place the fleet runs things that has no Agent, so the Hub acts on it directly. A hosted platform is a Satellite, and so is a machine with no Agent installed.
+A place the fleet runs things that has no Agent reporting to the Hub, so the Hub acts on it directly. A hosted platform is a Satellite, and so is a machine whose Agent has not reported.
 _Avoid_: Agentless node, target, appliance
 
 **Agent**:
@@ -36,7 +36,7 @@ A person or an AI that sends requests through the CLI.
 _Avoid_: User, agent
 
 **Orchestrator**:
-An AI operator that manages a fleet through the Hub.
+An AI operator that manages a fleet through the Hub, reaching in over SSH where handspike has no capability yet.
 _Avoid_: Agent, fleet agent
 
 **Request**:
@@ -52,7 +52,7 @@ The stable name by which the Hub addresses a Node.
 _Avoid_: Hostname, address
 
 **Pairing**:
-The one-time exchange in which an Agent or a CLI redeems a token from the Hub and receives its credential.
+The exchange that gives an Agent, the Hub, and the Node's CLI their credentials for each other.
 _Avoid_: Enrollment, registration
 
 **Tag**:
@@ -99,29 +99,51 @@ Something observed on a Node that the Fleet configuration does not declare.
 _Avoid_: Foreign, unknown
 
 **Drift**:
-A difference between a Node's observed state and what the Fleet configuration declares for it.
+A difference between a Node's observed state and its desired state.
+
+**Behind**:
+Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete.
 
 **Report**:
-A Agent's message to the Hub stating what it changed or observed.
+An Agent's message to the Hub stating what it observed and where its Node has drifted. What an operation changed is reported in its status.
 
 ## Delivery
 
 **Push**:
-A run on a Node that the Hub starts.
+The Hub sending an Agent the operations of a run that the Agent carries out.
 
 **Pull**:
-A run that an Agent starts after checking in with the Hub on its schedule.
+An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind.
 _Avoid_: Sync, poll
 
+**Run**:
+The operations the Hub has carried out on one Node or Satellite together, each with its prerequisites.
+_Avoid_: Job, batch
+
 **Operation**:
-One typed change an Agent makes to its Node.
-_Avoid_: Action, step, task
+One typed change to a Node or a Satellite, stating the desired state of one thing, or the command of a declared action, and carried out by a formula.
+_Avoid_: Action, step, task, unit
+
+**Operation status**:
+Where an operation stands in its run: pending, working, completed, failed, or skipped. Any status can carry detail about what happened.
+_Avoid_: State, result
+
+**Formula**:
+Code that says how to reach one kind of desired state: what to probe, how to check it, how to apply it, and how to verify the result.
+_Avoid_: Recipe, playbook, script, module
+
+**Executor**:
+What a formula runs its probes and programs through: on the Node itself when an Agent runs it, or over SSH when the Hub does.
+_Avoid_: Runner, transport
+
+**Barrier**:
+An operation whose failure stops the rest of its run.
 
 **Routine operation**:
-An operation that may run with nobody watching, on push or on pull.
+An operation that may run with nobody watching, in any run.
 
 **Attended operation**:
-An operation that runs only in a push someone started.
+An operation that runs only in a run someone started.
 _Avoid_: Manual, privileged
 
 ## Workspaces

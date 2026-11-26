@@ -4,7 +4,7 @@ title: "ADR-0002 - Handspike acts only on upstream configuration, and every chan
 description: "The upstream branch of the Fleet configuration is the released state. A change reaches it only through a route that shows a plan first."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-24
+modified: 2026-11-25
 ---
 # ADR-0002 - Handspike acts only on upstream configuration, and every change is planned first
 
@@ -25,7 +25,7 @@ Two routes reach upstream:
 | Request | An operator asks the Hub for a change through the CLI or MCP ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)). The request is either a typed one, such as adding a workspace, or a plan of edits made in a checkout of the Fleet configuration. The Hub shows the plan. On confirmation the Hub commits, pushes upstream, and releases. |
 | Pull request | A change is pushed as a pull request. The Hub plans it and reports the plan as a merge gate. Merging releases it. See [ADR-0011](0011-the-hub-polls-for-pull-requests.md). |
 
-The Hub holds a checkout and prepares each proposed change apart from every other. To apply, it pulls the latest upstream commit, validates it, and applies it. Nodes that are online are pushed at once and the rest pull at their next check-in. Rollback is releasing an earlier state.
+The Hub holds a checkout and prepares each proposed change apart from every other. To apply, it pulls the latest upstream commit, validates it, and applies it. Nodes that are online are pushed at once. The rest are recorded as behind, and the Hub plans and pushes to each when it next checks in ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). Rollback is releasing an earlier state.
 
 Editing the Fleet configuration is not a separate command. The Fleet configuration is a workspace, and a Node that holds the grant to manage it ([ADR-0015](0015-grants-set-what-a-node-may-ask.md)) has that workspace and asks the Hub to plan and apply its changes.
 

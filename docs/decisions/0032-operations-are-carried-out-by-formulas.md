@@ -1,0 +1,56 @@
+---
+type: adr
+title: "ADR-0032 - Operations are carried out by formulas, which never guess"
+description: "A formula is code that says how to reach one kind of desired state: its inputs, a probe, a check, how to apply it, and a verification. It runs through an executor, locally on an Agent or over SSH from the Hub, and fails with what it found when a machine does not match what it knows. Operators write their own in the Fleet configuration."
+status: proposed
+created: 2026-11-25
+modified: 2026-11-25
+---
+# ADR-0032 - Operations are carried out by formulas, which never guess
+
+## Context
+
+An operation states a desired state ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). Something has to know how to reach it: which tool to use, in what order, and how to tell that it worked. In `hq` that knowledge was spread through one handler per operation kind. In `fleet`, bringing a new machine into the fleet was an AI exploring the machine and working out how to apply things from what it found. Real machines will not always be clean, and a fleet tool has to act the same way every time.
+
+## Decision
+
+An operation names a **formula** and gives it inputs. A formula is everything handspike knows about reaching one kind of desired state. It has five parts.
+
+| Part | What it does |
+|---|---|
+| Inputs | A schema for the desired state the operation carries. |
+| Probe | Reads the current state, and the facts the formula depends on, such as the operating system or which firewall tool is installed. |
+| Check | Compares what the probe found with the inputs. When the desired state already holds, the operation completes with nothing changed. |
+| Apply | Runs fixed programs with their arguments, in order, chosen from the probed facts ([ADR-0017](0017-handspike-drives-native-tools.md)). |
+| Verify | Probes again after applying and confirms the check now passes. |
+
+A program that fails while applying, or a verify that does not pass, fails the operation, and nothing more of it runs. A simple formula, such as setting firewall rules, runs a few programs. A complex one, such as linking a workspace, runs more. Both have the same five parts.
+
+**A formula never guesses.** When the probe finds a shape the formula does not recognize, the operation fails, and its detail carries everything the probe found, redacted ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). The formula does not improvise. Working out what to do on an unfamiliar machine is a job for an Orchestrator, over SSH, and what it learns becomes a new formula or a new case of an existing one.
+
+**Formulas are code.** A formula is TypeScript written against handspike's published formula interface. Handspike's providers and extensions supply the built-in formulas ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)). A formula also states what the planner needs to use it: the part of the Fleet configuration it reads, the operations it produces from it, and the other operations each one depends on.
+
+**A formula states the privilege it needs.** The planner gives an operation to the Node's Agent when the Agent's privilege covers it, makes it attended when it needs more, and gives it to the Hub over SSH when it changes SSH access, which includes sudo rules, or belongs to the lockdown that ends making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
+
+**Operators write their own.** A fleet's own formulas live in a `formulas/` folder of the Fleet configuration, written against the same interface. The Hub type-checks and bundles them when it releases a configuration, and pushes the bundle to each Agent that holds an older one. An Agent loads the bundle beside its built-in formulas, and each run uses the bundle it was planned against ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). Handspike teaches operators, and the harnesses that help them, to write formulas with a skill, so that a fleet's differences become formulas and not exceptions.
+
+**A formula runs through an executor.** A formula never starts a program itself: it asks the executor it was handed to run each probe and program. An Agent hands formulas a local executor. The Hub hands them an SSH executor for a Satellite ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)), for a machine it is making a Node through its lockdown, and for an operation that changes SSH access on a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). The same formula describes a change wherever it runs.
+
+**An Agent reports the formulas it holds,** with their versions and the version of the fleet's bundle, so the Hub plans only operations it can carry out.
+
+**The check is also how drift is found.** Whoever carried out an operation keeps the desired state it reached, the latest for each thing: a later operation on the same thing replaces it, and one that removes the thing retires it. Secret values in it, and credentials capture redacts, are kept only as fingerprints ([ADR-0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md)). Re-running those checks on a schedule shows whether the thing still matches, and a mismatch is reported as drift. Drift from what was never reached, such as an operation that failed, is found by the Hub when it compares the Node's state with the configuration.
+
+## Considered options
+
+- **Formulas as data files that the Agent interprets.** New behavior would ship as configuration, and the file format would grow into a programming language of its own, which is how general-purpose configuration tools became hard to reason about. Determinism would depend on the format, not on code that can be tested.
+- **Formulas only on the Agent, with separate procedures on the Hub for Satellites and new machines.** There would be two ways to describe the same change, and the Hub's procedures would lack the probe, check, and verify discipline.
+- **A fleet's formulas published as an npm package that Agents install.** Every change to a fleet's formula would need a package release outside its configuration.
+- **Built-in formulas only.** A fleet that differs would need a release of handspike, against the aim that trying something new takes configuration.
+
+## Consequences
+
+- A formula can be tested against a fake executor, with no machine at all.
+- A probe that finds an unknown shape stops the change on that machine instead of making a guess on it.
+- The formula interface is a published contract. Changing it breaks operators' formulas, so it is versioned with the API.
+- Delivering a fleet's formulas ships code from the Hub to every Agent. The Hub already has full control of the fleet, so this adds no new trust, but the bundle must be type-checked before it is released.
+- A Node whose Agent is older than a built-in formula waits for the Agent to be updated before that formula's operations reach it.
