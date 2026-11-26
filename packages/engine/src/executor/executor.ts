@@ -21,8 +21,9 @@ export type Executor = {
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
    * argument so the program receives it verbatim. The program sees the account's environment with
    * `~/.local/bin` first on `PATH`, where the standalone mise and native harness installs land,
-   * plus `options.env`. Resolves `undefined` when the program is not installed or cannot start,
-   * and when the run is cancelled, which ends the program before it exits. A non-zero exit is a
+   * plus `options.env`. Resolves `undefined` when the program is not installed or cannot start.
+   * Cancelling the run ends the program, and the run resolves `undefined` once the program has
+   * ended, so a program that ignores the request to stop keeps it pending. A non-zero exit is a
    * result, not an error, and so is a program a signal ends: its code is 128 plus the signal's
    * number.
    */
@@ -36,8 +37,12 @@ export type Executor = {
    * an error.
    */
   readFile(path: string): Promise<Uint8Array | null>;
-  /** What is at the path, without following a symbolic link, or null when nothing is. */
-  stat(path: string): Promise<FileInfo | null>;
+  /**
+   * What is at the path, or null when nothing is. A symbolic link on the way is followed, and the
+   * last one is not, unless `options.follow`: then every link is followed as the filesystem does,
+   * and a chain that ends at nothing resolves null.
+   */
+  stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null>;
   /**
    * The names in a folder, following a symbolic link, sorted, or null when nothing is at the path.
    * A file is an error.
@@ -58,7 +63,8 @@ export type Executor = {
    * Moves a file or a folder into place. The target's parent folder must exist. Whatever is at the
    * target is removed first, and then the source is renamed, so replacing a folder is not atomic:
    * a formula stages the source beside the target, on the same filesystem, and backs the target up
-   * before it moves anything over it. A missing source rejects and leaves the target.
+   * before it moves anything over it. A missing source rejects and leaves the target. A source and
+   * target that are the same file or folder are left as they are.
    */
   move(from: string, to: string): Promise<void>;
   /**
@@ -95,7 +101,10 @@ export type FileInfo = {
   linkTarget: string | null;
 };
 
-/** Makes a home-relative `~/` path absolute against the executor's home. Other paths pass through. */
+/**
+ * Makes a home-relative path, `~` or one starting `~/`, absolute against the executor's home. Other
+ * paths pass through.
+ */
 export function resolvePath(executor: Pick<Executor, 'home'>, path: string): string {
   return path === '~'
     ? executor.home

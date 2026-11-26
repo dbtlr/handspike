@@ -9,6 +9,7 @@ import {
   readlink,
   rename,
   rm,
+  stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -35,8 +36,8 @@ async function orNull<T>(read: () => Promise<T>): Promise<T | null> {
   }
 }
 
-async function stat(path: string): Promise<FileInfo | null> {
-  const info = await orNull(() => lstat(path));
+async function stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null> {
+  const info = await orNull(() => (options?.follow === true ? statFollowing(path) : lstat(path)));
   if (info === null) {
     return null;
   }
@@ -88,7 +89,7 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
         // A file at the path itself is an error; one on the way to it means nothing is there.
         if (
           codeOf(error) === 'ENOENT' ||
-          (codeOf(error) === 'ENOTDIR' && (await stat(path)) === null)
+          (codeOf(error) === 'ENOTDIR' && (await stat(path, { follow: true })) === null)
         ) {
           return null;
         }
@@ -106,7 +107,11 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
     },
     move: async (from, to) => {
       // A missing source rejects here, before the target is removed.
-      await lstat(from);
+      const source = await lstat(from);
+      const target = await orNull(() => lstat(to));
+      if (target !== null && target.dev === source.dev && target.ino === source.ino) {
+        return;
+      }
       await rm(to, { recursive: true, force: true });
       await rename(from, to);
     },

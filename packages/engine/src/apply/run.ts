@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { join, posix } from 'node:path';
+import { join } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
 import type { RunResult } from '../capture/types.js';
@@ -38,15 +38,8 @@ const expand = (ctx: ApplyContext, path: string): string => resolvePath(ctx.exec
  * file written in its place is as private as that one; a link that cannot be followed gives 0o600.
  */
 async function modeOf(ctx: ApplyContext, path: string): Promise<number> {
-  let current = path;
-  for (let hops = 0; hops < 40; hops += 1) {
-    const info = await ctx.executor.stat(current);
-    if (info === null || info.linkTarget === null) {
-      return info === null ? 0o600 : info.mode & 0o777;
-    }
-    current = posix.resolve(posix.dirname(current), info.linkTarget);
-  }
-  return 0o600;
+  const info = await ctx.executor.stat(path, { follow: true });
+  return info === null ? 0o600 : info.mode & 0o777;
 }
 
 /** The last lines of a failed command's output, enough to see why without the whole log. */
@@ -114,14 +107,20 @@ async function writeOwnedFile(
   return { operation, status: 'done', detail: `wrote ${op.content.length} bytes${backup}` };
 }
 
-/** Copies a file to the backup folder, keeping its home-relative path. Returns where, home-relative. */
+/**
+ * Copies a file or folder to the backup folder, keeping its home-relative path, and returns where,
+ * home-relative. A path backed up already in this apply keeps that first backup, which holds what
+ * was there before the apply.
+ */
 async function backUp(ctx: ApplyContext, path: string): Promise<string> {
   const home = ctx.executor.home;
   const relativePath = path.startsWith(`${home}/`)
     ? path.slice(home.length + 1)
     : path.replace(/^\//, '');
   const target = join(ctx.backupDir, relativePath);
-  await ctx.executor.copy(path, target);
+  if ((await ctx.executor.stat(target)) === null) {
+    await ctx.executor.copy(path, target);
+  }
   return target.replace(`${home}/`, '~/');
 }
 

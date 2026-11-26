@@ -37,7 +37,10 @@ export function expandHome(value: unknown, home: string): unknown {
   return value;
 }
 
-/** The text with the declared keys set; `before` is the file's current text, null when absent. JSON keeps two-space indentation; TOML is re-serialized. */
+/**
+ * The text with the declared keys set; `before` is the file's current text, null when absent. JSON
+ * keeps two-space indentation; TOML is re-serialized.
+ */
 export function mergedSettings(
   before: string | null,
   format: 'json' | 'toml',

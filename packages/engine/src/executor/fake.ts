@@ -48,15 +48,17 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
   };
   /**
    * The path with every symbolic link on the way followed, and the last component's too when
-   * `followLast`, or null when a folder on the way is missing or is not a folder. With `create`,
-   * missing folders on the way are created, and a file on the way is an error.
+   * `followLast`, or null when a folder on the way is missing or is not a folder. Each component,
+   * `..` included, is taken in order against the real path so far, as the filesystem does. With
+   * `create`, missing folders on the way are created, and a file or a link to nothing on the way
+   * is an error.
    */
   const realPath = (
     path: string,
     walk: { followLast: boolean; create?: boolean },
     hops = { left: 40 },
   ): string | null => {
-    const parts = posix.resolve(path).split('/').filter(Boolean);
+    const parts = path.split('/').filter((part) => part !== '' && part !== '.');
     let current = '/';
     for (const [index, part] of parts.entries()) {
       const folder = tree.get(current);
@@ -67,6 +69,10 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
           throw new Error(`ENOTDIR: ${current} is not a folder`);
         }
         return null;
+      }
+      if (part === '..') {
+        current = posix.dirname(current);
+        continue;
       }
       const next = posix.join(current, part);
       const entry = tree.get(next);
@@ -79,10 +85,13 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
         throw new Error(`ELOOP: too many levels of symbolic links: ${path}`);
       }
       const target = realPath(
-        posix.resolve(current, entry.target),
-        { ...walk, followLast: true },
+        entry.target.startsWith('/') ? entry.target : `${current}/${entry.target}`,
+        { followLast: true },
         hops,
       );
+      if (walk.create === true && (target === null || !tree.has(target))) {
+        throw new Error(`ENOENT: ${next} is a link to nothing`);
+      }
       if (target === null) {
         return null;
       }
@@ -128,8 +137,8 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
       }
       return Uint8Array.from(entry.content);
     },
-    async stat(path): Promise<FileInfo | null> {
-      const real = realPath(path, { followLast: false });
+    async stat(path, statOptions): Promise<FileInfo | null> {
+      const real = realPath(path, { followLast: statOptions?.follow === true });
       const entry = real === null ? undefined : tree.get(real);
       return entry === undefined
         ? null
@@ -193,6 +202,9 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
       const target = realPath(to, { followLast: false });
       if (target === null) {
         throw new Error(`ENOENT: the folder of ${to} does not exist`);
+      }
+      if (target === source) {
+        return;
       }
       removeTree(target);
       const moved = subtree(source).map((p) => [p, tree.get(p) as Entry] as const);

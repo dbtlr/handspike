@@ -449,22 +449,73 @@ test('a file replaced through a link keeps the mode of the file the link points 
   }
 });
 
-test('a file replaced through a link that cannot be resolved is written private', async () => {
+test('a file replaced through a link in a linked folder keeps the mode the filesystem resolves', async () => {
   const dir = home();
-  mkdirSync(join(dir, 'real'));
-  writeFileSync(join(dir, 'real/a'), 'old');
-  symlinkSync('loop-b', join(dir, 'loop-a'));
-  symlinkSync('loop-a', join(dir, 'loop-b'));
-  // The loop cannot be read, so the read is stubbed to reach the step that follows the link.
+  mkdirSync(join(dir, 'dotfiles/config/app'), { recursive: true });
+  mkdirSync(join(dir, 'dotfiles/secrets'), { recursive: true });
+  mkdirSync(join(dir, 'secrets'));
+  for (const [name, content] of [
+    ['token', 'old'],
+    ['s.json', '{}'],
+  ] as const) {
+    writeFileSync(join(dir, 'dotfiles/secrets', name), content);
+    chmodSync(join(dir, 'dotfiles/secrets', name), 0o600);
+    // A decoy where the link's text would lead if it were resolved from where it is reached.
+    writeFileSync(join(dir, 'secrets', name), content);
+    chmodSync(join(dir, 'secrets', name), 0o644);
+    symlinkSync(`../../secrets/${name}`, join(dir, 'dotfiles/config/app', name));
+  }
+  symlinkSync('dotfiles/config', join(dir, '.config'));
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'write-file',
+      path: '~/.config/app/token',
+      content: 'new',
+      expectSha256: sha256('old'),
+    },
+    {
+      kind: 'merge-settings',
+      path: '~/.config/app/s.json',
+      format: 'json',
+      set: [{ key: ['a'], value: 1 }],
+    },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  for (const name of ['token', 's.json']) {
+    expect(lstatSync(join(dir, 'dotfiles/config/app', name)).mode & 0o777).toBe(0o600);
+  }
+});
+
+test('a file replaced through a link that cannot be followed is written private', async () => {
+  const dir = home();
+  symlinkSync('missing', join(dir, 'dangling'));
+  // The link leads nowhere, so the read is stubbed to reach the step that keeps the mode.
   const ctx = context(dir);
   const { readFile } = ctx.executor;
   ctx.executor.readFile = async (path) =>
-    path.endsWith('loop-a') ? new TextEncoder().encode('old') : readFile(path);
+    path.endsWith('dangling') ? new TextEncoder().encode('old') : readFile(path);
   const [result] = await applyOperations(ctx, [
-    { kind: 'write-file', path: '~/loop-a', content: 'new', expectSha256: sha256('old') },
+    { kind: 'write-file', path: '~/dangling', content: 'new', expectSha256: sha256('old') },
   ]);
   expect(result?.status).toBe('done');
-  expect(lstatSync(join(dir, 'loop-a')).mode & 0o777).toBe(0o600);
+  expect(lstatSync(join(dir, 'dangling')).mode & 0o777).toBe(0o600);
+});
+
+test('a folder backed up twice in one apply keeps what was there before the apply', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.claude/skills/deploy'), { recursive: true });
+  writeFileSync(join(dir, '.claude/skills/deploy/SKILL.md'), 'before');
+  const install = (content: string) =>
+    ({
+      kind: 'install-skill',
+      name: 'deploy',
+      dir: '~/.claude/skills/deploy',
+      files: { 'SKILL.md': Buffer.from(content).toString('base64') },
+    }) as const;
+  const results = await applyOperations(context(dir), [install('one'), install('two')]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, '.claude/skills/deploy/SKILL.md'), 'utf8')).toBe('two');
+  expect(readFileSync(join(dir, 'backups/.claude/skills/deploy/SKILL.md'), 'utf8')).toBe('before');
 });
 
 test('write-file keeps a byte order mark when it checks the file against the plan', async () => {

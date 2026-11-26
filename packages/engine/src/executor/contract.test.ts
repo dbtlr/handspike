@@ -23,7 +23,8 @@ type Subject = {
 
 function local(): Subject {
   const home = mkdtempSync(join(tmpdir(), 'handspike-executor-'));
-  const at = (path: string) => join(home, path);
+  // Not join, which would apply a `..` as text before the filesystem sees it.
+  const at = (path: string) => `${home}/${path}`;
   return {
     executor: createLocalExecutor(home, async () => undefined),
     at,
@@ -229,6 +230,58 @@ for (const [name, make] of [
       expect((await s.executor.stat(s.at('ln')))?.type).toBe('symlink');
     });
 
+    test('a following stat resolves a relative link from the folder it really sits in', async () => {
+      const s = make();
+      s.link('cfg', 'dotfiles/config');
+      s.link('dotfiles/config/app/token', '../../secrets/token');
+      await s.executor.writeFile(s.at('dotfiles/secrets/token'), 'real', 0o600);
+      await s.executor.writeFile(s.at('secrets/token'), 'decoy', 0o644);
+      expect(await s.executor.stat(s.at('cfg/app/token'), { follow: true })).toEqual({
+        type: 'file',
+        mode: 0o600,
+        linkTarget: null,
+      });
+      expect((await s.executor.stat(s.at('cfg'), { follow: false }))?.type).toBe('symlink');
+      s.link('dangling', 'missing');
+      expect(await s.executor.stat(s.at('dangling'), { follow: true })).toBeNull();
+    });
+
+    test('a move of a file onto itself leaves it in place', async () => {
+      const s = make();
+      s.file('a.txt', 'a');
+      s.link('here', s.at(''));
+      await s.executor.move(s.at('a.txt'), s.at('a.txt'));
+      await s.executor.move(s.at('a.txt'), s.at('here/a.txt'));
+      expect(await readText(s.executor, s.at('a.txt'))).toBe('a');
+    });
+
+    test('a .. after a linked folder steps out of the folder the link points at', async () => {
+      const s = make();
+      s.file('real/a', 'real');
+      s.file('real/deep/x', '');
+      s.file('a', 'decoy');
+      s.link('alias', 'real/deep');
+      s.link('ln', 'alias/../a');
+      expect(await readText(s.executor, s.at('alias/../a'))).toBe('real');
+      expect(await readText(s.executor, s.at('ln'))).toBe('real');
+    });
+
+    test('a list through a link to a path under a file is null', async () => {
+      const s = make();
+      s.file('a', 'a');
+      s.link('b', 'a/child');
+      expect(await s.executor.list(s.at('b'))).toBeNull();
+    });
+
+    test('a write or a copy through a link to a missing folder rejects and creates nothing', async () => {
+      const s = make();
+      s.file('src.txt', 'x');
+      s.link('alias', 'missing-dir');
+      await expect(s.executor.writeFile(s.at('alias/sub/out'), 'x', 0o644)).rejects.toThrow();
+      await expect(s.executor.copy(s.at('src.txt'), s.at('alias/sub/out'))).rejects.toThrow();
+      expect(await s.executor.stat(s.at('missing-dir'))).toBeNull();
+    });
+
     test('a text read keeps a byte order mark', async () => {
       const s = make();
       s.file('bom.txt', '\uFEFFx');
@@ -265,6 +318,13 @@ describe('the fake executor', () => {
     const executor = fakeExecutor({ home: '/home/user', files: { '/home/user/.zshrc': 'x' } });
     expect(await readText(executor, resolvePath(executor, '~/.zshrc'))).toBe('x');
     expect(executor.files()).toEqual({ '/home/user/.zshrc': 'x' });
+  });
+
+  test('a bare ~ resolves to home, and other paths pass through', () => {
+    const executor = fakeExecutor({ home: '/home/user' });
+    expect(resolvePath(executor, '~')).toBe('/home/user');
+    expect(resolvePath(executor, '~user/x')).toBe('~user/x');
+    expect(resolvePath(executor, '/etc/x')).toBe('/etc/x');
   });
 });
 
