@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { describe, operationKey, operationOrder } from '../apply/ops.js';
 import type { Operation as HqOperation } from '../apply/ops.js';
 import { applyOperation } from '../apply/run.js';
+import { sha256 } from '../capture/files.js';
 import type { FormulaContext, Formula } from '../formula/formula.js';
 
 /** The operations each run has applied through the bridge, by operation key, for its verify. */
@@ -28,7 +29,9 @@ export const hqOperation: Formula<HqOperation, { applied: boolean }> = {
   version: 1,
   privilege: 'user',
   inputs: hqInputs,
-  subject: operationKey,
+  // The kind and a hash of hq's operation key: unique and stable like the key, but an id is
+  // recorded unredacted, and the key of most kinds is the whole operation, file contents included.
+  subject: (op) => `${op.kind}:${sha256(operationKey(op)).slice(0, 16)}`,
   describe,
   probe: async (ctx, op) => ({
     known: true,

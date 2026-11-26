@@ -32,10 +32,24 @@ function run(dir: string, ops: HqOperation[], programs: Record<string, ScriptedP
   };
 }
 
-test('a bridged operation is named by its operation key and described as hq described it', () => {
+test('a bridged id names the kind and a hash of the operation key, never its contents', () => {
+  const write = (content: string): HqOperation => ({
+    kind: 'write-file',
+    path: '~/.zshrc',
+    content,
+    expectSha256: null,
+  });
+  const a = operation(hqOperation, write('export API_TOKEN=abc123def456\n'));
+  const b = operation(hqOperation, write('other\n'));
+  expect(a.id).toMatch(/^hq\.operation:write-file:[0-9a-f]{16}$/);
+  expect(a.id).not.toContain('abc123def456');
+  expect(a.id).not.toBe(b.id);
+});
+
+test('a bridged operation is described as hq described it', () => {
   const brew: HqOperation = { kind: 'brew-install', formulae: ['jq', 'fd'] };
   const op = operation(hqOperation, brew);
-  expect(op.id).toBe('hq.operation:brew-install');
+  expect(op.id).toMatch(/^hq\.operation:brew-install:[0-9a-f]{16}$/);
   expect(op.inputs).toEqual(brew);
   expect(hqOperation.describe(brew)).toBe('brew install jq fd');
   expect(() => operation(hqOperation, { kind: 'nonsense' } as unknown as HqOperation)).toThrow();
