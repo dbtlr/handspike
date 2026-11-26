@@ -1,12 +1,22 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
-import { commandEnv } from '../capture/run.js';
 import type { RunResult } from '../capture/types.js';
+import { commandEnv } from '../executor/env.js';
 import { createLocalExecutor } from '../executor/local.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { mergeOperations } from './ops.js';
@@ -396,4 +406,87 @@ test('a workspace is added to T3 Code with its own CLI, titled by its name', asy
   ]);
   expect(results.map((r) => r.status)).toEqual(['done']);
   expect(ctx.calls).toEqual([[t3, 'project', 'add', join(dir, 'code/api'), '--title', 'api']]);
+});
+
+test('write-file and merge-settings keep the mode of the file they replace', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'secret'), 'old');
+  chmodSync(join(dir, 'secret'), 0o600);
+  writeFileSync(join(dir, 's.json'), '{}');
+  chmodSync(join(dir, 's.json'), 0o600);
+  const results = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/secret', content: 'new', expectSha256: sha256('old') },
+    { kind: 'merge-settings', path: '~/s.json', format: 'json', set: [{ key: ['a'], value: 1 }] },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(statSync(join(dir, 'secret')).mode & 0o777).toBe(0o600);
+  expect(statSync(join(dir, 's.json')).mode & 0o777).toBe(0o600);
+});
+
+test('a file replaced through a link keeps the mode of the file the link points at', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'real'));
+  writeFileSync(join(dir, 'real/secret'), 'old');
+  chmodSync(join(dir, 'real/secret'), 0o600);
+  writeFileSync(join(dir, 'real/s.json'), '{"token":"x"}');
+  chmodSync(join(dir, 'real/s.json'), 0o600);
+  symlinkSync('real/secret', join(dir, 'secret'));
+  mkdirSync(join(dir, 'links'));
+  symlinkSync('../real/s.json', join(dir, 'links/s.json'));
+  const results = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/secret', content: 'new', expectSha256: sha256('old') },
+    {
+      kind: 'merge-settings',
+      path: '~/links/s.json',
+      format: 'json',
+      set: [{ key: ['a'], value: 1 }],
+    },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  for (const path of ['secret', 'links/s.json']) {
+    expect(lstatSync(join(dir, path)).isFile()).toBe(true);
+    expect(lstatSync(join(dir, path)).mode & 0o777).toBe(0o600);
+  }
+});
+
+test('a file replaced through a link that cannot be resolved is written private', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'real'));
+  writeFileSync(join(dir, 'real/a'), 'old');
+  symlinkSync('loop-b', join(dir, 'loop-a'));
+  symlinkSync('loop-a', join(dir, 'loop-b'));
+  // The loop cannot be read, so the read is stubbed to reach the step that follows the link.
+  const ctx = context(dir);
+  const { readFile } = ctx.executor;
+  ctx.executor.readFile = async (path) =>
+    path.endsWith('loop-a') ? new TextEncoder().encode('old') : readFile(path);
+  const [result] = await applyOperations(ctx, [
+    { kind: 'write-file', path: '~/loop-a', content: 'new', expectSha256: sha256('old') },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(lstatSync(join(dir, 'loop-a')).mode & 0o777).toBe(0o600);
+});
+
+test('write-file keeps a byte order mark when it checks the file against the plan', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'bom.txt'), '\uFEFFold');
+  const [result] = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/bom.txt', content: 'new', expectSha256: sha256('\uFEFFold') },
+  ]);
+  expect(result?.status).toBe('done');
+});
+
+test('install-file with a missing source fails and writes nothing', async () => {
+  const dir = home();
+  const [result] = await applyOperations(context(dir), [
+    {
+      kind: 'install-file',
+      path: '~/.local/bin/handspike',
+      source: join(dir, 'missing'),
+      sha256: sha256('v1'),
+      mode: 0o755,
+    },
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(existsSync(join(dir, '.local/bin/handspike'))).toBe(false);
 });

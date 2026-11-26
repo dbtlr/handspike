@@ -4,8 +4,6 @@ import { localExecutor } from '../executor/local.js';
 import type { Host } from '../fleet/schema.js';
 import type { CaptureContext, CaptureOutcome, CaptureScope, Provider } from './types.js';
 
-export { commandEnv } from './env.js';
-
 /** Builds the capture context over Loom's host, so tests substitute programs through mockProcess. */
 export function captureContext(
   loom: LoomHost,

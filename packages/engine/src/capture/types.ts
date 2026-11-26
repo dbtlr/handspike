@@ -1,16 +1,12 @@
+import type { RunOptions, RunResult } from '../executor/executor.js';
 import type { Host } from '../fleet/schema.js';
+
+export type { RunResult } from '../executor/executor.js';
 
 /** What the layers tell capture to look at on the host. The controller composes it and passes it in. */
 export type CaptureScope = {
   workspaceRoot?: string | undefined;
   files?: readonly string[] | undefined;
-};
-
-/** What one child program produced. `undefined` from `run` means the program could not start. */
-export type RunResult = {
-  code: number;
-  stdout: string;
-  stderr: string;
 };
 
 /** Everything a provider may read while it captures. Providers never write. */
@@ -24,11 +20,7 @@ export type CaptureContext = {
   run(
     command: string,
     args: readonly string[],
-    options?: {
-      cwd?: string | undefined;
-      input?: string | undefined;
-      env?: Record<string, string> | undefined;
-    },
+    options?: RunOptions,
   ): Promise<RunResult | undefined>;
   /** Where the layers say workspaces live, home-relative (`~/workspaces`); the controller passes it in. */
   workspaceRoot: string;

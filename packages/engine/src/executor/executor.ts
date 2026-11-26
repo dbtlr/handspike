@@ -19,17 +19,22 @@ export type Executor = {
   /**
    * Runs one program with its arguments, which reach it exactly as given, and no shell interprets
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
-   * argument so the program receives it verbatim. The program sees the account's environment with `~/.local/bin` first on `PATH`,
-   * where the standalone mise and native harness installs land, plus `options.env`. Resolves
-   * `undefined` when the program is not installed or cannot start. A non-zero exit is a result,
-   * not an error.
+   * argument so the program receives it verbatim. The program sees the account's environment with
+   * `~/.local/bin` first on `PATH`, where the standalone mise and native harness installs land,
+   * plus `options.env`. Resolves `undefined` when the program is not installed or cannot start,
+   * and when the run is cancelled, which ends the program before it exits. A non-zero exit is a
+   * result, not an error, and so is a program a signal ends: its code is 128 plus the signal's
+   * number.
    */
   run(
     program: string,
     args: readonly string[],
     options?: RunOptions,
   ): Promise<RunResult | undefined>;
-  /** The file's bytes, following a symbolic link, or null when nothing is at the path. A folder is an error. */
+  /**
+   * The file's bytes, following a symbolic link, or null when nothing is at the path. A folder is
+   * an error.
+   */
   readFile(path: string): Promise<Uint8Array | null>;
   /** What is at the path, without following a symbolic link, or null when nothing is. */
   stat(path: string): Promise<FileInfo | null>;
@@ -45,14 +50,15 @@ export type Executor = {
   writeFile(path: string, content: string | Uint8Array, mode: number): Promise<void>;
   /**
    * Copies a file or a folder, recursively, keeping symbolic links as links. Creates the parent
-   * folders of the target. Nothing may be at the target, except a file when copying a file, which
-   * is replaced.
+   * folders of the target. A file copied onto a file replaces it; anything else at the target
+   * rejects.
    */
   copy(from: string, to: string): Promise<void>;
   /**
-   * Moves a file or a folder into place. Whatever is at the target is removed first, and then the
-   * source is renamed, so replacing a folder is not atomic: a formula stages the source beside the
-   * target, on the same filesystem, and backs the target up before it moves anything over it.
+   * Moves a file or a folder into place. The target's parent folder must exist. Whatever is at the
+   * target is removed first, and then the source is renamed, so replacing a folder is not atomic:
+   * a formula stages the source beside the target, on the same filesystem, and backs the target up
+   * before it moves anything over it. A missing source rejects and leaves the target.
    */
   move(from: string, to: string): Promise<void>;
   /**
@@ -98,8 +104,8 @@ export function resolvePath(executor: Pick<Executor, 'home'>, path: string): str
       : path;
 }
 
-/** The file's text as UTF-8, or null when nothing is at the path. */
+/** The file's text as UTF-8, with any byte order mark kept, or null when nothing is at the path. */
 export async function readText(executor: Executor, path: string): Promise<string | null> {
   const bytes = await executor.readFile(path);
-  return bytes === null ? null : new TextDecoder().decode(bytes);
+  return bytes === null ? null : new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
 }

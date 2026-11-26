@@ -1,13 +1,15 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { processHandle } from '@loomcli/core';
+import type { Host as LoomHost } from '@loomcli/core';
 import { describe, expect, test } from 'vite-plus/test';
 
 import { readText, resolvePath } from './executor.js';
 import type { Executor } from './executor.js';
 import { fakeExecutor } from './fake.js';
-import { createLocalExecutor } from './local.js';
+import { createLocalExecutor, localExecutor } from './local.js';
 
 type Subject = {
   executor: Executor;
@@ -151,6 +153,87 @@ for (const [name, make] of [
       await s.executor.remove(s.at('real'));
       expect(await s.executor.stat(s.at('real'))).toBeNull();
     });
+
+    test('a path under a file reads and stats as null, and lists as null', async () => {
+      const s = make();
+      s.file('a.txt', 'a');
+      expect(await s.executor.readFile(s.at('a.txt/inner'))).toBeNull();
+      expect(await s.executor.stat(s.at('a.txt/inner'))).toBeNull();
+      expect(await s.executor.list(s.at('a.txt/inner'))).toBeNull();
+    });
+
+    test('a write over a folder rejects and leaves no temporary file', async () => {
+      const s = make();
+      s.file('dir/inner.txt', '');
+      await expect(s.executor.writeFile(s.at('dir'), 'x', 0o644)).rejects.toThrow();
+      expect(await s.executor.list(s.at(''))).toEqual(['dir']);
+      expect(await s.executor.list(s.at('dir'))).toEqual(['inner.txt']);
+    });
+
+    test('a write under a file rejects', async () => {
+      const s = make();
+      s.file('a.txt', 'a');
+      await expect(s.executor.writeFile(s.at('a.txt/b.txt'), 'x', 0o644)).rejects.toThrow();
+      expect(await readText(s.executor, s.at('a.txt'))).toBe('a');
+    });
+
+    test('a write sets a mode the umask would clear', async () => {
+      const s = make();
+      await s.executor.writeFile(s.at('open.txt'), 'x', 0o666);
+      expect((await s.executor.stat(s.at('open.txt')))?.mode).toBe(0o666);
+    });
+
+    test('a copy onto a folder, or of a folder onto a file, rejects', async () => {
+      const s = make();
+      s.file('src/one.txt', '1');
+      s.file('a.txt', 'a');
+      s.file('live/old.txt', 'old');
+      await expect(s.executor.copy(s.at('src'), s.at('live'))).rejects.toThrow();
+      await expect(s.executor.copy(s.at('a.txt'), s.at('live'))).rejects.toThrow();
+      await expect(s.executor.copy(s.at('src'), s.at('a.txt'))).rejects.toThrow();
+      expect(await s.executor.list(s.at('live'))).toEqual(['old.txt']);
+      expect(await readText(s.executor, s.at('a.txt'))).toBe('a');
+    });
+
+    test('a copy or a move of a missing source rejects, and the move leaves the target', async () => {
+      const s = make();
+      s.file('live/old.txt', 'old');
+      await expect(s.executor.copy(s.at('none'), s.at('out'))).rejects.toThrow();
+      await expect(s.executor.move(s.at('none'), s.at('live'))).rejects.toThrow();
+      expect(await s.executor.list(s.at('live'))).toEqual(['old.txt']);
+    });
+
+    test('a move into a missing folder rejects', async () => {
+      const s = make();
+      s.file('a.txt', 'a');
+      await expect(s.executor.move(s.at('a.txt'), s.at('missing/a.txt'))).rejects.toThrow();
+      expect(await readText(s.executor, s.at('a.txt'))).toBe('a');
+    });
+
+    test('a relative link target resolves against the link folder, through ../', async () => {
+      const s = make();
+      s.file('real/a.txt', 'a');
+      s.link('links/a.txt', '../real/./a.txt');
+      expect(await readText(s.executor, s.at('links/a.txt'))).toBe('a');
+    });
+
+    test('a linked folder in the middle of a path is followed', async () => {
+      const s = make();
+      s.file('real/sub/a.txt', 'a');
+      s.link('ln', s.at('real'));
+      expect(await readText(s.executor, s.at('ln/sub/a.txt'))).toBe('a');
+      expect(await s.executor.list(s.at('ln/sub'))).toEqual(['a.txt']);
+      expect((await s.executor.stat(s.at('ln/sub/a.txt')))?.type).toBe('file');
+      await s.executor.writeFile(s.at('ln/sub/b.txt'), 'b', 0o644);
+      expect(await readText(s.executor, s.at('real/sub/b.txt'))).toBe('b');
+      expect((await s.executor.stat(s.at('ln')))?.type).toBe('symlink');
+    });
+
+    test('a text read keeps a byte order mark', async () => {
+      const s = make();
+      s.file('bom.txt', '\uFEFFx');
+      expect(await readText(s.executor, s.at('bom.txt'))).toBe('\uFEFFx');
+    });
   });
 }
 
@@ -168,9 +251,81 @@ describe('the fake executor', () => {
     ]);
   });
 
+  test('a read returns a copy, and a write stores one', async () => {
+    const executor = fakeExecutor({ home: '/home/user' });
+    const written = new TextEncoder().encode('abc');
+    await executor.writeFile('/home/user/a', written, 0o644);
+    written[0] = 0;
+    const read = await executor.readFile('/home/user/a');
+    read?.fill(0);
+    expect(await readText(executor, '/home/user/a')).toBe('abc');
+  });
+
   test('seeded files are readable and a ~/ path resolves against home', async () => {
     const executor = fakeExecutor({ home: '/home/user', files: { '/home/user/.zshrc': 'x' } });
     expect(await readText(executor, resolvePath(executor, '~/.zshrc'))).toBe('x');
     expect(executor.files()).toEqual({ '/home/user/.zshrc': 'x' });
   });
+});
+
+/** The part of Loom's host the local executor reads, spawning real programs from `/`. */
+function realHost(home: string): LoomHost {
+  const handle = processHandle();
+  return {
+    home,
+    env: { PATH: '/usr/bin:/bin', KEEP: 'kept' },
+    spawn: (command, args, options) =>
+      handle.spawn(command, args, {
+        ...options,
+        cwd: options?.cwd ?? '/',
+        env: options?.env ?? {},
+      }),
+  } as Partial<LoomHost> as LoomHost;
+}
+
+describe("the local executor's programs", () => {
+  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const executor = localExecutor(realHost(home), new AbortController().signal);
+
+  test('a program runs in the given folder', async () => {
+    expect((await executor.run('/bin/pwd', ['-P'], { cwd: home }))?.stdout.trim()).toBe(
+      realpathSync(home),
+    );
+  });
+
+  test('a program reads the given input and reports its exit code and output', async () => {
+    expect(await executor.run('/bin/cat', [], { input: 'in' })).toEqual({
+      code: 0,
+      stdout: 'in',
+      stderr: '',
+    });
+    expect(await executor.run('/bin/sh', ['-c', 'echo e >&2; exit 3'])).toEqual({
+      code: 3,
+      stdout: '',
+      stderr: 'e\n',
+    });
+  });
+
+  test('a program sees the account environment, ~/.local/bin first, and the given variables', async () => {
+    const env = (await executor.run('/usr/bin/env', [], { env: { EXTRA: 'x' } }))?.stdout ?? '';
+    expect(env.split('\n')).toEqual(
+      expect.arrayContaining(['KEEP=kept', 'EXTRA=x', `PATH=${home}/.local/bin:/usr/bin:/bin`]),
+    );
+  });
+
+  test('a program that is not installed resolves undefined', async () => {
+    expect(await executor.run('handspike-no-such-program', [])).toBeUndefined();
+  });
+
+  test('a program a signal ends exits with 128 plus the signal number', async () => {
+    expect((await executor.run('/bin/sh', ['-c', 'kill -9 $$']))?.code).toBe(137);
+  });
+
+  test('a cancelled run ends its program and resolves undefined', async () => {
+    const cancel = new AbortController();
+    const cancellable = localExecutor(realHost(home), cancel.signal);
+    const running = cancellable.run('/bin/sleep', ['30']);
+    setTimeout(() => cancel.abort(), 50);
+    expect(await running).toBeUndefined();
+  }, 5000);
 });

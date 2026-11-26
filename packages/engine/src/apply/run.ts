@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
 import type { RunResult } from '../capture/types.js';
-import { resolvePath } from '../executor/executor.js';
+import { readText, resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { t3AddArgs } from '../workspace/t3.js';
@@ -33,14 +33,20 @@ export function backupDirFor(home: string, now: Date): string {
 
 const expand = (ctx: ApplyContext, path: string): string => resolvePath(ctx.executor, path);
 
-/** UTF-8 text with any byte order mark kept, as reading the file as a string would. */
-const textOf = (bytes: Uint8Array): string =>
-  new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
-
-/** The permission bits a replaced file keeps; a link has none of its own, so it gets the default. */
+/**
+ * The permission bits a replaced file keeps. A link is followed to the file it points at, so the
+ * file written in its place is as private as that one; a link that cannot be followed gives 0o600.
+ */
 async function modeOf(ctx: ApplyContext, path: string): Promise<number> {
-  const info = await ctx.executor.stat(path);
-  return info === null || info.type === 'symlink' ? 0o644 : info.mode & 0o777;
+  let current = path;
+  for (let hops = 0; hops < 40; hops += 1) {
+    const info = await ctx.executor.stat(current);
+    if (info === null || info.linkTarget === null) {
+      return info === null ? 0o600 : info.mode & 0o777;
+    }
+    current = posix.resolve(posix.dirname(current), info.linkTarget);
+  }
+  return 0o600;
 }
 
 /** The last lines of a failed command's output, enough to see why without the whole log. */
@@ -71,8 +77,7 @@ async function writeOwnedFile(
 ): Promise<OperationResult> {
   const operation = describe(op);
   const path = expand(ctx, op.path);
-  const bytes = await ctx.executor.readFile(path);
-  const current = bytes === null ? null : textOf(bytes);
+  const current = await readText(ctx.executor, path);
   const currentSha = current === null ? null : sha256(current);
   if (currentSha !== op.expectSha256) {
     return {
@@ -133,6 +138,8 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
       return writeOwnedFile(ctx, op);
     }
     case 'install-file': {
+      // The source is the planning machine's build path, which the executor reads only because
+      // the executor is local; HSPK-54 changes this.
       const content = await ctx.executor.readFile(op.source);
       if (content === null) {
         throw new Error(`ENOENT: ${op.source} does not exist`);
@@ -223,9 +230,8 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
     }
     case 'merge-settings': {
       const path = expand(ctx, op.path);
-      const current = await ctx.executor.readFile(path);
       const { before, after } = mergedSettings(
-        current === null ? null : textOf(current),
+        await readText(ctx.executor, path),
         op.format,
         op.set,
         ctx.executor.home,

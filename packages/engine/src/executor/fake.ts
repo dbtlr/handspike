@@ -1,4 +1,4 @@
-import { dirname } from 'node:path';
+import { posix } from 'node:path';
 
 import type { Executor, FileInfo, RunOptions, RunResult } from './executor.js';
 
@@ -34,7 +34,7 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
   const decoder = new TextDecoder();
 
   const ensureParents = (path: string): void => {
-    const parent = dirname(path);
+    const parent = posix.dirname(path);
     if (tree.has(parent)) {
       return;
     }
@@ -42,19 +42,53 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
     tree.set(parent, { type: 'directory', mode: 0o755 });
   };
   const put = (path: string, entry: Entry): void => {
-    ensureParents(path);
-    tree.set(path, entry);
+    const normal = posix.resolve(path);
+    ensureParents(normal);
+    tree.set(normal, entry);
   };
-  const resolveLinks = (path: string): string => {
-    let current = path;
-    for (let hops = 0; hops < 40; hops += 1) {
-      const entry = tree.get(current);
-      if (entry?.type !== 'symlink') {
-        return current;
+  /**
+   * The path with every symbolic link on the way followed, and the last component's too when
+   * `followLast`, or null when a folder on the way is missing or is not a folder. With `create`,
+   * missing folders on the way are created, and a file on the way is an error.
+   */
+  const realPath = (
+    path: string,
+    walk: { followLast: boolean; create?: boolean },
+    hops = { left: 40 },
+  ): string | null => {
+    const parts = posix.resolve(path).split('/').filter(Boolean);
+    let current = '/';
+    for (const [index, part] of parts.entries()) {
+      const folder = tree.get(current);
+      if (folder === undefined && walk.create === true) {
+        tree.set(current, { type: 'directory', mode: 0o755 });
+      } else if (folder?.type !== 'directory') {
+        if (folder !== undefined && walk.create === true) {
+          throw new Error(`ENOTDIR: ${current} is not a folder`);
+        }
+        return null;
       }
-      current = entry.target.startsWith('/') ? entry.target : `${dirname(current)}/${entry.target}`;
+      const next = posix.join(current, part);
+      const entry = tree.get(next);
+      if (entry?.type !== 'symlink' || (index === parts.length - 1 && !walk.followLast)) {
+        current = next;
+        continue;
+      }
+      hops.left -= 1;
+      if (hops.left < 0) {
+        throw new Error(`ELOOP: too many levels of symbolic links: ${path}`);
+      }
+      const target = realPath(
+        posix.resolve(current, entry.target),
+        { ...walk, followLast: true },
+        hops,
+      );
+      if (target === null) {
+        return null;
+      }
+      current = target;
     }
-    throw new Error(`too many levels of symbolic links: ${path}`);
+    return current;
   };
   /** The paths at and under `path`, without following links. */
   const subtree = (path: string): string[] =>
@@ -84,7 +118,8 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
       return options.programs?.[program]?.(args, runOptions);
     },
     async readFile(path) {
-      const entry = tree.get(resolveLinks(path));
+      const real = realPath(path, { followLast: true });
+      const entry = real === null ? undefined : tree.get(real);
       if (entry === undefined) {
         return null;
       }
@@ -94,7 +129,8 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
       return Uint8Array.from(entry.content);
     },
     async stat(path): Promise<FileInfo | null> {
-      const entry = tree.get(path);
+      const real = realPath(path, { followLast: false });
+      const entry = real === null ? undefined : tree.get(real);
       return entry === undefined
         ? null
         : {
@@ -104,9 +140,9 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
           };
     },
     async list(path) {
-      const resolved = resolveLinks(path);
-      const entry = tree.get(resolved);
-      if (entry === undefined) {
+      const resolved = realPath(path, { followLast: true });
+      const entry = resolved === null ? undefined : tree.get(resolved);
+      if (resolved === null || entry === undefined) {
         return null;
       }
       if (entry.type !== 'directory') {
@@ -121,10 +157,11 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
         .toSorted();
     },
     async writeFile(path, content, mode) {
-      if (tree.get(path)?.type === 'directory') {
+      const real = realPath(path, { followLast: false, create: true }) as string;
+      if (tree.get(real)?.type === 'directory') {
         throw new Error(`EISDIR: ${path} is a folder`);
       }
-      put(path, {
+      tree.set(real, {
         type: 'file',
         mode,
         content:
@@ -134,34 +171,41 @@ export function fakeExecutor(options: FakeOptions): FakeExecutor {
       });
     },
     async copy(from, to) {
-      if (!tree.has(from)) {
+      const source = realPath(from, { followLast: false });
+      const sourceEntry = source === null ? undefined : tree.get(source);
+      if (source === null || sourceEntry === undefined) {
         throw new Error(`ENOENT: ${from}`);
       }
-      const existing = tree.get(to);
-      if (
-        existing !== undefined &&
-        !(existing.type === 'file' && tree.get(from)?.type === 'file')
-      ) {
+      const target = realPath(to, { followLast: false, create: true }) as string;
+      const existing = tree.get(target);
+      if (existing !== undefined && !(existing.type === 'file' && sourceEntry.type === 'file')) {
         throw new Error(`EEXIST: ${to}`);
       }
-      for (const p of subtree(from)) {
-        const entry = tree.get(p) as Entry;
-        put(`${to}${p.slice(from.length)}`, structuredClone(entry));
+      for (const p of subtree(source)) {
+        tree.set(`${target}${p.slice(source.length)}`, structuredClone(tree.get(p) as Entry));
       }
     },
     async move(from, to) {
-      if (!tree.has(from)) {
+      const source = realPath(from, { followLast: false });
+      if (source === null || !tree.has(source)) {
         throw new Error(`ENOENT: ${from}`);
       }
-      removeTree(to);
-      const moved = subtree(from).map((p) => [p, tree.get(p) as Entry] as const);
-      removeTree(from);
+      const target = realPath(to, { followLast: false });
+      if (target === null) {
+        throw new Error(`ENOENT: the folder of ${to} does not exist`);
+      }
+      removeTree(target);
+      const moved = subtree(source).map((p) => [p, tree.get(p) as Entry] as const);
+      removeTree(source);
       for (const [p, entry] of moved) {
-        put(`${to}${p.slice(from.length)}`, entry);
+        tree.set(`${target}${p.slice(source.length)}`, entry);
       }
     },
     async remove(path) {
-      removeTree(path);
+      const real = realPath(path, { followLast: false });
+      if (real !== null) {
+        removeTree(real);
+      }
     },
   };
 }
