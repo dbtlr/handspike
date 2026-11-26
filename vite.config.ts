@@ -77,9 +77,6 @@ const FROM_HQ_RELAXED = {
 // The code brought in from hq, which FROM_HQ_RELAXED covers.
 const FROM_HQ = ['apps/handspike/**', 'packages/engine/**'];
 
-// The Loom programs written in handspike, which Loom's rules check with none relaxed.
-const LOOM_CODE = ['apps/hub/**', 'apps/agent/**'];
-
 // Tests are named `<module>.test.ts`.
 const TEST_FILES = ['**/*.test.ts'];
 
@@ -109,7 +106,7 @@ export default defineConfig({
         // Loom's author-guidance rules, such as host-bypass, as the plugin's oxlint preset sets
         // them, for every Loom program and the engine they share. The rule set follows the plugin
         // version, which moves with @loomcli/core.
-        files: [...LOOM_CODE, ...FROM_HQ],
+        files: ['apps/**', 'packages/engine/**'],
         jsPlugins: loom.configs.oxlint.jsPlugins,
         rules: loom.configs.oxlint.rules,
       },
