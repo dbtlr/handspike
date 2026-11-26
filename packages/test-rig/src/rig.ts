@@ -82,7 +82,8 @@ async function retryUntil(
     // Each attempt waits for the one before it: the machine is not ready yet.
     // oxlint-disable-next-line eslint/no-await-in-loop
     if (await attempt()) {
-      return true;
+      // A success that arrives after the abort is about a machine that has gone.
+      return !signal.aborted;
     }
     if (host.now() >= deadline) {
       return false;
@@ -202,7 +203,7 @@ async function readHostKeys(host: Host, name: string, signal?: AbortSignal): Pro
 async function waitForLogin(deps: RigDeps, rig: Rig, { machine, vm }: Started): Promise<void> {
   const password = readPassword(machine.passwordFile);
   const ready = await retryUntil(deps.host, LOGIN_WAIT_MS, vm.signal, () =>
-    canLogInWithSudo(deps.host, machine, rig.knownHostsFile, password),
+    canLogInWithSudo(deps.host, machine, rig.knownHostsFile, password, vm.signal),
   );
   if (!ready) {
     throw (
@@ -292,6 +293,7 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
     }
     return rig;
   } catch (error) {
+    let remaining: string[];
     try {
       // Only what this call cloned: another checkout's `up` may have started its own VMs since.
       const results = await Promise.allSettled(
@@ -302,11 +304,19 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
         throw cleanupFailure;
       }
       removeRigFiles(stateDir);
+      remaining = await rigVmNames(deps.host);
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
         `starting the test rig failed (${messageOf(error)}), and so did removing it (${messageOf(cleanupError)}). ${DOWN_HINT}`,
         { cause: cleanupError },
+      );
+    }
+    // A clone that failed after creating its VM, or another call's VM, is still there.
+    if (remaining.length > 0) {
+      throw new RigError(
+        `${messageOf(error)}. Test machines remain (${remaining.join(', ')}). ${DOWN_HINT}`,
+        { cause: error },
       );
     }
     throw error;

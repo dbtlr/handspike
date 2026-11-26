@@ -7,10 +7,17 @@ export function askpassEnv(machine: Machine): Record<string, string> {
 }
 
 /**
+ * Quote a value for OpenSSH's own option parser, which splits an unquoted value at spaces and
+ * reads a backslash inside double quotes as an escape.
+ */
+function sshQuoted(value: string): string {
+  return `"${value.replaceAll('\\', String.raw`\\`).replaceAll('"', String.raw`\"`)}"`;
+}
+
+/**
  * The `ssh` arguments for a password login that trusts only the rig's recorded host keys.
  * `-F none` keeps the operator's own SSH configuration, keys, and agent out of it, and
- * `GlobalKnownHostsFile=none` keeps the Mac's system-wide known hosts out of it. The path is
- * double-quoted because OpenSSH splits an unquoted option value at spaces.
+ * `GlobalKnownHostsFile=none` keeps the Mac's system-wide known hosts out of it.
  */
 export function sshArgs(machine: Machine, knownHostsFile: string): string[] {
   return [
@@ -18,7 +25,7 @@ export function sshArgs(machine: Machine, knownHostsFile: string): string[] {
     '-F',
     'none',
     '-o',
-    `UserKnownHostsFile="${knownHostsFile}"`,
+    `UserKnownHostsFile=${sshQuoted(knownHostsFile)}`,
     '-o',
     'GlobalKnownHostsFile=none',
     '-o',
@@ -43,9 +50,11 @@ export async function canLogInWithSudo(
   machine: Machine,
   knownHostsFile: string,
   password: string,
+  signal: AbortSignal,
 ): Promise<boolean> {
   const result = await host.run([...sshArgs(machine, knownHostsFile), "sudo -S -p '' true"], {
     env: askpassEnv(machine),
+    signal,
     stdin: `${password}\n`,
     timeoutMs: 30_000,
   });

@@ -40,6 +40,10 @@ class FakeMac implements Host {
   /** Runs just before a clone, as another checkout's `up` would between this one's checks. */
   beforeClone: ((name: string) => void) | undefined;
   loginSucceeds = true;
+  /** Runs while an SSH login is pending, before it succeeds. */
+  duringLogin: (() => void) | undefined;
+  /** Ends a VM's `tart run`, by name. */
+  exits = new Map<string, (code: number) => void>();
   /** When true, `tart stop` fails as it does for a VM that stopped on its own. */
   stopFails = false;
   /** When set, the next `tart exec` ends the VM's `tart run`, as a VM that dies after booting. */
@@ -51,6 +55,11 @@ class FakeMac implements Host {
   run = async (argv: readonly string[], options: RunOptions = {}): Promise<CommandResult> => {
     this.calls.push({ argv: [...argv], options });
     if (argv[0] === 'ssh') {
+      if (this.duringLogin) {
+        this.duringLogin();
+        // Let the VM watch see the exit before the login reports back.
+        await Bun.sleep(1);
+      }
       return this.loginSucceeds ? ok() : { code: 255, stderr: 'Permission denied', stdout: '' };
     }
 
@@ -134,6 +143,7 @@ class FakeMac implements Host {
     }
     // A VM that keeps running: its exit resolves only when a test ends it.
     const exit = Promise.withResolvers<number>();
+    this.exits.set(argv[2] ?? '', exit.resolve);
     if (this.exitAfterBoot) {
       this.exitOnExec = exit.resolve;
     }
@@ -290,6 +300,13 @@ test('a VM that dies after booting fails up at once, and nothing keeps polling i
   expect(mac.commandLines().filter((line) => line.startsWith('tart exec'))).toHaveLength(
     execsAtFailure,
   );
+  expect(mac.vms.size).toBe(0);
+});
+
+test('a VM that dies while its login is pending fails up, even if the login then succeeds', async () => {
+  mac.duringLogin = () => mac.exits.get('handspike-rig-linux')?.(1);
+
+  await expect(up({ only: ['linux'], stateDir }, deps)).rejects.toThrow(/exited with code 1/);
   expect(mac.vms.size).toBe(0);
 });
 

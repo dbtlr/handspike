@@ -31,3 +31,9 @@ test('the login trusts only the rig known_hosts file, even at a path with spaces
   expect(config).toContain('stricthostkeychecking true\n');
   expect(config).toContain('pubkeyauthentication false\n');
 });
+
+test('a quote or a backslash in the known_hosts path reaches OpenSSH unchanged', async () => {
+  const config = await effectiveConfig(String.raw`/example/a "q" b\c/known_hosts`);
+
+  expect(config).toContain('userknownhostsfile /example/a "q" b\\c/known_hosts\n');
+});

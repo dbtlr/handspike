@@ -24,12 +24,10 @@ function machineBlock(machine: Machine, knownHostsFile: string, cwd: string): st
     `  host keys ${firstKey}`,
     ...otherKeys.map((key) => `            ${key}`),
     `  ssh       ${[
-      `SSH_ASKPASS=${shown(machine.askpassFile, cwd)}`,
+      `SSH_ASKPASS=${shellWord(shown(machine.askpassFile, cwd))}`,
       'SSH_ASKPASS_REQUIRE=force',
-      ...sshArgs(machine, shown(knownHostsFile, cwd)),
-    ]
-      .map(shellWord)
-      .join(' ')}`,
+      ...sshArgs(machine, shown(knownHostsFile, cwd)).map(shellWord),
+    ].join(' ')}`,
   ];
   return lines.join('\n');
 }
