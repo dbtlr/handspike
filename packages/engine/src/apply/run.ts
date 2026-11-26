@@ -2,11 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
-import type { RunResult } from '../capture/types.js';
 import { createBackup } from '../executor/backup.js';
 import type { Backup } from '../executor/backup.js';
 import { readText, resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
+import { errorLines } from '../executor/output.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { t3AddArgs } from '../workspace/t3.js';
 import { describe } from './ops.js';
@@ -34,7 +34,7 @@ export function backupDirFor(home: string, now: Date): string {
 }
 
 /** What one old operation runs with: the executor, and the backup of the apply or run it is in. */
-export type OperationContext = { executor: Executor; backup: Backup };
+export type OperationContext = { executor: Executor; backup: Pick<Backup, 'backup'> };
 
 const expand = (ctx: OperationContext, path: string): string => resolvePath(ctx.executor, path);
 
@@ -53,14 +53,6 @@ async function modeOf(ctx: OperationContext, path: string): Promise<number> {
   return info === null ? 0o600 : info.mode & 0o777;
 }
 
-/** The last lines of a failed command's output, enough to see why without the whole log. */
-function tail(result: RunResult): string {
-  const lines = `${result.stderr}\n${result.stdout}`.trim().split('\n').filter(Boolean);
-  // Tools such as brew print their error, then the rollback; the error line is the one worth showing.
-  const errors = lines.filter((l) => /^(error|fatal)\b|^Error:/i.test(l.trim()));
-  return (errors.length > 0 ? errors : lines.slice(-3)).join(' / ') || `exit ${result.code}`;
-}
-
 async function command(
   ctx: OperationContext,
   program: string,
@@ -72,7 +64,7 @@ async function command(
   if (result === undefined) {
     return `${program} is not installed`;
   }
-  return result.code === 0 ? 'done' : tail(result);
+  return result.code === 0 ? 'done' : errorLines(result);
 }
 
 async function writeOwnedFile(
@@ -103,7 +95,7 @@ async function writeOwnedFile(
       return {
         operation,
         status: 'failed',
-        detail: `${op.check} -n rejected it: ${tail(checked)}`,
+        detail: `${op.check} -n rejected it: ${errorLines(checked)}`,
       };
     }
   }

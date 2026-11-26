@@ -1,0 +1,170 @@
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
+
+import { sha256 } from '../capture/files.js';
+import { scriptedExecutor } from '../executor/scripted.js';
+import type { ScriptedProgram } from '../executor/scripted.js';
+import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
+import { runOperations } from '../formula/run.js';
+import { filesFile } from './files.js';
+import type { FileInputs } from './files.js';
+import { builtInFormulas } from './index.js';
+
+const home = () => mkdtempSync(join(tmpdir(), 'handspike-files-'));
+
+function run(dir: string, ops: Operation[], programs: Record<string, ScriptedProgram> = {}) {
+  const executor = scriptedExecutor(dir, programs);
+  return {
+    executor,
+    results: runOperations(
+      {
+        executor,
+        formulas: builtInFormulas,
+        backupDir: join(dir, 'backups'),
+        secrets: [],
+        starting: async () => {},
+      },
+      ops,
+    ),
+  };
+}
+
+const write = (inputs: Partial<FileInputs> & { path: string; content: string }): Operation =>
+  operation(filesFile, { replaces: null, ...inputs });
+
+test('files.file is a user formula named for the path, described as a write', () => {
+  const op = write({ path: '~/.zshrc', content: 'x' });
+  expect(op.id).toBe('files.file:~/.zshrc');
+  expect(filesFile.describe(op.inputs as FileInputs)).toBe('write ~/.zshrc');
+  expect([filesFile.privilege, filesFile.version]).toEqual(['user', 1]);
+  expect(() => operation(filesFile, { path: '/etc/x', content: '', replaces: null })).toThrow();
+});
+
+test('a new file is written 0o644 and nothing is backed up', async () => {
+  const dir = home();
+  const { results } = run(dir, [write({ path: '~/.config/a/b.conf', content: 'new\n' })]);
+  expect(await results).toEqual([
+    expect.objectContaining({ status: 'completed', operation: 'write ~/.config/a/b.conf' }),
+  ]);
+  expect(readFileSync(join(dir, '.config/a/b.conf'), 'utf8')).toBe('new\n');
+  expect(statSync(join(dir, '.config/a/b.conf')).mode & 0o777).toBe(0o644);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('the file the plan saw is replaced, keeping its mode, and backed up', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'old\n');
+  chmodSync(join(dir, '.zshrc'), 0o600);
+  const [result] = await run(dir, [
+    write({ path: '~/.zshrc', content: 'new\n', replaces: sha256('old\n') }),
+  ]).results;
+  expect(result).toMatchObject({ status: 'completed' });
+  expect(result?.detail).toContain('backup in ~/backups/home/.zshrc');
+  expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('new\n');
+  expect(statSync(join(dir, '.zshrc')).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(dir, 'backups/home/.zshrc'), 'utf8')).toBe('old\n');
+});
+
+test('a file that already holds the content completes with nothing written', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'same');
+  const before = lstatSync(join(dir, '.zshrc')).ino;
+  const [result] = await run(dir, [write({ path: '~/.zshrc', content: 'same' })]).results;
+  expect(result).toMatchObject({ status: 'completed', detail: 'already holds' });
+  expect(lstatSync(join(dir, '.zshrc')).ino).toBe(before);
+});
+
+test('a given mode is part of the check, and is set on a file whose content already matches', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'tool'), '#!/bin/sh\n');
+  chmodSync(join(dir, 'tool'), 0o644);
+  const [result] = await run(dir, [
+    write({ path: '~/tool', content: '#!/bin/sh\n', mode: 0o755, replaces: sha256('#!/bin/sh\n') }),
+  ]).results;
+  expect(result?.status).toBe('completed');
+  expect(statSync(join(dir, 'tool')).mode & 0o777).toBe(0o755);
+});
+
+test('a file changed since the plan is an unknown shape, and is left alone', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'edited meanwhile\n');
+  const [result] = await run(dir, [
+    write({ path: '~/.zshrc', content: 'new\n', replaces: sha256('old\n') }),
+  ]).results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('changed since the plan');
+  expect(result?.detail).toContain(sha256('edited meanwhile\n'));
+  expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('edited meanwhile\n');
+});
+
+test('a file where the plan saw none is changed since the plan too', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'appeared\n');
+  const [result] = await run(dir, [write({ path: '~/.zshrc', content: 'new\n' })]).results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('changed since the plan');
+});
+
+test('a symbolic link, a folder, or anything else at the path is an unknown shape', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'real'), 'x');
+  symlinkSync(join(dir, 'real'), join(dir, 'link'));
+  mkdirSync(join(dir, 'folder'));
+  const results = await run(dir, [
+    write({ path: '~/link', content: 'new', replaces: sha256('x') }),
+    write({ path: '~/folder', content: 'new' }),
+  ]).results;
+  expect(results.map((r) => r.status)).toEqual(['failed', 'failed']);
+  expect(results[0]?.detail).toContain('symlink');
+  expect(results[0]?.detail).toContain(join(dir, 'real'));
+  expect(results[1]?.detail).toContain('directory');
+  expect(lstatSync(join(dir, 'link')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'real'), 'utf8')).toBe('x');
+});
+
+test('content with a syntax is checked by that shell first, and a rejection writes nothing', async () => {
+  const dir = home();
+  const { executor, results } = run(
+    dir,
+    [
+      write({ path: '~/.bashrc', content: 'if then fi', syntax: 'bash' }),
+      write({ path: '~/.zshrc', content: 'ok', syntax: 'zsh' }),
+    ],
+    {
+      bash: () => ({ code: 2, stdout: '', stderr: 'line 1\nbash: syntax error near fi' }),
+      zsh: (_args, options) => ({ code: options?.input === 'ok' ? 0 : 1, stdout: '', stderr: '' }),
+    },
+  );
+  const [bash, zsh] = await results;
+  expect(bash?.status).toBe('failed');
+  expect(bash?.detail).toContain('bash -n rejected it');
+  expect(bash?.detail).toContain('syntax error near fi');
+  expect(existsSync(join(dir, '.bashrc'))).toBe(false);
+  expect(zsh?.status).toBe('completed');
+  expect(executor.calls).toEqual([
+    ['bash', '-n'],
+    ['zsh', '-n'],
+  ]);
+});
+
+test('a syntax whose shell is not installed fails the write', async () => {
+  const dir = home();
+  const [result] = await run(dir, [write({ path: '~/.zshrc', content: 'x', syntax: 'zsh' })])
+    .results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('zsh is not installed');
+});

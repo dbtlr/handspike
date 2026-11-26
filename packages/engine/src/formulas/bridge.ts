@@ -1,0 +1,51 @@
+import { z } from 'zod';
+
+import { describe, operationKey, operationOrder } from '../apply/ops.js';
+import type { Operation as HqOperation } from '../apply/ops.js';
+import { applyOperation } from '../apply/run.js';
+import type { FormulaContext, Formula } from '../formula/formula.js';
+
+/** The operations each run has applied through the bridge, by operation key, for its verify. */
+const appliedIn = new WeakMap<FormulaContext, Set<string>>();
+
+const hqInputs = z.custom<HqOperation>(
+  (value) =>
+    typeof value === 'object' &&
+    value !== null &&
+    operationOrder.includes((value as { kind?: unknown }).kind as HqOperation['kind']),
+  { message: 'not one of hq operations' },
+);
+
+/**
+ * Transitional: runs one of hq's old operations (apply/ops.ts) with hq's own code, so the
+ * planners not yet ported to formulas run through the runner. It runs no real probe, check, or
+ * verify: the probe always finds a known shape, and the check holds only once this run has
+ * applied that operation, so verify passes after hq's code reports it done or skipped. hq's
+ * failed is a failed apply. HSPK-55 ports the remaining planners to formulas and removes it.
+ */
+export const hqOperation: Formula<HqOperation, { applied: boolean }> = {
+  name: 'hq.operation',
+  version: 1,
+  privilege: 'user',
+  inputs: hqInputs,
+  subject: operationKey,
+  describe,
+  probe: async (ctx, op) => ({
+    known: true,
+    found: { applied: appliedIn.get(ctx)?.has(operationKey(op)) === true },
+  }),
+  check: (_op, found) => found.applied,
+  async apply(ctx, op) {
+    const result = await applyOperation({ executor: ctx.executor, backup: ctx }, op);
+    if (result.status === 'failed') {
+      return { ok: false, detail: result.detail };
+    }
+    const applied = appliedIn.get(ctx) ?? new Set<string>();
+    applied.add(operationKey(op));
+    appliedIn.set(ctx, applied);
+    return {
+      ok: true,
+      detail: result.status === 'skipped' ? `skipped: ${result.detail}` : result.detail,
+    };
+  },
+};
