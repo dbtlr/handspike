@@ -46,6 +46,8 @@ class FakeMac implements Host {
   exits = new Map<string, (code: number) => void>();
   /** When true, `tart stop` fails as it does for a VM that stopped on its own. */
   stopFails = false;
+  /** When true, `tart clone` creates its VM and then fails, as when Tart's pruning fails. */
+  cloneFailsAfterCreate = false;
   /** When set, the next `tart exec` ends the VM's `tart run`, as a VM that dies after booting. */
   exitOnExec: ((code: number) => void) | undefined;
   /** When true, `tart run` keeps running until the first `tart exec`. */
@@ -86,7 +88,7 @@ class FakeMac implements Host {
           running: false,
           serial: this.nextAddress,
         });
-        return ok();
+        return this.cloneFailsAfterCreate ? fail('pruning the cache failed') : ok();
       }
       case 'set': {
         return vmNamed(rest[0]) ? ok() : fail('no such VM');
@@ -351,6 +353,14 @@ test('up refuses a state directory with a double quote or a backslash in its pat
     /backslash/,
   );
   expect(mac.calls).toHaveLength(0);
+});
+
+test('a failed up names a test machine it leaves behind, and rig:down', async () => {
+  mac.cloneFailsAfterCreate = true;
+
+  await expect(up({ only: ['linux'], stateDir }, deps)).rejects.toThrow(
+    /pruning the cache failed\. Test machines remain \(handspike-rig-linux\)\..*rig:down/,
+  );
 });
 
 describe('status', () => {
