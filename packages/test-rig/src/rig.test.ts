@@ -363,6 +363,21 @@ test('a failed up names a test machine it leaves behind, and rig:down', async ()
   );
 });
 
+test('up records rig.json only after every login succeeds, so status never sees a half-ready rig', async () => {
+  const seen: { knownHosts: boolean; record: boolean }[] = [];
+  mac.duringLogin = () => {
+    seen.push({
+      knownHosts: existsSync(join(stateDir, 'known_hosts')),
+      record: existsSync(join(stateDir, 'rig.json')),
+    });
+    return false;
+  };
+
+  await up({ only: ['linux'], stateDir }, deps);
+  expect(seen).toEqual([{ knownHosts: true, record: false }]);
+  expect(existsSync(join(stateDir, 'rig.json'))).toBe(true);
+});
+
 describe('status', () => {
   test('returns null when there is no rig', async () => {
     expect(await status({ stateDir }, deps)).toBeNull();

@@ -1,12 +1,4 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { isMachineKind, MACHINE_SPECS } from './machines.ts';
@@ -59,9 +51,9 @@ export function ensureStateDir(stateDir: string): void {
 }
 
 function writePrivate(path: string, content: string, mode = 0o600): void {
-  writeFileSync(path, content, { mode });
-  // writeFileSync applies the mode only when it creates the file.
-  chmodSync(path, mode);
+  // Create the file afresh, so the content never sits in an older file with looser permissions.
+  rmSync(path, { force: true });
+  writeFileSync(path, content, { flag: 'wx', mode });
 }
 
 function shellQuote(value: string): string {
@@ -87,13 +79,18 @@ export function knownHostsLines(machines: readonly Machine[]): string[] {
   });
 }
 
-export function writeRig(rig: Rig): void {
+/** Write the `known_hosts` file that logins to the rig's test machines trust. */
+export function writeKnownHosts(rig: Rig): void {
   writePrivate(
     rig.knownHostsFile,
     knownHostsLines(rig.machines)
       .map((line) => `${line}\n`)
       .join(''),
   );
+}
+
+/** Record the rig in `rig.json`, which `status` reads; written only once the rig is ready. */
+export function writeRigRecord(rig: Rig): void {
   writePrivate(join(rig.stateDir, RIG_FILE), `${JSON.stringify(rig, null, 2)}\n`);
 }
 

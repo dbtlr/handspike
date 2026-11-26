@@ -17,7 +17,8 @@ import {
   RigStateError,
   removeRigFiles,
   writeCredential,
-  writeRig,
+  writeKnownHosts,
+  writeRigRecord,
 } from './state.ts';
 import type { Machine, Rig } from './state.ts';
 import {
@@ -290,7 +291,7 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
       machines: machines.map(({ machine }) => machine),
       stateDir,
     };
-    writeRig(rig);
+    writeKnownHosts(rig);
     const logins = await Promise.allSettled(machines.map((each) => waitForLogin(deps, rig, each)));
     const loginFailure = firstFailure(logins);
     if (loginFailure !== undefined) {
@@ -301,6 +302,7 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
     if (exited !== undefined) {
       throw exited;
     }
+    writeRigRecord(rig);
     return rig;
   } catch (error) {
     let remaining: string[];
