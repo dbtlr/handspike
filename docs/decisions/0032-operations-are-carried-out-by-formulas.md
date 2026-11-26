@@ -30,7 +30,7 @@ A program that fails while applying, or a verify that does not pass, fails the o
 
 **Formulas are code.** A formula is TypeScript written against handspike's published formula interface. Handspike's providers and extensions supply the built-in formulas ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)). A formula also states what the planner needs to use it: the part of the Fleet configuration it reads, the operations it produces from it, and the other operations each one depends on.
 
-**A formula states the privilege it needs.** The planner gives an operation to the Node's Agent when the Agent's privilege covers it, makes it attended when it needs more, and gives it to the Hub over SSH when it changes SSH access, which includes sudo rules ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
+**A formula states the privilege it needs.** The planner gives an operation to the Node's Agent when the Agent's privilege covers it, makes it attended when it needs more, and gives it to the Hub over SSH when it changes SSH access, which includes sudo rules, or belongs to the lockdown that ends making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 
 **Operators write their own.** A fleet's own formulas live in a `formulas/` folder of the Fleet configuration, written against the same interface. The Hub type-checks and bundles them when it releases a configuration, and pushes the bundle to each Agent that holds an older one. An Agent loads the bundle beside its built-in formulas. Handspike teaches operators, and the harnesses that help them, to write formulas with a skill, so that a fleet's differences become formulas and not exceptions.
 

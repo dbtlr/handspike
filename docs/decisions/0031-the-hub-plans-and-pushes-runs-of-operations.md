@@ -16,7 +16,7 @@ The Hub holds the Fleet configuration and the recorded state of every Node ([ADR
 
 **The Hub plans.** Its planner composes a Node's configuration and compares it with the Node's recorded state. The difference becomes a **run**: the operations the Hub carries out on one Node together. Each operation names the formula that carries it out and the inputs that formula needs ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). A request for a single change, such as setting one git configuration key, is a run of one operation. A Satellite's changes form runs the same way ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
 
-**Each operation has one executor.** The Node's Agent carries out the operations its privilege covers, and those a person authorizes beyond it. The Hub carries out over SSH the operations on SSH access: accounts, their keys, their sudo rules, and the SSH service ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Both kinds can sit in one run, under the same statuses and rules.
+**Each operation has one executor.** The Node's Agent carries out the operations its privilege covers, and those a person authorizes beyond it. The Hub carries out over SSH the operations on SSH access (accounts, their keys, their sudo rules, and the SSH service) and the lockdown that ends making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Both kinds can sit in one run, under the same statuses and rules.
 
 The Agent never sees the Fleet configuration. It receives operations, which state the desired state of one thing each, or a declared action's command.
 
