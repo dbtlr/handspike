@@ -1,0 +1,118 @@
+# @handspike/test-rig
+
+The test rig starts throwaway test machines on the development Mac, so that work on the Hub and the Agent is tried on a fresh machine before it touches a real Node. A test machine is a Satellite: nothing manages it until a test makes it a Node.
+
+The rig has two test machines, both [Tart](https://tart.run) virtual machines cloned from Cirrus Labs base images pinned by digest:
+
+- `handspike-rig-linux`: Debian 13, booting systemd.
+- `handspike-rig-macos`: macOS 15, with Remote Login on.
+
+The rig mounts no Mac folder into a test machine, and starts it with `--no-graphics --no-clipboard`, so a formula that goes wrong as root has no mounted path to the Mac's files. A test machine does have network access through the Mac, which is how the Mac reaches it. So the Mac's own listening services, such as Remote Login when it is on, are reachable from a test machine, and a formula that acts on the network, such as one that joins a tailnet, can reach beyond it.
+
+Each test machine accepts an SSH password login to an administrator account named `user`, whose `sudo` asks for the same password. That password is the test machine's bootstrap credential ([ADR-0033](../../docs/decisions/0033-the-hub-makes-a-machine-a-node-over-ssh.md)). The rig generates it when the test machine starts and keeps it only in the rig's state directory, so the repository holds no credential. It reaches the test machine on the standard input of `tart exec`, never in a command's arguments or environment on the Mac.
+
+The base images come with an account named `admin` whose password is publicly known. Before `up` returns, the rig configures each test machine to refuse SSH logins to it. Until then, from boot, that login is open on the test machine's address on the Mac's private network. The rig keeps using `admin` only through `tart exec`, which acts as the machine's console.
+
+Each start generates new SSH host keys, so every test machine has an identity of its own.
+
+The contract does not promise that a per-user service runs on the macOS test machine while no one is logged in to that account. HSPK-35 settles how the Agent runs there.
+
+## Requirements
+
+- macOS on Apple silicon, with Tart 2.42 or later. The first start pulls the base images: about 2 GB for Debian and 30 GB for macOS.
+- OpenSSH 8.4 or later, for `SSH_ASKPASS_REQUIRE`.
+
+macOS runs at most two macOS virtual machines at once, and other projects on the Mac may hold one of them. When none is free, the macOS test machine cannot start, and `up` fails with Tart's error. The Linux test machine does not count against that limit.
+
+## Commands
+
+Run these from the repository root.
+
+- `bun run rig:up`: start both test machines, then print how to reach each. Add `--only linux` or `--only macos` to start one.
+- `bun run rig:status`: print how to reach the test machines that run, or `No test rig runs.` when there is none. It exits with status 1 and names `rig:down` when the state and the virtual machines disagree.
+- `bun run rig:down`: stop and remove every test machine and the rig's state.
+
+There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, or while the state directory holds a `rig.json`, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machine has finished starting. When a failed `up` leaves a test machine behind, its error names it and `rig:down`; when removing them fails too, the error gives both failures and `rig:down`.
+
+The rig takes no lock. Run one `up` at a time on the Mac: two that overlap can both pass the check, and then they interfere. The slower one may fail, or, with the same state directory, remove the state the other recorded.
+
+Once the base images are cached, `up` starts both test machines in about 30 seconds, and `down` removes them in under a second.
+
+`up` prints a block for each test machine:
+
+```text
+handspike-rig-linux (linux)
+  address   192.0.2.10:22
+  user      user
+  password  .scratch/test-rig/handspike-rig-linux.password
+  host keys ssh-ed25519 AAAA...
+            ecdsa-sha2-nistp256 AAAA...
+  ssh       SSH_ASKPASS=.scratch/test-rig/handspike-rig-linux.askpass SSH_ASKPASS_REQUIRE=force ssh -F none -o 'UserKnownHostsFile=".scratch/test-rig/known_hosts"' -o GlobalKnownHostsFile=none -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -o ConnectTimeout=5 -p 22 user@192.0.2.10
+```
+
+The rig reads the host keys from inside the test machine, not over SSH, so a test can declare them and check that the first contact pins them. The `ssh` line is the command the rig itself logs in with: it trusts only the rig's `known_hosts`, not the Mac's own SSH configuration or known hosts, and never offers a key.
+
+## State
+
+The rig keeps its state in `.scratch/test-rig/` at the repository root, which git ignores. Each file is readable only by its owner.
+
+- `rig.json`: the test machines that run, in the shape `status` returns.
+- `<name>.password`: the bootstrap credential, one line.
+- `<name>.askpass`: a script that prints the password, for `SSH_ASKPASS`.
+- `known_hosts`: one line per host key of each test machine.
+- `<name>.log`: the output of `tart run`.
+
+`down` deletes those files, then the directory when it is empty. It leaves the base images cached, so the next `up` does not pull them again.
+
+## API
+
+Tests import the same operations from `@handspike/test-rig`.
+
+```ts
+type MachineKind = 'linux' | 'macos';
+
+type Machine = {
+  name: string; // handspike-rig-linux or handspike-rig-macos
+  kind: MachineKind;
+  address: string; // reachable from the Mac
+  port: number; // 22
+  user: string; // user
+  passwordFile: string; // absolute path
+  askpassFile: string; // absolute path
+  hostKeys: string[]; // each "<type> <base64>", as in a known_hosts line
+};
+
+type Rig = {
+  stateDir: string; // absolute path
+  knownHostsFile: string; // absolute path
+  machines: Machine[];
+};
+
+type RigOptions = {
+  stateDir?: string; // defaults to .scratch/test-rig at the repository root; no `"` or `\` in it
+};
+
+type UpOptions = RigOptions & {
+  only?: MachineKind[]; // defaults to both
+};
+
+function up(options?: UpOptions): Promise<Rig>;
+function status(options?: RigOptions): Promise<Rig | null>;
+function down(options?: RigOptions): Promise<{ removed: string[] }>; // names of the test machines it removed
+```
+
+`up` returns once each test machine is ready: a password login as `user` succeeds, and `sudo` accepts the password.
+
+`status` returns null when no test machine exists and the state directory holds no `rig.json`. It returns the rig when `rig.json` names exactly the test machines that run, at the addresses they have, with the host keys it recorded. Each start makes new host keys, so a test machine another checkout started in the recorded one's place does not pass, even at the same address. Otherwise it throws an error that names `rig:down`, because the state belongs to another rig or to none. The commands use the default state directory; a caller that passed its own `stateDir` clears it with `down` and the same `stateDir`.
+
+`down` removes every virtual machine whose name starts with `handspike-rig-`, whether or not the state directory lists it.
+
+## Tests
+
+`bun run test` runs the unit tests. The integration test starts a real rig, logs in to each test machine with its password, and removes the rig, twice. It runs only when `HANDSPIKE_RIG=1` is set. Run it from `packages/test-rig`:
+
+```sh
+HANDSPIKE_RIG=1 bun --bun vp test --run src/rig.integration.test.ts
+```
+
+CI does not set it, because CI runs on Linux without Tart.
