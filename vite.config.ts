@@ -118,6 +118,9 @@ export default defineConfig({
       {
         files: ['packages/test-rig/**'],
         rules: {
+          // The test rig is a script for the developer's Mac, not a Loom application: it has no
+          // Loom host to read the environment, the working directory, or the output streams from.
+          '@loomcli/host-bypass': 'off',
           // The test rig drives the Mac through files and child processes: fs, path, and
           // child_process are the platform it works on.
           'import/no-nodejs-modules': 'off',
