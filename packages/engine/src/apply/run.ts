@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
 import type { RunResult } from '../capture/types.js';
@@ -136,8 +136,10 @@ async function copyMissing(
   to: string,
   saved: ReadonlySet<string>,
 ): Promise<void> {
-  if ([...saved].some((p) => to === p || to.startsWith(`${p}/`))) {
-    return;
+  for (let at = to; at !== dirname(at); at = dirname(at)) {
+    if (saved.has(at)) {
+      return;
+    }
   }
   const existing = await executor.stat(to);
   if (existing === null) {
