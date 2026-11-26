@@ -54,6 +54,14 @@ test('a bridged id names the kind and a hash of the operation key, never its con
   expect(a.id).not.toBe(b.id);
 });
 
+test('a bridged id does not depend on the order of the operation keys', () => {
+  const inOrder: HqOperation = { kind: 'brew-tap', tap: 'me/tools', url: 'https://example.com' };
+  const reordered = JSON.parse(
+    '{"url":"https://example.com","tap":"me/tools","kind":"brew-tap"}',
+  ) as HqOperation;
+  expect(operation(hqOperation, reordered).id).toBe(operation(hqOperation, inOrder).id);
+});
+
 test('a bridged operation is described as hq described it', () => {
   const brew: HqOperation = { kind: 'brew-install', formulae: ['jq', 'fd'] };
   const op = operation(hqOperation, brew);

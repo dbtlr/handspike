@@ -55,15 +55,16 @@ export function createBackup(executor: Executor, backupDir: string): Backup {
       }
       await copyMissing(executor, from, target, (at) => saved.has(at) || absent.has(at));
       // A folder copied whole brings what the run created in it since finding it absent. Each is
-      // removed only where the filesystem puts it inside this copy: the copy keeps links as links,
-      // and removing through one would delete what it points at, outside the backup.
+      // removed only where the filesystem finds it exactly where its text says inside this copy:
+      // the copy keeps links as links, and removing through one would delete what it points at,
+      // inside the backup or outside it.
       const copied = await executor.physicalPath(target);
       for (const at of absent) {
         if (!at.startsWith(`${target}/`)) {
           continue;
         }
         const reached = await executor.physicalPath(at).catch(() => null);
-        if (reached?.startsWith(`${copied}/`) === true) {
+        if (reached === `${copied}${at.slice(target.length)}`) {
           await executor.remove(at);
         }
       }

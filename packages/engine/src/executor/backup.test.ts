@@ -57,6 +57,19 @@ test('clearing a path the run created never reaches through a link the copy kept
   expect(readFileSync(join(outside, 'x'), 'utf8')).toBe('precious');
 });
 
+test('clearing a path the run created never reaches through a link inside the copy', async () => {
+  const { home, backup } = setup();
+  mkdirSync(join(home, 'a/sub'), { recursive: true });
+  mkdirSync(join(home, 'a/other'), { recursive: true });
+  writeFileSync(join(home, 'a/other/x'), 'kept');
+  expect(await backup.backup('~/a/sub/x')).toBeNull();
+  // During the run, the folder becomes a relative link to a sibling, which holds an x of its own.
+  rmSync(join(home, 'a/sub'), { recursive: true });
+  symlinkSync('other', join(home, 'a/sub'));
+  await backup.backup('~/a');
+  expect(readFileSync(join(home, 'backups/home/a/other/x'), 'utf8')).toBe('kept');
+});
+
 test('a path backed up once keeps what was there before the run', async () => {
   const { home, backup } = setup();
   writeFileSync(join(home, 'f'), 'first');
