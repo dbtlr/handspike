@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -7,6 +7,8 @@ import { knownHostsLines, readRig, RigStateError, writeCredential } from './stat
 import type { Machine } from './state.ts';
 
 const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
+// .scratch is gitignored, so a fresh checkout has none.
+mkdirSync(SCRATCH, { recursive: true });
 
 let stateDir: string;
 

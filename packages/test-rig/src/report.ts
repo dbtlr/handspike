@@ -1,6 +1,12 @@
 import { isAbsolute, relative } from 'node:path';
 
+import { sshArgs } from './ssh.ts';
 import type { Machine, Rig } from './state.ts';
+
+/** Quote an argument for a POSIX shell when it holds anything but plain characters. */
+function shellWord(word: string): string {
+  return /^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+}
 
 /** A path relative to `cwd` when it lies inside it, so printed commands stay short. */
 function shown(path: string, cwd: string): string {
@@ -17,7 +23,13 @@ function machineBlock(machine: Machine, knownHostsFile: string, cwd: string): st
     `  password  ${shown(machine.passwordFile, cwd)}`,
     `  host keys ${firstKey}`,
     ...otherKeys.map((key) => `            ${key}`),
-    `  ssh       SSH_ASKPASS=${shown(machine.askpassFile, cwd)} SSH_ASKPASS_REQUIRE=force ssh -o UserKnownHostsFile=${shown(knownHostsFile, cwd)} -o PubkeyAuthentication=no ${machine.user}@${machine.address}`,
+    `  ssh       ${[
+      `SSH_ASKPASS=${shown(machine.askpassFile, cwd)}`,
+      'SSH_ASKPASS_REQUIRE=force',
+      ...sshArgs(machine, shown(knownHostsFile, cwd)),
+    ]
+      .map(shellWord)
+      .join(' ')}`,
   ];
   return lines.join('\n');
 }

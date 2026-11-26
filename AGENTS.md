@@ -15,7 +15,7 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 
 `loom init` cannot yet install a skill at a repository root. So `skills:loom` lets it write the skills into `apps/handspike/.agents/skills/`, then copies them to `.agents/skills/` at the root, which `.claude/skills/` links to. The `loom-changelog` skill describes the `.changes/` folder of `apps/handspike`.
 
-Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for every package in `apps/` and `packages/`. The plugin requires the exact `@loomcli/core` version it was released with, so a Loom update moves it to the same version as the `@loomcli/*` packages, which every package that uses Loom pins at one version.
+Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for every package in `apps/` and `packages/`. `packages/test-rig` turns `host-bypass` off, because the rig is a plain Bun script, not a Loom application. The plugin requires the exact `@loomcli/core` version it was released with, so a Loom update moves it to the same version as the `@loomcli/*` packages, which every package that uses Loom pins at one version.
 
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 

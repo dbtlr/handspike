@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, test } from 'vite-plus/test';
@@ -11,6 +11,8 @@ import { readPassword } from './state.ts';
 // Starts real VMs, so it runs only on a Mac with Tart, and only when asked: HANDSPIKE_RIG=1.
 const enabled = process.env.HANDSPIKE_RIG === '1';
 const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
+// .scratch is gitignored, so a fresh checkout has none.
+mkdirSync(SCRATCH, { recursive: true });
 
 async function loginReport(rig: Rig, machine: Machine): Promise<string> {
   const result = await systemHost.run(

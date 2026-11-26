@@ -14,6 +14,7 @@ import {
   passwordPath,
   readPassword,
   readRig,
+  RigStateError,
   removeRigFiles,
   writeCredential,
   writeRig,
@@ -128,13 +129,22 @@ async function unlessVmExits<T>(
   return winner.value;
 }
 
-/** Clone, boot, and set up one test machine, up to the point where SSH should accept a login. */
-async function startMachine(deps: RigDeps, stateDir: string, spec: MachineSpec): Promise<Machine> {
+/**
+ * Clone, boot, and set up one test machine, up to the point where SSH should accept a login.
+ * Adds the VM's name to `cloned` as soon as it exists, so a failed `up` removes only its own VMs.
+ */
+async function startMachine(
+  deps: RigDeps,
+  stateDir: string,
+  spec: MachineSpec,
+  cloned: string[],
+): Promise<Machine> {
   const { host } = deps;
   const password = deps.generatePassword();
   writeCredential(stateDir, spec.name, password);
 
   await cloneVm(host, spec.image, spec.name);
+  cloned.push(spec.name);
   await configureVm(host, spec.name, spec);
   const log = logPath(stateDir, spec.name);
   const launched = startVm(host, spec.name, log);
@@ -197,6 +207,18 @@ async function rigVmNames(host: Host): Promise<string[]> {
   return (await listVms(host)).filter((vm) => isRigMachineName(vm.name)).map((vm) => vm.name);
 }
 
+/** The recorded rig, with the way out named when its state file is unreadable. */
+function readRecordedRig(stateDir: string): Rig | null {
+  try {
+    return readRig(stateDir);
+  } catch (error) {
+    if (error instanceof RigStateError) {
+      throw new RigError(`${error.message}. ${DOWN_HINT}`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -219,15 +241,16 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
       `A test rig already exists (${existing.join(', ')}), maybe from another checkout. ${DOWN_HINT}`,
     );
   }
-  if (readRig(stateDir) !== null) {
+  if (readRecordedRig(stateDir) !== null) {
     throw new RigError(`${stateDir} still records a test rig. ${DOWN_HINT}`);
   }
 
   ensureStateDir(stateDir);
+  const cloned: string[] = [];
   try {
     const specs = selectKinds(options.only).map((kind) => MACHINE_SPECS[kind]);
     const started = await Promise.allSettled(
-      specs.map((spec) => startMachine(deps, stateDir, spec)),
+      specs.map((spec) => startMachine(deps, stateDir, spec, cloned)),
     );
     const startFailure = firstFailure(started);
     if (startFailure !== undefined) {
@@ -249,7 +272,15 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
     return rig;
   } catch (error) {
     try {
-      await down({ stateDir }, deps);
+      // Only what this call cloned: another checkout's `up` may have started its own VMs since.
+      const results = await Promise.allSettled(
+        cloned.map((name) => removeVm(deps.host, name, true)),
+      );
+      const cleanupFailure = firstFailure(results);
+      if (cleanupFailure !== undefined) {
+        throw cleanupFailure;
+      }
+      removeRigFiles(stateDir);
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
@@ -267,7 +298,7 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
  */
 export async function status(options: RigOptions, deps: RigDeps): Promise<Rig | null> {
   const stateDir = stateDirOf(options);
-  const rig = readRig(stateDir);
+  const rig = readRecordedRig(stateDir);
   const vms = (await listVms(deps.host)).filter((vm) => isRigMachineName(vm.name));
   if (rig === null && vms.length === 0) {
     return null;

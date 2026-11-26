@@ -8,7 +8,9 @@ export function askpassEnv(machine: Machine): Record<string, string> {
 
 /**
  * The `ssh` arguments for a password login that trusts only the rig's recorded host keys.
- * `-F none` keeps the operator's own SSH configuration, keys, and agent out of it.
+ * `-F none` keeps the operator's own SSH configuration, keys, and agent out of it, and
+ * `GlobalKnownHostsFile=none` keeps the Mac's system-wide known hosts out of it. The path is
+ * double-quoted because OpenSSH splits an unquoted option value at spaces.
  */
 export function sshArgs(machine: Machine, knownHostsFile: string): string[] {
   return [
@@ -16,7 +18,9 @@ export function sshArgs(machine: Machine, knownHostsFile: string): string[] {
     '-F',
     'none',
     '-o',
-    `UserKnownHostsFile=${knownHostsFile}`,
+    `UserKnownHostsFile="${knownHostsFile}"`,
+    '-o',
+    'GlobalKnownHostsFile=none',
     '-o',
     'StrictHostKeyChecking=yes',
     '-o',

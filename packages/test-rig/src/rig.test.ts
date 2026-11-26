@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, test } from 'vite-plus/test';
@@ -8,6 +16,8 @@ import { down, status, up } from './rig.ts';
 import type { RigDeps } from './rig.ts';
 
 const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
+// .scratch is gitignored, so a fresh checkout has none.
+mkdirSync(SCRATCH, { recursive: true });
 const HOST_KEYS = 'ssh-ed25519 AAAAkey1 root@guest\necdsa-sha2-nistp256 AAAAkey2 root@guest\n';
 
 const ok = (stdout = ''): CommandResult => ({ code: 0, stderr: '', stdout });
@@ -23,6 +33,8 @@ class FakeMac implements Host {
   /** When set, `tart run` exits at once with this code after writing `runLog` to its log. */
   runExitCode: number | undefined;
   runLog = '';
+  /** Runs just before a clone, as another checkout's `up` would between this one's checks. */
+  beforeClone: ((name: string) => void) | undefined;
   loginSucceeds = true;
   time = 0;
 
@@ -46,6 +58,7 @@ class FakeMac implements Host {
       }
       case 'clone': {
         const name = rest[1] ?? '';
+        this.beforeClone?.(name);
         if (this.vms.has(name)) {
           return fail(`VM "${name}" already exists`);
         }
@@ -210,6 +223,28 @@ describe('up', () => {
     );
     expect(mac.vms.size).toBe(0);
   });
+});
+
+test('a failed up removes only the VMs it cloned, not one another checkout started meanwhile', async () => {
+  mac.beforeClone = (name) => {
+    if (name === 'handspike-rig-macos') {
+      mac.vms.set(name, { address: '192.0.2.99', running: true });
+    }
+  };
+
+  await expect(up({ stateDir }, deps)).rejects.toThrow(/already exists/);
+  expect([...mac.vms.keys()]).toEqual(['handspike-rig-macos']);
+  expect(mac.vms.get('handspike-rig-macos')?.address).toBe('192.0.2.99');
+  expect(existsSync(join(stateDir, 'handspike-rig-linux.password'))).toBe(false);
+});
+
+test('an unreadable rig.json names rig:down, for up and for status', async () => {
+  writeFileSync(join(stateDir, 'rig.json'), '{');
+
+  await expect(up({ stateDir }, deps)).rejects.toThrow(/not valid JSON.*rig:down/);
+  await expect(status({ stateDir }, deps)).rejects.toThrow(/not valid JSON.*rig:down/);
+  expect(await down({ stateDir }, deps)).toEqual({ removed: [] });
+  expect(existsSync(join(stateDir, 'rig.json'))).toBe(false);
 });
 
 describe('status', () => {

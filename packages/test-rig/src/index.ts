@@ -10,7 +10,7 @@ export { RigError } from './rig.ts';
 export { askpassEnv, sshArgs } from './ssh.ts';
 
 /** 18 random bytes as base64url: 24 characters, none that a shell or chpasswd treats specially. */
-export function generatePassword(): string {
+function generatePassword(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString('base64url');
 }
 
