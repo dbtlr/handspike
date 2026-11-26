@@ -631,6 +631,23 @@ test('a backup that holds a folder where a link now is fails the operation and t
   expect(readFileSync(join(dir, 'backups/skill/SKILL.md'), 'utf8')).toBe('original');
 });
 
+test('a skill replaced, then removed by a path with a trailing slash, keeps its first backup', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 's/X'), { recursive: true });
+  writeFileSync(join(dir, 's/X/old.md'), 'old');
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'X',
+      dir: '~/s/X',
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+    { kind: 'remove-skill', name: 'X', dir: '~/s/X/' },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readdirSync(join(dir, 'backups/s/X'))).toEqual(['old.md']);
+});
+
 test('a folder backed up after a skill inside it keeps the skill as it was before the apply', async () => {
   const dir = home();
   mkdirSync(join(dir, 's/X'), { recursive: true });
