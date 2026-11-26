@@ -9,7 +9,8 @@ export type ScriptedProgram = (
 
 /**
  * For tests: an executor whose file methods act on the real filesystem, under a temporary `home`,
- * and whose programs are scripted by name. A program not in `programs` resolves `undefined`, as
+ * and whose programs are scripted by name. A program not in `programs` resolves `undefined`, even one
+ * every object inherits, such as `toString`,, as
  * one that is not installed does. `calls` records every run as `[program, ...args]`, in order.
  */
 export function scriptedExecutor(
@@ -19,7 +20,7 @@ export function scriptedExecutor(
   const calls: string[][] = [];
   const executor = createLocalExecutor(home, async (program, args, options) => {
     calls.push([program, ...args]);
-    return programs[program]?.(args, options);
+    return Object.hasOwn(programs, program) ? programs[program]?.(args, options) : undefined;
   });
   return { ...executor, calls };
 }

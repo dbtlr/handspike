@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import {
   chmod,
   cp,
@@ -13,7 +14,7 @@ import {
   stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
@@ -56,9 +57,26 @@ async function stat(path: string, options?: { follow?: boolean }): Promise<FileI
   };
 }
 
-/** Where the entry at the path really is: its folder's real path, its own name not followed. */
-async function placeOf(path: string): Promise<string> {
-  return join(await realpath(dirname(path)), basename(path));
+const sameEntry = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
+
+/**
+ * Whether `path` is the entry `source` or lies inside it, though the path need not exist yet: walks
+ * up from the real path of the deepest part of it that does, comparing each folder by identity.
+ */
+async function isAtOrInside(path: string, source: Stats): Promise<boolean> {
+  let real = await orNull(() => realpath(path));
+  while (real === null && path !== dirname(path)) {
+    path = dirname(path);
+    real = await orNull(() => realpath(path));
+  }
+  for (let at = real ?? '/'; ; at = dirname(at)) {
+    if (sameEntry(await lstat(at), source)) {
+      return true;
+    }
+    if (at === dirname(at)) {
+      return false;
+    }
+  }
 }
 
 async function writeAtomically(
@@ -106,6 +124,9 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
     },
     writeFile: writeAtomically,
     copy: async (from, to) => {
+      if (await isAtOrInside(to, await lstat(from))) {
+        throw new Error(`EINVAL: ${to} is ${from} or lies inside it`);
+      }
       const existing = await stat(to);
       if (existing !== null && !(existing.type === 'file' && (await stat(from))?.type === 'file')) {
         throw new Error(`EEXIST: ${to} already exists`);
@@ -117,15 +138,17 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
       // A missing source rejects here, before the target is removed.
       const source = await lstat(from);
       const target = await orNull(() => lstat(to));
-      if (target !== null && target.dev === source.dev && target.ino === source.ino) {
+      if (target !== null && sameEntry(target, source)) {
         return;
       }
-      // Removing an ancestor of the source removes the source, and renaming a folder into itself
-      // fails once the target is gone. The target need not exist, so each path is compared as its
-      // folder's real path plus its name.
-      const [fromPlace, toPlace] = await Promise.all([placeOf(from), placeOf(to)]);
-      if (fromPlace.startsWith(`${toPlace}/`) || toPlace.startsWith(`${fromPlace}/`)) {
-        throw new Error(`EINVAL: ${to} contains ${from} or lies inside it`);
+      // Within one folder, neither path can hold the other, so removing the target cannot remove
+      // the source. A missing target folder rejects here too.
+      const [fromFolder, toFolder] = await Promise.all([
+        statFollowing(dirname(from)),
+        statFollowing(dirname(to)),
+      ]);
+      if (!sameEntry(fromFolder, toFolder)) {
+        throw new Error(`EINVAL: ${from} and ${to} are not in the same folder`);
       }
       await rm(to, { recursive: true, force: true });
       await rename(from, to);

@@ -109,7 +109,8 @@ const backedUp = new WeakMap<ApplyContext, Set<string>>();
  * Copies a file or folder to the backup folder, keeping its home-relative path, and returns where,
  * home-relative. The backup holds what was there before the apply: a path that is, or lies in, one
  * backed up already in this apply is not copied again, and a folder holding paths backed up
- * already gets everything else under it, leaving those earlier backups as they are.
+ * already gets everything else under it, leaving those earlier backups as they are. A path whose
+ * backup already holds a different kind of thing, such as a folder where a link now is, rejects.
  */
 async function backUp(ctx: ApplyContext, path: string): Promise<string> {
   const home = ctx.executor.home;
@@ -119,28 +120,38 @@ async function backUp(ctx: ApplyContext, path: string): Promise<string> {
   const target = join(ctx.backupDir, relativePath);
   const saved = backedUp.get(ctx) ?? new Set<string>();
   backedUp.set(ctx, saved);
-  if (![...saved].some((p) => target === p || target.startsWith(`${p}/`))) {
-    await copyMissing(ctx.executor, path, target);
-    saved.add(target);
-  }
+  await copyMissing(ctx.executor, path, target, saved);
+  saved.add(target);
   return target.replace(`${home}/`, '~/');
 }
 
-/** Copies what is at `from` to `to`, keeping every file and folder already under `to`. */
-async function copyMissing(executor: Executor, from: string, to: string): Promise<void> {
+/**
+ * Copies what is at `from` to `to`, keeping every file and folder already under `to`, and copying
+ * nothing into a path in `saved` or under one.
+ */
+async function copyMissing(
+  executor: Executor,
+  from: string,
+  to: string,
+  saved: ReadonlySet<string>,
+): Promise<void> {
+  if ([...saved].some((p) => to === p || to.startsWith(`${p}/`))) {
+    return;
+  }
   const existing = await executor.stat(to);
   if (existing === null) {
     await executor.copy(from, to);
     return;
   }
-  if (
-    existing.type !== 'directory' ||
-    (await executor.stat(from, { follow: true }))?.type !== 'directory'
-  ) {
+  if ((await executor.stat(from))?.type !== existing.type) {
+    const shown = from.replace(`${executor.home}/`, '~/');
+    throw new Error(`${shown}: the backup already holds a different kind of thing there`);
+  }
+  if (existing.type !== 'directory') {
     return;
   }
   for (const name of (await executor.list(from)) ?? []) {
-    await copyMissing(executor, join(from, name), join(to, name));
+    await copyMissing(executor, join(from, name), join(to, name), saved);
   }
 }
 

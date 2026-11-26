@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -590,4 +591,42 @@ test('a write to a symbolic link loop fails, with the error in its detail', asyn
   ]);
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('ELOOP');
+});
+
+test('a backup that holds a folder where a link now is fails the operation and touches nothing', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'real'));
+  writeFileSync(join(dir, 'real/SKILL.md'), 'original');
+  symlinkSync(join(dir, 'real'), join(dir, 'skill'));
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'write-file',
+      path: '~/skill/SKILL.md',
+      content: 'edited',
+      expectSha256: sha256('original'),
+    },
+    { kind: 'remove-skill', name: 'skill', dir: '~/skill' },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'failed']);
+  expect(results[1]?.detail).toContain('~/skill');
+  expect(results[1]?.detail).toContain('the backup already holds a different kind of thing there');
+  expect(lstatSync(join(dir, 'skill')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'backups/skill/SKILL.md'), 'utf8')).toBe('original');
+});
+
+test('a folder backed up after a skill inside it keeps the skill as it was before the apply', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 's/X'), { recursive: true });
+  writeFileSync(join(dir, 's/X/old.md'), 'old');
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'X',
+      dir: '~/s/X',
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+    { kind: 'remove-skill', name: 's', dir: '~/s' },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readdirSync(join(dir, 'backups/s/X'))).toEqual(['old.md']);
 });

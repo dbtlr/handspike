@@ -291,6 +291,41 @@ describe('the local executor', () => {
     expect(await s.executor.list(s.at('src'))).toEqual(['one.txt']);
   });
 
+  test('a move between folders rejects and leaves both paths', async () => {
+    const s = local();
+    s.file('a/source.txt', 'source');
+    s.file('b/target.txt', 'target');
+    await expect(s.executor.move(s.at('a/source.txt'), s.at('b/target.txt'))).rejects.toThrow();
+    await expect(s.executor.move(s.at('a/source.txt'), s.at('b/new.txt'))).rejects.toThrow();
+    expect(await readText(s.executor, s.at('a/source.txt'))).toBe('source');
+    expect(await readText(s.executor, s.at('b/target.txt'))).toBe('target');
+    expect(await s.executor.list(s.at('b'))).toEqual(['target.txt']);
+  });
+
+  test('a move out of a folder onto a name that differs only in case rejects and keeps both', async () => {
+    const s = local();
+    s.file('Parent/child/keep.txt', 'keep');
+    await expect(s.executor.move(s.at('Parent/child'), s.at('parent'))).rejects.toThrow();
+    expect(await readText(s.executor, s.at('Parent/child/keep.txt'))).toBe('keep');
+  });
+
+  test('a move out of a linked folder onto the folder that holds the link rejects and keeps it', async () => {
+    const s = local();
+    s.file('actual/source/a.txt', 'a');
+    s.file('target/only-copy', 'only');
+    s.link('target/alias', '../actual');
+    await expect(s.executor.move(s.at('target/alias/source'), s.at('target'))).rejects.toThrow();
+    expect(await readText(s.executor, s.at('target/only-copy'))).toBe('only');
+    expect(await readText(s.executor, s.at('actual/source/a.txt'))).toBe('a');
+  });
+
+  test('a copy into a folder inside its source rejects before it creates any folder', async () => {
+    const s = local();
+    s.file('dir/one.txt', '1');
+    await expect(s.executor.copy(s.at('dir'), s.at('dir/intermediate/dest'))).rejects.toThrow();
+    expect(await s.executor.list(s.at('dir'))).toEqual(['one.txt']);
+  });
+
   test('removing a path under a file does nothing', async () => {
     const s = local();
     s.file('a.txt', 'a');
@@ -332,6 +367,13 @@ describe('the scripted executor', () => {
       ['git', 'status'],
       ['brew', 'list'],
     ]);
+  });
+
+  test('a name that only an object inherits is not a scripted program', async () => {
+    const executor = scriptedExecutor(mkdtempSync(join(tmpdir(), 'handspike-scripted-')));
+    expect(await executor.run('toString', [])).toBeUndefined();
+    expect(await executor.run('__proto__', [])).toBeUndefined();
+    expect(await executor.run('constructor', [])).toBeUndefined();
   });
 });
 
