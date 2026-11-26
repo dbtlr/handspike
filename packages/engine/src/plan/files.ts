@@ -6,6 +6,8 @@ import { stringify } from 'smol-toml';
 import { sha256 } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { operation } from '../formula/formula.js';
+import { filesFile } from '../formulas/files.js';
 import type { Composed } from '../layers/compose.js';
 import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
@@ -85,6 +87,7 @@ type FilesObservation = {
 
 export const filesPlanner: Planner = {
   provider: 'files',
+  formulas: [filesFile.name],
   async plan(composed, observations) {
     const current = new Map(
       (observed<FilesObservation>(observations, 'files')?.files ?? []).map((f) => [f.path, f]),
@@ -109,13 +112,12 @@ export const filesPlanner: Planner = {
         item: file.path,
         detail: exists ? `${file.source}; replaces the current file (backed up)` : file.source,
         file: { path: file.path, before: exists ? (now.content ?? '') : null, after: file.content },
-        op: {
-          kind: 'write-file',
+        op: operation(filesFile, {
           path: file.path,
           content: file.content,
-          expectSha256: exists ? (now.sha256 ?? null) : null,
+          replaces: exists ? (now.sha256 ?? null) : null,
           ...mode,
-        },
+        }),
       });
     }
     return changes;

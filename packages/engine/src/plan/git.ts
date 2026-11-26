@@ -1,4 +1,6 @@
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { operation } from '../formula/formula.js';
+import { gitConfig } from '../formulas/git.js';
 import type { Composed } from '../layers/compose.js';
 import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
@@ -55,6 +57,7 @@ type GitObservation = {
 
 export const gitPlanner: Planner = {
   provider: 'git',
+  formulas: [gitConfig.name],
   async plan(composed, observations) {
     const declared = declaredGitConfig(composed);
     if (declared.size === 0) {
@@ -87,7 +90,7 @@ export const gitPlanner: Planner = {
         action: now === undefined ? 'install' : 'update',
         item: key,
         detail,
-        op: { kind: 'git-config', set: [{ key, value }] },
+        op: operation(gitConfig, { key, value }),
       });
     }
     for (const key of Object.keys(values)) {

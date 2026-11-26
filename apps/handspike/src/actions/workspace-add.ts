@@ -111,7 +111,7 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   const ops = mergeOperations(
     changes
       .filter((c) => c.item === shown || c.item.startsWith(`${shown} (`))
-      .flatMap((c): Operation[] => (c.op === undefined ? [] : [c.op])),
+      .flatMap((c): Operation[] => (c.op?.kind === undefined ? [] : [c.op])),
   );
   if (!declaring && ops.length === 0) {
     await out.info(`${shown} is already added.`);

@@ -8,9 +8,12 @@ import { mergeOperations } from '../apply/ops.js';
 import { sha256 } from '../capture/files.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
+import { operation } from '../formula/formula.js';
+import { gitConfig } from '../formulas/git.js';
 import { compose } from '../layers/compose.js';
 import { plan } from './index.js';
 import { renderMiseConfig } from './mise.js';
+import { planRun } from './run.js';
 import { renderShell } from './shell.js';
 
 const host: Host = {
@@ -349,11 +352,11 @@ test('a host without mise gets the standalone install before its tools', async (
     ['mise'],
   );
   expect(changes.map((c) => c.op?.kind)).toEqual(['install-script', 'mise-install', 'write-file']);
-  expect(mergeOperations(changes.flatMap((c) => (c.op ? [c.op] : []))).map((o) => o.kind)).toEqual([
-    'write-file',
-    'install-script',
-    'mise-install',
-  ]);
+  expect(
+    mergeOperations(changes.flatMap((c) => (c.op?.kind === undefined ? [] : [c.op]))).map(
+      (o) => o.kind,
+    ),
+  ).toEqual(['write-file', 'install-script', 'mise-install']);
 });
 
 test('files: copies keep their bytes, .toml.yaml data merges across layers, and a matching file plans nothing', async () => {
@@ -411,16 +414,13 @@ test('git: declared keys are set by git name, matching ones plan nothing, and cr
     ['install', 'url.git@github.com:.insteadof'],
     ['unmanaged', 'user.name'],
   ]);
-  expect(mergeOperations(changes.flatMap((c) => (c.op === undefined ? [] : [c.op])))).toEqual([
-    {
-      kind: 'git-config',
-      set: [
-        { key: 'init.defaultbranch', value: 'main' },
-        { key: 'push.autosetupremote', value: 'true' },
-        { key: 'url.git@github.com:.insteadof', value: 'https://github.com/' },
-      ],
-    },
-  ]);
+  expect(planRun(changes)).toEqual(
+    [
+      { key: 'init.defaultbranch', value: 'main' },
+      { key: 'push.autosetupremote', value: 'true' },
+      { key: 'url.git@github.com:.insteadof', value: 'https://github.com/' },
+    ].map((inputs) => operation(gitConfig, inputs)),
+  );
 });
 
 test('brew casks that are not apps, such as fonts, install when missing and plan nothing once present', async () => {
@@ -488,8 +488,19 @@ test('files: an executable layer file is written executable, and a copy that los
   ]);
   const changes = await plan(composed, observations, ['files']);
   expect(
-    changes.map((c) => [c.action, c.item, c.op?.kind === 'write-file' ? c.op.mode : null]),
-  ).toEqual([['update', '~/.local/bin/tool', 0o755]]);
+    changes.map((c) => [c.action, c.item, c.op?.kind === undefined ? c.op?.inputs : null]),
+  ).toEqual([
+    [
+      'update',
+      '~/.local/bin/tool',
+      {
+        path: '~/.local/bin/tool',
+        content: '#!/bin/sh\n',
+        replaces: sha256('#!/bin/sh\n'),
+        mode: 0o755,
+      },
+    ],
+  ]);
 });
 
 test('handspike: the repo build installs to ~/.local/bin/handspike, a matching copy plans nothing, and a missing build says how to make it', async () => {
