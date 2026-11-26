@@ -14,7 +14,7 @@ Every Node runs an Agent ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)
 
 ## Decision
 
-A **Satellite** is a place the fleet runs things that has no Agent. A machine that runs an Agent is a Node; everything else the fleet runs things on is a Satellite.
+A **Satellite** is a place the fleet runs things that has no Agent. A machine whose Agent has reported to the Hub is a Node; everything else the fleet runs things on is a Satellite.
 
 The difference is whether an Agent is installed, not what kind of machine it is. A Satellite is anything that needs direct management. A machine that is a Satellite becomes a Node when the Hub installs an Agent on it and that Agent first reports ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 

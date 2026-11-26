@@ -16,7 +16,7 @@ The one controlling Node of a fleet, and the service it runs. It holds the Fleet
 _Avoid_: Center, controller, master, server
 
 **Node**:
-A machine that runs an Agent, through which handspike manages it. The Hub's machine is also a Node. Write the JavaScript runtime as Node.js, so that Node means only a managed machine.
+A machine whose Agent, installed and paired by the Hub, has reported to it. Handspike manages it through that Agent. The Hub's machine is also a Node. Write the JavaScript runtime as Node.js, so that Node means only a managed machine.
 _Avoid_: System, host, machine, box
 
 **Satellite**:
@@ -121,7 +121,7 @@ The operations the Hub has carried out on one Node or Satellite together, each w
 _Avoid_: Job, batch
 
 **Operation**:
-One typed change to a Node or a Satellite, stating the desired state of one thing and carried out by a formula.
+One typed change to a Node or a Satellite, stating the desired state of one thing, or the command of a declared action, and carried out by a formula.
 _Avoid_: Action, step, task, unit
 
 **Operation status**:
@@ -140,10 +140,10 @@ _Avoid_: Runner, transport
 An operation whose failure stops the rest of its run.
 
 **Routine operation**:
-An operation that may run with nobody watching, in any push.
+An operation that may run with nobody watching, in any run.
 
 **Attended operation**:
-An operation that runs only in a push someone started.
+An operation that runs only in a run someone started.
 _Avoid_: Manual, privileged
 
 ## Workspaces

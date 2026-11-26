@@ -20,7 +20,7 @@ Capability is added at the lowest level that works.
 
 | Level | For | How |
 |---|---|---|
-| Declared action | Things with their own CLI | The configuration declares a thing and its named actions: a command or shell script, the Node it runs on, and the secrets it receives. Handspike exposes each action as a command and over MCP and records each time it runs. On a Node it is carried out as an operation that runs the declared command and nothing else ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). There is no plan and no convergence. |
+| Declared action | Things with their own CLI | The configuration declares a thing and its named actions: a command or shell script, the Node it runs on, and the secrets it receives. Handspike exposes each action as a command and over MCP and records each time it runs. On a Node it is carried out as an operation that runs the declared command and nothing else, the one kind of operation that states a command rather than a desired state ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). There is no plan and no convergence. |
 | Formula | Things on a Node or a Satellite with a desired state | A formula in the Fleet configuration's `formulas/` folder, written against handspike's formula interface ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). It is planned, applied, and checked for drift like a built-in one, with no release of handspike. |
 | OpenTofu module | Things with an API and a desired state | One extension drives OpenTofu on the Hub. Its plan appears in the release plan and it applies at release. |
 | Extension | A pattern that has earned typed handling | A package against the extension contract ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)). |

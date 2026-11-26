@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works"
-description: "Installing the Agent turns a Satellite into a Node. The Hub reaches the machine with its bootstrap credential, sets up its own access and verifies it, installs the Agent with its credentials, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has a declared, limited scope, and a person authorizes anything beyond it."
+description: "Installing the Agent turns a Satellite into a Node. The Hub reaches the machine with its bootstrap credential, sets up its own access and verifies it, installs the Agent with its credentials, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has declared, limited sudo rules, and a person authorizes anything beyond them."
 status: proposed
 created: 2026-11-25
 modified: 2026-11-25
@@ -24,14 +24,14 @@ A machine with no Agent is a Satellite ([ADR-0016](0016-a-satellite-has-no-agent
 4. **Install the Agent.** Over its key, the Hub installs the Agent as a per-user service of the account it manages, pairs it ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)), and starts it. The Agent serves its API only at the Node's identity. The Agent's first report makes the machine a Node.
 5. **Lock down.** Turning off password and root login, setting a recovery password, and closing the public firewall are attended operations ([ADR-0004](0004-operations-are-routine-unless-marked-attended.md)), each a barrier ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)) verified before the next. Some need a person to confirm a check the Hub cannot make from inside the machine, such as reaching the provider's console.
 
-**The Agent has the least privilege that lets it be effective.** It acts as the account it manages. It is never given unrestricted root. Its privilege beyond that account is a sudo scope declared in the Fleet configuration, like any other declaration ([ADR-0005](0005-tags-are-the-only-grouping.md)). Handspike supplies a default scope that an operator can narrow or widen, such as managing packages, system services and scheduled jobs, reading system logs, setting firewall rules, and managing the tailnet. No absolute line is drawn here, beyond these:
+**The Agent has the least privilege that lets it be effective.** It acts as the account it manages. It is never given unrestricted root. Its privilege beyond that account is a set of sudo rules declared in the Fleet configuration, like any other declaration ([ADR-0005](0005-tags-are-the-only-grouping.md)). Handspike supplies default rules that an operator can narrow or widen, such as managing packages, system services and scheduled jobs, reading system logs, setting firewall rules, and managing the tailnet. No absolute line is drawn here, beyond these:
 
-- The scope is the least that lets the Agent be effective on that Node.
-- An operation that needs more than the scope is attended: it waits until a person authorizes it by supplying the sudo password through a secure channel, as a person does for a harness working on their own machine.
-- The Hub's own access, meaning its account, its key, and the SSH service it logs in through, is never in an Agent's default scope. The Hub changes it over SSH and confirms it can still log in before it commits a change ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)).
-- By default the Agent does not reach into an administrator's account. A fleet whose people work as administrators, as on a laptop, can grant it that account.
+- The rules are the least that let the Agent be effective on that Node.
+- An operation that needs more than the rules allow is attended: it waits until a person authorizes it by supplying the sudo password through a secure channel, as a person does for a harness working on their own machine. The Agent then carries it out with that authorization, for that operation only.
+- The Hub's own access, meaning its account, its key, and the SSH service it logs in through, is outside every Agent's rules, whatever an operator widens. The Hub changes it over SSH and confirms it can still log in before it commits a change ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)).
+- By default the Agent does not reach into an administrator's account. A fleet whose people work as administrators, as on a laptop, can grant it that account, and that account's sudo then still asks for the person's password.
 
-Each formula states the privilege it needs, and the planner gives each operation to the executor that holds it: the Agent within its scope, the Hub over SSH for its own access, and a person for anything else.
+Each formula states the privilege it needs, and the planner gives each operation to the executor that holds it: the Agent within its rules, the Agent with a person's authorization beyond them, and the Hub over SSH for its own access, for a machine it is making a Node, and for a Satellite.
 
 ## Considered options
 
@@ -47,4 +47,5 @@ Each formula states the privilege it needs, and the planner gives each operation
 - Every machine has one more account: the Hub's.
 - The Hub's SSH key is the most sensitive secret in the fleet, as it already was ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)).
 - How a person supplies a sudo password through a secure channel is designed when it is built.
+- The rules guard against mistakes, not against a formula written to escape them: installing a package or a system service can run code as root. A fleet's own formulas are released configuration, reviewed in a plan like any other change ([ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md)).
 - Accounts beyond the Hub's and the declared ones, such as an unprivileged account for coding harnesses, are configuration of the Node, not part of making it one.

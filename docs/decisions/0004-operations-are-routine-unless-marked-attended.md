@@ -18,7 +18,7 @@ Approving a release covers everything in its plan. Operations are **routine** by
 
 An operation kind can be marked **attended**. An attended operation runs only in a run that someone started, whether the Agent or the Hub carries it out, never in one the Hub starts because a Node checked in. Until then it is not carried out, the operations that depend on it wait with it, and the Node stays behind for them ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 
-Attended is for lock-out risk: changes to access, firewall, SSH, and privilege. A declaration can also mark a service or a whole Node attended.
+Attended is for lock-out risk: changes to access, firewall, SSH, and privilege. A declaration can also mark a service or a whole Node attended. An operation that needs more privilege than its Node's Agent has is attended too ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 
 ## Considered options
 
