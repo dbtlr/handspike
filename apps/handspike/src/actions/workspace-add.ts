@@ -5,6 +5,7 @@ import { describe, mergeOperations } from '@handspike/engine/apply/ops.js';
 import type { Operation, OperationResult } from '@handspike/engine/apply/ops.js';
 import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { localExecutor } from '@handspike/engine/executor/local.js';
 import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
 import { targetHost } from '@handspike/engine/fleet/target.js';
 import { compose } from '@handspike/engine/layers/compose.js';
@@ -145,7 +146,7 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   results.push(
     ...(await applyOperations(
       {
-        ...ctx,
+        executor: localExecutor(host, signal),
         backupDir: backupDirFor(host.home, new Date()),
         starting: (op) => out.info(`→ ${describe(op)}`),
       },

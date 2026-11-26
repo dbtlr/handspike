@@ -7,6 +7,7 @@ import { expect, test } from 'vite-plus/test';
 import { sha256 } from '../capture/files.js';
 import { commandEnv } from '../capture/run.js';
 import type { RunResult } from '../capture/types.js';
+import { createLocalExecutor } from '../executor/local.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { mergeOperations } from './ops.js';
 import { applyOperations } from './run.js';
@@ -18,26 +19,12 @@ function context(home: string, programs: Programs = {}): ApplyContext & { calls:
   const calls: string[][] = [];
   return {
     calls,
-    host: {
-      name: 'box',
-      os: 'darwin',
-      roles: [],
-      access: 'admin',
-      lifecycle: 'long-lived',
-      harnesses: [],
-      tags: [],
-    },
-    home,
-    env: {},
-    backupDir: join(home, 'backups'),
-    starting: async () => {},
-    run: async (command, args, options) => {
+    executor: createLocalExecutor(home, async (command, args, options) => {
       calls.push([command, ...args]);
       return programs[command]?.(args, options?.input);
-    },
-    workspaceRoot: '~/workspaces',
-    files: [],
-    memo: (_key, read) => read(),
+    }),
+    backupDir: join(home, 'backups'),
+    starting: async () => {},
   };
 }
 
@@ -124,7 +111,7 @@ test('a failed adopt says the app was left alone, and later operations still run
 test('a brew tap passes its url after the name', async () => {
   const seen: (readonly string[])[] = [];
   const ctx = context(home());
-  ctx.run = async (command, args) => {
+  ctx.executor.run = async (command, args) => {
     seen.push([command, ...args]);
     return ok;
   };
@@ -153,7 +140,7 @@ test('a failure reports the error line, not the rollback after it', async () => 
 test('skills add runs the managed CLI through mise with telemetry off', async () => {
   const seen: { args: readonly string[]; env?: Record<string, string> | undefined }[] = [];
   const ctx = context(home());
-  ctx.run = async (command, args, options) => {
+  ctx.executor.run = async (command, args, options) => {
     seen.push({ args: [command, ...args], env: options?.env });
     return ok;
   };

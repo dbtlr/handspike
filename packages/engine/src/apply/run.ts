@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
-import type { CaptureContext, RunResult } from '../capture/types.js';
+import type { RunResult } from '../capture/types.js';
+import { resolvePath } from '../executor/executor.js';
+import type { Executor } from '../executor/executor.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { t3AddArgs } from '../workspace/t3.js';
 import { describe } from './ops.js';
@@ -12,11 +12,13 @@ import type { Operation, OperationResult } from './ops.js';
 import { expandHome, mergedSettings } from './settings.js';
 
 export type ApplyContext = {
+  /** Every file change and program an apply makes goes through this. */
+  executor: Executor;
   /** Where files this apply replaces are copied first: `~/.local/state/handspike/backups/<stamp>`. */
   backupDir: string;
   /** Called before each operation starts, so the operator sees long installs progress. */
   starting(op: Operation): Promise<void>;
-} & CaptureContext;
+};
 
 export function backupDirFor(home: string, now: Date): string {
   return join(
@@ -29,8 +31,17 @@ export function backupDirFor(home: string, now: Date): string {
   );
 }
 
-const expand = (home: string, path: string): string =>
-  path.startsWith('~/') ? join(home, path.slice(2)) : path;
+const expand = (ctx: ApplyContext, path: string): string => resolvePath(ctx.executor, path);
+
+/** UTF-8 text with any byte order mark kept, as reading the file as a string would. */
+const textOf = (bytes: Uint8Array): string =>
+  new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+
+/** The permission bits a replaced file keeps; a link has none of its own, so it gets the default. */
+async function modeOf(ctx: ApplyContext, path: string): Promise<number> {
+  const info = await ctx.executor.stat(path);
+  return info === null || info.type === 'symlink' ? 0o644 : info.mode & 0o777;
+}
 
 /** The last lines of a failed command's output, enough to see why without the whole log. */
 function tail(result: RunResult): string {
@@ -47,7 +58,7 @@ async function command(
   cwd?: string,
   env?: Record<string, string>,
 ): Promise<OperationResult['status'] | string> {
-  const result = await ctx.run(program, args, { cwd, env });
+  const result = await ctx.executor.run(program, args, { cwd, env });
   if (result === undefined) {
     return `${program} is not installed`;
   }
@@ -59,8 +70,9 @@ async function writeOwnedFile(
   op: Extract<Operation, { kind: 'write-file' }>,
 ): Promise<OperationResult> {
   const operation = describe(op);
-  const path = expand(ctx.home, op.path);
-  const current = existsSync(path) ? await readFile(path, 'utf8') : null;
+  const path = expand(ctx, op.path);
+  const bytes = await ctx.executor.readFile(path);
+  const current = bytes === null ? null : textOf(bytes);
   const currentSha = current === null ? null : sha256(current);
   if (currentSha !== op.expectSha256) {
     return {
@@ -70,7 +82,7 @@ async function writeOwnedFile(
     };
   }
   if (op.check !== undefined) {
-    const checked = await ctx.run(op.check, ['-n'], { input: op.content });
+    const checked = await ctx.executor.run(op.check, ['-n'], { input: op.content });
     if (checked === undefined) {
       return {
         operation,
@@ -89,40 +101,23 @@ async function writeOwnedFile(
   let backup = '';
   if (current !== null) {
     const target = join(ctx.backupDir, op.path.replace(/^~\//, ''));
-    await mkdir(dirname(target), { recursive: true });
-    await copyFile(path, target);
-    backup = `; backup in ${target.replace(`${ctx.home}/`, '~/')}`;
+    await ctx.executor.copy(path, target);
+    backup = `; backup in ${target.replace(`${ctx.executor.home}/`, '~/')}`;
   }
-  const mode = op.mode ?? (current === null ? 0o644 : statSync(path).mode & 0o777);
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.handspike-${randomBytes(4).toString('hex')}`;
-  await writeFile(temporary, op.content, { mode });
-  await chmod(temporary, mode);
-  await rename(temporary, path);
+  const mode = op.mode ?? (current === null ? 0o644 : await modeOf(ctx, path));
+  await ctx.executor.writeFile(path, op.content, mode);
   return { operation, status: 'done', detail: `wrote ${op.content.length} bytes${backup}` };
 }
 
 /** Copies a file to the backup folder, keeping its home-relative path. Returns where, home-relative. */
 async function backUp(ctx: ApplyContext, path: string): Promise<string> {
-  const relativePath = path.startsWith(`${ctx.home}/`)
-    ? path.slice(ctx.home.length + 1)
+  const home = ctx.executor.home;
+  const relativePath = path.startsWith(`${home}/`)
+    ? path.slice(home.length + 1)
     : path.replace(/^\//, '');
   const target = join(ctx.backupDir, relativePath);
-  await mkdir(dirname(target), { recursive: true });
-  await cp(path, target, { recursive: true, verbatimSymlinks: true });
-  return target.replace(`${ctx.home}/`, '~/');
-}
-
-async function writeAtomically(
-  path: string,
-  content: string | Uint8Array,
-  mode: number,
-): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.handspike-${randomBytes(4).toString('hex')}`;
-  await writeFile(temporary, content, { mode });
-  await chmod(temporary, mode);
-  await rename(temporary, path);
+  await ctx.executor.copy(path, target);
+  return target.replace(`${home}/`, '~/');
 }
 
 const telemetryOff = { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
@@ -138,7 +133,10 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
       return writeOwnedFile(ctx, op);
     }
     case 'install-file': {
-      const content = await readFile(op.source);
+      const content = await ctx.executor.readFile(op.source);
+      if (content === null) {
+        throw new Error(`ENOENT: ${op.source} does not exist`);
+      }
       if (sha256(content) !== op.sha256) {
         return {
           operation,
@@ -146,14 +144,14 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
           detail: 'the build changed since the plan; run handspike plan again',
         };
       }
-      await writeAtomically(expand(ctx.home, op.path), content, op.mode);
+      await ctx.executor.writeFile(expand(ctx, op.path), content, op.mode);
       return { operation, status: 'done', detail: `installed ${content.length} bytes` };
     }
     case 'mise-install': {
-      return outcome(await command(ctx, 'mise', ['install', ...op.tools], ctx.home));
+      return outcome(await command(ctx, 'mise', ['install', ...op.tools], ctx.executor.home));
     }
     case 'mise-upgrade': {
-      return outcome(await command(ctx, 'mise', ['upgrade', ...op.tools], ctx.home));
+      return outcome(await command(ctx, 'mise', ['upgrade', ...op.tools], ctx.executor.home));
     }
     case 'brew-tap': {
       return outcome(
@@ -184,7 +182,7 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
             ...op.agents.flatMap((a) => ['-a', a]),
             '-y',
           ],
-          ctx.home,
+          ctx.executor.home,
           telemetryOff,
         ),
       );
@@ -196,7 +194,7 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
           ctx,
           'mise',
           ['exec', 'npm:skills', '--', 'skills', 'remove', op.skill, '-g', '-y'],
-          ctx.home,
+          ctx.executor.home,
           telemetryOff,
         ),
       );
@@ -207,40 +205,49 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
           ctx,
           'mise',
           ['exec', '--', 'skills', 'update', '-g', '-y'],
-          ctx.home,
+          ctx.executor.home,
           telemetryOff,
         ),
       );
     }
     case 'install-script': {
-      return outcome(await command(ctx, '/bin/bash', ['-c', op.command], ctx.home));
+      return outcome(await command(ctx, '/bin/bash', ['-c', op.command], ctx.executor.home));
     }
     case 'harness-cli': {
       const [launcher, ...rest] = [...op.launcher, op.program];
       // No shell runs these, so a `~/` path is made absolute here, as in settings.
-      const args = op.args.map((a) => expandHome(a, ctx.home) as string);
-      return outcome(await command(ctx, launcher ?? op.program, [...rest, ...args], ctx.home));
+      const args = op.args.map((a) => expandHome(a, ctx.executor.home) as string);
+      return outcome(
+        await command(ctx, launcher ?? op.program, [...rest, ...args], ctx.executor.home),
+      );
     }
     case 'merge-settings': {
-      const path = expand(ctx.home, op.path);
-      const { before, after } = await mergedSettings(path, op.format, op.set, ctx.home);
+      const path = expand(ctx, op.path);
+      const current = await ctx.executor.readFile(path);
+      const { before, after } = mergedSettings(
+        current === null ? null : textOf(current),
+        op.format,
+        op.set,
+        ctx.executor.home,
+      );
       if (before === after) {
         return { operation, status: 'done', detail: 'already set' };
       }
       const backup = before === null ? '' : `; backup in ${await backUp(ctx, path)}`;
-      await writeAtomically(path, after, before === null ? 0o644 : statSync(path).mode & 0o777);
+      await ctx.executor.writeFile(path, after, before === null ? 0o644 : await modeOf(ctx, path));
       return { operation, status: 'done', detail: `kept every other key${backup}` };
     }
     case 'git-config': {
       // git writes ~/.gitconfig itself; handspike backs it up once, then sets each declared key.
-      const path = join(ctx.home, '.gitconfig');
-      const backup = existsSync(path) ? `; backup in ${await backUp(ctx, path)}` : '';
+      const path = join(ctx.executor.home, '.gitconfig');
+      const backup =
+        (await ctx.executor.stat(path)) !== null ? `; backup in ${await backUp(ctx, path)}` : '';
       for (const { key, value } of op.set) {
         const status = await command(
           ctx,
           'git',
           ['config', '--global', '--replace-all', key, value],
-          ctx.home,
+          ctx.executor.home,
         );
         if (status !== 'done') {
           return outcome(`${key}: ${status}`);
@@ -253,21 +260,21 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
       };
     }
     case 'install-skill': {
-      const dir = expand(ctx.home, op.dir);
-      const backup = existsSync(dir) ? `; backup in ${await backUp(ctx, dir)}` : '';
+      const dir = expand(ctx, op.dir);
+      const backup =
+        (await ctx.executor.stat(dir)) !== null ? `; backup in ${await backUp(ctx, dir)}` : '';
       const staging = `${dir}.handspike-${randomBytes(4).toString('hex')}`;
       for (const [file, content] of Object.entries(op.files)) {
-        await writeAtomically(join(staging, file), Buffer.from(content, 'base64'), 0o644);
+        await ctx.executor.writeFile(join(staging, file), Buffer.from(content, 'base64'), 0o644);
       }
-      await writeAtomically(
+      await ctx.executor.writeFile(
         join(staging, SKILL_MARKER),
         Buffer.from(
           'Installed by handspike from agents/skills. handspike removes this folder once no skill there applies.\n',
         ),
         0o644,
       );
-      await rm(dir, { recursive: true, force: true });
-      await rename(staging, dir);
+      await ctx.executor.move(staging, dir);
       return {
         operation,
         status: 'done',
@@ -275,20 +282,19 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
       };
     }
     case 'remove-skill': {
-      const dir = expand(ctx.home, op.dir);
-      if (!existsSync(dir)) {
+      const dir = expand(ctx, op.dir);
+      if ((await ctx.executor.stat(dir)) === null) {
         return { operation, status: 'skipped', detail: 'already gone' };
       }
       const backup = await backUp(ctx, dir);
-      await rm(dir, { recursive: true, force: true });
+      await ctx.executor.remove(dir);
       return { operation, status: 'done', detail: `backup in ${backup}` };
     }
     case 'git-clone': {
-      const dir = expand(ctx.home, op.dir);
-      if (existsSync(dir)) {
+      const dir = expand(ctx, op.dir);
+      if ((await ctx.executor.stat(dir)) !== null) {
         return { operation, status: 'skipped', detail: 'the folder already exists' };
       }
-      await mkdir(dirname(dir), { recursive: true });
       const cloned = await command(ctx, 'git', [
         'clone',
         ...(op.branch === null ? [] : ['--branch', op.branch]),
@@ -298,9 +304,10 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
       if (cloned !== 'done') {
         return outcome(cloned);
       }
-      const hasMise = ['mise.toml', '.mise.toml', '.tool-versions'].some((f) =>
-        existsSync(join(dir, f)),
+      const miseFiles = await Promise.all(
+        ['mise.toml', '.mise.toml', '.tool-versions'].map((f) => ctx.executor.stat(join(dir, f))),
       );
+      const hasMise = miseFiles.some((info) => info !== null);
       if (!hasMise || !op.trust) {
         return { operation, status: 'done', detail: hasMise ? 'mise config left untrusted' : '' };
       }
@@ -318,18 +325,14 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
           };
     }
     case 'mise-trust': {
-      return outcome(await command(ctx, 'mise', ['trust', '--yes'], expand(ctx.home, op.dir)));
+      return outcome(await command(ctx, 'mise', ['trust', '--yes'], expand(ctx, op.dir)));
     }
     case 'mise-install-dir': {
-      return outcome(await command(ctx, 'mise', ['install'], expand(ctx.home, op.dir)));
+      return outcome(await command(ctx, 'mise', ['install'], expand(ctx, op.dir)));
     }
     case 't3-project-add': {
       return outcome(
-        await command(
-          ctx,
-          expand(ctx.home, op.program),
-          t3AddArgs(expand(ctx.home, op.dir), op.title),
-        ),
+        await command(ctx, expand(ctx, op.program), t3AddArgs(expand(ctx, op.dir), op.title)),
       );
     }
     case 'brew-cask': {

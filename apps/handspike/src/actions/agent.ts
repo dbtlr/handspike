@@ -1,6 +1,7 @@
 import type { Operation } from '@handspike/engine/apply/ops.js';
 import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { localExecutor } from '@handspike/engine/executor/local.js';
 import { hostSchema } from '@handspike/engine/fleet/schema.js';
 import { providers } from '@handspike/engine/providers/index.js';
 import { stableJson } from '@handspike/engine/state/store.js';
@@ -44,9 +45,12 @@ export const agentApply: ActionHandler<typeof applyCommand> = async ({
   if (!parsed.success) {
     return out.fatal('The host description on stdin is not a valid host.');
   }
-  const ctx = captureContext(host, parsed.data, signal);
   const results = await applyOperations(
-    { ...ctx, backupDir: backupDirFor(host.home, new Date()), starting: async () => {} },
+    {
+      executor: localExecutor(host, signal),
+      backupDir: backupDirFor(host.home, new Date()),
+      starting: async () => {},
+    },
     request.operations,
   );
   await out.print(stableJson(results).trimEnd());

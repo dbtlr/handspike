@@ -1,6 +1,3 @@
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-
 import { parse, stringify } from 'smol-toml';
 
 type Json = Record<string, unknown>;
@@ -40,14 +37,13 @@ export function expandHome(value: unknown, home: string): unknown {
   return value;
 }
 
-/** The file's text with the declared keys set. JSON keeps two-space indentation; TOML is re-serialized. */
-export async function mergedSettings(
-  path: string,
+/** The text with the declared keys set; `before` is the file's current text, null when absent. JSON keeps two-space indentation; TOML is re-serialized. */
+export function mergedSettings(
+  before: string | null,
   format: 'json' | 'toml',
   set: { key: string[]; value: unknown }[],
   home: string,
-): Promise<{ before: string | null; after: string }> {
-  const before = existsSync(path) ? await readFile(path, 'utf8') : null;
+): { before: string | null; after: string } {
   const data = (
     before === null || before.trim() === ''
       ? {}
