@@ -1,4 +1,4 @@
-import type { OperationResult } from '@handspike/engine/apply/ops.js';
+import type { OperationResult } from '@handspike/engine/formula/formula.js';
 import { providerIds } from '@handspike/engine/providers/index.js';
 import { Command } from '@loomcli/core';
 import { table } from '@loomcli/plugins/table';

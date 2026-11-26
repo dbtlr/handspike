@@ -1,8 +1,10 @@
-import type { Operation } from '@handspike/engine/apply/ops.js';
-import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
+import { backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { hostSchema } from '@handspike/engine/fleet/schema.js';
+import type { Operation } from '@handspike/engine/formula/formula.js';
+import { runOperations } from '@handspike/engine/formula/run.js';
+import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { providers } from '@handspike/engine/providers/index.js';
 import { stableJson } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
@@ -45,10 +47,12 @@ export const agentApply: ActionHandler<typeof applyCommand> = async ({
   if (!parsed.success) {
     return out.fatal('The host description on stdin is not a valid host.');
   }
-  const results = await applyOperations(
+  const results = await runOperations(
     {
       executor: localExecutor(host, signal),
+      formulas: builtInFormulas,
       backupDir: backupDirFor(host.home, new Date()),
+      secrets: [],
       starting: async () => {},
     },
     request.operations,

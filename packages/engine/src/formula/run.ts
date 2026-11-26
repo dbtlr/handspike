@@ -185,6 +185,18 @@ export async function runOperations(
   return ops.map((_, index) => results.get(index)!);
 }
 
+/**
+ * The one-line description the runner reports for an operation, redacted as its result is: what
+ * the operator sees in a plan before the run starts. The id when no formula describes it.
+ */
+export function describeOperation(
+  formulas: ReadonlyMap<string, Formula>,
+  op: Operation,
+  secrets: readonly string[] = [],
+): string {
+  return prepare(op, formulas.get(op.formula), textual(secrets)).description;
+}
+
 type Status = OperationResult['status'];
 
 /** One operation made ready to carry out: its formula, parsed inputs, and how its text is redacted. */

@@ -1,4 +1,4 @@
-import type { OperationResult } from '@handspike/engine/apply/ops.js';
+import type { OperationResult } from '@handspike/engine/formula/formula.js';
 import { visibilities } from '@handspike/engine/plan/schemas.js';
 import type { StepResult } from '@handspike/engine/workspace/run.js';
 import { Command } from '@loomcli/core';

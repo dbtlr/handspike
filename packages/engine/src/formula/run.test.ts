@@ -9,7 +9,7 @@ import { redacted } from '../capture/redact.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from './formula.js';
 import type { Formula, Operation } from './formula.js';
-import { combineOperations, runOperations } from './run.js';
+import { combineOperations, describeOperation, runOperations } from './run.js';
 import type { RunContext } from './run.js';
 
 type Inputs = { key: string; value: string };
@@ -536,4 +536,14 @@ test('combineOperations throws on one id with different inputs, and on a require
   expect(() =>
     combineOperations([op('t.set', 'a', 'v', ['t.set:typo'])], new Set(), new Set()),
   ).toThrow('t.set:typo');
+});
+
+test('describeOperation gives the description the runner reports, redacted, or the id without a formula', () => {
+  const { formula } = machine();
+  const formulas = new Map([['t.set', formula('t.set') as Formula]]);
+  const delivered = 'delivered-secret-2';
+  expect(describeOperation(formulas, op('t.set', 'a', `x ${delivered}`), [delivered])).toBe(
+    `set a to x ${redacted(delivered)}`,
+  );
+  expect(describeOperation(formulas, op('t.missing', 'a'))).toBe('t.missing:a');
 });
