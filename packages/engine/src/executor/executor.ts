@@ -1,8 +1,10 @@
+import { posix } from 'node:path';
+
 /**
  * What a formula runs its probes and programs through (ADR-0032). An Agent hands formulas a local
- * executor; the Hub will hand them one that works over SSH. Formulas never start a program or touch
- * a file themselves, so the same formula describes a change wherever it runs, and a test can hand it
- * a fake executor with no machine at all.
+ * executor; the Hub will hand them one that works over SSH. Formulas never start a program or
+ * touch a file themselves, so the same formula describes a change wherever it runs, and a test
+ * runs a formula on a temporary folder with scripted programs.
  *
  * An executor acts as one account, the one whose state the formula manages, with that account's
  * own permissions. Every path is absolute. A formula turns a home-relative `~/` path into an
@@ -21,11 +23,11 @@ export type Executor = {
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
    * argument so the program receives it verbatim. The program sees the account's environment with
    * `~/.local/bin` first on `PATH`, where the standalone mise and native harness installs land,
-   * plus `options.env`. Resolves `undefined` when the program is not installed or cannot start.
-   * Cancelling the run ends the program, and the run resolves `undefined` once the program has
-   * ended, so a program that ignores the request to stop keeps it pending. A non-zero exit is a
-   * result, not an error, and so is a program a signal ends: its code is 128 plus the signal's
-   * number.
+   * plus `options.env`. Resolves `undefined` only when the program is not installed or cannot
+   * start. Cancelling the run ends the program, and the run resolves once the program has ended,
+   * with the exit code it ends with, so a program that ignores the request to stop keeps it
+   * pending. A non-zero exit is a result, not an error, and so is a program a signal ends: its
+   * code is 128 plus the signal's number.
    */
   run(
     program: string,
@@ -56,20 +58,21 @@ export type Executor = {
   /**
    * Copies a file or a folder, recursively, keeping symbolic links as links. Creates the parent
    * folders of the target. A file copied onto a file replaces it; anything else at the target
-   * rejects.
+   * rejects. A copy of a file onto itself, or of a folder into itself, rejects.
    */
   copy(from: string, to: string): Promise<void>;
   /**
    * Moves a file or a folder into place. The target's parent folder must exist. Whatever is at the
    * target is removed first, and then the source is renamed, so replacing a folder is not atomic:
    * a formula stages the source beside the target, on the same filesystem, and backs the target up
-   * before it moves anything over it. A missing source rejects and leaves the target. A source and
-   * target that are the same file or folder are left as they are.
+   * before it moves anything over it. A missing source rejects and leaves the target. A source
+   * and target that are the same file or folder are left as they are. A target that is the
+   * source's ancestor or lies inside the source rejects, before anything is removed.
    */
   move(from: string, to: string): Promise<void>;
   /**
    * Deletes a file or a folder, recursively. A symbolic link is removed, not what it points at.
-   * Does nothing when nothing is at the path.
+   * Does nothing when nothing is at the path, as under a file.
    */
   remove(path: string): Promise<void>;
 };
@@ -102,14 +105,15 @@ export type FileInfo = {
 };
 
 /**
- * Makes a home-relative path, `~` or one starting `~/`, absolute against the executor's home. Other
- * paths pass through.
+ * Makes a home-relative path, `~` or one starting `~/`, absolute against the executor's home.
+ * The result is normalized as text, so a `..` removes the name before it even when that name is a
+ * linked folder, as `path.join` does. Other paths pass through.
  */
 export function resolvePath(executor: Pick<Executor, 'home'>, path: string): string {
   return path === '~'
     ? executor.home
     : path.startsWith('~/')
-      ? `${executor.home}/${path.slice(2)}`
+      ? posix.join(executor.home, path.slice(2))
       : path;
 }
 

@@ -1,6 +1,7 @@
 /**
  * The environment every command runs with: the operator's, plus `~/.local/bin` on PATH, where the
- * standalone mise and the native Claude Code install land, since a non-login shell may not have it yet.
+ * standalone mise and the native Claude Code install land, since a non-login shell may not have it
+ * yet.
  */
 export function commandEnv(
   env: Readonly<Record<string, string | undefined>>,

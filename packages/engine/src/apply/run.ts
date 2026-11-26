@@ -96,21 +96,20 @@ async function writeOwnedFile(
       };
     }
   }
-  let backup = '';
-  if (current !== null) {
-    const target = join(ctx.backupDir, op.path.replace(/^~\//, ''));
-    await ctx.executor.copy(path, target);
-    backup = `; backup in ${target.replace(`${ctx.executor.home}/`, '~/')}`;
-  }
+  const backup = current === null ? '' : `; backup in ${await backUp(ctx, path)}`;
   const mode = op.mode ?? (current === null ? 0o644 : await modeOf(ctx, path));
   await ctx.executor.writeFile(path, op.content, mode);
   return { operation, status: 'done', detail: `wrote ${op.content.length} bytes${backup}` };
 }
 
+/** The paths each apply has backed up so far, so a later backup keeps what an earlier one saved. */
+const backedUp = new WeakMap<ApplyContext, Set<string>>();
+
 /**
  * Copies a file or folder to the backup folder, keeping its home-relative path, and returns where,
- * home-relative. A path backed up already in this apply keeps that first backup, which holds what
- * was there before the apply.
+ * home-relative. The backup holds what was there before the apply: a path that is, or lies in, one
+ * backed up already in this apply is not copied again, and a folder holding paths backed up
+ * already gets everything else under it, leaving those earlier backups as they are.
  */
 async function backUp(ctx: ApplyContext, path: string): Promise<string> {
   const home = ctx.executor.home;
@@ -118,10 +117,31 @@ async function backUp(ctx: ApplyContext, path: string): Promise<string> {
     ? path.slice(home.length + 1)
     : path.replace(/^\//, '');
   const target = join(ctx.backupDir, relativePath);
-  if ((await ctx.executor.stat(target)) === null) {
-    await ctx.executor.copy(path, target);
+  const saved = backedUp.get(ctx) ?? new Set<string>();
+  backedUp.set(ctx, saved);
+  if (![...saved].some((p) => target === p || target.startsWith(`${p}/`))) {
+    await copyMissing(ctx.executor, path, target);
+    saved.add(target);
   }
   return target.replace(`${home}/`, '~/');
+}
+
+/** Copies what is at `from` to `to`, keeping every file and folder already under `to`. */
+async function copyMissing(executor: Executor, from: string, to: string): Promise<void> {
+  const existing = await executor.stat(to);
+  if (existing === null) {
+    await executor.copy(from, to);
+    return;
+  }
+  if (
+    existing.type !== 'directory' ||
+    (await executor.stat(from, { follow: true }))?.type !== 'directory'
+  ) {
+    return;
+  }
+  for (const name of (await executor.list(from)) ?? []) {
+    await copyMissing(executor, join(from, name), join(to, name));
+  }
 }
 
 const telemetryOff = { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };

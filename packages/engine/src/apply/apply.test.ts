@@ -17,22 +17,21 @@ import { expect, test } from 'vite-plus/test';
 import { sha256 } from '../capture/files.js';
 import type { RunResult } from '../capture/types.js';
 import { commandEnv } from '../executor/env.js';
-import { createLocalExecutor } from '../executor/local.js';
+import { scriptedExecutor } from '../executor/scripted.js';
+import type { ScriptedProgram } from '../executor/scripted.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { mergeOperations } from './ops.js';
 import { applyOperations } from './run.js';
 import type { ApplyContext } from './run.js';
 
-type Programs = Record<string, (args: readonly string[], input?: string) => RunResult>;
-
-function context(home: string, programs: Programs = {}): ApplyContext & { calls: string[][] } {
-  const calls: string[][] = [];
+function context(
+  home: string,
+  programs: Record<string, ScriptedProgram> = {},
+): ApplyContext & { calls: string[][] } {
+  const executor = scriptedExecutor(home, programs);
   return {
-    calls,
-    executor: createLocalExecutor(home, async (command, args, options) => {
-      calls.push([command, ...args]);
-      return programs[command]?.(args, options?.input);
-    }),
+    calls: executor.calls,
+    executor,
     backupDir: join(home, 'backups'),
     starting: async () => {},
   };
@@ -539,5 +538,56 @@ test('install-file with a missing source fails and writes nothing', async () => 
     },
   ]);
   expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('does not exist');
   expect(existsSync(join(dir, '.local/bin/handspike'))).toBe(false);
+});
+
+test('a skill folder backed up after a file in it keeps every file that was there before the apply', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'skill'));
+  writeFileSync(join(dir, 'skill/SKILL.md'), 'before');
+  writeFileSync(join(dir, 'skill/notes.txt'), 'notes');
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'write-file',
+      path: '~/skill/SKILL.md',
+      content: 'edited',
+      expectSha256: sha256('before'),
+    },
+    {
+      kind: 'install-skill',
+      name: 'skill',
+      dir: '~/skill',
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, 'backups/skill/SKILL.md'), 'utf8')).toBe('before');
+  expect(readFileSync(join(dir, 'backups/skill/notes.txt'), 'utf8')).toBe('notes');
+  expect(existsSync(join(dir, `backups/skill/${SKILL_MARKER}`))).toBe(false);
+});
+
+test('two writes to one linked path both land, and the backup keeps what was there first', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'real'), 'one');
+  symlinkSync(join(dir, 'real'), join(dir, 'link'));
+  const results = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/link', content: 'two', expectSha256: sha256('one') },
+    { kind: 'write-file', path: '~/link', content: 'three', expectSha256: sha256('two') },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, 'link'), 'utf8')).toBe('three');
+  expect(lstatSync(join(dir, 'backups/link')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'real'), 'utf8')).toBe('one');
+});
+
+test('a write to a symbolic link loop fails, with the error in its detail', async () => {
+  const dir = home();
+  symlinkSync('b', join(dir, 'a'));
+  symlinkSync('a', join(dir, 'b'));
+  const [result] = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/a', content: 'x', expectSha256: null },
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('ELOOP');
 });

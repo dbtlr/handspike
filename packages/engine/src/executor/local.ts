@@ -7,12 +7,13 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rename,
   rm,
   stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
@@ -55,6 +56,11 @@ async function stat(path: string, options?: { follow?: boolean }): Promise<FileI
   };
 }
 
+/** Where the entry at the path really is: its folder's real path, its own name not followed. */
+async function placeOf(path: string): Promise<string> {
+  return join(await realpath(dirname(path)), basename(path));
+}
+
 async function writeAtomically(
   path: string,
   content: string | Uint8Array,
@@ -72,7 +78,9 @@ async function writeAtomically(
   }
 }
 
-/** The file methods over node:fs; `run` starts programs, which differs by where the executor runs. */
+/**
+ * The file methods over node:fs; `run` starts programs, which differs by where the executor runs.
+ */
 export function createLocalExecutor(home: string, run: Executor['run']): Executor {
   return {
     home,
@@ -112,10 +120,19 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
       if (target !== null && target.dev === source.dev && target.ino === source.ino) {
         return;
       }
+      // Removing an ancestor of the source removes the source, and renaming a folder into itself
+      // fails once the target is gone. The target need not exist, so each path is compared as its
+      // folder's real path plus its name.
+      const [fromPlace, toPlace] = await Promise.all([placeOf(from), placeOf(to)]);
+      if (fromPlace.startsWith(`${toPlace}/`) || toPlace.startsWith(`${fromPlace}/`)) {
+        throw new Error(`EINVAL: ${to} contains ${from} or lies inside it`);
+      }
       await rm(to, { recursive: true, force: true });
       await rename(from, to);
     },
-    remove: (path) => rm(path, { recursive: true, force: true }),
+    remove: async (path) => {
+      await orNull(() => rm(path, { recursive: true, force: true }));
+    },
   };
 }
 
@@ -136,7 +153,7 @@ export function localExecutor(loom: LoomHost, signal: AbortSignal): Executor {
     } catch {
       return undefined;
     }
-    if (exit.kind !== 'exited' || signal.aborted) {
+    if (exit.kind !== 'exited') {
       return undefined;
     }
     return { code: exit.code, stdout: exit.stdout.text, stderr: exit.stderr.text };
