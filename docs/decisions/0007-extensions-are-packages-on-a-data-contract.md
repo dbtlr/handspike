@@ -22,7 +22,7 @@ An **extension** adds one or more of these to handspike:
 - a command;
 - its own section of the Fleet configuration.
 
-The contract is data in, data out. An extension receives JSON and returns typed operations and results. Nothing in the contract assumes the extension runs inside the handspike process.
+The contract is data in, data out. An extension receives JSON and returns typed operations and results. A formula is code called with an executor ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)); at its edges it keeps the same shape: inputs in, statuses and their detail out. Nothing in the contract assumes the extension runs inside the handspike process.
 
 An extension is an npm package. Extensions live in the `extensions/` directory of this repository and are statically linked into handspike. A fleet turns each one on in its configuration.
 

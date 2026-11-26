@@ -36,7 +36,7 @@ A person or an AI that sends requests through the CLI.
 _Avoid_: User, agent
 
 **Orchestrator**:
-An AI operator that manages a fleet through the Hub.
+An AI operator that manages a fleet through the Hub, reaching in over SSH where handspike has no capability yet.
 _Avoid_: Agent, fleet agent
 
 **Request**:
@@ -52,7 +52,7 @@ The stable name by which the Hub addresses a Node.
 _Avoid_: Hostname, address
 
 **Pairing**:
-The exchange, run by the Hub over SSH when it installs an Agent, that gives the Agent, the Hub, and the Node's CLI their credentials for each other.
+The exchange that gives an Agent, the Hub, and the Node's CLI their credentials for each other.
 _Avoid_: Enrollment, registration
 
 **Tag**:
@@ -99,22 +99,25 @@ Something observed on a Node that the Fleet configuration does not declare.
 _Avoid_: Foreign, unknown
 
 **Drift**:
-A difference between a Node's observed state and what the Fleet configuration declares for it.
+A difference between a Node's observed state and its desired state.
+
+**Behind**:
+Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete.
 
 **Report**:
-An Agent's message to the Hub stating what it observed, what it changed, or where its Node has drifted.
+An Agent's message to the Hub stating what it observed and where its Node has drifted. What an operation changed is reported in its status.
 
 ## Delivery
 
 **Push**:
-The Hub sending a run to an Agent.
+The Hub sending an Agent the operations of a run that the Agent carries out.
 
 **Pull**:
 An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind.
 _Avoid_: Sync, poll
 
 **Run**:
-The operations the Hub sends an Agent together, each with its prerequisites.
+The operations the Hub has carried out on one Node or Satellite together, each with its prerequisites.
 _Avoid_: Job, batch
 
 **Operation**:
@@ -126,11 +129,11 @@ Where an operation stands in its run: pending, working, completed, failed, or sk
 _Avoid_: State, result
 
 **Formula**:
-Code that says how to reach one kind of desired state: what to probe, how to check it, the steps to take, and how to verify the result.
+Code that says how to reach one kind of desired state: what to probe, how to check it, how to apply it, and how to verify the result.
 _Avoid_: Recipe, playbook, script, module
 
 **Executor**:
-What a formula runs its probes and steps through: on the Node itself when an Agent runs it, or over SSH when the Hub does.
+What a formula runs its probes and programs through: on the Node itself when an Agent runs it, or over SSH when the Hub does.
 _Avoid_: Runner, transport
 
 **Barrier**:

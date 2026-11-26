@@ -1,40 +1,50 @@
 ---
 type: adr
-title: "ADR-0033 - The Hub makes a machine a Node over SSH"
-description: "Installing the Agent is the Hub's last direct action on a Satellite. The Hub reaches the machine with its bootstrap credential, sets up its own access and verifies it, installs the Agent with its credentials, and locks the machine down in attended steps. The Agent never manages access."
+title: "ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works"
+description: "Installing the Agent turns a Satellite into a Node. The Hub reaches the machine with its bootstrap credential, sets up its own access and verifies it, installs the Agent with its credentials, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has a declared, limited scope, and a person authorizes anything beyond it."
 status: proposed
 created: 2026-11-25
 modified: 2026-11-25
 ---
-# ADR-0033 - The Hub makes a machine a Node over SSH
+# ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works
 
 ## Context
 
 A machine the fleet has just been given usually has SSH with a password or a provider's key, and nothing else: no Agent, no key for the Hub, no hardening. In `fleet`, bringing such a machine in was a sequence of commands an operator ran in order, each checked before the next: connect with the provider's credential, create accounts and install keys, verify the new keys, turn off password and root login, set a recovery password, join the tailnet, and close the public firewall. Getting the order wrong can lock everyone out.
 
+Once a machine is managed, its Agent needs enough privilege to be useful, such as installing packages, and an Agent with unrestricted root could remove every way back in.
+
 ## Decision
 
-A machine with no Agent is a Satellite ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)). Installing the Agent is the Hub's last direct action on it, and afterwards the machine is a Node. The Hub does every step over SSH, through formulas run by its SSH executor ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)).
+A machine with no Agent is a Satellite ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)). The Hub makes it a Node over SSH, through formulas run by its SSH executor ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)), in this order. The Hub's own machine is made a Node the same way, with the Hub reaching it over SSH at its own identity.
 
 1. **Declare.** The machine is declared in the Fleet configuration with its identity, its operating system, its accounts, its known SSH host key, and a reference to the bootstrap credential, which the Hub holds as a secret ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
 2. **First contact.** The Hub connects with the bootstrap credential. It pins the machine's host key only when it matches the declared one, and otherwise stops before changing anything.
-3. **Access.** The Hub creates its own account and the declared administrator account, installs their keys, and sets their sudo rules. It then logs in again with its own key and checks the sudo rules before going further.
-4. **Install the Agent.** Over its key, the Hub installs the Agent and pairs it ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)), and starts its service. The Agent's first report makes the machine a Node.
-5. **Lock down.** Turning off password and root login, setting a recovery password, joining the tailnet, and closing the firewall are attended operations ([ADR-0004](0004-operations-are-routine-unless-marked-attended.md)). Each is verified before the next, and some need a person to confirm a check the Hub cannot make from inside the machine, such as reaching the provider's console.
+3. **Access.** The Hub creates its own account and the declared accounts, installs their keys, and sets their sudo rules. It then logs in again with its own key and checks the sudo rules before going further. The machine must be reachable at its identity, and able to reach the Hub, before the Agent is installed; where the identity is a tailnet, joining it is part of this step.
+4. **Install the Agent.** Over its key, the Hub installs the Agent as a per-user service of the account it manages, pairs it ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)), and starts it. The Agent serves its API only at the Node's identity. The Agent's first report makes the machine a Node.
+5. **Lock down.** Turning off password and root login, setting a recovery password, and closing the public firewall are attended operations ([ADR-0004](0004-operations-are-routine-unless-marked-attended.md)), each a barrier ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)) verified before the next. Some need a person to confirm a check the Hub cannot make from inside the machine, such as reaching the provider's console.
 
-**The Agent never manages access.** SSH keys, accounts, sudo rules, and the firewall belong to the Hub, which changes them over SSH and confirms it can still log in before it commits a change. No built-in formula that an Agent runs touches them.
+**The Agent has the least privilege that lets it be effective.** It acts as the account it manages. It is never given unrestricted root. Its privilege beyond that account is a sudo scope declared in the Fleet configuration, like any other declaration ([ADR-0005](0005-tags-are-the-only-grouping.md)). Handspike supplies a default scope that an operator can narrow or widen, such as managing packages, system services and scheduled jobs, reading system logs, setting firewall rules, and managing the tailnet. No absolute line is drawn here, beyond these:
 
-**The Hub logs in through its own account.** The Agent runs as a service of the account it manages, and that account cannot write the Hub's account, so an Agent cannot remove the Hub's way back in.
+- The scope is the least that lets the Agent be effective on that Node.
+- An operation that needs more than the scope is attended: it waits until a person authorizes it by supplying the sudo password through a secure channel, as a person does for a harness working on their own machine.
+- The Hub's own access, meaning its account, its key, and the SSH service it logs in through, is never in an Agent's default scope. The Hub changes it over SSH and confirms it can still log in before it commits a change ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)).
+- By default the Agent does not reach into an administrator's account. A fleet whose people work as administrators, as on a laptop, can grant it that account.
+
+Each formula states the privilege it needs, and the planner gives each operation to the executor that holds it: the Agent within its scope, the Hub over SSH for its own access, and a person for anything else.
 
 ## Considered options
 
 - **The Agent pairs itself and authorizes the Hub's key.** The Agent would then hold the means to remove that key, and with it the Hub's only way back into a Node the Agent has broken.
 - **A person installs the Agent with a pairing code, as Heimdall's Collectors do.** It works on a machine the Hub cannot yet reach, and it leaves the access steps before it to be done by hand.
-- **Locking the machine down before the Agent goes in.** A Node would then always be hardened, but the lockdown steps would have no Agent reporting on them, and a failed lockdown would leave a machine handspike knows nothing about.
+- **An Agent with no sudo at all, the Hub doing every privileged change over SSH.** It is the strongest boundary, and it makes the Hub the only way to install a package on a Node.
+- **An Agent with unrestricted root.** It is the simplest to build, and any formula it runs, a fleet's own included, could lock everyone out.
+- **An exact privilege boundary written into handspike.** Fleets differ: a laptop's owner wants their harness to manage their apps, and a server's owner may not. A fixed boundary would be wrong for one of them.
 
 ## Consequences
 
 - The case designed for is a machine with SSH and no key for the Hub yet. A machine with no SSH at all needs a person first.
 - Every machine has one more account: the Hub's.
 - The Hub's SSH key is the most sensitive secret in the fleet, as it already was ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)).
-- Accounts beyond the Hub's and the administrator's, such as an unprivileged account for coding harnesses, are configuration of the Node, not part of making it one.
+- How a person supplies a sudo password through a secure channel is designed when it is built.
+- Accounts beyond the Hub's and the declared ones, such as an unprivileged account for coding harnesses, are configuration of the Node, not part of making it one.

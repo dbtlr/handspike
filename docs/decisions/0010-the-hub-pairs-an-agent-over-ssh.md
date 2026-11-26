@@ -34,7 +34,7 @@ The side that checks a credential stores only what it needs to check it, never t
 ## Considered options
 
 - **The Agent redeems a pairing token and authorizes the Hub's key for its account.** It needs no SSH before pairing, and it gives the Agent the means to remove the key the Hub would use to repair it.
-- **The Hub as an SSH certificate authority issuing short-lived certificates.** It removes authorized-key files, and it needs root on every Node to configure.
+- **The Hub as an SSH certificate authority issuing short-lived certificates.** It removes authorized-key files, and it changes how every account on every Node logs in, which neither fleet needs.
 - **Keys declared and distributed by hand.** It works, and it grows with every Node and account.
 
 ## Consequences

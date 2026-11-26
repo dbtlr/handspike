@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0031 - The Hub plans each change and pushes it to the Agent as a run of operations"
-description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent works the run as a queue and reports each operation's status, with detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
+description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent, or the Hub over SSH, works the run as a queue and reports each operation's status, with redacted detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
 status: proposed
 created: 2026-11-25
 modified: 2026-11-25
@@ -14,32 +14,36 @@ The Hub holds the Fleet configuration and the recorded state of every Node ([ADR
 
 ## Decision
 
-**The Hub plans.** Its planner composes a Node's configuration and compares it with the Node's recorded state. The difference becomes a **run**: a list of typed operations, each naming the formula that carries it out and the inputs that formula needs ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). A request for a single change, such as adding one workspace, is a run of one operation.
+**The Hub plans.** Its planner composes a Node's configuration and compares it with the Node's recorded state. The difference becomes a **run**: the operations the Hub carries out on one Node together. Each operation names the formula that carries it out and the inputs that formula needs ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). A request for a single change, such as setting one git configuration key, is a run of one operation. A Satellite's changes form runs the same way ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
+
+**Each operation has one executor.** The Node's Agent carries out the operations its privilege covers. The Hub carries out the rest over SSH ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Both kinds can sit in one run, under the same statuses and rules.
 
 The Agent never sees the Fleet configuration. It receives operations, which state the desired state of one thing each.
 
-**The planner gives each operation its prerequisites.** Linking a workspace, for example, requires that mise is installed.
+**The planner gives each operation its prerequisites.** A prerequisite names another operation in the same run: linking a workspace, for example, requires the operation that installs mise.
 
-**The Agent works a run as a queue and reports every change of status.** Each operation is in one of five statuses.
+**A run is worked as a queue, and every change of status is reported.** An Agent works one run at a time, in order; a run pushed while another is working waits behind it. Each operation is in one of five statuses.
 
 | Status | Meaning |
 |---|---|
-| pending | The Agent has the operation and has not started it. |
-| working | The Agent is carrying it out. |
-| completed | The desired state holds, whether the Agent changed anything or found it already true. |
-| failed | The Agent could not reach the desired state. |
-| skipped | The Agent did not try, because a prerequisite failed or the run stopped. |
+| pending | The operation is in a run and has not started. |
+| working | It is being carried out. |
+| completed | The desired state holds, whether anything was changed or it was found already true. |
+| failed | The desired state could not be reached. |
+| skipped | It was not tried, because a prerequisite failed or the run stopped. |
 
-Every status can carry detail. Today that is the output of the programs the formula ran and what its probes found. An Agent that is an AI harness could later explain what it did in the same place. The Hub records every status and its detail, so an operator or an Orchestrator can follow a run and spot anything unusual.
+Every status can carry detail. Today that is the output of the programs the formula ran and what its probes found. An Agent that is an AI harness could later explain what it did in the same place. Detail is redacted as capture is ([ADR-0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md)) before it leaves the machine it describes, so no secret value reaches the Hub's records ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)). The Hub records every status and its detail, so an operator or an Orchestrator can follow a run and spot anything unusual.
 
-**A failure skips only what depends on it.** When an operation fails, the Agent marks every operation that depends on it as skipped, naming the failed one as the reason, and carries on with operations that do not depend on it. Two kinds of operation stop the whole run when they fail, and the rest is reported as skipped:
+**A failure skips only what depends on it.** When an operation fails, every operation that depends on it is marked skipped, naming the failed one as the reason, and the operations that do not depend on it carry on. Two kinds of operation stop the whole run when they fail, and the rest is reported as skipped:
 
 - an attended operation ([ADR-0004](0004-operations-are-routine-unless-marked-attended.md));
-- an operation the planner marks as a **barrier**, such as a step of locking a machine down, after which nothing else should run on a machine in an unknown state.
+- an operation the planner marks as a **barrier**, such as one that locks a machine down, after which nothing else should run on a machine in an unknown state.
 
-**No arbitrary commands.** Every operation names a formula. There is no operation that runs a command the Hub was handed. An Orchestrator that needs one reaches in over SSH itself ([ADR-0008](0008-new-capability-starts-as-configuration.md)).
+**Operations run only what was written down beforehand.** Every operation names a formula, and runs only what that formula, or a declared action in the released configuration ([ADR-0008](0008-new-capability-starts-as-configuration.md)), states. No request can hand the Hub a command to run. An Orchestrator that needs one reaches in over SSH itself.
 
-**An offline Node is behind, not queued.** When the Hub cannot reach a Node, it records that the Node is behind and keeps no planned run for it. When the Agent next checks in, it replays what changed while it was away ([ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md)). The Hub then plans from that fresh state, pushes the run, and records the Node's new state as each operation completes.
+**A Node is behind until its planned changes complete.** When the Hub cannot reach a Node, it records that the Node is behind and keeps no planned run for it. The same holds for operations that failed, were skipped, or wait to be attended: the Node stays behind for them, and the Hub plans them again. When the Agent next checks in, it replays what changed while it was away ([ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md)). The Hub then plans from that fresh state, pushes the run, and records the Node's new state as each operation completes.
+
+**An operation is sent only to an Agent that can carry it out.** An Agent reports the formulas it holds ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). When the fleet's formula bundle on the Agent is older than the release, the Hub pushes the bundle before the run. An operation whose formula the Agent still lacks, because the Agent itself is older, is not sent: the Node stays behind, and the plan names the formula it waits on.
 
 ## Considered options
 
@@ -51,6 +55,6 @@ Every status can carry detail. Today that is the output of the programs the form
 ## Consequences
 
 - Planning needs only the Hub's checkout and its database, so a plan can be shown before anything is sent.
-- The planner must know which formulas, at which versions, each Agent holds, and send only operations that Agent can carry out.
-- A run's record on the Hub is the answer to "what happened on this Node", step by step.
+- A run's record on the Hub is the answer to "what happened on this Node", step by step, whoever carried each operation out.
+- An operation that fails every time is planned again every time, and its failure is recorded each time until someone changes the configuration or the Node.
 - The run and status schemas are part of the API between the Hub and the Agent.

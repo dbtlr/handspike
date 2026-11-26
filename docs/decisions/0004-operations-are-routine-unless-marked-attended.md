@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0004 - Operations are routine unless marked attended"
-description: "A released operation applies with nobody watching, whether the Hub pushes it at once or when the Node next checks in,, unless its kind or a declaration marks it attended."
+description: "A released operation applies with nobody watching, whether the Hub pushes it at once or when the Node next checks in, unless its kind or a declaration marks it attended."
 status: proposed
 created: 2026-11-24
 modified: 2026-11-25
@@ -16,7 +16,7 @@ A release approves a plan, and Nodes then apply it without anyone watching ([ADR
 
 Approving a release covers everything in its plan. Operations are **routine** by default: they apply in any push, including one the Hub makes because a Node checked in.
 
-An operation kind can be marked **attended**. An attended operation runs only in a push that someone started, never in one that follows a check-in. Until then the Hub holds it and does not send it.
+An operation kind can be marked **attended**. An attended operation runs only in a run that someone started, whether the Agent or the Hub carries it out, never in one the Hub starts because a Node checked in. Until then it is not carried out, the operations that depend on it wait with it, and the Node stays behind for them ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 
 Attended is for lock-out risk: changes to access, firewall, SSH, and privilege. A declaration can also mark a service or a whole Node attended.
 

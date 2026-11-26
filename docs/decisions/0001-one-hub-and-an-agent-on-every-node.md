@@ -20,12 +20,12 @@ Every Node, the Hub's own included, runs an **Agent**: a long-running service pa
 
 | Flow | Direction | What moves |
 |---|---|---|
-| Push | Hub calls the Agent's API | A run of operations the Hub planned for the Node ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). |
+| Push | Hub calls the Agent's API | A run of operations the Hub planned for the Node ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)), and the fleet's formula bundle when the Agent holds an older one. |
 | Status | Agent calls the Hub's API | Each operation's status, with its detail, as it changes. |
 | Report | Agent calls the Hub's API | What the Agent observes, the changes it recorded, and drift from the desired state it holds. |
 | Pull | Agent calls the Hub's API | On a schedule, and whenever it comes back after losing its connection, the Agent checks in and replays what changed. If the Node is behind, the Hub plans and pushes. |
 
-Configuration stays on the Hub and state flows up. The Agent never sees the Fleet configuration: it receives operations that state desired state. A report updates the recorded state of the Node that sent it and never changes the Fleet configuration.
+Configuration stays on the Hub and state flows up. The Agent never sees the Fleet configuration: it receives operations that state desired state, and the fleet's formulas ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). A report updates the recorded state of the Node that sent it and never changes the Fleet configuration.
 
 An item an Agent observes is recorded whether or not the configuration declares it. It stays unmanaged until the configuration chooses to manage it.
 
@@ -35,7 +35,7 @@ No connection between the Hub and an Agent is held open. The Hub pushes to a Nod
 
 Agents reach the Hub only through its API. An Agent has no SSH access to the Hub.
 
-The Hub can always reach a Node over SSH. This covers making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)), managing access, and repairing a Node whose Agent is broken. An Orchestrator can also act there directly, where handspike has no capability yet. SSH is not how the Hub pushes. A Node that must not expose its API, such as a machine reachable from the public internet, could later receive the same HTTP carried over SSH.
+The Hub can always reach a Node over SSH. This covers making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)), managing access, and repairing a Node whose Agent is broken. An Orchestrator can also act there directly, where handspike has no capability yet. The Hub also carries out over SSH the operations on a Node that its Agent's privilege does not cover ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). SSH is not how the Hub pushes to an Agent. A Node that must not expose its API, such as a machine reachable from the public internet, could later receive the same HTTP carried over SSH.
 
 A place the fleet runs things that cannot run an Agent is not a Node. It is a Satellite, and the Hub acts on it directly ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
 

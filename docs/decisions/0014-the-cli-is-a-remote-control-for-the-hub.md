@@ -25,7 +25,7 @@ Handspike is three programs.
 A request travels one way:
 
 ```
-Request → CLI → Hub → Agent → Action
+Request → CLI → Hub → Agent → Operation
 ```
 
 For a Satellite, which has no Agent, the Hub takes the action itself ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
