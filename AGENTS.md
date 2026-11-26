@@ -11,6 +11,7 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 - `bun run fix`: format, and apply the safe lint fixes.
 - `bun run test`: run the `test` script of every package.
 - `bun run skills:loom`: install Loom's `loom` and `loom-changelog` skills for agents. Run it after every Loom update.
+- `bun run rig:up`, `bun run rig:status`, `bun run rig:down`: start, show, and remove the test rig, throwaway Linux and macOS virtual machines to try Hub and Agent work on before it touches a real Node. They need a Mac with Tart. `packages/test-rig/README.md` describes the rig.
 
 `loom init` cannot yet install a skill at a repository root. So `skills:loom` lets it write the skills into `apps/handspike/.agents/skills/`, then copies them to `.agents/skills/` at the root, which `.claude/skills/` links to. The `loom-changelog` skill describes the `.changes/` folder of `apps/handspike`.
 
@@ -23,7 +24,7 @@ CI runs `bun run verify` on every pull request and every push to `main`, as the 
 ## Layout
 
 - `apps/`: the programs. `apps/handspike` is the CLI, the command-line tool handspike starts from. `apps/hub` is the Hub and `apps/agent` is the Agent.
-- `packages/`: code the programs share. `packages/engine` holds the operations, providers, capture, apply, planners, and layers copied from `hq`, and the programs import its modules by path, such as `@handspike/engine/fleet/repo.js`. `packages/api` is where the request and response schemas of the Hub's and the Agent's HTTP APIs go, with a typed client; until the services exist it holds only its runtime test.
+- `packages/`: code the programs share. `packages/engine` holds the operations, providers, capture, apply, planners, and layers copied from `hq`, and the programs import its modules by path, such as `@handspike/engine/fleet/repo.js`. `packages/api` is where the request and response schemas of the Hub's and the Agent's HTTP APIs go, with a typed client; until the services exist it holds only its runtime test. `packages/test-rig` is a tool for working on them, not shared code: the test rig of throwaway virtual machines.
 - `extensions/`: extensions, one npm package each.
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override.
 - `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` extends it for the TypeScript outside `apps/`, `packages/`, and `extensions/`.

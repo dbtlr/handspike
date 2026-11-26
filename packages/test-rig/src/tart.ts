@@ -1,0 +1,96 @@
+import type { CommandResult, Host, Launched } from './host.ts';
+
+export type VmEntry = { name: string; running: boolean };
+
+export class TartError extends Error {
+  override name = 'TartError';
+}
+
+function describeFailure(what: string, result: CommandResult): string {
+  const detail = (result.stderr.trim() || result.stdout.trim()).split('\n').slice(-5).join('\n');
+  return `${what} failed (exit ${result.code})${detail ? `: ${detail}` : ''}`;
+}
+
+async function tart(host: Host, args: readonly string[], options: Parameters<Host['run']>[1] = {}) {
+  const result = await host.run(['tart', ...args], options);
+  if (result.code !== 0) {
+    throw new TartError(describeFailure(`tart ${args[0] ?? ''}`, result));
+  }
+  return result;
+}
+
+/** Parse the output of `tart list --format json`, keeping the fields the rig reads. */
+export function parseVmList(json: string): VmEntry[] {
+  const parsed: unknown = JSON.parse(json);
+  if (!Array.isArray(parsed)) {
+    throw new TartError('tart list did not return a JSON array');
+  }
+  return parsed.map((entry: unknown) => {
+    if (
+      typeof entry !== 'object' ||
+      entry === null ||
+      !('Name' in entry) ||
+      typeof entry.Name !== 'string' ||
+      !('Running' in entry) ||
+      typeof entry.Running !== 'boolean'
+    ) {
+      throw new TartError('tart list returned an entry without a Name and a Running flag');
+    }
+    return { name: entry.Name, running: entry.Running };
+  });
+}
+
+export async function listVms(host: Host): Promise<VmEntry[]> {
+  const result = await tart(host, ['list', '--source', 'local', '--format', 'json']);
+  return parseVmList(result.stdout);
+}
+
+export async function cloneVm(host: Host, image: string, name: string): Promise<void> {
+  await tart(host, ['clone', image, name]);
+}
+
+export async function configureVm(
+  host: Host,
+  name: string,
+  size: { cpu: number; memoryMb: number },
+): Promise<void> {
+  await tart(host, ['set', name, '--cpu', String(size.cpu), '--memory', String(size.memoryMb)]);
+}
+
+/** Boot the VM in the background with no window and no shared clipboard. */
+export function startVm(host: Host, name: string, logFile: string): Launched {
+  return host.launch(['tart', 'run', name, '--no-graphics', '--no-clipboard'], logFile);
+}
+
+/** The VM's address on the Mac's private network; waits up to `waitSeconds` for it. */
+export async function vmAddress(host: Host, name: string, waitSeconds: number): Promise<string> {
+  const args = ['ip', name, ...(waitSeconds > 0 ? ['--wait', String(waitSeconds)] : [])];
+  const result = await tart(host, args);
+  const address = result.stdout.trim();
+  if (address === '') {
+    throw new TartError(`tart ip ${name} returned no address`);
+  }
+  return address;
+}
+
+/** Run a command inside the VM through its guest agent, without SSH. */
+export async function execInVm(
+  host: Host,
+  name: string,
+  argv: readonly string[],
+  stdin?: string,
+): Promise<CommandResult> {
+  const interactive = stdin === undefined ? [] : ['-i'];
+  return host.run(['tart', 'exec', ...interactive, name, ...argv], {
+    ...(stdin === undefined ? {} : { stdin }),
+    timeoutMs: 120_000,
+  });
+}
+
+export async function stopVm(host: Host, name: string): Promise<void> {
+  await tart(host, ['stop', name]);
+}
+
+export async function deleteVm(host: Host, name: string): Promise<void> {
+  await tart(host, ['delete', name]);
+}

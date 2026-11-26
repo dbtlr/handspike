@@ -34,6 +34,8 @@ Run these from the repository root.
 
 There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, or while the state directory holds a `rig.json`, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes what it started before it reports the failure.
 
+Once the base images are cached, `up` starts both test machines in about 30 seconds, and `down` removes them in under a second.
+
 `up` prints a block for each test machine:
 
 ```text
