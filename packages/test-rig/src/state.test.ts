@@ -45,6 +45,14 @@ test('the askpass script prints the password, and only its owner can read either
   expect(statSync(join(stateDir, 'handspike-rig-linux.password')).mode & 0o777).toBe(0o600);
 });
 
+test('writing a credential over a world-readable file makes it owner-only', () => {
+  const passwordFile = join(stateDir, 'handspike-rig-linux.password');
+  writeFileSync(passwordFile, 'old\n', { mode: 0o644 });
+
+  writeCredential(stateDir, 'handspike-rig-linux', 'new');
+  expect(statSync(passwordFile).mode & 0o777).toBe(0o600);
+});
+
 test('known_hosts has one line per host key, bracketing a port other than 22', () => {
   expect(
     knownHostsLines([

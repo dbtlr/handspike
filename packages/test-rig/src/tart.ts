@@ -63,9 +63,14 @@ export function startVm(host: Host, name: string, logFile: string): Launched {
 }
 
 /** The VM's address on the Mac's private network; waits up to `waitSeconds` for it. */
-export async function vmAddress(host: Host, name: string, waitSeconds: number): Promise<string> {
+export async function vmAddress(
+  host: Host,
+  name: string,
+  waitSeconds: number,
+  signal?: AbortSignal,
+): Promise<string> {
   const args = ['ip', name, ...(waitSeconds > 0 ? ['--wait', String(waitSeconds)] : [])];
-  const result = await tart(host, args);
+  const result = await tart(host, args, signal === undefined ? {} : { signal });
   const address = result.stdout.trim();
   if (address === '') {
     throw new TartError(`tart ip ${name} returned no address`);
@@ -78,11 +83,11 @@ export async function execInVm(
   host: Host,
   name: string,
   argv: readonly string[],
-  stdin?: string,
+  options: { stdin?: string; signal?: AbortSignal } = {},
 ): Promise<CommandResult> {
-  const interactive = stdin === undefined ? [] : ['-i'];
+  const interactive = options.stdin === undefined ? [] : ['-i'];
   return host.run(['tart', 'exec', ...interactive, name, ...argv], {
-    ...(stdin === undefined ? {} : { stdin }),
+    ...options,
     timeoutMs: 120_000,
   });
 }

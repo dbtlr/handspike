@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, test } from 'vite-plus/test';
@@ -30,6 +30,19 @@ async function loginReport(rig: Rig, machine: Machine): Promise<string> {
   return result.stdout;
 }
 
+/** A login that trusts an empty known_hosts file must be refused before any password is sent. */
+async function refusedWithoutRecordedKeys(rig: Rig, machine: Machine): Promise<void> {
+  // Beside the state directory, not in it, so `down` still leaves that directory empty and removes it.
+  const emptyKnownHosts = `${rig.stateDir}-empty_known_hosts`;
+  writeFileSync(emptyKnownHosts, '');
+  const result = await systemHost.run([...sshArgs(machine, emptyKnownHosts), 'true'], {
+    env: askpassEnv(machine),
+    timeoutMs: 30_000,
+  });
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toMatch(/Host key verification failed/);
+}
+
 /** One full cycle: up, a password login with sudo on each test machine, down. Returns the host keys. */
 async function cycle(stateDir: string): Promise<string[]> {
   const rig = await up({ stateDir });
@@ -37,6 +50,7 @@ async function cycle(stateDir: string): Promise<string[]> {
     expect(rig.machines.map((machine) => machine.kind)).toEqual(['linux', 'macos']);
     const reports = await Promise.all(rig.machines.map((machine) => loginReport(rig, machine)));
     expect(reports).toEqual(['user\ndenyusers admin\n', 'user\ndenyusers admin\n']);
+    await Promise.all(rig.machines.map((machine) => refusedWithoutRecordedKeys(rig, machine)));
     expect(await status({ stateDir })).toEqual(rig);
     return rig.machines.flatMap((machine) => machine.hostKeys);
   } finally {

@@ -10,6 +10,8 @@ export type RunOptions = {
   /** Added to the environment the command inherits. */
   env?: Record<string, string>;
   timeoutMs?: number;
+  /** Kills the command when it aborts. */
+  signal?: AbortSignal;
 };
 
 /** A process left running after the rig returns, such as `tart run`. */
@@ -37,6 +39,7 @@ async function run(argv: readonly string[], options: RunOptions = {}): Promise<C
     stdin: options.stdin === undefined ? 'ignore' : new Blob([options.stdin]),
     stdout: 'pipe',
     ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),

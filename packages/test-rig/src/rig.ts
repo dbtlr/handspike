@@ -67,14 +67,18 @@ function stateDirOf(options: RigOptions): string {
   return resolve(options.stateDir ?? DEFAULT_STATE_DIR);
 }
 
-/** Retry `attempt` until it returns true or `timeoutMs` passes; returns whether it succeeded. */
+/**
+ * Retry `attempt` until it returns true, `timeoutMs` passes, or `signal` aborts; returns whether
+ * it succeeded.
+ */
 async function retryUntil(
   host: Host,
   timeoutMs: number,
+  signal: AbortSignal,
   attempt: () => Promise<boolean>,
 ): Promise<boolean> {
   const deadline = host.now() + timeoutMs;
-  for (;;) {
+  while (!signal.aborted) {
     // Each attempt waits for the one before it: the machine is not ready yet.
     // oxlint-disable-next-line eslint/no-await-in-loop
     if (await attempt()) {
@@ -86,6 +90,7 @@ async function retryUntil(
     // oxlint-disable-next-line eslint/no-await-in-loop
     await host.sleep(RETRY_INTERVAL_MS);
   }
+  return false;
 }
 
 function logTail(file: string): string {
@@ -97,37 +102,27 @@ function logTail(file: string): string {
 }
 
 /**
- * Wait for `work`, but fail at once if the VM's `tart run` process ends first, with its log,
- * which is where Tart reports that the Mac runs too many macOS VMs.
+ * Tracks whether the VM's `tart run` process has ended. `signal` aborts when it does, which kills
+ * the Tart commands and stops the retries that wait on the VM, and `error()` then reports the
+ * process's log, which is where Tart says that the Mac runs too many macOS VMs.
  */
-async function unlessVmExits<T>(
-  name: string,
-  launched: Launched,
-  log: string,
-  work: Promise<T>,
-): Promise<T> {
-  // Neither side rejects, so whichever loses the race cannot surface as an unhandled rejection.
-  const settled = (async () => {
-    try {
-      return { done: true as const, value: await work };
-    } catch (error) {
-      return { done: true as const, error };
-    }
-  })();
-  const exited = (async () => ({ code: await launched.exited, done: false as const }))();
+type VmWatch = { signal: AbortSignal; error: () => RigError | undefined };
 
-  const winner = await Promise.race([settled, exited]);
-  if (!winner.done) {
+function watchVm(name: string, launched: Launched, log: string): VmWatch {
+  const controller = new AbortController();
+  let exitError: RigError | undefined;
+  const watch = async () => {
+    const code = await launched.exited;
     const tail = logTail(log);
-    throw new RigError(
-      `tart run ${name} exited with code ${winner.code}${tail ? `: ${tail}` : ''}`,
-    );
-  }
-  if ('error' in winner) {
-    throw winner.error;
-  }
-  return winner.value;
+    exitError = new RigError(`tart run ${name} exited with code ${code}${tail ? `: ${tail}` : ''}`);
+    controller.abort(exitError);
+  };
+  void watch();
+  return { error: () => exitError, signal: controller.signal };
 }
+
+/** A started test machine, and the watch on its VM that later steps wait under. */
+type Started = { machine: Machine; vm: VmWatch };
 
 /**
  * Clone, boot, and set up one test machine, up to the point where SSH should accept a login.
@@ -138,7 +133,7 @@ async function startMachine(
   stateDir: string,
   spec: MachineSpec,
   cloned: string[],
-): Promise<Machine> {
+): Promise<Started> {
   const { host } = deps;
   const password = deps.generatePassword();
   writeCredential(stateDir, spec.name, password);
@@ -147,58 +142,74 @@ async function startMachine(
   cloned.push(spec.name);
   await configureVm(host, spec.name, spec);
   const log = logPath(stateDir, spec.name);
-  const launched = startVm(host, spec.name, log);
-  const guard = <T>(work: Promise<T>) => unlessVmExits(spec.name, launched, log, work);
+  const vm = watchVm(spec.name, startVm(host, spec.name, log), log);
+  const { signal } = vm;
 
-  const address = await guard(vmAddress(host, spec.name, ADDRESS_WAIT_SECONDS));
-  const agentReady = await guard(
-    retryUntil(
+  try {
+    const address = await vmAddress(host, spec.name, ADDRESS_WAIT_SECONDS, signal);
+    const agentReady = await retryUntil(
       host,
       GUEST_AGENT_WAIT_MS,
-      async () => (await execInVm(host, spec.name, ['true'])).code === 0,
-    ),
-  );
-  if (!agentReady) {
-    throw new RigError(`the guest agent in ${spec.name} did not answer`);
-  }
-
-  const setup = await execInVm(
-    host,
-    spec.name,
-    ['sudo', 'sh', '-c', setupScript(spec.kind)],
-    `${password}\n`,
-  );
-  if (setup.code !== 0) {
-    throw new RigError(
-      `setting up ${spec.name} failed (exit ${setup.code}): ${setup.stderr.trim()}`,
+      signal,
+      async () => (await execInVm(host, spec.name, ['true'], { signal })).code === 0,
     );
-  }
-  const keys = await execInVm(host, spec.name, HOST_KEYS_COMMAND);
-  const hostKeys = parseHostKeys(keys.stdout);
-  if (keys.code !== 0 || hostKeys.length === 0) {
-    throw new RigError(`reading the host keys of ${spec.name} failed`);
-  }
+    if (!agentReady) {
+      throw new RigError(`the guest agent in ${spec.name} did not answer`);
+    }
 
-  return {
-    address,
-    askpassFile: askpassPath(stateDir, spec.name),
-    hostKeys,
-    kind: spec.kind,
-    name: spec.name,
-    passwordFile: passwordPath(stateDir, spec.name),
-    port: SSH_PORT,
-    user: RIG_USER,
-  };
+    const setup = await execInVm(host, spec.name, ['sudo', 'sh', '-c', setupScript(spec.kind)], {
+      signal,
+      stdin: `${password}\n`,
+    });
+    if (setup.code !== 0) {
+      throw new RigError(
+        `setting up ${spec.name} failed (exit ${setup.code}): ${setup.stderr.trim()}`,
+      );
+    }
+    const hostKeys = await readHostKeys(host, spec.name, signal);
+
+    const machine: Machine = {
+      address,
+      askpassFile: askpassPath(stateDir, spec.name),
+      hostKeys,
+      kind: spec.kind,
+      name: spec.name,
+      passwordFile: passwordPath(stateDir, spec.name),
+      port: SSH_PORT,
+      user: RIG_USER,
+    };
+    return { machine, vm };
+  } catch (error) {
+    throw vm.error() ?? error;
+  }
 }
 
-async function waitForLogin(deps: RigDeps, rig: Rig, machine: Machine): Promise<void> {
+/** The VM's SSH host keys, read through its guest agent rather than over SSH. */
+async function readHostKeys(host: Host, name: string, signal?: AbortSignal): Promise<string[]> {
+  const keys = await execInVm(
+    host,
+    name,
+    HOST_KEYS_COMMAND,
+    signal === undefined ? {} : { signal },
+  );
+  const hostKeys = parseHostKeys(keys.stdout);
+  if (keys.code !== 0 || hostKeys.length === 0) {
+    throw new RigError(`reading the host keys of ${name} failed`);
+  }
+  return hostKeys;
+}
+
+async function waitForLogin(deps: RigDeps, rig: Rig, { machine, vm }: Started): Promise<void> {
   const password = readPassword(machine.passwordFile);
-  const ready = await retryUntil(deps.host, LOGIN_WAIT_MS, () =>
+  const ready = await retryUntil(deps.host, LOGIN_WAIT_MS, vm.signal, () =>
     canLogInWithSudo(deps.host, machine, rig.knownHostsFile, password),
   );
   if (!ready) {
-    throw new RigError(
-      `${machine.name} did not accept a password login with sudo at ${machine.address}`,
+    throw (
+      vm.error() ??
+      new RigError(
+        `${machine.name} did not accept a password login with sudo at ${machine.address}`,
+      )
     );
   }
 }
@@ -217,6 +228,14 @@ function readRecordedRig(stateDir: string): Rig | null {
     }
     throw error;
   }
+}
+
+function sameKeys(actual: readonly string[] | null, recorded: readonly string[]): boolean {
+  return (
+    actual !== null &&
+    actual.length === recorded.length &&
+    actual.every((key) => recorded.includes(key))
+  );
 }
 
 function messageOf(error: unknown): string {
@@ -260,11 +279,13 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
       result.status === 'fulfilled' ? [result.value] : [],
     );
 
-    const rig: Rig = { knownHostsFile: knownHostsPath(stateDir), machines, stateDir };
+    const rig: Rig = {
+      knownHostsFile: knownHostsPath(stateDir),
+      machines: machines.map(({ machine }) => machine),
+      stateDir,
+    };
     writeRig(rig);
-    const logins = await Promise.allSettled(
-      machines.map((machine) => waitForLogin(deps, rig, machine)),
-    );
+    const logins = await Promise.allSettled(machines.map((each) => waitForLogin(deps, rig, each)));
     const loginFailure = firstFailure(logins);
     if (loginFailure !== undefined) {
       throw loginFailure;
@@ -326,6 +347,15 @@ export async function status(options: RigOptions, deps: RigDeps): Promise<Rig | 
     const address = await vmAddress(deps.host, machine.name, 0).catch(() => null);
     if (address !== machine.address) {
       throw new RigError(`${machine.name} is no longer at ${machine.address}. ${DOWN_HINT}`);
+    }
+    // A VM another checkout started in this one's place can get the same address; every start
+    // makes new host keys, so the keys tell the two apart.
+    // oxlint-disable-next-line eslint/no-await-in-loop
+    const hostKeys = await readHostKeys(deps.host, machine.name).catch(() => null);
+    if (!sameKeys(hostKeys, machine.hostKeys)) {
+      throw new RigError(
+        `${machine.name} is not the test machine ${stateDir} records: its host keys changed. ${DOWN_HINT}`,
+      );
     }
   }
   return rig;

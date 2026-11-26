@@ -32,7 +32,7 @@ Run these from the repository root.
 - `bun run rig:status`: print how to reach the test machines that run, or `No test rig runs.` when there is none. It exits with status 1 and names `rig:down` when the state and the virtual machines disagree.
 - `bun run rig:down`: stop and remove every test machine and the rig's state.
 
-There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, or while the state directory holds a `rig.json`, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes what it started before it reports the failure.
+There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, or while the state directory holds a `rig.json`, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If the virtual machine's `tart run` ends while `up` waits on it, `up` fails at once with Tart's log. Two `up` calls from different checkouts at the same moment can both pass the check, and then the slower one fails because its clone finds the other's virtual machine.
 
 Once the base images are cached, `up` starts both test machines in about 30 seconds, and `down` removes them in under a second.
 
@@ -101,7 +101,7 @@ function down(options?: RigOptions): Promise<{ removed: string[] }>; // names of
 
 `up` returns once each test machine is ready: a password login as `user` succeeds, and `sudo` accepts the password.
 
-`status` returns null when no test machine exists and the state directory holds no `rig.json`. It returns the rig when `rig.json` names exactly the test machines that run, at the addresses they have. Otherwise it throws an error that names `rig:down`, because the state belongs to another rig or to none. The commands use the default state directory; a caller that passed its own `stateDir` clears it with `down` and the same `stateDir`.
+`status` returns null when no test machine exists and the state directory holds no `rig.json`. It returns the rig when `rig.json` names exactly the test machines that run, at the addresses they have, with the host keys it recorded. Each start makes new host keys, so a test machine another checkout started in the recorded one's place does not pass, even at the same address. Otherwise it throws an error that names `rig:down`, because the state belongs to another rig or to none. The commands use the default state directory; a caller that passed its own `stateDir` clears it with `down` and the same `stateDir`.
 
 `down` removes every virtual machine whose name starts with `handspike-rig-`, whether or not the state directory lists it.
 

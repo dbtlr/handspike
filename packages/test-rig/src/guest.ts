@@ -34,11 +34,16 @@ export function setupScript(kind: MachineKind): string {
 /** Prints every SSH host public key, one per line. */
 export const HOST_KEYS_COMMAND = ['sh', '-c', 'cat /etc/ssh/ssh_host_*_key.pub'] as const;
 
-/** Turn host public key files into `<type> <base64>` entries, dropping comments and blank lines. */
+/**
+ * Turn host public key files into `<type> <base64>` entries, dropping comments and blank lines.
+ * DSA keys are dropped too: OpenSSH no longer offers them, and macOS's sshd wrapper still writes
+ * one at the first connection, which would make the same machine look like a new one.
+ */
 export function parseHostKeys(text: string): string[] {
   return text
     .split('\n')
     .map((line) => line.trim().split(/\s+/))
     .filter((fields) => fields.length >= 2 && fields[0] !== '' && !fields[0]?.startsWith('#'))
+    .filter((fields) => fields[0] !== 'ssh-dss')
     .map((fields) => `${fields[0]} ${fields[1]}`);
 }

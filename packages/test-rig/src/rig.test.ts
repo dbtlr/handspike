@@ -18,12 +18,16 @@ import type { RigDeps } from './rig.ts';
 const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
 // .scratch is gitignored, so a fresh checkout has none.
 mkdirSync(SCRATCH, { recursive: true });
-const HOST_KEYS = 'ssh-ed25519 AAAAkey1 root@guest\necdsa-sha2-nistp256 AAAAkey2 root@guest\n';
 
 const ok = (stdout = ''): CommandResult => ({ code: 0, stderr: '', stdout });
 const fail = (stderr: string): CommandResult => ({ code: 1, stderr, stdout: '' });
 
-type FakeVm = { running: boolean; address: string };
+/** A VM in the fake's table. `serial` stands for the host keys each clone generates. */
+type FakeVm = { running: boolean; address: string; serial: number };
+
+function hostKeyFiles(serial: number): string {
+  return `ssh-ed25519 AAAA${serial} root@guest\necdsa-sha2-nistp256 BBBB${serial} root@guest\n`;
+}
 
 /** Stands in for Tart and SSH: keeps a table of VMs and answers each command from it. */
 class FakeMac implements Host {
@@ -36,6 +40,12 @@ class FakeMac implements Host {
   /** Runs just before a clone, as another checkout's `up` would between this one's checks. */
   beforeClone: ((name: string) => void) | undefined;
   loginSucceeds = true;
+  /** When true, `tart stop` fails as it does for a VM that stopped on its own. */
+  stopFails = false;
+  /** When set, the next `tart exec` ends the VM's `tart run`, as a VM that dies after booting. */
+  exitOnExec: ((code: number) => void) | undefined;
+  /** When true, `tart run` keeps running until the first `tart exec`. */
+  exitAfterBoot = false;
   time = 0;
 
   run = async (argv: readonly string[], options: RunOptions = {}): Promise<CommandResult> => {
@@ -63,7 +73,11 @@ class FakeMac implements Host {
           return fail(`VM "${name}" already exists`);
         }
         this.nextAddress += 1;
-        this.vms.set(name, { address: `192.0.2.${this.nextAddress}`, running: false });
+        this.vms.set(name, {
+          address: `192.0.2.${this.nextAddress}`,
+          running: false,
+          serial: this.nextAddress,
+        });
         return ok();
       }
       case 'set': {
@@ -75,15 +89,27 @@ class FakeMac implements Host {
       }
       case 'exec': {
         const args = rest[0] === '-i' ? rest.slice(1) : rest;
-        if (!vmNamed(args[0])?.running) {
+        const vm = vmNamed(args[0]);
+        if (!vm?.running) {
           return fail('VM is not running');
         }
-        return ok(args.at(-1)?.includes('ssh_host_') && args[1] === 'sh' ? HOST_KEYS : '');
+        if (this.exitOnExec !== undefined) {
+          vm.running = false;
+          this.exitOnExec(1);
+          this.exitOnExec = undefined;
+          return fail('VM is not running');
+        }
+        const readsHostKeys = args.at(-1)?.includes('ssh_host_') && args[1] === 'sh';
+        return ok(readsHostKeys ? hostKeyFiles(vm.serial) : '');
       }
       case 'stop': {
         const vm = vmNamed(rest[0]);
         if (!vm) {
           return fail('no such VM');
+        }
+        if (this.stopFails) {
+          vm.running = false;
+          return fail('VM is not running');
         }
         vm.running = false;
         return ok();
@@ -106,8 +132,12 @@ class FakeMac implements Host {
     if (vm) {
       vm.running = true;
     }
-    // A VM that keeps running: its exit never resolves.
-    return { exited: Promise.withResolvers<number>().promise };
+    // A VM that keeps running: its exit resolves only when a test ends it.
+    const exit = Promise.withResolvers<number>();
+    if (this.exitAfterBoot) {
+      this.exitOnExec = exit.resolve;
+    }
+    return { exited: exit.promise };
   };
 
   sleep = async (ms: number): Promise<void> => {
@@ -153,9 +183,9 @@ describe('up', () => {
     const [linux] = rig.machines;
     expect(linux).toMatchObject({ kind: 'linux', port: 22, user: 'user' });
     expect(linux?.address).toMatch(/^192\.0\.2\.\d+$/);
-    expect(linux?.hostKeys).toEqual(['ssh-ed25519 AAAAkey1', 'ecdsa-sha2-nistp256 AAAAkey2']);
+    expect(linux?.hostKeys).toEqual(['ssh-ed25519 AAAA11', 'ecdsa-sha2-nistp256 BBBB11']);
     expect(readFileSync(join(stateDir, 'known_hosts'), 'utf8')).toContain(
-      `${linux?.address} ssh-ed25519 AAAAkey1\n`,
+      `${linux?.address} ssh-ed25519 AAAA11\n`,
     );
     expect(await status({ stateDir }, deps)).toEqual(rig);
   });
@@ -190,7 +220,7 @@ describe('up', () => {
   });
 
   test('refuses while a test machine exists, even one this checkout did not start', async () => {
-    mac.vms.set('handspike-rig-macos', { address: '192.0.2.99', running: true });
+    mac.vms.set('handspike-rig-macos', { address: '192.0.2.99', running: true, serial: 99 });
 
     await expect(up({ stateDir }, deps)).rejects.toThrow(/already exists.*rig:down/);
     expect(mac.commandLines().some((line) => line.startsWith('tart clone'))).toBe(false);
@@ -228,7 +258,7 @@ describe('up', () => {
 test('a failed up removes only the VMs it cloned, not one another checkout started meanwhile', async () => {
   mac.beforeClone = (name) => {
     if (name === 'handspike-rig-macos') {
-      mac.vms.set(name, { address: '192.0.2.99', running: true });
+      mac.vms.set(name, { address: '192.0.2.99', running: true, serial: 99 });
     }
   };
 
@@ -247,6 +277,22 @@ test('an unreadable rig.json names rig:down, for up and for status', async () =>
   expect(existsSync(join(stateDir, 'rig.json'))).toBe(false);
 });
 
+test('a VM that dies after booting fails up at once, and nothing keeps polling it', async () => {
+  mac.exitAfterBoot = true;
+  mac.runLog = 'The number of VMs exceeds the system limit\n';
+
+  await expect(up({ only: ['linux'], stateDir }, deps)).rejects.toThrow(/exited with code 1/);
+  const execsAtFailure = mac.commandLines().filter((line) => line.startsWith('tart exec')).length;
+  // The first exec ends the VM; a retry that kept going would poll it for two minutes.
+  expect(execsAtFailure).toBeLessThanOrEqual(2);
+  await Bun.sleep(20);
+
+  expect(mac.commandLines().filter((line) => line.startsWith('tart exec'))).toHaveLength(
+    execsAtFailure,
+  );
+  expect(mac.vms.size).toBe(0);
+});
+
 describe('status', () => {
   test('returns null when there is no rig', async () => {
     expect(await status({ stateDir }, deps)).toBeNull();
@@ -260,7 +306,7 @@ describe('status', () => {
   });
 
   test('throws when test machines run but the state directory records none', async () => {
-    mac.vms.set('handspike-rig-linux', { address: '192.0.2.99', running: true });
+    mac.vms.set('handspike-rig-linux', { address: '192.0.2.99', running: true, serial: 99 });
 
     await expect(status({ stateDir }, deps)).rejects.toThrow(/records no rig.*rig:down/);
   });
@@ -276,11 +322,28 @@ describe('status', () => {
   });
 });
 
+test('status throws when another checkout replaced a test machine at the same address', async () => {
+  await up({ only: ['linux'], stateDir }, deps);
+  const replaced = mac.vms.get('handspike-rig-linux');
+  if (replaced) {
+    replaced.serial = 500;
+  }
+
+  await expect(status({ stateDir }, deps)).rejects.toThrow(/host keys changed.*rig:down/);
+});
+
+test('status throws when a stopped test machine is not in the record', async () => {
+  await up({ only: ['linux'], stateDir }, deps);
+  mac.vms.set('handspike-rig-macos', { address: '192.0.2.98', running: false, serial: 98 });
+
+  await expect(status({ stateDir }, deps)).rejects.toThrow(/does not match/);
+});
+
 describe('down', () => {
   test('removes every test machine and the files the rig wrote, and nothing else', async () => {
     await up({ stateDir }, deps);
-    mac.vms.set('handspike-rig-linux-stray', { address: '192.0.2.98', running: false });
-    mac.vms.set('other-project-vm', { address: '192.0.2.97', running: true });
+    mac.vms.set('handspike-rig-linux-stray', { address: '192.0.2.98', running: false, serial: 98 });
+    mac.vms.set('other-project-vm', { address: '192.0.2.97', running: true, serial: 97 });
     writeFileSync(join(stateDir, 'notes.txt'), 'kept');
 
     const { removed } = await down({ stateDir }, deps);
@@ -294,6 +357,14 @@ describe('down', () => {
     expect(readFileSync(join(stateDir, 'notes.txt'), 'utf8')).toBe('kept');
     expect(existsSync(join(stateDir, 'rig.json'))).toBe(false);
     expect(existsSync(join(stateDir, 'handspike-rig-linux.password'))).toBe(false);
+  });
+
+  test('deletes a test machine that stopped on its own since the listing', async () => {
+    await up({ only: ['linux'], stateDir }, deps);
+    mac.stopFails = true;
+
+    expect(await down({ stateDir }, deps)).toEqual({ removed: ['handspike-rig-linux'] });
+    expect(mac.vms.size).toBe(0);
   });
 
   test('succeeds when there is nothing to remove', async () => {
