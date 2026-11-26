@@ -45,6 +45,18 @@ test('a path outside the home is saved under root/, by its real path, and resolv
   expect(readFileSync(target, 'utf8')).toBe('x');
 });
 
+test('clearing a path the run created never reaches through a link the copy kept', async () => {
+  const { home, outside, backup } = setup();
+  mkdirSync(join(home, 'a/sub'), { recursive: true });
+  expect(await backup.backup('~/a/sub/x')).toBeNull();
+  // During the run, the folder becomes a link to somewhere outside, which holds an x of its own.
+  rmSync(join(home, 'a/sub'), { recursive: true });
+  writeFileSync(join(outside, 'x'), 'precious');
+  symlinkSync(outside, join(home, 'a/sub'));
+  await backup.backup('~/a');
+  expect(readFileSync(join(outside, 'x'), 'utf8')).toBe('precious');
+});
+
 test('a path backed up once keeps what was there before the run', async () => {
   const { home, backup } = setup();
   writeFileSync(join(home, 'f'), 'first');

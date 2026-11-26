@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { redacted, redactText, redactValue } from '../capture/redact.js';
+import { redacted, redactString, redactText, redactValue } from '../capture/redact.js';
 import { createBackup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
 import type { Formula, FormulaContext, Operation, OperationResult } from './formula.js';
@@ -284,7 +284,8 @@ function prepare(
   formula: Formula | undefined,
   secrets: readonly string[],
 ): Prepared {
-  const id = removeValues(op.id, secrets);
+  // An id is recorded unredacted, so it is redacted as text too, whatever built it.
+  const id = redactString(removeValues(op.id, secrets));
   // Before the inputs parse, what capture's redaction removes from them as given is removed.
   const given = redaction(
     id,
@@ -308,6 +309,10 @@ function prepare(
     const prepared = redaction(id, values, formula.describe(removeFromStrings(shown, values)));
     if (id !== op.id) {
       return { ...prepared, failure: 'its id holds a secret value' };
+    }
+    // Only an id that names this formula and its subject, as operation() builds it, is trusted.
+    if (op.id !== `${formula.name}:${formula.subject(inputs)}`) {
+      return { ...prepared, failure: `its id is not ${formula.name}:<its subject>` };
     }
     return { ...prepared, formula, inputs };
   } catch (error) {

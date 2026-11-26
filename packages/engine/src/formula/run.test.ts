@@ -196,6 +196,18 @@ test('an unknown formula and inputs its schema rejects each fail the operation b
   expect(ctx.started).toEqual([]);
 });
 
+test('an id that is not its formula and subject fails, and a credential in it is redacted', async () => {
+  const { formula } = machine();
+  const ctx = context([formula('t.set')]);
+  const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+  const results = await runOperations(ctx, [
+    { id: `t.set:${token}`, formula: 't.set', inputs: { key: 'x', value: 'v' }, requires: [] },
+    op('t.set', 'free'),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
+  expect(JSON.stringify(results)).not.toContain(token);
+});
+
 test('an inputs schema that throws fails only its operation, and independent ones carry on', async () => {
   const { formula } = machine();
   const throwing = z.object({ key: z.string(), value: z.string() }).refine(() => {
