@@ -64,7 +64,12 @@ const RETRY_INTERVAL_MS = 2000;
 export const DEFAULT_STATE_DIR = resolve(import.meta.dirname, '../../../.scratch/test-rig');
 
 function stateDirOf(options: RigOptions): string {
-  return resolve(options.stateDir ?? DEFAULT_STATE_DIR);
+  const stateDir = resolve(options.stateDir ?? DEFAULT_STATE_DIR);
+  // The path goes into an OpenSSH option, where these characters parse differently by version.
+  if (/["\\]/u.test(stateDir)) {
+    throw new RigError(`The state directory ${stateDir} has a double quote or a backslash in it.`);
+  }
+  return stateDir;
 }
 
 /**
@@ -290,6 +295,11 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
     const loginFailure = firstFailure(logins);
     if (loginFailure !== undefined) {
       throw loginFailure;
+    }
+    // A VM that ended after its own login, while another machine's was still pending.
+    const exited = machines.map(({ vm }) => vm.error()).find((each) => each !== undefined);
+    if (exited !== undefined) {
+      throw exited;
     }
     return rig;
   } catch (error) {

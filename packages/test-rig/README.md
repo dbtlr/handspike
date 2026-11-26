@@ -32,7 +32,7 @@ Run these from the repository root.
 - `bun run rig:status`: print how to reach the test machines that run, or `No test rig runs.` when there is none. It exits with status 1 and names `rig:down` when the state and the virtual machines disagree.
 - `bun run rig:down`: stop and remove every test machine and the rig's state.
 
-There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, or while the state directory holds a `rig.json`, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machine has finished starting. When a failed `up` leaves a test machine behind, its error names it and `rig:down`.
+There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, or while the state directory holds a `rig.json`, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machine has finished starting. When a failed `up` leaves a test machine behind, its error names it and `rig:down`; when removing them fails too, the error gives both failures and `rig:down`.
 
 The rig takes no lock. Run one `up` at a time on the Mac: two that overlap can both pass the check, and then they interfere. The slower one may fail, or, with the same state directory, remove the state the other recorded.
 
@@ -89,7 +89,7 @@ type Rig = {
 };
 
 type RigOptions = {
-  stateDir?: string; // defaults to .scratch/test-rig at the repository root
+  stateDir?: string; // defaults to .scratch/test-rig at the repository root; no `"` or `\` in it
 };
 
 type UpOptions = RigOptions & {

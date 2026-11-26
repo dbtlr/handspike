@@ -7,11 +7,12 @@ export function askpassEnv(machine: Machine): Record<string, string> {
 }
 
 /**
- * Quote a value for OpenSSH's own option parser, which splits an unquoted value at spaces and
- * reads a backslash inside double quotes as an escape.
+ * Double-quote a value for OpenSSH's own option parser, which splits an unquoted value at spaces.
+ * OpenSSH versions disagree on escapes inside the quotes, so the rig refuses a state directory
+ * with a double quote or a backslash in its path instead of escaping them.
  */
 function sshQuoted(value: string): string {
-  return `"${value.replaceAll('\\', String.raw`\\`).replaceAll('"', String.raw`\"`)}"`;
+  return `"${value}"`;
 }
 
 /**

@@ -40,8 +40,8 @@ class FakeMac implements Host {
   /** Runs just before a clone, as another checkout's `up` would between this one's checks. */
   beforeClone: ((name: string) => void) | undefined;
   loginSucceeds = true;
-  /** Runs while an SSH login is pending, before it succeeds. */
-  duringLogin: (() => void) | undefined;
+  /** Runs while an SSH login is pending; returning true holds that login back a moment. */
+  duringLogin: ((argv: readonly string[]) => boolean | Promise<boolean>) | undefined;
   /** Ends a VM's `tart run`, by name. */
   exits = new Map<string, (code: number) => void>();
   /** When true, `tart stop` fails as it does for a VM that stopped on its own. */
@@ -55,9 +55,8 @@ class FakeMac implements Host {
   run = async (argv: readonly string[], options: RunOptions = {}): Promise<CommandResult> => {
     this.calls.push({ argv: [...argv], options });
     if (argv[0] === 'ssh') {
-      if (this.duringLogin) {
-        this.duringLogin();
-        // Let the VM watch see the exit before the login reports back.
+      if ((await this.duringLogin?.(argv)) === true) {
+        // Let the VM watch see the exit before this login reports back.
         await Bun.sleep(1);
       }
       return this.loginSucceeds ? ok() : { code: 255, stderr: 'Permission denied', stdout: '' };
@@ -313,6 +312,7 @@ test('a VM that dies while its login is pending fails up, even if the login then
   mac.duringLogin = () => {
     writeFileSync(join(stateDir, 'handspike-rig-linux.log'), 'guest kernel panic\n');
     mac.exits.get('handspike-rig-linux')?.(1);
+    return true;
   };
 
   await expect(up({ only: ['linux'], stateDir }, deps)).rejects.toThrow(
@@ -327,6 +327,30 @@ test('a VM that dies while its login is pending fails up, even if the login then
   expect(logins.length).toBeGreaterThan(0);
   expect(logins.every(({ options }) => options.signal?.aborted === true)).toBe(true);
   expect(mac.vms.size).toBe(0);
+});
+
+test('a VM that dies after its login, while the other login is pending, fails up', async () => {
+  mac.duringLogin = async (argv) => {
+    const macos = mac.vms.get('handspike-rig-macos');
+    if (macos && argv.at(-2)?.endsWith(`@${macos.address}`)) {
+      // By now the Linux login has succeeded; its VM ends while this one is still pending.
+      await Bun.sleep(5);
+      mac.exits.get('handspike-rig-linux')?.(1);
+      return true;
+    }
+    return false;
+  };
+
+  await expect(up({ stateDir }, deps)).rejects.toThrow(/tart run handspike-rig-linux exited/);
+  expect(mac.vms.size).toBe(0);
+});
+
+test('up refuses a state directory with a double quote or a backslash in its path', async () => {
+  await expect(up({ stateDir: join(stateDir, 'a"b') }, deps)).rejects.toThrow(/double quote/);
+  await expect(up({ stateDir: join(stateDir, String.raw`a\b`) }, deps)).rejects.toThrow(
+    /backslash/,
+  );
+  expect(mac.calls).toHaveLength(0);
 });
 
 describe('status', () => {
