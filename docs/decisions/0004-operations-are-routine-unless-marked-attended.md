@@ -14,11 +14,11 @@ A release approves a plan, and Nodes then apply it without anyone watching ([ADR
 
 ## Decision
 
-Approving a release covers everything in its plan. Operations are **routine** by default: they apply in any push, including one the Hub makes because a Node checked in.
+Approving a release covers everything in its plan. Operations are **routine** by default: they apply in any run, including one the Hub starts because a Node checked in.
 
 An operation kind can be marked **attended**. An attended operation runs only in a run that someone started, whether the Agent or the Hub carries it out, never in one the Hub starts because a Node checked in. Until then it is not carried out, the operations that depend on it wait with it, and the Node stays behind for them ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 
-Attended is for lock-out risk: changes to access, firewall, SSH, and privilege. A declaration can also mark a service or a whole Node attended. An operation that needs more privilege than its Node's Agent has is attended too ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
+Attended is for lock-out risk: changes to access, firewall, the tailnet, SSH, and privilege. A declaration can also mark a service or a whole Node attended. An operation that needs more privilege than its Node's Agent has is attended too ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 
 ## Considered options
 

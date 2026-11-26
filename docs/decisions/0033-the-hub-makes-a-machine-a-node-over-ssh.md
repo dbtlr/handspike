@@ -28,10 +28,11 @@ A machine with no Agent is a Satellite ([ADR-0016](0016-a-satellite-has-no-agent
 
 - The rules are the least that let the Agent be effective on that Node.
 - An operation that needs more than the rules allow is attended: it waits until a person authorizes it by supplying the sudo password through a secure channel, as a person does for a harness working on their own machine. The Agent then carries it out with that authorization, for that operation only.
-- The Hub's own access, meaning its account, its key, and the SSH service it logs in through, is outside every Agent's rules, whatever an operator widens. The Hub changes it over SSH and confirms it can still log in before it commits a change ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)).
+- SSH access, meaning accounts, their keys, and the SSH service, is outside every Agent's rules, whatever an operator widens. The Hub changes it over SSH and confirms it can still log in before it commits a change ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)).
+- The Agent may change the tailnet and the firewall within its rules, and both are attended barriers: after each change the Hub logs in again over SSH, and the run stops if it cannot.
 - By default the Agent does not reach into an administrator's account. A fleet whose people work as administrators, as on a laptop, can grant it that account, and that account's sudo then still asks for the person's password.
 
-Each formula states the privilege it needs, and the planner gives each operation to the executor that holds it: the Agent within its rules, the Agent with a person's authorization beyond them, and the Hub over SSH for its own access, for a machine it is making a Node, and for a Satellite.
+Each formula states the privilege it needs, and the planner gives each operation to the executor that holds it: the Agent within its rules, the Agent with a person's authorization beyond them, and the Hub over SSH for SSH access, for a machine it is making a Node, and for a Satellite.
 
 ## Considered options
 

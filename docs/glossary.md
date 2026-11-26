@@ -20,7 +20,7 @@ A machine whose Agent, installed and paired by the Hub, has reported to it. Hand
 _Avoid_: System, host, machine, box
 
 **Satellite**:
-A place the fleet runs things that has no Agent, so the Hub acts on it directly. A hosted platform is a Satellite, and so is a machine with no Agent installed.
+A place the fleet runs things that has no Agent reporting to the Hub, so the Hub acts on it directly. A hosted platform is a Satellite, and so is a machine whose Agent has not reported.
 _Avoid_: Agentless node, target, appliance
 
 **Agent**:
