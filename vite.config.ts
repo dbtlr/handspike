@@ -1,3 +1,4 @@
+import loom from '@loomcli/eslint-plugin';
 import { defineConfig } from 'vite-plus';
 
 // Paths no tool should format or lint: build and test output, package-manager
@@ -99,7 +100,11 @@ export default defineConfig({
     overrides: [
       {
         files: ['apps/handspike/**'],
-        rules: HANDSPIKE_APP_RELAXED,
+        // Loom's author-guidance rules, such as host-bypass, as the plugin's oxlint preset sets
+        // them. The rule set follows the plugin version, which moves with @loomcli/core. The app's
+        // relaxations come last, so one of them can relax a Loom rule.
+        jsPlugins: loom.configs.oxlint.jsPlugins,
+        rules: { ...loom.configs.oxlint.rules, ...HANDSPIKE_APP_RELAXED },
       },
       {
         files: TEST_FILES,

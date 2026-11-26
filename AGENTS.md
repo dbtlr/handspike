@@ -14,6 +14,8 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 
 `loom init` cannot yet install a skill at a repository root. So `skills:loom` lets it write the skills into `apps/handspike/.agents/skills/`, then copies them to `.agents/skills/` at the root, which `.claude/skills/` links to. The `loom-changelog` skill describes the `.changes/` folder of `apps/handspike`.
 
+Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for `apps/handspike`. The plugin requires the exact `@loomcli/core` version it was released with, so a Loom update moves it to the same version as the `@loomcli/*` packages in `apps/handspike/package.json`.
+
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 
 CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. No branch rule requires the check yet, because GitHub's free plan has no branch rules for a private repository. Merge a pull request only when `verify` passes.
