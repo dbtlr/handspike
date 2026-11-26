@@ -7,8 +7,20 @@ import { posix } from 'node:path';
  * runs a formula on a temporary folder with scripted programs.
  *
  * An executor acts as one account, the one whose state the formula manages, with that account's
- * own permissions. Every path is absolute. A formula turns a home-relative `~/` path into an
- * absolute one with `resolvePath`, against that account's home.
+ * own permissions. A formula turns a home-relative `~/` path into an absolute one with
+ * `resolvePath`, against that account's home.
+ *
+ * Every path a method takes goes through `executorPath` first (ADR-0034), which reads only the
+ * path's text: the path must start with `/`, a `..` part rejects, and empty parts and `.` parts
+ * are dropped, so `a//b`, `a/./b`, `a/b/`, and `a/b/.` all name `a/b`. A path that fails the rule
+ * rejects before the method reads or changes anything. What is left goes to the filesystem as
+ * written: a symbolic link on the way to the last part is followed, and each method says whether
+ * it follows one at the last part. A trailing slash never makes a method follow one. Code that
+ * builds a path under another concatenates them, as in `${folder}/${name}`, so the rule sees a
+ * `..` the name brings; a function that normalizes text, such as `path.join`, would apply it.
+ *
+ * Two spellings of one name that differ only in case or in Unicode form are two paths. On a
+ * volume that ignores the difference they reach one entry, and no method treats them as one.
  *
  * A promise rejects when the machine cannot be reached, such as over a lost SSH connection, when
  * a file change fails, such as for want of space or permission, or when a method is used on the
@@ -16,7 +28,7 @@ import { posix } from 'node:path';
  * what the methods resolve.
  */
 export type Executor = {
-  /** The absolute home folder of the account the executor acts as. */
+  /** The home folder of the account the executor acts as, as `executorPath` gives it. */
   home: string;
   /**
    * Runs one program with its arguments, which reach it exactly as given, and no shell interprets
@@ -27,7 +39,8 @@ export type Executor = {
    * start. Cancelling the run ends the program, and the run resolves once the program has ended,
    * with the exit code it ends with, so a program that ignores the request to stop keeps it
    * pending. A non-zero exit is a result, not an error, and so is a program a signal ends: its
-   * code is 128 plus the signal's number.
+   * code is 128 plus the signal's number. `options.cwd` is a path like any other, and one that
+   * fails the path rule rejects before the program starts.
    */
   run(
     program: string,
@@ -35,8 +48,8 @@ export type Executor = {
     options?: RunOptions,
   ): Promise<RunResult | undefined>;
   /**
-   * The file's bytes, following a symbolic link, or null when nothing is at the path. A folder is
-   * an error.
+   * The file's bytes, following a symbolic link, or null when nothing is at the path. Anything
+   * there that is not a file, such as a folder or a FIFO, is an error.
    */
   readFile(path: string): Promise<Uint8Array | null>;
   /**
@@ -47,51 +60,54 @@ export type Executor = {
   stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null>;
   /**
    * The names in a folder, following a symbolic link, sorted, or null when nothing is at the path.
-   * A file is an error.
+   * A file is an error. So is a folder that holds a name that is not valid UTF-8: no string names
+   * that entry, so no method could be given it.
    */
   list(path: string): Promise<string[] | null>;
   /**
    * The path as the filesystem finds it, for naming what is there: every folder on the way that
-   * exists is resolved to its real path, following each link, so a link followed by `..` steps out
-   * of the folder the link points at, and the last part is kept unfollowed, so a link there is
-   * named as the link. The parts below the deepest folder that exists are kept as written; a `..`
-   * among them rejects, since nothing on disk gives it a meaning yet. Resolves without a trailing
-   * slash.
+   * exists is resolved to its real path, following each link, and the last part is kept
+   * unfollowed, so a link there is named as the link. With `options.follow`, a last part that
+   * exists is resolved too, so a link there is named as what it points at. The parts below the
+   * deepest folder that exists are kept as written. A resolved folder is spelled as the volume
+   * stores it, and every other part as it was given.
    */
-  physicalPath(path: string): Promise<string>;
+  physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
   /**
    * Replaces the file atomically: writes a temporary file beside it, sets its mode, and renames it
    * into place. Creates the parent folders. A symbolic link at the path is replaced, not followed.
+   * The root rejects.
    */
   writeFile(path: string, content: string | Uint8Array, mode: number): Promise<void>;
   /**
    * Copies a file or a folder, recursively, keeping symbolic links as links. Creates the parent
    * folders of the target. A file copied onto a file replaces it; anything else at the target
-   * rejects. A target that is the source, or lies inside it, rejects before anything is created,
-   * and so does a source or target whose last part is `.` or `..`.
+   * rejects. A target that is the source, or lies inside it, rejects before anything is created.
    */
   copy(from: string, to: string): Promise<void>;
   /**
    * Renames a file or a folder into place within one folder: the source and the target must be in
    * the same folder, so a formula stages the source beside the target, then moves it in. A move
-   * between folders, or one whose source or target ends in `.` or `..`, rejects before anything is
-   * removed. Whatever is at the target is removed first,
-   * and then the source is renamed, so replacing a folder is not atomic: a formula backs the target
-   * up before it moves anything over it. A missing source rejects and leaves the target. A source
-   * and target that are the same file or folder are left as they are.
+   * between folders rejects before anything is removed, and so does one whose source or target is
+   * the root. Whatever is at the target is removed first, and then the source is renamed, so
+   * replacing a folder is not atomic: a formula backs the target up before it moves anything over
+   * it. A symbolic link at the source is moved as a link, and one at the target is removed, not
+   * what it points at. A missing source rejects and leaves the target. A source and target in one
+   * folder that are the same file or folder are left as they are: the same path, two hard links
+   * to one file, or two spellings of one name on a volume that ignores the difference.
    */
   move(from: string, to: string): Promise<void>;
   /**
    * Deletes a file or a folder, recursively. A symbolic link is removed, not what it points at.
-   * Does nothing when nothing is at the path, as under a file.
+   * Does nothing when nothing is at the path, as under a file. The root rejects.
    */
   remove(path: string): Promise<void>;
 };
 
 export type RunOptions = {
   /**
-   * The working folder, absolute. Absent runs wherever the executor starts programs, so a
-   * program whose result depends on its folder, such as mise, is always given one.
+   * The working folder. Absent runs wherever the executor starts programs, so a program whose
+   * result depends on its folder, such as mise, is always given one.
    */
   cwd?: string | undefined;
   /** Text sent to the program's standard input. */
@@ -116,9 +132,11 @@ export type FileInfo = {
 };
 
 /**
- * Makes a home-relative path, `~` or one starting `~/`, absolute against the executor's home.
- * The result is normalized as text, so a `..` removes the name before it even when that name is a
- * linked folder, as `path.join` does. Other paths pass through.
+ * The path every executor method would act on: a home-relative path, `~` or one starting `~/`,
+ * is made absolute by putting the executor's home and the rest together as text, and the result,
+ * like any other path given, goes through `executorPath` (ADR-0034). So a `..` rejects in a
+ * home-relative path as in an absolute one, and so does a path that is neither, such as `a/b` or
+ * `~user/a`.
  */
 export function resolvePath(executor: Pick<Executor, 'home'>, path: string): string {
   return path === '~'

@@ -7,7 +7,8 @@ import type { Executor } from './executor.js';
 export type Backup = {
   /**
    * Copies what is at `path`, absolute or `~/`, into the backup folder, named by the path on disk
-   * (`Executor.physicalPath`): under `home/` for a path in the home, under `root/` for any other.
+   * (`Executor.physicalPath`): under `home/` for the home and any path in it, under `root/` for
+   * any other. A path that fails the executor's path rule rejects, and records nothing.
    * The backup holds what was there before the run: a path backed up once is never saved again, a
    * path that was absent the first time stays recorded as absent, and backing up a folder never
    * overwrites a file inside it saved earlier, nor copies one recorded as absent. A backup that
