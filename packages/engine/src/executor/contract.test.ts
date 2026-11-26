@@ -319,6 +319,19 @@ describe('the local executor', () => {
     expect(await readText(s.executor, s.at('actual/source/a.txt'))).toBe('a');
   });
 
+  test('a move whose path ends in . or .. is judged by the folder it names', async () => {
+    const s = local();
+    s.file('F/x/y', 'y');
+    s.file('F/keep', 'keep');
+    s.file('F/a/b', 'b');
+    await expect(s.executor.move(s.at('F/x/y'), s.at('F/x/..'))).rejects.toThrow();
+    await expect(s.executor.move(s.at('F/x/.'), s.at('F/x/y'))).rejects.toThrow();
+    await expect(s.executor.move(s.at('F/a/..'), s.at('F/a/b'))).rejects.toThrow();
+    expect(await readText(s.executor, s.at('F/x/y'))).toBe('y');
+    expect(await readText(s.executor, s.at('F/keep'))).toBe('keep');
+    expect(await readText(s.executor, s.at('F/a/b'))).toBe('b');
+  });
+
   test('a copy into a folder inside its source rejects before it creates any folder', async () => {
     const s = local();
     s.file('dir/one.txt', '1');
