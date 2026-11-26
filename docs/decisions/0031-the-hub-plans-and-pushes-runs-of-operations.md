@@ -22,7 +22,7 @@ The Agent never sees the Fleet configuration. It receives operations, which stat
 
 **The planner gives each operation its prerequisites.** A prerequisite names another operation in the same run: linking a workspace, for example, requires the operation that installs mise.
 
-**A run is worked as a queue, and every change of status is reported.** An Agent works one run at a time, in order; a run pushed while another is working waits behind it. Each operation is in one of five statuses.
+**A run is worked as a queue, and every change of status is reported.** An Agent works one run at a time, in order; a run pushed while another is working waits behind it. After a barrier that the Hub verifies, such as a firewall or tailnet change ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)), the Agent starts nothing more in the run until the Hub's check passes and the Hub releases the rest. Each operation is in one of five statuses.
 
 | Status | Meaning |
 |---|---|
@@ -41,9 +41,11 @@ Every status can carry detail. Today that is the output of the programs the form
 
 **Operations run only what was written down beforehand.** Every operation names a formula, and runs only what that formula, or a declared action in the released configuration ([ADR-0008](0008-new-capability-starts-as-configuration.md)), states. No request can hand the Hub a command to run. An Orchestrator that needs one reaches in over SSH itself.
 
-**A Node is behind until its planned changes complete.** When the Hub cannot reach a Node, it records that the Node is behind and keeps no planned run for it. The same holds for operations that failed, were skipped, or wait to be attended: the Node stays behind for them, and the Hub plans them again. When the Agent next checks in, it replays what changed while it was away ([ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md)). The Hub then plans from that fresh state, pushes the run, and records the Node's new state as each operation completes.
+**A Node is behind until its planned changes complete.** When the Hub cannot reach a Node, it records that the Node is behind and keeps no planned run for it. The same holds for operations that failed, were skipped, or wait to be attended: the Node stays behind for them, and the Hub plans them again. When the Agent next checks in, it replays what changed while it was away ([ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md)). The Hub then plans from that fresh state, pushes the run, and records the Node's new state as each operation completes. While a run for a Node is pending or working, a check-in plans nothing new for it. When the run finishes, the Hub compares the Node with the latest released configuration and plans again if they differ, so a release made during the run still reaches the Node.
 
-**An operation is sent only to an Agent that can carry it out.** An Agent reports the formulas it holds ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). When the fleet's formula bundle on the Agent is older than the release, the Hub pushes the bundle before the run. An operation whose formula the Agent still lacks, because the Agent itself is older, is not sent: the Node stays behind, and the plan names the formula it waits on.
+**An operation is sent only to an Agent that can carry it out.** An Agent reports the formulas it holds ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). When the fleet's formula bundle on the Agent is older than the release, the Hub pushes the bundle before the run. An operation whose formula the Agent still lacks, because the Agent itself is older, is not sent, and neither is any operation that depends on it, directly or indirectly. Operations that do not depend on it proceed. The Node stays behind for the ones held back, and the plan names the formula they wait on.
+
+**A run is pinned to the formula bundle it was planned against.** The Agent carries out every operation in a run with that bundle, even when a newer one has arrived, and keeps the bundles its pending runs need. A rollback to an earlier release therefore runs that release's formulas ([ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md)).
 
 ## Considered options
 

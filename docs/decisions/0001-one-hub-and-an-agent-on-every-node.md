@@ -55,5 +55,5 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 - The fleet is eventually consistent: an offline Node converges when it returns.
 - The Hub is an always-on service that other Nodes depend on to change. A Node keeps running unchanged while the Hub is down.
 - Every Agent serves an API the Hub can reach at the Node's identity, and refuses any call that does not carry the Hub's credential.
-- A fleet whose Nodes have no stable identity the Hub can address converges only when each Node checks in.
+- Every Node needs an identity the Hub can address. A Node that checks in but cannot be reached at its identity is planned for and stays behind, because the Hub delivers a run only by calling the Agent's API.
 - Unattended delivery removes the per-apply review both predecessors relied on. [ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md) moves that review to a plan before release.
