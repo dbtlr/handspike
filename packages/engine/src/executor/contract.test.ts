@@ -359,6 +359,21 @@ describe('the local executor', () => {
     expect(await s.executor.stat(s.at('a/copied'))).toBeNull();
   });
 
+  test('a physical path resolves the folders the filesystem finds and keeps the last part unfollowed', async () => {
+    const s = local();
+    const real = realpathSync(s.at(''));
+    s.file('deep/skill/SKILL.md', '');
+    s.file('deep/inner/.keep', '');
+    s.link('a/L', '../deep/inner');
+    expect(await s.executor.physicalPath(s.at('a/L/../skill'))).toBe(`${real}/deep/skill`);
+    expect(await s.executor.physicalPath(s.at('a/L'))).toBe(`${real}/a/L`);
+    expect(await s.executor.physicalPath(s.at('a/L/'))).toBe(`${real}/a/L`);
+    expect(await s.executor.physicalPath(s.at('a/L/none/more'))).toBe(
+      `${real}/deep/inner/none/more`,
+    );
+    await expect(s.executor.physicalPath(s.at('none/../a'))).rejects.toThrow('EINVAL');
+  });
+
   test('a copy into a folder inside its source rejects before it creates any folder', async () => {
     const s = local();
     s.file('dir/one.txt', '1');

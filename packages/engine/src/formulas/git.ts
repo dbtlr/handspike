@@ -37,15 +37,16 @@ function parseOrigins(stdout: string): GitFound['values'] {
 }
 
 /**
- * The account's value of an environment variable, or '' when it is unset. Read with `printenv`,
+ * The account's value of an environment variable, '' when it is set but empty, or undefined when
+ * it is unset: `printenv` exits 0 for a set variable and 1 for an unset one. Read with `printenv`,
  * since a formula reads the account's environment only through the executor.
  */
-async function envValue(ctx: FormulaContext, name: string): Promise<string> {
+async function envValue(ctx: FormulaContext, name: string): Promise<string | undefined> {
   const result = await ctx.executor.run('printenv', [name], { cwd: ctx.executor.home });
   if (result === undefined) {
     throw new Error(`printenv is not installed to read ${name}`);
   }
-  return result.code === 0 ? result.stdout.replace(/\n$/, '') : '';
+  return result.code === 0 ? result.stdout.replace(/\n$/, '') : undefined;
 }
 
 /**
@@ -55,7 +56,7 @@ async function envValue(ctx: FormulaContext, name: string): Promise<string> {
  * the filesystem finds.
  */
 async function xdgConfigFile(ctx: FormulaContext): Promise<string> {
-  const value = await envValue(ctx, 'XDG_CONFIG_HOME');
+  const value = (await envValue(ctx, 'XDG_CONFIG_HOME')) ?? '';
   return value.startsWith('/')
     ? `${value.replace(/\/+$/, '')}/git/config`
     : `${ctx.executor.home}/.config/git/config`;
@@ -66,10 +67,10 @@ async function xdgConfigFile(ctx: FormulaContext): Promise<string> {
  * other key is kept. `--replace-all` writes ~/.gitconfig when it exists, the XDG config file when
  * only that exists, and a new ~/.gitconfig when neither does. Only ~/.gitconfig is a shape it
  * knows to write, and the only file it checks and backs up: a GIT_CONFIG_GLOBAL in the
- * environment, which makes git write another file, a ~/.gitconfig that is a symbolic link or
- * anything else that is not a file, anything at the XDG config file with no ~/.gitconfig, and a
- * value set anywhere but ~/.gitconfig, such as the XDG file or an included file, each fail before
- * anything is applied.
+ * environment, even an empty one, which makes git write another file or none, a ~/.gitconfig
+ * that is a symbolic link or anything else that is not a file, anything at the XDG config file
+ * with no ~/.gitconfig, and a value set anywhere but ~/.gitconfig, such as the XDG file or a file
+ * it includes, which the probe reads with `--includes`, each fail before anything is applied.
  */
 export const gitConfig: Formula<GitInputs, GitFound> = {
   name: 'git.config',
@@ -82,10 +83,13 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
   async probe(ctx, inputs) {
     const { home } = ctx.executor;
     const override = await envValue(ctx, 'GIT_CONFIG_GLOBAL');
-    if (override !== '') {
+    if (override !== undefined) {
       return {
         known: false,
-        reason: `GIT_CONFIG_GLOBAL is ${override}, so git config --global writes that file, and handspike does not yet manage an overridden global config`,
+        reason:
+          override === ''
+            ? 'GIT_CONFIG_GLOBAL is set but empty, so git config --global has no file to write, and handspike does not yet manage an overridden global config'
+            : `GIT_CONFIG_GLOBAL is ${override}, so git config --global writes that file, and handspike does not yet manage an overridden global config`,
         findings: { GIT_CONFIG_GLOBAL: override },
       };
     }
@@ -109,9 +113,10 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
         };
       }
     }
+    // With a scope given, git reads an included file only when told to, and git itself uses it.
     const result = await ctx.executor.run(
       'git',
-      ['config', '--global', '--null', '--show-origin', '--get-all', inputs.key],
+      ['config', '--global', '--includes', '--null', '--show-origin', '--get-all', inputs.key],
       { cwd: home },
     );
     if (result === undefined) {

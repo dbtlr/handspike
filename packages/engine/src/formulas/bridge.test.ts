@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -132,7 +133,9 @@ test('a skill whose folder is reached through a link and .. is backed up from wh
   ]).results;
   expect(result?.status).toBe('completed');
   expect(existsSync(join(outside, 'tree/skill'))).toBe(false);
-  expect(readFileSync(join(dir, 'backups/home/skill/SKILL.md'), 'utf8')).toBe('linked');
+  const saved = join(dir, 'backups/root', realpathSync(outside).slice(1), 'tree/skill');
+  expect(readFileSync(join(saved, 'SKILL.md'), 'utf8')).toBe('linked');
+  expect(existsSync(join(dir, 'backups/home/skill'))).toBe(false);
   expect(readFileSync(join(dir, 'skill/SKILL.md'), 'utf8')).toBe('unrelated');
 });
 

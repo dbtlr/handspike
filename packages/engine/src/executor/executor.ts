@@ -51,6 +51,15 @@ export type Executor = {
    */
   list(path: string): Promise<string[] | null>;
   /**
+   * The path as the filesystem finds it, for naming what is there: every folder on the way that
+   * exists is resolved to its real path, following each link, so a link followed by `..` steps out
+   * of the folder the link points at, and the last part is kept unfollowed, so a link there is
+   * named as the link. The parts below the deepest folder that exists are kept as written; a `..`
+   * among them rejects, since nothing on disk gives it a meaning yet. Resolves without a trailing
+   * slash.
+   */
+  physicalPath(path: string): Promise<string>;
+  /**
    * Replaces the file atomically: writes a temporary file beside it, sets its mode, and renames it
    * into place. Creates the parent folders. A symbolic link at the path is replaced, not followed.
    */

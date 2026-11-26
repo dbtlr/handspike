@@ -113,10 +113,22 @@ function refuseDotEnd(...paths: string[]): void {
 /**
  * The path with its folder resolved by the filesystem and its last part kept, so a link followed
  * by `..` means what the filesystem makes of it. `fs.cp` normalizes the paths it is given as text,
- * so it is given these. The folder must exist.
+ * so it is given these. Below the deepest folder that exists, the parts are kept as written, and a
+ * `..` among them rejects: no folder on disk says where it leads.
  */
 async function physical(path: string): Promise<string> {
-  return join(await realpath(dirname(path)), basename(path));
+  const rest = [basename(path)];
+  let folder = dirname(path);
+  let real = await orNull(() => realpath(folder));
+  while (real === null && folder !== dirname(folder)) {
+    rest.unshift(basename(folder));
+    folder = dirname(folder);
+    real = await orNull(() => realpath(folder));
+  }
+  if (rest.length > 1 && rest.includes('..')) {
+    throw new Error(`EINVAL: ${path} has .. below a folder that does not exist`);
+  }
+  return join(real ?? folder, ...rest);
 }
 
 /**
@@ -145,6 +157,7 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
         throw error;
       }
     },
+    physicalPath: physical,
     writeFile: writeAtomically,
     copy: async (from, to) => {
       refuseDotEnd(from, to);

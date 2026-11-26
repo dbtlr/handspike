@@ -1,4 +1,4 @@
-import { dirname, join, posix } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { resolvePath } from './executor.js';
 import type { Executor } from './executor.js';
@@ -6,13 +6,14 @@ import type { Executor } from './executor.js';
 /** The backup one apply or one run makes of what it replaces or deletes. */
 export type Backup = {
   /**
-   * Copies what is at `path`, absolute or `~/`, into the backup folder: under `home/` for a path
-   * in the home, under `root/` for any other. The backup holds what was there before the run: a
-   * path backed up once is never saved again, a path that was absent the first time stays
-   * recorded as absent, and backing up a folder never overwrites a file inside it saved earlier,
-   * nor copies one recorded as absent. A backup that would put one kind of thing where another was
-   * saved, such as a link where a folder is, rejects. Resolves where it went, as `~/` when it is in
-   * the home, or null when nothing was at the path before the run.
+   * Copies what is at `path`, absolute or `~/`, into the backup folder, named by the path on disk
+   * (`Executor.physicalPath`): under `home/` for a path in the home, under `root/` for any other.
+   * The backup holds what was there before the run: a path backed up once is never saved again, a
+   * path that was absent the first time stays recorded as absent, and backing up a folder never
+   * overwrites a file inside it saved earlier, nor copies one recorded as absent. A backup that
+   * would put one kind of thing where another was saved, such as a link where a folder is, rejects.
+   * Resolves where it went, as `~/` when it is in the home, or null when nothing was at the path
+   * before the run.
    */
   backup(path: string): Promise<string | null>;
 };
@@ -30,12 +31,15 @@ export function createBackup(executor: Executor, backupDir: string): Backup {
 
   return {
     async backup(path) {
-      // Copied from the path as given, since the filesystem follows a link before it applies
-      // `..`; only the backup's own name is worked out from the text.
+      // Copied from the path as given, and named, with the records of what is saved and absent,
+      // by where the filesystem finds it, so two paths that read the same as text but are
+      // different on disk get a backup each.
       const from = resolvePath(executor, path);
-      const named = trimEnd(from);
-      const target = named.startsWith(`${home}/`)
-        ? join(backupDir, 'home', named.slice(home.length + 1))
+      // `.` as the last part names the home folder itself, resolved.
+      const realHome = await executor.physicalPath(`${home}/.`);
+      const named = await executor.physicalPath(from);
+      const target = named.startsWith(`${realHome}/`)
+        ? join(backupDir, 'home', named.slice(realHome.length + 1))
         : join(backupDir, 'root', named.replace(/^\/+/, ''));
       for (let at = target; at !== dirname(at); at = dirname(at)) {
         if (absent.has(at)) {
@@ -60,15 +64,6 @@ export function createBackup(executor: Executor, backupDir: string): Backup {
       return shown(target);
     },
   };
-}
-
-/**
- * The path normalized as text, without a trailing slash, so `~/s/` and `~/s` name one backup.
- * Only a backup's name is worked out this way, never what it copies.
- */
-function trimEnd(path: string): string {
-  const normal = posix.normalize(path);
-  return normal.length > 1 ? normal.replace(/\/+$/, '') : normal;
 }
 
 /**

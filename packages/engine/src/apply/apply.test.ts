@@ -614,7 +614,7 @@ test('a write to a symbolic link loop fails, with the error in its detail', asyn
   expect(result?.detail).toContain('ELOOP');
 });
 
-test('a backup that holds a folder where a link now is fails the operation and touches nothing', async () => {
+test('a file reached through a linked skill folder and the link itself are each backed up by their name on disk', async () => {
   const dir = home();
   mkdirSync(join(dir, 'real'));
   writeFileSync(join(dir, 'real/SKILL.md'), 'original');
@@ -628,11 +628,10 @@ test('a backup that holds a folder where a link now is fails the operation and t
     },
     { kind: 'remove-skill', name: 'skill', dir: '~/skill' },
   ]);
-  expect(results.map((r) => r.status)).toEqual(['done', 'failed']);
-  expect(results[1]?.detail).toContain('~/skill');
-  expect(results[1]?.detail).toContain('the backup already holds a different kind of thing there');
-  expect(lstatSync(join(dir, 'skill')).isSymbolicLink()).toBe(true);
-  expect(readFileSync(join(dir, 'backups/home/skill/SKILL.md'), 'utf8')).toBe('original');
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, 'backups/home/real/SKILL.md'), 'utf8')).toBe('original');
+  expect(lstatSync(join(dir, 'backups/home/skill')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'real/SKILL.md'), 'utf8')).toBe('edited');
 });
 
 test('a skill replaced, then removed by a path with a trailing slash, keeps its first backup', async () => {

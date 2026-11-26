@@ -31,14 +31,18 @@ const xdgFile = (dir: string, env: Env) =>
 
 /**
  * A scripted git with one global config: `values` maps a key to its (origin file, value) pairs.
- * `--replace-all` sets the key to one value in the file git writes: ~/.gitconfig when it exists,
+ * As real git does, a read with `--global` sees a value from any other file, one ~/.gitconfig
+ * includes, only with `--includes`. `--replace-all` sets the key to one value in the file git writes: ~/.gitconfig when it exists,
  * else the XDG config file when that exists, else a new ~/.gitconfig.
  */
 function git(dir: string, values: Record<string, [string, string][]>, env: Env = {}) {
   return (args: readonly string[]): RunResult => {
     const key = args.at(-1) ?? '';
     if (args.includes('--get-all')) {
-      const pairs = values[key] ?? [];
+      const read = new Set([join(dir, '.gitconfig'), xdgFile(dir, env)]);
+      const pairs = (values[key] ?? []).filter(
+        ([origin]) => args.includes('--includes') || read.has(origin),
+      );
       return pairs.length === 0
         ? { code: 1, stdout: '', stderr: '' }
         : {
@@ -117,10 +121,28 @@ test('an unset key is set with --replace-all, after backing up ~/.gitconfig, the
   expect(result?.status).toBe('completed');
   expect(executor.calls).toEqual([
     ['printenv', 'GIT_CONFIG_GLOBAL'],
-    ['git', 'config', '--global', '--null', '--show-origin', '--get-all', 'init.defaultbranch'],
+    [
+      'git',
+      'config',
+      '--global',
+      '--includes',
+      '--null',
+      '--show-origin',
+      '--get-all',
+      'init.defaultbranch',
+    ],
     ['git', 'config', '--global', '--replace-all', 'init.defaultbranch', 'main'],
     ['printenv', 'GIT_CONFIG_GLOBAL'],
-    ['git', 'config', '--global', '--null', '--show-origin', '--get-all', 'init.defaultbranch'],
+    [
+      'git',
+      'config',
+      '--global',
+      '--includes',
+      '--null',
+      '--show-origin',
+      '--get-all',
+      'init.defaultbranch',
+    ],
   ]);
   expect(readFileSync(join(dir, 'backups/home/.gitconfig'), 'utf8')).toContain('name = Example');
   expect(existsSync(join(dir, 'backups/home/.config'))).toBe(false);
@@ -285,6 +307,33 @@ test('a GIT_CONFIG_GLOBAL in the environment is an unknown shape, naming it, bef
   expect(result?.detail).toContain('GIT_CONFIG_GLOBAL');
   expect(result?.detail).toContain(other);
   expect(executor.calls.some((c) => c[0] === 'git')).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a GIT_CONFIG_GLOBAL that is set but empty is an unknown shape, before anything is applied', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
+    gitConfigGlobal: '',
+  });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('GIT_CONFIG_GLOBAL is set but empty');
+  expect(executor.calls.some((c) => c[0] === 'git')).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a value set in a file ~/.gitconfig includes is an unknown shape, naming the file, and nothing is changed', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '[include]\n\tpath = included\n');
+  const included = join(dir, 'included');
+  const { executor, results } = run(dir, { 'alias.st': [[included, 'status']] }, [
+    set('alias.st', 'status'),
+  ]);
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(included);
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
   expect(existsSync(join(dir, 'backups'))).toBe(false);
 });
 
