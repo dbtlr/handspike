@@ -1,3 +1,11 @@
+import {
+  accessModes,
+  harnessNames,
+  lifecycles,
+  operatingSystems,
+} from '@handspike/engine/fleet/schema.js';
+import { joined } from '@handspike/engine/fleet/view.js';
+import type { HostRow } from '@handspike/engine/fleet/view.js';
 import { Command } from '@loomcli/core';
 import { records } from '@loomcli/plugins/records';
 import { table } from '@loomcli/plugins/table';
@@ -6,9 +14,6 @@ import { oneOf } from '@loomcli/validators';
 import { addHost } from '../actions/host-add.js';
 import { listHosts } from '../actions/host-list.js';
 import { showHost } from '../actions/host-show.js';
-import { accessModes, harnessNames, lifecycles, operatingSystems } from '../fleet/schema.js';
-import { joined } from '../fleet/view.js';
-import type { HostRow } from '../fleet/view.js';
 
 export const list = new Command('list', { description: 'List every host in the fleet.' })
   .alias('ls')

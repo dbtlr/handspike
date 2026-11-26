@@ -1,10 +1,10 @@
+import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
+import { providerIds } from '@handspike/engine/providers/index.js';
 import { Command } from '@loomcli/core';
 import { table } from '@loomcli/plugins/table';
 import { oneOf } from '@loomcli/validators';
 
 import { captureHost } from '../actions/capture.js';
-import type { CaptureOutcome } from '../capture/types.js';
-import { providerIds } from '../providers/index.js';
 
 export const captureCommand = new Command('capture', {
   description: 'Observe a host, read-only, and record it in state/<host>/.',

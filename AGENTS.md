@@ -22,8 +22,8 @@ CI runs `bun run verify` on every pull request and every push to `main`, as the 
 
 ## Layout
 
-- `apps/`: the programs. `apps/handspike` is the command-line tool handspike starts from.
-- `packages/`: code the programs share.
+- `apps/`: the programs. `apps/handspike` is the CLI, the command-line tool handspike starts from. `apps/hub` is the Hub and `apps/agent` is the Agent.
+- `packages/`: code the programs share. `packages/engine` holds the operations, providers, capture, apply, planners, and layers copied from `hq`, and the programs import its modules by path, such as `@handspike/engine/fleet/repo.js`. `packages/api` is where the request and response schemas of the Hub's and the Agent's HTTP APIs go, with a typed client; until the services exist it holds only the path every endpoint sits under.
 - `extensions/`: extensions, one npm package each.
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override.
 - `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` extends it for the TypeScript outside `apps/`, `packages/`, and `extensions/`.

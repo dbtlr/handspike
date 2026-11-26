@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied into `apps/handspike`. That code enforces them, so they are `accepted`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so they are `accepted`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 extend the design and bind the same way as 0001 to 0016.
 
 | Status | How it binds |
 |---|---|
@@ -57,7 +57,7 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 
 The two kinds of record bind different work.
 
-- A **restated record** (0017 to 0029) describes a rule the copied code in `apps/handspike` follows today. It binds every change made to that code now.
+- A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
 - A **founding record** (0001 to 0016, and 0031 to 0033) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
@@ -68,7 +68,7 @@ Each restated record that conflicts with a founding record names it in a `Gives 
 
 ## Where `hq`'s records went
 
-The code in `apps/handspike` came from `hq` with `hq`'s 17 records. Each one is restated here, partly restated, or replaced by a founding record.
+The copied code came from `hq` with `hq`'s 17 records. Each one is restated here, partly restated, or replaced by a founding record.
 
 | `hq` record | Disposition |
 |---|---|
@@ -90,11 +90,11 @@ The code in `apps/handspike` came from `hq` with `hq`'s 17 records. Each one is 
 | 0016: workspaces are T3 Code projects | Restated as [0026](0026-declared-workspaces-are-t3-code-projects.md). |
 | 0017: repo skills are marked and removed | Restated as [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md). |
 
-Comments and messages in `apps/handspike` cite these handspike numbers, not `hq`'s.
+Comments and messages in the copied code cite these handspike numbers, not `hq`'s.
 
 ## Where the copied code differs from these records
 
-The code in `apps/handspike` still behaves as `hq` did in these places. Each record below is `proposed`, so the difference is a warning, not an error, until the code is rebuilt to the record. The last row names behavior no record covers.
+The copied code still behaves as `hq` did in these places. Each record below is `proposed`, so the difference is a warning, not an error, until the code is rebuilt to the record. The last row names behavior no record covers.
 
 | Record | What the copied code does instead |
 |---|---|

@@ -1,12 +1,12 @@
+import type { OperationResult } from '@handspike/engine/apply/ops.js';
+import { visibilities } from '@handspike/engine/plan/schemas.js';
+import type { StepResult } from '@handspike/engine/workspace/run.js';
 import { Command } from '@loomcli/core';
 import { table } from '@loomcli/plugins/table';
 import { oneOf } from '@loomcli/validators';
 
 import { addWorkspace } from '../actions/workspace-add.js';
 import { listTemplates, newWorkspace, workspaceQuestions } from '../actions/workspace-new.js';
-import type { OperationResult } from '../apply/ops.js';
-import { visibilities } from '../plan/schemas.js';
-import type { StepResult } from '../workspace/run.js';
 
 /** The answers both `new` and `questions` take, so `questions` describes exactly what `new` would do. */
 const answers = {

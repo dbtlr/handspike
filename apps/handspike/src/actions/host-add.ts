@@ -1,9 +1,9 @@
+import { readIdentity, writeIdentity } from '@handspike/engine/fleet/identity.js';
+import { loadFleet, locateRepo, writeHost } from '@handspike/engine/fleet/repo.js';
+import { hostSchema } from '@handspike/engine/fleet/schema.js';
 import type { ActionHandler } from '@loomcli/core';
 
 import type { add } from '../commands/host.js';
-import { readIdentity, writeIdentity } from '../fleet/identity.js';
-import { loadFleet, locateRepo, writeHost } from '../fleet/repo.js';
-import { hostSchema } from '../fleet/schema.js';
 
 export const addHost: ActionHandler<typeof add> = async ({ args, host, options, out }) => {
   const fleet = await loadFleet(locateRepo(options.repo, host.cwd));

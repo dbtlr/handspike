@@ -4,7 +4,7 @@ title: "ADR-0030 - Tests run on Vitest, on the Bun runtime"
 description: "Every package runs its tests with Vitest through vite-plus, and runs Vitest on the Bun runtime with `bun --bun vp test`, so tests exercise the runtime handspike ships on, `bun:` modules included."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0030 - Tests run on Vitest, on the Bun runtime
 
@@ -29,3 +29,7 @@ The `--bun` flag makes Bun run `vp` and Vitest's workers in place of Node.js, so
 - vite-plus supports Bun as a package manager, not as the runtime for `vp`. A vite-plus or Vitest upgrade can break tests on Bun without notice upstream. `bun run verify` is the alarm. Switching Vitest's pool between `forks` and `threads` is the first thing to try.
 - Every package has a `src/runtime.test.ts` that fails when its `test` script runs Vitest on Node.js, so dropping `bun --bun` fails `bun run verify`. The one in `packages/placeholder` also opens a `bun:sqlite` database, so an upgrade that stops resolving `bun:` modules fails it too.
 - Bun-only matchers, such as `toStartWith` and `toEndWith`, are not available.
+
+## Changelog
+
+- 2026-11-26: Addendum. `packages/placeholder` was removed when the repository split into the Hub, the Agent, and the CLI. The `bun:sqlite` check moved to `src/runtime.test.ts` in `apps/hub`, whose stores are SQLite. Every other package's runtime test checks only that it runs on Bun.

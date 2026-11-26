@@ -1,31 +1,31 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { ActionHandler } from '@loomcli/core';
-import { confirm } from '@loomcli/prompts';
-
-import { describe, mergeOperations } from '../apply/ops.js';
-import type { Operation, OperationResult } from '../apply/ops.js';
-import { applyOperations, backupDirFor } from '../apply/run.js';
-import { capture, captureContext } from '../capture/run.js';
-import type { addCommand } from '../commands/workspace.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { targetHost } from '../fleet/target.js';
-import { compose } from '../layers/compose.js';
-import { captureScope } from '../layers/root.js';
-import { document, workspacesSchema } from '../plan/schemas.js';
-import { workspacesPlanner } from '../plan/workspaces.js';
-import { workspaces } from '../providers/workspaces.js';
-import { checkWorkspaceName } from '../workspace/answers.js';
-import { declareWorkspace, declaredEntry } from '../workspace/entry.js';
-import { ghLogin, ghProtocol, repoExists } from '../workspace/github.js';
+import { describe, mergeOperations } from '@handspike/engine/apply/ops.js';
+import type { Operation, OperationResult } from '@handspike/engine/apply/ops.js';
+import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { targetHost } from '@handspike/engine/fleet/target.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { captureScope } from '@handspike/engine/layers/root.js';
+import { document, workspacesSchema } from '@handspike/engine/plan/schemas.js';
+import { workspacesPlanner } from '@handspike/engine/plan/workspaces.js';
+import { workspaces } from '@handspike/engine/providers/workspaces.js';
+import { checkWorkspaceName } from '@handspike/engine/workspace/answers.js';
+import { declareWorkspace, declaredEntry } from '@handspike/engine/workspace/entry.js';
+import { ghLogin, ghProtocol, repoExists } from '@handspike/engine/workspace/github.js';
 import {
   githubUrl,
   parseGithubRepo,
   resolveOwners,
   sameRepo,
   workspaceName,
-} from '../workspace/owners.js';
+} from '@handspike/engine/workspace/owners.js';
+import type { ActionHandler } from '@loomcli/core';
+import { confirm } from '@loomcli/prompts';
+
+import type { addCommand } from '../commands/workspace.js';
 
 /**
  * Adds a workspace from an existing GitHub repo (ADR-0025): declares it in base, then runs the

@@ -1,9 +1,9 @@
+import { readIdentity } from '@handspike/engine/fleet/identity.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { hostRow } from '@handspike/engine/fleet/view.js';
 import type { ActionHandler } from '@loomcli/core';
 
 import type { list } from '../commands/host.js';
-import { readIdentity } from '../fleet/identity.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { hostRow } from '../fleet/view.js';
 
 export const listHosts: ActionHandler<typeof list> = async ({ host, options, out }) => {
   const fleet = await loadFleet(locateRepo(options.repo, host.cwd));

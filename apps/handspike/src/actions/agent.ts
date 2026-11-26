@@ -1,12 +1,12 @@
+import type { Operation } from '@handspike/engine/apply/ops.js';
+import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { hostSchema } from '@handspike/engine/fleet/schema.js';
+import { providers } from '@handspike/engine/providers/index.js';
+import { stableJson } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
 
-import type { Operation } from '../apply/ops.js';
-import { applyOperations, backupDirFor } from '../apply/run.js';
-import { capture, captureContext } from '../capture/run.js';
 import type { apply as applyCommand, capture as captureCommand } from '../commands/agent.js';
-import { hostSchema } from '../fleet/schema.js';
-import { providers } from '../providers/index.js';
-import { stableJson } from '../state/store.js';
 
 export const agentCapture: ActionHandler<typeof captureCommand> = async ({
   args,

@@ -1,0 +1,21 @@
+{
+  "name": "@handspike/agent",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "handspike-agent": "dist/main.js"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "loom build --target node && loom build --out dist/handspike-agent",
+    "test": "bun --bun vp test"
+  },
+  "dependencies": {
+    "@loomcli/core": "0.20.0",
+    "@loomcli/plugins": "0.20.0"
+  },
+  "devDependencies": {
+    "@loomcli/loom": "0.20.0",
+    "@loomcli/testing": "0.20.0"
+  }
+}

@@ -1,17 +1,17 @@
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
+import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
+import { targetHost } from '@handspike/engine/fleet/target.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { appDeclaration } from '@handspike/engine/plan/apps.js';
+import type { App } from '@handspike/engine/plan/apps.js';
+import { appsSchema, document } from '@handspike/engine/plan/schemas.js';
+import { observed } from '@handspike/engine/plan/types.js';
+import { apps } from '@handspike/engine/providers/apps.js';
+import { readCapture } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
 
-import { capture, captureContext } from '../capture/run.js';
-import type { CaptureOutcome } from '../capture/types.js';
 import type { appsCommand } from '../commands/apps.js';
-import { loadFleet, locateRepo } from '../fleet/repo.js';
-import { targetHost } from '../fleet/target.js';
-import { compose } from '../layers/compose.js';
-import { appDeclaration } from '../plan/apps.js';
-import type { App } from '../plan/apps.js';
-import { appsSchema, document } from '../plan/schemas.js';
-import { observed } from '../plan/types.js';
-import { apps } from '../providers/apps.js';
-import { readCapture } from '../state/store.js';
 
 export const listApps: ActionHandler<typeof appsCommand> = async ({
   args,
