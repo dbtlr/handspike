@@ -14,7 +14,7 @@ import {
   stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
@@ -97,6 +97,20 @@ async function writeAtomically(
 }
 
 /**
+ * Rejects a path whose last part is `.` or `..`: its folder is not the one `dirname` gives, so the
+ * checks that compare folders would judge the wrong one. Paths go to the filesystem as written, so
+ * a link followed by `..` means what the filesystem makes of it, as in every other method.
+ */
+function refuseDotEnd(...paths: string[]): void {
+  for (const path of paths) {
+    const last = path.replace(/\/+$/, '').split('/').at(-1);
+    if (last === '.' || last === '..') {
+      throw new Error(`EINVAL: ${path} ends in . or ..`);
+    }
+  }
+}
+
+/**
  * The file methods over node:fs; `run` starts programs, which differs by where the executor runs.
  */
 export function createLocalExecutor(home: string, run: Executor['run']): Executor {
@@ -123,9 +137,8 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
       }
     },
     writeFile: writeAtomically,
-    copy: async (rawFrom, rawTo) => {
-      // Judged by the paths they name, so a `.` or `..` cannot hide where they are.
-      const [from, to] = [resolve(rawFrom), resolve(rawTo)];
+    copy: async (from, to) => {
+      refuseDotEnd(from, to);
       if (await isAtOrInside(to, await lstat(from))) {
         throw new Error(`EINVAL: ${to} is ${from} or lies inside it`);
       }
@@ -136,9 +149,8 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
       await mkdir(dirname(to), { recursive: true });
       await cp(from, to, { recursive: true, verbatimSymlinks: true });
     },
-    move: async (rawFrom, rawTo) => {
-      // Judged by the paths they name, so a `.` or `..` cannot make two folders look like one.
-      const [from, to] = [resolve(rawFrom), resolve(rawTo)];
+    move: async (from, to) => {
+      refuseDotEnd(from, to);
       // A missing source rejects here, before the target is removed.
       const source = await lstat(from);
       const target = await orNull(() => lstat(to));

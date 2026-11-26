@@ -332,6 +332,22 @@ describe('the local executor', () => {
     expect(await readText(s.executor, s.at('F/a/b'))).toBe('b');
   });
 
+  test('a move or copy through a link and then .. acts on what the filesystem names', async () => {
+    const s = local();
+    s.file('a/x', 'a-x');
+    s.file('a/y', 'precious');
+    s.file('deep/x', 'deep-x');
+    s.file('deep/y', 'deep-y');
+    s.file('deep/inner/.keep', '');
+    s.link('a/L', '../deep/inner');
+    await s.executor.copy(s.at('a/L/../x'), s.at('a/L/../y'));
+    expect(await readText(s.executor, s.at('deep/y'))).toBe('deep-x');
+    expect(await readText(s.executor, s.at('a/y'))).toBe('precious');
+    await s.executor.move(s.at('a/L/../x'), s.at('a/L/../moved'));
+    expect(await s.executor.list(s.at('deep'))).toEqual(['inner', 'moved', 'y']);
+    expect(await s.executor.list(s.at('a'))).toEqual(['L', 'x', 'y']);
+  });
+
   test('a copy into a folder inside its source rejects before it creates any folder', async () => {
     const s = local();
     s.file('dir/one.txt', '1');

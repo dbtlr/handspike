@@ -220,6 +220,23 @@ test('settings merge sets declared keys and keeps every other key, in JSON and T
   expect(existsSync(join(dir, 'backups/.claude/settings.json'))).toBe(true);
 });
 
+test('install-skill on a path through a link and then .. never removes the folder its text names', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'a/Sk'), { recursive: true });
+  mkdirSync(join(dir, 'deep/inner'), { recursive: true });
+  writeFileSync(join(dir, 'a/Sk/precious.md'), 'precious');
+  symlinkSync('../deep/inner', join(dir, 'a/L'));
+  await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'Sk',
+      dir: `${dir}/a/L/../Sk`,
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+  ]);
+  expect(readFileSync(join(dir, 'a/Sk/precious.md'), 'utf8')).toBe('precious');
+});
+
 test('install-skill replaces the folder with the repo copy and backs up the old one', async () => {
   const dir = home();
   mkdirSync(join(dir, '.claude/skills/deploy'), { recursive: true });

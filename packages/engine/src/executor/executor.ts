@@ -58,13 +58,15 @@ export type Executor = {
   /**
    * Copies a file or a folder, recursively, keeping symbolic links as links. Creates the parent
    * folders of the target. A file copied onto a file replaces it; anything else at the target
-   * rejects. A target that is the source, or lies inside it, rejects before anything is created.
+   * rejects. A target that is the source, or lies inside it, rejects before anything is created,
+   * and so does a source or target whose last part is `.` or `..`.
    */
   copy(from: string, to: string): Promise<void>;
   /**
    * Renames a file or a folder into place within one folder: the source and the target must be in
    * the same folder, so a formula stages the source beside the target, then moves it in. A move
-   * between folders rejects before anything is removed. Whatever is at the target is removed first,
+   * between folders, or one whose source or target ends in `.` or `..`, rejects before anything is
+   * removed. Whatever is at the target is removed first,
    * and then the source is renamed, so replacing a folder is not atomic: a formula backs the target
    * up before it moves anything over it. A missing source rejects and leaves the target. A source
    * and target that are the same file or folder are left as they are.

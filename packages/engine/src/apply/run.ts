@@ -107,9 +107,10 @@ const backedUp = new WeakMap<ApplyContext, Set<string>>();
 
 /**
  * Copies a file or folder to the backup folder, keeping its home-relative path, and returns where,
- * home-relative. The backup holds what was there before the apply: a path that is, or lies in, one
- * backed up already in this apply is not copied again, and a folder holding paths backed up
- * already gets everything else under it, leaving those earlier backups as they are. A path whose
+ * home-relative. A path that is, or lies in, one backed up already in this apply is not copied
+ * again, and a folder holding paths backed up already gets everything else under it, leaving those
+ * earlier backups as they are, so each backed-up path holds what was there before the apply. A
+ * file the apply created inside a folder that a later operation backs up is copied with it. A path whose
  * backup already holds a different kind of thing, such as a folder where a link now is, rejects.
  */
 async function backUp(ctx: ApplyContext, path: string): Promise<string> {
