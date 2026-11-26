@@ -1,3 +1,5 @@
+import { stableJson } from '../state/store.js';
+
 /**
  * The operations an agent performs on its own host. The controller derives them from a plan and
  * sends them as JSON; the agent runs them in `operationOrder` and reports each result. This is
@@ -111,7 +113,8 @@ export function operationKey(op: Operation): string {
   if (op.kind === 'git-config') {
     return op.kind;
   }
-  return op.kind in batched ? op.kind : JSON.stringify(op);
+  // stableJson, so two copies of one operation whose keys arrive in another order are the same work.
+  return op.kind in batched ? op.kind : stableJson(op);
 }
 
 /** Combines operations that are the same work, merging the lists of batched kinds, then orders them. */

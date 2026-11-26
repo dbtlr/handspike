@@ -275,7 +275,9 @@ test('a repo skill replaces a skills CLI copy of the same name, removed once bef
     ['harness.codex', 'install', 'install-skill'],
   ]);
   expect(
-    mergeOperations(changes.flatMap((c) => (c.op ? [c.op] : []))).map((op) => op.kind),
+    mergeOperations(changes.flatMap((c) => (c.op?.kind === undefined ? [] : [c.op]))).map(
+      (op) => op.kind,
+    ),
   ).toEqual(['skills-remove', 'install-skill', 'install-skill']);
 });
 

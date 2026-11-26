@@ -1,0 +1,200 @@
+import { isDeepStrictEqual } from 'node:util';
+
+import { z } from 'zod';
+
+import { redactString } from '../capture/redact.js';
+import type { Executor } from '../executor/executor.js';
+
+/**
+ * One typed change to a Node: the desired state of one thing, and the formula that reaches it
+ * (ADR-0031, ADR-0032). The planner builds it with `operation`, so its id is always the formula's
+ * name and the thing it names.
+ */
+export type Operation = {
+  /** `<formula>:<subject>`, such as `brew.formula:jq`. Unique in a run, and stable across runs. */
+  id: string;
+  /** The name of the formula that carries it out. */
+  formula: string;
+  /**
+   * The whole desired state of the thing, as JSON values in the shape the formula's `inputs`
+   * schema reads: not only the part that differs, because it is also what the thing is later
+   * checked against. Home paths are written `~/`, so one thing has one id on every Node.
+   */
+  inputs: unknown;
+  /**
+   * The ids of the operations in the same run that must complete first. A planner names every
+   * operation the thing depends on. `combineOperations` drops each id no planner produced whose
+   * owning planner reported it already true or was not selected, and throws on any other, so a
+   * misspelled prerequisite never opens its gate. `runOperations` fails an operation that still
+   * requires an id the run does not hold.
+   */
+  requires: readonly string[];
+};
+
+/**
+ * The shape of an operation that arrives from elsewhere, such as an Agent's request, checked
+ * before it runs. Its inputs are checked later, by its formula's own schema.
+ */
+export const operationSchema = z.object({
+  id: z.string(),
+  formula: z.string(),
+  inputs: z.unknown(),
+  requires: z.array(z.string()),
+});
+
+/**
+ * What a formula needs to be carried out (ADR-0032). The planner compares it with what the Agent may
+ * do, and gives the operation to the Agent, to a person, or to the Hub over SSH.
+ *
+ * - `user`: the account the Agent manages, with no sudo.
+ * - `sudo`: a root action, within the Agent's declared sudo scope or authorized by a person. How
+ *   the planner compares it with a Node's sudo rules is HSPK-45's design.
+ * - `ssh-access`: changes SSH access, which includes accounts, their keys, and sudo rules; only the
+ *   Hub carries it out, over SSH.
+ */
+export type Privilege = 'user' | 'sudo' | 'ssh-access';
+
+/**
+ * What the probe found. A formula never guesses (ADR-0032): when the machine is in a shape it does
+ * not recognize, it says so, with everything it found, and the operation fails without applying.
+ */
+export type Probed<Found> =
+  | { known: true; found: Found }
+  | { known: false; reason: string; findings: unknown };
+
+/**
+ * How `apply` went: a program that fails fails the operation, and nothing more of it runs. For
+ * `applyMany`, each item's verify decides instead. `detail` says what ran and what it printed.
+ */
+export type Applied = { ok: true; detail: string } | { ok: false; detail: string };
+
+/** What a formula is handed while it probes and applies. */
+export type FormulaContext = {
+  executor: Executor;
+  /**
+   * Copies a file or folder that apply is about to replace or delete into this run's backup folder,
+   * keeping its path: under `home/` in the backup folder for a path in the home, and under `root/`
+   * for any other. `path` is absolute or `~/`. The backup holds what was there before the run: a
+   * path backed up once is never saved again in the run, a path that was absent the first time
+   * stays recorded as absent, and backing up a folder never overwrites a file inside it that was
+   * saved earlier. A backup that would put one kind of thing where another was saved, such as a
+   * link where a folder is, rejects. Resolves where it went, as `~/` when it is in the home, or
+   * null when nothing was at the path before the run. It is the same backup apply makes.
+   */
+  backup(path: string): Promise<string | null>;
+  /**
+   * Shares one expensive read, such as `brew info`, between probes. `runOperations` forgets
+   * every memo after every apply, including one that fails or throws, so a verify or a later probe
+   * never reads what was there before. A key starts with the provider's name, such as `brew:info`, so
+   * the formulas of one provider share it and no other provider's collide with it, and names the
+   * folder a read ran in when it depends on one.
+   */
+  memo<T>(key: string, read: () => Promise<T>): Promise<T>;
+};
+
+/**
+ * Everything handspike knows about reaching one kind of desired state (ADR-0032). `runOperations`
+ * carries an operation out in five parts:
+ *
+ * 1. Inputs: parse the operation's inputs with `inputs`. Inputs that do not parse fail it.
+ * 2. Probe: `probe` reads the current state and the facts the formula depends on. It reads live
+ *    values, unredacted, since redaction happens only when results leave `runOperations`.
+ *    `check` is handed the executor's home, so it compares live values with the inputs after
+ *    making their `~/` paths absolute.
+ * 3. Check: `check` compares what was found with the inputs. When it holds, the operation completes
+ *    with nothing changed.
+ * 4. Apply: `apply` runs fixed programs, chosen from what was found, through the executor.
+ * 5. Verify: `runOperations` probes again and checks again. A check that still fails fails the
+ *    operation.
+ *
+ * A provider supplies the formulas its planner's operations name, and states the configuration it
+ * reads.
+ */
+export type Formula<Inputs = unknown, Found = unknown> = {
+  /** Unique among the formulas an Agent holds: `<provider>.<thing>`, such as `brew.formula`. */
+  name: string;
+  /** Raised whenever what the formula does changes, so the Hub sends it only to Agents that hold it. */
+  version: number;
+  privilege: Privilege;
+  /**
+   * The schema of the desired state the operation carries. Its input and output are the same
+   * type, and parsing inputs it has already parsed gives them back unchanged, so the inputs a
+   * planner builds are the inputs `runOperations` reads. `operation` checks this.
+   */
+  inputs: z.ZodType<Inputs, Inputs>;
+  /** The thing these inputs name, unique for this formula: a package name, a file path, a key. */
+  subject(inputs: Inputs): string;
+  /**
+   * One line for the operator, such as `brew install jq`. `runOperations` hands it the inputs
+   * already redacted as structure, so a secret in them never reaches the line.
+   */
+  describe(inputs: Inputs): string;
+  /**
+   * The inputs with every secret value in them replaced, for a formula whose inputs name a secret
+   * as data rather than as a key, such as a git key `github.token` with its value. Absent,
+   * `runOperations` redacts the inputs by key, as capture does (ADR-0028).
+   */
+  redact?(inputs: Inputs): Inputs;
+  probe(ctx: FormulaContext, inputs: Inputs): Promise<Probed<Found>>;
+  /**
+   * True when the desired state already holds. Pure: it reads only what the probe found, and the
+   * executor's home to make the inputs' `~/` paths absolute.
+   */
+  check(inputs: Inputs, found: Found, home: string): boolean;
+  apply(ctx: FormulaContext, inputs: Inputs, found: Found): Promise<Applied>;
+  /**
+   * Applies several of this formula's operations together, in as few program calls as their
+   * changes allow, such as one `brew install a b` and one `brew upgrade c`. Each item probed and
+   * failed its check on its own. `runOperations` then verifies each item on its own, and the
+   * verify alone decides each one's status, even when `applyMany` reports a failure or throws, so one
+   * bad item fails only itself; the detail is shared.
+   * Absent applies them one at a time.
+   */
+  applyMany?(
+    ctx: FormulaContext,
+    items: readonly { inputs: Inputs; found: Found }[],
+  ): Promise<Applied>;
+};
+
+/**
+ * Builds an operation for a formula. It parses the inputs first, so the operation carries them as
+ * `runOperations` will read them and its id comes from their canonical form. Throws, because the
+ * planner that built them is wrong, on inputs the schema rejects, on a schema whose second parse
+ * changes them, and on a subject that capture's redaction would change, since an id is recorded
+ * unredacted.
+ */
+export function operation<Inputs, Found>(
+  formula: Formula<Inputs, Found>,
+  inputs: Inputs,
+  requires: readonly string[] = [],
+): Operation {
+  const parsed = formula.inputs.parse(inputs);
+  if (!isDeepStrictEqual(formula.inputs.parse(parsed), parsed)) {
+    throw new Error(`${formula.name}: its inputs change when parsed again`);
+  }
+  const subject = formula.subject(parsed);
+  if (redactString(subject) !== subject) {
+    throw new Error(`${formula.name}: the subject of an operation carries a secret`);
+  }
+  return {
+    id: `${formula.name}:${subject}`,
+    formula: formula.name,
+    inputs: parsed,
+    requires,
+  };
+}
+
+/**
+ * Where one operation ended (ADR-0031). `completed`: the desired state holds, whether anything was
+ * changed or it was found already true. `failed`: it could not be reached, or the run could not
+ * carry it out as planned. `skipped`: it was not tried, because an operation it requires did not
+ * complete.
+ */
+export type OperationResult = {
+  id: string;
+  /** The formula's one-line description of it. Redacted. */
+  operation: string;
+  status: 'completed' | 'failed' | 'skipped';
+  /** What ran and what the probe found, or why it failed or was skipped. Redacted (ADR-0028). */
+  detail: string;
+};

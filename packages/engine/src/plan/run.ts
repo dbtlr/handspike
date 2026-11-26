@@ -1,0 +1,69 @@
+import { mergeOperations, operationKey, operationOrder } from '../apply/ops.js';
+import type { Operation as HqOperation } from '../apply/ops.js';
+import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
+import { combineOperations } from '../formula/run.js';
+import { hqOperation } from '../formulas/bridge.js';
+import { planners } from './index.js';
+import type { Change } from './types.js';
+
+/** Where each ported formula runs in hq's operation order: where the operation it replaces ran. */
+const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
+  'files.file': 'write-file',
+  'git.config': 'git-config',
+};
+
+/**
+ * The run for the changes the selected planners made (ADR-0031). hq's old operations merge as
+ * `mergeOperations` merged them and are each bridged as an `hq.operation`; a formula's operation
+ * takes the place in hq's `operationOrder` of the operation it replaces. Within one place, the
+ * operations keep the order of the changes. `combineOperations` then joins equal operations and
+ * drops requirements on what a planner reported already true (`satisfied`) or what a planner
+ * left out of `selected`, by provider id, owns; none selected means every planner was.
+ */
+export function planRun(
+  changes: readonly Change[],
+  selected: readonly string[] = [],
+  satisfied: ReadonlySet<string> = new Set(),
+): Operation[] {
+  const placed: { place: number; position: number; op: Operation }[] = [];
+  const hq: { position: number; op: HqOperation }[] = [];
+  changes.forEach(({ op }, position) => {
+    if (op === undefined) {
+      return;
+    }
+    if (op.kind !== undefined) {
+      hq.push({ position, op });
+      return;
+    }
+    const kind = placeOf[op.formula];
+    if (kind === undefined) {
+      throw new Error(`${op.formula} has no place in the order of a run yet`);
+    }
+    placed.push({ place: operationOrder.indexOf(kind), position, op });
+  });
+  const firstAt = new Map<string, number>();
+  for (const { position, op } of hq) {
+    if (!firstAt.has(operationKey(op))) {
+      firstAt.set(operationKey(op), position);
+    }
+  }
+  for (const op of mergeOperations(hq.map((h) => h.op))) {
+    placed.push({
+      place: operationOrder.indexOf(op.kind),
+      position: firstAt.get(operationKey(op)) ?? 0,
+      op: operation(hqOperation, op),
+    });
+  }
+  const ordered = placed.toSorted((a, b) => a.place - b.place || a.position - b.position);
+  const unselected = new Set(
+    planners
+      .filter((p) => selected.length > 0 && !selected.includes(p.provider))
+      .flatMap((p) => p.formulas ?? []),
+  );
+  return combineOperations(
+    ordered.map((p) => p.op),
+    satisfied,
+    unselected,
+  );
+}

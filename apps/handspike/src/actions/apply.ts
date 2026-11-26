@@ -1,13 +1,14 @@
-import { describe, mergeOperations } from '@handspike/engine/apply/ops.js';
-import type { Operation } from '@handspike/engine/apply/ops.js';
-import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
+import { backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
 import { targetHost } from '@handspike/engine/fleet/target.js';
+import { describeOperation, runOperations } from '@handspike/engine/formula/run.js';
+import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { compose } from '@handspike/engine/layers/compose.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
 import { plan } from '@handspike/engine/plan/index.js';
+import { planRun } from '@handspike/engine/plan/run.js';
 import { providers } from '@handspike/engine/providers/index.js';
 import { writeCapture } from '@handspike/engine/state/store.js';
 import type { ActionHandler } from '@loomcli/core';
@@ -70,9 +71,9 @@ export const applyHost: ActionHandler<typeof applyCommand> = async (context) => 
     applicable.map(({ file: _f, op: _o, ...row }) => row),
     planTable,
   );
-  const ops = mergeOperations(applicable.map((c) => c.op as Operation));
+  const ops = planRun(applicable, options.only);
   await out.info(
-    `This runs, in order:\n${ops.map((op, i) => `${i + 1}. ${describe(op)}`).join('\n')}`,
+    `This runs, in order:\n${ops.map((op, i) => `${i + 1}. ${describeOperation(builtInFormulas, op)}`).join('\n')}`,
   );
   const go = await confirm(context, {
     message: `Apply ${ops.length} operations to ${target.host.name}?`,
@@ -84,11 +85,13 @@ export const applyHost: ActionHandler<typeof applyCommand> = async (context) => 
     return out.results([]);
   }
 
-  const results = await applyOperations(
+  const results = await runOperations(
     {
       executor: localExecutor(host, signal),
+      formulas: builtInFormulas,
       backupDir: backupDirFor(host.home, new Date()),
-      starting: (op) => out.info(`→ ${describe(op)}`),
+      secrets: [],
+      starting: (_id, description) => out.info(`→ ${description}`),
     },
     ops,
   );
@@ -102,7 +105,10 @@ export const applyHost: ActionHandler<typeof applyCommand> = async (context) => 
       : `${remaining} changes still pending; run handspike plan to see them. State recaptured.`,
   );
   const failed = results.filter((r) => r.status === 'failed').length;
+  const skipped = results.filter((r) => r.status === 'skipped').length;
   if (failed > 0) {
-    out.fatal(`${failed} operations failed; see the table for why. The others were applied.`);
+    out.fatal(
+      `${failed} operations failed${skipped > 0 ? `, and ${skipped} that need them were skipped` : ''}; see the table for why. The others completed.`,
+    );
   }
 };

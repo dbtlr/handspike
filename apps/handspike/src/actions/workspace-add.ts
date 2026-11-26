@@ -1,15 +1,17 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { describe, mergeOperations } from '@handspike/engine/apply/ops.js';
-import type { Operation, OperationResult } from '@handspike/engine/apply/ops.js';
-import { applyOperations, backupDirFor } from '@handspike/engine/apply/run.js';
+import { backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
 import { targetHost } from '@handspike/engine/fleet/target.js';
+import type { OperationResult } from '@handspike/engine/formula/formula.js';
+import { describeOperation, runOperations } from '@handspike/engine/formula/run.js';
+import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { compose } from '@handspike/engine/layers/compose.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
+import { planRun } from '@handspike/engine/plan/run.js';
 import { document, workspacesSchema } from '@handspike/engine/plan/schemas.js';
 import { workspacesPlanner } from '@handspike/engine/plan/workspaces.js';
 import { workspaces } from '@handspike/engine/providers/workspaces.js';
@@ -108,10 +110,9 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
     { ...composed, data: { ...composed.data, workspaces: { root, repos: planned } } },
     observations,
   );
-  const ops = mergeOperations(
-    changes
-      .filter((c) => c.item === shown || c.item.startsWith(`${shown} (`))
-      .flatMap((c): Operation[] => (c.op === undefined ? [] : [c.op])),
+  const ops = planRun(
+    changes.filter((c) => c.item === shown || c.item.startsWith(`${shown} (`)),
+    [workspacesPlanner.provider],
   );
   if (!declaring && ops.length === 0) {
     await out.info(`${shown} is already added.`);
@@ -119,7 +120,8 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   }
 
   const declare = `declare ${name} in layers/base/workspaces.yaml with remote ${remote}${trust ? '' : ', untrusted'}`;
-  const lines = [...(declaring ? [declare] : []), ...ops.map(describe)].map(
+  const described = ops.map((op) => describeOperation(builtInFormulas, op));
+  const lines = [...(declaring ? [declare] : []), ...described].map(
     (line, i) => `${i + 1}. ${line}`,
   );
   await out.info(`Adding ${full} as ${shown}. This runs, in order:\n${lines.join('\n')}`);
@@ -141,23 +143,26 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   const results: OperationResult[] = [];
   if (declaring) {
     await declareWorkspace(fleet.repo, name, remote, { branch: options.branch, trust });
-    results.push({ operation: declare, status: 'done', detail: '' });
+    results.push({ id: `declare:${name}`, operation: declare, status: 'completed', detail: '' });
   }
   results.push(
-    ...(await applyOperations(
+    ...(await runOperations(
       {
         executor: localExecutor(host, signal),
+        formulas: builtInFormulas,
         backupDir: backupDirFor(host.home, new Date()),
-        starting: (op) => out.info(`→ ${describe(op)}`),
+        secrets: [],
+        starting: (_id, description) => out.info(`→ ${description}`),
       },
       ops,
     )),
   );
   await out.results(results);
   const failed = results.filter((r) => r.status === 'failed').length;
+  const skipped = results.filter((r) => r.status === 'skipped').length;
   if (failed > 0) {
     return out.fatal(
-      `${failed} steps failed; see the table for why. Fix the cause and run the same command again; it continues from there.`,
+      `${failed} operations failed${skipped > 0 ? `, and ${skipped} that need them were skipped` : ''}; see the table for why. Fix the cause and run the same command again; it continues from there.`,
     );
   }
   await out.success(

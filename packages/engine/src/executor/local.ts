@@ -14,7 +14,7 @@ import {
   stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
@@ -111,6 +111,27 @@ function refuseDotEnd(...paths: string[]): void {
 }
 
 /**
+ * The path with its folder resolved by the filesystem and its last part kept, so a link followed
+ * by `..` means what the filesystem makes of it. `fs.cp` normalizes the paths it is given as text,
+ * so it is given these. Below the deepest folder that exists, the parts are kept as written, and a
+ * `..` among them rejects: no folder on disk says where it leads.
+ */
+async function physical(path: string): Promise<string> {
+  const rest = [basename(path)];
+  let folder = dirname(path);
+  let real = await orNull(() => realpath(folder));
+  while (real === null && folder !== dirname(folder)) {
+    rest.unshift(basename(folder));
+    folder = dirname(folder);
+    real = await orNull(() => realpath(folder));
+  }
+  if (rest.length > 1 && rest.includes('..')) {
+    throw new Error(`EINVAL: ${path} has .. below a folder that does not exist`);
+  }
+  return join(real ?? folder, ...rest);
+}
+
+/**
  * The file methods over node:fs; `run` starts programs, which differs by where the executor runs.
  */
 export function createLocalExecutor(home: string, run: Executor['run']): Executor {
@@ -136,6 +157,7 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
         throw error;
       }
     },
+    physicalPath: physical,
     writeFile: writeAtomically,
     copy: async (from, to) => {
       refuseDotEnd(from, to);
@@ -147,7 +169,10 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
         throw new Error(`EEXIST: ${to} already exists`);
       }
       await mkdir(dirname(to), { recursive: true });
-      await cp(from, to, { recursive: true, verbatimSymlinks: true });
+      await cp(await physical(from), await physical(to), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
     },
     move: async (from, to) => {
       refuseDotEnd(from, to);

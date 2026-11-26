@@ -1,0 +1,418 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
+
+import { redacted } from '../capture/redact.js';
+import type { RunResult } from '../executor/executor.js';
+import { scriptedExecutor } from '../executor/scripted.js';
+import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
+import { runOperations } from '../formula/run.js';
+import { gitConfig } from './git.js';
+import { builtInFormulas } from './index.js';
+
+const home = () => mkdtempSync(join(tmpdir(), 'handspike-git-'));
+
+/** Where the fake reads the environment: the XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL it gives. */
+type Env = { xdgConfigHome?: string; gitConfigGlobal?: string };
+
+/**
+ * The XDG config file, as git 2.56 finds it: under an absolute XDG_CONFIG_HOME, under ~/.config
+ * when the variable is unset or empty, and none at all when it is relative.
+ */
+const xdgFile = (dir: string, env: Env): string | null => {
+  const value = env.xdgConfigHome ?? '';
+  if (value === '') {
+    return join(dir, '.config/git/config');
+  }
+  return value.startsWith('/') ? join(value, 'git/config') : null;
+};
+
+/**
+ * A scripted git with one global config: `values` maps a key to its (origin file, value) pairs.
+ * As real git does, a read with `--global` sees a value from any other file, one ~/.gitconfig
+ * includes, only with `--includes`. `--replace-all` sets the key to one value in the file git writes: ~/.gitconfig when it exists,
+ * else the XDG config file when that exists, else a new ~/.gitconfig.
+ */
+function git(dir: string, values: Record<string, [string, string][]>, env: Env = {}) {
+  return (args: readonly string[]): RunResult => {
+    const key = args.at(-1) ?? '';
+    if (args.includes('--get-all')) {
+      const xdg = xdgFile(dir, env);
+      const read = new Set([join(dir, '.gitconfig'), ...(xdg === null ? [] : [xdg])]);
+      const pairs = (values[key] ?? []).filter(
+        ([origin]) => args.includes('--includes') || read.has(origin),
+      );
+      return pairs.length === 0
+        ? { code: 1, stdout: '', stderr: '' }
+        : {
+            code: 0,
+            stdout: pairs.map(([origin, value]) => `file:${origin}\0${value}\0`).join(''),
+            stderr: '',
+          };
+    }
+    if (args.includes('--replace-all')) {
+      const [k, v] = args.slice(-2) as [string, string];
+      const gitconfig = join(dir, '.gitconfig');
+      const written =
+        !existsSync(gitconfig) && xdgFile(dir, env) !== null && existsSync(xdgFile(dir, env) ?? '')
+          ? (xdgFile(dir, env) ?? gitconfig)
+          : gitconfig;
+      if (!existsSync(written)) {
+        writeFileSync(written, '');
+      }
+      values[k] = [[written, v]];
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 129, stdout: '', stderr: 'usage' };
+  };
+}
+
+/** A scripted `printenv` that knows only XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL. */
+const printenv =
+  (env: Env) =>
+  (args: readonly string[]): RunResult => {
+    const value = { XDG_CONFIG_HOME: env.xdgConfigHome, GIT_CONFIG_GLOBAL: env.gitConfigGlobal }[
+      args[0] as 'XDG_CONFIG_HOME' | 'GIT_CONFIG_GLOBAL'
+    ];
+    return value === undefined
+      ? { code: 1, stdout: '', stderr: '' }
+      : { code: 0, stdout: `${value}\n`, stderr: '' };
+  };
+
+function run(
+  dir: string,
+  values: Record<string, [string, string][]>,
+  ops: Operation[],
+  env: Env = {},
+) {
+  const executor = scriptedExecutor(dir, { git: git(dir, values, env), printenv: printenv(env) });
+  return {
+    executor,
+    results: runOperations(
+      {
+        executor,
+        formulas: builtInFormulas,
+        backupDir: join(dir, 'backups'),
+        secrets: [],
+        starting: async () => {},
+      },
+      ops,
+    ),
+  };
+}
+
+const set = (key: string, value: string) => operation(gitConfig, { key, value });
+
+test('git.config is a user formula named for the key', () => {
+  const op = set('init.defaultbranch', 'main');
+  expect(op.id).toBe('git.config:init.defaultbranch');
+  expect(gitConfig.describe({ key: 'init.defaultbranch', value: 'main' })).toBe(
+    'git config --global init.defaultbranch',
+  );
+  expect([gitConfig.privilege, gitConfig.version]).toEqual(['user', 1]);
+});
+
+test('an unset key is set with --replace-all, after backing up ~/.gitconfig, the file git writes', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '[user]\n\tname = Example\n');
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
+  const { executor, results } = run(dir, {}, [set('init.defaultbranch', 'main')]);
+  const [result] = await results;
+  expect(result?.status).toBe('completed');
+  expect(executor.calls).toEqual([
+    ['printenv', 'GIT_CONFIG_GLOBAL'],
+    [
+      'git',
+      'config',
+      '--global',
+      '--includes',
+      '--null',
+      '--show-origin',
+      '--get-all',
+      'init.defaultbranch',
+    ],
+    ['git', 'config', '--global', '--replace-all', 'init.defaultbranch', 'main'],
+    ['printenv', 'GIT_CONFIG_GLOBAL'],
+    [
+      'git',
+      'config',
+      '--global',
+      '--includes',
+      '--null',
+      '--show-origin',
+      '--get-all',
+      'init.defaultbranch',
+    ],
+  ]);
+  expect(readFileSync(join(dir, 'backups/home/.gitconfig'), 'utf8')).toContain('name = Example');
+  expect(existsSync(join(dir, 'backups/home/.config'))).toBe(false);
+});
+
+test('one value equal to the input completes with nothing run; one different value is replaced', async () => {
+  const dir = home();
+  const gitconfig = join(dir, '.gitconfig');
+  const { executor, results } = run(
+    dir,
+    { 'alias.st': [[gitconfig, 'status']], 'init.defaultbranch': [[gitconfig, 'master']] },
+    [set('alias.st', 'status'), set('init.defaultbranch', 'main')],
+  );
+  expect((await results).map((r) => [r.status, r.detail.startsWith('already')])).toEqual([
+    ['completed', true],
+    ['completed', false],
+  ]);
+  expect(executor.calls.filter((c) => c.includes('--replace-all'))).toEqual([
+    ['git', 'config', '--global', '--replace-all', 'init.defaultbranch', 'main'],
+  ]);
+});
+
+test('several values, even one equal to the input, are replaced by one', async () => {
+  const dir = home();
+  const gitconfig = join(dir, '.gitconfig');
+  const values: Record<string, [string, string][]> = {
+    'url.x.insteadof': [
+      [gitconfig, 'a'],
+      [gitconfig, 'b'],
+    ],
+  };
+  const [result] = await run(dir, values, [set('url.x.insteadof', 'a')]).results;
+  expect(result?.status).toBe('completed');
+  expect(values['url.x.insteadof']).toEqual([[gitconfig, 'a']]);
+});
+
+test('a value set in the XDG config file is an unknown shape, and nothing is changed', async () => {
+  const dir = home();
+  const xdg = join(dir, '.config/git/config');
+  const { executor, results } = run(dir, { 'alias.st': [[xdg, 'st']] }, [
+    set('alias.st', 'status'),
+  ]);
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(xdg);
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+});
+
+test('a ~/.gitconfig that is a symbolic link is an unknown shape, and nothing is written', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'dotfiles/git'), { recursive: true });
+  writeFileSync(join(dir, 'dotfiles/gitconfig'), '[user]\n\tname = Example\n');
+  symlinkSync('dotfiles/gitconfig', join(dir, '.gitconfig'));
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')]);
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('symlink');
+  expect(result?.detail).toContain('dotfiles/gitconfig');
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(readFileSync(join(dir, 'dotfiles/gitconfig'), 'utf8')).toBe('[user]\n\tname = Example\n');
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a linked XDG config file beside a regular ~/.gitconfig, which git writes, is left alone', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  mkdirSync(join(dir, 'dotfiles'));
+  writeFileSync(join(dir, 'dotfiles/git-config'), '[core]\n');
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  symlinkSync('../../dotfiles/git-config', join(dir, '.config/git/config'));
+  const [result] = await run(dir, {}, [set('alias.st', 'status')]).results;
+  expect(result?.status).toBe('completed');
+  expect(readFileSync(join(dir, 'dotfiles/git-config'), 'utf8')).toBe('[core]\n');
+  expect(existsSync(join(dir, 'backups/home/.config'))).toBe(false);
+  expect(existsSync(join(dir, 'backups/home/dotfiles'))).toBe(false);
+});
+
+test('with no ~/.gitconfig, an XDG config file that is a symbolic link is an unknown shape', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'dotfiles'));
+  writeFileSync(join(dir, 'dotfiles/git-config'), '[core]\n');
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  symlinkSync('../../dotfiles/git-config', join(dir, '.config/git/config'));
+  const linked = run(dir, {}, [set('alias.st', 'status')]);
+  expect((await linked.results)[0]?.status).toBe('failed');
+  expect(linked.executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(readFileSync(join(dir, 'dotfiles/git-config'), 'utf8')).toBe('[core]\n');
+});
+
+test('with no ~/.gitconfig and an XDG config file, git would write the XDG file: an unknown shape, before applying', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')]);
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(join(dir, '.config/git/config'));
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(false);
+
+  const moved = home();
+  const xdgConfigHome = join(moved, 'xdg');
+  mkdirSync(join(xdgConfigHome, 'git'), { recursive: true });
+  writeFileSync(join(xdgConfigHome, 'git/config'), '[core]\n');
+  const elsewhere = run(moved, {}, [set('alias.st', 'status')], { xdgConfigHome });
+  const [refused] = await elsewhere.results;
+  expect(refused?.status).toBe('failed');
+  expect(refused?.detail).toContain(join(xdgConfigHome, 'git/config'));
+  expect(elsewhere.executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+});
+
+test('while XDG_CONFIG_HOME is set, ~/.config/git/config is not the XDG file git reads', async () => {
+  const dir = home();
+  const xdgConfigHome = join(dir, 'xdg');
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
+  const [result] = await run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome }).results;
+  expect(result?.status).toBe('completed');
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(true);
+});
+
+test('an XDG_CONFIG_HOME of a linked folder and .. is judged by what the filesystem finds there', async () => {
+  const dir = home();
+  const outside = home();
+  mkdirSync(join(outside, 'sub'));
+  mkdirSync(join(outside, 'git'));
+  writeFileSync(join(outside, 'real-config'), '[core]\n');
+  symlinkSync(join(outside, 'real-config'), join(outside, 'git/config'));
+  symlinkSync(join(outside, 'sub'), join(dir, 'link'));
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
+    xdgConfigHome: `${dir}/link/..`,
+  });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(`${dir}/link/../git/config`);
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(readFileSync(join(outside, 'real-config'), 'utf8')).toBe('[core]\n');
+});
+
+test('a relative XDG_CONFIG_HOME means no XDG file, as git 2.56 reads it, so ~/.gitconfig is written', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
+  const { results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome: 'xdg' });
+  const [result] = await results;
+  expect(result?.status).toBe('completed');
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(true);
+  expect(readFileSync(join(dir, '.config/git/config'), 'utf8')).toBe('[core]\n');
+});
+
+test('an empty XDG_CONFIG_HOME is unset, so ~/.config/git/config is the XDG file', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome: '' });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(join(dir, '.config/git/config'));
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+});
+
+test('a GIT_CONFIG_GLOBAL in the environment is an unknown shape, naming it, before anything is applied', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  const other = join(dir, 'elsewhere.gitconfig');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
+    gitConfigGlobal: other,
+  });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('GIT_CONFIG_GLOBAL');
+  expect(result?.detail).toContain(other);
+  expect(executor.calls.some((c) => c[0] === 'git')).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a GIT_CONFIG_GLOBAL that is set but empty is an unknown shape, before anything is applied', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
+    gitConfigGlobal: '',
+  });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('GIT_CONFIG_GLOBAL is set but empty');
+  expect(executor.calls.some((c) => c[0] === 'git')).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a value set in a file ~/.gitconfig includes is an unknown shape, naming the file, and nothing is changed', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '[include]\n\tpath = included\n');
+  const included = join(dir, 'included');
+  const { executor, results } = run(dir, { 'alias.st': [[included, 'status']] }, [
+    set('alias.st', 'status'),
+  ]);
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(included);
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a git that fails to read or write fails the operation with its error', async () => {
+  const dir = home();
+  const executor = scriptedExecutor(dir, {
+    printenv: printenv({}),
+    git: (args) =>
+      args.includes('--get-all')
+        ? { code: 1, stdout: '', stderr: '' }
+        : { code: 4, stdout: '', stderr: 'error: could not lock config file' },
+  });
+  const [result] = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'b'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [set('alias.st', 'status')],
+  );
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('could not lock config file');
+  const unreadable = scriptedExecutor(dir, {
+    printenv: printenv({}),
+    git: () => ({ code: 3, stdout: '', stderr: 'fatal: bad config line 1' }),
+  });
+  const [bad] = await runOperations(
+    {
+      executor: unreadable,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'b'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [set('alias.st', 'status')],
+  );
+  expect(bad?.status).toBe('failed');
+  expect(bad?.detail).toContain('bad config line 1');
+});
+
+test('the value of a token-named key is redacted, in the inputs and in what the probe found', async () => {
+  const token = 'tok-1234567890-abcdef';
+  const old = 'old-token-0987654321';
+  expect(gitConfig.redact?.({ key: 'github.token', value: token })).toEqual({
+    key: 'github.token',
+    value: redacted(token),
+  });
+  expect(gitConfig.redact?.({ key: 'alias.st', value: 'status' })).toEqual({
+    key: 'alias.st',
+    value: 'status',
+  });
+  const dir = home();
+  const xdg = join(dir, '.config/git/config');
+  const [result] = await run(dir, { 'github.token': [[xdg, old]] }, [set('github.token', token)])
+    .results;
+  expect(result?.status).toBe('failed');
+  expect(JSON.stringify(result)).not.toContain(old);
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect(result?.detail).toContain(redacted(old));
+});
