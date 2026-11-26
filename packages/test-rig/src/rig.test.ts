@@ -23,7 +23,7 @@ const ok = (stdout = ''): CommandResult => ({ code: 0, stderr: '', stdout });
 const fail = (stderr: string): CommandResult => ({ code: 1, stderr, stdout: '' });
 
 /** A VM in the fake's table. `serial` stands for the host keys each clone generates. */
-type FakeVm = { running: boolean; address: string; serial: number };
+type FakeVm = { running: boolean; address: string; serial: number; keysOverride?: string };
 
 function hostKeyFiles(serial: number): string {
   return `ssh-ed25519 AAAA${serial} root@guest\necdsa-sha2-nistp256 BBBB${serial} root@guest\n`;
@@ -109,7 +109,7 @@ class FakeMac implements Host {
           return fail('VM is not running');
         }
         const readsHostKeys = args.at(-1)?.includes('ssh_host_') && args[1] === 'sh';
-        return ok(readsHostKeys ? hostKeyFiles(vm.serial) : '');
+        return ok(readsHostKeys ? (vm.keysOverride ?? hostKeyFiles(vm.serial)) : '');
       }
       case 'stop': {
         const vm = vmNamed(rest[0]);
@@ -301,12 +301,31 @@ test('a VM that dies after booting fails up at once, and nothing keeps polling i
     execsAtFailure,
   );
   expect(mac.vms.size).toBe(0);
+  // Every Tart command that waits on the VM carries the signal that its exit aborts.
+  const waits = mac.calls.filter(
+    ({ argv }) => argv[1] === 'exec' || (argv[1] === 'ip' && argv.includes('--wait')),
+  );
+  expect(waits.length).toBeGreaterThan(0);
+  expect(waits.every(({ options }) => options.signal?.aborted === true)).toBe(true);
 });
 
 test('a VM that dies while its login is pending fails up, even if the login then succeeds', async () => {
-  mac.duringLogin = () => mac.exits.get('handspike-rig-linux')?.(1);
+  mac.duringLogin = () => {
+    writeFileSync(join(stateDir, 'handspike-rig-linux.log'), 'guest kernel panic\n');
+    mac.exits.get('handspike-rig-linux')?.(1);
+  };
 
-  await expect(up({ only: ['linux'], stateDir }, deps)).rejects.toThrow(/exited with code 1/);
+  await expect(up({ only: ['linux'], stateDir }, deps)).rejects.toThrow(
+    /exited with code 1: guest kernel panic/,
+  );
+  // Every command that waits on the VM, setup and the login included, carries its signal.
+  const waits = mac.calls.filter(({ argv }) => argv[1] === 'exec' || argv[0] === 'ssh');
+  expect(waits.some(({ argv }) => argv.includes('-i'))).toBe(true);
+  expect(waits.every(({ options }) => options.signal !== undefined)).toBe(true);
+  // The login's signal is the VM's own, so its exit kills a login still in flight.
+  const logins = waits.filter(({ argv }) => argv[0] === 'ssh');
+  expect(logins.length).toBeGreaterThan(0);
+  expect(logins.every(({ options }) => options.signal?.aborted === true)).toBe(true);
   expect(mac.vms.size).toBe(0);
 });
 
@@ -347,6 +366,19 @@ test('status throws when another checkout replaced a test machine at the same ad
   }
 
   await expect(status({ stateDir }, deps)).rejects.toThrow(/host keys changed.*rig:down/);
+});
+
+test('status throws when a test machine has a host key more or fewer than the record', async () => {
+  await up({ only: ['linux'], stateDir }, deps);
+  const vm = mac.vms.get('handspike-rig-linux');
+  if (!vm) {
+    throw new Error('the fake has no linux VM');
+  }
+
+  vm.keysOverride = `${hostKeyFiles(vm.serial)}ssh-rsa CCCC1 root@guest\n`;
+  await expect(status({ stateDir }, deps)).rejects.toThrow(/host keys changed/);
+  vm.keysOverride = `ssh-ed25519 AAAA${vm.serial} root@guest\n`;
+  await expect(status({ stateDir }, deps)).rejects.toThrow(/host keys changed/);
 });
 
 test('status throws when a stopped test machine is not in the record', async () => {
