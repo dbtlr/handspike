@@ -1,43 +1,40 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
-import { commandEnv } from '../capture/run.js';
 import type { RunResult } from '../capture/types.js';
+import { commandEnv } from '../executor/env.js';
+import { scriptedExecutor } from '../executor/scripted.js';
+import type { ScriptedProgram } from '../executor/scripted.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { mergeOperations } from './ops.js';
 import { applyOperations } from './run.js';
 import type { ApplyContext } from './run.js';
 
-type Programs = Record<string, (args: readonly string[], input?: string) => RunResult>;
-
-function context(home: string, programs: Programs = {}): ApplyContext & { calls: string[][] } {
-  const calls: string[][] = [];
+function context(
+  home: string,
+  programs: Record<string, ScriptedProgram> = {},
+): ApplyContext & { calls: string[][] } {
+  const executor = scriptedExecutor(home, programs);
   return {
-    calls,
-    host: {
-      name: 'box',
-      os: 'darwin',
-      roles: [],
-      access: 'admin',
-      lifecycle: 'long-lived',
-      harnesses: [],
-      tags: [],
-    },
-    home,
-    env: {},
+    calls: executor.calls,
+    executor,
     backupDir: join(home, 'backups'),
     starting: async () => {},
-    run: async (command, args, options) => {
-      calls.push([command, ...args]);
-      return programs[command]?.(args, options?.input);
-    },
-    workspaceRoot: '~/workspaces',
-    files: [],
-    memo: (_key, read) => read(),
   };
 }
 
@@ -124,7 +121,7 @@ test('a failed adopt says the app was left alone, and later operations still run
 test('a brew tap passes its url after the name', async () => {
   const seen: (readonly string[])[] = [];
   const ctx = context(home());
-  ctx.run = async (command, args) => {
+  ctx.executor.run = async (command, args) => {
     seen.push([command, ...args]);
     return ok;
   };
@@ -153,7 +150,7 @@ test('a failure reports the error line, not the rollback after it', async () => 
 test('skills add runs the managed CLI through mise with telemetry off', async () => {
   const seen: { args: readonly string[]; env?: Record<string, string> | undefined }[] = [];
   const ctx = context(home());
-  ctx.run = async (command, args, options) => {
+  ctx.executor.run = async (command, args, options) => {
     seen.push({ args: [command, ...args], env: options?.env });
     return ok;
   };
@@ -221,6 +218,23 @@ test('settings merge sets declared keys and keeps every other key, in JSON and T
   expect(toml).toContain('model = "gpt"');
   expect(toml).toContain('mode = "a"');
   expect(existsSync(join(dir, 'backups/.claude/settings.json'))).toBe(true);
+});
+
+test('install-skill on a path through a link and then .. never removes the folder its text names', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'a/Sk'), { recursive: true });
+  mkdirSync(join(dir, 'deep/inner'), { recursive: true });
+  writeFileSync(join(dir, 'a/Sk/precious.md'), 'precious');
+  symlinkSync('../deep/inner', join(dir, 'a/L'));
+  await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'Sk',
+      dir: `${dir}/a/L/../Sk`,
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+  ]);
+  expect(readFileSync(join(dir, 'a/Sk/precious.md'), 'utf8')).toBe('precious');
 });
 
 test('install-skill replaces the folder with the repo copy and backs up the old one', async () => {
@@ -409,4 +423,244 @@ test('a workspace is added to T3 Code with its own CLI, titled by its name', asy
   ]);
   expect(results.map((r) => r.status)).toEqual(['done']);
   expect(ctx.calls).toEqual([[t3, 'project', 'add', join(dir, 'code/api'), '--title', 'api']]);
+});
+
+test('write-file and merge-settings keep the mode of the file they replace', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'secret'), 'old');
+  chmodSync(join(dir, 'secret'), 0o600);
+  writeFileSync(join(dir, 's.json'), '{}');
+  chmodSync(join(dir, 's.json'), 0o600);
+  const results = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/secret', content: 'new', expectSha256: sha256('old') },
+    { kind: 'merge-settings', path: '~/s.json', format: 'json', set: [{ key: ['a'], value: 1 }] },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(statSync(join(dir, 'secret')).mode & 0o777).toBe(0o600);
+  expect(statSync(join(dir, 's.json')).mode & 0o777).toBe(0o600);
+});
+
+test('a file replaced through a link keeps the mode of the file the link points at', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'real'));
+  writeFileSync(join(dir, 'real/secret'), 'old');
+  chmodSync(join(dir, 'real/secret'), 0o600);
+  writeFileSync(join(dir, 'real/s.json'), '{"token":"x"}');
+  chmodSync(join(dir, 'real/s.json'), 0o600);
+  symlinkSync('real/secret', join(dir, 'secret'));
+  mkdirSync(join(dir, 'links'));
+  symlinkSync('../real/s.json', join(dir, 'links/s.json'));
+  const results = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/secret', content: 'new', expectSha256: sha256('old') },
+    {
+      kind: 'merge-settings',
+      path: '~/links/s.json',
+      format: 'json',
+      set: [{ key: ['a'], value: 1 }],
+    },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  for (const path of ['secret', 'links/s.json']) {
+    expect(lstatSync(join(dir, path)).isFile()).toBe(true);
+    expect(lstatSync(join(dir, path)).mode & 0o777).toBe(0o600);
+  }
+});
+
+test('a file replaced through a link in a linked folder keeps the mode the filesystem resolves', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'dotfiles/config/app'), { recursive: true });
+  mkdirSync(join(dir, 'dotfiles/secrets'), { recursive: true });
+  mkdirSync(join(dir, 'secrets'));
+  for (const [name, content] of [
+    ['token', 'old'],
+    ['s.json', '{}'],
+  ] as const) {
+    writeFileSync(join(dir, 'dotfiles/secrets', name), content);
+    chmodSync(join(dir, 'dotfiles/secrets', name), 0o600);
+    // A decoy where the link's text would lead if it were resolved from where it is reached.
+    writeFileSync(join(dir, 'secrets', name), content);
+    chmodSync(join(dir, 'secrets', name), 0o644);
+    symlinkSync(`../../secrets/${name}`, join(dir, 'dotfiles/config/app', name));
+  }
+  symlinkSync('dotfiles/config', join(dir, '.config'));
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'write-file',
+      path: '~/.config/app/token',
+      content: 'new',
+      expectSha256: sha256('old'),
+    },
+    {
+      kind: 'merge-settings',
+      path: '~/.config/app/s.json',
+      format: 'json',
+      set: [{ key: ['a'], value: 1 }],
+    },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  for (const name of ['token', 's.json']) {
+    expect(lstatSync(join(dir, 'dotfiles/config/app', name)).mode & 0o777).toBe(0o600);
+  }
+});
+
+test('a file replaced through a link that cannot be followed is written private', async () => {
+  const dir = home();
+  symlinkSync('missing', join(dir, 'dangling'));
+  // The link leads nowhere, so the read is stubbed to reach the step that keeps the mode.
+  const ctx = context(dir);
+  const { readFile } = ctx.executor;
+  ctx.executor.readFile = async (path) =>
+    path.endsWith('dangling') ? new TextEncoder().encode('old') : readFile(path);
+  const [result] = await applyOperations(ctx, [
+    { kind: 'write-file', path: '~/dangling', content: 'new', expectSha256: sha256('old') },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(lstatSync(join(dir, 'dangling')).mode & 0o777).toBe(0o600);
+});
+
+test('a folder backed up twice in one apply keeps what was there before the apply', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.claude/skills/deploy'), { recursive: true });
+  writeFileSync(join(dir, '.claude/skills/deploy/SKILL.md'), 'before');
+  const install = (content: string) =>
+    ({
+      kind: 'install-skill',
+      name: 'deploy',
+      dir: '~/.claude/skills/deploy',
+      files: { 'SKILL.md': Buffer.from(content).toString('base64') },
+    }) as const;
+  const results = await applyOperations(context(dir), [install('one'), install('two')]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, '.claude/skills/deploy/SKILL.md'), 'utf8')).toBe('two');
+  expect(readFileSync(join(dir, 'backups/.claude/skills/deploy/SKILL.md'), 'utf8')).toBe('before');
+});
+
+test('write-file keeps a byte order mark when it checks the file against the plan', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'bom.txt'), '\uFEFFold');
+  const [result] = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/bom.txt', content: 'new', expectSha256: sha256('\uFEFFold') },
+  ]);
+  expect(result?.status).toBe('done');
+});
+
+test('install-file with a missing source fails and writes nothing', async () => {
+  const dir = home();
+  const [result] = await applyOperations(context(dir), [
+    {
+      kind: 'install-file',
+      path: '~/.local/bin/handspike',
+      source: join(dir, 'missing'),
+      sha256: sha256('v1'),
+      mode: 0o755,
+    },
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('does not exist');
+  expect(existsSync(join(dir, '.local/bin/handspike'))).toBe(false);
+});
+
+test('a skill folder backed up after a file in it keeps every file that was there before the apply', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'skill'));
+  writeFileSync(join(dir, 'skill/SKILL.md'), 'before');
+  writeFileSync(join(dir, 'skill/notes.txt'), 'notes');
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'write-file',
+      path: '~/skill/SKILL.md',
+      content: 'edited',
+      expectSha256: sha256('before'),
+    },
+    {
+      kind: 'install-skill',
+      name: 'skill',
+      dir: '~/skill',
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, 'backups/skill/SKILL.md'), 'utf8')).toBe('before');
+  expect(readFileSync(join(dir, 'backups/skill/notes.txt'), 'utf8')).toBe('notes');
+  expect(existsSync(join(dir, `backups/skill/${SKILL_MARKER}`))).toBe(false);
+});
+
+test('two writes to one linked path both land, and the backup keeps what was there first', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'real'), 'one');
+  symlinkSync(join(dir, 'real'), join(dir, 'link'));
+  const results = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/link', content: 'two', expectSha256: sha256('one') },
+    { kind: 'write-file', path: '~/link', content: 'three', expectSha256: sha256('two') },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readFileSync(join(dir, 'link'), 'utf8')).toBe('three');
+  expect(lstatSync(join(dir, 'backups/link')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'real'), 'utf8')).toBe('one');
+});
+
+test('a write to a symbolic link loop fails, with the error in its detail', async () => {
+  const dir = home();
+  symlinkSync('b', join(dir, 'a'));
+  symlinkSync('a', join(dir, 'b'));
+  const [result] = await applyOperations(context(dir), [
+    { kind: 'write-file', path: '~/a', content: 'x', expectSha256: null },
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('ELOOP');
+});
+
+test('a backup that holds a folder where a link now is fails the operation and touches nothing', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'real'));
+  writeFileSync(join(dir, 'real/SKILL.md'), 'original');
+  symlinkSync(join(dir, 'real'), join(dir, 'skill'));
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'write-file',
+      path: '~/skill/SKILL.md',
+      content: 'edited',
+      expectSha256: sha256('original'),
+    },
+    { kind: 'remove-skill', name: 'skill', dir: '~/skill' },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'failed']);
+  expect(results[1]?.detail).toContain('~/skill');
+  expect(results[1]?.detail).toContain('the backup already holds a different kind of thing there');
+  expect(lstatSync(join(dir, 'skill')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'backups/skill/SKILL.md'), 'utf8')).toBe('original');
+});
+
+test('a skill replaced, then removed by a path with a trailing slash, keeps its first backup', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 's/X'), { recursive: true });
+  writeFileSync(join(dir, 's/X/old.md'), 'old');
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'X',
+      dir: '~/s/X',
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+    { kind: 'remove-skill', name: 'X', dir: '~/s/X/' },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readdirSync(join(dir, 'backups/s/X'))).toEqual(['old.md']);
+});
+
+test('a folder backed up after a skill inside it keeps the skill as it was before the apply', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 's/X'), { recursive: true });
+  writeFileSync(join(dir, 's/X/old.md'), 'old');
+  const results = await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'X',
+      dir: '~/s/X',
+      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+    },
+    { kind: 'remove-skill', name: 's', dir: '~/s' },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readdirSync(join(dir, 'backups/s/X'))).toEqual(['old.md']);
 });

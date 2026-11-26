@@ -1,24 +1,8 @@
 import type { Host as LoomHost } from '@loomcli/core';
 
+import { localExecutor } from '../executor/local.js';
 import type { Host } from '../fleet/schema.js';
-import type { CaptureContext, CaptureOutcome, CaptureScope, Provider, RunResult } from './types.js';
-
-/**
- * The environment every command runs with: the operator's, plus `~/.local/bin` on PATH, where the
- * standalone mise and the native Claude Code install land, since a non-login shell may not have it yet.
- */
-export function commandEnv(
-  env: Readonly<Record<string, string | undefined>>,
-  home: string,
-  extra: Record<string, string> = {},
-): Record<string, string> {
-  const localBin = `${home}/.local/bin`;
-  const path = (env.PATH ?? '').split(':').filter((p) => p !== '' && p !== localBin);
-  const base = Object.fromEntries(
-    Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined),
-  );
-  return { ...base, PATH: [localBin, ...path].join(':'), ...extra };
-}
+import type { CaptureContext, CaptureOutcome, CaptureScope, Provider } from './types.js';
 
 /** Builds the capture context over Loom's host, so tests substitute programs through mockProcess. */
 export function captureContext(
@@ -27,6 +11,7 @@ export function captureContext(
   signal: AbortSignal,
   scope: CaptureScope = {},
 ): CaptureContext {
+  const executor = localExecutor(loom, signal);
   const memos = new Map<string, Promise<unknown>>();
   return {
     host,
@@ -34,26 +19,7 @@ export function captureContext(
     env: loom.env,
     workspaceRoot: scope.workspaceRoot ?? '~/workspaces',
     files: scope.files ?? [],
-    async run(command, args, options): Promise<RunResult | undefined> {
-      let exit;
-      try {
-        const env = commandEnv(loom.env, loom.home, options?.env);
-        const cwd = options?.cwd;
-        const input = options?.input;
-        exit = await loom.spawn(command, [...args], {
-          ...(cwd === undefined ? {} : { cwd }),
-          env,
-          ...(input === undefined ? {} : { input }),
-          signal,
-        }).exited;
-      } catch {
-        return undefined;
-      }
-      if (exit.kind !== 'exited') {
-        return undefined;
-      }
-      return { code: exit.code, stdout: exit.stdout.text, stderr: exit.stderr.text };
-    },
+    run: executor.run,
     memo<T>(key: string, read: () => Promise<T>): Promise<T> {
       let pending = memos.get(key) as Promise<T> | undefined;
       if (pending === undefined) {
