@@ -24,7 +24,7 @@ An operation names a **formula** and gives it inputs. A formula is everything ha
 | Apply | Runs fixed programs with their arguments, in order, chosen from the probed facts ([ADR-0017](0017-handspike-drives-native-tools.md)). |
 | Verify | Probes again after applying and confirms the check now passes. |
 
-A program that fails while applying, or a verify that does not pass, fails the operation, and nothing more of it runs. A simple formula, such as setting firewall rules, runs a few programs. A complex one, such as linking a workspace, runs more. Both have the same five parts.
+A program that fails while applying, or a verify that does not pass, fails the operation, and nothing more of it runs. A formula may apply several of its own operations in one program call, such as installing several packages at once; then each operation's verify alone decides whether it completed, so one bad package fails only itself, and the call's output is the detail of each. A simple formula, such as setting firewall rules, runs a few programs. A complex one, such as linking a workspace, runs more. Both have the same five parts.
 
 **A formula never guesses.** When the probe finds a shape the formula does not recognize, the operation fails, and its detail carries everything the probe found, redacted ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). The formula does not improvise. Working out what to do on an unfamiliar machine is a job for an Orchestrator, over SSH, and what it learns becomes a new formula or a new case of an existing one.
 
@@ -57,4 +57,5 @@ A program that fails while applying, or a verify that does not pass, fails the o
 
 ## Changelog
 
+- 2026-11-26: When a formula applies several of its operations in one call, each operation's verify decides it.
 - 2026-11-26: A provider, not each formula, states the configuration its planner reads, because one provider's formulas share one reading of the configuration and of the Node. Operator formulas come with their planners.

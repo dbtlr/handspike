@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { z } from 'zod';
 
+import { redactString } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
 
 /**
@@ -62,8 +65,9 @@ export type FormulaContext = {
    * for any other. `path` is absolute or `~/`. The backup holds what was there before the run: a
    * path backed up once is never saved again in the run, a path that was absent the first time
    * stays recorded as absent, and backing up a folder never overwrites a file inside it that was
-   * saved earlier. Resolves where it went, as `~/` when it is in the home, or null when nothing
-   * was at the path before the run.
+   * saved earlier. A backup that would put one kind of thing where another was saved, such as a
+   * link where a folder is, rejects. Resolves where it went, as `~/` when it is in the home, or
+   * null when nothing was at the path before the run. It is the same backup apply makes.
    */
   backup(path: string): Promise<string | null>;
   /**
@@ -82,8 +86,9 @@ export type FormulaContext = {
  *
  * 1. Inputs: parse the operation's inputs with `inputs`. Inputs that do not parse fail it.
  * 2. Probe: `probe` reads the current state and the facts the formula depends on. It reads live
- *    values, unredacted, since redaction happens only when results leave the runner, and `check`
- *    compares them with the inputs after `~/` is made absolute against the executor's home.
+ *    values, unredacted, since redaction happens only when results leave the runner. `check` is
+ *    handed the executor's home, so it compares live values with the inputs after making their
+ *    `~/` paths absolute.
  * 3. Check: `check` compares what was found with the inputs. When it holds, the operation completes
  *    with nothing changed.
  * 4. Apply: `apply` runs fixed programs, chosen from what was found, through the executor.
@@ -100,7 +105,8 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   privilege: Privilege;
   /**
    * The schema of the desired state the operation carries. Its input and output are the same
-   * type, so the inputs a planner builds are the inputs the runner parses.
+   * type, and parsing inputs it has already parsed gives them back unchanged, so the inputs a
+   * planner builds are the inputs the runner reads. `operation` checks this.
    */
   inputs: z.ZodType<Inputs, Inputs>;
   /** The thing these inputs name, unique for this formula: a package name, a file path, a key. */
@@ -110,9 +116,18 @@ export type Formula<Inputs = unknown, Found = unknown> = {
    * redacted as structure, so a secret in them never reaches the line.
    */
   describe(inputs: Inputs): string;
+  /**
+   * The inputs with every secret value in them replaced, for a formula whose inputs name a secret
+   * as data rather than as a key, such as a git key `github.token` with its value. Absent, the
+   * runner redacts the inputs by key, as capture does (ADR-0028).
+   */
+  redact?(inputs: Inputs): Inputs;
   probe(ctx: FormulaContext, inputs: Inputs): Promise<Probed<Found>>;
-  /** True when the desired state already holds. Pure: it reads only what the probe found. */
-  check(inputs: Inputs, found: Found): boolean;
+  /**
+   * True when the desired state already holds. Pure: it reads only what the probe found, and the
+   * executor's home to make the inputs' `~/` paths absolute.
+   */
+  check(inputs: Inputs, found: Found, home: string): boolean;
   apply(ctx: FormulaContext, inputs: Inputs, found: Found): Promise<Applied>;
   /**
    * Applies several of this formula's operations together, in as few program calls as their
@@ -130,8 +145,10 @@ export type Formula<Inputs = unknown, Found = unknown> = {
 
 /**
  * Builds an operation for a formula. It parses the inputs first, so the operation carries them as
- * the runner will read them and its id comes from their canonical form. Throws on inputs the
- * schema rejects: a planner that builds them is wrong.
+ * the runner will read them and its id comes from their canonical form. Throws, because the
+ * planner that built them is wrong, on inputs the schema rejects, on a schema whose second parse
+ * changes them, and on a subject that capture's redaction would change, since an id is recorded
+ * unredacted.
  */
 export function operation<Inputs, Found>(
   formula: Formula<Inputs, Found>,
@@ -139,8 +156,15 @@ export function operation<Inputs, Found>(
   requires: readonly string[] = [],
 ): Operation {
   const parsed = formula.inputs.parse(inputs);
+  if (!isDeepStrictEqual(formula.inputs.parse(parsed), parsed)) {
+    throw new Error(`${formula.name}: its inputs change when parsed again`);
+  }
+  const subject = formula.subject(parsed);
+  if (redactString(subject) !== subject) {
+    throw new Error(`${formula.name}: the subject of an operation carries a secret`);
+  }
   return {
-    id: `${formula.name}:${formula.subject(parsed)}`,
+    id: `${formula.name}:${subject}`,
     formula: formula.name,
     inputs: parsed,
     requires,

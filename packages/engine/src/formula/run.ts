@@ -44,7 +44,9 @@ export type RunContext = {
  *   structure, as capture redacts by key, before anything is made from them: `describe` gets the
  *   redacted inputs, and findings become text only after. Every value in `secrets`, and every
  *   value structural redaction removed from the inputs, is then removed from each string of the
- *   structure and from every description and detail, which are also redacted as text.
+ *   structure and from every description and detail, which are also redacted as text. A value
+ *   shorter than four characters is not removed as text, since it would mangle what surrounds it.
+ *   An operation whose id holds a value in `secrets` fails, and its result's id is redacted.
  *
  * Barriers, attended operations, operations held for another executor, and runs queued behind
  * each other belong to the Agent's service (HSPK-38), not to this function.
@@ -53,3 +55,17 @@ export declare function runOperations(
   ctx: RunContext,
   ops: readonly Operation[],
 ): Promise<OperationResult[]>;
+
+/**
+ * Combines the operations of every selected planner into one run (ADR-0031), replacing hq's
+ * `mergeOperations`. Operations with the same id and equal inputs become one, with their
+ * `requires` joined; the same id with different inputs is a planning error, thrown. A required id
+ * that no planner produced is dropped when its owning planner reported it already true (in
+ * `satisfied`) or was not selected (its formula is in `unselected`); any other is a planning
+ * error, thrown, so a misspelled prerequisite never opens its gate. The order is the order given.
+ */
+export declare function combineOperations(
+  ops: readonly Operation[],
+  satisfied: ReadonlySet<string>,
+  unselected: ReadonlySet<string>,
+): Operation[];
