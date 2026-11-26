@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fchmodSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { isMachineKind, MACHINE_SPECS } from './machines.ts';
@@ -53,7 +63,14 @@ export function ensureStateDir(stateDir: string): void {
 function writePrivate(path: string, content: string, mode = 0o600): void {
   // Create the file afresh, so the content never sits in an older file with looser permissions.
   rmSync(path, { force: true });
-  writeFileSync(path, content, { flag: 'wx', mode });
+  const fd = openSync(path, 'wx', mode);
+  try {
+    // The mode given to open is narrowed by the umask; set it exactly, before any content.
+    fchmodSync(fd, mode);
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function shellQuote(value: string): string {

@@ -45,6 +45,18 @@ test('the askpass script prints the password, and only its owner can read either
   expect(statSync(join(stateDir, 'handspike-rig-linux.password')).mode & 0o777).toBe(0o600);
 });
 
+test('the askpass script stays executable under a umask that strips the owner execute bit', () => {
+  const previous = process.umask(0o177);
+  try {
+    writeCredential(stateDir, 'handspike-rig-linux', 'pw');
+  } finally {
+    process.umask(previous);
+  }
+
+  expect(statSync(join(stateDir, 'handspike-rig-linux.askpass')).mode & 0o777).toBe(0o700);
+  expect(statSync(join(stateDir, 'handspike-rig-linux.password')).mode & 0o777).toBe(0o600);
+});
+
 test('writing a credential over a world-readable file makes it owner-only', () => {
   const passwordFile = join(stateDir, 'handspike-rig-linux.password');
   writeFileSync(passwordFile, 'old\n', { mode: 0o644 });
