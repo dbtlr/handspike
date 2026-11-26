@@ -63,7 +63,10 @@ export type Executor = {
 };
 
 export type RunOptions = {
-  /** The working folder, absolute. Absent runs in the account's home. */
+  /**
+   * The working folder, absolute. Absent runs wherever the executor starts programs, so a
+   * program whose result depends on its folder, such as mise, is always given one.
+   */
   cwd?: string | undefined;
   /** Text sent to the program's standard input. */
   input?: string | undefined;
