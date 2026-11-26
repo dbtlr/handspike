@@ -7,11 +7,11 @@ The rig has two test machines, both [Tart](https://tart.run) virtual machines cl
 - `handspike-rig-linux`: Debian 13, booting systemd.
 - `handspike-rig-macos`: macOS 15, with Remote Login on.
 
-A virtual machine shares nothing with the Mac: the rig mounts no Mac folder into it, so a formula that goes wrong as root damages only the test machine.
+The rig mounts no Mac folder into a test machine, and starts it with `--no-graphics --no-clipboard`, so a formula that goes wrong as root cannot reach the Mac's files. A test machine does have network access through the Mac, which is how the Mac reaches it: a formula that acts on the network, such as one that joins a tailnet, can reach beyond the test machine.
 
 Each test machine accepts an SSH password login to an administrator account named `user`, whose `sudo` asks for the same password. That password is the test machine's bootstrap credential ([ADR-0033](../../docs/decisions/0033-the-hub-makes-a-machine-a-node-over-ssh.md)). The rig generates it when the test machine starts and keeps it only in the rig's state directory, so the repository holds no credential. It reaches the test machine on the standard input of `tart exec`, never in a command's arguments or environment on the Mac.
 
-The base images come with an account named `admin` whose password is publicly known. The rig refuses SSH logins to it, and keeps using it only through `tart exec`, which acts as the machine's console.
+The base images come with an account named `admin` whose password is publicly known. Before `up` returns, the rig configures each test machine to refuse SSH logins to it. Until then, from boot, that login is open on the test machine's address on the Mac's private network. The rig keeps using `admin` only through `tart exec`, which acts as the machine's console.
 
 Each start generates new SSH host keys, so every test machine has an identity of its own.
 
@@ -29,10 +29,10 @@ macOS runs at most two macOS virtual machines at once, and other projects on the
 Run these from the repository root.
 
 - `bun run rig:up`: start both test machines, then print how to reach each. Add `--only linux` or `--only macos` to start one.
-- `bun run rig:status`: print how to reach the test machines that run.
+- `bun run rig:status`: print how to reach the test machines that run, or `No test rig runs.` when there is none. It exits with status 1 and names `rig:down` when the state and the virtual machines disagree.
 - `bun run rig:down`: stop and remove every test machine and the rig's state.
 
-There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes what it started before it reports the failure.
+There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, even one started from another checkout, or while the state directory holds a `rig.json`, and names `rig:down` as the fix. So `up --only macos` after `up --only linux` is refused too. `down` succeeds when nothing is there. When `up` fails partway, it removes what it started before it reports the failure.
 
 `up` prints a block for each test machine:
 
@@ -86,10 +86,13 @@ type Rig = {
 
 type RigOptions = {
   stateDir?: string; // defaults to .scratch/test-rig at the repository root
-  only?: MachineKind[]; // up only; defaults to both
 };
 
-function up(options?: RigOptions): Promise<Rig>;
+type UpOptions = RigOptions & {
+  only?: MachineKind[]; // defaults to both
+};
+
+function up(options?: UpOptions): Promise<Rig>;
 function status(options?: RigOptions): Promise<Rig | null>;
 function down(options?: RigOptions): Promise<{ removed: string[] }>; // names of the test machines it removed
 ```
