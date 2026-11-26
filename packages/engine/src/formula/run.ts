@@ -1,5 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
+
+import { redacted, redactText, redactValue } from '../capture/redact.js';
+import { createBackup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
-import type { Formula, Operation, OperationResult } from './formula.js';
+import type { Formula, FormulaContext, Operation, OperationResult } from './formula.js';
 
 export type RunContext = {
   executor: Executor;
@@ -51,10 +55,370 @@ export type RunContext = {
  * Barriers, attended operations, operations held for another executor, and runs queued behind
  * each other belong to the Agent's service (HSPK-38), not to this function.
  */
-export declare function runOperations(
+export async function runOperations(
   ctx: RunContext,
   ops: readonly Operation[],
-): Promise<OperationResult[]>;
+): Promise<OperationResult[]> {
+  const results = new Map<number, OperationResult>();
+  const backup = createBackup(ctx.executor, ctx.backupDir);
+  const memos = new Map<string, Promise<unknown>>();
+  const formulaCtx: FormulaContext = {
+    executor: ctx.executor,
+    backup: (path) => backup.backup(path),
+    memo: async <T>(key: string, read: () => Promise<T>): Promise<T> => {
+      const held = memos.get(key);
+      if (held !== undefined) {
+        return (await held) as T;
+      }
+      const reading = read();
+      memos.set(key, reading);
+      try {
+        return await reading;
+      } catch (error) {
+        // A read that fails is tried again by the next probe that asks.
+        if (memos.get(key) === reading) {
+          memos.delete(key);
+        }
+        throw error;
+      }
+    },
+  };
+  const forget = () => memos.clear();
+  const secrets = textual(ctx.secrets);
+  const resolve = (index: number, prepared: Prepared, status: Status, detail: string): void => {
+    results.set(index, {
+      id: prepared.id,
+      operation: prepared.description,
+      status,
+      detail: prepared.scrub(detail),
+    });
+  };
+
+  for (const [index, reason] of planFailures(ops)) {
+    resolve(index, bare(ops[index]!, secrets), 'failed', reason);
+  }
+  const indexOf = new Map(ops.map((op, index) => [op.id, index]));
+  const pending = () => ops.flatMap((op, index) => (results.has(index) ? [] : [{ op, index }]));
+
+  for (let left = pending(); left.length > 0; left = pending()) {
+    skipDependents(ops, indexOf, results, (index, detail) =>
+      resolve(index, bare(ops[index]!, secrets), 'skipped', detail),
+    );
+    const ready = pending().filter(({ op }) =>
+      op.requires.every((id) => results.get(indexOf.get(id)!)?.status === 'completed'),
+    );
+    const [first] = ready;
+    if (first === undefined) {
+      // Unreachable once cycles and missing ids have failed; kept so the loop always ends.
+      for (const { op, index } of pending()) {
+        resolve(index, bare(op, secrets), 'failed', 'what it requires never completed');
+      }
+      break;
+    }
+    const formula = ctx.formulas.get(first.op.formula);
+    const batch =
+      formula?.applyMany === undefined
+        ? [first]
+        : ready.filter(({ op }) => op.formula === first.op.formula);
+
+    const toApply: { index: number; prepared: Prepared; inputs: unknown; found: unknown }[] = [];
+    for (const { op, index } of batch) {
+      const prepared = prepare(op, formula, secrets);
+      try {
+        if (prepared.failure !== undefined) {
+          resolve(index, prepared, 'failed', prepared.failure);
+          continue;
+        }
+        await ctx.starting(prepared.id, prepared.description);
+        const { formula: f, inputs } = prepared as Required<Prepared>;
+        const probed = await f.probe(formulaCtx, inputs);
+        if (!probed.known) {
+          resolve(index, prepared, 'failed', unknownShape(prepared, f, probed));
+          continue;
+        }
+        if (f.check(inputs, probed.found, ctx.executor.home)) {
+          resolve(index, prepared, 'completed', 'already holds');
+          continue;
+        }
+        if (f.applyMany === undefined) {
+          let applied;
+          try {
+            applied = await f.apply(formulaCtx, inputs, probed.found);
+          } finally {
+            forget();
+          }
+          if (!applied.ok) {
+            resolve(index, prepared, 'failed', applied.detail);
+            continue;
+          }
+          const [status, detail] = await verify(formulaCtx, prepared, applied.detail);
+          resolve(index, prepared, status, detail);
+        } else {
+          toApply.push({ index, prepared, inputs, found: probed.found });
+        }
+      } catch (error) {
+        resolve(index, prepared, 'failed', messageOf(error));
+      }
+    }
+
+    if (toApply.length > 0) {
+      const f = toApply[0]!.prepared.formula!;
+      let shared: string;
+      try {
+        const items = toApply.map(({ inputs, found }) => ({ inputs, found }));
+        shared = (await f.applyMany!(formulaCtx, items)).detail;
+      } catch (error) {
+        shared = messageOf(error);
+      } finally {
+        forget();
+      }
+      for (const { index, prepared } of toApply) {
+        try {
+          const [status, detail] = await verify(formulaCtx, prepared, shared);
+          resolve(index, prepared, status, detail);
+        } catch (error) {
+          resolve(index, prepared, 'failed', `${messageOf(error)}; ${shared}`);
+        }
+      }
+    }
+  }
+  return ops.map((_, index) => results.get(index)!);
+}
+
+type Status = OperationResult['status'];
+
+/** One operation made ready to carry out: its formula, parsed inputs, and how its text is redacted. */
+type Prepared = {
+  /** The operation's id, with every value in `secrets` removed. */
+  id: string;
+  /** The formula's description of the redacted inputs, or the id when there is none. Redacted. */
+  description: string;
+  /** Redacts a description or detail of this operation: removes its values, then redacts as text. */
+  scrub(text: string): string;
+  /** Redacts what the probe found as structure, then removes this operation's values from it. */
+  structure(value: unknown): unknown;
+  /** Why the operation fails before it starts, when it does. */
+  failure?: string;
+  formula?: Formula;
+  inputs?: unknown;
+};
+
+/** Values to remove as text: four characters or more, the longest first so none is cut short. */
+function textual(values: Iterable<string>): string[] {
+  return [...new Set(values)].filter((v) => v.length >= 4).toSorted((a, b) => b.length - a.length);
+}
+
+function removeValues(text: string, values: readonly string[]): string {
+  let out = text;
+  for (const value of values) {
+    out = out.split(value).join(redacted(value));
+  }
+  return out;
+}
+
+/** Every string in `value`, removing `values` from each. */
+function removeFromStrings(value: unknown, values: readonly string[]): unknown {
+  if (typeof value === 'string') {
+    return removeValues(value, values);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => removeFromStrings(item, values));
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, removeFromStrings(v, values)]),
+    );
+  }
+  return value;
+}
+
+/** The strings of `before` that structural redaction changed in `after`. */
+function removedBy(before: unknown, after: unknown, into: string[] = []): string[] {
+  if (typeof before === 'string') {
+    if (before !== after) {
+      into.push(before);
+    }
+  } else if (Array.isArray(before)) {
+    before.forEach((item, i) => removedBy(item, Array.isArray(after) ? after[i] : undefined, into));
+  } else if (before !== null && typeof before === 'object') {
+    const other = after !== null && typeof after === 'object' ? after : {};
+    for (const [k, v] of Object.entries(before)) {
+      removedBy(v, (other as Record<string, unknown>)[k], into);
+    }
+  }
+  return into;
+}
+
+/** How the text of one operation is redacted, given the values to remove from it. */
+function redaction(id: string, values: readonly string[], description = id): Prepared {
+  const scrub = (text: string): string => redactText(removeValues(text, values));
+  return {
+    id,
+    description: scrub(description),
+    scrub,
+    structure: (value) => removeFromStrings(redactValue(value), values),
+  };
+}
+
+/** An operation the runner fails or skips without reading its inputs. */
+function bare(op: Operation, secrets: readonly string[]): Prepared {
+  return redaction(removeValues(op.id, secrets), secrets);
+}
+
+/** Parses the inputs, redacts them, and describes the operation; a failure is recorded, not thrown. */
+function prepare(
+  op: Operation,
+  formula: Formula | undefined,
+  secrets: readonly string[],
+): Prepared {
+  const id = removeValues(op.id, secrets);
+  // Before the inputs parse, what capture's redaction removes from them as given is removed.
+  const given = redaction(
+    id,
+    textual([...secrets, ...removedBy(op.inputs, redactValue(op.inputs))]),
+  );
+  if (formula === undefined) {
+    return { ...given, failure: `no formula named ${op.formula} is held here` };
+  }
+  const parsed = formula.inputs.safeParse(op.inputs);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join('.') || 'inputs'}: ${i.message}`);
+    return { ...given, failure: `its inputs do not fit ${formula.name}: ${issues.join('; ')}` };
+  }
+  const inputs = parsed.data;
+  try {
+    const shown = formula.redact === undefined ? redactValue(inputs) : formula.redact(inputs);
+    const values = textual([...secrets, ...removedBy(inputs, shown)]);
+    const prepared = redaction(id, values, formula.describe(removeFromStrings(shown, values)));
+    if (id !== op.id) {
+      return { ...prepared, failure: 'its id holds a secret value' };
+    }
+    return { ...prepared, formula, inputs };
+  } catch (error) {
+    return { ...given, failure: messageOf(error) };
+  }
+}
+
+function unknownShape(
+  prepared: Prepared,
+  formula: Formula,
+  probed: { reason: string; findings: unknown },
+): string {
+  const findings = JSON.stringify(prepared.structure(probed.findings)) ?? 'nothing';
+  return `${formula.name} does not know this shape: ${probed.reason}; found ${findings}`;
+}
+
+/** Probes and checks again after apply. */
+async function verify(
+  ctx: FormulaContext,
+  prepared: Prepared,
+  applied: string,
+): Promise<[Status, string]> {
+  const { formula: f, inputs } = prepared as Required<Prepared>;
+  const probed = await f.probe(ctx, inputs);
+  if (!probed.known) {
+    return ['failed', `after apply, ${unknownShape(prepared, f, probed)}; ${applied}`];
+  }
+  return f.check(inputs, probed.found, ctx.executor.home)
+    ? ['completed', applied]
+    : ['failed', `the check still fails after apply; ${applied}`];
+}
+
+/**
+ * The operations the plan as given cannot carry out, with why: an id more than one operation
+ * holds, a required id the run does not hold, and requirements that form a cycle.
+ */
+function planFailures(ops: readonly Operation[]): Map<number, string> {
+  const failures = new Map<number, string>();
+  const byId = new Map<string, number[]>();
+  ops.forEach((op, index) => byId.set(op.id, [...(byId.get(op.id) ?? []), index]));
+  for (const [id, indexes] of byId) {
+    if (indexes.length > 1) {
+      for (const index of indexes) {
+        failures.set(index, `more than one operation in the run has the id ${id}`);
+      }
+    }
+  }
+  ops.forEach((op, index) => {
+    const missing = op.requires.filter((id) => !byId.has(id));
+    if (missing.length > 0 && !failures.has(index)) {
+      failures.set(index, `it requires ${missing.join(', ')}, which is not in the run`);
+    }
+  });
+  // A cycle among operations whose ids are unique: a path from an operation back to itself.
+  const requiresOf = (id: string): string[] => {
+    const index = byId.get(id);
+    return index?.length === 1 ? [...ops[index[0]!]!.requires].filter((r) => byId.has(r)) : [];
+  };
+  ops.forEach((op, index) => {
+    if (failures.has(index) || byId.get(op.id)?.length !== 1) {
+      return;
+    }
+    const cycle = pathBack(op.id, requiresOf);
+    if (cycle !== null) {
+      failures.set(index, `its requirements form a cycle: ${cycle.join(' → ')}`);
+    }
+  });
+  return failures;
+}
+
+/** The shortest path of requirements from `start` back to itself, or null when there is none. */
+function pathBack(start: string, requiresOf: (id: string) => string[]): string[] | null {
+  const from = new Map<string, string>();
+  let frontier = [start];
+  while (frontier.length > 0) {
+    const after: string[] = [];
+    for (const id of frontier) {
+      for (const required of requiresOf(id)) {
+        if (required === start) {
+          const path = [start];
+          for (let at = id; at !== start; at = from.get(at) ?? start) {
+            path.splice(1, 0, at);
+          }
+          return [...path, start];
+        }
+        if (!from.has(required)) {
+          from.set(required, id);
+          after.push(required);
+        }
+      }
+    }
+    frontier = after;
+  }
+  return null;
+}
+
+/**
+ * Skips every pending operation that requires one that failed or was skipped, naming it, until no
+ * more is skipped.
+ */
+function skipDependents(
+  ops: readonly Operation[],
+  indexOf: ReadonlyMap<string, number>,
+  results: ReadonlyMap<number, OperationResult>,
+  skip: (index: number, detail: string) => void,
+): void {
+  for (let changed = true; changed;) {
+    changed = false;
+    ops.forEach((op, index) => {
+      if (results.has(index)) {
+        return;
+      }
+      for (const id of op.requires) {
+        const status = results.get(indexOf.get(id)!)?.status;
+        if (status === 'failed' || status === 'skipped') {
+          skip(index, `requires ${id}, which ${status === 'failed' ? 'failed' : 'was skipped'}`);
+          changed = true;
+          return;
+        }
+      }
+    });
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * Combines the operations of every selected planner into one run (ADR-0031), replacing hq's
@@ -64,8 +428,35 @@ export declare function runOperations(
  * `satisfied`) or was not selected (its formula is in `unselected`); any other is a planning
  * error, thrown, so a misspelled prerequisite never opens its gate. The order is the order given.
  */
-export declare function combineOperations(
+export function combineOperations(
   ops: readonly Operation[],
   satisfied: ReadonlySet<string>,
   unselected: ReadonlySet<string>,
-): Operation[];
+): Operation[] {
+  const combined = new Map<string, Operation>();
+  for (const op of ops) {
+    const prior = combined.get(op.id);
+    if (prior === undefined) {
+      combined.set(op.id, { ...op, requires: [...new Set(op.requires)] });
+    } else if (!isDeepStrictEqual(prior.inputs, op.inputs) || prior.formula !== op.formula) {
+      throw new Error(`two planners give ${op.id} different inputs`);
+    } else {
+      combined.set(op.id, {
+        ...prior,
+        requires: [...new Set([...prior.requires, ...op.requires])],
+      });
+    }
+  }
+  return [...combined.values()].map((op) => ({
+    ...op,
+    requires: op.requires.filter((id) => {
+      if (combined.has(id)) {
+        return true;
+      }
+      if (satisfied.has(id) || unselected.has(id.slice(0, id.indexOf(':')))) {
+        return false;
+      }
+      throw new Error(`${op.id} requires ${id}, which no planner produced`);
+    }),
+  }));
+}
