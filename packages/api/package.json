@@ -2,10 +2,8 @@
   "name": "@handspike/api",
   "version": "0.0.0",
   "private": true,
+  "description": "The Hub's and the Agent's HTTP APIs: request and response schemas and a typed client. Empty until the services exist.",
   "type": "module",
-  "exports": {
-    ".": "./src/index.ts"
-  },
   "scripts": {
     "test": "bun --bun vp test"
   },

@@ -104,16 +104,15 @@ export default defineConfig({
     overrides: [
       {
         // Loom's author-guidance rules, such as host-bypass, as the plugin's oxlint preset sets
-        // them, for every Loom program and the engine they share. The rule set follows the plugin
+        // them, for every program and every package they share. The rule set follows the plugin
         // version, which moves with @loomcli/core.
-        files: ['apps/**', 'packages/engine/**'],
+        files: ['apps/**', 'packages/**'],
         jsPlugins: loom.configs.oxlint.jsPlugins,
         rules: loom.configs.oxlint.rules,
       },
       {
         // The relaxations come after Loom's rules, so one of them can relax a Loom rule.
         files: FROM_HQ,
-        jsPlugins: loom.configs.oxlint.jsPlugins,
         rules: FROM_HQ_RELAXED,
       },
       {

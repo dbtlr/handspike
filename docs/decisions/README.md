@@ -13,7 +13,7 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | Status | How it binds |
 |---|---|
 | `proposed` | The early shape of a decision. A violation is a warning to revisit the decision or the work. |
-| `accepted` | Load-bearing: plans and code rely on it, and violating it is an error. Its language is locked; change it with a new record that supersedes it. |
+| `accepted` | Load-bearing: plans and code rely on it, and violating it is an error. Its language is locked; change it with a new record that supersedes it. A fact that leaves the decision unchanged, such as where the code that enforces it moved, is added as a dated entry in the record's `## Changelog` section. |
 | `superseded` | Replaced by the record named in `superseded_by`; kept for history. |
 | `deprecated` | No longer load-bearing; its `Deprecation` section says why. |
 

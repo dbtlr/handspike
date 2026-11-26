@@ -3,11 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "bin": {
-    "handspike-hub": "dist/main.js"
+    "handspike-hub": "dist/handspike-hub"
   },
   "type": "module",
   "scripts": {
-    "build": "loom build --target node && loom build --out dist/handspike-hub",
+    "build": "loom build --out dist/handspike-hub",
     "test": "bun --bun vp test"
   },
   "dependencies": {
@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@loomcli/loom": "0.20.0",
-    "@loomcli/testing": "0.20.0"
+    "@loomcli/testing": "0.20.0",
+    "vite-plus": "catalog:"
   }
 }

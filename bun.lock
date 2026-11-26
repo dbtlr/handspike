@@ -16,7 +16,7 @@
       "name": "@handspike/agent",
       "version": "0.0.0",
       "bin": {
-        "handspike-agent": "dist/main.js",
+        "handspike-agent": "dist/handspike-agent",
       },
       "dependencies": {
         "@loomcli/core": "0.20.0",
@@ -25,6 +25,7 @@
       "devDependencies": {
         "@loomcli/loom": "0.20.0",
         "@loomcli/testing": "0.20.0",
+        "vite-plus": "catalog:",
       },
     },
     "apps/handspike": {
@@ -44,13 +45,14 @@
       "devDependencies": {
         "@loomcli/loom": "0.20.0",
         "@loomcli/testing": "0.20.0",
+        "vite-plus": "catalog:",
       },
     },
     "apps/hub": {
       "name": "@handspike/hub",
       "version": "0.0.0",
       "bin": {
-        "handspike-hub": "dist/main.js",
+        "handspike-hub": "dist/handspike-hub",
       },
       "dependencies": {
         "@loomcli/core": "0.20.0",
@@ -59,6 +61,7 @@
       "devDependencies": {
         "@loomcli/loom": "0.20.0",
         "@loomcli/testing": "0.20.0",
+        "vite-plus": "catalog:",
       },
     },
     "packages/api": {
