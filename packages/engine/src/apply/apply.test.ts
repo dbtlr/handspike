@@ -70,7 +70,7 @@ test('a write replaces the file and backs up the old one', async () => {
   ]);
   expect(result?.status).toBe('done');
   expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('new\n');
-  expect(readFileSync(join(dir, 'backups', '.zshrc'), 'utf8')).toBe('old\n');
+  expect(readFileSync(join(dir, 'backups', 'home', '.zshrc'), 'utf8')).toBe('old\n');
   expect(ctx.calls).toEqual([['zsh', '-n']]);
 });
 
@@ -217,7 +217,7 @@ test('settings merge sets declared keys and keeps every other key, in JSON and T
   const toml = readFileSync(join(dir, 'config.toml'), 'utf8');
   expect(toml).toContain('model = "gpt"');
   expect(toml).toContain('mode = "a"');
-  expect(existsSync(join(dir, 'backups/.claude/settings.json'))).toBe(true);
+  expect(existsSync(join(dir, 'backups/home/.claude/settings.json'))).toBe(true);
 });
 
 test('install-skill on a path through a link and then .. never removes the folder its text names', async () => {
@@ -257,7 +257,7 @@ test('install-skill replaces the folder with the repo copy and backs up the old 
   expect(readFileSync(join(dir, '.claude/skills/deploy/refs/a.md'), 'utf8')).toBe('a');
   expect(existsSync(join(dir, '.claude/skills/deploy/old.md'))).toBe(false);
   expect(existsSync(join(dir, `.claude/skills/deploy/${SKILL_MARKER}`))).toBe(true);
-  expect(readFileSync(join(dir, 'backups/.claude/skills/deploy/old.md'), 'utf8')).toBe('old');
+  expect(readFileSync(join(dir, 'backups/home/.claude/skills/deploy/old.md'), 'utf8')).toBe('old');
 });
 
 test('remove-skill backs up the folder and deletes it', async () => {
@@ -269,7 +269,7 @@ test('remove-skill backs up the folder and deletes it', async () => {
   ]);
   expect(result?.status).toBe('done');
   expect(existsSync(join(dir, '.claude/skills/gone'))).toBe(false);
-  expect(readFileSync(join(dir, 'backups/.claude/skills/gone/SKILL.md'), 'utf8')).toBe('old');
+  expect(readFileSync(join(dir, 'backups/home/.claude/skills/gone/SKILL.md'), 'utf8')).toBe('old');
 });
 
 test('every command runs with ~/.local/bin first on PATH, once, keeping the rest', () => {
@@ -331,7 +331,9 @@ test('git-config backs up ~/.gitconfig once, then sets each key with git', async
     ['git', 'config', '--global', '--replace-all', 'init.defaultbranch', 'main'],
     ['git', 'config', '--global', '--replace-all', 'alias.st', 'status'],
   ]);
-  expect(readFileSync(join(dir, 'backups', '.gitconfig'), 'utf8')).toContain('name = Example');
+  expect(readFileSync(join(dir, 'backups', 'home', '.gitconfig'), 'utf8')).toContain(
+    'name = Example',
+  );
 });
 
 test('a settings value under the home folder is written as an absolute path, at any depth', async () => {
@@ -532,7 +534,9 @@ test('a folder backed up twice in one apply keeps what was there before the appl
   const results = await applyOperations(context(dir), [install('one'), install('two')]);
   expect(results.map((r) => r.status)).toEqual(['done', 'done']);
   expect(readFileSync(join(dir, '.claude/skills/deploy/SKILL.md'), 'utf8')).toBe('two');
-  expect(readFileSync(join(dir, 'backups/.claude/skills/deploy/SKILL.md'), 'utf8')).toBe('before');
+  expect(readFileSync(join(dir, 'backups/home/.claude/skills/deploy/SKILL.md'), 'utf8')).toBe(
+    'before',
+  );
 });
 
 test('write-file keeps a byte order mark when it checks the file against the plan', async () => {
@@ -580,9 +584,9 @@ test('a skill folder backed up after a file in it keeps every file that was ther
     },
   ]);
   expect(results.map((r) => r.status)).toEqual(['done', 'done']);
-  expect(readFileSync(join(dir, 'backups/skill/SKILL.md'), 'utf8')).toBe('before');
-  expect(readFileSync(join(dir, 'backups/skill/notes.txt'), 'utf8')).toBe('notes');
-  expect(existsSync(join(dir, `backups/skill/${SKILL_MARKER}`))).toBe(false);
+  expect(readFileSync(join(dir, 'backups/home/skill/SKILL.md'), 'utf8')).toBe('before');
+  expect(readFileSync(join(dir, 'backups/home/skill/notes.txt'), 'utf8')).toBe('notes');
+  expect(existsSync(join(dir, `backups/home/skill/${SKILL_MARKER}`))).toBe(false);
 });
 
 test('two writes to one linked path both land, and the backup keeps what was there first', async () => {
@@ -595,7 +599,7 @@ test('two writes to one linked path both land, and the backup keeps what was the
   ]);
   expect(results.map((r) => r.status)).toEqual(['done', 'done']);
   expect(readFileSync(join(dir, 'link'), 'utf8')).toBe('three');
-  expect(lstatSync(join(dir, 'backups/link')).isSymbolicLink()).toBe(true);
+  expect(lstatSync(join(dir, 'backups/home/link')).isSymbolicLink()).toBe(true);
   expect(readFileSync(join(dir, 'real'), 'utf8')).toBe('one');
 });
 
@@ -628,7 +632,7 @@ test('a backup that holds a folder where a link now is fails the operation and t
   expect(results[1]?.detail).toContain('~/skill');
   expect(results[1]?.detail).toContain('the backup already holds a different kind of thing there');
   expect(lstatSync(join(dir, 'skill')).isSymbolicLink()).toBe(true);
-  expect(readFileSync(join(dir, 'backups/skill/SKILL.md'), 'utf8')).toBe('original');
+  expect(readFileSync(join(dir, 'backups/home/skill/SKILL.md'), 'utf8')).toBe('original');
 });
 
 test('a skill replaced, then removed by a path with a trailing slash, keeps its first backup', async () => {
@@ -645,7 +649,7 @@ test('a skill replaced, then removed by a path with a trailing slash, keeps its 
     { kind: 'remove-skill', name: 'X', dir: '~/s/X/' },
   ]);
   expect(results.map((r) => r.status)).toEqual(['done', 'done']);
-  expect(readdirSync(join(dir, 'backups/s/X'))).toEqual(['old.md']);
+  expect(readdirSync(join(dir, 'backups/home/s/X'))).toEqual(['old.md']);
 });
 
 test('a folder backed up after a skill inside it keeps the skill as it was before the apply', async () => {
@@ -662,5 +666,5 @@ test('a folder backed up after a skill inside it keeps the skill as it was befor
     { kind: 'remove-skill', name: 's', dir: '~/s' },
   ]);
   expect(results.map((r) => r.status)).toEqual(['done', 'done']);
-  expect(readdirSync(join(dir, 'backups/s/X'))).toEqual(['old.md']);
+  expect(readdirSync(join(dir, 'backups/home/s/X'))).toEqual(['old.md']);
 });

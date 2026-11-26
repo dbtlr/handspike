@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
 import type { RunResult } from '../capture/types.js';
+import { createBackup } from '../executor/backup.js';
+import type { Backup } from '../executor/backup.js';
 import { readText, resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
@@ -31,13 +33,22 @@ export function backupDirFor(home: string, now: Date): string {
   );
 }
 
-const expand = (ctx: ApplyContext, path: string): string => resolvePath(ctx.executor, path);
+/** What one old operation runs with: the executor, and the backup of the apply or run it is in. */
+export type OperationContext = { executor: Executor; backup: Backup };
+
+const expand = (ctx: OperationContext, path: string): string => resolvePath(ctx.executor, path);
+
+/** Backs up `path` and says where, as the end of a detail, or nothing when nothing was there. */
+async function backedUp(ctx: OperationContext, path: string): Promise<string> {
+  const saved = await ctx.backup.backup(path);
+  return saved === null ? '' : `; backup in ${saved}`;
+}
 
 /**
  * The permission bits a replaced file keeps. A link is followed to the file it points at, so the
  * file written in its place is as private as that one; a link that cannot be followed gives 0o600.
  */
-async function modeOf(ctx: ApplyContext, path: string): Promise<number> {
+async function modeOf(ctx: OperationContext, path: string): Promise<number> {
   const info = await ctx.executor.stat(path, { follow: true });
   return info === null ? 0o600 : info.mode & 0o777;
 }
@@ -51,7 +62,7 @@ function tail(result: RunResult): string {
 }
 
 async function command(
-  ctx: ApplyContext,
+  ctx: OperationContext,
   program: string,
   args: string[],
   cwd?: string,
@@ -65,7 +76,7 @@ async function command(
 }
 
 async function writeOwnedFile(
-  ctx: ApplyContext,
+  ctx: OperationContext,
   op: Extract<Operation, { kind: 'write-file' }>,
 ): Promise<OperationResult> {
   const operation = describe(op);
@@ -96,71 +107,15 @@ async function writeOwnedFile(
       };
     }
   }
-  const backup = current === null ? '' : `; backup in ${await backUp(ctx, path)}`;
+  const backup = current === null ? '' : await backedUp(ctx, path);
   const mode = op.mode ?? (current === null ? 0o644 : await modeOf(ctx, path));
   await ctx.executor.writeFile(path, op.content, mode);
   return { operation, status: 'done', detail: `wrote ${op.content.length} bytes${backup}` };
 }
 
-/** The paths each apply has backed up so far, so a later backup keeps what an earlier one saved. */
-const backedUp = new WeakMap<ApplyContext, Set<string>>();
-
-/**
- * Copies a file or folder to the backup folder, keeping its home-relative path, and returns where,
- * home-relative. A path that is, or lies in, one backed up already in this apply is not copied
- * again, and a folder holding paths backed up already gets everything else under it, leaving those
- * earlier backups as they are, so each backed-up path holds what was there before the apply. A
- * file the apply created inside a folder that a later operation backs up is copied with it. A path whose
- * backup already holds a different kind of thing, such as a folder where a link now is, rejects.
- */
-async function backUp(ctx: ApplyContext, path: string): Promise<string> {
-  const home = ctx.executor.home;
-  const relativePath = path.startsWith(`${home}/`)
-    ? path.slice(home.length + 1)
-    : path.replace(/^\//, '');
-  const target = join(ctx.backupDir, relativePath);
-  const saved = backedUp.get(ctx) ?? new Set<string>();
-  backedUp.set(ctx, saved);
-  await copyMissing(ctx.executor, path, target, saved);
-  saved.add(target);
-  return target.replace(`${home}/`, '~/');
-}
-
-/**
- * Copies what is at `from` to `to`, keeping every file and folder already under `to`, and copying
- * nothing into a path in `saved` or under one.
- */
-async function copyMissing(
-  executor: Executor,
-  from: string,
-  to: string,
-  saved: ReadonlySet<string>,
-): Promise<void> {
-  for (let at = to; at !== dirname(at); at = dirname(at)) {
-    if (saved.has(at)) {
-      return;
-    }
-  }
-  const existing = await executor.stat(to);
-  if (existing === null) {
-    await executor.copy(from, to);
-    return;
-  }
-  if ((await executor.stat(from))?.type !== existing.type) {
-    const shown = from.replace(`${executor.home}/`, '~/');
-    throw new Error(`${shown}: the backup already holds a different kind of thing there`);
-  }
-  if (existing.type !== 'directory') {
-    return;
-  }
-  for (const name of (await executor.list(from)) ?? []) {
-    await copyMissing(executor, join(from, name), join(to, name), saved);
-  }
-}
-
 const telemetryOff = { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
 
-async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult> {
+async function runOne(ctx: OperationContext, op: Operation): Promise<OperationResult> {
   const operation = describe(op);
   const outcome = (status: OperationResult['status'] | string, done = ''): OperationResult =>
     status === 'done'
@@ -272,15 +227,14 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
       if (before === after) {
         return { operation, status: 'done', detail: 'already set' };
       }
-      const backup = before === null ? '' : `; backup in ${await backUp(ctx, path)}`;
+      const backup = before === null ? '' : await backedUp(ctx, path);
       await ctx.executor.writeFile(path, after, before === null ? 0o644 : await modeOf(ctx, path));
       return { operation, status: 'done', detail: `kept every other key${backup}` };
     }
     case 'git-config': {
       // git writes ~/.gitconfig itself; handspike backs it up once, then sets each declared key.
       const path = join(ctx.executor.home, '.gitconfig');
-      const backup =
-        (await ctx.executor.stat(path)) !== null ? `; backup in ${await backUp(ctx, path)}` : '';
+      const backup = (await ctx.executor.stat(path)) !== null ? await backedUp(ctx, path) : '';
       for (const { key, value } of op.set) {
         const status = await command(
           ctx,
@@ -300,8 +254,7 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
     }
     case 'install-skill': {
       const dir = expand(ctx, op.dir);
-      const backup =
-        (await ctx.executor.stat(dir)) !== null ? `; backup in ${await backUp(ctx, dir)}` : '';
+      const backup = (await ctx.executor.stat(dir)) !== null ? await backedUp(ctx, dir) : '';
       const staging = `${dir}.handspike-${randomBytes(4).toString('hex')}`;
       for (const [file, content] of Object.entries(op.files)) {
         await ctx.executor.writeFile(join(staging, file), Buffer.from(content, 'base64'), 0o644);
@@ -325,9 +278,9 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
       if ((await ctx.executor.stat(dir)) === null) {
         return { operation, status: 'skipped', detail: 'already gone' };
       }
-      const backup = await backUp(ctx, dir);
+      const backup = await ctx.backup.backup(dir);
       await ctx.executor.remove(dir);
-      return { operation, status: 'done', detail: `backup in ${backup}` };
+      return { operation, status: 'done', detail: backup === null ? '' : `backup in ${backup}` };
     }
     case 'git-clone': {
       const dir = expand(ctx, op.dir);
@@ -393,23 +346,38 @@ async function runOne(ctx: ApplyContext, op: Operation): Promise<OperationResult
   }
 }
 
-/** Runs operations in order. A failed operation is reported and the rest still run; none is retried. */
+/**
+ * Runs one old operation with the backup of the apply or run it is in. A throw is reported as a
+ * failure, with its message.
+ */
+export async function applyOperation(
+  ctx: OperationContext,
+  op: Operation,
+): Promise<OperationResult> {
+  try {
+    return await runOne(ctx, op);
+  } catch (error) {
+    return {
+      operation: describe(op),
+      status: 'failed',
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Runs operations in order, with one backup for the apply. A failed operation is reported and the
+ * rest still run; none is retried.
+ */
 export async function applyOperations(
   ctx: ApplyContext,
   ops: readonly Operation[],
 ): Promise<OperationResult[]> {
+  const run = { executor: ctx.executor, backup: createBackup(ctx.executor, ctx.backupDir) };
   const results: OperationResult[] = [];
   for (const op of ops) {
     await ctx.starting(op);
-    try {
-      results.push(await runOne(ctx, op));
-    } catch (error) {
-      results.push({
-        operation: describe(op),
-        status: 'failed',
-        detail: error instanceof Error ? error.message : String(error),
-      });
-    }
+    results.push(await applyOperation(run, op));
   }
   return results;
 }

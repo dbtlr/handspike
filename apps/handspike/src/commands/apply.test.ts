@@ -49,7 +49,7 @@ test('apply --yes writes the owned file, backs up the old one, and recaptures', 
   );
   const backups = join(home, '.local/state/handspike/backups');
   const [stamp] = readdirSync(backups);
-  expect(readFileSync(join(backups, stamp ?? '', '.zshrc'), 'utf8')).toBe('old\n');
+  expect(readFileSync(join(backups, stamp ?? '', 'home', '.zshrc'), 'utf8')).toBe('old\n');
   expect(mock.stderr.text).toContain('now matches its layers');
   expect(existsSync(join(repo, 'state/box/shell.json'))).toBe(true);
 });
