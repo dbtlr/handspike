@@ -4,7 +4,7 @@ title: "ADR-0025 - New workspaces bootstrap from declared owners and Copier temp
 description: "A new workspace takes its GitHub owner, repository name, and required properties from a declared owner, and its first files from Copier templates. It is bootstrapped locally first and on GitHub last, and handspike never deletes a GitHub repository."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0025 - New workspaces bootstrap from declared owners and Copier templates
 
@@ -40,3 +40,7 @@ A workspace that starts blank needs a GitHub owner, a repository name that follo
 - [ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md), which splits that work into a bootstrap on the Hub and a link on each Node.
 - [ADR-0015](0015-grants-set-what-a-node-may-ask.md), which places a requested workspace only on the Node that asked.
 - Under both, the rebuild must settle what the owner `none` means: a workspace with no GitHub repository has no remote for another Node to clone, and bootstrap no longer runs on the Node that holds the files. This record does not decide it.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.

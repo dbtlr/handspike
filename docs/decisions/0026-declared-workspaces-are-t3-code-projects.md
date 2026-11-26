@@ -4,7 +4,7 @@ title: "ADR-0026 - Declared workspaces are T3 Code projects on Nodes with its CL
 description: "On a Node where T3 Code has installed its CLI, handspike adds every declared workspace as a T3 Code project. It never removes, renames, or reconfigures one."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0026 - Declared workspaces are T3 Code projects on Nodes with its CLI
 
@@ -30,3 +30,7 @@ On a Node where the T3 Code app has installed its CLI at `~/.t3/bin/t3`, every d
 ## Gives way to
 
 - [ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md) and [ADR-0007](0007-extensions-are-packages-on-a-data-contract.md). ADR-0006's fleet-level declaration of the integrations a fleet uses governs the rebuild, so a Node with the CLI gets T3 Code projects only when the fleet declares that integration, and the integration is an extension.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.

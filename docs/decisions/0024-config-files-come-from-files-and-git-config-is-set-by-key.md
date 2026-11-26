@@ -4,7 +4,7 @@ title: "ADR-0024 - Config files come from a files/ folder, and git config is set
 description: "A files/ folder in each scope mirrors the home folder: each file is copied whole, or merged as data and written as TOML or JSON. Global git config is set by declared key and keeps every other key."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0024 - Config files come from a files/ folder, and git config is set by key
 
@@ -35,3 +35,7 @@ Declaring the same path both ways is an error. Capture reads only the paths that
 ## Gives way to
 
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md), for every file another program also writes. The copied code owns each file from `files/` whole, so a change the file's own program writes there is lost at the next apply, and it resets each declared git key on every apply. The rebuild holds only what handspike wrote, and removes what it wrote once undeclared.
+
+## Changelog
+
+- 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
