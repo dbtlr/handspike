@@ -30,10 +30,13 @@ export function createBackup(executor: Executor, backupDir: string): Backup {
 
   return {
     async backup(path) {
-      const from = trimEnd(resolvePath(executor, path));
-      const target = from.startsWith(`${home}/`)
-        ? join(backupDir, 'home', from.slice(home.length + 1))
-        : join(backupDir, 'root', from.replace(/^\/+/, ''));
+      // Copied from the path as given, since the filesystem follows a link before it applies
+      // `..`; only the backup's own name is worked out from the text.
+      const from = resolvePath(executor, path);
+      const named = trimEnd(from);
+      const target = named.startsWith(`${home}/`)
+        ? join(backupDir, 'home', named.slice(home.length + 1))
+        : join(backupDir, 'root', named.replace(/^\/+/, ''));
       for (let at = target; at !== dirname(at); at = dirname(at)) {
         if (absent.has(at)) {
           return null;
@@ -59,7 +62,10 @@ export function createBackup(executor: Executor, backupDir: string): Backup {
   };
 }
 
-/** The path normalized, without a trailing slash, so `~/s/` and `~/s` are one path. */
+/**
+ * The path normalized as text, without a trailing slash, so `~/s/` and `~/s` name one backup.
+ * Only a backup's name is worked out this way, never what it copies.
+ */
 function trimEnd(path: string): string {
   const normal = posix.normalize(path);
   return normal.length > 1 ? normal.replace(/\/+$/, '') : normal;
@@ -94,6 +100,7 @@ async function copyMissing(
     return;
   }
   for (const name of (await executor.list(from)) ?? []) {
-    await copyMissing(executor, join(from, name), join(to, name), kept);
+    // Not join, which would apply a `..` in `from` as text.
+    await copyMissing(executor, `${from.replace(/\/+$/, '')}/${name}`, join(to, name), kept);
   }
 }

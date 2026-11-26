@@ -121,3 +121,19 @@ test('each backup keeps its own record of what it saved', async () => {
   expect(await createBackup(executor, join(home, 'two')).backup('~/f')).toBe('~/two/home/f');
   expect(readFileSync(join(home, 'two/home/f'), 'utf8')).toBe('second');
 });
+
+test('a folder reached through a link and .. is saved from where the filesystem finds it, even merged into an earlier backup', async () => {
+  const { home, outside, backup } = setup();
+  mkdirSync(join(outside, 'sub'));
+  mkdirSync(join(outside, 'skill'));
+  writeFileSync(join(outside, 'skill/a'), 'linked a');
+  writeFileSync(join(outside, 'skill/b'), 'linked b');
+  symlinkSync(join(outside, 'sub'), join(home, 'link'));
+  mkdirSync(join(home, 'skill'));
+  writeFileSync(join(home, 'skill/a'), 'unrelated a');
+  writeFileSync(join(home, 'skill/b'), 'unrelated b');
+  expect(await backup.backup(`${home}/link/../skill/a`)).toBe('~/backups/home/skill/a');
+  expect(await backup.backup(`${home}/link/../skill`)).toBe('~/backups/home/skill');
+  expect(readFileSync(join(home, 'backups/home/skill/a'), 'utf8')).toBe('linked a');
+  expect(readFileSync(join(home, 'backups/home/skill/b'), 'utf8')).toBe('linked b');
+});

@@ -22,8 +22,8 @@ import { builtInFormulas } from './index.js';
 
 const home = () => mkdtempSync(join(tmpdir(), 'handspike-git-'));
 
-/** Where the fake reads the environment: the XDG_CONFIG_HOME it gives, or none. */
-type Env = { xdgConfigHome?: string };
+/** Where the fake reads the environment: the XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL it gives. */
+type Env = { xdgConfigHome?: string; gitConfigGlobal?: string };
 
 /** The XDG config file, as git finds it. */
 const xdgFile = (dir: string, env: Env) =>
@@ -62,13 +62,17 @@ function git(dir: string, values: Record<string, [string, string][]>, env: Env =
   };
 }
 
-/** A scripted `printenv` that knows only XDG_CONFIG_HOME. */
+/** A scripted `printenv` that knows only XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL. */
 const printenv =
   (env: Env) =>
-  (args: readonly string[]): RunResult =>
-    args[0] === 'XDG_CONFIG_HOME' && env.xdgConfigHome !== undefined
-      ? { code: 0, stdout: `${env.xdgConfigHome}\n`, stderr: '' }
-      : { code: 1, stdout: '', stderr: '' };
+  (args: readonly string[]): RunResult => {
+    const value = { XDG_CONFIG_HOME: env.xdgConfigHome, GIT_CONFIG_GLOBAL: env.gitConfigGlobal }[
+      args[0] as 'XDG_CONFIG_HOME' | 'GIT_CONFIG_GLOBAL'
+    ];
+    return value === undefined
+      ? { code: 1, stdout: '', stderr: '' }
+      : { code: 0, stdout: `${value}\n`, stderr: '' };
+  };
 
 function run(
   dir: string,
@@ -103,7 +107,7 @@ test('git.config is a user formula named for the key', () => {
   expect([gitConfig.privilege, gitConfig.version]).toEqual(['user', 1]);
 });
 
-test('an unset key is set with --replace-all, after backing up both global files', async () => {
+test('an unset key is set with --replace-all, after backing up ~/.gitconfig, the file git writes', async () => {
   const dir = home();
   writeFileSync(join(dir, '.gitconfig'), '[user]\n\tname = Example\n');
   mkdirSync(join(dir, '.config/git'), { recursive: true });
@@ -112,14 +116,14 @@ test('an unset key is set with --replace-all, after backing up both global files
   const [result] = await results;
   expect(result?.status).toBe('completed');
   expect(executor.calls).toEqual([
-    ['printenv', 'XDG_CONFIG_HOME'],
+    ['printenv', 'GIT_CONFIG_GLOBAL'],
     ['git', 'config', '--global', '--null', '--show-origin', '--get-all', 'init.defaultbranch'],
     ['git', 'config', '--global', '--replace-all', 'init.defaultbranch', 'main'],
-    ['printenv', 'XDG_CONFIG_HOME'],
+    ['printenv', 'GIT_CONFIG_GLOBAL'],
     ['git', 'config', '--global', '--null', '--show-origin', '--get-all', 'init.defaultbranch'],
   ]);
   expect(readFileSync(join(dir, 'backups/home/.gitconfig'), 'utf8')).toContain('name = Example');
-  expect(readFileSync(join(dir, 'backups/home/.config/git/config'), 'utf8')).toBe('[core]\n');
+  expect(existsSync(join(dir, 'backups/home/.config'))).toBe(false);
 });
 
 test('one value equal to the input completes with nothing run; one different value is replaced', async () => {
@@ -165,7 +169,7 @@ test('a value set in the XDG config file is an unknown shape, and nothing is cha
   expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
 });
 
-test('a ~/.gitconfig or XDG config file that is a symbolic link is an unknown shape, and nothing is written', async () => {
+test('a ~/.gitconfig that is a symbolic link is an unknown shape, and nothing is written', async () => {
   const dir = home();
   mkdirSync(join(dir, 'dotfiles/git'), { recursive: true });
   writeFileSync(join(dir, 'dotfiles/gitconfig'), '[user]\n\tname = Example\n');
@@ -178,17 +182,32 @@ test('a ~/.gitconfig or XDG config file that is a symbolic link is an unknown sh
   expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
   expect(readFileSync(join(dir, 'dotfiles/gitconfig'), 'utf8')).toBe('[user]\n\tname = Example\n');
   expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
 
-  const other = home();
-  writeFileSync(join(other, '.gitconfig'), '');
-  mkdirSync(join(other, 'dotfiles'));
-  writeFileSync(join(other, 'dotfiles/git-config'), '[core]\n');
-  mkdirSync(join(other, '.config/git'), { recursive: true });
-  symlinkSync('../../dotfiles/git-config', join(other, '.config/git/config'));
-  const linked = run(other, {}, [set('alias.st', 'status')]);
+test('a linked XDG config file beside a regular ~/.gitconfig, which git writes, is left alone', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  mkdirSync(join(dir, 'dotfiles'));
+  writeFileSync(join(dir, 'dotfiles/git-config'), '[core]\n');
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  symlinkSync('../../dotfiles/git-config', join(dir, '.config/git/config'));
+  const [result] = await run(dir, {}, [set('alias.st', 'status')]).results;
+  expect(result?.status).toBe('completed');
+  expect(readFileSync(join(dir, 'dotfiles/git-config'), 'utf8')).toBe('[core]\n');
+  expect(existsSync(join(dir, 'backups/home/.config'))).toBe(false);
+  expect(existsSync(join(dir, 'backups/home/dotfiles'))).toBe(false);
+});
+
+test('with no ~/.gitconfig, an XDG config file that is a symbolic link is an unknown shape', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'dotfiles'));
+  writeFileSync(join(dir, 'dotfiles/git-config'), '[core]\n');
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  symlinkSync('../../dotfiles/git-config', join(dir, '.config/git/config'));
+  const linked = run(dir, {}, [set('alias.st', 'status')]);
   expect((await linked.results)[0]?.status).toBe('failed');
   expect(linked.executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
-  expect(readFileSync(join(other, 'dotfiles/git-config'), 'utf8')).toBe('[core]\n');
+  expect(readFileSync(join(dir, 'dotfiles/git-config'), 'utf8')).toBe('[core]\n');
 });
 
 test('with no ~/.gitconfig and an XDG config file, git would write the XDG file: an unknown shape, before applying', async () => {
@@ -213,19 +232,60 @@ test('with no ~/.gitconfig and an XDG config file, git would write the XDG file:
   expect(elsewhere.executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
 });
 
-test('the XDG config file git reads is found through XDG_CONFIG_HOME, and is the one backed up', async () => {
+test('while XDG_CONFIG_HOME is set, ~/.config/git/config is not the XDG file git reads', async () => {
   const dir = home();
-  writeFileSync(join(dir, '.gitconfig'), '');
   const xdgConfigHome = join(dir, 'xdg');
-  mkdirSync(join(xdgConfigHome, 'git'), { recursive: true });
-  writeFileSync(join(xdgConfigHome, 'git/config'), '[moved]\n');
-  // ~/.config/git/config is not the file git reads while XDG_CONFIG_HOME is set.
   mkdirSync(join(dir, '.config/git'), { recursive: true });
-  symlinkSync('/nowhere', join(dir, '.config/git/config'));
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
   const [result] = await run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome }).results;
   expect(result?.status).toBe('completed');
-  expect(readFileSync(join(dir, 'backups/home/xdg/git/config'), 'utf8')).toBe('[moved]\n');
-  expect(existsSync(join(dir, 'backups/home/.config'))).toBe(false);
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(true);
+});
+
+test('an XDG_CONFIG_HOME of a linked folder and .. is judged by what the filesystem finds there', async () => {
+  const dir = home();
+  const outside = home();
+  mkdirSync(join(outside, 'sub'));
+  mkdirSync(join(outside, 'git'));
+  writeFileSync(join(outside, 'real-config'), '[core]\n');
+  symlinkSync(join(outside, 'real-config'), join(outside, 'git/config'));
+  symlinkSync(join(outside, 'sub'), join(dir, 'link'));
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
+    xdgConfigHome: `${dir}/link/..`,
+  });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(`${dir}/link/../git/config`);
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(readFileSync(join(outside, 'real-config'), 'utf8')).toBe('[core]\n');
+});
+
+test('a relative XDG_CONFIG_HOME is unset, as git and the XDG spec treat it: ~/.config/git/config is read', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config/git'), { recursive: true });
+  writeFileSync(join(dir, '.config/git/config'), '[core]\n');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
+    xdgConfigHome: 'xdg',
+  });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain(join(dir, '.config/git/config'));
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+});
+
+test('a GIT_CONFIG_GLOBAL in the environment is an unknown shape, naming it, before anything is applied', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  const other = join(dir, 'elsewhere.gitconfig');
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
+    gitConfigGlobal: other,
+  });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('GIT_CONFIG_GLOBAL');
+  expect(result?.detail).toContain(other);
+  expect(executor.calls.some((c) => c[0] === 'git')).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
 });
 
 test('a git that fails to read or write fails the operation with its error', async () => {

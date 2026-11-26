@@ -14,7 +14,7 @@ import {
   stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
@@ -111,6 +111,15 @@ function refuseDotEnd(...paths: string[]): void {
 }
 
 /**
+ * The path with its folder resolved by the filesystem and its last part kept, so a link followed
+ * by `..` means what the filesystem makes of it. `fs.cp` normalizes the paths it is given as text,
+ * so it is given these. The folder must exist.
+ */
+async function physical(path: string): Promise<string> {
+  return join(await realpath(dirname(path)), basename(path));
+}
+
+/**
  * The file methods over node:fs; `run` starts programs, which differs by where the executor runs.
  */
 export function createLocalExecutor(home: string, run: Executor['run']): Executor {
@@ -147,7 +156,10 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
         throw new Error(`EEXIST: ${to} already exists`);
       }
       await mkdir(dirname(to), { recursive: true });
-      await cp(from, to, { recursive: true, verbatimSymlinks: true });
+      await cp(await physical(from), await physical(to), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
     },
     move: async (from, to) => {
       refuseDotEnd(from, to);

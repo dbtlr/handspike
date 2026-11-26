@@ -348,6 +348,17 @@ describe('the local executor', () => {
     expect(await s.executor.list(s.at('a'))).toEqual(['L', 'x', 'y']);
   });
 
+  test('a copy of a folder through a link and then .. copies the folder the filesystem names', async () => {
+    const s = local();
+    s.file('a/skill/SKILL.md', 'unrelated');
+    s.file('deep/skill/SKILL.md', 'linked');
+    s.file('deep/inner/.keep', '');
+    s.link('a/L', '../deep/inner');
+    await s.executor.copy(s.at('a/L/../skill'), s.at('a/L/../copied'));
+    expect(await readText(s.executor, s.at('deep/copied/SKILL.md'))).toBe('linked');
+    expect(await s.executor.stat(s.at('a/copied'))).toBeNull();
+  });
+
   test('a copy into a folder inside its source rejects before it creates any folder', async () => {
     const s = local();
     s.file('dir/one.txt', '1');

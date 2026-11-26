@@ -4,6 +4,7 @@ import { describe, operationKey, operationOrder } from '../apply/ops.js';
 import type { Operation as HqOperation } from '../apply/ops.js';
 import { applyOperation } from '../apply/run.js';
 import { sha256 } from '../capture/files.js';
+import { resolvePath } from '../executor/executor.js';
 import type { FormulaContext, Formula } from '../formula/formula.js';
 
 /** The operations each run has applied through the bridge, by operation key, for its verify. */
@@ -26,8 +27,9 @@ const skipHolds: ReadonlySet<HqOperation['kind']> = new Set(['remove-skill', 'gi
  * or verify: the probe always finds a known shape, and the check holds only once this run has
  * applied that operation, so verify passes after hq's code reports it done. hq's failed is a
  * failed apply, and so is its skipped, except where the skip means the state holds: a skill
- * already gone, and a clone whose folder already exists. HSPK-55 ports the remaining planners to
- * formulas and removes it.
+ * already gone, and a clone whose dir is already a folder. hq skips a clone for anything at its
+ * dir, so a skipped clone completes only when its dir, followed through links as hq's original
+ * `existsSync` did, is a folder. HSPK-55 ports the remaining planners to formulas and removes it.
  */
 export const hqOperation: Formula<HqOperation, { applied: boolean }> = {
   name: 'hq.operation',
@@ -47,6 +49,15 @@ export const hqOperation: Formula<HqOperation, { applied: boolean }> = {
     const result = await applyOperation({ executor: ctx.executor, backup: ctx }, op);
     if (result.status === 'failed' || (result.status === 'skipped' && !skipHolds.has(op.kind))) {
       return { ok: false, detail: result.detail };
+    }
+    if (result.status === 'skipped' && op.kind === 'git-clone') {
+      const at = await ctx.executor.stat(resolvePath(ctx.executor, op.dir), { follow: true });
+      if (at?.type !== 'directory') {
+        return {
+          ok: false,
+          detail: `${op.dir}: ${at === null ? 'a link to nothing' : `a ${at.type}`} is there, not a folder to clone into`,
+        };
+      }
     }
     const applied = appliedIn.get(ctx) ?? new Set<string>();
     applied.add(operationKey(op));

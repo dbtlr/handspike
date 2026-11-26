@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -110,6 +117,25 @@ test('a skill hq found already gone completes, saying it was skipped', async () 
   expect([result?.status, result?.detail]).toEqual(['completed', 'skipped: already gone']);
 });
 
+test('a skill whose folder is reached through a link and .. is backed up from where the filesystem finds it', async () => {
+  const dir = home();
+  const outside = home();
+  mkdirSync(join(outside, 'tree/sub'), { recursive: true });
+  mkdirSync(join(outside, 'tree/skill'));
+  writeFileSync(join(outside, 'tree/skill/SKILL.md'), 'linked');
+  symlinkSync(join(outside, 'tree/sub'), join(dir, 'link'));
+  // What the text would name once `..` removed `link`: an unrelated skill.
+  mkdirSync(join(dir, 'skill'));
+  writeFileSync(join(dir, 'skill/SKILL.md'), 'unrelated');
+  const [result] = await run(dir, [
+    { kind: 'remove-skill', name: 'skill', dir: `${dir}/link/../skill` },
+  ]).results;
+  expect(result?.status).toBe('completed');
+  expect(existsSync(join(outside, 'tree/skill'))).toBe(false);
+  expect(readFileSync(join(dir, 'backups/home/skill/SKILL.md'), 'utf8')).toBe('linked');
+  expect(readFileSync(join(dir, 'skill/SKILL.md'), 'utf8')).toBe('unrelated');
+});
+
 test('a clone hq found already there completes, saying it was skipped', async () => {
   const dir = home();
   mkdirSync(join(dir, 'workspaces/app'), { recursive: true });
@@ -128,6 +154,56 @@ test('a clone hq found already there completes, saying it was skipped', async ()
     'skipped: the folder already exists',
   ]);
   expect(executor.calls).toEqual([]);
+});
+
+test('a clone whose dir holds a file, not a folder, fails, and what requires it is skipped', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'workspaces'));
+  writeFileSync(join(dir, 'workspaces/app'), 'not a repository');
+  const clone = operation(hqOperation, {
+    kind: 'git-clone',
+    remote: 'https://example.com/app.git',
+    dir: '~/workspaces/app',
+    branch: null,
+    trust: true,
+  } satisfies HqOperation);
+  const trust = operation(
+    hqOperation,
+    { kind: 'mise-trust', dir: '~/workspaces/app' } satisfies HqOperation,
+    [clone.id],
+  );
+  const executor = scriptedExecutor(dir);
+  const results = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [clone, trust],
+  );
+  expect(results.map((r) => r.status)).toEqual(['failed', 'skipped']);
+  expect(results[0]?.detail).toContain('file');
+  expect(results[0]?.detail).toContain('~/workspaces/app');
+  expect(executor.calls).toEqual([]);
+});
+
+test('a clone whose dir is a link to a folder completes, as hq found it there', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'repos/app'), { recursive: true });
+  mkdirSync(join(dir, 'workspaces'));
+  symlinkSync(join(dir, 'repos/app'), join(dir, 'workspaces/app'));
+  const [result] = await run(dir, [
+    {
+      kind: 'git-clone',
+      remote: 'https://example.com/app.git',
+      dir: '~/workspaces/app',
+      branch: null,
+      trust: true,
+    },
+  ]).results;
+  expect(result?.status).toBe('completed');
 });
 
 test('what one run applied is not true for the next run', async () => {

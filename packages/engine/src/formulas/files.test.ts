@@ -54,6 +54,12 @@ test('files.file is a user formula named for the path, described as a write', ()
   expect(() => operation(filesFile, { path: '/etc/x', content: '', replaces: null })).toThrow();
 });
 
+test('a mode is permission bits only: one above 0o777, such as setuid, is rejected', () => {
+  expect(() => write({ path: '~/tool', content: '', mode: 0o4755 })).toThrow();
+  expect(() => write({ path: '~/tool', content: '', mode: 0o1000 })).toThrow();
+  expect(write({ path: '~/tool', content: '', mode: 0o777 }).inputs).toMatchObject({ mode: 0o777 });
+});
+
 test('a new file is written 0o644 and nothing is backed up', async () => {
   const dir = home();
   const { results } = run(dir, [write({ path: '~/.config/a/b.conf', content: 'new\n' })]);
