@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works"
-description: "Installing the Agent turns a Satellite into a Node. The Hub reaches the machine with its bootstrap credential, sets up its own access and verifies it, installs the Agent with its credentials, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has declared, limited sudo rules, and a person authorizes anything beyond them."
+description: "A Satellite becomes a Node when the Agent the Hub installs on it first reports. The Hub reaches the machine with its bootstrap credential, sets up its own access and verifies it, installs the Agent with its credentials, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has declared, limited sudo rules, and a person authorizes anything beyond them."
 status: proposed
 created: 2026-11-25
 modified: 2026-11-25

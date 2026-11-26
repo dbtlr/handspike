@@ -28,7 +28,7 @@ A request travels one way:
 Request → CLI → Hub → Agent → Operation
 ```
 
-For a Satellite, which has no Agent, the Hub takes the action itself ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
+An operation on SSH access, or part of locking a new Node down, is carried out by the Hub itself over SSH, so its flow ends at the Hub ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). For a Satellite, which has no Agent, the Hub takes the action itself ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)).
 
 The Hub's own command line exists to run and manage the Hub service. It is not where configuration commands live.
 
