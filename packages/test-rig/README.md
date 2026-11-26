@@ -7,7 +7,7 @@ The rig has two test machines, both [Tart](https://tart.run) virtual machines cl
 - `handspike-rig-linux`: Debian 13, booting systemd.
 - `handspike-rig-macos`: macOS 15, with Remote Login on.
 
-The rig mounts no Mac folder into a test machine, and starts it with `--no-graphics --no-clipboard`, so a formula that goes wrong as root cannot reach the Mac's files. A test machine does have network access through the Mac, which is how the Mac reaches it: a formula that acts on the network, such as one that joins a tailnet, can reach beyond the test machine.
+The rig mounts no Mac folder into a test machine, and starts it with `--no-graphics --no-clipboard`, so a formula that goes wrong as root has no mounted path to the Mac's files. A test machine does have network access through the Mac, which is how the Mac reaches it. So the Mac's own listening services, such as Remote Login when it is on, are reachable from a test machine, and a formula that acts on the network, such as one that joins a tailnet, can reach beyond it.
 
 Each test machine accepts an SSH password login to an administrator account named `user`, whose `sudo` asks for the same password. That password is the test machine's bootstrap credential ([ADR-0033](../../docs/decisions/0033-the-hub-makes-a-machine-a-node-over-ssh.md)). The rig generates it when the test machine starts and keeps it only in the rig's state directory, so the repository holds no credential. It reaches the test machine on the standard input of `tart exec`, never in a command's arguments or environment on the Mac.
 
@@ -99,7 +99,7 @@ function down(options?: RigOptions): Promise<{ removed: string[] }>; // names of
 
 `up` returns once each test machine is ready: a password login as `user` succeeds, and `sudo` accepts the password.
 
-`status` returns null when no test machine exists and the state directory holds no `rig.json`. It returns the rig when `rig.json` names exactly the test machines that run, at the addresses they have. Otherwise it throws an error that names `rig:down`, because the state belongs to another rig or to none.
+`status` returns null when no test machine exists and the state directory holds no `rig.json`. It returns the rig when `rig.json` names exactly the test machines that run, at the addresses they have. Otherwise it throws an error that names `rig:down`, because the state belongs to another rig or to none. The commands use the default state directory; a caller that passed its own `stateDir` clears it with `down` and the same `stateDir`.
 
 `down` removes every virtual machine whose name starts with `handspike-rig-`, whether or not the state directory lists it.
 
