@@ -4,7 +4,7 @@ title: "ADR-0032 - Operations are carried out by formulas, which never guess"
 description: "A formula is code that says how to reach one kind of desired state: its inputs, a probe, a check, how to apply it, and a verification. It runs through an executor, locally on an Agent or over SSH from the Hub, and fails with what it found when a machine does not match what it knows. Operators write their own in the Fleet configuration."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-26
 ---
 # ADR-0032 - Operations are carried out by formulas, which never guess
 
@@ -28,11 +28,11 @@ A program that fails while applying, or a verify that does not pass, fails the o
 
 **A formula never guesses.** When the probe finds a shape the formula does not recognize, the operation fails, and its detail carries everything the probe found, redacted ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). The formula does not improvise. Working out what to do on an unfamiliar machine is a job for an Orchestrator, over SSH, and what it learns becomes a new formula or a new case of an existing one.
 
-**Formulas are code.** A formula is TypeScript written against handspike's published formula interface. Handspike's providers and extensions supply the built-in formulas ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)). A formula also states what the planner needs to use it: the part of the Fleet configuration it reads, the operations it produces from it, and the other operations each one depends on.
+**Formulas are code.** A formula is TypeScript written against handspike's published formula interface. Handspike's providers and extensions supply the built-in formulas ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)). A provider brings its formulas together with the planner that uses them, and states what that planner needs: the part of the Fleet configuration it reads, and the observed state it compares it with. Its planner produces one operation for each thing whose desired state does not hold, names the formula that reaches it, and gives it the other operations it depends on. One provider's reading of the configuration and of the Node is shared by all of its formulas, so a provider whose things are read in one pass, such as every Homebrew formula from one `brew info`, reads them once.
 
 **A formula states the privilege it needs.** The planner gives an operation to the Node's Agent when the Agent's privilege covers it, makes it attended when it needs more, and gives it to the Hub over SSH when it changes SSH access, which includes sudo rules, or belongs to the lockdown that ends making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 
-**Operators write their own.** A fleet's own formulas live in a `formulas/` folder of the Fleet configuration, written against the same interface. The Hub type-checks and bundles them when it releases a configuration, and pushes the bundle to each Agent that holds an older one. An Agent loads the bundle beside its built-in formulas, and each run uses the bundle it was planned against ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). Handspike teaches operators, and the harnesses that help them, to write formulas with a skill, so that a fleet's differences become formulas and not exceptions.
+**Operators write their own.** A fleet's own formulas, with the planners that use them, live in a `formulas/` folder of the Fleet configuration, written against the same interface. The Hub type-checks and bundles them when it releases a configuration, and pushes the bundle to each Agent that holds an older one. An Agent loads the bundle beside its built-in formulas, and each run uses the bundle it was planned against ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). Handspike teaches operators, and the harnesses that help them, to write formulas with a skill, so that a fleet's differences become formulas and not exceptions.
 
 **A formula runs through an executor.** A formula never starts a program itself: it asks the executor it was handed to run each probe and program. An Agent hands formulas a local executor. The Hub hands them an SSH executor for a Satellite ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)), for a machine it is making a Node through its lockdown, and for an operation that changes SSH access on a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). The same formula describes a change wherever it runs.
 
@@ -54,3 +54,7 @@ A program that fails while applying, or a verify that does not pass, fails the o
 - The formula interface is a published contract. Changing it breaks operators' formulas, so it is versioned with the API.
 - Delivering a fleet's formulas ships code from the Hub to every Agent. The Hub already has full control of the fleet, so this adds no new trust, but the bundle must be type-checked before it is released.
 - A Node whose Agent is older than a built-in formula waits for the Agent to be updated before that formula's operations reach it.
+
+## Changelog
+
+- 2026-11-26: A provider, not each formula, states the configuration its planner reads, because one provider's formulas share one reading of the configuration and of the Node. Operator formulas come with their planners.
