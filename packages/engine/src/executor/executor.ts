@@ -16,17 +16,22 @@ import { posix } from 'node:path';
  * `/a/b/.` all name `/a/b`. A path that fails the rule rejects before the method reads or changes
  * anything. What is left goes to the filesystem as written: a symbolic link on the way to the
  * last part is followed, and each method says whether it follows one at the last part. A trailing
- * slash never makes a method follow one. Code that builds a path under another uses `childPath`,
- * which rejects a name that is empty or holds a `.` or `..` part, and never concatenation or a
- * function that normalizes text, such as `path.join`.
+ * slash never makes a method follow one.
+ *
+ * Code that builds a path to give an executor builds a path under another with `childPath`, which
+ * takes only names, one or several separated by single slashes, and so rejects an empty name and
+ * a `.` or `..` part. It never uses concatenation or a function that normalizes text, such as
+ * `path.join`. A planner, which has no home to resolve
+ * against, builds and keeps a home-relative path the same way: `declaredPath` and `childPath`
+ * apply the rule to what follows the `~` and leave the path home-relative.
  *
  * The rule compares nothing, so two spellings of one name that differ only in case or in Unicode
  * form are two paths to it. On a volume that ignores the difference they reach one entry. `copy`
  * and `move` tell whether two paths are one entry by asking the filesystem, not by their text,
- * and `physicalPath` reports the spelling the volume stores.
+ * and `physicalPath` reports the spelling the filesystem gives a real path.
  *
- * A name or a link target on disk that is not valid UTF-8 has no string to carry it, so a method
- * that would have to resolve one rejects.
+ * A name on disk that is not valid UTF-8 has no string to carry it. `list` rejects a folder that
+ * holds one; no other method checks for one.
  *
  * A promise rejects when the machine cannot be reached, such as over a lost SSH connection, when
  * a file change fails, such as for want of space or permission, or when a method is used on the
@@ -46,7 +51,8 @@ export type Executor = {
    * with the exit code it ends with, so a program that ignores the request to stop keeps it
    * pending. A non-zero exit is a result, not an error, and so is a program a signal ends: its
    * code is 128 plus the signal's number. `program` is a bare name, found on the account's
-   * `PATH`, or holds a `/` and is then a path that goes through the path rule. `options.cwd` goes
+   * `PATH` without its entries that do not start with `/`, which would be looked up in the
+   * working folder, or holds a `/` and is then a path that goes through the path rule. `options.cwd` goes
    * through it too, and a symbolic link at its last part is followed. A path that fails the rule
    * rejects before the program starts. The arguments are never read as paths.
    */
@@ -68,7 +74,7 @@ export type Executor = {
   stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null>;
   /**
    * The names in a folder, following a symbolic link, sorted, or null when nothing is at the path.
-   * A file is an error.
+   * A file is an error, and so is a folder that holds a name that is not valid UTF-8.
    */
   list(path: string): Promise<string[] | null>;
   /**
@@ -76,9 +82,13 @@ export type Executor = {
    * exists is resolved to its real path, following each link, and the last part is kept
    * unfollowed, so a link there is named as the link. With `options.follow`, a link at the last
    * part is resolved too and named as what it leads to; one that leads to nothing, or loops, is
-   * named as the link. The parts below the deepest folder that exists are kept as written. Each
-   * resolved folder, and a last part that exists and is not a link, is spelled as the volume
-   * stores it. A link at the last part, and each part that does not exist, is spelled as given.
+   * named as the link. The parts below the deepest folder that exists are kept as written. A
+   * loop among the links on the way rejects.
+   *
+   * Each resolved folder, and a last part that exists and is not a link, is spelled as the
+   * filesystem's real path spells it. On macOS that is the spelling the volume stores; on a Linux
+   * volume that ignores case it is the spelling given. A last part that is named as a link, and
+   * each part that does not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
   /**
@@ -90,21 +100,22 @@ export type Executor = {
   /**
    * Copies a file or a folder, recursively, keeping symbolic links as links. Creates the parent
    * folders of the target. A file copied onto a file replaces it; anything else at the target
-   * rejects. A target that is the source, or lies inside it, rejects before anything is created.
+   * rejects. A target that is the source on disk, or lies inside it, rejects before anything is
+   * created.
    * The root rejects as the source or the target.
    */
   copy(from: string, to: string): Promise<void>;
   /**
    * Renames a file or a folder into place within one folder: the source and the target must be in
    * the same folder on disk, however each path reaches it, so a formula stages the source beside
-   * the target, then moves it in. A move
-   * between folders rejects before anything is removed, and so does one whose source or target is
-   * the root. Whatever is at the target is removed first, and then the source is renamed, so
-   * replacing a folder is not atomic: a formula backs the target up before it moves anything over
-   * it. A symbolic link at the source is moved as a link, and one at the target is removed, not
-   * what it points at. A missing source rejects and leaves the target. A source and target in one
-   * folder that are the same file or folder are left as they are: the same path, two hard links
-   * to one file, or two spellings of one name on a volume that ignores the difference.
+   * the target, then moves it in. A move between folders rejects before anything is removed, and
+   * so does one whose source or target is the root. Whatever is at the target is removed first,
+   * and then the source is renamed, so replacing a folder is not atomic: a formula backs the
+   * target up before it moves anything over it. A symbolic link at the source is moved as a link,
+   * and one at the target is removed, not what it points at. A missing source rejects and leaves
+   * the target. A source and target in one folder that are the same file or folder are left as
+   * they are: the same path, two hard links to one file, or two spellings of one name on a volume
+   * that ignores the difference.
    */
   move(from: string, to: string): Promise<void>;
   /**
@@ -146,7 +157,8 @@ export type FileInfo = {
  * is made absolute by putting the executor's home and the rest together as text, and the result,
  * like any other path given, goes through `executorPath` (ADR-0034). So a `..` rejects in a
  * home-relative path as in an absolute one, and so does a path that is neither, such as `a/b` or
- * `~user/a`.
+ * `~user/a`. Only this makes a home-relative path absolute: `declaredPath` and `childPath` keep
+ * one home-relative.
  */
 export function resolvePath(executor: Pick<Executor, 'home'>, path: string): string {
   return path === '~'
