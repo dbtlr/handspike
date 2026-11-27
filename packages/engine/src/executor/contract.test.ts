@@ -387,6 +387,17 @@ describe('the local executor', () => {
     expect(await s.executor.list(s.at('w'))).toEqual(['outside', 'x']);
   });
 
+  test('a copy and a move whose paths end in . act on the names before it', async () => {
+    const s = local();
+    s.file('w/x/a', 'a');
+    s.file('w/x/keep', 'keep');
+    await s.executor.copy(s.at('w/x/a/.'), s.at('w/x/b/.'));
+    expect(await readText(s.executor, s.at('w/x/b'))).toBe('a');
+    await s.executor.move(s.at('w/x/b/.'), s.at('w/x/c/.'));
+    expect(await readText(s.executor, s.at('w/x/c'))).toBe('a');
+    expect(await s.executor.list(s.at('w/x'))).toEqual(['a', 'c', 'keep']);
+  });
+
   test('a move whose target path runs through a link inside the target folder replaces the folder', async () => {
     const s = local();
     s.file('w/x/src', 'src');
