@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -17,12 +18,13 @@ import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
 import type { RunResult } from '../capture/types.js';
+import { createBackup } from '../executor/backup.js';
 import { commandEnv } from '../executor/env.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { ScriptedProgram } from '../executor/scripted.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { mergeOperations } from './ops.js';
-import { applyOperations } from './run.js';
+import { applyOperation, applyOperations } from './run.js';
 import type { ApplyContext } from './run.js';
 
 function context(
@@ -40,6 +42,36 @@ function context(
 
 const ok: RunResult = { code: 0, stdout: '', stderr: '' };
 const home = () => mkdtempSync(join(tmpdir(), 'handspike-apply-'));
+
+/** A home two folders below a fresh temporary folder, so a `..` in a test lands inside it. */
+function nodeHome(): string {
+  const dir = join(mkdtempSync(join(tmpdir(), 'handspike-apply-')), 'node', 'home');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Every entry under `root`, relative, with a link's target and a file's content. */
+function tree(root: string): string[] {
+  const out: string[] = [];
+  const walk = (rel: string) => {
+    const at = rel === '' ? root : join(root, rel);
+    const info = lstatSync(at);
+    if (info.isSymbolicLink()) {
+      out.push(`${rel} -> ${readlinkSync(at)}`);
+    } else if (info.isDirectory()) {
+      out.push(`${rel}/`);
+      for (const name of readdirSync(at).toSorted()) {
+        walk(rel === '' ? name : `${rel}/${name}`);
+      }
+    } else {
+      out.push(`${rel} = ${readFileSync(at, 'utf8')}`);
+    }
+  };
+  walk('');
+  return out;
+}
+
+const base64 = (text: string) => Buffer.from(text).toString('base64');
 
 test('operations merge batches and run files first, then tools, then packages, then apps', () => {
   const ops = mergeOperations([
@@ -220,21 +252,170 @@ test('settings merge sets declared keys and keeps every other key, in JSON and T
   expect(existsSync(join(dir, 'backups/home/.claude/settings.json'))).toBe(true);
 });
 
-test('install-skill on a path through a link and then .. never removes the folder its text names', async () => {
-  const dir = home();
+test('an operation whose path has a .. part fails with the path error, and nothing is written, staged, cloned, or run', async () => {
+  const dir = nodeHome();
   mkdirSync(join(dir, 'a/Sk'), { recursive: true });
   mkdirSync(join(dir, 'deep/inner'), { recursive: true });
   writeFileSync(join(dir, 'a/Sk/precious.md'), 'precious');
+  writeFileSync(join(dir, 'deep/mise.toml'), '[tools]\n');
   symlinkSync('../deep/inner', join(dir, 'a/L'));
-  await applyOperations(context(dir), [
+  const before = tree(dir);
+  const ctx = context(dir, { git: () => ok, mise: () => ok });
+  const files = { 'SKILL.md': base64('new') };
+  const results = await applyOperations(ctx, [
+    { kind: 'install-skill', name: 'Sk', dir: `${dir}/a/L/../Sk`, files },
+    { kind: 'install-skill', name: 'Sk', dir: '~/a/L/../Sk', files },
+    { kind: 'write-file', path: '~/a/L/../f', content: 'x', expectSha256: null },
+    { kind: 'write-file', path: `${dir}/a/L/../f`, content: 'x', expectSha256: null },
+    { kind: 'mise-trust', dir: '~/a/L/..' },
+    { kind: 'git-clone', remote: 'r/x', dir: `${dir}/a/L/../repo`, branch: null, trust: true },
+    { kind: 'git-clone', remote: 'r/x', dir: '~/a/L/../repo', branch: null, trust: true },
+  ]);
+  for (const result of results) {
+    expect(result.status).toBe('failed');
+    expect(result.detail).toMatch(/^EINVAL: .* has a \.\. part$/);
+  }
+  expect(ctx.calls).toEqual([]);
+  expect(tree(dir)).toEqual(before);
+});
+
+test.each(['../../.zshrc', 'nested/../f', '', '.', '/abs'])(
+  'install-skill with a file named %j fails, writes nothing, and leaves no staging folder',
+  async (name) => {
+    const dir = nodeHome();
+    mkdirSync(join(dir, 'skills/Sk'), { recursive: true });
+    writeFileSync(join(dir, 'skills/Sk/old.md'), 'old');
+    writeFileSync(join(dir, '.zshrc'), 'precious');
+    const before = tree(dir);
+    const [result] = await applyOperations(context(dir), [
+      {
+        kind: 'install-skill',
+        name: 'Sk',
+        dir: '~/skills/Sk',
+        files: { 'SKILL.md': base64('new'), [name]: base64('clobbered') },
+      },
+    ]);
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toMatch(/^EINVAL: /);
+    expect(tree(dir)).toEqual(before);
+  },
+);
+
+test('install-skill checks every file name before it backs up or writes anything', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'skills/Sk'), { recursive: true });
+  writeFileSync(join(dir, 'skills/Sk/old.md'), 'old');
+  const ctx = context(dir);
+  const writes: string[] = [];
+  const { writeFile } = ctx.executor;
+  ctx.executor = {
+    ...ctx.executor,
+    writeFile: async (path, content, mode) => {
+      writes.push(path);
+      return writeFile(path, content, mode);
+    },
+  };
+  const [result] = await applyOperations(ctx, [
     {
       kind: 'install-skill',
       name: 'Sk',
-      dir: `${dir}/a/L/../Sk`,
-      files: { 'SKILL.md': Buffer.from('new').toString('base64') },
+      dir: '~/skills/Sk',
+      files: { 'SKILL.md': base64('new'), '../bad': base64('bad') },
     },
   ]);
-  expect(readFileSync(join(dir, 'a/Sk/precious.md'), 'utf8')).toBe('precious');
+  expect(result?.status).toBe('failed');
+  expect(writes).toEqual([]);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('install-skill whose files cannot all be written leaves no staging folder', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'skills/Sk'), { recursive: true });
+  writeFileSync(join(dir, 'skills/Sk/old.md'), 'old');
+  const [result] = await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'Sk',
+      dir: '~/skills/Sk',
+      // `a` is written as a file, so `a/b` cannot be written under it.
+      files: { a: base64('a'), 'a/b': base64('b') },
+    },
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(readdirSync(join(dir, 'skills'))).toEqual(['Sk']);
+  expect(readFileSync(join(dir, 'skills/Sk/old.md'), 'utf8')).toBe('old');
+});
+
+test('install-skill on a path with a trailing slash works as without it, replacing a link and leaving what it points at', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'skills/real'), { recursive: true });
+  writeFileSync(join(dir, 'skills/real/SKILL.md'), 'old');
+  symlinkSync('real', join(dir, 'skills/link'));
+  mkdirSync(join(dir, 'skills/Sk'));
+  writeFileSync(join(dir, 'skills/Sk/SKILL.md'), 'old');
+  const files = { 'SKILL.md': base64('new') };
+  const results = await applyOperations(context(dir), [
+    { kind: 'install-skill', name: 'link', dir: '~/skills/link/', files },
+    { kind: 'install-skill', name: 'Sk', dir: '~/skills/Sk/', files },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+  expect(readdirSync(join(dir, 'skills')).toSorted()).toEqual(['Sk', 'link', 'real']);
+  expect(lstatSync(join(dir, 'skills/link')).isDirectory()).toBe(true);
+  expect(readFileSync(join(dir, 'skills/link/SKILL.md'), 'utf8')).toBe('new');
+  expect(readFileSync(join(dir, 'skills/Sk/SKILL.md'), 'utf8')).toBe('new');
+  expect(tree(join(dir, 'skills/real'))).toEqual(['/', 'SKILL.md = old']);
+  expect(lstatSync(join(dir, 'backups/home/skills/link')).isSymbolicLink()).toBe(true);
+});
+
+test('install-skill on a link to its own folder, written with a trailing slash, replaces only the link', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'skills/other'), { recursive: true });
+  writeFileSync(join(dir, 'skills/other/SKILL.md'), 'precious');
+  writeFileSync(join(dir, 'skills/notes.md'), 'precious too');
+  symlinkSync('.', join(dir, 'skills/loop'));
+  const [result] = await applyOperations(context(dir), [
+    {
+      kind: 'install-skill',
+      name: 'loop',
+      dir: '~/skills/loop/',
+      files: { 'SKILL.md': base64('new') },
+    },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(readdirSync(join(dir, 'skills')).toSorted()).toEqual(['loop', 'notes.md', 'other']);
+  expect(lstatSync(join(dir, 'skills/loop')).isDirectory()).toBe(true);
+  expect(readdirSync(join(dir, 'skills/loop')).toSorted()).toEqual(
+    [SKILL_MARKER, 'SKILL.md'].toSorted(),
+  );
+  expect(readFileSync(join(dir, 'skills/notes.md'), 'utf8')).toBe('precious too');
+  expect(tree(join(dir, 'skills/other'))).toEqual(['/', 'SKILL.md = precious']);
+});
+
+test('write-file backs up a file its check program created before replacing it', async () => {
+  const dir = nodeHome();
+  const ctx = context(dir, {
+    zsh: () => {
+      writeFileSync(join(dir, 'g'), 'written meanwhile');
+      return ok;
+    },
+  });
+  const [result] = await applyOperations(ctx, [
+    { kind: 'write-file', path: '~/g', content: 'planned', expectSha256: null, check: 'zsh' },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(result?.detail).toContain('backup in ~/backups/home/g');
+  expect(readFileSync(join(dir, 'g'), 'utf8')).toBe('planned');
+  expect(readFileSync(join(dir, 'backups/home/g'), 'utf8')).toBe('written meanwhile');
+});
+
+test('a T3 Code program given as a bare name reaches run as given', async () => {
+  const dir = nodeHome();
+  const ctx = context(dir, { t3: () => ok });
+  const [result] = await applyOperations(ctx, [
+    { kind: 't3-project-add', program: 't3', dir: '~/code/api', title: 'api' },
+  ]);
+  expect(result?.status).toBe('done');
+  expect(ctx.calls).toEqual([['t3', 'project', 'add', join(dir, 'code/api'), '--title', 'api']]);
 });
 
 test('install-skill replaces the folder with the repo copy and backs up the old one', async () => {
@@ -334,6 +515,26 @@ test('git-config backs up ~/.gitconfig once, then sets each key with git', async
   expect(readFileSync(join(dir, 'backups', 'home', '.gitconfig'), 'utf8')).toContain(
     'name = Example',
   );
+});
+
+test('git-config that creates ~/.gitconfig records it as absent before the apply', async () => {
+  const dir = nodeHome();
+  const executor = scriptedExecutor(dir, {
+    git: () => {
+      writeFileSync(join(dir, '.gitconfig'), '[alias]\n\tst = status\n');
+      return ok;
+    },
+  });
+  const backup = createBackup(executor, join(dir, 'backups'));
+  const result = await applyOperation(
+    { executor, backup },
+    {
+      kind: 'git-config',
+      set: [{ key: 'alias.st', value: 'status' }],
+    },
+  );
+  expect(result.status).toBe('done');
+  expect(await backup.backup('~/.gitconfig')).toBeNull();
 });
 
 test('a settings value under the home folder is written as an absolute path, at any depth', async () => {

@@ -7,12 +7,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
+import { processHandle } from '@loomcli/core';
+import type { Host as LoomHost } from '@loomcli/core';
 import { expect, test } from 'vite-plus/test';
 
 import { redacted } from '../capture/redact.js';
 import type { RunResult } from '../executor/executor.js';
+import { localExecutor } from '../executor/local.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
@@ -176,6 +179,17 @@ test('one value equal to the input completes with nothing run; one different val
   ]);
 });
 
+test('an origin git prints with a repeated slash, as it does for a home of /, is ~/.gitconfig', async () => {
+  const dir = home();
+  const { executor, results } = run(dir, { 'alias.st': [[`${dir}//.gitconfig`, 'status']] }, [
+    set('alias.st', 'status'),
+  ]);
+  expect((await results).map((r) => [r.status, r.detail.startsWith('already')])).toEqual([
+    ['completed', true],
+  ]);
+  expect(executor.calls.filter((c) => c.includes('--replace-all'))).toEqual([]);
+});
+
 test('several values, even one equal to the input, are replaced by one', async () => {
   const dir = home();
   const gitconfig = join(dir, '.gitconfig');
@@ -275,22 +289,37 @@ test('while XDG_CONFIG_HOME is set, ~/.config/git/config is not the XDG file git
   expect(existsSync(join(dir, '.gitconfig'))).toBe(true);
 });
 
-test('an XDG_CONFIG_HOME of a linked folder and .. is judged by what the filesystem finds there', async () => {
-  const dir = home();
-  const outside = home();
-  mkdirSync(join(outside, 'sub'));
+test('an XDG_CONFIG_HOME with a .. part is a shape the formula does not know, naming the value', async () => {
+  const node = join(home(), 'node');
+  const dir = join(node, 'home');
+  const outside = join(node, 'outside');
+  mkdirSync(join(outside, 'sub'), { recursive: true });
   mkdirSync(join(outside, 'git'));
+  mkdirSync(dir);
   writeFileSync(join(outside, 'real-config'), '[core]\n');
-  symlinkSync(join(outside, 'real-config'), join(outside, 'git/config'));
-  symlinkSync(join(outside, 'sub'), join(dir, 'link'));
-  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
-    xdgConfigHome: `${dir}/link/..`,
-  });
+  symlinkSync('../real-config', join(outside, 'git/config'));
+  symlinkSync('../outside/sub', join(dir, 'link'));
+  const xdgConfigHome = `${dir}/link/..`;
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome });
   const [result] = await results;
   expect(result?.status).toBe('failed');
-  expect(result?.detail).toContain(`${dir}/link/../git/config`);
+  expect(result?.detail).toContain('git.config does not know this shape');
+  expect(result?.detail).toContain(JSON.stringify({ XDG_CONFIG_HOME: xdgConfigHome }));
+  expect(result?.detail).toContain('has a .. part');
   expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
   expect(readFileSync(join(outside, 'real-config'), 'utf8')).toBe('[core]\n');
+});
+
+test('an XDG_CONFIG_HOME that holds the replacement character, so was not valid UTF-8, is a shape the formula does not know', async () => {
+  const dir = home();
+  const xdgConfigHome = `${dir}/xdg-\uFFFD`;
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('git.config does not know this shape');
+  expect(result?.detail).toContain(JSON.stringify({ XDG_CONFIG_HOME: xdgConfigHome }));
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(false);
 });
 
 test('a relative XDG_CONFIG_HOME means no XDG file, as git 2.56 reads it, so ~/.gitconfig is written', async () => {
@@ -394,6 +423,52 @@ test('a git that fails to read or write fails the operation with its error', asy
   );
   expect(bad?.status).toBe('failed');
   expect(bad?.detail).toContain('bad config line 1');
+});
+
+/** Loom's host as the local executor reads it, with the account's `HOME` as given. */
+function realHost(folder: string, accountHome: string, path: string): LoomHost {
+  const handle = processHandle();
+  return {
+    home: accountHome,
+    env: { PATH: path, HOME: accountHome },
+    spawn: (command, args, options) =>
+      handle.spawn(command, args, {
+        ...options,
+        cwd: options?.cwd ?? folder,
+        env: options?.env ?? {},
+      }),
+  } as Partial<LoomHost> as LoomHost;
+}
+
+test('with real git, an account HOME that ends in a slash sets the key as one without it does', async (context) => {
+  const realGit = Bun.which('git');
+  if (realGit === null || Bun.spawnSync([realGit, '--version']).exitCode !== 0) {
+    context.skip('git is not installed');
+  }
+  const path = `${dirname(realGit ?? '/usr/bin/git')}:/usr/bin:/bin`;
+  const outcomes = [];
+  for (const slash of ['', '/']) {
+    const dir = join(mkdtempSync(join(tmpdir(), 'handspike-git-')), 'node', 'home');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '.gitconfig'), '[alias]\n\tst = old\n');
+    const executor = localExecutor(
+      realHost(dir, `${dir}${slash}`, path),
+      new AbortController().signal,
+    );
+    const [result] = await runOperations(
+      {
+        executor,
+        formulas: builtInFormulas,
+        backupDir: join(dir, 'backups'),
+        secrets: [],
+        starting: async () => {},
+      },
+      [set('alias.st', 'status')],
+    );
+    outcomes.push([result?.status, readFileSync(join(dir, '.gitconfig'), 'utf8')]);
+  }
+  expect(outcomes[0]?.[0]).toBe('completed');
+  expect(outcomes[1]).toEqual(outcomes[0]);
 });
 
 test('the value of a token-named key is redacted, in the inputs and in what the probe found', async () => {

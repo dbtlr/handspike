@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { sha256 } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
+import { childPath } from '../executor/path.js';
 import type { Composed, LayerFile } from '../layers/compose.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -63,7 +64,7 @@ export async function renderShell(composed: Composed): Promise<RenderedFile[]> {
       '',
     );
     rendered.push({
-      path: `~/.${target}`,
+      path: childPath('~', `.${target}`),
       check: target.startsWith('z') ? 'zsh' : 'bash',
       content: parts.join('\n'),
       fragments: fragments.map((f) => `${f.layer}/${f.path}`),

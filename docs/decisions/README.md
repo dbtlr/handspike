@@ -52,6 +52,7 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) | The Hub plans each change and pushes it to the Agent as a run of operations | proposed |
 | [0032](0032-operations-are-carried-out-by-formulas.md) | Operations are carried out by formulas, which never guess | proposed |
 | [0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) | The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works | proposed |
+| [0034](0034-an-executor-checks-every-path-as-text.md) | An executor checks every path as text, and a `..` part rejects | accepted |
 
 ## Founding and restated records
 

@@ -309,6 +309,33 @@ test('workspaces: on a host with t3, every declared workspace becomes a T3 Code 
   ]);
 });
 
+test('workspaces: a repo is planned under the root as the path rule gives it', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml':
+        'root: ~/code//work/\nrepos:\n  - { name: api, remote: r/api }\n',
+    }),
+    host,
+  );
+  const changes = await plan(composed, new Map(), ['workspaces']);
+  expect(changes.map((c) => [c.item, c.op])).toEqual([
+    [
+      '~/code/work/api',
+      { kind: 'git-clone', remote: 'r/api', dir: '~/code/work/api', branch: null, trust: true },
+    ],
+  ]);
+});
+
+test('workspaces: a repo whose name is .. fails the plan with the path error', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml': "root: ~/code\nrepos:\n  - { name: '..', remote: r/up }\n",
+    }),
+    host,
+  );
+  await expect(plan(composed, new Map(), ['workspaces'])).rejects.toThrow(/^EINVAL: /);
+});
+
 test('mise settings declared in layers render into the owned global config, merged across layers', async () => {
   const composed = await compose(
     repo({

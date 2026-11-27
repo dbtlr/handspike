@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 
 import { entries, isDir, tilde } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
-import { expandHome, isT3Project, t3Program } from '../workspace/t3.js';
+import { resolvePath } from '../executor/executor.js';
+import { childPath } from '../executor/path.js';
+import { isT3Project, t3Program } from '../workspace/t3.js';
 
 /** Project files that mark how a workspace is set up, recorded as present or not. */
 const markers = [
@@ -59,9 +60,7 @@ export const workspaces: Provider = {
     'Coding workspaces under the declared root: remotes, branches, setup files, mise trust, and T3 Code projects.',
   appliesTo: () => true,
   async capture(ctx) {
-    const root = ctx.workspaceRoot.startsWith('~/')
-      ? join(ctx.home, ctx.workspaceRoot.slice(2))
-      : ctx.workspaceRoot;
+    const root = resolvePath(ctx, ctx.workspaceRoot);
     const t3 = t3Program(ctx.home);
     // Captured, not absent, so the plan still knows about t3 for the workspaces it clones.
     if (!isDir(root)) {
@@ -73,11 +72,11 @@ export const workspaces: Provider = {
     }
     const found = [];
     for (const name of await entries(root)) {
-      const dir = join(root, name);
+      const dir = childPath(root, name);
       if (!isDir(dir)) {
         continue;
       }
-      const isRepo = existsSync(join(dir, '.git'));
+      const isRepo = existsSync(childPath(dir, '.git'));
       found.push({
         name,
         path: tilde(ctx.home, dir),
@@ -87,11 +86,11 @@ export const workspaces: Provider = {
               branch: await git(ctx, dir, ['branch', '--show-current']),
             }
           : null,
-        markers: markers.filter((m) => existsSync(join(dir, m))),
-        mise: miseConfigs.some((m) => existsSync(join(dir, m)))
+        markers: markers.filter((m) => existsSync(childPath(dir, m))),
+        mise: miseConfigs.some((m) => existsSync(childPath(dir, m)))
           ? await miseStatus(ctx.run, dir)
           : null,
-        t3Project: t3 === null ? null : await isT3Project(ctx.run, expandHome(ctx.home, t3), dir),
+        t3Project: t3 === null ? null : await isT3Project(ctx.run, resolvePath(ctx, t3), dir),
       });
     }
     const repos = found.filter((w) => w.git !== null).length;

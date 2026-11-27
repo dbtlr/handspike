@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { redactValue } from '../capture/redact.js';
 import { errorLines } from '../executor/output.js';
+import { childPath } from '../executor/path.js';
 import type { Formula, FormulaContext } from '../formula/formula.js';
 
 const gitInputs = z.object({
@@ -52,15 +53,29 @@ async function envValue(ctx: FormulaContext, name: string): Promise<string | und
 /**
  * The XDG config file git 2.56 reads: `$XDG_CONFIG_HOME/git/config` when the variable is
  * absolute, `~/.config/git/config` when it is unset or empty, and none at all when it is
- * relative, since git then reads no XDG file. The path is kept as written, not normalized, so a
- * linked folder followed by `..` is judged by what the filesystem finds.
+ * relative, since git then reads no XDG file. An absolute value goes through the executor's path
+ * rule (ADR-0034), so one with a `..` part is a value handspike cannot name a file by, and so is
+ * one that holds the replacement character U+FFFD, which stands for bytes that were not valid
+ * UTF-8: each is given as `unknown`, with the reason, for the probe to report.
  */
-async function xdgConfigFile(ctx: FormulaContext): Promise<string | null> {
+async function xdgConfigFile(
+  ctx: FormulaContext,
+): Promise<string | null | { unknown: string; value: string }> {
   const value = (await envValue(ctx, 'XDG_CONFIG_HOME')) ?? '';
   if (value === '') {
-    return `${ctx.executor.home}/.config/git/config`;
+    return childPath(ctx.executor.home, '.config/git/config');
   }
-  return value.startsWith('/') ? `${value.replace(/\/+$/, '')}/git/config` : null;
+  if (!value.startsWith('/')) {
+    return null;
+  }
+  if (value.includes('\uFFFD')) {
+    return { unknown: 'it holds bytes that are not valid UTF-8', value };
+  }
+  try {
+    return childPath(value, 'git/config');
+  } catch (error) {
+    return { unknown: error instanceof Error ? error.message : String(error), value };
+  }
 }
 
 /**
@@ -94,7 +109,7 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
         findings: { GIT_CONFIG_GLOBAL: override },
       };
     }
-    const gitconfig = `${home}/.gitconfig`;
+    const gitconfig = childPath(home, '.gitconfig');
     const found = await ctx.executor.stat(gitconfig);
     if (found !== null && found.type !== 'file') {
       return {
@@ -105,6 +120,13 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
     }
     if (found === null) {
       const xdg = await xdgConfigFile(ctx);
+      if (xdg !== null && typeof xdg === 'object') {
+        return {
+          known: false,
+          reason: `there is no ${gitconfig}, and XDG_CONFIG_HOME names no file handspike can check: ${xdg.unknown}`,
+          findings: { XDG_CONFIG_HOME: xdg.value },
+        };
+      }
       const info = xdg === null ? null : await ctx.executor.stat(xdg);
       if (info !== null) {
         return {
@@ -130,7 +152,9 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
       throw new Error(`git could not read ${inputs.key}: ${errorLines(result)}`);
     }
     const values = parseOrigins(result.stdout);
-    const elsewhere = values.filter((f) => f.origin !== gitconfig);
+    // Git puts `/.gitconfig` after `HOME` as text, so a home of `/` gives an origin of
+    // `//.gitconfig`: a repeated slash names the same file.
+    const elsewhere = values.filter((f) => f.origin.replace(/\/{2,}/g, '/') !== gitconfig);
     if (elsewhere.length > 0) {
       return {
         known: false,

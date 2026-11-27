@@ -5,6 +5,7 @@ import { stringify } from 'smol-toml';
 
 import { sha256 } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
+import { childPath } from '../executor/path.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { operation } from '../formula/formula.js';
 import { filesFile } from '../formulas/files.js';
@@ -32,14 +33,14 @@ function declared(composed: Composed): Map<string, { copy?: string; data?: strin
   const targets = new Map<string, { copy?: string; data?: string }>();
   for (const path of composed.files.keys()) {
     if (path.startsWith(prefix)) {
-      targets.set(`~/${path.slice(prefix.length)}`, { copy: path });
+      targets.set(childPath('~', path.slice(prefix.length)), { copy: path });
     }
   }
   for (const key of Object.keys(composed.data)) {
     if (!key.startsWith(prefix) || !dataSuffix.test(key)) {
       continue;
     }
-    const target = `~/${key.slice(prefix.length)}`;
+    const target = childPath('~', key.slice(prefix.length));
     const prior = targets.get(target);
     if (prior?.copy !== undefined) {
       throw new InvalidFleetFileError(`layers/*/${key}.yaml`, [

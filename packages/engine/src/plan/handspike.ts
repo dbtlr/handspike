@@ -1,14 +1,14 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
+import { childPath } from '../executor/path.js';
 import { handspikeBinaryPath } from '../providers/handspike.js';
 import { observed } from './types.js';
 import type { Planner } from './types.js';
 
 /** `bun run build` in cli/ compiles handspike for the controller's platform into this path. */
-export const handspikeBuildPath = (repo: string): string => join(repo, 'cli', 'dist', 'handspike');
+export const handspikeBuildPath = (repo: string): string => childPath(repo, 'cli/dist/handspike');
 
 /** Installs the repo's build of handspike as the host's `handspike` command, so it and its completions are on PATH. */
 export const handspikePlanner: Planner = {

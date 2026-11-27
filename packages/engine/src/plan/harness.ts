@@ -1,6 +1,7 @@
 import { compileInstructions, skillHash, skillsFor } from '../agents/content.js';
 import type { Operation } from '../apply/ops.js';
 import { sha256 } from '../capture/files.js';
+import { childPath } from '../executor/path.js';
 import type {
   CliArgs,
   HarnessAdapter,
@@ -304,7 +305,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
           op: {
             kind: 'install-skill',
             name: skill.name,
-            dir: `${adapter.ownSkillsDir}/${skill.name}`,
+            dir: childPath(adapter.ownSkillsDir, skill.name),
             files,
           },
         });
@@ -317,7 +318,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
         }
         // handspike's marker means it installed this folder from agents/skills, which no longer gives it to this harness.
         if (owned.get(name)?.managed === true) {
-          const dir = `${adapter.ownSkillsDir}/${name}`;
+          const dir = childPath(adapter.ownSkillsDir, name);
           changes.push({
             provider,
             action: 'remove',

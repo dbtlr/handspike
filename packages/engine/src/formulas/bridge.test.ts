@@ -1,9 +1,11 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
-  realpathSync,
+  readlinkSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -17,11 +19,37 @@ import { sha256 } from '../capture/files.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { ScriptedProgram } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
 import { hqOperation } from './bridge.js';
+import { filesFile } from './files.js';
 import { builtInFormulas } from './index.js';
 
 const home = () => mkdtempSync(join(tmpdir(), 'handspike-bridge-'));
+
+/** A folder one below a fresh temporary folder, to hold a home and what lies beside it. */
+const nodeFolder = () => join(mkdtempSync(join(tmpdir(), 'handspike-bridge-')), 'node');
+
+/** A home two folders below a fresh temporary folder, so a `..` in a test lands inside it. */
+function nodeHome(): string {
+  const dir = join(nodeFolder(), 'home');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Runs formula operations of any kind, with the built-in formulas and no programs. */
+function runFormulas(dir: string, ops: Operation[]) {
+  return runOperations(
+    {
+      executor: scriptedExecutor(dir),
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    ops,
+  );
+}
 
 function run(dir: string, ops: HqOperation[], programs: Record<string, ScriptedProgram> = {}) {
   const executor = scriptedExecutor(dir, programs);
@@ -126,25 +154,106 @@ test('a skill hq found already gone completes, saying it was skipped', async () 
   expect([result?.status, result?.detail]).toEqual(['completed', 'skipped: already gone']);
 });
 
-test('a skill whose folder is reached through a link and .. is backed up from where the filesystem finds it', async () => {
-  const dir = home();
-  const outside = home();
+test('a skill folder reached through a link and .. fails with the path error, and nothing is removed or backed up', async () => {
+  const node = nodeFolder();
+  const dir = join(node, 'home');
+  const outside = join(node, 'outside');
   mkdirSync(join(outside, 'tree/sub'), { recursive: true });
   mkdirSync(join(outside, 'tree/skill'));
   writeFileSync(join(outside, 'tree/skill/SKILL.md'), 'linked');
-  symlinkSync(join(outside, 'tree/sub'), join(dir, 'link'));
-  // What the text would name once `..` removed `link`: an unrelated skill.
-  mkdirSync(join(dir, 'skill'));
+  mkdirSync(join(dir, 'skill'), { recursive: true });
   writeFileSync(join(dir, 'skill/SKILL.md'), 'unrelated');
+  symlinkSync('../outside/tree/sub', join(dir, 'link'));
   const [result] = await run(dir, [
     { kind: 'remove-skill', name: 'skill', dir: `${dir}/link/../skill` },
   ]).results;
-  expect(result?.status).toBe('completed');
-  expect(existsSync(join(outside, 'tree/skill'))).toBe(false);
-  const saved = join(dir, 'backups/root', realpathSync(outside).slice(1), 'tree/skill');
-  expect(readFileSync(join(saved, 'SKILL.md'), 'utf8')).toBe('linked');
-  expect(existsSync(join(dir, 'backups/home/skill'))).toBe(false);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toMatch(/^EINVAL: .* has a \.\. part$/);
+  expect(readFileSync(join(outside, 'tree/skill/SKILL.md'), 'utf8')).toBe('linked');
   expect(readFileSync(join(dir, 'skill/SKILL.md'), 'utf8')).toBe('unrelated');
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a bridged remove-skill on a link written with a trailing slash removes and backs up the link, and leaves its folder', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'skills/real'), { recursive: true });
+  writeFileSync(join(dir, 'skills/real/SKILL.md'), 'precious');
+  symlinkSync('real', join(dir, 'skills/link'));
+  const [result] = await run(dir, [{ kind: 'remove-skill', name: 'link', dir: '~/skills/link/' }])
+    .results;
+  expect(result?.status).toBe('completed');
+  expect(readdirSync(join(dir, 'skills'))).toEqual(['real']);
+  expect(readFileSync(join(dir, 'skills/real/SKILL.md'), 'utf8')).toBe('precious');
+  expect(readlinkSync(join(dir, 'backups/home/skills/link'))).toBe('real');
+});
+
+test('a bridged remove-skill on a link to its own folder, written with a trailing slash, removes only the link', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'skills/other'), { recursive: true });
+  writeFileSync(join(dir, 'skills/other/SKILL.md'), 'precious');
+  symlinkSync('.', join(dir, 'skills/loop'));
+  const [result] = await run(dir, [{ kind: 'remove-skill', name: 'loop', dir: '~/skills/loop/' }])
+    .results;
+  expect(result?.status).toBe('completed');
+  expect(readdirSync(join(dir, 'skills'))).toEqual(['other']);
+  expect(readFileSync(join(dir, 'skills/other/SKILL.md'), 'utf8')).toBe('precious');
+  expect(readlinkSync(join(dir, 'backups/home/skills/loop'))).toBe('.');
+});
+
+test('a backup of a path with a .. part records nothing, so a later backup in its folder saves what is there', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'sub'));
+  writeFileSync(join(dir, 'sub/f'), 'x');
+  writeFileSync(join(dir, 'sub/g'), 'precious');
+  const results = await run(dir, [
+    { kind: 'remove-skill', name: 'f', dir: `${dir}/sub/f/..` },
+    { kind: 'write-file', path: '~/sub/g', content: 'new', expectSha256: sha256('precious') },
+  ]).results;
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
+  expect(readFileSync(join(dir, 'sub/f'), 'utf8')).toBe('x');
+  expect(readFileSync(join(dir, 'backups/home/sub/g'), 'utf8')).toBe('precious');
+});
+
+test('a file written through ~/L/ and then ~/L, L a link to a file, acts on the link both times', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'dotfiles'));
+  writeFileSync(join(dir, 'dotfiles/zshrc'), 'precious');
+  symlinkSync('dotfiles/zshrc', join(dir, 'L'));
+  const results = await runFormulas(dir, [
+    operation(filesFile, { path: '~/L/', content: 'one', replaces: null }),
+    operation(hqOperation, {
+      kind: 'write-file',
+      path: '~/L',
+      content: 'two',
+      expectSha256: sha256('precious'),
+    } satisfies HqOperation),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
+  expect(results[0]?.detail).toContain('a symlink is at ~/L/');
+  expect(readFileSync(join(dir, 'L'), 'utf8')).toBe('two');
+  expect(lstatSync(join(dir, 'L')).isFile()).toBe(true);
+  expect(readFileSync(join(dir, 'dotfiles/zshrc'), 'utf8')).toBe('precious');
+  expect(readlinkSync(join(dir, 'backups/home/L'))).toBe('dotfiles/zshrc');
+});
+
+test('on a volume that ignores case, a file the run created is not saved when written again in another case', async (context) => {
+  const dir = nodeHome();
+  writeFileSync(join(dir, 'Probe'), '');
+  if (!existsSync(join(dir, 'probe'))) {
+    context.skip();
+  }
+  const results = await runFormulas(dir, [
+    operation(filesFile, { path: '~/note', content: 'made by the run', replaces: null }),
+    operation(hqOperation, {
+      kind: 'write-file',
+      path: '~/NOTE',
+      content: 'second',
+      expectSha256: sha256('made by the run'),
+    } satisfies HqOperation),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['completed', 'completed']);
+  expect(results[1]?.detail).not.toContain('backup');
+  expect(existsSync(join(dir, 'backups/home/note'))).toBe(false);
 });
 
 test('a clone hq found already there completes, saying it was skipped', async () => {
