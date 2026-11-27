@@ -23,9 +23,9 @@ import { posix } from 'node:path';
  * name and a `.` or `..` part. It never uses a function that normalizes text, such as
  * `path.join`, and it concatenates only to name an entry beside a path, by adding a suffix
  * (ADR-0034). A planner, which has no home to resolve against, builds and keeps a home-relative
- * path the same way: `declaredPath` and `childPath` take `~`, or a path that starts `~/`, apply
- * the rule to what comes after the `~`, and give `~` for the home and `~/` and the rest for any
- * other.
+ * path the same way: `declaredPath` takes `~`, or a path that starts `~/`, applies the rule to
+ * what comes after the `~`, and gives `~` for the home and `~/` and the rest for any other, and
+ * `childPath` builds under either.
  *
  * The rule compares nothing, so two spellings of one name that differ only in case or in Unicode
  * form are two paths to it. On a volume that ignores the difference they reach one entry. `copy`
@@ -46,11 +46,11 @@ export type Executor = {
   /**
    * Runs one program with its arguments, which reach it exactly as given, and no shell interprets
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
-   * argument so the program receives it verbatim. The program sees the account's environment with
-   * `~/.local/bin` first on `PATH`, where the standalone mise and native harness installs land,
-   * plus `options.env`. Whichever of them sets `PATH`, the program sees it without the entries
-   * that do not start with `/`: those are looked up in the working folder, which can be a
-   * workspace nobody has trusted.
+   * argument so the program receives it verbatim. The program sees the account's environment
+   * plus `options.env`. Its `PATH` is `~/.local/bin`, where the standalone mise and native harness
+   * installs land, and then the entries of the `PATH` it would otherwise see, the one
+   * `options.env` sets or else the account's, without those that do not start with `/`: such an
+   * entry is looked up in the working folder, which can be a workspace nobody has trusted.
    *
    * Resolves `undefined` only when the program is not installed or cannot start. Cancelling the
    * run ends the program, and the run resolves once the program has ended, with the exit code it
@@ -58,10 +58,10 @@ export type Executor = {
    * a result, not an error, and so is a program a signal ends: its code is 128 plus the signal's
    * number.
    *
-   * `program` is a bare name, found on the `PATH` the
-   * program sees, or holds a `/` and is then a path that goes through the path rule.
-   * `options.cwd` goes through it too, and a symbolic link at its last part is followed. A path
-   * that fails the rule rejects before the program starts. The arguments are never read as paths.
+   * `program` is a bare name, found on the `PATH` the program sees, or holds a `/` and is then a
+   * path that goes through the path rule. `options.cwd` goes through it too, and a symbolic link
+   * at its last part is followed. A path that fails the rule rejects before the program starts.
+   * The arguments are never read as paths.
    */
   run(
     program: string,

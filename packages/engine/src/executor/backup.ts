@@ -6,22 +6,22 @@ import type { Executor } from './executor.js';
 /** The backup one apply or one run makes of what it replaces or deletes. */
 export type Backup = {
   /**
-   * Copies what is at `path`, absolute or `~/`, into the backup folder, named by the path on disk
-   * (`Executor.physicalPath`): under `home/` for a path that is the home on disk or lies in it,
-   * where the home on disk is the executor's home with every link followed, and under `root/` for
-   * any other. A path that fails the executor's path rule rejects, and records nothing.
+   * Copies what is at `path`, absolute or home-relative, into the backup folder, named by the path
+   * on disk (`Executor.physicalPath`): under `home/` for a path that is the home on disk or lies
+   * in it, where the home on disk is the executor's home with every link followed, and under
+   * `root/` for any other. A path that fails the executor's path rule rejects, and records nothing.
    * The backup holds what was there before the run: a path backed up once is never saved again, a
    * path that was absent the first time stays recorded as absent, and backing up a folder never
    * overwrites a file inside it saved earlier, nor copies one recorded as absent. A backup that
    * would put one kind of thing where another was saved, such as a link where a folder is, rejects.
    * A path recorded as absent is cleared out of the backup only where this call brought it: inside
-   * a folder this call created by copying it whole, the path's own or one inside it, and only
-   * where the filesystem finds the path at its own text inside that copy, never through a link
-   * the copy kept. So nothing an earlier call saved is ever removed, and nothing outside the
+   * a folder this call created by copying it whole, the one for `path` or one inside it, and only
+   * where the filesystem finds the absent path at its own text inside that copy, never through a
+   * link the copy kept. So nothing an earlier call saved is ever removed, and nothing outside the
    * backup is. A path that holds the backup folder on disk, as the home does when the backup is
    * kept under it, rejects before anything is copied or recorded. On a backup volume that ignores
-   * case, two sources that differ only in spelling have one place in the backup: the second is not
-   * saved, and resolves where the first went.
+   * the difference, two sources of one kind that differ only in spelling have one place in the
+   * backup: the second is not saved, and resolves where the first went.
    * Resolves where it went, as `~/` when it is in the home, or null when nothing was at the path
    * before the run.
    */
