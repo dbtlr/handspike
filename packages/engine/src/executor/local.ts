@@ -283,8 +283,10 @@ async function move(fromPath: string, toPath: string): Promise<void> {
       `EINVAL: ${JSON.stringify(fromPath)} and ${JSON.stringify(toPath)} are not in the same folder`,
     );
   }
+  // Both names are built in the source's folder: one folder can have two real paths, as through
+  // two mounts, and a rename between them fails after the target is gone.
   const realFrom = childPath(fromFolder, basename(from));
-  const realTo = childPath(toFolder, basename(to));
+  const realTo = childPath(fromFolder, basename(to));
   // A missing source rejects here, before the target is removed, and so does a real path the
   // filesystem will not take, such as one over its length limit.
   const source = await lstat(realFrom);

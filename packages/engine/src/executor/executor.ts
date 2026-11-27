@@ -129,10 +129,10 @@ export type Executor = {
    * and one at the target is removed, not what it points at. A missing source rejects and leaves
    * the target. A source and target in one folder that are the same entry, be it a file, a
    * folder, or a symbolic link, are left as they are: the same path, two hard links to one file,
-   * or two spellings of one name on a volume that ignores the difference. The folder is resolved
-   * to its real path before anything is checked or changed, so a move rejects where that cannot
-   * be had or used: a folder the account may not read, on macOS, or a real path longer than the
-   * system takes.
+   * or two spellings of one name on a volume that ignores the difference. Each folder is
+   * resolved to its real path before anything is checked or changed, and both names are then
+   * taken in the source's folder, so a move rejects where a real path cannot be had or used,
+   * such as one longer than the system takes.
    */
   move(from: string, to: string): Promise<void>;
   /**
