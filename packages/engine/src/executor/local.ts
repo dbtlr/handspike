@@ -266,27 +266,21 @@ async function copy(fromPath: string, toPath: string): Promise<void> {
 async function move(fromPath: string, toPath: string): Promise<void> {
   const from = changeablePath(fromPath);
   const to = changeablePath(toPath);
-  // Each folder is resolved once, and everything after acts on names in those real paths. Either
+  // Each folder is resolved once, and everything after acts on names in that real path. Either
   // path as given can run through the target, as through a link inside it or a link that is it,
   // which removing the target would break, and a link on the way can change after it is checked.
   // A missing target folder rejects here.
-  const [fromFolder, toFolder] = await Promise.all([
-    realpath(dirname(from)),
-    realpath(dirname(to)),
-  ]);
-  // Both paths must reach one folder.
-  if (
-    fromFolder !== toFolder &&
-    !sameEntry(await statFollowing(fromFolder), await statFollowing(toFolder))
-  ) {
+  const [folder, toFolder] = await Promise.all([realpath(dirname(from)), realpath(dirname(to))]);
+  // Both paths must reach one folder by one real path. One folder with two, as through two
+  // mounts, is two folders here: whichever real path the move then acted through, the other
+  // could show something else at the target.
+  if (folder !== toFolder) {
     throw new Error(
       `EINVAL: ${JSON.stringify(fromPath)} and ${JSON.stringify(toPath)} are not in the same folder`,
     );
   }
-  // Both names are built in the source's folder: one folder can have two real paths, as through
-  // two mounts, and a rename between them fails after the target is gone.
-  const realFrom = childPath(fromFolder, basename(from));
-  const realTo = childPath(fromFolder, basename(to));
+  const realFrom = childPath(folder, basename(from));
+  const realTo = childPath(folder, basename(to));
   // A missing source rejects here, before the target is removed, and so does a real path the
   // filesystem will not take, such as one over its length limit.
   const source = await lstat(realFrom);

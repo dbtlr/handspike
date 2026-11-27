@@ -120,19 +120,20 @@ export type Executor = {
    */
   copy(from: string, to: string): Promise<void>;
   /**
-   * Renames a file or a folder into place within one folder: the source and the target must be in
-   * the same folder on disk, however each path reaches it, so a formula stages the source beside
-   * the target, then moves it in. A move between folders rejects before anything is removed, and
-   * so does one whose source or target is the root. Whatever is at the target is removed first,
-   * and then the source is renamed, so replacing a folder is not atomic: a formula backs the
-   * target up before it moves anything over it. A symbolic link at the source is moved as a link,
-   * and one at the target is removed, not what it points at. A missing source rejects and leaves
-   * the target. A source and target in one folder that are the same entry, be it a file, a
-   * folder, or a symbolic link, are left as they are: the same path, two hard links to one file,
-   * or two spellings of one name on a volume that ignores the difference. Each folder is
-   * resolved to its real path before anything is checked or changed, and both names are then
-   * taken in the source's folder, so a move rejects where a real path cannot be had or used,
-   * such as one longer than the system takes.
+   * Renames a file or a folder into place within one folder: the folders of the source and the
+   * target must have one real path, so a formula stages the source beside the target, then moves
+   * it in. A symbolic link on the way to either does not matter, since a real path resolves it;
+   * one folder with two real paths, as through two mounts, is two folders to a move. A move
+   * between folders rejects before anything is removed, and so does one whose source or target is
+   * the root. Whatever is at the target is removed first, and then the source is renamed, so
+   * replacing a folder is not atomic: a formula backs the target up before it moves anything over
+   * it. A symbolic link at the source is moved as a link, and one at the target is removed, not
+   * what it points at. A missing source rejects and leaves the target. A source and target that
+   * are the same entry, be it a file, a folder, or a symbolic link, are left as they are: the
+   * same path, two hard links to one file, or two spellings of one name on a volume that ignores
+   * the difference. Each folder is resolved to its real path before anything is checked or
+   * changed, so a move rejects where a real path cannot be had or used, such as one longer than
+   * the system takes.
    */
   move(from: string, to: string): Promise<void>;
   /**
