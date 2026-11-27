@@ -1,4 +1,4 @@
-import { posix } from 'node:path';
+import { declaredPath, executorPath } from './path.js';
 
 /**
  * What a formula runs its probes and programs through (ADR-0032). An Agent hands formulas a local
@@ -167,11 +167,12 @@ export type FileInfo = {
  * one home-relative.
  */
 export function resolvePath(executor: Pick<Executor, 'home'>, path: string): string {
-  return path === '~'
-    ? executor.home
-    : path.startsWith('~/')
-      ? posix.join(executor.home, path.slice(2))
-      : path;
+  const declared = declaredPath(path);
+  if (!declared.startsWith('~')) {
+    return declared;
+  }
+  // `declared` is `~` or `~/` and the rest; a home of `/` gives `//rest`, which the rule collapses.
+  return executorPath(`${executorPath(executor.home)}${declared.slice(1)}`);
 }
 
 /** The file's text as UTF-8, with any byte order mark kept, or null when nothing is at the path. */

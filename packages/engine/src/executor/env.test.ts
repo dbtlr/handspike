@@ -1,0 +1,24 @@
+import { expect, test } from 'vite-plus/test';
+
+import { commandEnv } from './env.js';
+
+test('PATH is ~/.local/bin, then the account PATH without its entries that do not start with /', () => {
+  expect(commandEnv({ PATH: '.:bin:/usr/bin::./x:/bin:~/bin' }, '/h').PATH).toBe(
+    '/h/.local/bin:/usr/bin:/bin',
+  );
+});
+
+test('a PATH the run sets replaces the account PATH, after ~/.local/bin and without relative entries', () => {
+  const env = commandEnv({ PATH: '/usr/bin' }, '/h', { PATH: 'rel:/opt/bin:', X: '1' });
+  expect(env).toEqual({ PATH: '/h/.local/bin:/opt/bin', X: '1' });
+});
+
+test('~/.local/bin appears once, first', () => {
+  expect(commandEnv({ PATH: '/usr/bin:/h/.local/bin:/bin' }, '/h').PATH).toBe(
+    '/h/.local/bin:/usr/bin:/bin',
+  );
+});
+
+test('a home of / gives /.local/bin', () => {
+  expect(commandEnv({ PATH: '/bin' }, '/').PATH).toBe('/.local/bin:/bin');
+});

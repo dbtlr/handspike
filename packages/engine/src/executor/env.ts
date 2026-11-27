@@ -1,17 +1,23 @@
+import { childPath } from './path.js';
+
 /**
- * The environment every command runs with: the operator's, plus `~/.local/bin` on PATH, where the
- * standalone mise and the native Claude Code install land, since a non-login shell may not have it
- * yet.
+ * The environment every command runs with: the operator's, plus the run's own variables, with a
+ * `PATH` of `~/.local/bin`, where the standalone mise and the native Claude Code install land, since
+ * a non-login shell may not have it yet, and then the entries of the `PATH` the program would
+ * otherwise see, the run's when it sets one and else the operator's, that start with `/`. A
+ * relative entry would be looked up in the working folder, which can be an untrusted workspace.
  */
 export function commandEnv(
   env: Readonly<Record<string, string | undefined>>,
   home: string,
   extra: Record<string, string> = {},
 ): Record<string, string> {
-  const localBin = `${home}/.local/bin`;
-  const path = (env.PATH ?? '').split(':').filter((p) => p !== '' && p !== localBin);
+  const localBin = childPath(home, '.local/bin');
+  const path = (extra.PATH ?? env.PATH ?? '')
+    .split(':')
+    .filter((entry) => entry.startsWith('/') && entry !== localBin);
   const base = Object.fromEntries(
     Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined),
   );
-  return { ...base, PATH: [localBin, ...path].join(':'), ...extra };
+  return { ...base, ...extra, PATH: [localBin, ...path].join(':') };
 }

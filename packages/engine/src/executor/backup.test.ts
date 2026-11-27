@@ -18,9 +18,16 @@ import { expect, test } from 'vite-plus/test';
 import { createBackup } from './backup.js';
 import { scriptedExecutor } from './scripted.js';
 
+/**
+ * A home and a folder outside it, each two folders below the temporary folder, so that a `..` or a
+ * link followed by mistake still lands inside it. The backup folder is `~/backups`.
+ */
 function setup(): { home: string; outside: string; backup: ReturnType<typeof createBackup> } {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-backup-'));
-  const outside = mkdtempSync(join(tmpdir(), 'handspike-outside-'));
+  const root = mkdtempSync(join(tmpdir(), 'handspike-backup-'));
+  const home = `${root}/fixture/home`;
+  const outside = `${root}/fixture/outside`;
+  mkdirSync(home, { recursive: true });
+  mkdirSync(outside, { recursive: true });
   return {
     home,
     outside,
@@ -162,38 +169,176 @@ test('each backup keeps its own record of what it saved', async () => {
   expect(readFileSync(join(home, 'two/home/f'), 'utf8')).toBe('second');
 });
 
-/**
- * A home holding `~/link`, a link to a folder outside it, so `<home>/link/../skill` names the
- * outside folder `skill` and not `~/skill`, though the two read the same as text.
- */
-function linkedSkill() {
-  const s = setup();
-  mkdirSync(join(s.outside, 'sub'));
-  mkdirSync(join(s.outside, 'skill'));
-  writeFileSync(join(s.outside, 'skill/a'), 'linked');
-  symlinkSync(join(s.outside, 'sub'), join(s.home, 'link'));
-  const linkedTarget = join(s.home, 'backups/root', realpathSync(s.outside).slice(1), 'skill');
-  return { ...s, linked: `${s.home}/link/../skill`, linkedTarget };
+test.each(['', 'a/b', './a', '../a', '~user/a', '~/..', '~/sub/f/..', '/a/../b'])(
+  'a path of %j that fails the rule rejects and records nothing',
+  async (path) => {
+    const { home, backup } = setup();
+    mkdirSync(join(home, 'sub'));
+    writeFileSync(join(home, 'sub/g'), 'g');
+    await expect(backup.backup(path)).rejects.toThrow(/^EINVAL: /);
+    expect(existsSync(join(home, 'backups'))).toBe(false);
+    expect(await backup.backup('~/sub/g')).toBe('~/backups/home/sub/g');
+  },
+);
+
+test('a backup folder that fails the rule throws when the backup is made', () => {
+  const { home } = setup();
+  expect(() => createBackup(scriptedExecutor(home), 'backups')).toThrow(/^EINVAL: /);
+  expect(() => createBackup(scriptedExecutor(home), `${home}/a/../b`)).toThrow(/^EINVAL: /);
+});
+
+test('a backup folder written with doubled and trailing slashes is reported as the rule gives it', async () => {
+  const { home } = setup();
+  writeFileSync(join(home, 'f'), 'f');
+  const backup = createBackup(scriptedExecutor(home), `${home}//backups/`);
+  expect(await backup.backup('~/f')).toBe('~/backups/home/f');
+});
+
+test('a path with a trailing . is the path, and is saved once', async () => {
+  const { home, backup } = setup();
+  writeFileSync(join(home, 'f'), 'first');
+  expect(await backup.backup(`${home}/f/.`)).toBe('~/backups/home/f');
+  writeFileSync(join(home, 'f'), 'second');
+  expect(await backup.backup('~/f')).toBe('~/backups/home/f');
+  expect(readFileSync(join(home, 'backups/home/f'), 'utf8')).toBe('first');
+});
+
+test('a link written with a trailing slash is saved as the link, and its folder stays when it is removed', async () => {
+  const { home, backup } = setup();
+  mkdirSync(join(home, 'x/D'), { recursive: true });
+  writeFileSync(join(home, 'x/D/k'), 'k');
+  symlinkSync('D', join(home, 'x/L'));
+  expect(await backup.backup('~/x/L/')).toBe('~/backups/home/x/L');
+  expect(lstatSync(join(home, 'backups/home/x/L')).isSymbolicLink()).toBe(true);
+  await scriptedExecutor(home).remove(`${home}/x/L/`);
+  expect(existsSync(join(home, 'x/L'))).toBe(false);
+  expect(readFileSync(join(home, 'x/D/k'), 'utf8')).toBe('k');
+});
+
+test('with a home that is a link, a ~/ path is saved under home/', async () => {
+  const { outside } = setup();
+  mkdirSync(join(outside, 'real'));
+  writeFileSync(join(outside, 'real/f'), 'f');
+  symlinkSync('real', join(outside, 'linked'));
+  const backup = createBackup(scriptedExecutor(join(outside, 'linked')), join(outside, 'bk'));
+  expect(await backup.backup('~/f')).toBe(`${outside}/bk/home/f`);
+  expect(readFileSync(join(outside, 'bk/home/f'), 'utf8')).toBe('f');
+});
+
+test('with a home given with a trailing slash, a backup in the home is reported as ~/', async () => {
+  const { home } = setup();
+  writeFileSync(join(home, 'f'), 'f');
+  const backup = createBackup(scriptedExecutor(`${home}/`), join(home, 'backups'));
+  expect(await backup.backup('~/f')).toBe('~/backups/home/f');
+});
+
+test('with a home of /, every path is saved under home/', async () => {
+  const { outside } = setup();
+  writeFileSync(join(outside, 'f'), 'f');
+  const real = realpathSync(outside);
+  const backup = createBackup(scriptedExecutor('/'), join(outside, 'bk'));
+  expect(await backup.backup(join(outside, 'f'))).toBe(`~${outside}/bk/home${real}/f`);
+  expect(readFileSync(join(outside, `bk/home${real}/f`), 'utf8')).toBe('f');
+});
+
+test('~ itself is saved under home/ when the backup folder is outside the home', async () => {
+  const { home, outside } = setup();
+  writeFileSync(join(home, 'f'), 'f');
+  const backup = createBackup(scriptedExecutor(home), join(outside, 'bk'));
+  expect(await backup.backup('~')).toBe(`${outside}/bk/home`);
+  expect(readFileSync(join(outside, 'bk/home/f'), 'utf8')).toBe('f');
+});
+
+test('a path that holds the backup folder rejects before anything is copied or recorded', async () => {
+  const { home, backup } = setup();
+  writeFileSync(join(home, 'f'), 'f');
+  await expect(backup.backup('~')).rejects.toThrow('holds the backup folder');
+  await expect(backup.backup('~/')).rejects.toThrow('holds the backup folder');
+  expect(existsSync(join(home, 'backups'))).toBe(false);
+  expect(await backup.backup('~/f')).toBe('~/backups/home/f');
+});
+
+test('a folder beside the home whose name starts with the home name is saved under root/', async () => {
+  const { home, outside } = setup();
+  mkdirSync(`${home}2`);
+  writeFileSync(`${home}2/f`, 'f');
+  const backup = createBackup(scriptedExecutor(home), join(outside, 'bk'));
+  const real = realpathSync(`${home}2`);
+  expect(await backup.backup(`${home}2/f`)).toBe(`${outside}/bk/root${real}/f`);
+});
+
+test('a folder copied into the backup does not keep a file the run created inside a folder in it', async () => {
+  const { home, backup } = setup();
+  mkdirSync(join(home, 'd/sub'), { recursive: true });
+  writeFileSync(join(home, 'd/y'), 'y');
+  await backup.backup('~/d/y');
+  expect(await backup.backup('~/d/sub/x')).toBeNull();
+  writeFileSync(join(home, 'd/sub/x'), 'made by the run');
+  await backup.backup('~/d');
+  expect(readdirSync(join(home, 'backups/home/d/sub'))).toEqual([]);
+});
+
+test('clearing what the run created never reaches through a link into a path saved earlier', async () => {
+  const { home, backup } = setup();
+  mkdirSync(join(home, 'e'));
+  writeFileSync(join(home, 'e/x'), 'saved');
+  mkdirSync(join(home, 'd'));
+  await backup.backup('~/e');
+  expect(await backup.backup('~/d/L/x')).toBeNull();
+  symlinkSync('../e', join(home, 'd/L'));
+  await backup.backup('~/d');
+  expect(readFileSync(join(home, 'backups/home/e/x'), 'utf8')).toBe('saved');
+});
+
+/** Whether the volume under `folder` finds `b` when `a` exists, and its real path gives `a`. */
+function foldsSpelling(folder: string, a: string, b: string): boolean {
+  const probe = `${folder}/.probe-${a}`;
+  writeFileSync(probe, '');
+  try {
+    return realpathSync(`${folder}/.probe-${b}`) === realpathSync(probe);
+  } catch {
+    return false;
+  } finally {
+    rmSync(probe);
+  }
 }
 
-test('a folder reached through a link and .. gets its own backup beside a ~/ path that reads the same', async () => {
-  const { home, backup, linked, linkedTarget } = linkedSkill();
-  mkdirSync(join(home, 'skill'));
-  writeFileSync(join(home, 'skill/a'), 'unrelated');
-  expect(await backup.backup('~/skill')).toBe('~/backups/home/skill');
-  expect(await backup.backup(linked)).toBe(`~/${linkedTarget.slice(home.length + 1)}`);
-  expect(readFileSync(join(home, 'backups/home/skill/a'), 'utf8')).toBe('unrelated');
-  expect(readFileSync(join(linkedTarget, 'a'), 'utf8')).toBe('linked');
-});
+test.for([
+  ['case', 'Note', 'nOTE'],
+  ['Unicode form', 'caf\u00e9', 'cafe\u0301'],
+] as const)(
+  'two spellings of a file that differ in %s make one backup',
+  async ([, a, b], context) => {
+    const { home, backup } = setup();
+    if (!foldsSpelling(home, a, b)) {
+      context.skip('the volume keeps the spellings apart, or its real path keeps the given one');
+    }
+    writeFileSync(join(home, a), 'first');
+    expect(await backup.backup(`~/${a}`)).toBe(`~/backups/home/${a}`);
+    writeFileSync(join(home, a), 'second');
+    expect(await backup.backup(`~/${b}`)).toBe(`~/backups/home/${a}`);
+    expect(readFileSync(join(home, `backups/home/${a}`), 'utf8')).toBe('first');
+  },
+);
 
-test('a folder reached through a link and .. is saved though a ~/ path that reads the same was absent', async () => {
-  const { home, backup, linked, linkedTarget } = linkedSkill();
-  expect(await backup.backup('~/skill')).toBeNull();
-  expect(await backup.backup(linked)).toBe(`~/${linkedTarget.slice(home.length + 1)}`);
-  expect(readFileSync(join(linkedTarget, 'a'), 'utf8')).toBe('linked');
-});
-
-test('a path with .. below a folder that does not exist rejects, since nothing on disk names it', async () => {
-  const { backup } = setup();
-  await expect(backup.backup('/nowhere-handspike/../etc')).rejects.toThrow('EINVAL');
-});
+test.for(['a file', 'a link'])(
+  'a folder backed up after %s in it was saved, removed, and found absent in another case keeps the saved one',
+  async (kind, context) => {
+    const { home, backup } = setup();
+    if (!foldsSpelling(home, 'x', 'X')) {
+      context.skip('the volume keeps case apart');
+    }
+    mkdirSync(join(home, 'dir'));
+    writeFileSync(join(home, 'dir/other'), 'o');
+    if (kind === 'a file') {
+      writeFileSync(join(home, 'dir/x'), 'precious');
+    } else {
+      symlinkSync('other', join(home, 'dir/x'));
+    }
+    await backup.backup('~/dir/x');
+    rmSync(join(home, 'dir/x'));
+    expect(await backup.backup('~/dir/X')).toBeNull();
+    await backup.backup('~/dir');
+    expect(readdirSync(join(home, 'backups/home/dir')).toSorted()).toEqual(['other', 'x']);
+  },
+);

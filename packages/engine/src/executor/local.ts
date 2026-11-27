@@ -2,11 +2,12 @@ import { randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import {
   chmod,
+  constants,
   cp,
   lstat,
   mkdir,
+  open,
   readdir,
-  readFile,
   readlink,
   realpath,
   rename,
@@ -14,12 +15,13 @@ import {
   stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
 import { commandEnv } from './env.js';
 import type { Executor, FileInfo } from './executor.js';
+import { changeablePath, childPath, executorPath } from './path.js';
 
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
@@ -39,7 +41,8 @@ async function orNull<T>(read: () => Promise<T>): Promise<T | null> {
 }
 
 async function stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null> {
-  const info = await orNull(() => (options?.follow === true ? statFollowing(path) : lstat(path)));
+  const at = executorPath(path);
+  const info = await orNull(() => (options?.follow === true ? statFollowing(at) : lstat(at)));
   if (info === null) {
     return null;
   }
@@ -53,8 +56,112 @@ async function stat(path: string, options?: { follow?: boolean }): Promise<FileI
   return {
     type,
     mode: info.mode & 0o7777,
-    linkTarget: type === 'symlink' ? await readlink(path) : null,
+    linkTarget: type === 'symlink' ? await readlink(at) : null,
   };
+}
+
+/**
+ * The file's bytes. Opened without blocking, so a FIFO is found to be no file before anything
+ * waits for a writer, and judged by what was opened, so nothing can swap the entry in between.
+ */
+async function readFileOnly(path: string): Promise<Uint8Array | null> {
+  const at = executorPath(path);
+  const handle = await orNull(() => open(at, constants.O_RDONLY | constants.O_NONBLOCK));
+  if (handle === null) {
+    return null;
+  }
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new Error(`EINVAL: ${JSON.stringify(path)} is not a file`);
+    }
+    return new Uint8Array(await handle.readFile());
+  } finally {
+    await handle.close();
+  }
+}
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** The name as a string, or null when its bytes are not valid UTF-8 and so no string holds it. */
+function utf8Name(bytes: Buffer): string | null {
+  try {
+    const name = strictUtf8.decode(bytes);
+    return Buffer.from(name, 'utf8').equals(bytes) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+async function list(path: string): Promise<string[] | null> {
+  const at = executorPath(path);
+  let entries: Buffer[];
+  try {
+    entries = await readdir(at, { encoding: 'buffer' });
+  } catch (error) {
+    // A file at the path itself is an error; one on the way to it means nothing is there.
+    if (
+      codeOf(error) === 'ENOENT' ||
+      (codeOf(error) === 'ENOTDIR' && (await stat(at, { follow: true })) === null)
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    const name = utf8Name(entry);
+    if (name === null) {
+      throw new Error(`EINVAL: ${JSON.stringify(path)} holds a name that is not valid UTF-8`);
+    }
+    names.push(name);
+  }
+  return names.toSorted();
+}
+
+/** The real path of `path`, or null when it does not exist or leads to nothing (or loops). */
+async function realOrNull(path: string, alsoLoop = false): Promise<string | null> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const code = codeOf(error);
+    if (code === 'ENOENT' || code === 'ENOTDIR' || (alsoLoop && code === 'ELOOP')) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
+ * `Executor.physicalPath`. Only `fs.promises.realpath` is used: on Node.js the synchronous
+ * `realpathSync` keeps the given spelling, not the stored one.
+ */
+async function physicalPath(path: string, options?: { follow?: boolean }): Promise<string> {
+  const at = executorPath(path);
+  if (at === '/') {
+    return '/';
+  }
+  // The deepest folder on the way that exists, resolved; the parts below it are kept as written.
+  const rest = [basename(at)];
+  let folder = dirname(at);
+  let real = await realOrNull(folder);
+  while (real === null) {
+    rest.unshift(basename(folder));
+    folder = dirname(folder);
+    real = await realOrNull(folder);
+  }
+  const named = childPath(real, rest.join('/'));
+  if (rest.length > 1) {
+    return named;
+  }
+  const last = await orNull(() => lstat(named));
+  if (last === null) {
+    return named;
+  }
+  if (last.isSymbolicLink()) {
+    // Followed only on request; a link that leads to nothing, or loops, is named as the link.
+    return options?.follow === true ? ((await realOrNull(named, true)) ?? named) : named;
+  }
+  return (await realOrNull(named)) ?? named;
 }
 
 const sameEntry = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
@@ -79,133 +186,133 @@ async function isAtOrInside(path: string, source: Stats): Promise<boolean> {
   }
 }
 
+/**
+ * A name for a temporary entry beside `path`. Its length does not depend on the target's name, so
+ * a target whose name is near the limit still has room for one.
+ */
+const besideTemporary = (path: string): string =>
+  childPath(dirname(path), `.handspike-${randomBytes(8).toString('hex')}`);
+
+/**
+ * Runs `make` on a temporary path beside `path`, then renames it into place. A failure removes the
+ * temporary entry and rejects with its own error, even when that removal fails too.
+ */
+async function replaceVia(path: string, make: (temporary: string) => Promise<void>): Promise<void> {
+  const temporary = besideTemporary(path);
+  try {
+    await make(temporary);
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 async function writeAtomically(
   path: string,
   content: string | Uint8Array,
   mode: number,
 ): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.handspike-${randomBytes(4).toString('hex')}`;
-  try {
+  const at = changeablePath(path);
+  await mkdir(dirname(at), { recursive: true });
+  await replaceVia(at, async (temporary) => {
     await writeFile(temporary, content, { mode });
     await chmod(temporary, mode);
-    await rename(temporary, path);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
+  });
+}
+
+async function copy(fromPath: string, toPath: string): Promise<void> {
+  const from = changeablePath(fromPath);
+  const to = changeablePath(toPath);
+  if (await isAtOrInside(to, await lstat(from))) {
+    throw new Error(
+      `EINVAL: ${JSON.stringify(toPath)} is ${JSON.stringify(fromPath)} or lies inside it`,
+    );
   }
+  const existing = await stat(to);
+  const source = await stat(from);
+  if (existing !== null && !(existing.type === 'file' && source?.type === 'file')) {
+    throw new Error(`EEXIST: ${JSON.stringify(toPath)} already exists`);
+  }
+  await mkdir(dirname(to), { recursive: true });
+  const options = { recursive: true, verbatimSymlinks: true };
+  if (existing === null) {
+    await cp(from, to, options);
+    return;
+  }
+  // A file is replaced by renaming a copy over it, so another hard link to it keeps its content.
+  await replaceVia(to, (temporary) => cp(from, temporary, options));
+}
+
+async function move(fromPath: string, toPath: string): Promise<void> {
+  const from = changeablePath(fromPath);
+  const to = changeablePath(toPath);
+  // Within one folder, neither path can hold the other, so removing the target cannot remove the
+  // source. A missing target folder rejects here too.
+  const [fromFolder, toFolder] = await Promise.all([
+    statFollowing(dirname(from)),
+    statFollowing(dirname(to)),
+  ]);
+  if (!sameEntry(fromFolder, toFolder)) {
+    throw new Error(
+      `EINVAL: ${JSON.stringify(fromPath)} and ${JSON.stringify(toPath)} are not in the same folder`,
+    );
+  }
+  // A missing source rejects here, before the target is removed.
+  const source = await lstat(from);
+  const target = await orNull(() => lstat(to));
+  if (target !== null && sameEntry(target, source)) {
+    return;
+  }
+  await rm(to, { recursive: true, force: true });
+  await rename(from, to);
+}
+
+async function remove(path: string): Promise<void> {
+  const at = changeablePath(path);
+  await orNull(() => rm(at, { recursive: true, force: true }));
 }
 
 /**
- * Rejects a path whose last part is `.` or `..`: its folder is not the one `dirname` gives, so the
- * checks that compare folders would judge the wrong one. Paths go to the filesystem as written, so
- * a link followed by `..` means what the filesystem makes of it, as in every other method.
+ * `run` with its paths put through the rule: the working folder, and a program given as a path.
+ * A bare program name is looked up on `PATH`, and the arguments are never paths to the executor.
  */
-function refuseDotEnd(...paths: string[]): void {
-  for (const path of paths) {
-    const last = path.replace(/\/+$/, '').split('/').at(-1);
-    if (last === '.' || last === '..') {
-      throw new Error(`EINVAL: ${path} ends in . or ..`);
+function checkedRun(run: Executor['run']): Executor['run'] {
+  return async (program, args, options) => {
+    const checkedProgram = program.includes('/') ? executorPath(program) : program;
+    if (options?.cwd === undefined) {
+      return run(checkedProgram, args, options);
     }
-  }
-}
-
-/**
- * The path with its folder resolved by the filesystem and its last part kept, so a link followed
- * by `..` means what the filesystem makes of it. `fs.cp` normalizes the paths it is given as text,
- * so it is given these. Below the deepest folder that exists, the parts are kept as written, and a
- * `..` among them rejects: no folder on disk says where it leads.
- */
-async function physical(path: string): Promise<string> {
-  const rest = [basename(path)];
-  let folder = dirname(path);
-  let real = await orNull(() => realpath(folder));
-  while (real === null && folder !== dirname(folder)) {
-    rest.unshift(basename(folder));
-    folder = dirname(folder);
-    real = await orNull(() => realpath(folder));
-  }
-  if (rest.length > 1 && rest.includes('..')) {
-    throw new Error(`EINVAL: ${path} has .. below a folder that does not exist`);
-  }
-  return join(real ?? folder, ...rest);
+    return run(checkedProgram, args, { ...options, cwd: executorPath(options.cwd) });
+  };
 }
 
 /**
  * The file methods over node:fs; `run` starts programs, which differs by where the executor runs.
+ * The home goes through the path rule, so an empty or relative home throws here.
  */
 export function createLocalExecutor(home: string, run: Executor['run']): Executor {
   return {
-    home,
-    run,
-    readFile: async (path) => {
-      const bytes = await orNull(() => readFile(path));
-      return bytes === null ? null : new Uint8Array(bytes);
-    },
+    home: executorPath(home),
+    run: checkedRun(run),
+    readFile: readFileOnly,
     stat,
-    list: async (path) => {
-      try {
-        return (await readdir(path)).toSorted();
-      } catch (error) {
-        // A file at the path itself is an error; one on the way to it means nothing is there.
-        if (
-          codeOf(error) === 'ENOENT' ||
-          (codeOf(error) === 'ENOTDIR' && (await stat(path, { follow: true })) === null)
-        ) {
-          return null;
-        }
-        throw error;
-      }
-    },
-    physicalPath: physical,
+    list,
+    physicalPath,
     writeFile: writeAtomically,
-    copy: async (from, to) => {
-      refuseDotEnd(from, to);
-      if (await isAtOrInside(to, await lstat(from))) {
-        throw new Error(`EINVAL: ${to} is ${from} or lies inside it`);
-      }
-      const existing = await stat(to);
-      if (existing !== null && !(existing.type === 'file' && (await stat(from))?.type === 'file')) {
-        throw new Error(`EEXIST: ${to} already exists`);
-      }
-      await mkdir(dirname(to), { recursive: true });
-      await cp(await physical(from), await physical(to), {
-        recursive: true,
-        verbatimSymlinks: true,
-      });
-    },
-    move: async (from, to) => {
-      refuseDotEnd(from, to);
-      // A missing source rejects here, before the target is removed.
-      const source = await lstat(from);
-      const target = await orNull(() => lstat(to));
-      if (target !== null && sameEntry(target, source)) {
-        return;
-      }
-      // Within one folder, neither path can hold the other, so removing the target cannot remove
-      // the source. A missing target folder rejects here too.
-      const [fromFolder, toFolder] = await Promise.all([
-        statFollowing(dirname(from)),
-        statFollowing(dirname(to)),
-      ]);
-      if (!sameEntry(fromFolder, toFolder)) {
-        throw new Error(`EINVAL: ${from} and ${to} are not in the same folder`);
-      }
-      await rm(to, { recursive: true, force: true });
-      await rename(from, to);
-    },
-    remove: async (path) => {
-      await orNull(() => rm(path, { recursive: true, force: true }));
-    },
+    copy,
+    move,
+    remove,
   };
 }
 
 /** The executor for this machine: file changes through node:fs, programs through Loom's spawn. */
 export function localExecutor(loom: LoomHost, signal: AbortSignal): Executor {
-  return createLocalExecutor(loom.home, async (program, args, options) => {
+  const home = executorPath(loom.home);
+  return createLocalExecutor(home, async (program, args, options) => {
     let exit;
     try {
-      const env = commandEnv(loom.env, loom.home, options?.env);
+      const env = commandEnv(loom.env, home, options?.env);
       const cwd = options?.cwd;
       const input = options?.input;
       exit = await loom.spawn(program, [...args], {

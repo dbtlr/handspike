@@ -1,4 +1,17 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,36 +20,68 @@ import type { Host as LoomHost } from '@loomcli/core';
 import { describe, expect, test } from 'vite-plus/test';
 
 import { readText, resolvePath } from './executor.js';
-import type { Executor } from './executor.js';
+import type { Executor, RunOptions } from './executor.js';
 import { createLocalExecutor, localExecutor } from './local.js';
 import { scriptedExecutor } from './scripted.js';
 
 type Subject = {
   executor: Executor;
+  /** The executor's home, two folders below the temporary folder, so a `..` lands inside it. */
+  home: string;
   /** An absolute path inside the executor's home. */
   at(path: string): string;
   /** Seeds a file, creating parents. */
   file(path: string, content: string): void;
+  /** Seeds a folder, creating parents. */
+  dir(path: string): void;
   /** Seeds a symbolic link. */
   link(path: string, target: string): void;
+  /** Every entry under the temporary folder, with what it holds, to tell that nothing changed. */
+  snapshot(): Record<string, string>;
 };
 
 function local(): Subject {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-executor-'));
+  const root = mkdtempSync(join(tmpdir(), 'handspike-executor-'));
+  const home = `${root}/fixture/home`;
+  mkdirSync(home, { recursive: true });
   // Not join, which would apply a `..` as text before the filesystem sees it.
   const at = (path: string) => `${home}/${path}`;
+  const parentOf = (path: string) => mkdirSync(join(at(path), '..'), { recursive: true });
   return {
     executor: createLocalExecutor(home, async () => undefined),
+    home,
     at,
     file: (path, content) => {
-      mkdirSync(join(at(path), '..'), { recursive: true });
+      parentOf(path);
       writeFileSync(at(path), content);
     },
+    dir: (path) => mkdirSync(at(path), { recursive: true }),
     link: (path, target) => {
-      mkdirSync(join(at(path), '..'), { recursive: true });
+      parentOf(path);
       symlinkSync(target, at(path));
     },
+    snapshot: () => snapshot(root),
   };
+}
+
+function snapshot(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (folder: string): void => {
+    for (const name of readdirSync(folder).toSorted()) {
+      const path = `${folder}/${name}`;
+      const info = lstatSync(path);
+      if (info.isSymbolicLink()) {
+        out[path] = `link ${readlinkSync(path)}`;
+      } else if (info.isDirectory()) {
+        out[path] = 'folder';
+        walk(path);
+      } else {
+        out[path] = `file ${readFileSync(path, 'utf8')}`;
+      }
+    }
+  };
+  walk(root);
+  return out;
 }
 
 describe('the local executor', () => {
@@ -121,11 +166,11 @@ describe('the local executor', () => {
 
   test('a move removes the target first, then puts the source in its place', async () => {
     const s = local();
-    s.file('staged/new.txt', 'new');
-    s.file('live/old.txt', 'old');
-    await s.executor.move(s.at('staged'), s.at('live'));
-    expect(await s.executor.list(s.at('live'))).toEqual(['new.txt']);
-    expect(await s.executor.stat(s.at('staged'))).toBeNull();
+    s.file('w/staged/new.txt', 'new');
+    s.file('w/live/old.txt', 'old');
+    await s.executor.move(s.at('w/staged'), s.at('w/live'));
+    expect(await s.executor.list(s.at('w/live'))).toEqual(['new.txt']);
+    expect(await s.executor.stat(s.at('w/staged'))).toBeNull();
   });
 
   test('removing a link leaves its target, and removing nothing does nothing', async () => {
@@ -148,12 +193,14 @@ describe('the local executor', () => {
     expect(await s.executor.list(s.at('a.txt/inner'))).toBeNull();
   });
 
-  test('a write over a folder rejects and leaves no temporary file', async () => {
+  test('a write over a folder rejects with its own error and leaves no temporary file', async () => {
     const s = local();
-    s.file('dir/inner.txt', '');
-    await expect(s.executor.writeFile(s.at('dir'), 'x', 0o644)).rejects.toThrow();
-    expect(await s.executor.list(s.at(''))).toEqual(['dir']);
-    expect(await s.executor.list(s.at('dir'))).toEqual(['inner.txt']);
+    s.file('w/dir/inner.txt', '');
+    await expect(s.executor.writeFile(s.at('w/dir'), 'x', 0o644)).rejects.toMatchObject({
+      code: 'EISDIR',
+    });
+    expect(await s.executor.list(s.at('w'))).toEqual(['dir']);
+    expect(await s.executor.list(s.at('w/dir'))).toEqual(['inner.txt']);
   });
 
   test('a write under a file rejects', async () => {
@@ -215,6 +262,14 @@ describe('the local executor', () => {
     expect((await s.executor.stat(s.at('ln')))?.type).toBe('symlink');
   });
 
+  test('a link or a . in the middle of a path is followed', async () => {
+    const s = local();
+    s.file('x/D/k', 'k');
+    s.link('x/L', 'D');
+    expect(await readText(s.executor, s.at('x/L/./k'))).toBe('k');
+    expect(await readText(s.executor, s.at('x/L/k'))).toBe('k');
+  });
+
   test('a following stat resolves a relative link from the folder it really sits in', async () => {
     const s = local();
     s.link('cfg', 'dotfiles/config');
@@ -233,21 +288,20 @@ describe('the local executor', () => {
 
   test('a move of a file onto itself leaves it in place', async () => {
     const s = local();
-    s.file('a.txt', 'a');
-    s.link('here', s.at(''));
-    await s.executor.move(s.at('a.txt'), s.at('a.txt'));
-    await s.executor.move(s.at('a.txt'), s.at('here/a.txt'));
-    expect(await readText(s.executor, s.at('a.txt'))).toBe('a');
+    s.file('w/a.txt', 'a');
+    s.link('w/here', '.');
+    await s.executor.move(s.at('w/a.txt'), s.at('w/a.txt'));
+    await s.executor.move(s.at('w/a.txt'), s.at('w/here/a.txt'));
+    expect(await readText(s.executor, s.at('w/a.txt'))).toBe('a');
   });
 
-  test('a .. after a linked folder steps out of the folder the link points at', async () => {
+  test('a link whose target holds .. is followed as the filesystem resolves it', async () => {
     const s = local();
     s.file('real/a', 'real');
     s.file('real/deep/x', '');
     s.file('a', 'decoy');
     s.link('alias', 'real/deep');
     s.link('ln', 'alias/../a');
-    expect(await readText(s.executor, s.at('alias/../a'))).toBe('real');
     expect(await readText(s.executor, s.at('ln'))).toBe('real');
   });
 
@@ -304,9 +358,9 @@ describe('the local executor', () => {
 
   test('a move out of a folder onto a name that differs only in case rejects and keeps both', async () => {
     const s = local();
-    s.file('Parent/child/keep.txt', 'keep');
-    await expect(s.executor.move(s.at('Parent/child'), s.at('parent'))).rejects.toThrow();
-    expect(await readText(s.executor, s.at('Parent/child/keep.txt'))).toBe('keep');
+    s.file('w/Parent/child/keep.txt', 'keep');
+    await expect(s.executor.move(s.at('w/Parent/child'), s.at('w/parent'))).rejects.toThrow();
+    expect(await readText(s.executor, s.at('w/Parent/child/keep.txt'))).toBe('keep');
   });
 
   test('a move out of a linked folder onto the folder that holds the link rejects and keeps it', async () => {
@@ -319,59 +373,43 @@ describe('the local executor', () => {
     expect(await readText(s.executor, s.at('actual/source/a.txt'))).toBe('a');
   });
 
-  test('a move whose path ends in . or .. is judged by the folder it names', async () => {
-    const s = local();
-    s.file('F/x/y', 'y');
-    s.file('F/keep', 'keep');
-    s.file('F/a/b', 'b');
-    await expect(s.executor.move(s.at('F/x/y'), s.at('F/x/..'))).rejects.toThrow();
-    await expect(s.executor.move(s.at('F/x/.'), s.at('F/x/y'))).rejects.toThrow();
-    await expect(s.executor.move(s.at('F/a/..'), s.at('F/a/b'))).rejects.toThrow();
-    expect(await readText(s.executor, s.at('F/x/y'))).toBe('y');
-    expect(await readText(s.executor, s.at('F/keep'))).toBe('keep');
-    expect(await readText(s.executor, s.at('F/a/b'))).toBe('b');
-  });
-
-  test('a move or copy through a link and then .. acts on what the filesystem names', async () => {
-    const s = local();
-    s.file('a/x', 'a-x');
-    s.file('a/y', 'precious');
-    s.file('deep/x', 'deep-x');
-    s.file('deep/y', 'deep-y');
-    s.file('deep/inner/.keep', '');
-    s.link('a/L', '../deep/inner');
-    await s.executor.copy(s.at('a/L/../x'), s.at('a/L/../y'));
-    expect(await readText(s.executor, s.at('deep/y'))).toBe('deep-x');
-    expect(await readText(s.executor, s.at('a/y'))).toBe('precious');
-    await s.executor.move(s.at('a/L/../x'), s.at('a/L/../moved'));
-    expect(await s.executor.list(s.at('deep'))).toEqual(['inner', 'moved', 'y']);
-    expect(await s.executor.list(s.at('a'))).toEqual(['L', 'x', 'y']);
-  });
-
-  test('a copy of a folder through a link and then .. copies the folder the filesystem names', async () => {
-    const s = local();
-    s.file('a/skill/SKILL.md', 'unrelated');
-    s.file('deep/skill/SKILL.md', 'linked');
-    s.file('deep/inner/.keep', '');
-    s.link('a/L', '../deep/inner');
-    await s.executor.copy(s.at('a/L/../skill'), s.at('a/L/../copied'));
-    expect(await readText(s.executor, s.at('deep/copied/SKILL.md'))).toBe('linked');
-    expect(await s.executor.stat(s.at('a/copied'))).toBeNull();
-  });
-
   test('a physical path resolves the folders the filesystem finds and keeps the last part unfollowed', async () => {
     const s = local();
     const real = realpathSync(s.at(''));
     s.file('deep/skill/SKILL.md', '');
     s.file('deep/inner/.keep', '');
     s.link('a/L', '../deep/inner');
-    expect(await s.executor.physicalPath(s.at('a/L/../skill'))).toBe(`${real}/deep/skill`);
+    expect(await s.executor.physicalPath(s.at('a/L/skill'))).toBe(`${real}/deep/inner/skill`);
     expect(await s.executor.physicalPath(s.at('a/L'))).toBe(`${real}/a/L`);
     expect(await s.executor.physicalPath(s.at('a/L/'))).toBe(`${real}/a/L`);
     expect(await s.executor.physicalPath(s.at('a/L/none/more'))).toBe(
       `${real}/deep/inner/none/more`,
     );
-    await expect(s.executor.physicalPath(s.at('none/../a'))).rejects.toThrow('EINVAL');
+  });
+
+  test('a physical path that follows names a link at the last part as what it leads to', async () => {
+    const s = local();
+    const real = realpathSync(s.at(''));
+    s.file('x/D/k', 'k');
+    s.link('x/L', 'D');
+    s.link('x/M', 'L');
+    expect(await s.executor.physicalPath(s.at('x/L'), { follow: true })).toBe(`${real}/x/D`);
+    expect(await s.executor.physicalPath(s.at('x/M/'), { follow: true })).toBe(`${real}/x/D`);
+    expect(await s.executor.physicalPath(s.at('x/D/k'), { follow: true })).toBe(`${real}/x/D/k`);
+  });
+
+  test('a physical path names a link that leads to nothing as the link, with and without follow', async () => {
+    const s = local();
+    const real = realpathSync(s.at(''));
+    s.link('x/LN', 'missing');
+    expect(await s.executor.physicalPath(s.at('x/LN'))).toBe(`${real}/x/LN`);
+    expect(await s.executor.physicalPath(s.at('x/LN'), { follow: true })).toBe(`${real}/x/LN`);
+  });
+
+  test('a physical path rejects a loop among the links on the way', async () => {
+    const s = local();
+    s.link('x/LS', 'LS');
+    await expect(s.executor.physicalPath(s.at('x/LS/k'))).rejects.toThrow();
   });
 
   test('a copy into a folder inside its source rejects before it creates any folder', async () => {
@@ -395,20 +433,582 @@ describe('the local executor', () => {
   });
 });
 
-describe('home-relative paths', () => {
-  test('a bare ~ resolves to home, a ~/ path under it, and other paths pass through', () => {
-    const executor = { home: '/home/user' };
-    expect(resolvePath(executor, '~')).toBe('/home/user');
-    expect(resolvePath(executor, '~/.zshrc')).toBe('/home/user/.zshrc');
-    expect(resolvePath(executor, '~user/x')).toBe('~user/x');
-    expect(resolvePath(executor, '/etc/x')).toBe('/etc/x');
+/** Links to a folder in every form the catalog lists: relative, absolute, a chain, elsewhere. */
+const folderLinks: [string, (s: Subject) => void][] = [
+  ['a relative link', (s) => s.link('x/L', 'D')],
+  ['an absolute link', (s) => s.link('x/L', s.at('x/D'))],
+  [
+    'a chain of links',
+    (s) => {
+      s.link('x/M', 'D');
+      s.link('x/L', 'M');
+    },
+  ],
+  ['a link into another folder', (s) => s.link('x/L', '../other/D')],
+];
+
+function withFolderLink(add: (s: Subject) => void): Subject {
+  const s = local();
+  s.file('x/D/k', 'k');
+  s.file('other/D/k', 'k');
+  add(s);
+  return s;
+}
+
+describe('a trailing slash names the last part as written', () => {
+  test.each(folderLinks)('stat of x/L/ and x/L//, with %s, says symlink', async (_, add) => {
+    const s = withFolderLink(add);
+    expect((await s.executor.stat(s.at('x/L/')))?.type).toBe('symlink');
+    expect((await s.executor.stat(s.at('x/L//')))?.type).toBe('symlink');
   });
 
-  test('a ~/ path is normalized as text, so a .. steps back past a link before it', () => {
-    const executor = { home: '/home/user' };
-    expect(resolvePath(executor, '~/alias/../settings.json')).toBe('/home/user/settings.json');
-    expect(resolvePath(executor, '~/./a//b')).toBe('/home/user/a/b');
+  test.each(folderLinks)('list of x/L/, with %s, follows the link', async (_, add) => {
+    const s = withFolderLink(add);
+    expect(await s.executor.list(s.at('x/L/'))).toEqual(['k']);
   });
+
+  test.each(folderLinks)('physicalPath of x/L/, with %s, names the link', async (_, add) => {
+    const s = withFolderLink(add);
+    expect(await s.executor.physicalPath(s.at('x/L/'))).toBe(`${realpathSync(s.at('x'))}/L`);
+  });
+
+  test.each(folderLinks)(
+    'remove of x/L/, with %s, removes the link and leaves the folder',
+    async (_, add) => {
+      const s = withFolderLink(add);
+      await s.executor.remove(s.at('x/L/'));
+      expect(await s.executor.stat(s.at('x/L'))).toBeNull();
+      expect(await readText(s.executor, s.at('x/D/k'))).toBe('k');
+      expect(await readText(s.executor, s.at('other/D/k'))).toBe('k');
+    },
+  );
+
+  test.each(['.', '..'])(
+    'remove of x/L/, L a link to %s, removes only the link',
+    async (target) => {
+      const s = local();
+      s.file('w/x/sibling', 's');
+      s.file('w/keep', 'keep');
+      s.link('w/x/L', target);
+      await s.executor.remove(s.at('w/x/L/'));
+      expect(await s.executor.list(s.at('w/x'))).toEqual(['sibling']);
+      expect(await s.executor.list(s.at('w'))).toEqual(['keep', 'x']);
+    },
+  );
+
+  test('x/F/ and x/LF/ read the bytes and stat as file and symlink', async () => {
+    const s = local();
+    s.file('x/F', 'F');
+    s.link('x/LF', 'F');
+    expect(await readText(s.executor, s.at('x/F/'))).toBe('F');
+    expect(await readText(s.executor, s.at('x/LF/'))).toBe('F');
+    expect((await s.executor.stat(s.at('x/F/')))?.type).toBe('file');
+    expect((await s.executor.stat(s.at('x/LF/')))?.type).toBe('symlink');
+  });
+
+  test('a list of x/F/ or x/LF/ rejects as for x/F', async () => {
+    const s = local();
+    s.file('x/F', 'F');
+    s.link('x/LF', 'F');
+    await expect(s.executor.list(s.at('x/F/'))).rejects.toThrow();
+    await expect(s.executor.list(s.at('x/LF/'))).rejects.toThrow();
+  });
+
+  test('a write to x/F/ replaces the file, and one to x/LF/ replaces the link', async () => {
+    const s = local();
+    s.file('x/F', 'F');
+    s.file('x/G', 'G');
+    s.link('x/LF', 'G');
+    await s.executor.writeFile(s.at('x/F/'), 'new F', 0o644);
+    await s.executor.writeFile(s.at('x/LF/'), 'new LF', 0o644);
+    expect(await readText(s.executor, s.at('x/F'))).toBe('new F');
+    expect((await s.executor.stat(s.at('x/LF')))?.type).toBe('file');
+    expect(await readText(s.executor, s.at('x/G'))).toBe('G');
+  });
+
+  test('a remove of x/F/ or x/LF/ removes it', async () => {
+    const s = local();
+    s.file('x/F', 'F');
+    s.file('x/G', 'G');
+    s.link('x/LF', 'G');
+    await s.executor.remove(s.at('x/F/'));
+    await s.executor.remove(s.at('x/LF/'));
+    expect(await s.executor.list(s.at('x'))).toEqual(['G']);
+  });
+
+  test('a move onto x/E/, a plain folder, replaces it', async () => {
+    const s = local();
+    s.file('x/y', 'y');
+    s.file('x/E/e', 'e');
+    await s.executor.move(s.at('x/y'), s.at('x/E/'));
+    expect(await readText(s.executor, s.at('x/E'))).toBe('y');
+    expect(await s.executor.list(s.at('x'))).toEqual(['E']);
+  });
+
+  test.each(['D', '../other/D'])(
+    'a move onto x/L/, L a link to %s, replaces the link and leaves the folder',
+    async (target) => {
+      const s = local();
+      s.file('x/y', 'y');
+      s.file('x/E/e', 'e');
+      s.file('x/D/k', 'k');
+      s.file('other/D/k', 'k');
+      s.link('x/L', target);
+      await s.executor.move(s.at('x/y'), s.at('x/L/'));
+      await s.executor.move(s.at('x/E'), s.at('x/L/'));
+      expect(await s.executor.list(s.at('x/L'))).toEqual(['e']);
+      expect((await s.executor.stat(s.at('x/L')))?.type).toBe('directory');
+      expect(await readText(s.executor, s.at('x/D/k'))).toBe('k');
+      expect(await readText(s.executor, s.at('other/D/k'))).toBe('k');
+    },
+  );
+
+  test.each(['.', '..'])(
+    'a move onto x/A/, A a link to %s, replaces the link and keeps every other entry',
+    async (target) => {
+      const s = local();
+      s.file('w/x/y', 'y');
+      s.file('w/x/F', 'F');
+      s.file('w/keep', 'keep');
+      s.link('w/x/A', target);
+      await s.executor.move(s.at('w/x/y'), s.at('w/x/A/'));
+      expect(await s.executor.list(s.at('w/x'))).toEqual(['A', 'F']);
+      expect(await readText(s.executor, s.at('w/x/A'))).toBe('y');
+      expect(await s.executor.list(s.at('w'))).toEqual(['keep', 'x']);
+    },
+  );
+
+  test('a move of x/E onto x/B/, B a link to E/inner, keeps inner inside E', async () => {
+    const s = local();
+    s.file('x/E/inner/i', 'i');
+    s.link('x/B', 'E/inner');
+    await s.executor.move(s.at('x/E'), s.at('x/B/'));
+    expect(await s.executor.list(s.at('x'))).toEqual(['B']);
+    expect(await readText(s.executor, s.at('x/B/inner/i'))).toBe('i');
+  });
+
+  test.each(['missing', '../other/missing'])(
+    'a move onto x/LN/, LN a link to %s, replaces the link and creates nothing where it pointed',
+    async (target) => {
+      const s = local();
+      s.file('x/y', 'y');
+      s.dir('other');
+      s.link('x/LN', target);
+      await s.executor.move(s.at('x/y'), s.at('x/LN/'));
+      expect(await readText(s.executor, s.at('x/LN'))).toBe('y');
+      expect(await s.executor.list(s.at('x'))).toEqual(['LN']);
+      expect(await s.executor.list(s.at('other'))).toEqual([]);
+    },
+  );
+
+  test.each(['D', '../other/D'])(
+    'a move of x/L/, L a link to %s, moves the link and leaves the folder',
+    async (target) => {
+      const s = local();
+      s.file('x/D/k', 'k');
+      s.file('other/D/k', 'k');
+      s.link('x/L', target);
+      await s.executor.move(s.at('x/L/'), s.at('x/z'));
+      expect(await s.executor.stat(s.at('x/z'))).toMatchObject({
+        type: 'symlink',
+        linkTarget: target,
+      });
+      expect(await readText(s.executor, s.at('x/D/k'))).toBe('k');
+      expect(await readText(s.executor, s.at('other/D/k'))).toBe('k');
+    },
+  );
+
+  test('a move between a path and the same path with a trailing slash changes nothing', async () => {
+    const s = local();
+    s.file('x/E/e', 'e');
+    s.link('x/ES', 'E');
+    s.link('x/L', 'E');
+    const before = s.snapshot();
+    await s.executor.move(s.at('x/ES'), s.at('x/ES/'));
+    await s.executor.move(s.at('x/ES/'), s.at('x/ES'));
+    await s.executor.move(s.at('x/L/'), s.at('x/L'));
+    expect(s.snapshot()).toEqual(before);
+  });
+
+  test('a copy of x/L/ copies the link as a link', async () => {
+    const s = local();
+    s.file('x/D/k', 'k');
+    s.link('x/L', 'D');
+    await s.executor.copy(s.at('x/L/'), s.at('x/z'));
+    expect(await s.executor.stat(s.at('x/z'))).toMatchObject({ type: 'symlink', linkTarget: 'D' });
+  });
+
+  test('a copy onto x/LF/ or x/LN/ rejects and changes nothing', async () => {
+    const s = local();
+    s.file('x/y', 'y');
+    s.file('x/F', 'F');
+    s.link('x/LF', 'F');
+    s.link('x/LN', 'missing');
+    const before = s.snapshot();
+    await expect(s.executor.copy(s.at('x/y'), s.at('x/LF/'))).rejects.toThrow();
+    await expect(s.executor.copy(s.at('x/y'), s.at('x/LN/'))).rejects.toThrow();
+    expect(s.snapshot()).toEqual(before);
+  });
+
+  test('a copy onto x/F/ replaces F', async () => {
+    const s = local();
+    s.file('x/y', 'y');
+    s.file('x/F', 'F');
+    await s.executor.copy(s.at('x/y'), s.at('x/F/'));
+    expect(await readText(s.executor, s.at('x/F'))).toBe('y');
+  });
+
+  test('200 reads of x/La/, La an absolute link to a file, give the bytes every time', async () => {
+    for (let i = 0; i < 200; i += 1) {
+      const s = local();
+      s.file('x/F', 'F');
+      s.link('x/La', s.at('x/F'));
+      expect(await readText(s.executor, s.at('x/La/'))).toBe('F');
+    }
+  });
+});
+
+describe('a . part is dropped', () => {
+  test('a remove of x/D/. removes D whole', async () => {
+    const s = local();
+    s.file('x/D/sub/s', 's');
+    s.file('x/keep', 'keep');
+    await s.executor.remove(s.at('x/D/.'));
+    expect(await s.executor.list(s.at('x'))).toEqual(['keep']);
+  });
+
+  test('a remove of x/L/. removes the link', async () => {
+    const s = local();
+    s.file('x/D/k', 'k');
+    s.link('x/L', 'D');
+    await s.executor.remove(s.at('x/L/.'));
+    expect(await s.executor.list(s.at('x'))).toEqual(['D']);
+    expect(await readText(s.executor, s.at('x/D/k'))).toBe('k');
+  });
+
+  test('x/F/. reads as x/F', async () => {
+    const s = local();
+    s.file('x/F', 'F');
+    expect(await readText(s.executor, s.at('x/F/.'))).toBe('F');
+  });
+
+  test('a write to x/missing/. writes the file x/missing', async () => {
+    const s = local();
+    s.dir('x');
+    await s.executor.writeFile(s.at('x/missing/.'), 'm', 0o644);
+    expect(await readText(s.executor, s.at('x/missing'))).toBe('m');
+  });
+
+  test('doubled slashes name the same entry, and physicalPath collapses them', async () => {
+    const s = local();
+    s.file('x/y/f', 'f');
+    expect(await readText(s.executor, `/${s.at('x//y/f')}`)).toBe('f');
+    expect(await readText(s.executor, `//${s.at('x/y/f')}`)).toBe('f');
+    expect(await s.executor.list(`/${s.at('x//y')}`)).toEqual(['f']);
+    expect(await s.executor.physicalPath(`//${s.at('x//y//f')}`)).toBe(
+      `${realpathSync(s.at('x/y'))}/f`,
+    );
+    await s.executor.writeFile(s.at('x//y//g'), 'g', 0o644);
+    expect(await readText(s.executor, s.at('x/y/g'))).toBe('g');
+  });
+});
+
+/** Every method, given `path` in each place it takes one; `other` is a file in the fixture. */
+function everyMethod(e: Executor, path: string, other: string): [string, () => Promise<unknown>][] {
+  return [
+    ['readFile', () => e.readFile(path)],
+    ['stat', () => e.stat(path)],
+    ['stat with follow', () => e.stat(path, { follow: true })],
+    ['list', () => e.list(path)],
+    ['physicalPath', () => e.physicalPath(path)],
+    ['physicalPath with follow', () => e.physicalPath(path, { follow: true })],
+    ['writeFile', () => e.writeFile(path, 'x', 0o644)],
+    ['copy from', () => e.copy(path, `${other}-copy`)],
+    ['copy to', () => e.copy(other, path)],
+    ['move from', () => e.move(path, `${other}-moved`)],
+    ['move to', () => e.move(other, path)],
+    ['remove', () => e.remove(path)],
+    ['run in', () => e.run('program', [], { cwd: path })],
+  ];
+}
+
+describe('a .. part rejects in every method and changes nothing', () => {
+  const shapes = ['x/D/..', 'x/L/..', 'x/U/..', 'x/a/../b', 'x/F/..', 'x/missing/../F2'];
+  test.each(shapes)('%s', async (shape) => {
+    const s = local();
+    s.file('x/D/k', 'k');
+    s.file('x/F', 'F');
+    s.file('x/F2', 'F2');
+    s.file('x/b', 'b');
+    s.file('x/q', 'q');
+    s.dir('x/a');
+    s.link('x/L', 'D');
+    s.link('x/U', '..');
+    const before = s.snapshot();
+    for (const [method, call] of everyMethod(s.executor, s.at(shape), s.at('x/q'))) {
+      await expect(call(), method).rejects.toThrow(/^EINVAL: /);
+    }
+    expect(s.snapshot()).toEqual(before);
+  });
+
+  test('a write or copy through a missing folder and .. creates no folder', async () => {
+    const s = local();
+    s.file('x/F2', 'F2');
+    s.file('x/src', 'src');
+    s.file('x/y', 'y');
+    s.file('x/D/sub/.keep', '');
+    s.link('x/L', 'D');
+    const before = s.snapshot();
+    await expect(s.executor.writeFile(s.at('x/missing/../F2'), 'n', 0o644)).rejects.toThrow();
+    await expect(s.executor.copy(s.at('x/src'), s.at('x/missing/../y'))).rejects.toThrow();
+    await expect(s.executor.writeFile(s.at('x/L/sub/../k'), 'n', 0o644)).rejects.toThrow();
+    expect(s.snapshot()).toEqual(before);
+  });
+
+  test('a move onto x/L/../L rejects and leaves L and y', async () => {
+    const s = local();
+    s.file('x/y', 'y');
+    s.file('x/D/k', 'k');
+    s.link('x/L', 'D');
+    const before = s.snapshot();
+    await expect(s.executor.move(s.at('x/y'), s.at('x/L/../L'))).rejects.toThrow('EINVAL');
+    expect(s.snapshot()).toEqual(before);
+  });
+});
+
+describe('paths the rule rejects before anything is touched', () => {
+  test.each([
+    ['the empty string', ''],
+    ['a relative path', 'a/b'],
+    ['a path starting ./', './a'],
+    ['a path starting ../', '../a'],
+    ['an unexpanded ~/ path', '~/x'],
+    ['an unexpanded ~', '~'],
+    ['a NUL', '/a/\0b'],
+    ['an unpaired surrogate', '/a/\uD800'],
+  ])('%s rejects in every method', async (_, path) => {
+    const s = local();
+    s.file('x/q', 'q');
+    const before = s.snapshot();
+    for (const [method, call] of everyMethod(s.executor, path, s.at('x/q'))) {
+      await expect(call(), method).rejects.toThrow(/^EINVAL: /);
+    }
+    expect(s.snapshot()).toEqual(before);
+  });
+
+  test('an unpaired surrogate inside the fixture rejects, and nothing is written', async () => {
+    const s = local();
+    s.dir('x');
+    await expect(s.executor.writeFile(s.at('x/\uD800'), 'x', 0o644)).rejects.toThrow('EINVAL');
+    expect(await s.executor.list(s.at('x'))).toEqual([]);
+  });
+
+  test('a rejection is a rejected promise, not a throw', () => {
+    const { executor } = local();
+    const result = executor.readFile('a');
+    expect(result).toBeInstanceOf(Promise);
+    return expect(result).rejects.toThrow('EINVAL');
+  });
+});
+
+describe("the executor's home", () => {
+  test('a trailing slash is dropped when the executor is made', () => {
+    expect(createLocalExecutor('/home/user/', async () => undefined).home).toBe('/home/user');
+    expect(createLocalExecutor('//', async () => undefined).home).toBe('/');
+  });
+
+  test.each(['', 'home/user', '~', '/home/../user'])(
+    'a home of %j throws when the executor is made',
+    (home) => {
+      expect(() => createLocalExecutor(home, async () => undefined)).toThrow(/^EINVAL: /);
+    },
+  );
+
+  test('a home that is a link resolves ~/x under the home as given and names it as the link', async () => {
+    const s = local();
+    s.file('real/x', 'x');
+    s.link('linked', 'real');
+    const executor = createLocalExecutor(s.at('linked'), async () => undefined);
+    expect(resolvePath(executor, '~/x')).toBe(s.at('linked/x'));
+    expect(await executor.physicalPath(executor.home)).toBe(`${realpathSync(s.at(''))}/linked`);
+    expect(await executor.physicalPath(executor.home, { follow: true })).toBe(
+      realpathSync(s.at('real')),
+    );
+  });
+});
+
+describe('odd entries', () => {
+  test('names with a newline, tab, leading dash, trailing space or dot, backslash, or glob characters pass through', async () => {
+    const s = local();
+    const names = [
+      'line\nbreak',
+      'tab\there',
+      '-dash',
+      'space ',
+      'dot.',
+      String.raw`back\slash`,
+      '*?[g]',
+    ];
+    for (const name of names) {
+      await s.executor.writeFile(s.at(`x/${name}`), name, 0o644);
+      expect(await readText(s.executor, s.at(`x/${name}`)), name).toBe(name);
+      expect((await s.executor.stat(s.at(`x/${name}`)))?.type, name).toBe('file');
+    }
+    expect(await s.executor.list(s.at('x'))).toEqual(names.toSorted());
+  });
+
+  test('a read of a FIFO rejects without blocking, and stat says other', async () => {
+    const s = local();
+    s.dir('x');
+    Bun.spawnSync(['mkfifo', s.at('x/fifo')]);
+    await expect(s.executor.readFile(s.at('x/fifo'))).rejects.toThrow();
+    expect((await s.executor.stat(s.at('x/fifo')))?.type).toBe('other');
+  }, 2000);
+
+  test('a read of a socket rejects, and stat says other', async () => {
+    const s = local();
+    s.dir('x');
+    const server = createServer();
+    server.listen(s.at('x/s'));
+    await once(server, 'listening');
+    try {
+      await expect(s.executor.readFile(s.at('x/s'))).rejects.toThrow();
+      expect((await s.executor.stat(s.at('x/s')))?.type).toBe('other');
+    } finally {
+      server.close();
+    }
+  }, 2000);
+
+  test('a link to itself and a loop of links: following rejects, stat and physicalPath name the link, remove removes it', async () => {
+    const s = local();
+    const real = realpathSync(s.at(''));
+    s.link('x/LS', 'LS');
+    s.link('x/P', 'Q');
+    s.link('x/Q', 'P');
+    for (const name of ['LS', 'P']) {
+      await expect(s.executor.readFile(s.at(`x/${name}`))).rejects.toThrow('ELOOP');
+      await expect(s.executor.list(s.at(`x/${name}`))).rejects.toThrow('ELOOP');
+      await expect(s.executor.stat(s.at(`x/${name}`), { follow: true })).rejects.toThrow('ELOOP');
+      expect((await s.executor.stat(s.at(`x/${name}`)))?.type).toBe('symlink');
+      expect(await s.executor.physicalPath(s.at(`x/${name}`))).toBe(`${real}/x/${name}`);
+      expect(await s.executor.physicalPath(s.at(`x/${name}`), { follow: true })).toBe(
+        `${real}/x/${name}`,
+      );
+    }
+    await s.executor.remove(s.at('x/LS'));
+    await s.executor.remove(s.at('x/P'));
+    expect(await s.executor.list(s.at('x'))).toEqual(['Q']);
+  });
+
+  test('a write to a name of 255 bytes succeeds', async () => {
+    const s = local();
+    const name = 'n'.repeat(255);
+    await s.executor.writeFile(s.at(`x/${name}`), 'long', 0o644);
+    expect(await readText(s.executor, s.at(`x/${name}`))).toBe('long');
+    expect(await s.executor.list(s.at('x'))).toEqual([name]);
+  });
+
+  test('a name over 255 bytes, or a path over the limit, rejects', async () => {
+    const s = local();
+    s.dir('x');
+    await expect(
+      s.executor.writeFile(s.at(`x/${'n'.repeat(256)}`), 'x', 0o644),
+    ).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+    await expect(s.executor.readFile(s.at(`x/${'d/'.repeat(3000)}f`))).rejects.toMatchObject({
+      code: 'ENAMETOOLONG',
+    });
+    expect(await s.executor.list(s.at('x'))).toEqual([]);
+  });
+
+  test('a move between two hard links to one file in one folder leaves both names', async () => {
+    const s = local();
+    s.file('x/a', 'a');
+    linkSync(s.at('x/a'), s.at('x/b'));
+    await s.executor.move(s.at('x/a'), s.at('x/b'));
+    expect(await s.executor.list(s.at('x'))).toEqual(['a', 'b']);
+  });
+
+  test('a move between hard links in two folders rejects as a move between folders', async () => {
+    const s = local();
+    s.file('x/a', 'a');
+    s.dir('y');
+    linkSync(s.at('x/a'), s.at('y/b'));
+    await expect(s.executor.move(s.at('x/a'), s.at('y/b'))).rejects.toThrow('same folder');
+    expect(await s.executor.list(s.at('x'))).toEqual(['a']);
+    expect(await s.executor.list(s.at('y'))).toEqual(['b']);
+  });
+
+  test('a write or a copy onto a hard-linked file leaves the other name its old content', async () => {
+    const s = local();
+    s.file('x/a', 'old');
+    s.file('x/src', 'copied');
+    linkSync(s.at('x/a'), s.at('x/b'));
+    linkSync(s.at('x/a'), s.at('x/c'));
+    await s.executor.writeFile(s.at('x/a'), 'written', 0o644);
+    await s.executor.copy(s.at('x/src'), s.at('x/b'));
+    expect(await readText(s.executor, s.at('x/a'))).toBe('written');
+    expect(await readText(s.executor, s.at('x/b'))).toBe('copied');
+    expect(await readText(s.executor, s.at('x/c'))).toBe('old');
+  });
+
+  test('a list of a folder that holds a name that is not valid UTF-8 rejects', async (context) => {
+    const s = local();
+    s.file('x/fine', '');
+    const folder = Buffer.from(`${s.at('x')}/`);
+    try {
+      writeFileSync(Buffer.concat([folder, Buffer.from([102, 255])]), '');
+    } catch {
+      context.skip('the volume refuses a name that is not valid UTF-8');
+    }
+    await expect(s.executor.list(s.at('x'))).rejects.toThrow('utf8');
+  });
+});
+
+/** Whether the volume under `folder` finds `b` when `a` exists: it ignores the difference. */
+function ignoresDifference(folder: string, a: string, b: string): boolean {
+  writeFileSync(`${folder}/${a}`, '');
+  try {
+    lstatSync(`${folder}/${b}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('spellings on a volume that ignores the difference', () => {
+  test('a move onto a name that differs only in case changes nothing', async (context) => {
+    const s = local();
+    s.dir('x');
+    if (!ignoresDifference(s.at('x'), 'a', 'A')) {
+      context.skip('the volume keeps case apart');
+    }
+    const before = s.snapshot();
+    await s.executor.move(s.at('x/a'), s.at('x/A'));
+    expect(s.snapshot()).toEqual(before);
+  });
+
+  test.for([
+    ['case', 'Stored', 'sTORED'],
+    ['Unicode form', 'caf\u00e9', 'cafe\u0301'],
+  ] as const)(
+    'physicalPath gives the stored spelling of a file and a folder that differ in %s',
+    async ([, stored, other], context) => {
+      const s = local();
+      s.dir('x');
+      if (
+        !ignoresDifference(s.at('x'), stored, other) ||
+        realpathSync(s.at(`x/${other}`)) !== realpathSync(s.at(`x/${stored}`))
+      ) {
+        context.skip('the volume keeps the spellings apart, or its real path keeps the given one');
+      }
+      s.dir(`y/${stored}`);
+      const x = realpathSync(s.at('x'));
+      expect(await s.executor.physicalPath(s.at(`x/${other}`))).toBe(`${x}/${stored}`);
+      expect(await s.executor.physicalPath(s.at(`y/${other}`))).toBe(
+        `${realpathSync(s.at('y'))}/${stored}`,
+      );
+    },
+  );
 });
 
 describe('the scripted executor', () => {
@@ -432,12 +1032,46 @@ describe('the scripted executor', () => {
   });
 });
 
+describe("the paths a run's program and working folder take", () => {
+  function recording() {
+    const calls: [string, RunOptions | undefined][] = [];
+    const executor = createLocalExecutor('/home/user', async (program, _args, options) => {
+      calls.push([program, options]);
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    return { executor, calls };
+  }
+
+  test('a working folder that fails the rule rejects before the program starts', async () => {
+    const { executor, calls } = recording();
+    for (const cwd of ['', 'rel', '~/w', '/a/../b']) {
+      await expect(executor.run('git', [], { cwd })).rejects.toThrow(/^EINVAL: /);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test('a working folder reaches the program as the rule gives it', async () => {
+    const { executor, calls } = recording();
+    await executor.run('git', [], { cwd: '/a//b/', input: 'in' });
+    expect(calls).toEqual([['git', { cwd: '/a/b', input: 'in' }]]);
+  });
+
+  test('a program with a / goes through the rule, and a bare name does not', async () => {
+    const { executor, calls } = recording();
+    await expect(executor.run('bin/tool', [])).rejects.toThrow(/^EINVAL: /);
+    await expect(executor.run('/opt/../tool', [])).rejects.toThrow(/^EINVAL: /);
+    await executor.run('//usr/bin/./git', []);
+    await executor.run('git', ['../a']);
+    expect(calls.map(([program]) => program)).toEqual(['/usr/bin/git', 'git']);
+  });
+});
+
 /** The part of Loom's host the local executor reads, spawning real programs from `/`. */
-function realHost(home: string): LoomHost {
+function realHost(home: string, path = '/usr/bin:/bin'): LoomHost {
   const handle = processHandle();
   return {
     home,
-    env: { PATH: '/usr/bin:/bin', KEEP: 'kept' },
+    env: { PATH: path, KEEP: 'kept' },
     spawn: (command, args, options) =>
       handle.spawn(command, args, {
         ...options,
@@ -475,6 +1109,14 @@ describe("the local executor's programs", () => {
     expect(env.split('\n')).toEqual(
       expect.arrayContaining(['KEEP=kept', 'EXTRA=x', `PATH=${home}/.local/bin:/usr/bin:/bin`]),
     );
+  });
+
+  test('a program sees no PATH entry that does not start with /, from the account or the run', async () => {
+    const relative = localExecutor(realHost(home, '.:bin:/usr/bin'), new AbortController().signal);
+    const fromAccount = (await relative.run('/usr/bin/env', []))?.stdout ?? '';
+    expect(fromAccount.split('\n')).toContain(`PATH=${home}/.local/bin:/usr/bin`);
+    const fromRun = (await relative.run('/usr/bin/env', [], { env: { PATH: 'x:/bin' } }))?.stdout;
+    expect(fromRun?.split('\n')).toContain(`PATH=${home}/.local/bin:/bin`);
   });
 
   test('a program that is not installed resolves undefined', async () => {
