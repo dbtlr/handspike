@@ -118,17 +118,9 @@ async function list(path: string): Promise<string[] | null> {
   return names.toSorted();
 }
 
-/** The real path of `path`, or null when it does not exist or leads to nothing (or loops). */
-async function realOrNull(path: string, alsoLoop = false): Promise<string | null> {
-  try {
-    return await realpath(path);
-  } catch (error) {
-    const code = codeOf(error);
-    if (code === 'ENOENT' || code === 'ENOTDIR' || (alsoLoop && code === 'ELOOP')) {
-      return null;
-    }
-    throw error;
-  }
+/** The real path of `path`, or null when it does not exist or leads to nothing. */
+async function realOrNull(path: string): Promise<string | null> {
+  return orNull(() => realpath(path));
 }
 
 /**
@@ -157,18 +149,32 @@ async function physicalPath(path: string, options?: { follow?: boolean }): Promi
   if (last === null) {
     return named;
   }
+  // A real path cannot be had for some entries, such as a socket: the name is then kept as given.
+  const resolved = await realpath(named).catch(() => null);
   if (last.isSymbolicLink()) {
     // Followed only on request; a link that leads to nothing, or loops, is named as the link.
-    return options?.follow === true ? ((await realOrNull(named, true)) ?? named) : named;
+    return options?.follow === true ? (resolved ?? named) : named;
   }
-  // Only another spelling of the given name is taken from the real path: it can name another hard
-  // link to the file, and it cannot be had at all for some entries, such as a socket.
-  const resolved = await realpath(named).catch(() => null);
-  return resolved !== null && sameSpelling(basename(resolved), basename(named)) ? resolved : named;
+  if (resolved === null || resolved === named) {
+    return named;
+  }
+  return childPath(real, storedName(basename(named), real, resolved, await readdir(real)));
 }
 
-const spelling = (name: string): string => name.normalize('NFC').toLowerCase();
-const sameSpelling = (a: string, b: string): boolean => spelling(a) === spelling(b);
+/**
+ * The spelling of a last part that exists and is not a link, `given` in `folder`: the name its
+ * real path gives it, when that is another spelling of the same entry. A real path in another
+ * folder, or one whose name `folder` lists beside the given one, names another hard link to the
+ * file, and the given name is kept.
+ */
+export function storedName(
+  given: string,
+  folder: string,
+  resolved: string,
+  listed: readonly string[],
+): string {
+  return dirname(resolved) !== folder || listed.includes(given) ? given : basename(resolved);
+}
 
 const sameEntry = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
 
@@ -253,9 +259,7 @@ async function copy(fromPath: string, toPath: string): Promise<void> {
 async function move(fromPath: string, toPath: string): Promise<void> {
   const from = changeablePath(fromPath);
   const to = changeablePath(toPath);
-  // Both paths must reach one folder; a missing target folder rejects here too. The source's path
-  // can still run through the target, as through a link inside it or a link that is it, so the
-  // source is renamed by its folder's real path, which removing the target cannot break.
+  // Both paths must reach one folder; a missing target folder rejects here too.
   const [fromFolder, toFolder] = await Promise.all([
     statFollowing(dirname(from)),
     statFollowing(dirname(to)),
@@ -265,20 +269,30 @@ async function move(fromPath: string, toPath: string): Promise<void> {
       `EINVAL: ${JSON.stringify(fromPath)} and ${JSON.stringify(toPath)} are not in the same folder`,
     );
   }
-  // A missing source rejects here, before the target is removed.
-  const source = await lstat(from);
-  const target = await orNull(() => lstat(to));
+  // Either path can run through the target, as through a link inside it or a link that is it, so
+  // both are named by the folder's real path, which removing the target cannot break.
+  const folder = await realpath(dirname(from));
+  const realFrom = childPath(folder, basename(from));
+  const realTo = childPath(folder, basename(to));
+  // A missing source rejects here, before the target is removed, and so does a real path the
+  // filesystem will not take, such as one over its length limit.
+  const source = await lstat(realFrom);
+  const target = await orNull(() => lstat(realTo));
   if (target !== null && sameEntry(target, source)) {
     return;
   }
-  const realFrom = childPath(await realpath(dirname(from)), basename(from));
-  await rm(to, { recursive: true, force: true });
-  await rename(realFrom, to);
+  await rm(realTo, { recursive: true, force: true });
+  await rename(realFrom, realTo);
 }
 
 async function remove(path: string): Promise<void> {
   const at = changeablePath(path);
-  await orNull(() => rm(at, { recursive: true, force: true }));
+  // Named by its folder's real path: the path as given can run through the entry it names, by a
+  // link inside it, and removing that link partway would leave the rest behind.
+  const folder = await orNull(() => realpath(dirname(at)));
+  if (folder !== null) {
+    await orNull(() => rm(childPath(folder, basename(at)), { recursive: true, force: true }));
+  }
 }
 
 /**

@@ -27,3 +27,9 @@ test('HOME is the home given, not the account HOME as found', () => {
 test('a home of / gives /.local/bin', () => {
   expect(commandEnv({ PATH: '/bin' }, '/').PATH).toBe('/.local/bin:/bin');
 });
+
+test('a HOME the run sets is the one the program sees', () => {
+  expect(commandEnv({ HOME: '/h', PATH: '/bin' }, '/h', { HOME: '/elsewhere' }).HOME).toBe(
+    '/elsewhere',
+  );
+});

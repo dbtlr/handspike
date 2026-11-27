@@ -47,10 +47,12 @@ export type Executor = {
    * Runs one program with its arguments, which reach it exactly as given, and no shell interprets
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
    * argument so the program receives it verbatim. The program sees the account's environment
-   * plus `options.env`. Its `PATH` is `~/.local/bin`, where the standalone mise and native harness
-   * installs land, and then the entries of the `PATH` it would otherwise see, the one
-   * `options.env` sets or else the account's, without those that do not start with `/`: such an
-   * entry is looked up in the working folder, which can be a workspace nobody has trusted.
+   * plus `options.env`. Its `HOME` is `home` unless `options.env` sets one, so the program and
+   * the executor name the home the same way. Its `PATH` is `~/.local/bin`, where the standalone
+   * mise and native harness installs land, and then the entries of the `PATH` it would otherwise
+   * see, the one `options.env` sets or else the account's, without those that do not start with
+   * `/`: such an entry is looked up in the working folder, which can be a workspace nobody has
+   * trusted.
    *
    * Resolves `undefined` only when the program is not installed or cannot start. Cancelling the
    * run ends the program, and the run resolves once the program has ended, with the exit code it
@@ -90,16 +92,17 @@ export type Executor = {
    * The path as the filesystem finds it, for naming what is there: every folder on the way that
    * exists is resolved to its real path, following each link, and the last part is kept
    * unfollowed, so a link there is named as the link. With `options.follow`, a link at the last
-   * part is resolved too and named as what it leads to; one that leads to nothing, or loops, is
-   * named as the link. The parts below the deepest folder that exists are kept as written. A
+   * part is resolved too and named as what it leads to; one that leads to nothing, loops, or
+   * leads to an entry the filesystem gives no real path for, such as a socket, is named as the
+   * link. The parts below the deepest folder that exists are kept as written. A
    * loop among the links on the way rejects.
    *
    * Each resolved folder, and a last part that exists and is not a link, is spelled as the
    * filesystem's real path spells it. On macOS that is the spelling the volume stores; on a Linux
-   * volume that ignores case it can be the spelling given. A real path that gives the last part
-   * another name, not another spelling of the given one, as it can for a file with two hard
-   * links, is not used, and neither is one the filesystem cannot give, as for a socket: the last
-   * part is then spelled as given. A last part that is named as a link, and each part that does
+   * volume that ignores case it can be the spelling given. A real path that names another hard
+   * link to the file, in another folder or under a name the folder lists beside the given one, is
+   * not used, and neither is one the filesystem cannot give, as for a socket: the last part is
+   * then spelled as given. A last part that is named as a link, and each part that does
    * not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;

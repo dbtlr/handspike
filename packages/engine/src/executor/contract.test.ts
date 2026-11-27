@@ -21,7 +21,7 @@ import { describe, expect, test } from 'vite-plus/test';
 
 import { readText, resolvePath } from './executor.js';
 import type { Executor, RunOptions } from './executor.js';
-import { createLocalExecutor, localExecutor } from './local.js';
+import { createLocalExecutor, localExecutor, storedName } from './local.js';
 import { scriptedExecutor } from './scripted.js';
 
 type Subject = {
@@ -384,6 +384,42 @@ describe('the local executor', () => {
     expect(await readText(s.executor, s.at('w/x/D'))).toBe('src');
     expect(await s.executor.list(s.at('w/x'))).toEqual(['D', 'keep']);
     expect(await readText(s.executor, s.at('w/x/keep'))).toBe('keep');
+    expect(await s.executor.list(s.at('w'))).toEqual(['outside', 'x']);
+  });
+
+  test('a move whose target path runs through a link inside the target folder replaces the folder', async () => {
+    const s = local();
+    s.file('w/x/src', 'src');
+    s.file('w/x/D/d', 'd');
+    s.link('w/x/D/up', '..');
+    s.file('w/x/keep', 'keep');
+    s.file('w/outside', 'outside');
+    await s.executor.move(s.at('w/x/src'), s.at('w/x/D/up/D'));
+    expect(await readText(s.executor, s.at('w/x/D'))).toBe('src');
+    expect(await s.executor.list(s.at('w/x'))).toEqual(['D', 'keep']);
+    expect(await s.executor.list(s.at('w'))).toEqual(['outside', 'x']);
+  });
+
+  test('a move whose target path runs through the target, a link to its own folder, replaces the link', async () => {
+    const s = local();
+    s.file('w/x/src', 'src');
+    s.link('w/x/A', '.');
+    s.file('w/x/keep', 'keep');
+    s.file('w/outside', 'outside');
+    await s.executor.move(s.at('w/x/src'), s.at('w/x/A/A'));
+    expect(await readText(s.executor, s.at('w/x/A'))).toBe('src');
+    expect(await s.executor.list(s.at('w/x'))).toEqual(['A', 'keep']);
+    expect(await s.executor.list(s.at('w'))).toEqual(['outside', 'x']);
+  });
+
+  test('a removal whose path runs through a link inside the folder it names removes the folder whole', async () => {
+    const s = local();
+    s.file('w/x/D/d', 'd');
+    s.link('w/x/D/up', '..');
+    s.file('w/x/keep', 'keep');
+    s.file('w/outside', 'outside');
+    await s.executor.remove(s.at('w/x/D/up/D'));
+    expect(await s.executor.list(s.at('w/x'))).toEqual(['keep']);
     expect(await s.executor.list(s.at('w'))).toEqual(['outside', 'x']);
   });
 
@@ -935,6 +971,26 @@ describe('odd entries', () => {
       server.close();
     }
   }, 2000);
+
+  test.each([
+    ['another spelling of the one entry', 'A', '/f', '/f/a', ['a'], 'a'],
+    [
+      'a spelling the folding of text would not match',
+      '\u03c2',
+      '/f',
+      '/f/\u03a3',
+      ['\u03a3'],
+      '\u03a3',
+    ],
+    ['another hard link in the same folder', 'b', '/f', '/f/a', ['a', 'b'], 'b'],
+    ['another hard link in another folder', 'b', '/f', '/g/b', ['b'], 'b'],
+    ['another hard link in another folder under another name', 'b', '/f', '/g/a', ['b'], 'b'],
+  ])(
+    'the stored name of a last part is the real path name only for %s',
+    (_, given, folder, resolved, listed, expected) => {
+      expect(storedName(given, folder, resolved, listed)).toBe(expected);
+    },
+  );
 
   test('a physical path of either of two hard links to one file names the link it was given', async () => {
     for (let i = 0; i < 200; i++) {

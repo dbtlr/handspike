@@ -150,11 +150,11 @@ async function installSkill(
 }
 
 /**
- * The program to run: one that holds a `/` or starts with `~` is a path, made absolute with
- * `resolvePath`; a bare name reaches `run` as given, to be found on the `PATH`.
+ * The program to run: one that holds a `/` is a path, made absolute with `resolvePath`; a bare
+ * name reaches `run` as given, to be found on the `PATH`.
  */
 const programPath = (ctx: OperationContext, program: string): string =>
-  program.includes('/') || program.startsWith('~') ? expand(ctx, program) : program;
+  program.includes('/') ? expand(ctx, program) : program;
 
 const telemetryOff = { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
 
