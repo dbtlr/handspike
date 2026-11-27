@@ -118,9 +118,21 @@ async function list(path: string): Promise<string[] | null> {
   return names.toSorted();
 }
 
+/**
+ * The real path of `path`. One that is not valid UTF-8 rejects: a string made from it would have
+ * the replacement character where the bytes were, and could name another entry.
+ */
+async function realText(path: string): Promise<string> {
+  const text = utf8Name(await realpath(path, { encoding: 'buffer' }));
+  if (text === null) {
+    throw new Error(`EINVAL: the real path of ${JSON.stringify(path)} is not valid UTF-8`);
+  }
+  return text;
+}
+
 /** The real path of `path`, or null when it does not exist or leads to nothing. */
 async function realOrNull(path: string): Promise<string | null> {
-  return orNull(() => realpath(path));
+  return orNull(() => realText(path));
 }
 
 /**
@@ -153,7 +165,7 @@ async function physicalPath(path: string, options?: { follow?: boolean }): Promi
     return named;
   }
   // A real path cannot be had for some entries, such as a socket: the name is then kept as given.
-  const resolved = await realpath(named).catch(() => null);
+  const resolved = await realText(named).catch(() => null);
   if (resolved === null || resolved === named) {
     return named;
   }
@@ -190,10 +202,10 @@ const sameEntry = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === 
  * up from the real path of the deepest part of it that does, comparing each folder by identity.
  */
 async function isAtOrInside(path: string, source: Stats): Promise<boolean> {
-  let real = await orNull(() => realpath(path));
+  let real = await orNull(() => realText(path));
   while (real === null && path !== dirname(path)) {
     path = dirname(path);
-    real = await orNull(() => realpath(path));
+    real = await orNull(() => realText(path));
   }
   for (let at = real ?? '/'; ; at = dirname(at)) {
     if (sameEntry(await lstat(at), source)) {
@@ -270,7 +282,7 @@ async function move(fromPath: string, toPath: string): Promise<void> {
   // path as given can run through the target, as through a link inside it or a link that is it,
   // which removing the target would break, and a link on the way can change after it is checked.
   // A missing target folder rejects here.
-  const [folder, toFolder] = await Promise.all([realpath(dirname(from)), realpath(dirname(to))]);
+  const [folder, toFolder] = await Promise.all([realText(dirname(from)), realText(dirname(to))]);
   // Both paths must reach one folder by one real path. One folder with two, as through two
   // mounts, is two folders here: whichever real path the move then acted through, the other
   // could show something else at the target.
@@ -296,7 +308,7 @@ async function remove(path: string): Promise<void> {
   const at = changeablePath(path);
   // Named by its folder's real path: the path as given can run through the entry it names, by a
   // link inside it, and removing that link partway would leave the rest behind.
-  const folder = await orNull(() => realpath(dirname(at)));
+  const folder = await orNull(() => realText(dirname(at)));
   if (folder !== null) {
     await orNull(() => rm(childPath(folder, basename(at)), { recursive: true, force: true }));
   }

@@ -1083,6 +1083,29 @@ describe('odd entries', () => {
     expect(await readText(s.executor, s.at('x/c'))).toBe('old');
   });
 
+  test('a real path that is not valid UTF-8 rejects, and the folder its text would name is untouched', async (context) => {
+    const s = local();
+    // `x/L` links to a folder named `d` and the byte 255. Decoded loosely, its real path reads as
+    // the sibling folder named `d` and the replacement character.
+    s.file('x/d\ufffd/f', 'sibling');
+    s.file('x/d\ufffd/a', 'sibling');
+    const bad = Buffer.concat([Buffer.from(`${s.at('x')}/`), Buffer.from([100, 255])]);
+    try {
+      mkdirSync(bad);
+    } catch {
+      context.skip('the volume refuses a name that is not valid UTF-8');
+    }
+    writeFileSync(Buffer.concat([bad, Buffer.from('/f')]), 'real');
+    writeFileSync(Buffer.concat([bad, Buffer.from('/a')]), 'real');
+    symlinkSync(Buffer.from([100, 255]), s.at('x/L'));
+    await expect(s.executor.remove(s.at('x/L/f'))).rejects.toThrow('not valid UTF-8');
+    await expect(s.executor.move(s.at('x/L/a'), s.at('x/L/b'))).rejects.toThrow('not valid UTF-8');
+    await expect(s.executor.physicalPath(s.at('x/L/f'))).rejects.toThrow('not valid UTF-8');
+    expect(await s.executor.list(s.at('x/d\ufffd'))).toEqual(['a', 'f']);
+    expect(readFileSync(Buffer.concat([bad, Buffer.from('/f')]), 'utf8')).toBe('real');
+    expect(readFileSync(Buffer.concat([bad, Buffer.from('/a')]), 'utf8')).toBe('real');
+  });
+
   test('a list of a folder that holds a name that is not valid UTF-8 rejects', async (context) => {
     const s = local();
     s.file('x/fine', '');

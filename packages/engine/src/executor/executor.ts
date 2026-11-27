@@ -33,7 +33,9 @@ import { declaredPath, executorPath } from './path.js';
  * and `physicalPath` reports the spelling the filesystem gives a real path.
  *
  * A name or a link target on disk that is not valid UTF-8 has no string to carry it. `list`
- * rejects a folder that holds such a name; no other method checks for either.
+ * rejects a folder that holds such a name, and `physicalPath`, `copy`, `move`, and `remove`
+ * reject where a real path they take is not valid UTF-8. Nothing checks a link's target, or the
+ * names inside a folder that is copied.
  *
  * A promise rejects when the machine cannot be reached, such as over a lost SSH connection, when
  * a file change fails, such as for want of space or permission, or when a method is used on the
@@ -52,7 +54,7 @@ export type Executor = {
    * mise and native harness installs land, and then the entries of the `PATH` it would otherwise
    * see, the one `options.env` sets or else the account's, without those that do not start with
    * `/`: such an entry is looked up in the working folder, which can be a workspace nobody has
-   * trusted.
+   * trusted. A home that holds a colon is left off, since `PATH` would read it as two entries.
    *
    * Resolves `undefined` only when the program is not installed or cannot start. Cancelling the
    * run ends the program, and the run resolves once the program has ended, with the exit code it

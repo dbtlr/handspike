@@ -33,3 +33,12 @@ test('a HOME the run sets is the one the program sees', () => {
     '/elsewhere',
   );
 });
+
+test('a home that holds a colon is not put on PATH, where it would read as two entries', () => {
+  expect(commandEnv({ PATH: '/bin' }, '/h/a:b').PATH).toBe('/bin');
+});
+
+test('a PATH with no entry left names no folder, so the working folder is never searched', () => {
+  expect(commandEnv({ PATH: 'bin:.' }, '/h/a:b').PATH).toBe('/dev/null');
+  expect(commandEnv({}, '/h/a:b').PATH).toBe('/dev/null');
+});

@@ -17,8 +17,15 @@ export function commandEnv(
   const path = (extra.PATH ?? env.PATH ?? '')
     .split(':')
     .filter((entry) => entry.startsWith('/') && entry !== localBin);
+  // A home that holds a colon cannot be an entry: `PATH` would read it as two, the second of them
+  // relative.
+  if (!localBin.includes(':')) {
+    path.unshift(localBin);
+  }
   const base = Object.fromEntries(
     Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined),
   );
-  return { ...base, HOME: home, ...extra, PATH: [localBin, ...path].join(':') };
+  // An empty `PATH` is searched as the working folder, so one with no entry left names a file
+  // that holds no program.
+  return { ...base, HOME: home, ...extra, PATH: path.join(':') || '/dev/null' };
 }
