@@ -149,16 +149,23 @@ async function physicalPath(path: string, options?: { follow?: boolean }): Promi
   if (last === null) {
     return named;
   }
+  if (last.isSymbolicLink() && options?.follow !== true) {
+    return named;
+  }
   // A real path cannot be had for some entries, such as a socket: the name is then kept as given.
   const resolved = await realpath(named).catch(() => null);
-  if (last.isSymbolicLink()) {
-    // Followed only on request; a link that leads to nothing, or loops, is named as the link.
-    return options?.follow === true ? (resolved ?? named) : named;
-  }
   if (resolved === null || resolved === named) {
     return named;
   }
-  return childPath(real, storedName(basename(named), real, resolved, await readdir(real)));
+  if (last.isSymbolicLink()) {
+    return resolved;
+  }
+  // The folder's names tell another spelling from another hard link; where they cannot be read,
+  // the name is kept as given.
+  const listed = await readdir(real).catch(() => null);
+  return listed === null
+    ? named
+    : childPath(real, storedName(basename(named), real, resolved, listed));
 }
 
 /**
@@ -259,21 +266,25 @@ async function copy(fromPath: string, toPath: string): Promise<void> {
 async function move(fromPath: string, toPath: string): Promise<void> {
   const from = changeablePath(fromPath);
   const to = changeablePath(toPath);
-  // Both paths must reach one folder; a missing target folder rejects here too.
+  // Each folder is resolved once, and everything after acts on names in those real paths. Either
+  // path as given can run through the target, as through a link inside it or a link that is it,
+  // which removing the target would break, and a link on the way can change after it is checked.
+  // A missing target folder rejects here.
   const [fromFolder, toFolder] = await Promise.all([
-    statFollowing(dirname(from)),
-    statFollowing(dirname(to)),
+    realpath(dirname(from)),
+    realpath(dirname(to)),
   ]);
-  if (!sameEntry(fromFolder, toFolder)) {
+  // Both paths must reach one folder.
+  if (
+    fromFolder !== toFolder &&
+    !sameEntry(await statFollowing(fromFolder), await statFollowing(toFolder))
+  ) {
     throw new Error(
       `EINVAL: ${JSON.stringify(fromPath)} and ${JSON.stringify(toPath)} are not in the same folder`,
     );
   }
-  // Either path can run through the target, as through a link inside it or a link that is it, so
-  // both are named by the folder's real path, which removing the target cannot break.
-  const folder = await realpath(dirname(from));
-  const realFrom = childPath(folder, basename(from));
-  const realTo = childPath(folder, basename(to));
+  const realFrom = childPath(fromFolder, basename(from));
+  const realTo = childPath(toFolder, basename(to));
   // A missing source rejects here, before the target is removed, and so does a real path the
   // filesystem will not take, such as one over its length limit.
   const source = await lstat(realFrom);

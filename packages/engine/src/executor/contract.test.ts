@@ -985,6 +985,14 @@ describe('odd entries', () => {
     ['another hard link in the same folder', 'b', '/f', '/f/a', ['a', 'b'], 'b'],
     ['another hard link in another folder', 'b', '/f', '/g/b', ['b'], 'b'],
     ['another hard link in another folder under another name', 'b', '/f', '/g/a', ['b'], 'b'],
+    [
+      'another hard link in another folder, for a name the folder does not list',
+      'B',
+      '/f',
+      '/g/a',
+      ['b'],
+      'B',
+    ],
   ])(
     'the stored name of a last part is the real path name only for %s',
     (_, given, folder, resolved, listed, expected) => {

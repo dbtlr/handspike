@@ -101,9 +101,9 @@ export type Executor = {
    * filesystem's real path spells it. On macOS that is the spelling the volume stores; on a Linux
    * volume that ignores case it can be the spelling given. A real path that names another hard
    * link to the file, in another folder or under a name the folder lists beside the given one, is
-   * not used, and neither is one the filesystem cannot give, as for a socket: the last part is
-   * then spelled as given. A last part that is named as a link, and each part that does
-   * not exist, is spelled as given.
+   * not used, and neither is one the filesystem cannot give, as for a socket, or one in a folder
+   * whose names cannot be listed: the last part is then spelled as given. A last part that is
+   * named as a link, and each part that does not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
   /**
@@ -129,12 +129,16 @@ export type Executor = {
    * and one at the target is removed, not what it points at. A missing source rejects and leaves
    * the target. A source and target in one folder that are the same entry, be it a file, a
    * folder, or a symbolic link, are left as they are: the same path, two hard links to one file,
-   * or two spellings of one name on a volume that ignores the difference.
+   * or two spellings of one name on a volume that ignores the difference. The folder is resolved
+   * to its real path before anything is checked or changed, so a move rejects where that cannot
+   * be had or used: a folder the account may not read, on macOS, or a real path longer than the
+   * system takes.
    */
   move(from: string, to: string): Promise<void>;
   /**
    * Deletes a file or a folder, recursively. A symbolic link is removed, not what it points at.
-   * Does nothing when nothing is at the path, as under a file. The root rejects.
+   * Does nothing when nothing is at the path, as under a file. The root rejects. The folder is
+   * resolved to its real path first, as in `move`, and a removal rejects in the same cases.
    */
   remove(path: string): Promise<void>;
 };
