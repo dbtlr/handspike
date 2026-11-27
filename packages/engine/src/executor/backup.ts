@@ -14,9 +14,14 @@ export type Backup = {
    * path that was absent the first time stays recorded as absent, and backing up a folder never
    * overwrites a file inside it saved earlier, nor copies one recorded as absent. A backup that
    * would put one kind of thing where another was saved, such as a link where a folder is, rejects.
-   * A path recorded as absent is cleared out of a copied folder only when this call copied that
-   * folder whole, so nothing an earlier call saved is ever removed from the backup. A path that
-   * holds the backup folder itself, as the home does when the backup is kept under it, rejects.
+   * A path recorded as absent is cleared out of the backup only where this call brought it: inside
+   * a folder this call created by copying it whole, the path's own or one inside it, and only
+   * where the filesystem finds the path at its own text inside that copy, never through a link
+   * the copy kept. So nothing an earlier call saved is ever removed, and nothing outside the
+   * backup is. A path that holds the backup folder on disk, as the home does when the backup is
+   * kept under it, rejects before anything is copied or recorded. On a backup volume that ignores
+   * case, two sources that differ only in spelling have one place in the backup: the second is not
+   * saved, and resolves where the first went.
    * Resolves where it went, as `~/` when it is in the home, or null when nothing was at the path
    * before the run.
    */

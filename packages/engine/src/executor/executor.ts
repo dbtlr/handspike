@@ -18,20 +18,22 @@ import { posix } from 'node:path';
  * last part is followed, and each method says whether it follows one at the last part. A trailing
  * slash never makes a method follow one.
  *
- * Code that builds a path to give an executor builds a path under another with `childPath`, which
- * takes only names, one or several separated by single slashes, and so rejects an empty name and
- * a `.` or `..` part. It never uses concatenation or a function that normalizes text, such as
- * `path.join`. A planner, which has no home to resolve
- * against, builds and keeps a home-relative path the same way: `declaredPath` and `childPath`
- * apply the rule to what follows the `~` and leave the path home-relative.
+ * Code that builds a path that reaches an executor builds a path under another with `childPath`,
+ * which takes only names, one or several separated by single slashes, and so rejects an empty
+ * name and a `.` or `..` part. It never uses a function that normalizes text, such as
+ * `path.join`, and it concatenates only to name an entry beside a path, by adding a suffix
+ * (ADR-0034). A planner, which has no home to resolve against, builds and keeps a home-relative
+ * path the same way: `declaredPath` and `childPath` take `~`, or a path that starts `~/`, apply
+ * the rule to what comes after the `~`, and give `~` for the home and `~/` and the rest for any
+ * other.
  *
  * The rule compares nothing, so two spellings of one name that differ only in case or in Unicode
  * form are two paths to it. On a volume that ignores the difference they reach one entry. `copy`
  * and `move` tell whether two paths are one entry by asking the filesystem, not by their text,
  * and `physicalPath` reports the spelling the filesystem gives a real path.
  *
- * A name on disk that is not valid UTF-8 has no string to carry it. `list` rejects a folder that
- * holds one; no other method checks for one.
+ * A name or a link target on disk that is not valid UTF-8 has no string to carry it. `list`
+ * rejects a folder that holds such a name; no other method checks for either.
  *
  * A promise rejects when the machine cannot be reached, such as over a lost SSH connection, when
  * a file change fails, such as for want of space or permission, or when a method is used on the
@@ -46,15 +48,20 @@ export type Executor = {
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
    * argument so the program receives it verbatim. The program sees the account's environment with
    * `~/.local/bin` first on `PATH`, where the standalone mise and native harness installs land,
-   * plus `options.env`. Resolves `undefined` only when the program is not installed or cannot
-   * start. Cancelling the run ends the program, and the run resolves once the program has ended,
-   * with the exit code it ends with, so a program that ignores the request to stop keeps it
-   * pending. A non-zero exit is a result, not an error, and so is a program a signal ends: its
-   * code is 128 plus the signal's number. `program` is a bare name, found on the account's
-   * `PATH` without its entries that do not start with `/`, which would be looked up in the
-   * working folder, or holds a `/` and is then a path that goes through the path rule. `options.cwd` goes
-   * through it too, and a symbolic link at its last part is followed. A path that fails the rule
-   * rejects before the program starts. The arguments are never read as paths.
+   * plus `options.env`. Whichever of them sets `PATH`, the program sees it without the entries
+   * that do not start with `/`: those are looked up in the working folder, which can be a
+   * workspace nobody has trusted.
+   *
+   * Resolves `undefined` only when the program is not installed or cannot start. Cancelling the
+   * run ends the program, and the run resolves once the program has ended, with the exit code it
+   * ends with, so a program that ignores the request to stop keeps it pending. A non-zero exit is
+   * a result, not an error, and so is a program a signal ends: its code is 128 plus the signal's
+   * number.
+   *
+   * `program` is a bare name, found on the `PATH` the
+   * program sees, or holds a `/` and is then a path that goes through the path rule.
+   * `options.cwd` goes through it too, and a symbolic link at its last part is followed. A path
+   * that fails the rule rejects before the program starts. The arguments are never read as paths.
    */
   run(
     program: string,
@@ -87,8 +94,8 @@ export type Executor = {
    *
    * Each resolved folder, and a last part that exists and is not a link, is spelled as the
    * filesystem's real path spells it. On macOS that is the spelling the volume stores; on a Linux
-   * volume that ignores case it is the spelling given. A last part that is named as a link, and
-   * each part that does not exist, is spelled as given.
+   * volume that ignores case it can be the spelling given. A last part that is named as a link,
+   * and each part that does not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
   /**
@@ -101,8 +108,7 @@ export type Executor = {
    * Copies a file or a folder, recursively, keeping symbolic links as links. Creates the parent
    * folders of the target. A file copied onto a file replaces it; anything else at the target
    * rejects. A target that is the source on disk, or lies inside it, rejects before anything is
-   * created.
-   * The root rejects as the source or the target.
+   * created. The root rejects as the source or the target.
    */
   copy(from: string, to: string): Promise<void>;
   /**
@@ -113,9 +119,9 @@ export type Executor = {
    * and then the source is renamed, so replacing a folder is not atomic: a formula backs the
    * target up before it moves anything over it. A symbolic link at the source is moved as a link,
    * and one at the target is removed, not what it points at. A missing source rejects and leaves
-   * the target. A source and target in one folder that are the same file or folder are left as
-   * they are: the same path, two hard links to one file, or two spellings of one name on a volume
-   * that ignores the difference.
+   * the target. A source and target in one folder that are the same entry, be it a file, a
+   * folder, or a symbolic link, are left as they are: the same path, two hard links to one file,
+   * or two spellings of one name on a volume that ignores the difference.
    */
   move(from: string, to: string): Promise<void>;
   /**
@@ -148,7 +154,7 @@ export type FileInfo = {
   type: 'file' | 'directory' | 'symlink' | 'other';
   /** The permission bits, such as 0o644. */
   mode: number;
-  /** Where a symbolic link points, as it is written; null for anything else. */
+  /** Where a symbolic link points, as it is written and read as UTF-8; null for anything else. */
   linkTarget: string | null;
 };
 
