@@ -95,8 +95,8 @@ export type Executor = {
    * exists is resolved to its real path, following each link, and the last part is kept
    * unfollowed, so a link there is named as the link. With `options.follow`, a link at the last
    * part is resolved too and named as what it leads to; one that leads to nothing, loops, or
-   * leads to an entry the filesystem gives no real path for, such as a socket, is named as the
-   * link. The parts below the deepest folder that exists are kept as written. A
+   * leads to an entry the filesystem gives no real path for, such as a socket, or none that is
+   * valid UTF-8, is named as the link. The parts below the deepest folder that exists are kept as written. A
    * loop among the links on the way rejects.
    *
    * Each resolved folder, and a last part that exists and is not a link, is spelled as the

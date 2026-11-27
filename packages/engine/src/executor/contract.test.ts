@@ -1112,6 +1112,7 @@ describe('odd entries', () => {
     await expect(s.executor.remove(s.at('x/L/f'))).rejects.toThrow('not valid UTF-8');
     await expect(s.executor.move(s.at('x/L/a'), s.at('x/L/b'))).rejects.toThrow('not valid UTF-8');
     await expect(s.executor.physicalPath(s.at('x/L/f'))).rejects.toThrow('not valid UTF-8');
+    await expect(s.executor.copy(s.at('x/L/f'), s.at('x/L/g'))).rejects.toThrow('not valid UTF-8');
     expect(await s.executor.list(s.at('x/d\ufffd'))).toEqual(['a', 'f']);
     expect(readFileSync(Buffer.concat([bad, Buffer.from('/f')]), 'utf8')).toBe('real');
     expect(readFileSync(Buffer.concat([bad, Buffer.from('/a')]), 'utf8')).toBe('real');
