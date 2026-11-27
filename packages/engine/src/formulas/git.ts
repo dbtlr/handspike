@@ -152,7 +152,9 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
       throw new Error(`git could not read ${inputs.key}: ${errorLines(result)}`);
     }
     const values = parseOrigins(result.stdout);
-    const elsewhere = values.filter((f) => f.origin !== gitconfig);
+    // Git puts `/.gitconfig` after `HOME` as text, so a home of `/` gives an origin of
+    // `//.gitconfig`: a repeated slash names the same file.
+    const elsewhere = values.filter((f) => f.origin.replace(/\/{2,}/g, '/') !== gitconfig);
     if (elsewhere.length > 0) {
       return {
         known: false,

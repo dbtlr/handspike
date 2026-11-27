@@ -179,6 +179,17 @@ test('one value equal to the input completes with nothing run; one different val
   ]);
 });
 
+test('an origin git prints with a repeated slash, as it does for a home of /, is ~/.gitconfig', async () => {
+  const dir = home();
+  const { executor, results } = run(dir, { 'alias.st': [[`${dir}//.gitconfig`, 'status']] }, [
+    set('alias.st', 'status'),
+  ]);
+  expect((await results).map((r) => [r.status, r.detail.startsWith('already')])).toEqual([
+    ['completed', true],
+  ]);
+  expect(executor.calls.filter((c) => c.includes('--replace-all'))).toEqual([]);
+});
+
 test('several values, even one equal to the input, are replaced by one', async () => {
   const dir = home();
   const gitconfig = join(dir, '.gitconfig');
