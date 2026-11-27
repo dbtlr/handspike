@@ -73,8 +73,10 @@ export type FormulaContext = {
   executor: Executor;
   /**
    * Copies a file or folder that apply is about to replace or delete into this run's backup folder,
-   * keeping its path: under `home/` in the backup folder for a path in the home, and under `root/`
-   * for any other. `path` is absolute or `~/`. The backup holds what was there before the run: a
+   * named by its path on disk: under `home/` in the backup folder for a path that is the home on
+   * disk or lies in it, and under `root/` for any other. `path` is absolute or `~/`, and one that
+   * fails the executor's path rule, such as one with a `..` part, rejects and records nothing
+   * (ADR-0034). The backup holds what was there before the run: a
    * path backed up once is never saved again in the run, a path that was absent the first time
    * stays recorded as absent, and backing up a folder never overwrites a file inside it that was
    * saved earlier. A backup that would put one kind of thing where another was saved, such as a

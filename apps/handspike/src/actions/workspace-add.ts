@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 
 import { backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
+import { childPath } from '@handspike/engine/executor/path.js';
 import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
 import { targetHost } from '@handspike/engine/fleet/target.js';
 import type { OperationResult } from '@handspike/engine/formula/formula.js';
@@ -64,8 +65,8 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   const trust = owner !== undefined || options.trust;
 
   const { root, repos } = document(composed.data, 'workspaces', workspacesSchema);
-  const shown = `${root.replace(/\/$/, '')}/${name}`;
-  const dir = root.startsWith('~/') ? join(host.home, root.slice(2), name) : join(root, name);
+  const shown = childPath(root, name);
+  const dir = resolvePath(host, shown);
   const url = githubUrl(github.owner, github.repo, await ghProtocol(ctx.run));
   const entry = await declaredEntry(fleet.repo, name);
   if (entry !== undefined && entry.remote !== null && !sameRepo(entry.remote, url)) {
@@ -80,7 +81,7 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   }
   let origin: string | null = null;
   if (existsSync(dir)) {
-    const got = existsSync(join(dir, '.git'))
+    const got = existsSync(childPath(dir, '.git'))
       ? await ctx.run('git', ['-C', dir, 'remote', 'get-url', 'origin'])
       : undefined;
     origin = got?.code === 0 ? got.stdout.trim() || null : null;

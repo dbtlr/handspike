@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 
 import type { CaptureContext } from '../capture/types.js';
+import { childPath } from '../executor/path.js';
 
 type Run = CaptureContext['run'];
 
@@ -10,11 +10,8 @@ export const t3Path = '~/.t3/bin/t3';
 
 /** T3 Code's CLI as a home-relative path, or null when this host has none. */
 export function t3Program(home: string): string | null {
-  return existsSync(join(home, '.t3', 'bin', 't3')) ? t3Path : null;
+  return existsSync(childPath(home, '.t3/bin/t3')) ? t3Path : null;
 }
-
-export const expandHome = (home: string, path: string): string =>
-  path.startsWith('~/') ? join(home, path.slice(2)) : path;
 
 /**
  * Whether the folder is a T3 Code project; null when t3 cannot say, such as when its server is

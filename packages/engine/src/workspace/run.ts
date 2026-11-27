@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
 import { parse } from 'smol-toml';
 
+import { childPath } from '../executor/path.js';
 import { miseConfigs, miseStatus } from '../providers/workspaces.js';
 import { declareWorkspace, declaredEntry } from './entry.js';
 import { createRepo, repoExists } from './github.js';
@@ -16,11 +16,12 @@ import type { Template } from './templates.js';
 /** Lets mise read the new workspace's config before handspike trusts it, for Copier tasks and `mise use`. */
 const trusting = (dir: string) => ({ cwd: dir, env: { MISE_TRUSTED_CONFIG_PATHS: dir } });
 
-const hasMiseConfig = (dir: string): boolean => miseConfigs.some((f) => existsSync(join(dir, f)));
+const hasMiseConfig = (dir: string): boolean =>
+  miseConfigs.some((f) => existsSync(childPath(dir, f)));
 
 /** The tools the workspace's mise.toml lists. */
 async function miseTools(dir: string): Promise<string[]> {
-  const file = join(dir, 'mise.toml');
+  const file = childPath(dir, 'mise.toml');
   if (!existsSync(file)) {
     return [];
   }
@@ -39,7 +40,7 @@ async function miseReady(run: Run, dir: string): Promise<boolean | null> {
 
 /** What is already in place for the workspace, from the folder, its git repo, the base layer, and GitHub. */
 export async function observe(run: Run, repo: string, ws: NewWorkspace): Promise<Observed> {
-  const git = existsSync(join(ws.dir, '.git'));
+  const git = existsSync(childPath(ws.dir, '.git'));
   const ok = async (args: string[]) =>
     git && (await run('git', ['-C', ws.dir, ...args]))?.code === 0;
   const origin = git ? await run('git', ['-C', ws.dir, 'remote', 'get-url', 'origin']) : undefined;

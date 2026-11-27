@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
 
 import { sha256 } from '../capture/files.js';
 import { createBackup } from '../executor/backup.js';
@@ -7,6 +6,7 @@ import type { Backup } from '../executor/backup.js';
 import { readText, resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
+import { changeablePath, childPath } from '../executor/path.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { t3AddArgs } from '../workspace/t3.js';
 import { describe } from './ops.js';
@@ -23,13 +23,9 @@ export type ApplyContext = {
 };
 
 export function backupDirFor(home: string, now: Date): string {
-  return join(
+  return childPath(
     home,
-    '.local',
-    'state',
-    'handspike',
-    'backups',
-    now.toISOString().replace(/[:.]/g, '-'),
+    `.local/state/handspike/backups/${now.toISOString().replace(/[:.]/g, '-')}`,
   );
 }
 
@@ -99,11 +95,66 @@ async function writeOwnedFile(
       };
     }
   }
-  const backup = current === null ? '' : await backedUp(ctx, path);
+  // Backed up whatever the read found, since the check program may have created the file since.
+  const backup = await backedUp(ctx, path);
   const mode = op.mode ?? (current === null ? 0o644 : await modeOf(ctx, path));
   await ctx.executor.writeFile(path, op.content, mode);
   return { operation, status: 'done', detail: `wrote ${op.content.length} bytes${backup}` };
 }
+
+const skillMarkerText =
+  'Installed by handspike from agents/skills. handspike removes this folder once no skill there applies.\n';
+
+/**
+ * Writes the skill's files into a staging folder beside its folder, then moves the staging folder
+ * into place. Every file's path is checked before anything is backed up or written, so a name that
+ * is empty, holds a `.` or `..` part, or starts or ends with a slash fails the operation with
+ * nothing changed, and a write or move that fails removes the staging folder.
+ */
+async function installSkill(
+  ctx: OperationContext,
+  op: Extract<Operation, { kind: 'install-skill' }>,
+): Promise<OperationResult> {
+  // The root rejects here, so the suffix below never names an entry at the top of the filesystem.
+  const dir = changeablePath(expand(ctx, op.dir));
+  const staging = `${dir}.handspike-${randomBytes(4).toString('hex')}`;
+  const files: [string, Uint8Array][] = [
+    ...Object.entries(op.files).map(([name, content]): [string, Uint8Array] => [
+      childPath(staging, name),
+      Buffer.from(content, 'base64'),
+    ]),
+    [childPath(staging, SKILL_MARKER), Buffer.from(skillMarkerText)],
+  ];
+  const backup = await backedUp(ctx, dir);
+  try {
+    for (const [path, content] of files) {
+      await ctx.executor.writeFile(path, content, 0o644);
+    }
+    await ctx.executor.move(staging, dir);
+  } catch (error) {
+    // The failure is reported as its own error; a cleanup that fails too is named after it.
+    const message = error instanceof Error ? error.message : String(error);
+    await ctx.executor.remove(staging).catch((cleanup: unknown) => {
+      throw new Error(
+        `${message}; the staging folder ${staging} could not be removed: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`,
+        { cause: error },
+      );
+    });
+    throw error;
+  }
+  return {
+    operation: describe(op),
+    status: 'done',
+    detail: `${Object.keys(op.files).length} files${backup}`,
+  };
+}
+
+/**
+ * The program to run: one that holds a `/` or starts with `~` is a path, made absolute with
+ * `resolvePath`; a bare name reaches `run` as given, to be found on the `PATH`.
+ */
+const programPath = (ctx: OperationContext, program: string): string =>
+  program.includes('/') || program.startsWith('~') ? expand(ctx, program) : program;
 
 const telemetryOff = { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
 
@@ -219,13 +270,14 @@ async function runOne(ctx: OperationContext, op: Operation): Promise<OperationRe
       if (before === after) {
         return { operation, status: 'done', detail: 'already set' };
       }
-      const backup = before === null ? '' : await backedUp(ctx, path);
+      // Backed up whatever the read found: one that found nothing records the path as absent.
+      const backup = await backedUp(ctx, path);
       await ctx.executor.writeFile(path, after, before === null ? 0o644 : await modeOf(ctx, path));
       return { operation, status: 'done', detail: `kept every other key${backup}` };
     }
     case 'git-config': {
       // git writes ~/.gitconfig itself; handspike backs it up once, then sets each declared key.
-      const path = join(ctx.executor.home, '.gitconfig');
+      const path = childPath(ctx.executor.home, '.gitconfig');
       const backup = (await ctx.executor.stat(path)) !== null ? await backedUp(ctx, path) : '';
       for (const { key, value } of op.set) {
         const status = await command(
@@ -245,25 +297,7 @@ async function runOne(ctx: OperationContext, op: Operation): Promise<OperationRe
       };
     }
     case 'install-skill': {
-      const dir = expand(ctx, op.dir);
-      const backup = (await ctx.executor.stat(dir)) !== null ? await backedUp(ctx, dir) : '';
-      const staging = `${dir}.handspike-${randomBytes(4).toString('hex')}`;
-      for (const [file, content] of Object.entries(op.files)) {
-        await ctx.executor.writeFile(join(staging, file), Buffer.from(content, 'base64'), 0o644);
-      }
-      await ctx.executor.writeFile(
-        join(staging, SKILL_MARKER),
-        Buffer.from(
-          'Installed by handspike from agents/skills. handspike removes this folder once no skill there applies.\n',
-        ),
-        0o644,
-      );
-      await ctx.executor.move(staging, dir);
-      return {
-        operation,
-        status: 'done',
-        detail: `${Object.keys(op.files).length} files${backup}`,
-      };
+      return installSkill(ctx, op);
     }
     case 'remove-skill': {
       const dir = expand(ctx, op.dir);
@@ -289,7 +323,9 @@ async function runOne(ctx: OperationContext, op: Operation): Promise<OperationRe
         return outcome(cloned);
       }
       const miseFiles = await Promise.all(
-        ['mise.toml', '.mise.toml', '.tool-versions'].map((f) => ctx.executor.stat(join(dir, f))),
+        ['mise.toml', '.mise.toml', '.tool-versions'].map((f) =>
+          ctx.executor.stat(childPath(dir, f)),
+        ),
       );
       const hasMise = miseFiles.some((info) => info !== null);
       if (!hasMise || !op.trust) {
@@ -316,7 +352,7 @@ async function runOne(ctx: OperationContext, op: Operation): Promise<OperationRe
     }
     case 't3-project-add': {
       return outcome(
-        await command(ctx, expand(ctx, op.program), t3AddArgs(expand(ctx, op.dir), op.title)),
+        await command(ctx, programPath(ctx, op.program), t3AddArgs(expand(ctx, op.dir), op.title)),
       );
     }
     case 'brew-cask': {

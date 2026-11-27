@@ -275,22 +275,37 @@ test('while XDG_CONFIG_HOME is set, ~/.config/git/config is not the XDG file git
   expect(existsSync(join(dir, '.gitconfig'))).toBe(true);
 });
 
-test('an XDG_CONFIG_HOME of a linked folder and .. is judged by what the filesystem finds there', async () => {
-  const dir = home();
-  const outside = home();
-  mkdirSync(join(outside, 'sub'));
+test('an XDG_CONFIG_HOME with a .. part is a shape the formula does not know, naming the value', async () => {
+  const node = join(home(), 'node');
+  const dir = join(node, 'home');
+  const outside = join(node, 'outside');
+  mkdirSync(join(outside, 'sub'), { recursive: true });
   mkdirSync(join(outside, 'git'));
+  mkdirSync(dir);
   writeFileSync(join(outside, 'real-config'), '[core]\n');
-  symlinkSync(join(outside, 'real-config'), join(outside, 'git/config'));
-  symlinkSync(join(outside, 'sub'), join(dir, 'link'));
-  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], {
-    xdgConfigHome: `${dir}/link/..`,
-  });
+  symlinkSync('../real-config', join(outside, 'git/config'));
+  symlinkSync('../outside/sub', join(dir, 'link'));
+  const xdgConfigHome = `${dir}/link/..`;
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome });
   const [result] = await results;
   expect(result?.status).toBe('failed');
-  expect(result?.detail).toContain(`${dir}/link/../git/config`);
+  expect(result?.detail).toContain('git.config does not know this shape');
+  expect(result?.detail).toContain(JSON.stringify({ XDG_CONFIG_HOME: xdgConfigHome }));
+  expect(result?.detail).toContain('has a .. part');
   expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
   expect(readFileSync(join(outside, 'real-config'), 'utf8')).toBe('[core]\n');
+});
+
+test('an XDG_CONFIG_HOME that holds the replacement character, so was not valid UTF-8, is a shape the formula does not know', async () => {
+  const dir = home();
+  const xdgConfigHome = `${dir}/xdg-\uFFFD`;
+  const { executor, results } = run(dir, {}, [set('alias.st', 'status')], { xdgConfigHome });
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('git.config does not know this shape');
+  expect(result?.detail).toContain(JSON.stringify({ XDG_CONFIG_HOME: xdgConfigHome }));
+  expect(executor.calls.some((c) => c.includes('--replace-all'))).toBe(false);
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(false);
 });
 
 test('a relative XDG_CONFIG_HOME means no XDG file, as git 2.56 reads it, so ~/.gitconfig is written', async () => {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { declaredPath } from '../executor/path.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { harnessNames } from '../fleet/schema.js';
 
@@ -34,8 +35,24 @@ export const appsSchema = z.strictObject({
   external: z.array(z.strictObject({ name: z.string(), managedBy: z.string() })).default([]),
 });
 
+/**
+ * A path the Fleet configuration declares, absolute or home-relative, as `declaredPath` gives it
+ * (ADR-0034): a relative path, or one with a `..` part, fails when the configuration is read.
+ */
+const declaredPathSchema = z.string().transform((path, ctx) => {
+  try {
+    return declaredPath(path);
+  } catch (error) {
+    ctx.addIssue({
+      code: 'custom',
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return z.NEVER;
+  }
+});
+
 export const workspacesSchema = z.strictObject({
-  root: z.string().default('~/workspaces'),
+  root: declaredPathSchema.default('~/workspaces'),
   repos: z
     .array(
       z.strictObject({

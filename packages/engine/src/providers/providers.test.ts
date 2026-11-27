@@ -285,3 +285,14 @@ test('workspaces records which are T3 Code projects when the host has t3, and nu
     ['web', false],
   ]);
 });
+
+test('workspaces fails with the path error when the workspace root has a .. part', async () => {
+  const dir = join(home(), 'node', 'home');
+  mkdirSync(join(dir, 'workspaces/api'), { recursive: true });
+  const [outcome] = await capture([workspaces], {
+    ...context(dir),
+    workspaceRoot: '~/other/../workspaces',
+  });
+  expect(outcome?.status).toBe('failed');
+  expect((outcome as { summary: string }).summary).toMatch(/^EINVAL: .* has a \.\. part$/);
+});

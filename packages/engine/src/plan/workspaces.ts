@@ -1,3 +1,4 @@
+import { childPath } from '../executor/path.js';
 import { document, workspacesSchema } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -23,7 +24,7 @@ export const workspacesPlanner: Planner = {
     const changes: Change[] = [];
     for (const repo of repos) {
       const here = found.get(repo.name);
-      const dir = `${root.replace(/\/$/, '')}/${repo.name}`;
+      const dir = childPath(root, repo.name);
       const addToT3: Change | null =
         t3 === null || !repo.t3
           ? null
@@ -101,7 +102,7 @@ export const workspacesPlanner: Planner = {
         changes.push({
           provider: 'workspaces',
           action: 'unmanaged',
-          item: `${root}/${name}`,
+          item: childPath(root, name),
           detail: w.git?.remote ?? (w.git === null ? 'not a git repo' : 'no remote'),
         });
       }

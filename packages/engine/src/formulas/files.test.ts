@@ -195,3 +195,42 @@ test('a syntax whose shell is not installed fails the write', async () => {
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('zsh is not installed');
 });
+
+/** A home two folders below a fresh temporary folder, so a `..` in a test lands inside it. */
+function nodeHome(): string {
+  const dir = join(home(), 'node', 'home');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+test('a file written as ~/f/ and then as ~/f in one run is one file, backed up once as it was before the run', async () => {
+  const dir = nodeHome();
+  writeFileSync(join(dir, 'f'), 'precious');
+  const results = await run(dir, [
+    write({ path: '~/f/', content: 'one', replaces: sha256('precious') }),
+    write({ path: '~/f', content: 'two', replaces: sha256('one') }),
+  ]).results;
+  expect(results.map((r) => r.status)).toEqual(['completed', 'completed']);
+  expect(readFileSync(join(dir, 'f'), 'utf8')).toBe('two');
+  expect(readFileSync(join(dir, 'backups/home/f'), 'utf8')).toBe('precious');
+});
+
+test('a path with a .. part fails with the path error, and nothing is written', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'a'));
+  const [result] = await run(dir, [write({ path: '~/a/../f', content: 'x' })]).results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toMatch(/^EINVAL: .* has a \.\. part$/);
+  expect(existsSync(join(dir, 'f'))).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('with a home given with a trailing slash, the backup is reported as ~/', async () => {
+  const dir = nodeHome();
+  writeFileSync(join(dir, 'f'), 'precious');
+  const [result] = await run(`${dir}/`, [
+    write({ path: '~/f', content: 'one', replaces: sha256('precious') }),
+  ]).results;
+  expect(result?.status).toBe('completed');
+  expect(result?.detail).toBe('wrote 3 bytes; backup in ~/backups/home/f');
+});

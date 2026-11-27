@@ -1,13 +1,13 @@
-import { join } from 'node:path';
-
 import { FatalError } from '@loomcli/core';
 
+import { resolvePath } from '../executor/executor.js';
+import { childPath } from '../executor/path.js';
 import { visibilities } from '../plan/schemas.js';
 import { ghLogin, ghProtocol, propertySchema } from './github.js';
 import type { PropertySchema, Run } from './github.js';
 import { githubUrl, noOwner, repoName, resolveOwners } from './owners.js';
 import type { NewWorkspace } from './steps.js';
-import { expandHome, t3Program } from './t3.js';
+import { t3Program } from './t3.js';
 import { resolveTemplates, templateQuestions } from './templates.js';
 import type { Template } from './templates.js';
 
@@ -190,7 +190,7 @@ export async function resolveAnswers(given: Given, ctx: ResolveContext): Promise
     );
   }
   const name = given.name ?? '{name}';
-  const dir = `${ctx.root.replace(/\/$/, '')}/${name}`;
+  const dir = childPath(ctx.root, name);
   const questions: Question[] = [
     {
       name: 'name',
@@ -234,13 +234,9 @@ export async function resolveAnswers(given: Given, ctx: ResolveContext): Promise
     },
   });
   const program = t3Program(ctx.home);
-  const t3 = program === null ? null : expandHome(ctx.home, program);
+  const t3 = program === null ? null : resolvePath(ctx, program);
   const absoluteDir =
-    given.name === undefined
-      ? null
-      : ctx.root.startsWith('~/')
-        ? join(ctx.home, ctx.root.slice(2), given.name)
-        : join(ctx.root, given.name);
+    given.name === undefined ? null : resolvePath(ctx, childPath(ctx.root, given.name));
   if (owner === noOwner) {
     if (given.visibility !== undefined || given.property.length > 0) {
       throw new FatalError(
