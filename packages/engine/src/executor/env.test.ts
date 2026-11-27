@@ -10,13 +10,18 @@ test('PATH is ~/.local/bin, then the account PATH without its entries that do no
 
 test('a PATH the run sets replaces the account PATH, after ~/.local/bin and without relative entries', () => {
   const env = commandEnv({ PATH: '/usr/bin' }, '/h', { PATH: 'rel:/opt/bin:', X: '1' });
-  expect(env).toEqual({ PATH: '/h/.local/bin:/opt/bin', X: '1' });
+  expect(env).toEqual({ HOME: '/h', PATH: '/h/.local/bin:/opt/bin', X: '1' });
 });
 
 test('~/.local/bin appears once, first', () => {
   expect(commandEnv({ PATH: '/usr/bin:/h/.local/bin:/bin' }, '/h').PATH).toBe(
     '/h/.local/bin:/usr/bin:/bin',
   );
+});
+
+test('HOME is the home given, not the account HOME as found', () => {
+  expect(commandEnv({ HOME: '/h/', PATH: '/bin' }, '/h').HOME).toBe('/h');
+  expect(commandEnv({ PATH: '/bin' }, '/h').HOME).toBe('/h');
 });
 
 test('a home of / gives /.local/bin', () => {

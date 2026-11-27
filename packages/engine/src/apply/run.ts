@@ -95,7 +95,7 @@ async function writeOwnedFile(
       };
     }
   }
-  // Backed up whatever the read found, since the check program may have created the file since.
+  // Backed up as it is now, not as the read found it: the check program may have created it since.
   const backup = await backedUp(ctx, path);
   const mode = op.mode ?? (current === null ? 0o644 : await modeOf(ctx, path));
   await ctx.executor.writeFile(path, op.content, mode);
@@ -270,15 +270,15 @@ async function runOne(ctx: OperationContext, op: Operation): Promise<OperationRe
       if (before === after) {
         return { operation, status: 'done', detail: 'already set' };
       }
-      // Backed up whatever the read found: one that found nothing records the path as absent.
+      // Backed up as it is now: a path with nothing there is recorded as absent.
       const backup = await backedUp(ctx, path);
       await ctx.executor.writeFile(path, after, before === null ? 0o644 : await modeOf(ctx, path));
       return { operation, status: 'done', detail: `kept every other key${backup}` };
     }
     case 'git-config': {
       // git writes ~/.gitconfig itself; handspike backs it up once, then sets each declared key.
-      const path = childPath(ctx.executor.home, '.gitconfig');
-      const backup = (await ctx.executor.stat(path)) !== null ? await backedUp(ctx, path) : '';
+      // One that is not there yet is recorded as absent, so the backup says git created it.
+      const backup = await backedUp(ctx, childPath(ctx.executor.home, '.gitconfig'));
       for (const { key, value } of op.set) {
         const status = await command(
           ctx,

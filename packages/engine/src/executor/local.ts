@@ -161,8 +161,14 @@ async function physicalPath(path: string, options?: { follow?: boolean }): Promi
     // Followed only on request; a link that leads to nothing, or loops, is named as the link.
     return options?.follow === true ? ((await realOrNull(named, true)) ?? named) : named;
   }
-  return (await realOrNull(named)) ?? named;
+  // Only another spelling of the given name is taken from the real path: it can name another hard
+  // link to the file, and it cannot be had at all for some entries, such as a socket.
+  const resolved = await realpath(named).catch(() => null);
+  return resolved !== null && sameSpelling(basename(resolved), basename(named)) ? resolved : named;
 }
+
+const spelling = (name: string): string => name.normalize('NFC').toLowerCase();
+const sameSpelling = (a: string, b: string): boolean => spelling(a) === spelling(b);
 
 const sameEntry = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
 
@@ -247,8 +253,9 @@ async function copy(fromPath: string, toPath: string): Promise<void> {
 async function move(fromPath: string, toPath: string): Promise<void> {
   const from = changeablePath(fromPath);
   const to = changeablePath(toPath);
-  // Within one folder, neither path can hold the other, so removing the target cannot remove the
-  // source. A missing target folder rejects here too.
+  // Both paths must reach one folder; a missing target folder rejects here too. The source's path
+  // can still run through the target, as through a link inside it or a link that is it, so the
+  // source is renamed by its folder's real path, which removing the target cannot break.
   const [fromFolder, toFolder] = await Promise.all([
     statFollowing(dirname(from)),
     statFollowing(dirname(to)),
@@ -264,8 +271,9 @@ async function move(fromPath: string, toPath: string): Promise<void> {
   if (target !== null && sameEntry(target, source)) {
     return;
   }
+  const realFrom = childPath(await realpath(dirname(from)), basename(from));
   await rm(to, { recursive: true, force: true });
-  await rename(from, to);
+  await rename(realFrom, to);
 }
 
 async function remove(path: string): Promise<void> {
@@ -308,11 +316,10 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
 
 /** The executor for this machine: file changes through node:fs, programs through Loom's spawn. */
 export function localExecutor(loom: LoomHost, signal: AbortSignal): Executor {
-  const home = executorPath(loom.home);
-  return createLocalExecutor(home, async (program, args, options) => {
+  const executor = createLocalExecutor(loom.home, async (program, args, options) => {
     let exit;
     try {
-      const env = commandEnv(loom.env, home, options?.env);
+      const env = commandEnv(loom.env, executor.home, options?.env);
       const cwd = options?.cwd;
       const input = options?.input;
       exit = await loom.spawn(program, [...args], {
@@ -329,4 +336,5 @@ export function localExecutor(loom: LoomHost, signal: AbortSignal): Executor {
     }
     return { code: exit.code, stdout: exit.stdout.text, stderr: exit.stderr.text };
   });
+  return executor;
 }

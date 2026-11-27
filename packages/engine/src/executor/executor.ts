@@ -69,8 +69,9 @@ export type Executor = {
     options?: RunOptions,
   ): Promise<RunResult | undefined>;
   /**
-   * The file's bytes, following a symbolic link, or null when nothing is at the path. Anything
-   * there that is not a file, such as a folder or a FIFO, is an error.
+   * The file's bytes, following a symbolic link, or null when nothing is at the path or a link
+   * there leads to nothing. Anything there that is not a file, such as a folder or a FIFO, is an
+   * error.
    */
   readFile(path: string): Promise<Uint8Array | null>;
   /**
@@ -80,8 +81,9 @@ export type Executor = {
    */
   stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null>;
   /**
-   * The names in a folder, following a symbolic link, sorted, or null when nothing is at the path.
-   * A file is an error, and so is a folder that holds a name that is not valid UTF-8.
+   * The names in a folder, following a symbolic link, sorted, or null when nothing is at the path
+   * or a link there leads to nothing. A file is an error, and so is a folder that holds a name
+   * that is not valid UTF-8.
    */
   list(path: string): Promise<string[] | null>;
   /**
@@ -94,8 +96,11 @@ export type Executor = {
    *
    * Each resolved folder, and a last part that exists and is not a link, is spelled as the
    * filesystem's real path spells it. On macOS that is the spelling the volume stores; on a Linux
-   * volume that ignores case it can be the spelling given. A last part that is named as a link,
-   * and each part that does not exist, is spelled as given.
+   * volume that ignores case it can be the spelling given. A real path that gives the last part
+   * another name, not another spelling of the given one, as it can for a file with two hard
+   * links, is not used, and neither is one the filesystem cannot give, as for a socket: the last
+   * part is then spelled as given. A last part that is named as a link, and each part that does
+   * not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
   /**

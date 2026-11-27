@@ -18,12 +18,13 @@ import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
 import type { RunResult } from '../capture/types.js';
+import { createBackup } from '../executor/backup.js';
 import { commandEnv } from '../executor/env.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { ScriptedProgram } from '../executor/scripted.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { mergeOperations } from './ops.js';
-import { applyOperations } from './run.js';
+import { applyOperation, applyOperations } from './run.js';
 import type { ApplyContext } from './run.js';
 
 function context(
@@ -300,6 +301,33 @@ test.each(['../../.zshrc', 'nested/../f', '', '.', '/abs'])(
   },
 );
 
+test('install-skill checks every file name before it backs up or writes anything', async () => {
+  const dir = nodeHome();
+  mkdirSync(join(dir, 'skills/Sk'), { recursive: true });
+  writeFileSync(join(dir, 'skills/Sk/old.md'), 'old');
+  const ctx = context(dir);
+  const writes: string[] = [];
+  const { writeFile } = ctx.executor;
+  ctx.executor = {
+    ...ctx.executor,
+    writeFile: async (path, content, mode) => {
+      writes.push(path);
+      return writeFile(path, content, mode);
+    },
+  };
+  const [result] = await applyOperations(ctx, [
+    {
+      kind: 'install-skill',
+      name: 'Sk',
+      dir: '~/skills/Sk',
+      files: { 'SKILL.md': base64('new'), '../bad': base64('bad') },
+    },
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(writes).toEqual([]);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
 test('install-skill whose files cannot all be written leaves no staging folder', async () => {
   const dir = nodeHome();
   mkdirSync(join(dir, 'skills/Sk'), { recursive: true });
@@ -487,6 +515,26 @@ test('git-config backs up ~/.gitconfig once, then sets each key with git', async
   expect(readFileSync(join(dir, 'backups', 'home', '.gitconfig'), 'utf8')).toContain(
     'name = Example',
   );
+});
+
+test('git-config that creates ~/.gitconfig records it as absent before the apply', async () => {
+  const dir = nodeHome();
+  const executor = scriptedExecutor(dir, {
+    git: () => {
+      writeFileSync(join(dir, '.gitconfig'), '[alias]\n\tst = status\n');
+      return ok;
+    },
+  });
+  const backup = createBackup(executor, join(dir, 'backups'));
+  const result = await applyOperation(
+    { executor, backup },
+    {
+      kind: 'git-config',
+      set: [{ key: 'alias.st', value: 'status' }],
+    },
+  );
+  expect(result.status).toBe('done');
+  expect(await backup.backup('~/.gitconfig')).toBeNull();
 });
 
 test('a settings value under the home folder is written as an absolute path, at any depth', async () => {

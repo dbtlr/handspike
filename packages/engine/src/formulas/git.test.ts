@@ -7,12 +7,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
+import { processHandle } from '@loomcli/core';
+import type { Host as LoomHost } from '@loomcli/core';
 import { expect, test } from 'vite-plus/test';
 
 import { redacted } from '../capture/redact.js';
 import type { RunResult } from '../executor/executor.js';
+import { localExecutor } from '../executor/local.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
@@ -409,6 +412,52 @@ test('a git that fails to read or write fails the operation with its error', asy
   );
   expect(bad?.status).toBe('failed');
   expect(bad?.detail).toContain('bad config line 1');
+});
+
+/** Loom's host as the local executor reads it, with the account's `HOME` as given. */
+function realHost(folder: string, accountHome: string, path: string): LoomHost {
+  const handle = processHandle();
+  return {
+    home: accountHome,
+    env: { PATH: path, HOME: accountHome },
+    spawn: (command, args, options) =>
+      handle.spawn(command, args, {
+        ...options,
+        cwd: options?.cwd ?? folder,
+        env: options?.env ?? {},
+      }),
+  } as Partial<LoomHost> as LoomHost;
+}
+
+test('with real git, an account HOME that ends in a slash sets the key as one without it does', async (context) => {
+  const realGit = Bun.which('git');
+  if (realGit === null || Bun.spawnSync([realGit, '--version']).exitCode !== 0) {
+    context.skip('git is not installed');
+  }
+  const path = `${dirname(realGit ?? '/usr/bin/git')}:/usr/bin:/bin`;
+  const outcomes = [];
+  for (const slash of ['', '/']) {
+    const dir = join(mkdtempSync(join(tmpdir(), 'handspike-git-')), 'node', 'home');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '.gitconfig'), '[alias]\n\tst = old\n');
+    const executor = localExecutor(
+      realHost(dir, `${dir}${slash}`, path),
+      new AbortController().signal,
+    );
+    const [result] = await runOperations(
+      {
+        executor,
+        formulas: builtInFormulas,
+        backupDir: join(dir, 'backups'),
+        secrets: [],
+        starting: async () => {},
+      },
+      [set('alias.st', 'status')],
+    );
+    outcomes.push([result?.status, readFileSync(join(dir, '.gitconfig'), 'utf8')]);
+  }
+  expect(outcomes[0]?.[0]).toBe('completed');
+  expect(outcomes[1]).toEqual(outcomes[0]);
 });
 
 test('the value of a token-named key is redacted, in the inputs and in what the probe found', async () => {
