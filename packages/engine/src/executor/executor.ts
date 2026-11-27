@@ -10,17 +10,23 @@ import { posix } from 'node:path';
  * own permissions. A formula turns a home-relative `~/` path into an absolute one with
  * `resolvePath`, against that account's home.
  *
- * Every path a method takes goes through `executorPath` first (ADR-0034), which reads only the
- * path's text: the path must start with `/`, a `..` part rejects, and empty parts and `.` parts
- * are dropped, so `a//b`, `a/./b`, `a/b/`, and `a/b/.` all name `a/b`. A path that fails the rule
- * rejects before the method reads or changes anything. What is left goes to the filesystem as
- * written: a symbolic link on the way to the last part is followed, and each method says whether
- * it follows one at the last part. A trailing slash never makes a method follow one. Code that
- * builds a path under another concatenates them, as in `${folder}/${name}`, so the rule sees a
- * `..` the name brings; a function that normalizes text, such as `path.join`, would apply it.
+ * Every path a file method takes goes through `executorPath` first (ADR-0034), which reads only
+ * the path's text: the path must start with `/`, be well-formed Unicode, and hold no NUL; a `..`
+ * part rejects; and empty parts and `.` parts are dropped, so `/a//b`, `/a/./b`, `/a/b/`, and
+ * `/a/b/.` all name `/a/b`. A path that fails the rule rejects before the method reads or changes
+ * anything. What is left goes to the filesystem as written: a symbolic link on the way to the
+ * last part is followed, and each method says whether it follows one at the last part. A trailing
+ * slash never makes a method follow one. Code that builds a path under another uses `childPath`,
+ * which rejects a name that is empty or holds a `.` or `..` part, and never concatenation or a
+ * function that normalizes text, such as `path.join`.
  *
- * Two spellings of one name that differ only in case or in Unicode form are two paths. On a
- * volume that ignores the difference they reach one entry, and no method treats them as one.
+ * The rule compares nothing, so two spellings of one name that differ only in case or in Unicode
+ * form are two paths to it. On a volume that ignores the difference they reach one entry. `copy`
+ * and `move` tell whether two paths are one entry by asking the filesystem, not by their text,
+ * and `physicalPath` reports the spelling the volume stores.
+ *
+ * A name or a link target on disk that is not valid UTF-8 has no string to carry it, so a method
+ * that would have to resolve one rejects.
  *
  * A promise rejects when the machine cannot be reached, such as over a lost SSH connection, when
  * a file change fails, such as for want of space or permission, or when a method is used on the
@@ -39,8 +45,10 @@ export type Executor = {
    * start. Cancelling the run ends the program, and the run resolves once the program has ended,
    * with the exit code it ends with, so a program that ignores the request to stop keeps it
    * pending. A non-zero exit is a result, not an error, and so is a program a signal ends: its
-   * code is 128 plus the signal's number. `options.cwd` is a path like any other, and one that
-   * fails the path rule rejects before the program starts.
+   * code is 128 plus the signal's number. `program` is a bare name, found on the account's
+   * `PATH`, or holds a `/` and is then a path that goes through the path rule. `options.cwd` goes
+   * through it too, and a symbolic link at its last part is followed. A path that fails the rule
+   * rejects before the program starts. The arguments are never read as paths.
    */
   run(
     program: string,
@@ -55,22 +63,22 @@ export type Executor = {
   /**
    * What is at the path, or null when nothing is. A symbolic link on the way is followed, and the
    * last one is not, unless `options.follow`: then every link is followed as the filesystem does,
-   * and a chain that ends at nothing resolves null.
+   * a chain that ends at nothing resolves null, and a chain that loops rejects.
    */
   stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null>;
   /**
    * The names in a folder, following a symbolic link, sorted, or null when nothing is at the path.
-   * A file is an error. So is a folder that holds a name that is not valid UTF-8: no string names
-   * that entry, so no method could be given it.
+   * A file is an error.
    */
   list(path: string): Promise<string[] | null>;
   /**
    * The path as the filesystem finds it, for naming what is there: every folder on the way that
    * exists is resolved to its real path, following each link, and the last part is kept
-   * unfollowed, so a link there is named as the link. With `options.follow`, a last part that
-   * exists is resolved too, so a link there is named as what it points at. The parts below the
-   * deepest folder that exists are kept as written. A resolved folder is spelled as the volume
-   * stores it, and every other part as it was given.
+   * unfollowed, so a link there is named as the link. With `options.follow`, a link at the last
+   * part is resolved too and named as what it leads to; one that leads to nothing, or loops, is
+   * named as the link. The parts below the deepest folder that exists are kept as written. Each
+   * resolved folder, and a last part that exists and is not a link, is spelled as the volume
+   * stores it. A link at the last part, and each part that does not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
   /**
@@ -83,11 +91,13 @@ export type Executor = {
    * Copies a file or a folder, recursively, keeping symbolic links as links. Creates the parent
    * folders of the target. A file copied onto a file replaces it; anything else at the target
    * rejects. A target that is the source, or lies inside it, rejects before anything is created.
+   * The root rejects as the source or the target.
    */
   copy(from: string, to: string): Promise<void>;
   /**
    * Renames a file or a folder into place within one folder: the source and the target must be in
-   * the same folder, so a formula stages the source beside the target, then moves it in. A move
+   * the same folder on disk, however each path reaches it, so a formula stages the source beside
+   * the target, then moves it in. A move
    * between folders rejects before anything is removed, and so does one whose source or target is
    * the root. Whatever is at the target is removed first, and then the source is renamed, so
    * replacing a folder is not atomic: a formula backs the target up before it moves anything over
