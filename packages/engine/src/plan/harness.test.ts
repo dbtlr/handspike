@@ -19,7 +19,7 @@ import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
 import { filesFile } from '../formulas/files.js';
-import { addArgs, harnessEntry } from '../formulas/harness.js';
+import { harnessEntry } from '../formulas/harness.js';
 import type { EntryInputs } from '../formulas/harness.js';
 import { builtInFormulas } from '../formulas/index.js';
 import { installerTool } from '../formulas/installer.js';
@@ -55,15 +55,6 @@ const captured = (provider: string, data: unknown): [string, CaptureOutcome] => 
   provider,
   { provider, status: 'captured', summary: '', data },
 ];
-
-/** The CLI arguments the formula builds at apply time from an entry operation's inputs. */
-const cliArgs = (i: EntryInputs) =>
-  addArgs(
-    adapters.find((a) => a.name === i.harness)!,
-    i.section,
-    i.key,
-    i.declared,
-  );
 
 const harness = (
   provider: string,
@@ -112,8 +103,8 @@ test('declared marketplaces, plugins, and MCP servers become harness CLI runs, m
   expect(
     changes.map((c) => {
       const i = (c.op as Operation).inputs as EntryInputs;
-      expect(Object.keys(i)).toEqual(['harness', 'section', 'key', 'declared']);
-      return [i.harness, i.section, i.key, ...(cliArgs(i) as string[])];
+      // The operation carries the arguments, built from the declaration as written.
+      return [i.harness, i.section, i.key, ...i.add];
     }),
   ).toEqual([
     ['claude', 'marketplaces', 'm', 'plugin', 'marketplace', 'add', 'o/m', '--scope', 'user'],
@@ -186,6 +177,8 @@ test('a changed MCP server is one operation that removes it, then adds it as dec
       section: 'mcpServers',
       key: 'db',
       declared: { command: 'db-mcp' },
+      add: ['mcp', 'add-json', 'db', '{"command":"db-mcp"}', '--scope', 'user'],
+      remove: ['mcp', 'remove', 'db', '--scope', 'user'],
     },
   ]);
 });
@@ -199,7 +192,7 @@ test('settings with an op:// secret are planned but not applied yet', async () =
     host,
   );
   const changes = await plan(composed, new Map([harness('harness.claude')]), ['harness.claude']);
-  expect(changes.map((c) => [c.item, (c.op as Operation | undefined)?.formula ?? null])).toEqual([
+  expect(changes.map((c) => [c.item, c.op?.formula ?? null])).toEqual([
     ['settings.env.TOKEN', null],
     ['settings.env.MODE', 'settings.key'],
   ]);
@@ -290,9 +283,9 @@ test('an installed repo skill matches when its folder holds the rendered files',
     new Map([harness('harness.claude', { skills: [{ ...installed, managed: false }] })]),
     ['harness.claude'],
   );
-  expect(unmarked.map((c) => [c.action, c.item, (c.op as Operation | undefined)?.formula])).toEqual(
-    [['update', 'skill shape', 'skills.folder']],
-  );
+  expect(unmarked.map((c) => [c.action, c.item, c.op?.formula])).toEqual([
+    ['update', 'skill shape', 'skills.folder'],
+  ]);
 });
 
 test('a skill handspike installed that agents/skills no longer gives this harness is removed; an unmarked one is left unmanaged', async () => {
@@ -363,9 +356,7 @@ test('a repo skill replaces a skills CLI copy of the same name, removed once bef
     }),
   ]);
   const changes = await plan(composed, observations, ['skills', 'harness.claude', 'harness.codex']);
-  expect(
-    changes.map((c) => [c.provider, c.action, (c.op as Operation | undefined)?.formula]),
-  ).toEqual([
+  expect(changes.map((c) => [c.provider, c.action, c.op?.formula])).toEqual([
     ['harness.claude', 'convert', 'skills.cli-skill'],
     ['harness.claude', 'update', 'skills.folder'],
     ['harness.codex', 'convert', 'skills.cli-skill'],
@@ -460,12 +451,12 @@ test('grok and agy add MCP servers with their own flags; OpenCode servers merge 
   const changes = await plan(composed, new Map(providers.map((p) => harness(p))), providers);
   expect(
     changes.map((c) => {
-      const op = c.op as Operation | undefined;
+      const op = c.op;
       if (op === undefined) {
         return c.detail;
       }
       return op.formula === harnessEntry.name
-        ? [op.formula, cliArgs(op.inputs as EntryInputs)]
+        ? [op.formula, (op.inputs as EntryInputs).add]
         : [op.formula, op.inputs];
     }),
   ).toEqual([
@@ -584,7 +575,7 @@ test('a skill folder still gets its operation when the removal of the CLI copy w
   ]);
   const changes = await plan(composed, observations, ['harness.claude']);
   // Equal to the repo copy, and it would be skipped, but the removal clears every agent's folder.
-  expect(changes.map((c) => (c.op as Operation | undefined)?.id)).toEqual([
+  expect(changes.map((c) => c.op?.id)).toEqual([
     'skills.cli-skill:grilling',
     'skills.folder:~/.claude/skills/grilling',
   ]);
@@ -615,9 +606,7 @@ test('a Codex skill folder that holds is not planned again, since the CLI remova
     new Map([cliHolds('grilling'), harness('harness.codex', { skills: [mine] })]),
     ['harness.codex'],
   );
-  expect(changes.map((c) => (c.op as Operation | undefined)?.id)).toEqual([
-    'skills.cli-skill:grilling',
-  ]);
+  expect(changes.map((c) => c.op?.id)).toEqual(['skills.cli-skill:grilling']);
 });
 
 test('removing a CLI skill is refused when another harness that installs the repo skill is not selected', async () => {
@@ -662,7 +651,7 @@ test('a CLI skill requires the skills CLI in mise, and a planner that finds it a
     tools: { 'npm:skills': [{ requested: 'latest', version: '1.9.0', installed: true }] },
   });
   const [change] = await plan(composed, new Map([installed]), ['skills']);
-  expect((change?.op as Operation | undefined)?.requires).toEqual(['mise.tool:npm:skills']);
+  expect(change?.op?.requires).toEqual(['mise.tool:npm:skills']);
   expect(change?.satisfied).toEqual(['mise.tool:npm:skills']);
   // Behind its latest release, mise's own planner upgrades it, so the run holds the operation.
   const behind = captured('mise', {
@@ -682,7 +671,7 @@ test('removing a CLI copy needs no mise tool when no layer declares a CLI skill'
   const changes = await plan(composed, new Map([cliHolds('grilling'), harness('harness.claude')]), [
     'harness.claude',
   ]);
-  expect((changes[0]?.op as Operation | undefined)?.requires).toEqual([]);
+  expect(changes[0]?.op?.requires).toEqual([]);
   expect(planRun(changes).map((op) => op.id)).toEqual([
     'skills.cli-skill:grilling',
     'skills.folder:~/.claude/skills/grilling',
@@ -703,9 +692,7 @@ test('an entry that waits on its harness install requires it, and the planner do
     new Map([missing('harness.claude'), missing('harness.codex')]),
     ['harness.claude', 'harness.codex'],
   );
-  const entries = changes.filter(
-    (c) => (c.op as Operation | undefined)?.formula === 'harness.entry',
-  );
+  const entries = changes.filter((c) => c.op?.formula === 'harness.entry');
   expect(entries.map((c) => [(c.op as Operation).requires, c.satisfied])).toEqual([
     [['installer.tool:claude'], []],
     [['mise.tool:codex'], []],
@@ -778,7 +765,7 @@ test('a secret the capture shows by its fingerprint plans nothing when unchanged
     ]);
   expect(await plan(composed, observed('2d384003'), ['harness.claude'])).toEqual([]);
   const changed = await plan(composed, observed('00000000'), ['harness.claude']);
-  expect(changed.map((c) => [c.action, (c.op as Operation | undefined)?.id])).toEqual([
+  expect(changed.map((c) => [c.action, c.op?.id])).toEqual([
     ['update', 'settings.key:["~/.claude/settings.json",["env","API_TOKEN"]]'],
     ['update', 'harness.entry:claude/mcpServers/db'],
   ]);

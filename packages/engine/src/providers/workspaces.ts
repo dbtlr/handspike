@@ -7,7 +7,13 @@ import type { Executor } from '../executor/executor.js';
 import { createLocalExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
 import { missingOwnTools, ownConfigNames, ownConfigs, trustOf } from '../formulas/mise-dir.js';
-import { gitIn, isTopOfWorkTree, originArgs, topArgs } from '../formulas/workspace.js';
+import {
+  gitIn,
+  isTopOfWorkTree,
+  originArgs,
+  singleOrigin,
+  topArgs,
+} from '../formulas/workspace.js';
 import { isT3Project, t3Program } from '../workspace/t3.js';
 
 /** Project files that mark how a workspace is set up, recorded as present or not. */
@@ -79,7 +85,9 @@ export const workspaces: Provider = {
             origin === undefined
               ? null
               : {
-                  remote: origin.code === 0 ? origin.stdout.trim() || null : null,
+                  // Without the user or token an origin URL can hold (ADR-0028). None when the
+                  // clone has several, which the formula refuses.
+                  remote: singleOrigin(origin),
                   branch: await git(ctx, dir, ['branch', '--show-current']),
                 },
           markers: markers.filter((m) => existsSync(childPath(dir, m))),

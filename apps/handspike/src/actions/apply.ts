@@ -1,5 +1,5 @@
-import { backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
 import { targetHost } from '@handspike/engine/fleet/target.js';

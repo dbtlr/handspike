@@ -1,9 +1,9 @@
-import { lstatSync, readlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { parse as parseToml } from 'smol-toml';
 
-import { entries, hashFiles, isDir, readText, readTree, tilde } from '../capture/files.js';
+import { entries, hashFiles, isDir, onDisk, readText, readTree, tilde } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
 import type { harnessNames } from '../fleet/schema.js';
@@ -20,7 +20,10 @@ export const SKILL_MARKER = '.handspike-managed';
 export type CapturedSkill = {
   name: string;
   path: string;
-  /** Where a symlinked skill points, home-relative; the skills CLI links Claude Code to `~/.agents/skills`. */
+  /**
+   * Where a symlinked skill leads on disk, home-relative (`onDisk`); the skills CLI links Claude
+   * Code to the shared copy in `~/.agents/skills`.
+   */
   linkTo: string | null;
   /** Over the folder's files, leaving out handspike's marker, so it compares with the repo's copy. */
   sha256: string;
@@ -133,15 +136,19 @@ export async function captureSkills(ctx: CaptureContext, dir: string): Promise<C
     if (!isDir(path)) {
       continue;
     }
-    const link = lstatSync(path).isSymbolicLink()
-      ? resolve(dirname(path), readlinkSync(path))
-      : null;
+    // The folder exists, so the link leads somewhere. Its text is relative to the real folder
+    // that holds it, which is not `dir` when a folder on the way is itself a link.
+    const linkTo = lstatSync(path).isSymbolicLink() ? await onDisk(ctx.home, path) : null;
     const files = await readTree(path);
-    const managed = files.delete(SKILL_MARKER);
+    // The marker is a regular file handspike wrote, as `skills.folder` reads it: a link or a
+    // folder of that name is not one. It is left out of the hash either way.
+    files.delete(SKILL_MARKER);
+    const managed =
+      lstatSync(join(path, SKILL_MARKER), { throwIfNoEntry: false })?.isFile() === true;
     skills.push({
       name,
       path: tilde(ctx.home, path),
-      linkTo: link === null ? null : tilde(ctx.home, link),
+      linkTo,
       sha256: hashFiles(files),
       description: skillDescription(await readText(join(path, 'SKILL.md'))),
       managed,

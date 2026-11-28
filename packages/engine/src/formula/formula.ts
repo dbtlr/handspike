@@ -24,7 +24,7 @@ export type Operation = {
   /**
    * The ids of the operations in the same run that must complete first. A planner names every
    * operation the thing depends on. `combineOperations` drops each id no planner produced that
-   * the requiring planner reported already true, or whose named planner was not selected, and
+   * a change of the run reported already true, or whose named planner was not selected, and
    * throws on any other, so a misspelled prerequisite never opens its gate. `runOperations` fails
    * an operation that still requires an id the run does not hold.
    */

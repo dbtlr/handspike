@@ -14,7 +14,7 @@ import { join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
-import { sha256 } from '../capture/files.js';
+import { sha256, captureFile } from '../capture/files.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { ScriptedProgram } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
@@ -233,4 +233,51 @@ test('with a home given with a trailing slash, the backup is reported as ~/', as
   ]).results;
   expect(result?.status).toBe('completed');
   expect(result?.detail).toBe('wrote 3 bytes; backup in ~/backups/home/f');
+});
+
+test('a file the syntax shell created before the write is backed up as it was then, and replaced', async () => {
+  const dir = nodeHome();
+  const [result] = await run(dir, [write({ path: '~/g', content: 'planned', syntax: 'zsh' })], {
+    zsh: () => {
+      writeFileSync(join(dir, 'g'), 'written meanwhile');
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  }).results;
+  expect(result?.status).toBe('completed');
+  expect(result?.detail).toContain('backup in ~/backups/home/g');
+  expect(readFileSync(join(dir, 'g'), 'utf8')).toBe('planned');
+  expect(readFileSync(join(dir, 'backups/home/g'), 'utf8')).toBe('written meanwhile');
+});
+
+test('a file that starts with a byte order mark is the file the plan saw, and is replaced', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'bom.txt'), '\uFEFFold');
+  const [result] = await run(dir, [
+    write({ path: '~/bom.txt', content: 'new', replaces: sha256('\uFEFFold') }),
+  ]).results;
+  expect(result?.status).toBe('completed');
+  expect(readFileSync(join(dir, 'bom.txt'), 'utf8')).toBe('new');
+});
+
+test('a new file with a mode is written with that mode', async () => {
+  const dir = home();
+  const { results } = run(dir, [
+    write({ path: '~/bin/tool', content: '#!/bin/sh\n', mode: 0o755 }),
+  ]);
+  expect((await results).map((r) => r.status)).toEqual(['completed']);
+  expect(statSync(join(dir, 'bin/tool')).mode & 0o777).toBe(0o755);
+});
+
+test('a file that is not valid UTF-8 is the file the plan saw, by the hash capture gave it, and is replaced', async () => {
+  const dir = home();
+  // `caf\u00e9` as Latin-1: its last letter is one byte, 233, which is not valid UTF-8.
+  const latin1 = Buffer.from([99, 97, 102, 233, 10]);
+  writeFileSync(join(dir, '.zshrc'), latin1);
+  const seen = await captureFile(dir, join(dir, '.zshrc'));
+  const { results } = run(dir, [
+    write({ path: '~/.zshrc', content: 'new\n', replaces: seen.sha256 ?? null }),
+  ]);
+  expect((await results).map((r) => r.status)).toEqual(['completed']);
+  expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('new\n');
+  expect(readFileSync(join(dir, 'backups/home/.zshrc')).equals(latin1)).toBe(true);
 });

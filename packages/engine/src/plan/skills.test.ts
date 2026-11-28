@@ -7,7 +7,6 @@ import { expect, test } from 'vite-plus/test';
 import type { CaptureContext, CaptureOutcome } from '../capture/types.js';
 import type { RunResult } from '../executor/executor.js';
 import type { Host } from '../fleet/schema.js';
-import type { Operation } from '../formula/formula.js';
 import { skillsCommand } from '../formulas/skills.js';
 import { compose } from '../layers/compose.js';
 import { skills as skillsProvider } from '../providers/skills.js';
@@ -105,9 +104,10 @@ test('an update of a skill nothing declares plans no update, and one of a declar
   const changes = await plan(composed, new Map([['skills', both.outcome], harness(['grilling'])]), [
     'skills',
   ]);
-  expect(changes.flatMap((c) => (c.op === undefined ? [] : [(c.op as Operation).id]))).toEqual([
+  expect(changes.flatMap((c) => (c.op === undefined ? [] : [c.op.id]))).toEqual([
     'skills.latest:global',
   ]);
+  expect(quiet.some((c) => c.item === 'skills')).toBe(false);
 });
 
 test('a check the capture cannot read plans no update', async () => {
@@ -140,12 +140,12 @@ test('skills.latest leaves out a declared skill that a repo skill replaces', asy
     }),
     host,
   );
-  const { outcome } = await capture({ grilling: 'a/b' }, outdated('grilling'));
+  const { outcome } = await capture({ grilling: 'a/b' }, outdated('grilling', 'shaping'));
   const changes = await plan(composed, new Map([['skills', outcome], harness(['grilling'])]), [
     'skills',
   ]);
-  const latest = changes.find((c) => (c.op as Operation | undefined)?.formula === 'skills.latest');
-  expect((latest?.op as Operation | undefined)?.inputs).toEqual({ skills: ['grilling'] });
+  const latest = changes.find((c) => c.op?.formula === 'skills.latest');
+  expect(latest?.op?.inputs).toEqual({ skills: ['grilling'] });
 });
 
 test('removing a CLI copy requires the skills CLI in mise when a layer declares a CLI skill', async () => {
@@ -160,8 +160,37 @@ test('removing a CLI copy requires the skills CLI in mise when a layer declares 
   const changes = await plan(composed, new Map([['skills', outcome], harness(['grilling'])]), [
     'harness.claude',
   ]);
-  const removal = changes.find(
-    (c) => (c.op as Operation | undefined)?.id === 'skills.cli-skill:shaping',
+  const removal = changes.find((c) => c.op?.id === 'skills.cli-skill:shaping');
+  expect(removal?.op?.requires).toEqual(['mise.tool:npm:skills']);
+});
+
+test('a folder in a harness that cannot be the CLI copy does not count as the skill installed there', async () => {
+  const composed = await compose(
+    files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+      'layers/base/skills.yaml': 'install:\n  - { name: grilling, source: a/b }\n',
+    }),
+    host,
   );
-  expect((removal?.op as Operation | undefined)?.requires).toEqual(['mise.tool:npm:skills']);
+  const { outcome } = await capture(
+    { grilling: 'a/b' },
+    { code: 0, stdout: '✓ All global skills are up to date\n', stderr: '' },
+  );
+  const withFolder = (over: { linkTo: string | null; managed: boolean }) => {
+    const [provider, captured] = harness(['grilling']);
+    const data = (captured as { data: { skills: Record<string, unknown>[] } }).data;
+    data.skills = data.skills.map((s) => ({ ...s, ...over }));
+    return [provider, captured] as [string, CaptureOutcome];
+  };
+  const planned = async (over: { linkTo: string | null; managed: boolean }) =>
+    (await plan(composed, new Map([['skills', outcome], withFolder(over)]), ['skills'])).flatMap(
+      (c) => (c.op === undefined ? [] : [c.op.id]),
+    );
+  // A folder handspike installed is not the CLI's copy: the install is planned, and the formula's
+  // probe then says what is there.
+  expect(await planned({ linkTo: null, managed: true })).toEqual(['skills.cli-skill:grilling']);
+  // Any other folder or link of the skill's name counts, wherever a link leads: the planner
+  // does not judge where links go.
+  expect(await planned({ linkTo: '~/elsewhere/grilling', managed: false })).toEqual([]);
+  expect(await planned({ linkTo: '~/.agents/skills/grilling', managed: false })).toEqual([]);
+  expect(await planned({ linkTo: null, managed: false })).toEqual([]);
 });

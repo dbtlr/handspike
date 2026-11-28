@@ -1,3 +1,4 @@
+import { withoutUserInfo } from '../capture/redact.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
 
 type BrewFormula = {
@@ -60,7 +61,11 @@ export const brew: Provider = {
             }[]
           )
             .filter((t) => t.installed)
-            .map((t) => ({ name: t.name, remote: t.remote ?? null }))
+            // Without the user or token a remote can hold (ADR-0028).
+            .map((t) => ({
+              name: t.name,
+              remote: t.remote == null ? null : withoutUserInfo(t.remote),
+            }))
             .toSorted(byName)
         : [];
     const requested = info.formulae

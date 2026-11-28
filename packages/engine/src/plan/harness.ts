@@ -4,7 +4,7 @@ import { redactValue } from '../capture/redact.js';
 import { childPath } from '../executor/path.js';
 import { operation } from '../formula/formula.js';
 import { filesFile } from '../formulas/files.js';
-import { addArgs, declaredMatches, harnessEntry, leaves } from '../formulas/harness.js';
+import { declaredMatches, entryInputsFor, harnessEntry, leaves } from '../formulas/harness.js';
 import type { EntryInputs } from '../formulas/harness.js';
 import { installerTool } from '../formulas/installer.js';
 import { miseTool } from '../formulas/mise.js';
@@ -24,7 +24,7 @@ import { document, harnessPluginsSchema, looseRecord } from './schemas.js';
 import { cliSkillRemoval, desiredCliSkills } from './skills.js';
 import type { SkillsObservation } from './skills.js';
 import { observed } from './types.js';
-import type { Change, PlannedOperation, Planner } from './types.js';
+import type { Change, Planner } from './types.js';
 
 type Json = Record<string, unknown>;
 /** What a declaration holds once YAML has parsed it: the JSON values an operation carries. */
@@ -103,11 +103,10 @@ function planSection(
       });
       continue;
     }
-    // The formula builds the CLI's arguments when it applies; here they only show a declaration
-    // that cannot become them.
-    const args = addArgs(adapter, section, key, value);
-    if (!Array.isArray(args)) {
-      changes.push({ provider, action, item: key, detail: args.error });
+    // The operation carries the CLI's arguments, built here from the declaration as written.
+    const inputs = entryInputsFor(adapter, section, key, value as JsonValue);
+    if ('error' in inputs) {
+      changes.push({ provider, action, item: key, detail: inputs.error });
     } else if (!present || section === 'mcpServers') {
       // An MCP server that differs is replaced: the one operation removes it, then adds it as declared.
       const market = section === 'plugins' ? marketplaces.get(marketplaceOf(key) ?? '') : undefined;
@@ -119,12 +118,7 @@ function planSection(
         detail: present ? `${label} differs; re-added as declared` : label,
         op: operation(
           harnessEntry,
-          {
-            harness: adapter.name,
-            section,
-            key,
-            declared: value as JsonValue,
-          },
+          inputs,
           needs.map((n) => n.id),
         ),
         satisfied: needs.filter((n) => n.done).map((n) => n.id),
@@ -152,7 +146,7 @@ function planSection(
  */
 function refuseNestedKeys(adapter: HarnessAdapter, changes: readonly Change[]): void {
   const keys = changes.flatMap((c) => {
-    const op = c.op as PlannedOperation | undefined;
+    const { op } = c;
     return op?.formula === settingsKey.name ? [(op.inputs as { key: string[] }).key] : [];
   });
   const nested = ancestorConflict(keys);
@@ -384,7 +378,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
       const marketplaceNeeds = new Map<string, Needs>();
       for (const name of Object.keys(plugins.marketplaces)) {
         const id = `${harnessEntry.name}:${adapter.name}/marketplaces/${name}`;
-        if (marketplaces.some((c) => (c.op as PlannedOperation | undefined)?.id === id)) {
+        if (marketplaces.some((c) => c.op?.id === id)) {
           marketplaceNeeds.set(name, { id, done: false });
         } else if (name in (current?.marketplaces ?? {})) {
           marketplaceNeeds.set(name, { id, done: true });

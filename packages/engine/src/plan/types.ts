@@ -1,4 +1,3 @@
-import type { Operation as HqOperation } from '../apply/ops.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Operation } from '../formula/formula.js';
 import type { Composed } from '../layers/compose.js';
@@ -22,13 +21,8 @@ export type Change = {
   detail: string;
   /** For owned files: what is there now (redacted) and what apply will write. */
   file?: { path: string; before: string | null; after: string };
-  /**
-   * What apply does for this change. Changes with none are reported but not applied yet. A
-   * planner ported to formulas gives a formula's operation; the others give one of hq's old
-   * operations, which planning bridges (`planRun`) until HSPK-55 ports them. Only hq's has a
-   * `kind`, which tells them apart.
-   */
-  op?: HqOperation | PlannedOperation;
+  /** The formula's operation that apply carries out for this change. Changes with none are reported but not applied yet. */
+  op?: Operation;
   /**
    * The ids of operations this change's `op` requires that its planner found already true, so no
    * operation for them is in the run. `planRun` drops requirements on them.
@@ -41,9 +35,6 @@ export type Change = {
    */
   plannedBy?: Readonly<Record<string, string>>;
 };
-
-/** A formula's operation, as a change carries it: it has no `kind`, which hq's operations have. */
-export type PlannedOperation = Operation & { kind?: undefined };
 
 /** Observations by provider id. A provider with no entry was not captured. */
 export type Observations = ReadonlyMap<string, CaptureOutcome>;

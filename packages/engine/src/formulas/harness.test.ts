@@ -18,7 +18,9 @@ import type { ScriptedProgram } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { describeOperation, runOperations } from '../formula/run.js';
-import { harnessEntry } from './harness.js';
+import { codex as codexAdapter } from '../harness/codex.js';
+import { adapters } from '../harness/index.js';
+import { entryInputsFor, harnessEntry } from './harness.js';
 import type { EntryInputs } from './harness.js';
 import { builtInFormulas } from './index.js';
 
@@ -93,12 +95,25 @@ function run(
   };
 }
 
+/** The operation for an entry, with the CLI arguments its harness's adapter builds from the declaration. */
+function entryOp(
+  inputs: Pick<EntryInputs, 'harness' | 'section' | 'key' | 'declared'>,
+  requires: string[] = [],
+): Operation {
+  const adapter = adapters.find((a) => a.name === inputs.harness)!;
+  const built = entryInputsFor(adapter, inputs.section, inputs.key, inputs.declared);
+  if ('error' in built) {
+    throw new Error(built.error);
+  }
+  return operation(harnessEntry, built, requires);
+}
+
 const mcp = (
   declared: EntryInputs['declared'],
   over: Partial<EntryInputs> = {},
   key = 'db',
 ): Operation =>
-  operation(harnessEntry, {
+  entryOp({
     harness: 'claude',
     section: 'mcpServers',
     key,
@@ -160,15 +175,15 @@ test('a live secret equal to the declared one completes with nothing applied', a
   expect(existsSync(join(dir, 'backups'))).toBe(false);
 });
 
-test('a path written with ~/ matches the absolute path the CLI wrote', async () => {
+test('a path written with ~/ reaches the CLI as written, and holds once the CLI has stored it', async () => {
   const dir = home();
   const declared = { command: '~/bin/db-mcp' };
   const op = mcp(declared);
   const { executor, results } = run(dir, { claude: claudeCli(dir) }, [op]);
   expect((await results).map((r) => r.status)).toEqual(['completed']);
-  // The CLI was given an absolute path, since no shell expands `~/` for it.
-  expect(executor.calls[0]?.[4]).toBe(`{"command":"${dir}/bin/db-mcp"}`);
-  expect(read(dir, '.claude.json').mcpServers.db.command).toBe(`${dir}/bin/db-mcp`);
+  // What the harness does with `~/` is its own to decide: handspike hands it over unchanged.
+  expect(executor.calls[0]?.[4]).toBe('{"command":"~/bin/db-mcp"}');
+  expect(read(dir, '.claude.json').mcpServers.db.command).toBe('~/bin/db-mcp');
   const again = run(dir, { claude: claudeCli(dir) }, [op]);
   expect((await again.results).map((r) => r.detail)).toEqual(['already holds']);
 });
@@ -217,14 +232,13 @@ test('one harness is read once for every entry in a run', async () => {
 
 test('marketplaces and plugins are driven through the CLI, and a differing plugin is not guessed at', async () => {
   const dir = home();
-  const market = operation(harnessEntry, {
+  const market = entryOp({
     harness: 'claude',
     section: 'marketplaces',
     key: 'm',
     declared: { source: 'github', repo: 'o/m' },
   });
-  const plugin = operation(
-    harnessEntry,
+  const plugin = entryOp(
     {
       harness: 'claude',
       section: 'plugins',
@@ -239,7 +253,7 @@ test('marketplaces and plugins are driven through the CLI, and a differing plugi
     m: { source: { source: 'github', repo: 'o/m' } },
   });
 
-  const differing = operation(harnessEntry, {
+  const differing = entryOp({
     harness: 'claude',
     section: 'plugins',
     key: 'p@m',
@@ -263,7 +277,7 @@ test('a Codex entry runs through mise exec and is read from config.toml', async 
     writeFileSync(path, stringify({ ...data, mcp_servers: { [name!]: { command: args.at(-1) } } }));
     return ok;
   };
-  const op = operation(harnessEntry, {
+  const op = entryOp({
     harness: 'codex',
     section: 'mcpServers',
     key: 'db',
@@ -292,11 +306,13 @@ test('a live file it does not know, a section the harness has no store for, and 
   const notTable = await run(dir, { claude: claudeCli(dir) }, [mcp({ command: 'x' })]).results;
   expect(notTable[0]?.status).toBe('failed');
 
+  // No adapter builds arguments for a section its harness has no store for; a run handed one fails.
   const grokPlugin = operation(harnessEntry, {
     harness: 'grok',
     section: 'plugins',
     key: 'p',
     declared: {},
+    add: ['plugin', 'install', 'p'],
   });
   const none = await run(dir, {}, [grokPlugin]).results;
   expect([none[0]?.status, none[0]?.detail]).toEqual([
@@ -361,28 +377,41 @@ function codexCli(dir: string): ScriptedProgram {
 }
 
 const codexMcp = (declared: EntryInputs['declared'], key = 'db'): Operation =>
-  operation(harnessEntry, { harness: 'codex', section: 'mcpServers', key, declared });
+  entryOp({ harness: 'codex', section: 'mcpServers', key, declared });
 
-test('the inputs name the entry and its declaration only, never the CLI arguments', () => {
+test('the inputs carry the entry, its declaration, and the CLI arguments that add and remove it', () => {
   const inputs = { harness: 'claude', section: 'mcpServers', key: 'db', declared: {} };
-  expect(harnessEntry.inputs.safeParse(inputs).success).toBe(true);
-  expect(harnessEntry.inputs.safeParse({ ...inputs, add: ['mcp', 'add'] }).success).toBe(false);
-  expect(harnessEntry.inputs.safeParse({ ...inputs, remove: ['mcp', 'remove'] }).success).toBe(
-    false,
-  );
+  expect(harnessEntry.inputs.safeParse(inputs).success).toBe(false);
+  expect(harnessEntry.inputs.safeParse({ ...inputs, add: ['mcp', 'add'] }).success).toBe(true);
+  expect(
+    harnessEntry.inputs.safeParse({ ...inputs, add: ['mcp', 'add'], remove: ['mcp', 'remove'] })
+      .success,
+  ).toBe(true);
+  expect(mcp({ command: 'db-mcp' }).inputs).toMatchObject({
+    add: ['mcp', 'add-json', 'db', '{"command":"db-mcp"}', '--scope', 'user'],
+    remove: ['mcp', 'remove', 'db', '--scope', 'user'],
+  });
 });
 
-test('a ~/ path inside a Codex env value reaches the CLI absolute, so a second run holds', async () => {
+test('a ~/ path inside a Codex env value reaches the CLI as written, and a second run holds', async () => {
   const dir = home();
   const op = codexMcp({ command: 'db-mcp', env: { DATA_DIR: '~/data' } });
   const { executor, results } = run(dir, { mise: codexCli(dir) }, [op]);
   expect((await results).map((r) => [r.status, r.detail])).toEqual([
     ['completed', expect.stringContaining('added MCP server db')],
   ]);
-  expect(executor.calls[0]).toContain(`DATA_DIR=${dir}/data`);
+  expect(executor.calls[0]).toContain('DATA_DIR=~/data');
   const again = run(dir, { mise: codexCli(dir) }, [op]);
   expect((await again.results).map((r) => r.detail)).toEqual(['already holds']);
   expect(again.executor.calls).toEqual([]);
+});
+
+test('a command and an argument written with ~/ reach the CLI as written', async () => {
+  const dir = home();
+  const op = codexMcp({ command: '~/bin/db-mcp', args: ['~/data', '--root=~/x'] });
+  const { executor, results } = run(dir, { mise: codexCli(dir) }, [op]);
+  expect((await results).map((r) => r.status)).toEqual(['completed']);
+  expect(executor.calls[0]?.slice(-3)).toEqual(['~/bin/db-mcp', '~/data', '--root=~/x']);
 });
 
 test('an argument that looks like JSON reaches the CLI byte for byte', async () => {
@@ -407,6 +436,20 @@ test('a TOML table among the declared leaves holds once it is there', async () =
   ]);
   expect((await results).map((r) => r.detail)).toEqual(['already holds']);
   expect(executor.calls).toEqual([]);
+});
+
+test('a Codex url server with a field its CLI cannot set becomes no operation, so the server there stays', () => {
+  const built = entryInputsFor(codexAdapter, 'mcpServers', 'web', {
+    url: 'https://example.com/mcp',
+    http_headers: { 'X-Team': 'platform' },
+  });
+  expect(built).toEqual({ error: expect.stringContaining('http_headers') });
+});
+
+test('a Codex url server declared with a null field is added by its url, as a null is a field left out', () => {
+  expect(
+    codexAdapter.cli.addMcp('web', { url: 'https://example.com/mcp', http_headers: null }),
+  ).toEqual(['mcp', 'add', 'web', '--url', 'https://example.com/mcp']);
 });
 
 test('a harness config file that is a link is read through it, and the CLI runs', async () => {
@@ -437,7 +480,7 @@ test('every file the CLI writes is backed up, a linked one with its content', as
   write(dir, '.claude/plugins/known_marketplaces.json', {});
   write(dir, 'dotfiles/settings.json', { theme: 'dark' });
   symlinkSync(join(dir, 'dotfiles/settings.json'), join(dir, '.claude/settings.json'));
-  const market = operation(harnessEntry, {
+  const market = entryOp({
     harness: 'claude',
     section: 'marketplaces',
     key: 'm',
@@ -558,7 +601,7 @@ test('a declared secret the CLI echoes inside JSON, or without its scheme word, 
 
 test('a name or a value the CLI would read as an option is an unknown shape, and no program runs', async () => {
   const entry = (inputs: Partial<EntryInputs>): Operation =>
-    operation(harnessEntry, {
+    entryOp({
       harness: 'codex',
       section: 'mcpServers',
       key: 'db',

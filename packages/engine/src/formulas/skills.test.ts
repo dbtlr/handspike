@@ -178,6 +178,17 @@ function cli(dir: string, installed = ['claude-code', 'codex', 'opencode', 'grok
 
   const program = (args: readonly string[], options?: RunOptions): RunResult | undefined => {
     const [exec, tool, dashes, skills, command, ...rest] = args;
+    // The environment the CLI would run in is read the way the CLI is run: through mise.
+    if (exec === 'exec' && tool === 'npm:skills' && dashes === '--' && skills === 'printenv') {
+      if (command !== undefined) {
+        const value = api.env[command];
+        return value === undefined
+          ? { code: 1, stdout: '', stderr: '' }
+          : { code: 0, stdout: `${value}\n`, stderr: '' };
+      }
+      const printed = Object.entries(api.env).map(([name, value]) => `${name}=${value}\n`);
+      return { code: 0, stdout: `PATH=/usr/bin\n${printed.join('')}`, stderr: '' };
+    }
     if (exec !== 'exec' || tool !== 'npm:skills' || dashes !== '--' || skills !== 'skills') {
       return { code: 1, stdout: '', stderr: `mise: unexpected ${args.join(' ')}` };
     }
@@ -270,8 +281,10 @@ function cli(dir: string, installed = ['claude-code', 'codex', 'opencode', 'grok
     return { code: 1, stdout: '', stderr: `skills: unknown command ${command}` };
   };
 
-  return {
+  const api = {
     program,
+    /** The variables `mise exec` gives the CLI, which a test sets to move a folder. */
+    env: {} as Record<string, string>,
     install,
     outdated,
     envs,
@@ -282,23 +295,18 @@ function cli(dir: string, installed = ['claude-code', 'codex', 'opencode', 'grok
       checkOutput = output;
     },
   };
+  return api;
 }
 
 type Cli = ReturnType<typeof cli>;
 
-/** A scripted `printenv` over the given variables: exit 0 with the value, or 1 when it is unset. */
-const printenv =
-  (env: Record<string, string> = {}) =>
-  (args: readonly string[]): RunResult => {
-    const value = env[args[0] ?? ''];
-    return value === undefined
-      ? { code: 1, stdout: '', stderr: '' }
-      : { code: 0, stdout: `${value}\n`, stderr: '' };
-  };
-
 function run(dir: string, skills: Cli | null, ops: Operation[], env: Record<string, string> = {}) {
+  if (skills !== null) {
+    skills.env = env;
+  }
+  // A bare `printenv` sees no variable: only what mise gives the CLI counts.
   const executor = scriptedExecutor(dir, {
-    printenv: printenv(env),
+    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
     ...(skills === null ? {} : { mise: skills.program }),
   });
   return {
@@ -323,7 +331,7 @@ const latest = (...skills: string[]) => operation(skillsLatest, { skills });
 
 /** The calls of the skills CLI itself, as `skills <args>`. */
 const skillCalls = (calls: string[][]) =>
-  calls.filter(([, tool]) => tool === 'exec').map((c) => c.slice(5).join(' '));
+  calls.filter((c) => c[1] === 'exec' && c[4] === 'skills').map((c) => c.slice(5).join(' '));
 
 const removal = 'remove foo -g -a claude-code -a codex -a opencode -a grok -a antigravity -y';
 
@@ -348,7 +356,7 @@ test('a CLI skill name the CLI would write differently is rejected, since its fo
     expect(() => drop(skill), skill).toThrow();
     expect(() => latest(skill), skill).toThrow();
   }
-  for (const skill of ['foo', 'foo-bar', 'foo.bar', 'foo_bar', '9lives']) {
+  for (const skill of ['foo', 'foo-bar', 'foo.bar', '9lives']) {
     expect(() => add(skill, ['codex']), skill).not.toThrow();
   }
 });
@@ -398,7 +406,6 @@ test('present: the CLI runs with telemetry off when it changes something', async
   const skills = cli(dir);
   const program = skills.program;
   const executor = scriptedExecutor(dir, {
-    printenv: printenv(),
     mise: (args, options) => {
       seen.push(options?.env);
       return program(args, options);
@@ -753,7 +760,6 @@ test('a list the formula cannot read is an unknown shape', async () => {
     const skills = cli(dir);
     const program = skills.program;
     const executor = scriptedExecutor(dir, {
-      printenv: printenv(),
       mise: (args, options) =>
         args.includes('list') ? { code, stdout, stderr: 'boom' } : program(args, options),
     });
@@ -841,7 +847,6 @@ test('absent: a shared copy or lock entry the CLI keeps fails the operation, nev
   // The CLI keeps the shared copy when an agent it finds installed, and that the removal does not
   // name, still has the skill; here it keeps it whatever happens.
   const executor = scriptedExecutor(dir, {
-    printenv: printenv(),
     mise: (args, options) =>
       args.includes('remove') ? { code: 0, stdout: 'Done!', stderr: '' } : program(args, options),
   });
@@ -915,6 +920,32 @@ test('absent: a folder handspike installed is saved before the CLI clears it, an
   expect(existsSync(join(dir, 'backups/home/.claude/skills/foo', SKILL_MARKER))).toBe(true);
 });
 
+test('absent: a folder whose marker is a link or a folder is not one handspike installed, and blocks the removal', async () => {
+  for (const marker of ['link', 'folder'] as const) {
+    const dir = home();
+    const skills = cli(dir);
+    skills.install('foo', 'owner/repo', ['codex']);
+    mkdirSync(join(dir, '.claude/skills/foo'), { recursive: true });
+    writeFileSync(join(dir, '.claude/skills/foo/notes.txt'), 'a person wrote this');
+    if (marker === 'link') {
+      writeFileSync(join(dir, 'elsewhere'), 'a file');
+      symlinkSync(join(dir, 'elsewhere'), join(dir, '.claude/skills/foo', SKILL_MARKER));
+    } else {
+      mkdirSync(join(dir, '.claude/skills/foo', SKILL_MARKER));
+    }
+    const { executor, results } = run(dir, skills, [drop('foo')]);
+    const [result] = await results;
+    expect(result?.status, marker).toBe('failed');
+    expect(
+      skillCalls(executor.calls).filter((c) => c.startsWith('remove')),
+      marker,
+    ).toEqual([]);
+    expect(readFileSync(join(dir, '.claude/skills/foo/notes.txt'), 'utf8'), marker).toBe(
+      'a person wrote this',
+    );
+  }
+});
+
 test('absent: the CLI never clears ~/.codex/skills, so the removal neither looks at nor saves it', async () => {
   const dir = home();
   const skills = cli(dir);
@@ -981,6 +1012,44 @@ test('latest: an update of a skill nothing declares is ignored, and the skill is
     'update foo -g -y',
   ]);
   expect([...skills.outdated]).toEqual(['stranger']);
+});
+
+test("latest: a folder of the skill's name that is not the CLI copy is backed up, and the update still runs", async () => {
+  for (const where of ['.grok/skills/foo', '.claude/skills/foo']) {
+    const dir = home();
+    const skills = cli(dir);
+    skills.install('foo', 'owner/repo', ['codex']);
+    skills.outdated.add('foo');
+    mkdirSync(join(dir, where), { recursive: true });
+    writeFileSync(join(dir, where, 'notes.txt'), 'a person wrote this');
+    const { executor, results } = run(dir, skills, [latest('foo')]);
+    await results;
+    // Which folders the CLI updates is the CLI's to decide; handspike keeps a copy of each it knows.
+    expect(
+      skillCalls(executor.calls).filter((c) => c.startsWith('update')),
+      where,
+    ).toEqual(['update foo -g -y']);
+    expect(readFileSync(join(dir, 'backups/home', where, 'notes.txt'), 'utf8'), where).toBe(
+      'a person wrote this',
+    );
+  }
+});
+
+test('latest: every copy of an outdated skill is backed up before the update replaces it', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'owner/repo', ['claude-code', 'codex']);
+  skills.install('bar', 'owner/repo', ['codex']);
+  skills.outdated.add('foo');
+  writeFileSync(join(dir, '.agents/skills/foo/notes.txt'), 'edited by a person');
+  const [result] = await run(dir, skills, [latest('bar', 'foo')]).results;
+  expect(result?.status).toBe('completed');
+  expect(readFileSync(join(dir, 'backups/home/.agents/skills/foo/notes.txt'), 'utf8')).toBe(
+    'edited by a person',
+  );
+  expect(lstatSync(join(dir, 'backups/home/.claude/skills/foo')).isSymbolicLink()).toBe(true);
+  // A skill that is not outdated is not about to be replaced, so it is not backed up.
+  expect(existsSync(join(dir, 'backups/home/.agents/skills/bar'))).toBe(false);
 });
 
 test('latest: a lock that tracks nothing holds', async () => {
@@ -1065,6 +1134,10 @@ test('a variable that moves a folder the skills CLI installs into makes a CLI sk
     ['XDG_CONFIG_HOME', '/elsewhere/config'],
     // The CLI does not trim this one, so a blank value is a folder of its own.
     ['XDG_CONFIG_HOME', '   '],
+    // The root is a folder too, not an unset variable.
+    ['CLAUDE_CONFIG_DIR', '/'],
+    // A value is read whole: its first line being the usual folder does not make it that folder.
+    ['CLAUDE_CONFIG_DIR', '~/.claude\n/elsewhere'],
   ] as const) {
     const dir = home();
     const skills = cli(dir);
@@ -1080,14 +1153,41 @@ test('a variable that moves a folder the skills CLI installs into makes a CLI sk
           agents: ['claude-code'],
         }),
       ],
-      { [name]: value },
+      { [name]: value.replace('~', dir) },
     );
     const done = await results;
     expect(done.map((r) => r.status)).toEqual(['failed', 'failed']);
     expect(done[0]?.detail).toContain(name);
     // Nothing but the reads of the environment ran: no list, no add, no remove.
-    expect(executor.calls.filter(([program]) => program !== 'printenv')).toEqual([]);
+    expect(executor.calls.filter((call) => !call.includes('printenv'))).toEqual([]);
   }
+});
+
+test("a read of the CLI's environment that fails is not a variable left unset: the skill fails untouched", async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'owner/repo', ['claude-code', 'codex']);
+  const program = skills.program;
+  const executor = scriptedExecutor(dir, {
+    mise: (args, options) =>
+      args.includes('printenv')
+        ? { code: 1, stdout: '', stderr: 'mise ERROR could not read its config\n' }
+        : program(args, options),
+  });
+  const [result] = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [drop('foo')],
+  );
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('could not read');
+  expect(skillCalls(executor.calls)).toEqual([]);
+  expect(existsSync(join(dir, '.agents/skills/foo'))).toBe(true);
 });
 
 test('a variable set to the folder the CLI uses anyway, blank, or CODEX_HOME changes nothing', async () => {
@@ -1109,4 +1209,73 @@ test('a variable set to the folder the CLI uses anyway, blank, or CODEX_HOME cha
   expect((await results).map((r) => [r.status, r.detail])).toEqual([
     ['completed', 'already holds'],
   ]);
+});
+
+test('a folder whose name the CLI would match loosely with the skill is an unknown shape, and nothing runs', async () => {
+  for (const [where, state] of [
+    ['.claude/skills/foo_bar', 'present'],
+    ['.agents/skills/foo_bar', 'present'],
+    ['.claude/skills/foo-_bar', 'present'],
+    ['.claude/skills/foo_-bar', 'present'],
+    ['.grok/skills/foo__bar', 'absent'],
+    ['.grok/skills/Foo Bar', 'present'],
+    ['.claude/skills/foo_bar', 'absent'],
+  ] as const) {
+    const dir = home();
+    const skills = cli(dir);
+    mkdirSync(join(dir, where), { recursive: true });
+    writeFileSync(join(dir, where, 'notes.txt'), 'a person wrote this');
+    const op = state === 'present' ? add('foo-bar', ['claude-code', 'grok']) : drop('foo-bar');
+    const { executor, results } = run(dir, skills, [op]);
+    const [result] = await results;
+    const label = `${state} ${where}`;
+    expect(result?.status, label).toBe('failed');
+    expect(result?.detail, label).toContain('skills.cli-skill does not know this shape');
+    expect(
+      skillCalls(executor.calls).filter((c) => c.startsWith('add') || c.startsWith('remove')),
+      label,
+    ).toEqual([]);
+    expect(readFileSync(join(dir, where, 'notes.txt'), 'utf8'), label).toBe('a person wrote this');
+  }
+});
+
+test('a CLI skill name with an underscore is rejected, since the CLI matches it loosely', () => {
+  expect(() => add('foo_bar', ['claude-code'])).toThrow();
+  expect(() => drop('foo_bar')).toThrow();
+  expect(() => latest('foo_bar')).toThrow();
+});
+
+test('absent: a name the CLI lists only for a folder of another name is an unknown shape, and no removal runs', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('bar', 'example.com', ['claude-code', 'codex']);
+  const program = skills.program;
+  const executor = scriptedExecutor(dir, {
+    // As the real CLI lists a folder by the name in its SKILL.md: `mine`, named example.com.
+    mise: (args, options) =>
+      args.includes('list')
+        ? {
+            code: 0,
+            stdout: JSON.stringify([
+              { name: 'bar', agents: ['Claude Code', 'Codex'], source: 'example.com' },
+              { name: 'example.com', agents: ['Claude Code'], source: null },
+            ]),
+            stderr: '',
+          }
+        : program(args, options),
+  });
+  const [result] = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [drop('example.com')],
+  );
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('skills.cli-skill does not know this shape');
+  expect(skillCalls(executor.calls).filter((c) => c.startsWith('remove'))).toEqual([]);
+  expect(existsSync(join(dir, '.agents/skills/bar/SKILL.md'))).toBe(true);
 });

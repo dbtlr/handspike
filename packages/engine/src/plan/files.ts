@@ -18,7 +18,8 @@ import type { Change, Planner } from './types.js';
 export type OwnedFile = {
   /** Home-relative: `~/.config/tmux/tmux.conf`. */
   path: string;
-  content: string;
+  /** The file's text, or null for a copy that is not UTF-8 text, which `files.file` cannot carry. */
+  content: string | null;
   /** True for a copy whose layer source is executable, such as a script in `files/.local/bin/`. */
   executable: boolean;
   /** Where it comes from, for the plan: one layer's file, or data merged across layers. */
@@ -55,7 +56,19 @@ function declared(composed: Composed): Map<string, { copy?: string; data?: strin
 /** The home-relative paths the layers own, which capture reads. */
 export const ownedFilePaths = (composed: Composed): string[] => [...declared(composed).keys()];
 
-/** Renders every owned config file. Copies keep their bytes; data gets an handspike header where the format allows one. */
+/** A copy's text, or null when its bytes are not valid UTF-8 and so would not survive as a string. */
+function textOf(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Renders every owned config file. A copy keeps its text as it is, and one that is not UTF-8 text
+ * has no content here; data gets an handspike header where the format allows one.
+ */
 export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
   const rendered: OwnedFile[] = [];
   for (const [path, { copy, data }] of declared(composed)) {
@@ -67,7 +80,7 @@ export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
       const executable = (statSync(file.source).mode & 0o111) !== 0;
       rendered.push({
         path,
-        content: await readFile(file.source, 'utf8'),
+        content: textOf(await readFile(file.source)),
         executable,
         source: `${file.layer}/${file.path}`,
       });
@@ -94,6 +107,16 @@ export const filesPlanner: Planner = {
     );
     const changes: Change[] = [];
     for (const file of await renderFiles(composed)) {
+      if (file.content === null) {
+        // Reported and never written: as a string, its bytes would be replaced on the way.
+        changes.push({
+          provider: 'files',
+          action: 'missing',
+          item: file.path,
+          detail: `${file.source} is not UTF-8 text, which handspike cannot write yet`,
+        });
+        continue;
+      }
       const now = current.get(file.path);
       const modeMatches = now?.executable === undefined || now.executable === file.executable;
       if (now?.exists === true && now.sha256 === sha256(file.content) && modeMatches) {

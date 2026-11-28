@@ -113,11 +113,19 @@ export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
       : `remove skill ${inputs.name} from ${inputs.dir}`,
   async probe(ctx, inputs) {
     const { executor } = ctx;
-    // One folder on disk under two harnesses' ids would let one operation undo the other's.
+    // One folder on disk under two harnesses' ids would let one operation undo the other's. The
+    // harness whose skills folder is that folder itself keeps it; one that reaches it through a
+    // link is refused, and when both do, as two links to a folder elsewhere, both are.
     const root = rootOf(inputs)!;
-    const rootReal = await executor.physicalPath(resolvePath(executor, root), { follow: true });
+    const rootPath = resolvePath(executor, root);
+    const rootReal = await executor.physicalPath(rootPath, { follow: true });
+    const linked = (await executor.physicalPath(rootPath)) !== rootReal;
     for (const other of everySkillsDir.filter((dir) => dir !== root)) {
-      if ((await executor.physicalPath(resolvePath(executor, other))) === rootReal) {
+      const otherPath = resolvePath(executor, other);
+      if (
+        (await executor.physicalPath(otherPath)) === rootReal ||
+        (linked && (await executor.physicalPath(otherPath, { follow: true })) === rootReal)
+      ) {
         return {
           known: false,
           reason: `${root} is ${other} on disk, which holds the skill under its own id`,
@@ -157,7 +165,8 @@ export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
         findings,
       };
     }
-    const managed = (await executor.stat(childPath(path, SKILL_MARKER))) !== null;
+    // The marker is a file handspike wrote: a folder or a link of that name is someone else's.
+    const managed = (await executor.stat(childPath(path, SKILL_MARKER)))?.type === 'file';
     if (inputs.state === 'absent' && !managed) {
       return {
         known: false,

@@ -10,6 +10,7 @@ import type { CaptureContext, RunResult } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
 import { harnessProvider, SKILL_MARKER } from '../harness/adapter.js';
 import type { CapturedSkill } from '../harness/adapter.js';
+import { antigravity } from '../harness/antigravity.js';
 import { claude } from '../harness/claude.js';
 import { codex } from '../harness/codex.js';
 import { grok } from '../harness/grok.js';
@@ -19,6 +20,7 @@ import { files } from './files.js';
 import { git, parseGitConfig } from './git.js';
 import { handspike } from './handspike.js';
 import { shell } from './shell.js';
+import { skills as skillsProvider } from './skills.js';
 import { workspaces } from './workspaces.js';
 
 type Programs = Record<string, (args: readonly string[]) => RunResult>;
@@ -107,7 +109,7 @@ test('brew separates requested formulae from dependencies, and keeps the names a
       name: 'me/tools',
       installed: true,
       official: false,
-      remote: 'https://example.com/tools.git',
+      remote: 'https://user:example-live-token@example.com/tools.git',
       custom_remote: true,
     },
   ];
@@ -127,6 +129,7 @@ test('brew separates requested formulae from dependencies, and keeps the names a
   expect(outcome).toMatchObject({
     status: 'captured',
     data: {
+      // A user or token in the remote is left out of state (ADR-0028).
       taps: [{ name: 'me/tools', remote: 'https://example.com/tools.git' }],
       formulae: [
         { name: 'gnupg', version: '2.5', tap: 'homebrew/core', aliases: ['gpg'], oldnames: [] },
@@ -198,6 +201,27 @@ test('capture marks the skill folders handspike installed, and hashes them witho
     ['by-handspike', true],
   ]);
   expect(skills[0]?.sha256).toBe(skills[1]?.sha256 ?? '');
+});
+
+test('capture takes only a regular file as the marker, as the skills.folder formula does', async () => {
+  const dir = home();
+  for (const name of ['by-link', 'by-folder']) {
+    mkdirSync(join(dir, '.claude', 'skills', name), { recursive: true });
+    writeFileSync(join(dir, '.claude', 'skills', name, 'SKILL.md'), 'same\n');
+  }
+  writeFileSync(join(dir, 'elsewhere'), 'a file\n');
+  symlinkSync(join(dir, 'elsewhere'), join(dir, '.claude', 'skills', 'by-link', SKILL_MARKER));
+  mkdirSync(join(dir, '.claude', 'skills', 'by-folder', SKILL_MARKER));
+  const [outcome] = await capture(
+    [harnessProvider(claude)],
+    context(dir, { claude: () => ok('2.1.0 (Claude Code)\n') }, ['claude']),
+  );
+  const found =
+    outcome?.status === 'captured' ? (outcome.data as { skills: CapturedSkill[] }).skills : [];
+  expect(found.map((s) => [s.name, s.managed])).toEqual([
+    ['by-folder', false],
+    ['by-link', false],
+  ]);
 });
 
 test('a harness that has never run is absent, and says when the host file expects it', async () => {
@@ -373,4 +397,39 @@ test('a harness config that does not parse fails its capture without quoting the
     expect(outcome?.summary, name).toContain(`~/${folder}/config.toml`);
     expect(JSON.stringify(outcome), name).not.toContain('example-live-secret-42');
   }
+});
+
+test('a JSON file that does not parse fails its capture without quoting the file', async () => {
+  // An unquoted value is what a JSON parser names in its message.
+  const broken = '{"env": {"API_TOKEN": example_live_secret_42}}';
+  for (const [provider, path, name] of [
+    [harnessProvider(claude), '.claude/settings.json', 'claude'],
+    [harnessProvider(antigravity), '.gemini/config/mcp_config.json', 'antigravity'],
+    [skillsProvider, '.agents/.skill-lock.json', undefined],
+  ] as const) {
+    const dir = home();
+    mkdirSync(join(dir, path, '..'), { recursive: true });
+    writeFileSync(join(dir, path), broken);
+    const [outcome] = await capture([provider], context(dir, {}, name === undefined ? [] : [name]));
+    expect(outcome?.status, path).toBe('failed');
+    expect(outcome?.summary, path).toContain('is not valid JSON');
+    expect(JSON.stringify(outcome), path).not.toContain('example_live_secret_42');
+  }
+});
+
+test('a linked skill is recorded by where the link leads on disk, when a folder on the way is a link', async () => {
+  // The skills CLI writes a link's text relative to the real folder, not to the path it was given.
+  const dir = home();
+  mkdirSync(join(dir, '.agents', 'skills', 'foo'), { recursive: true });
+  writeFileSync(join(dir, '.agents', 'skills', 'foo', 'SKILL.md'), 'foo\n');
+  mkdirSync(join(dir, 'dotfiles', 'claude', 'skills'), { recursive: true });
+  symlinkSync(join(dir, 'dotfiles', 'claude'), join(dir, '.claude'));
+  symlinkSync('../../../.agents/skills/foo', join(dir, 'dotfiles', 'claude', 'skills', 'foo'));
+  const [outcome] = await capture(
+    [harnessProvider(claude)],
+    context(dir, { claude: () => ok('2.1.0 (Claude Code)\n') }, ['claude']),
+  );
+  const found =
+    outcome?.status === 'captured' ? (outcome.data as { skills: CapturedSkill[] }).skills : [];
+  expect(found.map((s) => [s.name, s.linkTo])).toEqual([['foo', '~/.agents/skills/foo']]);
 });

@@ -2,8 +2,7 @@ import type { z } from 'zod';
 
 import { operation } from '../formula/formula.js';
 import { brewCask } from '../formulas/brew.js';
-import { caskInstalled, caskRefused, tapRequirement } from './brew.js';
-import type { BrewObservation } from './brew.js';
+import { caskInstalled, caskRefused, observedBrew, tapRequirement } from './brew.js';
 import { appsSchema, document, packagesSchema } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -43,7 +42,7 @@ export const appsPlanner: Planner = {
     }
     const declared = document(composed.data, 'apps', appsSchema);
     const apps = observed<{ apps: App[] }>(observations, 'apps')?.apps ?? [];
-    const brew = observed<BrewObservation>(observations, 'packages.brew');
+    const brew = observedBrew(observations);
     const { taps } = document(composed.data, 'packages', packagesSchema).brew;
     const byName = new Map(apps.map((a) => [a.name, a]));
     const changes: Change[] = [];

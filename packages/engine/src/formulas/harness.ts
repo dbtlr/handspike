@@ -7,7 +7,7 @@ import { harnessNames } from '../fleet/schema.js';
 import type { Formula, FormulaContext } from '../formula/formula.js';
 import type { CliArgs, CliSection, EntryStore, HarnessAdapter } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
-import { expandHome, isObject, readSettingsFile, sameValue, valueAt } from './settings.js';
+import { isObject, readSettingsFile, sameValue, valueAt } from './settings.js';
 
 type Json = Record<string, unknown>;
 
@@ -18,6 +18,10 @@ const entryInputs = z.strictObject({
   key: z.string().min(1),
   /** What the entry must hold: every declared leaf must match; keys the harness adds itself are ignored. */
   declared: z.json(),
+  /** The harness CLI's arguments that add the entry, as declared: nothing in them is rewritten. */
+  add: z.array(z.string()).min(1),
+  /** The harness CLI's arguments that remove the entry, when its CLI can: an entry that differs is removed, then added. */
+  remove: z.array(z.string()).min(1).optional(),
 });
 
 export type EntryInputs = z.infer<typeof entryInputs>;
@@ -132,6 +136,32 @@ export function addArgs(
 }
 
 /**
+ * The inputs of the operation for one entry: its declaration, and the harness CLI's arguments as
+ * the harness's adapter builds them from it, to add the entry and, for an MCP server, to remove
+ * it. The declaration reaches the CLI as written; what the CLI makes of a value, a `~/` path
+ * included, is the CLI's to decide. Or why the declaration cannot become arguments.
+ */
+export function entryInputsFor(
+  adapter: HarnessAdapter,
+  section: CliSection,
+  key: string,
+  declared: EntryInputs['declared'],
+): EntryInputs | { error: string } {
+  const add = addArgs(adapter, section, key, declared);
+  if (!Array.isArray(add)) {
+    return add;
+  }
+  return {
+    harness: adapter.name,
+    section,
+    key,
+    declared,
+    add: [...add],
+    ...(section === 'mcpServers' ? { remove: [...adapter.cli.removeMcp(key)] } : {}),
+  };
+}
+
+/**
  * What in the inputs a harness CLI would read as an option, because an adapter places it among the
  * CLI's own options: the entry's name, a name inside the declaration (an env variable's, a
  * header's), or one of the declaration's own string fields other than `command`, which with its
@@ -204,10 +234,11 @@ function secretsOf(value: unknown): string[] {
  * One marketplace, plugin, or MCP server of a harness, added with the harness's own CLI (ADR-0017,
  * ADR-0018). The probe reads the entry from the file the CLI keeps it in, live and unredacted, so a
  * secret that already holds is seen to hold. It holds when the entry is there and every declared
- * leaf matches, with `~/` paths made absolute. Apply builds the CLI's arguments from the
- * declaration, with the same `~/` paths made absolute, through the adapter's own `cli`, so what the
- * CLI is given is what the check compares. An MCP server that differs is removed, then added; a
- * marketplace or plugin that differs is not changed, since its CLI has no way to replace it. The
+ * leaf matches as written. Apply runs the harness CLI with the arguments the operation carries,
+ * which the planner built from the declaration through the adapter's own `cli` (`entryInputsFor`);
+ * nothing in them is rewritten, so what the CLI stores for a value is the CLI's to decide. An
+ * entry that differs is removed, then added, when the operation carries the arguments that remove
+ * it, as it does for an MCP server; a marketplace or plugin that differs is not changed. The
  * file or files the CLI writes are backed up first, through a link to what it leads to. A
  * declaration is hidden by its keys' names, and a secret of the live entry is removed from what the
  * CLI prints.
@@ -247,23 +278,10 @@ export const harnessEntry: Formula<EntryInputs, EntryFound> = {
       ? { known: true, found: { present: true, value: section.entries[inputs.key] } }
       : { known: true, found: { present: false } };
   },
-  check: (inputs, found, home) =>
-    found.present && declaredMatches(expandHome(inputs.declared, home), found.value),
+  check: (inputs, found) => found.present && declaredMatches(inputs.declared, found.value),
   async apply(ctx, inputs, found) {
     const adapter = adapterOf(inputs.harness);
-    // Built from the declaration with its `~/` paths made absolute, since no shell runs the CLI:
-    // what the CLI is given is what the check compares.
-    const add = addArgs(
-      adapter,
-      inputs.section,
-      inputs.key,
-      expandHome(inputs.declared, ctx.executor.home),
-    );
-    if (!Array.isArray(add)) {
-      return { ok: false, detail: add.error };
-    }
-    const replaceable = inputs.section === 'mcpServers';
-    if (found.present && !replaceable) {
+    if (found.present && inputs.remove === undefined) {
       return {
         ok: false,
         detail: `${labels[inputs.section]} ${inputs.key} is there and differs from the declaration, and ${adapter.cli.program} cannot change it; remove it first`,
@@ -281,12 +299,12 @@ export const harnessEntry: Formula<EntryInputs, EntryFound> = {
     const backups = saved.length === 0 ? '' : `; backup in ${saved.join(', ')}`;
     const live = found.present ? found.value : null;
     if (found.present) {
-      const removed = await runCli(ctx, adapter, adapter.cli.removeMcp(inputs.key), live);
+      const removed = await runCli(ctx, adapter, inputs.remove!, live);
       if (!removed.ok) {
         return removed;
       }
     }
-    const added = await runCli(ctx, adapter, add, live);
+    const added = await runCli(ctx, adapter, inputs.add, live);
     if (!added.ok) {
       return found.present
         ? {

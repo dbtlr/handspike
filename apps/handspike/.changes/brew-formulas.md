@@ -2,3 +2,5 @@
 - Change a cask declared under packages to take over an app of the cask already in place, by hand or from the App Store, as a cask declared under apps does.
 - Fix a cask declared under both packages and apps: it is now one operation, not a planning conflict.
 - Change a formula or cask declared by a short name to mean the one in `homebrew/core` or `homebrew/cask`, which may also be declared with that tap spelled out, such as `homebrew/core/jq`. When a formula or cask of another tap with the same short name is installed and the official one is not, `plan` reports the short name with the two full names it could mean, and `apply` installs nothing for it.
+- Change a tap's remote to be captured, shown, and compared without the user or token before its host, so a credential in a tap URL is not saved in state.
+- Change `plan` on brew state saved by an older handspike, which recorded no tap remotes, to stop and say to capture again, where it failed with an unreadable error.

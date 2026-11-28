@@ -15,7 +15,7 @@ import { join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
-import { createBackup } from './backup.js';
+import { backupDirFor, createBackup } from './backup.js';
 import { scriptedExecutor } from './scripted.js';
 
 /**
@@ -34,6 +34,12 @@ function setup(): { home: string; outside: string; backup: ReturnType<typeof cre
     backup: createBackup(scriptedExecutor(home), join(home, 'backups')),
   };
 }
+
+test('the backup folder of a run is under the home state folder, named for when it starts, without a colon', () => {
+  expect(backupDirFor('/home/user', new Date('2026-01-02T03:04:05.678Z'))).toBe(
+    '/home/user/.local/state/handspike/backups/2026-01-02T03-04-05-678Z',
+  );
+});
 
 test('a path in the home is saved under home/ and resolves as ~/', async () => {
   const { home, backup } = setup();

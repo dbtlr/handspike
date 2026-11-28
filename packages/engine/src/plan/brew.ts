@@ -12,7 +12,7 @@ import {
 } from '../formulas/brew.js';
 import { document, packagesSchema } from './schemas.js';
 import { observed } from './types.js';
-import type { Change, Planner } from './types.js';
+import type { Change, Observations, Planner } from './types.js';
 
 /** What the packages.brew provider captured. Formulae and casks go by their full name or token. */
 export type BrewObservation = {
@@ -26,6 +26,20 @@ export type BrewObservation = {
   casks?: { name: string; tap: string | null; old_tokens?: string[] }[];
   outdated?: { name: string; current: string | null; latest: string }[];
 };
+
+/**
+ * What the packages.brew provider captured. State an older handspike saved lists a tap as a bare
+ * name, with no remote to compare, so it is refused with what to do instead of read as it is.
+ */
+export function observedBrew(observations: Observations): BrewObservation | undefined {
+  const current = observed<BrewObservation>(observations, 'packages.brew');
+  if (current?.taps.some((tap: unknown) => typeof tap === 'string') === true) {
+    throw new Error(
+      'the saved packages.brew state is from an older handspike, which recorded no tap remotes: run handspike capture, then plan again',
+    );
+  }
+  return current;
+}
 
 /** A tap capture read from `brew tap-info`, with the remote it was cloned from. */
 type ObservedTap = { name: string; remote: string | null };
@@ -91,7 +105,7 @@ export const brewPlanner: Planner = {
     if (brew.formulae.length === 0 && brew.taps.length === 0 && brew.casks.length === 0) {
       return [];
     }
-    const current = observed<BrewObservation>(observations, 'packages.brew');
+    const current = observedBrew(observations);
     if (current === undefined) {
       return [
         {

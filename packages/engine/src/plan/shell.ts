@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { sha256 } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import { childPath } from '../executor/path.js';
+import { operation } from '../formula/formula.js';
+import { filesFile } from '../formulas/files.js';
 import type { Composed, LayerFile } from '../layers/compose.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -20,7 +22,7 @@ export type ShellTarget = keyof typeof shellTargets;
 export type RenderedFile = {
   path: string;
   /** The shell that checks the file's syntax before apply writes it. */
-  check: 'zsh' | 'bash';
+  syntax: 'zsh' | 'bash';
   content: string;
   fragments: string[];
 };
@@ -65,7 +67,7 @@ export async function renderShell(composed: Composed): Promise<RenderedFile[]> {
     );
     rendered.push({
       path: childPath('~', `.${target}`),
-      check: target.startsWith('z') ? 'zsh' : 'bash',
+      syntax: target.startsWith('z') ? 'zsh' : 'bash',
       content: parts.join('\n'),
       fragments: fragments.map((f) => `${f.layer}/${f.path}`),
     });
@@ -94,13 +96,12 @@ export const shellPlanner: Planner = {
           item: file.path,
           detail,
           file: { path: file.path, before: null, after: file.content },
-          op: {
-            kind: 'write-file',
+          op: operation(filesFile, {
             path: file.path,
             content: file.content,
-            expectSha256: null,
-            check: file.check,
-          },
+            replaces: null,
+            syntax: file.syntax,
+          }),
         });
       } else if (now.sha256 !== sha256(file.content)) {
         changes.push({
@@ -109,13 +110,12 @@ export const shellPlanner: Planner = {
           item: file.path,
           detail: `${detail}; replaces the current file (backed up)`,
           file: { path: file.path, before: now.content ?? '', after: file.content },
-          op: {
-            kind: 'write-file',
+          op: operation(filesFile, {
             path: file.path,
             content: file.content,
-            expectSha256: now.sha256 ?? null,
-            check: file.check,
-          },
+            replaces: now.sha256 ?? null,
+            syntax: file.syntax,
+          }),
         });
       }
     }

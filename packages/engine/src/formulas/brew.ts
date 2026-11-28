@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { withoutUserInfo, withoutUserInfoOf } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
@@ -97,9 +98,15 @@ export type BrewTapFound = { installed: false } | { installed: true; remote: str
 /** True when two tap names are one tap: brew lowercases a tap's name when it taps it. */
 export const sameTap = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
-/** A remote without a trailing slash or `.git`, so `…/tools` and `…/tools.git` are one repository. */
+/**
+ * A remote without a trailing slash or `.git`, so `…/tools` and `…/tools.git` are one repository,
+ * and without the user or token before its host, which is how the account signs in.
+ */
 const sameRemote = (a: string, b: string): boolean => {
-  const bare = (url: string) => url.replace(/\/+$/, '').replace(/\.git$/, '');
+  const bare = (url: string) =>
+    withoutUserInfo(url)
+      .replace(/\/+$/, '')
+      .replace(/\.git$/, '');
   return bare(a) === bare(b);
 };
 
@@ -122,7 +129,8 @@ export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
   privilege: 'user',
   inputs: tapInputs,
   subject: (inputs) => inputs.tap,
-  describe: (inputs) => `brew tap ${inputs.tap}${inputs.url === undefined ? '' : ` ${inputs.url}`}`,
+  describe: (inputs) =>
+    `brew tap ${inputs.tap}${inputs.url === undefined ? '' : ` ${withoutUserInfo(inputs.url)}`}`,
   async probe(ctx, inputs): Promise<Probed<BrewTapFound>> {
     const { home } = ctx.executor;
     const listed = await ctx.memo(`brew:tap-info:${home}`, () =>
@@ -135,12 +143,13 @@ export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
     if (found === undefined) {
       return { known: true, found: { installed: false } };
     }
-    const remote = found.remote ?? null;
+    // Shown and recorded without the user or token a remote can hold.
+    const remote = found.remote == null ? null : withoutUserInfo(found.remote);
     if (!tapRemoteHolds(inputs.url, remote)) {
       return {
         known: false,
-        reason: `${inputs.tap} is installed from ${remote ?? 'no remote'}, not ${inputs.url}`,
-        findings: { tap: found.name, remote, url: inputs.url },
+        reason: `${inputs.tap} is installed from ${remote ?? 'no remote'}, not ${withoutUserInfo(inputs.url ?? '')}`,
+        findings: { tap: found.name, remote, url: withoutUserInfo(inputs.url ?? '') },
       };
     }
     return { known: true, found: { installed: true, remote } };
@@ -152,7 +161,10 @@ export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
       inputs.tap,
       ...(inputs.url === undefined ? [] : [inputs.url]),
     ]);
-    return { ok: ran.ok, detail: ran.detail };
+    // brew gets the URL as declared; what is reported leaves out a user or token in it.
+    const detail =
+      inputs.url === undefined ? ran.detail : withoutUserInfoOf(inputs.url, ran.detail);
+    return { ok: ran.ok, detail };
   },
 };
 

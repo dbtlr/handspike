@@ -1,3 +1,4 @@
+import { withoutUserInfo } from '../capture/redact.js';
 import { childPath } from '../executor/path.js';
 import { operation } from '../formula/formula.js';
 import { installerTool } from '../formulas/installer.js';
@@ -114,7 +115,7 @@ export const workspacesPlanner: Planner = {
           provider: 'workspaces',
           action: 'install',
           item: dir,
-          detail: `git clone ${repo.remote}${repo.trust ? ', then mise trust and install if it has a mise config' : ''}`,
+          detail: `git clone ${withoutUserInfo(repo.remote ?? '')}${repo.trust ? ', then mise trust and install if it has a mise config' : ''}`,
           op: clone,
         });
         if (repo.trust) {
@@ -140,12 +141,15 @@ export const workspacesPlanner: Planner = {
       // A folder that is not a clone of the declared remote is the owner's: it is reported, and
       // handspike neither trusts its mise config, installs its tools, nor adds it to T3 Code
       // (ADR-0022).
-      if (repo.remote !== null && here.git?.remote !== repo.remote) {
+      // State saved before capture left the user or token out of an origin still holds it.
+      const declared = repo.remote === null ? null : withoutUserInfo(repo.remote);
+      const origin = here.git?.remote == null ? null : withoutUserInfo(here.git.remote);
+      if (declared !== null && origin !== declared) {
         changes.push({
           provider: 'workspaces',
           action: 'update',
           item: dir,
-          detail: `${here.git === null ? 'not the top of a git work tree' : `origin is ${here.git.remote ?? 'unset'}`}, declared ${repo.remote}; handspike leaves remotes to you`,
+          detail: `${here.git === null ? 'not the top of a git work tree' : `origin is ${origin ?? 'unset'}`}, declared ${declared}; handspike leaves remotes to you`,
         });
         continue;
       }
@@ -175,7 +179,11 @@ export const workspacesPlanner: Planner = {
           detail:
             w.unreadable !== undefined
               ? 'could not be read'
-              : (w.git?.remote ?? (w.git === null ? 'not a git repo' : 'no remote')),
+              : w.git?.remote == null
+                ? w.git === null
+                  ? 'not a git repo'
+                  : 'no remote'
+                : withoutUserInfo(w.git.remote),
         });
       }
     }

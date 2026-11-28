@@ -29,6 +29,14 @@ export type Backup = {
   backup(path: string): Promise<string | null>;
 };
 
+/** Where one apply or run backs up what it replaces: `~/.local/state/handspike/backups/<stamp>`. */
+export function backupDirFor(home: string, now: Date): string {
+  return childPath(
+    home,
+    `.local/state/handspike/backups/${now.toISOString().replace(/[:.]/g, '-')}`,
+  );
+}
+
 /**
  * A backup into `backupDir`, which goes through the executor's path rule, with its own record of
  * the paths it has saved and found absent, so one is made for each apply or run.

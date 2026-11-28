@@ -128,8 +128,12 @@ test('the right hash and mode holds, and nothing is applied', async () => {
 test('a different old build is replaced', async () => {
   const { dir, target, op } = fixture();
   putTarget(dir, 'binary-v0', 0o755);
-  expect((await run(dir, [op]))[0]?.status).toBe('completed');
+  const [result] = await run(dir, [op]);
+  expect(result?.status).toBe('completed');
   expect(readFileSync(target, 'utf8')).toBe('binary-v1');
+  // The build that was there is kept, and the detail says where.
+  const saved = /backup in (\S+)/.exec(result?.detail ?? '')?.[1];
+  expect(readFileSync((saved ?? '').replace('~', dir), 'utf8')).toBe('binary-v0');
 });
 
 test('a source whose hash is not the plan saw is an unknown shape, and the target is untouched', async () => {
