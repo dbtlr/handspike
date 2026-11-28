@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 
 import { sha256 } from '../capture/files.js';
 import { childPath } from '../executor/path.js';
-import { handspikeBinaryPath } from '../providers/handspike.js';
+import { operation } from '../formula/formula.js';
+import { handspikeBinary } from '../formulas/handspike.js';
+import { handspikeBinaryMode, handspikeBinaryPath } from '../providers/handspike.js';
 import { observed } from './types.js';
 import type { Planner } from './types.js';
 
@@ -13,9 +15,13 @@ export const handspikeBuildPath = (repo: string): string => childPath(repo, 'cli
 /** Installs the repo's build of handspike as the host's `handspike` command, so it and its completions are on PATH. */
 export const handspikePlanner: Planner = {
   provider: 'handspike',
+  formulas: [handspikeBinary.name],
   async plan(composed, observations) {
     const source = handspikeBuildPath(composed.repo);
-    const current = observed<{ exists: boolean; sha256?: string }>(observations, 'handspike');
+    const current = observed<{ exists: boolean; sha256?: string; mode?: number }>(
+      observations,
+      'handspike',
+    );
     if (!existsSync(source)) {
       return [
         {
@@ -27,7 +33,11 @@ export const handspikePlanner: Planner = {
       ];
     }
     const hash = sha256(await readFile(source));
-    if (current?.exists === true && current.sha256 === hash) {
+    if (
+      current?.exists === true &&
+      current.sha256 === hash &&
+      current.mode === handspikeBinaryMode
+    ) {
       return [];
     }
     return [
@@ -36,7 +46,12 @@ export const handspikePlanner: Planner = {
         action: current?.exists === true ? 'update' : 'install',
         item: handspikeBinaryPath,
         detail: 'the compiled build in cli/dist/handspike',
-        op: { kind: 'install-file', path: handspikeBinaryPath, source, sha256: hash, mode: 0o755 },
+        op: operation(handspikeBinary, {
+          path: handspikeBinaryPath,
+          source,
+          sha256: hash,
+          mode: handspikeBinaryMode,
+        }),
       },
     ];
   },

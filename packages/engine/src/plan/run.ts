@@ -11,6 +11,7 @@ import type { Change } from './types.js';
 const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
   'files.file': 'write-file',
   'git.config': 'git-config',
+  'handspike.binary': 'install-file',
   'installer.tool': 'install-script',
   'mise.tool': 'mise-install',
 };

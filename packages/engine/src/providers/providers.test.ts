@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
+import { sha256 } from '../capture/files.js';
 import { capture } from '../capture/run.js';
 import type { CaptureContext, RunResult } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
@@ -15,6 +16,7 @@ import { opencode } from '../harness/opencode.js';
 import { brew } from './brew.js';
 import { files } from './files.js';
 import { git, parseGitConfig } from './git.js';
+import { handspike } from './handspike.js';
 import { shell } from './shell.js';
 import { workspaces } from './workspaces.js';
 
@@ -295,4 +297,30 @@ test('workspaces fails with the path error when the workspace root has a .. part
   });
   expect(outcome?.status).toBe('failed');
   expect((outcome as { summary: string }).summary).toMatch(/^EINVAL: .* has a \.\. part$/);
+});
+
+test("handspike records its binary's hash and its mode with the setuid, setgid, and sticky bits", async () => {
+  const dir = home();
+  const target = join(dir, '.local', 'bin', 'handspike');
+  expect(await handspike.capture(context(dir))).toMatchObject({ data: { exists: false } });
+  mkdirSync(join(dir, '.local', 'bin'), { recursive: true });
+  writeFileSync(target, 'binary-v1');
+  chmodSync(target, 0o4755);
+  expect(await handspike.capture(context(dir))).toMatchObject({
+    data: { exists: true, sha256: sha256('binary-v1'), mode: 0o4755 },
+  });
+});
+
+test('handspike records a link or a folder at its binary path as there, with no hash to match', async () => {
+  const linked = home();
+  mkdirSync(join(linked, '.local', 'bin'), { recursive: true });
+  writeFileSync(join(linked, 'build'), 'binary-v1', { mode: 0o755 });
+  symlinkSync(join(linked, 'build'), join(linked, '.local', 'bin', 'handspike'));
+  expect(await handspike.capture(context(linked))).toMatchObject({ data: { exists: true } });
+  expect(await handspike.capture(context(linked))).not.toMatchObject({
+    data: { sha256: sha256('binary-v1') },
+  });
+  const folder = home();
+  mkdirSync(join(folder, '.local', 'bin', 'handspike'), { recursive: true });
+  expect(await handspike.capture(context(folder))).toMatchObject({ data: { exists: true } });
 });
