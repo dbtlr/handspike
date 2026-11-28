@@ -17,6 +17,10 @@ const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
   'handspike.binary': 'install-file',
   'installer.tool': 'install-script',
   'mise.tool': 'mise-install',
+  'workspace.clone': 'git-clone',
+  'mise.trust': 'mise-trust',
+  'mise.dir-tools': 'mise-install-dir',
+  't3.project': 't3-project-add',
 };
 
 /**

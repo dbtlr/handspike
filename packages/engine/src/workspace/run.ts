@@ -3,8 +3,10 @@ import { mkdir, readFile } from 'node:fs/promises';
 
 import { parse } from 'smol-toml';
 
+import { createLocalExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
-import { miseConfigs, miseStatus } from '../providers/workspaces.js';
+import { ownConfigNames } from '../formulas/mise-dir.js';
+import { miseStatus } from '../providers/workspaces.js';
 import { declareWorkspace, declaredEntry } from './entry.js';
 import { createRepo, repoExists } from './github.js';
 import type { Run } from './github.js';
@@ -17,7 +19,7 @@ import type { Template } from './templates.js';
 const trusting = (dir: string) => ({ cwd: dir, env: { MISE_TRUSTED_CONFIG_PATHS: dir } });
 
 const hasMiseConfig = (dir: string): boolean =>
-  miseConfigs.some((f) => existsSync(childPath(dir, f)));
+  ownConfigNames.some((f) => existsSync(childPath(dir, f)));
 
 /** The tools the workspace's mise.toml lists. */
 async function miseTools(dir: string): Promise<string[]> {
@@ -30,20 +32,24 @@ async function miseTools(dir: string): Promise<string[]> {
   return Object.keys(tools);
 }
 
-async function miseReady(run: Run, dir: string): Promise<boolean | null> {
-  if (!hasMiseConfig(dir)) {
-    return null;
-  }
-  const status = await miseStatus(run, dir);
-  return status.trusted === true && status.missing.length === 0;
+async function miseReady(run: Run, home: string, dir: string): Promise<boolean | null> {
+  const status = await miseStatus(createLocalExecutor(home, run), dir);
+  return status === null ? null : status.trusted === true && status.missing.length === 0;
 }
 
 /** What is already in place for the workspace, from the folder, its git repo, the base layer, and GitHub. */
-export async function observe(run: Run, repo: string, ws: NewWorkspace): Promise<Observed> {
+export async function observe(
+  run: Run,
+  home: string,
+  repo: string,
+  ws: NewWorkspace,
+): Promise<Observed> {
   const git = existsSync(childPath(ws.dir, '.git'));
   const ok = async (args: string[]) =>
     git && (await run('git', ['-C', ws.dir, ...args]))?.code === 0;
-  const origin = git ? await run('git', ['-C', ws.dir, 'remote', 'get-url', 'origin']) : undefined;
+  const origin = git
+    ? await run('git', ['-C', ws.dir, 'config', '--get', 'remote.origin.url'])
+    : undefined;
   return {
     dir: existsSync(ws.dir),
     git,
@@ -57,7 +63,7 @@ export async function observe(run: Run, repo: string, ws: NewWorkspace): Promise
       ws.t3 !== null && existsSync(ws.dir) && (await isT3Project(run, ws.t3, ws.dir)) === true,
     rendered: await renderedTemplates(ws.dir),
     tools: await miseTools(ws.dir),
-    miseReady: await miseReady(run, ws.dir),
+    miseReady: await miseReady(run, home, ws.dir),
   };
 }
 

@@ -3,50 +3,36 @@ import { existsSync } from 'node:fs';
 import { entries, isDir, tilde } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
 import { resolvePath } from '../executor/executor.js';
+import type { Executor } from '../executor/executor.js';
+import { createLocalExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
+import { missingOwnTools, ownConfigNames, ownConfigs, trustOf } from '../formulas/mise-dir.js';
+import { gitIn, isTopOfWorkTree, originArgs, topArgs } from '../formulas/workspace.js';
 import { isT3Project, t3Program } from '../workspace/t3.js';
 
 /** Project files that mark how a workspace is set up, recorded as present or not. */
-const markers = [
-  'mise.toml',
-  '.mise.toml',
-  '.tool-versions',
-  '.env.example',
-  '.agents',
-  '.claude',
-  'AGENTS.md',
-  'CLAUDE.md',
-];
+const markers = [...ownConfigNames, '.env.example', '.agents', '.claude', 'AGENTS.md', 'CLAUDE.md'];
 
-export const miseConfigs = ['mise.toml', '.mise.toml', '.tool-versions'];
-
-type MiseEntry = {
-  version: string;
-  requested_version?: string;
-  installed?: boolean;
-  source?: { path?: string };
-};
-
-/** Whether mise trusts the workspace's config, and the tools it asks for that are not installed. */
+/**
+ * Whether mise trusts the folder's own config, null when mise cannot say, and the tools that config
+ * asks for that are not installed; null when the folder has no config of its own. It reads the
+ * folder as `mise.trust` and `mise.dir-tools` probe it, so the plan asks for what a run changes.
+ */
 export async function miseStatus(
-  run: CaptureContext['run'],
+  executor: Pick<Executor, 'home' | 'run' | 'stat' | 'physicalPath'>,
   dir: string,
-): Promise<{ trusted: boolean | null; missing: string[] }> {
-  const shown = await run('mise', ['trust', '--show'], { cwd: dir });
-  const line =
-    shown?.code === 0 ? shown.stdout.split('\n').find((l) => l.includes(':')) : undefined;
-  const trusted = line === undefined ? null : !/untrusted/.test(line);
-  const listed = await run('mise', ['ls', '--current', '--json'], { cwd: dir });
-  const tools =
-    listed?.code === 0 ? (JSON.parse(listed.stdout || '{}') as Record<string, MiseEntry[]>) : {};
-  const missing = Object.entries(tools)
-    .flatMap(([name, versions]) =>
-      versions
-        .filter((v) => v.installed === false && v.source?.path?.startsWith(dir))
-        .map((v) => `${name}@${v.requested_version ?? v.version}`),
-    )
-    .toSorted();
-  return { trusted, missing };
+): Promise<{ trusted: boolean | null; missing: string[] } | null> {
+  const own = await ownConfigs(executor, dir);
+  if (own.length === 0) {
+    return null;
+  }
+  const shown = await executor.run('mise', ['trust', '--show'], { cwd: dir });
+  const status = shown?.code === 0 ? await trustOf(executor, dir, shown.stdout) : null;
+  const listed = await executor.run('mise', ['ls', '--current', '--json'], { cwd: dir });
+  return {
+    trusted: status === 'trusted' ? true : status === 'untrusted' ? false : null,
+    missing: (listed?.code === 0 ? missingOwnTools(listed.stdout, own) : null) ?? [],
+  };
 }
 
 async function git(ctx: CaptureContext, dir: string, args: string[]): Promise<string | null> {
@@ -62,6 +48,8 @@ export const workspaces: Provider = {
   async capture(ctx) {
     const root = resolvePath(ctx, ctx.workspaceRoot);
     const t3 = t3Program(ctx.home);
+    // Only for the formulas' readings, which read and never write.
+    const executor = createLocalExecutor(ctx.home, ctx.run);
     // Captured, not absent, so the plan still knows about t3 for the workspaces it clones.
     if (!isDir(root)) {
       return {
@@ -76,22 +64,40 @@ export const workspaces: Provider = {
       if (!isDir(dir)) {
         continue;
       }
-      const isRepo = existsSync(childPath(dir, '.git'));
-      found.push({
-        name,
-        path: tilde(ctx.home, dir),
-        git: isRepo
-          ? {
-              remote: await git(ctx, dir, ['remote', 'get-url', 'origin']),
-              branch: await git(ctx, dir, ['branch', '--show-current']),
-            }
-          : null,
-        markers: markers.filter((m) => existsSync(childPath(dir, m))),
-        mise: miseConfigs.some((m) => existsSync(childPath(dir, m)))
-          ? await miseStatus(ctx.run, dir)
-          : null,
-        t3Project: t3 === null ? null : await isT3Project(ctx.run, resolvePath(ctx, t3), dir),
-      });
+      try {
+        // A clone is the top of a work tree, as `workspace.clone` reads it; any other folder is
+        // not one, whatever `.git` is in it.
+        const top = await gitIn(executor, dir, topArgs);
+        const origin =
+          top !== undefined && isTopOfWorkTree(top)
+            ? await gitIn(executor, dir, originArgs)
+            : undefined;
+        found.push({
+          name,
+          path: tilde(ctx.home, dir),
+          git:
+            origin === undefined
+              ? null
+              : {
+                  remote: origin.code === 0 ? origin.stdout.trim() || null : null,
+                  branch: await git(ctx, dir, ['branch', '--show-current']),
+                },
+          markers: markers.filter((m) => existsSync(childPath(dir, m))),
+          mise: await miseStatus(executor, dir),
+          t3Project: t3 === null ? null : await isT3Project(ctx.run, resolvePath(ctx, t3), dir),
+        });
+      } catch (error) {
+        // One folder the account cannot read must not fail the capture of the others.
+        found.push({
+          name,
+          path: tilde(ctx.home, dir),
+          git: null,
+          markers: [],
+          mise: null,
+          t3Project: null,
+          unreadable: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     const repos = found.filter((w) => w.git !== null).length;
     return {

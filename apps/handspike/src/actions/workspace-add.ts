@@ -82,7 +82,7 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   let origin: string | null = null;
   if (existsSync(dir)) {
     const got = existsSync(childPath(dir, '.git'))
-      ? await ctx.run('git', ['-C', dir, 'remote', 'get-url', 'origin'])
+      ? await ctx.run('git', ['-C', dir, 'config', '--get', 'remote.origin.url'])
       : undefined;
     origin = got?.code === 0 ? got.stdout.trim() || null : null;
     if (origin === null || !sameRepo(origin, url)) {
