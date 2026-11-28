@@ -9,6 +9,7 @@ import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
 import { operation } from '../formula/formula.js';
 import { gitConfig } from '../formulas/git.js';
+import { handspikeBinary } from '../formulas/handspike.js';
 import { compose } from '../layers/compose.js';
 import { plan } from './index.js';
 import { renderMiseConfig } from './mise.js';
@@ -542,22 +543,33 @@ test('handspike: the repo build installs to ~/.local/bin/handspike, a matching c
     [
       'install',
       '~/.local/bin/handspike',
-      {
-        kind: 'install-file',
+      operation(handspikeBinary, {
         path: '~/.local/bin/handspike',
         source: join(dir, 'cli/dist/handspike'),
         sha256: sha256('binary-v1'),
         mode: 0o755,
-      },
+      }),
     ],
   ]);
   expect(
     await plan(
       composed,
-      new Map([captured('handspike', { exists: true, sha256: sha256('binary-v1') })]),
+      new Map([captured('handspike', { exists: true, sha256: sha256('binary-v1'), mode: 0o755 })]),
       ['handspike'],
     ),
   ).toEqual([]);
+  const wrongMode = await plan(
+    composed,
+    new Map([captured('handspike', { exists: true, sha256: sha256('binary-v1'), mode: 0o4755 })]),
+    ['handspike'],
+  );
+  expect(wrongMode.map((c) => c.action)).toEqual(['update']);
+  // A link or a folder at the path is captured with no hash: the install is planned, and the formula
+  // then reports the shape.
+  const notAFile = await plan(composed, new Map([captured('handspike', { exists: true })]), [
+    'handspike',
+  ]);
+  expect(notAFile.map((c) => c.action)).toEqual(['update']);
   const unbuilt = await plan(
     await compose(repo({}), host),
     new Map([captured('handspike', { exists: false })]),
