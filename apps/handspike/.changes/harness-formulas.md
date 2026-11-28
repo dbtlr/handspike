@@ -1,0 +1,7 @@
+- Fix a harness entry or setting whose secret value already matches the declaration: the plan now compares the secret by its fingerprint and plans nothing, and plans an update when the value changed.
+- Fix a `~/` path inside a harness MCP server's env value or header, which now reaches the harness CLI as an absolute path, and an MCP server argument that looks like JSON, which now reaches the CLI as written.
+- Fix a harness config file that is a symbolic link, such as `~/.codex/config.toml` linked into a dotfiles repository: handspike now reads through the link, and backs up what the link leads to.
+- Fix `handspike plan --format json`, which printed each change's operation with declared secrets in it: it now prints the changes without their operations.
+- Change harness marketplaces, plugins, MCP servers, shared settings keys, and compiled instructions files to be carried out as formulas. A settings file that is a link, a folder, or not valid JSON or TOML now fails untouched, a setting under a key that holds a value where a table must go fails untouched, and a key set together with one inside it is a planning error.
+- Change adding a harness entry to fail without running the harness CLI when the entry's name, a name inside its declaration, or one of its fields other than `command` begins with a dash, which the CLI would read as an option.
+- Fix a secret that a harness CLI prints in an error inside JSON text, or without its `Bearer` or `Basic` word, to be removed from what apply shows and records.

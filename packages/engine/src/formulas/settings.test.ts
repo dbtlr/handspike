@@ -1,0 +1,282 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
+
+import type { Executor } from '../executor/executor.js';
+import { scriptedExecutor } from '../executor/scripted.js';
+import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
+import { describeOperation, runOperations } from '../formula/run.js';
+import { builtInFormulas } from './index.js';
+import { ancestorConflict, sameValue, settingsKey } from './settings.js';
+import type { SettingsInputs } from './settings.js';
+
+const home = () => mkdtempSync(join(tmpdir(), 'handspike-settings-'));
+
+const set = (
+  key: string[],
+  value: SettingsInputs['value'],
+  over: Partial<SettingsInputs> = {},
+): Operation =>
+  operation(settingsKey, { path: '~/.claude/settings.json', format: 'json', key, value, ...over });
+
+function run(
+  dir: string,
+  ops: Operation[],
+  secrets: string[] = [],
+  wrap: (executor: Executor) => Executor = (e) => e,
+) {
+  const executor = scriptedExecutor(dir);
+  return runOperations(
+    {
+      executor: wrap(executor),
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets,
+      starting: async () => {},
+    },
+    ops,
+  );
+}
+
+const settingsFile = (dir: string) => join(dir, '.claude/settings.json');
+const seed = (dir: string, text: string, file = '.claude/settings.json') => {
+  mkdirSync(join(dir, file, '..'), { recursive: true });
+  writeFileSync(join(dir, file), text);
+};
+
+test('settings.key names its subject by the file and the key, and runs as the user', () => {
+  const op = set(['env', 'MODE'], 'fast');
+  expect(op.id).toBe('settings.key:["~/.claude/settings.json",["env","MODE"]]');
+  expect([settingsKey.privilege, settingsKey.version]).toEqual(['user', 1]);
+  expect(describeOperation(builtInFormulas, op)).toBe('set env.MODE in ~/.claude/settings.json');
+});
+
+test('several keys of one file are set together, creating tables and keeping every other key', async () => {
+  const dir = home();
+  seed(dir, '{"keep":{"me":1},"env":{"OLD":"x"}}\n');
+  const results = await run(dir, [set(['env', 'MODE'], 'fast'), set(['a', 'b', 'c'], [1, 2])]);
+  expect(results.map((r) => r.status)).toEqual(['completed', 'completed']);
+  expect(JSON.parse(readFileSync(settingsFile(dir), 'utf8'))).toEqual({
+    keep: { me: 1 },
+    env: { OLD: 'x', MODE: 'fast' },
+    a: { b: { c: [1, 2] } },
+  });
+  expect(readFileSync(settingsFile(dir), 'utf8')).toBe(
+    `${JSON.stringify(JSON.parse(readFileSync(settingsFile(dir), 'utf8')), null, 2)}\n`,
+  );
+  expect(readFileSync(join(dir, 'backups/home/.claude/settings.json'), 'utf8')).toBe(
+    '{"keep":{"me":1},"env":{"OLD":"x"}}\n',
+  );
+});
+
+test('a key that already holds its value completes with nothing written or backed up', async () => {
+  const dir = home();
+  const text = '{"env":{"MODE":"fast"}}';
+  seed(dir, text);
+  const [result] = await run(dir, [set(['env', 'MODE'], 'fast')]);
+  expect([result?.status, result?.detail]).toEqual(['completed', 'already holds']);
+  expect(readFileSync(settingsFile(dir), 'utf8')).toBe(text);
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('a missing file is created, with no backup, and a TOML file is re-serialized with the key set', async () => {
+  const dir = home();
+  const [created] = await run(dir, [set(['theme'], 'dark')]);
+  expect(created?.status).toBe('completed');
+  expect(JSON.parse(readFileSync(settingsFile(dir), 'utf8'))).toEqual({ theme: 'dark' });
+  expect(statSync(settingsFile(dir)).mode & 0o777).toBe(0o644);
+
+  seed(dir, 'model = "a"\n[tui]\nx = 1\n', '.codex/config.toml');
+  const [toml] = await run(dir, [
+    set(['tui', 'notifications'], true, { path: '~/.codex/config.toml', format: 'toml' }),
+  ]);
+  expect(toml?.status).toBe('completed');
+  expect(readFileSync(join(dir, '.codex/config.toml'), 'utf8')).toContain('notifications = true');
+  expect(readFileSync(join(dir, '.codex/config.toml'), 'utf8')).toContain('model = "a"');
+});
+
+test('the file keeps its permission bits', async () => {
+  const dir = home();
+  seed(dir, '{}');
+  const { chmodSync } = await import('node:fs');
+  chmodSync(settingsFile(dir), 0o600);
+  await run(dir, [set(['a'], 1)]);
+  expect(statSync(settingsFile(dir)).mode & 0o777).toBe(0o600);
+});
+
+test('a value written with ~/ matches the absolute path that apply wrote', async () => {
+  const dir = home();
+  seed(dir, '{}');
+  const op = set(['worktree', 'root'], '~/work/trees');
+  const [first] = await run(dir, [op]);
+  expect(first?.status).toBe('completed');
+  expect(JSON.parse(readFileSync(settingsFile(dir), 'utf8')).worktree.root).toBe(
+    `${dir}/work/trees`,
+  );
+  // The next run finds the absolute path and the declared ~/ path the same.
+  const [again] = await run(dir, [op]);
+  expect([again?.status, again?.detail]).toEqual(['completed', 'already holds']);
+});
+
+test('a value under a secret-named key never reaches a description, a detail, or a finding', async () => {
+  const dir = home();
+  seed(dir, '{ not json');
+  const op = set(['env', 'API_TOKEN'], 'example-token-value');
+  expect(describeOperation(builtInFormulas, op)).not.toContain('example-token-value');
+  expect(JSON.stringify(settingsKey.redact?.(op.inputs as SettingsInputs))).not.toContain(
+    'example-token-value',
+  );
+  const [bad] = await run(dir, [op]);
+  expect(JSON.stringify(bad)).not.toContain('example-token-value');
+
+  seed(dir, '{"env":{"OTHER":"y"}}');
+  const [ok] = await run(dir, [op]);
+  expect(ok?.status).toBe('completed');
+  expect(JSON.stringify(ok)).not.toContain('example-token-value');
+  expect(readFileSync(settingsFile(dir), 'utf8')).toContain('example-token-value');
+});
+
+test('a key and its own ancestor in one file are found by ancestorConflict, and apply refuses them untouched', async () => {
+  expect(ancestorConflict([['env'], ['env', 'MODE'], ['other']])).toEqual([
+    ['env'],
+    ['env', 'MODE'],
+  ]);
+  expect(ancestorConflict([['env', 'A'], ['env', 'B'], ['envy']])).toBeUndefined();
+  expect(ancestorConflict([['a'], ['a']])).toBeUndefined();
+
+  const dir = home();
+  const text = '{"env":{"MODE":"slow"}}';
+  seed(dir, text);
+  const results = await run(dir, [set(['env'], { MODE: 'fast' }), set(['env', 'MODE'], 'fast')]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'failed']);
+  expect(readFileSync(settingsFile(dir), 'utf8')).toBe(text);
+});
+
+test('a key that could reach an object prototype is rejected', async () => {
+  for (const name of ['__proto__', 'constructor', 'prototype']) {
+    expect(() => set(['a', name], 1)).toThrow();
+  }
+  const dir = home();
+  const [result] = await run(dir, [
+    {
+      id: 'settings.key:["~/.claude/settings.json",["__proto__"]]',
+      formula: 'settings.key',
+      inputs: { path: '~/.claude/settings.json', format: 'json', key: ['__proto__'], value: 1 },
+      requires: [],
+    },
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(existsSync(settingsFile(dir))).toBe(false);
+});
+
+test('a file that is not the declared format, not an object, or not a file is a shape it does not know', async () => {
+  const dir = home();
+  seed(dir, '{ "a": ');
+  const [broken] = await run(dir, [set(['a'], 1)]);
+  expect([broken?.status, broken?.detail]).toEqual([
+    'failed',
+    expect.stringContaining('does not know this shape'),
+  ]);
+  expect(readFileSync(settingsFile(dir), 'utf8')).toBe('{ "a": ');
+
+  seed(dir, '[1]');
+  expect((await run(dir, [set(['a'], 1)]))[0]?.status).toBe('failed');
+  expect(readFileSync(settingsFile(dir), 'utf8')).toBe('[1]');
+
+  const linked = home();
+  seed(linked, '{}', 'real.json');
+  mkdirSync(join(linked, '.claude'), { recursive: true });
+  symlinkSync(join(linked, 'real.json'), settingsFile(linked));
+  expect((await run(linked, [set(['a'], 1)]))[0]?.status).toBe('failed');
+  expect(readFileSync(join(linked, 'real.json'), 'utf8')).toBe('{}');
+});
+
+test('a scalar where a table must go is a shape it does not know, and the file is untouched', async () => {
+  const dir = home();
+  const text = '{"env":"none"}';
+  seed(dir, text);
+  const [result] = await run(dir, [set(['env', 'MODE'], 'fast')]);
+  expect([result?.status, result?.detail]).toEqual([
+    'failed',
+    expect.stringMatching(/does not know this shape.*"at":\["env"\]/),
+  ]);
+  expect(readFileSync(settingsFile(dir), 'utf8')).toBe(text);
+});
+
+test('several keys of one file are written in one write', async () => {
+  const dir = home();
+  seed(dir, '{}');
+  let writes = 0;
+  const results = await run(dir, [set(['a'], 1), set(['b'], 2), set(['c', 'd'], 3)], [], (e) => ({
+    ...e,
+    writeFile: async (...args) => {
+      writes += 1;
+      return e.writeFile(...args);
+    },
+  }));
+  expect(results.map((r) => r.status)).toEqual(['completed', 'completed', 'completed']);
+  expect(writes).toBe(1);
+});
+
+test('a value that is or holds a table in a TOML file holds once written', async () => {
+  const dir = home();
+  seed(dir, 'model = "a"\n', '.codex/config.toml');
+  const toml = { path: '~/.codex/config.toml', format: 'toml' } as const;
+  const ops = [set(['empty'], {}, toml), set(['list'], [{ a: 1 }], toml)];
+  expect((await run(dir, ops)).map((r) => r.status)).toEqual(['completed', 'completed']);
+  expect((await run(dir, ops)).map((r) => r.detail)).toEqual(['already holds', 'already holds']);
+});
+
+test('one file that fails in a batch neither stops nor relabels the others', async () => {
+  const dir = home();
+  seed(dir, '{"a":0}');
+  const results = await run(dir, [
+    set(['a'], 1),
+    set(['b'], [1, null], { path: '~/.codex/config.toml', format: 'toml' }),
+    set(['c'], 1, { path: '~/.other.json' }),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['completed', 'failed', 'completed']);
+  expect(JSON.parse(readFileSync(settingsFile(dir), 'utf8'))).toEqual({ a: 1 });
+  expect(JSON.parse(readFileSync(join(dir, '.other.json'), 'utf8'))).toEqual({ c: 1 });
+  // Each file's outcome, with its backup, is in the detail every item of the batch shares.
+  expect(results[0]?.detail).toContain(
+    'set a in ~/.claude/settings.json, kept every other key; backup in ~/backups/home/.claude/settings.json',
+  );
+  expect(results[1]?.detail).toContain('~/.codex/config.toml: arrays cannot contain null');
+  expect(results[2]?.detail).toContain('set c in ~/.other.json');
+});
+
+test('a key and its ancestor in one batch are refused untouched, and another file is still written', async () => {
+  const dir = home();
+  const text = '{"env":{"MODE":"slow"}}';
+  seed(dir, text);
+  const results = await run(dir, [
+    set(['env'], { MODE: 'fast' }),
+    set(['x'], 1, { path: '~/.other.json' }),
+    set(['env', 'MODE'], 'fast'),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed', 'failed']);
+  expect(readFileSync(settingsFile(dir), 'utf8')).toBe(text);
+  expect(results[0]?.detail).toContain(
+    'env and env.MODE, which lies inside it, are both set in one batch',
+  );
+});
+
+test('equal as data tells dates apart, from each other and from an empty table', () => {
+  expect(sameValue(new Date(0), new Date(0))).toBe(true);
+  expect(sameValue(new Date(0), new Date(1e12))).toBe(false);
+  expect(sameValue(new Date(0), {})).toBe(false);
+  expect(sameValue({ b: 1, a: [1, { c: undefined }] }, { a: [1, {}], b: 1 })).toBe(true);
+  expect(sameValue(undefined, null)).toBe(true);
+});

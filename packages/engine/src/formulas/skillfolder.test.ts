@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,6 +14,7 @@ import { join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
+import type { Executor } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
@@ -213,4 +215,116 @@ test('absent: a symbolic link, even to a marked folder, is an unknown shape', as
   const [result] = await run(dir, [remove('foo')]);
   expect(result?.status).toBe('failed');
   expect(existsSync(join(dir, '.codex/skills/foo/SKILL.md'))).toBe(true);
+});
+
+test('absent: a symbolic link that leads outside every skills folder is an unknown shape too', async () => {
+  const dir = home();
+  folder(join(dir, 'workspace/foo'), { 'SKILL.md': 'mine' }, true);
+  mkdirSync(join(dir, '.claude/skills'), { recursive: true });
+  symlinkSync(join(dir, 'workspace/foo'), join(dir, '.claude/skills/foo'));
+  const [result] = await run(dir, [remove('foo')]);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('skills.folder does not know this shape');
+  expect(lstatSync(join(dir, '.claude/skills/foo')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'workspace/foo/SKILL.md'), 'utf8')).toBe('mine');
+  expect(backups(dir)).toBe(false);
+});
+
+test('the folder must be the named skill in a harness skills folder', () => {
+  const files = { 'SKILL.md': b64('x') };
+  for (const dir of [
+    '~/.ssh',
+    '~/.claude/skills',
+    '~/Documents/foo',
+    '~/.claude/skills/bar',
+    '~/.claude/skills/foo/inner',
+    '~/.agents/skills/foo',
+  ]) {
+    expect(
+      () => operation(skillsFolder, { state: 'present', dir, name: 'foo', files }),
+      dir,
+    ).toThrow();
+    expect(() => operation(skillsFolder, { state: 'absent', dir, name: 'foo' }), dir).toThrow();
+  }
+  for (const root of ['~/.claude/skills', '~/.codex/skills', '~/.config/opencode/skills']) {
+    expect(operation(skillsFolder, { state: 'absent', dir: `${root}/foo`, name: 'foo' }).id).toBe(
+      `skills.folder:${root}/foo`,
+    );
+  }
+});
+
+test('a run handed a whole skills folder as the skill fails it, with every skill in it intact', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/other'), { 'SKILL.md': 'another skill' }, false);
+  const op: Operation = {
+    id: 'skills.folder:~/.claude/skills',
+    formula: skillsFolder.name,
+    inputs: {
+      state: 'present',
+      dir: '~/.claude/skills',
+      name: 'foo',
+      files: { 'SKILL.md': b64('x') },
+    },
+    requires: [],
+  };
+  const [result] = await run(dir, [op]);
+  expect(result?.status).toBe('failed');
+  expect(readFileSync(join(dir, '.claude/skills/other/SKILL.md'), 'utf8')).toBe('another skill');
+});
+
+test('a file named like the handspike marker is rejected, since the folder would never verify', () => {
+  expect(() => install('foo', { 'SKILL.md': 'x', [SKILL_MARKER]: 'y' })).toThrow();
+});
+
+test('a write that fails leaves the old folder whole and no staging folder beside it', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'old' }, true);
+  const base = scriptedExecutor(dir);
+  let writes = 0;
+  const executor: Executor = {
+    ...base,
+    writeFile: async (path, content, mode) => {
+      writes += 1;
+      if (writes === 2) {
+        throw new Error('disk full');
+      }
+      return base.writeFile(path, content, mode);
+    },
+  };
+  const [result] = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [install('foo', { 'SKILL.md': 'new', 'b.md': 'b' })],
+  );
+  expect(result?.status).toBe('failed');
+  expect(readFileSync(join(dir, '.claude/skills/foo/SKILL.md'), 'utf8')).toBe('old');
+  expect(readdirSync(join(dir, '.claude/skills'))).toEqual(['foo']);
+});
+
+test('a harness skills folder that is a link to another skills folder is an unknown shape under its own id', async () => {
+  for (const target of ['.claude/skills', '.agents/skills']) {
+    const dir = home();
+    mkdirSync(join(dir, target), { recursive: true });
+    mkdirSync(join(dir, '.codex'));
+    symlinkSync(join(dir, target), join(dir, '.codex/skills'));
+    folder(join(dir, target, 'foo'), { 'SKILL.md': 'old' }, true);
+    const results = [
+      ...(await run(dir, [
+        install('foo', { 'SKILL.md': 'claude only' }),
+        remove('foo', '~/.codex/skills'),
+      ])),
+      ...(await run(dir, [install('foo', { 'SKILL.md': 'codex' }, '~/.codex/skills')])),
+    ];
+    expect(
+      results.map((r) => r.status),
+      target,
+    ).toEqual(['completed', 'failed', 'failed']);
+    expect(results[1]?.detail, target).toContain('skills.folder does not know this shape');
+    expect(existsSync(join(dir, target, 'foo/SKILL.md')), target).toBe(true);
+  }
 });

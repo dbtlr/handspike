@@ -4,9 +4,11 @@ import { hqOperation } from './bridge.js';
 import { filesFile } from './files.js';
 import { gitConfig } from './git.js';
 import { handspikeBinary } from './handspike.js';
+import { harnessEntry } from './harness.js';
 import { installerTool } from './installer.js';
 import { miseDirTools, miseTrust } from './mise-dir.js';
 import { miseTool } from './mise.js';
+import { settingsKey } from './settings.js';
 import { skillsFormulas } from './skills.js';
 import { t3Project } from './t3.js';
 import { workspaceClone } from './workspace.js';
@@ -20,10 +22,12 @@ export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
     filesFile,
     gitConfig,
     handspikeBinary,
+    harnessEntry,
     installerTool,
     miseTool,
     miseTrust,
     miseDirTools,
+    settingsKey,
     ...skillsFormulas,
     t3Project,
     workspaceClone,

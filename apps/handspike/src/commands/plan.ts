@@ -6,7 +6,8 @@ import { oneOf } from '@loomcli/validators';
 
 import { planHost } from '../actions/plan.js';
 
-export type PlanRow = Omit<Change, 'file'>;
+/** A change as plan shows it: without its file's text or its operation, whose inputs can hold a declared secret. */
+export type PlanRow = Omit<Change, 'file' | 'op'>;
 
 export const planCommand = new Command('plan', {
   description: 'Show what apply would change on a host. Changes nothing.',

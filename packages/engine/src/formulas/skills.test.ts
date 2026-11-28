@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
@@ -22,18 +23,11 @@ import { runOperations } from '../formula/run.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
 import { builtInFormulas } from './index.js';
-import { cliLabel } from './skilldirs.js';
+import { clearedByRemoval, cliLabel } from './skilldirs.js';
 import { skillsFolder } from './skillfolder.js';
 import { skillsCliSkill, skillsLatest, sourceKey } from './skills.js';
 
 const home = () => realpathSync(mkdtempSync(join(tmpdir(), 'handspike-skills-')));
-
-/** Where the skills CLI links each non-universal agent to its one copy; the others read `~/.agents/skills`. */
-const linked: Record<string, string> = {
-  'claude-code': '.claude/skills',
-  grok: '.grok/skills',
-  antigravity: '.gemini/config/skills',
-};
 
 /** True when something, even a link that leads nowhere, is at the path. */
 const there = (path: string) => {
@@ -48,35 +42,135 @@ const there = (path: string) => {
 const ansi = (text: string) => `\u001B[38;5;102m${text}\u001B[0m`;
 
 /**
- * A scripted skills CLI after the real one (vercel-labs/skills 1.9.0): `skills list -g --json`
- * prints an array with each skill's agents by display name; `skills check -g` prints `↑ name has an
- * update` for each outdated skill and exits 1; `add` writes the one copy in `~/.agents/skills` and
- * links the agents that do not read it; `remove` deletes the copy and every link. It acts on real
- * folders under `dir`, and records the environment each run got.
+ * Part of the skills CLI's agent table (vercel-labs/skills 1.9.0), home-relative: the name `list`
+ * gives each agent, its global skills folder, whether it reads the shared copy instead of a link
+ * in that folder, whether its project skills folder is the shared `.agents/skills`, which decides
+ * whether an add copies or links, and the folder whose presence makes the CLI find it installed.
+ * Cursor and Gemini CLI are agents no adapter holds; the CLI finds Gemini CLI wherever `~/.gemini`
+ * is.
  */
-function cli(dir: string) {
-  const entries = new Map<string, { source: string | null; agents: Set<string> }>();
+const table: Record<
+  string,
+  { label: string; dir: string; shared: boolean; universal: boolean; detect: string }
+> = {
+  'claude-code': {
+    label: 'Claude Code',
+    dir: '.claude/skills',
+    shared: false,
+    universal: false,
+    detect: '.claude',
+  },
+  codex: { label: 'Codex', dir: '.agents/skills', shared: true, universal: true, detect: '.codex' },
+  opencode: {
+    label: 'OpenCode',
+    dir: '.config/opencode/skills',
+    shared: true,
+    universal: true,
+    detect: '.config/opencode',
+  },
+  grok: {
+    label: 'Grok Build',
+    dir: '.grok/skills',
+    shared: false,
+    universal: false,
+    detect: '.grok',
+  },
+  antigravity: {
+    label: 'Antigravity',
+    dir: '.gemini/config/skills',
+    shared: false,
+    universal: true,
+    detect: '.gemini/antigravity',
+  },
+  cursor: {
+    label: 'Cursor',
+    dir: '.cursor/skills',
+    shared: true,
+    universal: true,
+    detect: '.cursor',
+  },
+  'gemini-cli': {
+    label: 'Gemini CLI',
+    dir: '.gemini/skills',
+    shared: true,
+    universal: true,
+    detect: '.gemini',
+  },
+};
+
+/**
+ * A scripted skills CLI after the real one (1.9.0), acting on real folders under `dir`, where the
+ * agents in `installed` are found installed. `list -g --json` names an agent for a skill when the
+ * CLI finds it installed and its folder for the skill exists beside the shared copy, or when its
+ * own global folder holds a folder of that name with a `SKILL.md`, whatever else is in it.
+ * `check -g` prints `↑ name has an update` for each outdated skill and exits 1. `add` copies when
+ * the agents it names share one project skills folder, as any one agent does: it writes a real
+ * folder where each agent reads, the shared folder for one that reads it and the agent's global
+ * folder otherwise, with no shared copy for an agent that does not read it. Otherwise it writes the
+ * shared copy and links the agents that do not read it. It removes whatever is at a folder before
+ * writing it, and leaves a link that already leads to the shared copy. `remove <name> -g`
+ * deletes the skill's entry in the global folder of every agent `-a` names, or of every agent in
+ * its table without `-a`, then the shared copy and the lock entry, unless an agent it finds
+ * installed and was not named still has the skill. It records each path it deleted.
+ */
+function cli(dir: string, installed = ['claude-code', 'codex', 'opencode', 'grok']) {
+  for (const agent of installed) {
+    mkdirSync(join(dir, table[agent]!.detect), { recursive: true });
+  }
+  const lock = new Map<string, string | null>();
   const outdated = new Set<string>();
   const envs: (Record<string, string> | undefined)[] = [];
   const updates: string[][] = [];
+  const removed: string[] = [];
   const ok = (stdout = '', code = 0): RunResult => ({ code, stdout, stderr: '' });
   const canonical = (name: string) => join(dir, '.agents/skills', name);
+  const detected = (agent: string) => existsSync(join(dir, table[agent]!.detect));
+  const installDir = (agent: string) =>
+    join(dir, table[agent]!.shared ? '.agents/skills' : table[agent]!.dir);
+  const hasSkill = (path: string) => existsSync(join(path, 'SKILL.md'));
+  const names = (path: string) => (existsSync(path) ? readdirSync(path) : []);
 
   function install(name: string, source: string | null, agents: string[]) {
-    mkdirSync(canonical(name), { recursive: true });
-    writeFileSync(join(canonical(name), 'SKILL.md'), `skill ${name}\n`);
-    const entry = entries.get(name) ?? { source, agents: new Set<string>() };
-    entry.source = source;
-    for (const agent of agents) {
-      entry.agents.add(cliLabel(agent)!);
-      const where = linked[agent];
-      if (where !== undefined) {
-        mkdirSync(join(dir, where), { recursive: true });
-        rmSync(join(dir, where, name), { recursive: true, force: true });
-        symlinkSync(canonical(name), join(dir, where, name));
+    const write = (path: string) => {
+      rmSync(path, { recursive: true, force: true });
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, 'SKILL.md'), `skill ${name}\n`);
+    };
+    lock.set(name, source);
+    const projectDirs = new Set(
+      agents.map((a) => (table[a]!.universal ? '.agents/skills' : table[a]!.dir)),
+    );
+    if (projectDirs.size <= 1) {
+      for (const agent of new Set(agents.map((a) => join(installDir(a), name)))) {
+        write(agent);
       }
+      return;
     }
-    entries.set(name, entry);
+    write(canonical(name));
+    for (const agent of agents.filter((a) => !table[a]!.shared)) {
+      const where = join(dir, table[agent]!.dir, name);
+      if (there(where) && existsSync(where) && realpathSync(where) === canonical(name)) {
+        continue;
+      }
+      rmSync(where, { recursive: true, force: true });
+      mkdirSync(dirname(where), { recursive: true });
+      symlinkSync(relative(dirname(where), canonical(name)), where);
+    }
+  }
+
+  function listed(name: string): string[] {
+    return Object.keys(table)
+      .filter((agent) => {
+        const own = join(dir, table[agent]!.dir);
+        const scanned = (detected(agent) || existsSync(own)) && own !== join(dir, '.agents/skills');
+        return (
+          (hasSkill(canonical(name)) &&
+            detected(agent) &&
+            existsSync(join(installDir(agent), name))) ||
+          (scanned && hasSkill(join(own, name)))
+        );
+      })
+      .map((agent) => table[agent]!.label);
   }
 
   /** What `output` makes the next `skills check -g` print, with its exit code. */
@@ -89,38 +183,50 @@ function cli(dir: string) {
     }
     envs.push(options?.env);
     if (command === 'list') {
+      const found = new Set([
+        ...names(join(dir, '.agents/skills')).filter((n) => hasSkill(canonical(n))),
+        ...Object.values(table).flatMap((a) =>
+          names(join(dir, a.dir)).filter((n) => hasSkill(join(dir, a.dir, n))),
+        ),
+      ]);
+      const skillsFound = [...found].map((name) => ({
+        name,
+        agents: listed(name),
+        source: lock.get(name) ?? null,
+      }));
+      const missing = [...lock]
+        .filter(([name]) => !found.has(name))
+        .map(([name, source]) => ({ name, agents: [], source }));
       return ok(
         JSON.stringify(
-          [...entries].map(([name, e]) => ({
-            name,
-            path: canonical(name),
+          [...skillsFound, ...missing].map((s) => ({
+            ...s,
+            path: null,
             scope: 'global',
-            agents: [...e.agents],
-            source: e.source,
             sourceUrl: null,
-            sourceType: e.source === null ? null : 'github',
+            sourceType: s.source === null ? null : 'github',
             renamedFrom: null,
-            status: e.source === null ? 'untracked' : 'tracked',
+            status: s.source === null ? 'untracked' : 'tracked',
           })),
         ),
       );
     }
     if (command === 'check') {
-      const names = [...outdated];
+      const outdatedNames = [...outdated];
       if (checkOutput !== undefined) {
-        return checkOutput(names);
+        return checkOutput(outdatedNames);
       }
-      return names.length === 0
+      return outdatedNames.length === 0
         ? ok(`Checking for skill updates…\n\n${ansi('✓ All global skills are up to date')}\n\n`)
         : ok(
-            `Checking for skill updates…\n\n${names.map((n) => ansi(`↑ ${n} has an update`)).join('\n')}\n\n${ansi(`${names.length} skill(s) can be updated; run npx skills update to install`)}\n\n`,
+            `Checking for skill updates…\n\n${outdatedNames.map((n) => ansi(`↑ ${n} has an update`)).join('\n')}\n\n${ansi(`${outdatedNames.length} skill(s) can be updated; run npx skills update to install`)}\n\n`,
             1,
           );
     }
     if (command === 'update') {
-      const names = rest.filter((a) => !a.startsWith('-'));
-      updates.push(names);
-      for (const name of names) {
+      const updated = rest.filter((a) => !a.startsWith('-'));
+      updates.push(updated);
+      for (const name of updated) {
         outdated.delete(name);
       }
       return ok();
@@ -134,11 +240,31 @@ function cli(dir: string) {
     }
     if (command === 'remove') {
       const name = rest[0]!;
-      rmSync(canonical(name), { recursive: true, force: true });
-      for (const where of Object.values(linked)) {
-        rmSync(join(dir, where, name), { recursive: true, force: true });
+      const named = rest.flatMap((f, i) => (rest[i - 1] === '-a' ? [f] : []));
+      const targets = named.length > 0 ? named : Object.keys(table);
+      const clear = (path: string) => {
+        if (there(path)) {
+          removed.push(path);
+          rmSync(path, { recursive: true, force: true });
+        }
+      };
+      for (const agent of targets) {
+        for (const path of new Set([
+          join(installDir(agent), name),
+          join(dir, table[agent]!.dir, name),
+        ])) {
+          if (path !== canonical(name)) {
+            clear(path);
+          }
+        }
       }
-      entries.delete(name);
+      const stillUsed = Object.keys(table)
+        .filter((a) => detected(a) && !targets.includes(a))
+        .some((a) => there(join(installDir(a), name)));
+      if (!stillUsed) {
+        clear(canonical(name));
+        lock.delete(name);
+      }
       return ok();
     }
     return { code: 1, stdout: '', stderr: `skills: unknown command ${command}` };
@@ -150,7 +276,8 @@ function cli(dir: string) {
     outdated,
     envs,
     updates,
-    entries,
+    lock,
+    removed,
     printOnCheck(output: (names: string[]) => RunResult) {
       checkOutput = output;
     },
@@ -159,8 +286,21 @@ function cli(dir: string) {
 
 type Cli = ReturnType<typeof cli>;
 
-function run(dir: string, skills: Cli | null, ops: Operation[]) {
-  const executor = scriptedExecutor(dir, skills === null ? {} : { mise: skills.program });
+/** A scripted `printenv` over the given variables: exit 0 with the value, or 1 when it is unset. */
+const printenv =
+  (env: Record<string, string> = {}) =>
+  (args: readonly string[]): RunResult => {
+    const value = env[args[0] ?? ''];
+    return value === undefined
+      ? { code: 1, stdout: '', stderr: '' }
+      : { code: 0, stdout: `${value}\n`, stderr: '' };
+  };
+
+function run(dir: string, skills: Cli | null, ops: Operation[], env: Record<string, string> = {}) {
+  const executor = scriptedExecutor(dir, {
+    printenv: printenv(env),
+    ...(skills === null ? {} : { mise: skills.program }),
+  });
   return {
     executor,
     results: runOperations(
@@ -185,6 +325,8 @@ const latest = (...skills: string[]) => operation(skillsLatest, { skills });
 const skillCalls = (calls: string[][]) =>
   calls.filter(([, tool]) => tool === 'exec').map((c) => c.slice(5).join(' '));
 
+const removal = 'remove foo -g -a claude-code -a codex -a opencode -a grok -a antigravity -y';
+
 test('skills.cli-skill is a user formula named for the skill', () => {
   const op = add('foo', ['claude-code']);
   expect(op.id).toBe('skills.cli-skill:foo');
@@ -193,15 +335,44 @@ test('skills.cli-skill is a user formula named for the skill', () => {
   expect(skillsCliSkill.describe(op.inputs as never)).toBe(
     'skills add owner/repo --skill foo -g -a claude-code',
   );
-  expect(skillsCliSkill.describe(drop('foo').inputs as never)).toBe('skills remove foo -g');
+  expect(skillsCliSkill.describe(drop('foo').inputs as never)).toBe(
+    'skills remove foo -g -a claude-code -a codex -a opencode -a grok -a antigravity',
+  );
   expect(() => add('../foo', ['codex'])).toThrow();
   expect(() => add('foo', [])).toThrow();
+});
+
+test('a CLI skill name the CLI would write differently is rejected, since its folders would never match', () => {
+  for (const skill of ['Foo', 'foo-', 'foo.', 'a--b', 'a b', '-foo', '.foo', 'x'.repeat(256)]) {
+    expect(() => add(skill, ['codex']), skill).toThrow();
+    expect(() => drop(skill), skill).toThrow();
+    expect(() => latest(skill), skill).toThrow();
+  }
+  for (const skill of ['foo', 'foo-bar', 'foo.bar', 'foo_bar', '9lives']) {
+    expect(() => add(skill, ['codex']), skill).not.toThrow();
+  }
+});
+
+test('a source that begins with a dash is rejected, so it never reaches the CLI as a flag', () => {
+  for (const source of ['--full-depth', '-a']) {
+    expect(() => add('foo', ['codex'], source), source).toThrow();
+  }
 });
 
 test('every harness adapter has a name the skills CLI lists it under', () => {
   for (const adapter of adapters) {
     expect(cliLabel(adapter.skillsAgent), adapter.name).toBeTypeOf('string');
   }
+});
+
+test('a removal clears the global folder the skills CLI gives each adapter, and never ~/.codex/skills', () => {
+  expect(clearedByRemoval).toEqual([
+    '~/.agents/skills',
+    '~/.claude/skills',
+    '~/.config/opencode/skills',
+    '~/.grok/skills',
+    '~/.gemini/config/skills',
+  ]);
 });
 
 test('a source is the same however it is spelled', () => {
@@ -227,6 +398,7 @@ test('present: the CLI runs with telemetry off when it changes something', async
   const skills = cli(dir);
   const program = skills.program;
   const executor = scriptedExecutor(dir, {
+    printenv: printenv(),
     mise: (args, options) => {
       seen.push(options?.env);
       return program(args, options);
@@ -259,11 +431,22 @@ test('present: a skill installed from the same source for every agent holds, wha
   expect(skillCalls(executor.calls).filter((c) => c.startsWith('add'))).toEqual([]);
 });
 
+test('present: a real folder whose files are the shared copy is the CLI copy, as when the CLI could not link', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'owner/repo', ['claude-code', 'grok']);
+  rmSync(join(dir, '.claude/skills/foo'));
+  mkdirSync(join(dir, '.claude/skills/foo'));
+  writeFileSync(join(dir, '.claude/skills/foo/SKILL.md'), 'skill foo\n');
+  const [result] = await run(dir, skills, [add('foo', ['claude-code', 'grok'])]).results;
+  expect(result).toMatchObject({ status: 'completed', detail: 'already holds' });
+});
+
 test('present: the lock naming the source is not enough, since an agent whose folder lacks the skill is missing it', async () => {
   const dir = home();
   const skills = cli(dir);
   skills.install('foo', 'owner/repo', ['claude-code', 'grok']);
-  // The lock and the list still name Claude Code, but its folder is gone.
+  // The lock still names the source, but Claude Code's link is gone.
   rmSync(join(dir, '.claude/skills/foo'));
   const { executor, results } = run(dir, skills, [add('foo', ['claude-code', 'grok'])]);
   expect((await results)[0]?.status).toBe('completed');
@@ -273,33 +456,281 @@ test('present: the lock naming the source is not enough, since an agent whose fo
   expect(existsSync(join(dir, '.claude/skills/foo/SKILL.md'))).toBe(true);
 });
 
-test('present: an agent the CLI does not list the skill for is missing it, though its folder exists', async () => {
-  const dir = home();
-  const skills = cli(dir);
-  skills.install('foo', 'owner/repo', ['codex']);
-  // A folder of someone else's in Grok's skills folder is not the CLI's copy.
-  mkdirSync(join(dir, '.grok/skills/foo'), { recursive: true });
-  const { executor, results } = run(dir, skills, [add('foo', ['codex', 'grok'])]);
-  expect((await results)[0]?.status).toBe('completed');
-  expect(skillCalls(executor.calls).filter((c) => c.startsWith('add'))).toEqual([
-    'add owner/repo --skill foo -g -a grok -y',
-  ]);
+test('present: a folder of the name in a harness skills folder that is not the CLI copy is an unknown shape, left whole', async () => {
+  for (const [agent, where] of [
+    ['claude-code', '.claude/skills'],
+    ['codex', '.codex/skills'],
+    ['grok', '.grok/skills'],
+  ] as const) {
+    const dir = home();
+    const skills = cli(dir);
+    skills.install('foo', 'owner/repo', ['codex']);
+    // Someone's own skill of the same name, which the CLI lists for the agent all the same.
+    mkdirSync(join(dir, where, 'foo'), { recursive: true });
+    writeFileSync(join(dir, where, 'foo/SKILL.md'), 'mine');
+    const { executor, results } = run(dir, skills, [add('foo', [agent], 'other/repo')]);
+    const [result] = await results;
+    expect(result?.status, where).toBe('failed');
+    expect(result?.detail, where).toContain('skills.cli-skill does not know this shape');
+    expect(result?.detail, where).toContain(`${where}/foo`);
+    expect(
+      skillCalls(executor.calls).filter((c) => c.startsWith('add')),
+      where,
+    ).toEqual([]);
+    expect(readFileSync(join(dir, where, 'foo/SKILL.md'), 'utf8'), where).toBe('mine');
+  }
 });
 
-test('present: a skill from another source, or from none, is added again for every agent', async () => {
+test('present: a skill from another source is added again for every agent', async () => {
   const dir = home();
   const skills = cli(dir);
   skills.install('foo', 'other/repo', ['claude-code', 'codex']);
-  skills.install('bar', null, ['claude-code', 'codex']);
-  const { executor, results } = run(dir, skills, [
-    add('foo', ['claude-code', 'codex']),
-    add('bar', ['claude-code', 'codex']),
-  ]);
-  expect((await results).map((r) => r.status)).toEqual(['completed', 'completed']);
+  const { executor, results } = run(dir, skills, [add('foo', ['claude-code', 'codex'])]);
+  expect((await results).map((r) => r.status)).toEqual(['completed']);
   expect(skillCalls(executor.calls).filter((c) => c.startsWith('add'))).toEqual([
     'add owner/repo --skill foo -g -a claude-code -a codex -y',
-    'add owner/repo --skill bar -g -a claude-code -a codex -y',
   ]);
+});
+
+/** A folder of the name a person made in `where`, with a file of their own beside its SKILL.md. */
+const ownFolder = (dir: string, where: string) => {
+  mkdirSync(join(dir, where, 'foo'), { recursive: true });
+  writeFileSync(join(dir, where, 'foo/SKILL.md'), 'mine');
+  writeFileSync(join(dir, where, 'foo/notes.txt'), 'precious');
+};
+
+test('a folder at the shared path that the CLI lock does not track is an unknown shape, left whole, whichever agents are declared', async () => {
+  for (const agents of [
+    ['codex'],
+    ['opencode'],
+    ['claude-code'],
+    ['grok'],
+    ['claude-code', 'codex'],
+  ]) {
+    for (const [state, op] of [
+      ['present', add('foo', agents)],
+      ['absent', drop('foo')],
+    ] as const) {
+      const dir = home();
+      const skills = cli(dir);
+      // The CLI lists it, as it lists any folder there with a SKILL.md, but with no source.
+      ownFolder(dir, '.agents/skills');
+      const { executor, results } = run(dir, skills, [op]);
+      const [result] = await results;
+      const label = `${agents.join('+')} ${state}`;
+      expect(result?.status, label).toBe('failed');
+      expect(result?.detail, label).toContain('skills.cli-skill does not know this shape');
+      expect(result?.detail, label).toContain('~/.agents/skills/foo');
+      expect(
+        skillCalls(executor.calls).filter((c) => /^(add|remove)/.test(c)),
+        label,
+      ).toEqual([]);
+      expect(readFileSync(join(dir, '.agents/skills/foo/notes.txt'), 'utf8'), label).toBe(
+        'precious',
+      );
+    }
+  }
+});
+
+test('present: a shared copy a person edited is backed up before a change of source replaces it', async () => {
+  for (const agents of [['codex'], ['claude-code', 'grok'], ['claude-code', 'codex']]) {
+    const dir = home();
+    const skills = cli(dir);
+    skills.install('foo', 'other/repo', agents);
+    writeFileSync(join(dir, '.agents/skills/foo/notes.txt'), 'edited by a person');
+    const [result] = await run(dir, skills, [add('foo', agents)]).results;
+    const label = agents.join('+');
+    expect(result?.status, label).toBe('completed');
+    expect(skills.lock.get('foo'), label).toBe('owner/repo');
+    expect(there(join(dir, '.agents/skills/foo/notes.txt')), label).toBe(false);
+    expect(
+      readFileSync(join(dir, 'backups/home/.agents/skills/foo/notes.txt'), 'utf8'),
+      label,
+    ).toBe('edited by a person');
+  }
+});
+
+test('present: every folder an add can replace is backed up first, the shared one and each declared agent', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'other/repo', ['claude-code', 'grok']);
+  const [result] = await run(dir, skills, [add('foo', ['claude-code', 'grok'])]).results;
+  expect(result?.status).toBe('completed');
+  expect(lstatSync(join(dir, 'backups/home/.agents/skills/foo')).isDirectory()).toBe(true);
+  for (const where of ['.claude/skills/foo', '.grok/skills/foo']) {
+    expect(lstatSync(join(dir, 'backups/home', where)).isSymbolicLink(), where).toBe(true);
+  }
+});
+
+/**
+ * Each set of agents the CLI installs for, and where it puts the skill. One agent, or agents that
+ * share one project skills folder, get a copy with no link; agents with different folders get the
+ * shared copy and links.
+ */
+const placements: [agents: string[], folders: string[]][] = [
+  [['claude-code'], ['.claude/skills/foo']],
+  [['grok'], ['.grok/skills/foo']],
+  [['antigravity'], ['.gemini/config/skills/foo']],
+  [['codex'], ['.agents/skills/foo']],
+  [['opencode'], ['.agents/skills/foo']],
+  [
+    ['claude-code', 'grok'],
+    ['.agents/skills/foo', '.claude/skills/foo', '.grok/skills/foo'],
+  ],
+  [
+    ['claude-code', 'codex'],
+    ['.agents/skills/foo', '.claude/skills/foo'],
+  ],
+  [
+    ['claude-code', 'antigravity'],
+    ['.agents/skills/foo', '.claude/skills/foo', '.gemini/config/skills/foo'],
+  ],
+  // Antigravity's project folder is the shared one, so these copy, and Antigravity's is a real folder.
+  [
+    ['codex', 'antigravity'],
+    ['.agents/skills/foo', '.gemini/config/skills/foo'],
+  ],
+  [['codex', 'opencode'], ['.agents/skills/foo']],
+];
+
+test('a skill the CLI installs for each set of agents verifies, holds on a second run, and is removed with a backup', async () => {
+  for (const [agents, folders] of placements) {
+    const label = agents.join('+');
+    const dir = home();
+    const skills = cli(dir, ['claude-code', 'codex', 'opencode', 'grok']);
+    const first = run(dir, skills, [add('foo', agents)]);
+    expect((await first.results)[0], label).toMatchObject({
+      status: 'completed',
+      detail: 'skills add',
+    });
+    const all = ['.agents/skills/foo', ...placements.flatMap(([, f]) => f)];
+    expect([...new Set(all)].filter((f) => there(join(dir, f))).toSorted(), label).toEqual(
+      folders.toSorted(),
+    );
+
+    const second = run(dir, skills, [add('foo', agents)]);
+    expect((await second.results)[0], label).toMatchObject({
+      status: 'completed',
+      detail: 'already holds',
+    });
+    expect(
+      skillCalls(second.executor.calls).filter((c) => c.startsWith('add')),
+      label,
+    ).toEqual([]);
+
+    const removed = run(dir, skills, [drop('foo')]);
+    if (agents.includes('antigravity') && folders.includes('.agents/skills/foo')) {
+      // With a shared copy and ~/.gemini in place the CLI also lists the skill for Gemini CLI,
+      // which handspike does not know, so the removal stops untouched.
+      expect((await removed.results)[0]?.detail, label).toContain('Gemini CLI');
+      expect(skills.removed, label).toEqual([]);
+      continue;
+    }
+    expect((await removed.results)[0], label).toMatchObject({
+      status: 'completed',
+      detail: 'skills remove',
+    });
+    expect(skills.removed.length, label).toBeGreaterThan(0);
+    for (const path of skills.removed) {
+      expect(there(path), path).toBe(false);
+      expect(there(join(dir, 'backups/home', path.slice(dir.length + 1))), path).toBe(true);
+    }
+    expect(
+      folders.filter((f) => there(join(dir, f))),
+      label,
+    ).toEqual([]);
+    const again = run(dir, skills, [drop('foo')]);
+    expect((await again.results)[0], label).toMatchObject({
+      status: 'completed',
+      detail: 'already holds',
+    });
+  }
+});
+
+test('a real folder in a harness folder, with no shared copy, is the CLI copy only when the lock tracks the skill', async () => {
+  for (const [agent, where] of [
+    ['claude-code', '.claude/skills'],
+    ['grok', '.grok/skills'],
+    ['antigravity', '.gemini/config/skills'],
+  ] as const) {
+    for (const [state, op] of [
+      ['present', add('foo', [agent])],
+      ['absent', drop('foo')],
+    ] as const) {
+      const dir = home();
+      const skills = cli(dir, ['claude-code', 'grok', 'antigravity']);
+      // The CLI lists it for the agent, untracked: a person made it.
+      ownFolder(dir, where);
+      const { executor, results } = run(dir, skills, [op]);
+      const [result] = await results;
+      const label = `${where} ${state}`;
+      expect(result?.status, label).toBe('failed');
+      expect(result?.detail, label).toContain(`~/${where}/foo`);
+      expect(
+        skillCalls(executor.calls).filter((c) => /^(add|remove)/.test(c)),
+        label,
+      ).toEqual([]);
+      expect(readFileSync(join(dir, where, 'foo/notes.txt'), 'utf8'), label).toBe('precious');
+    }
+  }
+});
+
+test('present: a lone copy the lock tracks from another source is backed up, then replaced from the declared one', async () => {
+  for (const agent of ['claude-code', 'grok', 'antigravity']) {
+    const dir = home();
+    const skills = cli(dir);
+    skills.install('foo', 'other/repo', [agent]);
+    const where =
+      agent === 'claude-code' ? '.claude' : agent === 'grok' ? '.grok' : '.gemini/config';
+    writeFileSync(join(dir, where, 'skills/foo/notes.txt'), 'edited by a person');
+    const first = run(dir, skills, [add('foo', [agent])]);
+    expect(
+      (await first.results).map((r) => r.status),
+      agent,
+    ).toEqual(['completed']);
+    expect(skills.lock.get('foo'), agent).toBe('owner/repo');
+    expect(
+      readFileSync(join(dir, 'backups/home', where, 'skills/foo/notes.txt'), 'utf8'),
+      agent,
+    ).toBe('edited by a person');
+    const again = run(dir, skills, [add('foo', [agent])]);
+    expect(
+      (await again.results).map((r) => r.detail),
+      agent,
+    ).toEqual(['already holds']);
+  }
+});
+
+test('a marked folder, or a link that leads elsewhere, in a harness folder with no shared copy is not a lone copy', async () => {
+  const marked = (dir: string) => {
+    mkdirSync(join(dir, '.claude/skills/foo'), { recursive: true });
+    writeFileSync(join(dir, '.claude/skills/foo/SKILL.md'), 'skill foo\n');
+    writeFileSync(join(dir, '.claude/skills/foo', SKILL_MARKER), 'marker');
+  };
+  const elsewhere = (dir: string) => {
+    mkdirSync(join(dir, 'workspace/foo'), { recursive: true });
+    writeFileSync(join(dir, 'workspace/foo/SKILL.md'), 'skill foo\n');
+    mkdirSync(join(dir, '.claude/skills'), { recursive: true });
+    symlinkSync(join(dir, 'workspace/foo'), join(dir, '.claude/skills/foo'));
+  };
+  for (const [name, make] of [
+    ['marked', marked],
+    ['elsewhere', elsewhere],
+  ] as const) {
+    const dir = home();
+    const skills = cli(dir);
+    skills.lock.set('foo', 'owner/repo');
+    make(dir);
+    const { executor, results } = run(dir, skills, [add('foo', ['claude-code'])]);
+    const [result] = await results;
+    expect(result?.status, name).toBe('failed');
+    expect(result?.detail, name).toContain('~/.claude/skills/foo');
+    expect(
+      skillCalls(executor.calls).filter((c) => c.startsWith('add')),
+      name,
+    ).toEqual([]);
+    expect(existsSync(join(dir, '.claude/skills/foo/SKILL.md')), name).toBe(true);
+  }
 });
 
 test('present: an agent the formula does not know fails without running the CLI', async () => {
@@ -322,6 +753,7 @@ test('a list the formula cannot read is an unknown shape', async () => {
     const skills = cli(dir);
     const program = skills.program;
     const executor = scriptedExecutor(dir, {
+      printenv: printenv(),
       mise: (args, options) =>
         args.includes('list') ? { code, stdout, stderr: 'boom' } : program(args, options),
     });
@@ -357,37 +789,107 @@ test('the CLI missing fails the operation', async () => {
   expect(result).toMatchObject({ status: 'failed', detail: 'mise is not installed' });
 });
 
-test('absent: removing a CLI skill backs up and clears every agent folder of that name', async () => {
+test('absent: removing a CLI skill names every adapter agent, and saves every folder the CLI deletes first', async () => {
   const dir = home();
   const skills = cli(dir);
-  skills.install('foo', 'owner/repo', ['claude-code', 'codex', 'grok']);
+  skills.install('foo', 'owner/repo', ['claude-code', 'codex', 'opencode', 'grok']);
   const { executor, results } = run(dir, skills, [drop('foo')]);
   expect((await results)[0]?.status).toBe('completed');
-  expect(skillCalls(executor.calls)).toContain('remove foo -g -y');
-  for (const where of ['.agents/skills', '.claude/skills', '.grok/skills']) {
-    expect(existsSync(join(dir, where, 'foo')), where).toBe(false);
+  expect(skillCalls(executor.calls)).toContain(removal);
+  expect(skills.removed.length).toBeGreaterThan(0);
+  for (const path of skills.removed) {
+    expect(there(path), path).toBe(false);
+    expect(there(join(dir, 'backups/home', path.slice(dir.length + 1))), path).toBe(true);
   }
-  // Each folder was saved first: the shared copy, and the two links.
-  for (const where of ['.agents/skills', '.claude/skills', '.grok/skills']) {
-    expect(there(join(dir, 'backups/home', where, 'foo')), where).toBe(true);
-  }
+  expect(skills.lock.has('foo')).toBe(false);
 });
 
-test('absent: a folder in another harness skills folder that is not the CLI copy is an unknown shape', async () => {
+test('absent: a folder of the name under an agent handspike does not know is an unknown shape, and is left', async () => {
   const dir = home();
-  const skills = cli(dir);
-  skills.install('foo', 'owner/repo', ['claude-code']);
-  // The CLI never installed this one: no marker, and the CLI does not list it for Antigravity.
-  mkdirSync(join(dir, '.gemini/config/skills/foo'), { recursive: true });
-  writeFileSync(join(dir, '.gemini/config/skills/foo/SKILL.md'), 'mine');
+  const skills = cli(dir, ['claude-code', 'codex', 'cursor']);
+  skills.install('foo', 'owner/repo', ['claude-code', 'codex']);
+  mkdirSync(join(dir, '.cursor/skills/foo'), { recursive: true });
+  writeFileSync(join(dir, '.cursor/skills/foo/SKILL.md'), 'my own cursor skill');
   const { executor, results } = run(dir, skills, [drop('foo')]);
   const [result] = await results;
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('skills.cli-skill does not know this shape');
-  expect(result?.detail).toContain('.gemini/config/skills/foo');
+  expect(result?.detail).toContain('Cursor');
   expect(skillCalls(executor.calls).filter((c) => c.startsWith('remove'))).toEqual([]);
-  expect(existsSync(join(dir, '.claude/skills/foo'))).toBe(true);
-  expect(existsSync(join(dir, 'backups'))).toBe(false);
+  expect(readFileSync(join(dir, '.cursor/skills/foo/SKILL.md'), 'utf8')).toBe(
+    'my own cursor skill',
+  );
+});
+
+test('absent: where Antigravity is installed the CLI also finds Gemini CLI, which handspike does not know', async () => {
+  const dir = home();
+  const skills = cli(dir, ['claude-code', 'antigravity']);
+  skills.install('foo', 'owner/repo', ['claude-code', 'antigravity']);
+  const { executor, results } = run(dir, skills, [drop('foo')]);
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('Gemini CLI');
+  expect(skillCalls(executor.calls).filter((c) => c.startsWith('remove'))).toEqual([]);
+  expect(existsSync(join(dir, '.agents/skills/foo/SKILL.md'))).toBe(true);
+});
+
+test('absent: a shared copy or lock entry the CLI keeps fails the operation, never reported absent', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'owner/repo', ['claude-code']);
+  const program = skills.program;
+  // The CLI keeps the shared copy when an agent it finds installed, and that the removal does not
+  // name, still has the skill; here it keeps it whatever happens.
+  const executor = scriptedExecutor(dir, {
+    printenv: printenv(),
+    mise: (args, options) =>
+      args.includes('remove') ? { code: 0, stdout: 'Done!', stderr: '' } : program(args, options),
+  });
+  const [result] = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [drop('foo')],
+  );
+  expect(result?.status).toBe('failed');
+});
+
+test('absent: a folder in a folder the removal clears that is not the CLI copy is an unknown shape', async () => {
+  for (const where of ['.claude/skills', '.grok/skills', '.config/opencode/skills']) {
+    const dir = home();
+    const skills = cli(dir);
+    skills.install('foo', 'owner/repo', ['codex']);
+    // The CLI never installed this one, though it lists it for the agent of that folder.
+    mkdirSync(join(dir, where, 'foo'), { recursive: true });
+    writeFileSync(join(dir, where, 'foo/SKILL.md'), 'mine');
+    const { executor, results } = run(dir, skills, [drop('foo')]);
+    const [result] = await results;
+    expect(result?.status, where).toBe('failed');
+    expect(result?.detail, where).toContain('skills.cli-skill does not know this shape');
+    expect(result?.detail, where).toContain(`${where}/foo`);
+    expect(
+      skillCalls(executor.calls).filter((c) => c.startsWith('remove')),
+      where,
+    ).toEqual([]);
+    expect(readFileSync(join(dir, where, 'foo/SKILL.md'), 'utf8'), where).toBe('mine');
+    expect(existsSync(join(dir, 'backups')), where).toBe(false);
+  }
+});
+
+test('absent: a real folder whose files are the shared copy is cleared with it', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'owner/repo', ['codex']);
+  mkdirSync(join(dir, '.grok/skills/foo'), { recursive: true });
+  writeFileSync(join(dir, '.grok/skills/foo/SKILL.md'), 'skill foo\n');
+  const [result] = await run(dir, skills, [drop('foo')]).results;
+  expect(result?.status).toBe('completed');
+  expect(there(join(dir, '.grok/skills/foo'))).toBe(false);
+  expect(there(join(dir, 'backups/home/.grok/skills/foo/SKILL.md'))).toBe(true);
 });
 
 test('absent: a link from an agent folder to somewhere else is an unknown shape', async () => {
@@ -402,15 +904,27 @@ test('absent: a link from an agent folder to somewhere else is an unknown shape'
   expect(existsSync(join(dir, 'workspace/foo'))).toBe(true);
 });
 
-test('absent: a folder handspike installed from agents/skills is saved, and does not block the removal', async () => {
+test('absent: a folder handspike installed is saved before the CLI clears it, and does not block the removal', async () => {
   const dir = home();
   const skills = cli(dir);
-  skills.install('foo', 'owner/repo', ['claude-code']);
-  mkdirSync(join(dir, '.codex/skills/foo'), { recursive: true });
-  writeFileSync(join(dir, '.codex/skills/foo', SKILL_MARKER), 'marker');
+  skills.install('foo', 'owner/repo', ['codex']);
+  mkdirSync(join(dir, '.claude/skills/foo'), { recursive: true });
+  writeFileSync(join(dir, '.claude/skills/foo', SKILL_MARKER), 'marker');
   const [result] = await run(dir, skills, [drop('foo')]).results;
   expect(result?.status).toBe('completed');
-  expect(existsSync(join(dir, 'backups/home/.codex/skills/foo', SKILL_MARKER))).toBe(true);
+  expect(existsSync(join(dir, 'backups/home/.claude/skills/foo', SKILL_MARKER))).toBe(true);
+});
+
+test('absent: the CLI never clears ~/.codex/skills, so the removal neither looks at nor saves it', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'owner/repo', ['claude-code', 'codex']);
+  mkdirSync(join(dir, '.codex/skills/foo'), { recursive: true });
+  writeFileSync(join(dir, '.codex/skills/foo/SKILL.md'), 'mine');
+  const [result] = await run(dir, skills, [drop('foo')]).results;
+  expect(result?.status).toBe('completed');
+  expect(readFileSync(join(dir, '.codex/skills/foo/SKILL.md'), 'utf8')).toBe('mine');
+  expect(there(join(dir, 'backups/home/.codex'))).toBe(false);
 });
 
 test('absent: a skill the CLI does not list, with no folder of its own, already holds', async () => {
@@ -489,6 +1003,11 @@ test('latest: output that cannot be read per skill is an unknown shape, and noth
     ['↑ foo has an update\n', 0],
     ['↑ foo has an update\n2 skill(s) can be updated; run npx skills update to install\n', 1],
     ['✗ Failed to check skills from owner/repo\n✓ All global skills are up to date\n', 1],
+    // What the CLI prints when a source cannot be reached: it still exits 0.
+    [
+      'Checking for skill updates…\n\nFetching 1 source…\nChecking skills from source: owner/repo\n  ✗ Failed to check skills from owner/repo\n✓ All global skills are up to date\n\n',
+      0,
+    ],
     ['↑ foo has an update\n', 2],
   ];
   for (const [stdout, code] of outputs) {
@@ -530,10 +1049,64 @@ test('a repo skill replaces a CLI copy: the removal runs first, then each harnes
     drop('foo'),
   ]).results;
   expect(results.map((r) => r.status)).toEqual(['completed', 'completed', 'completed']);
-  expect(skills.entries.has('foo')).toBe(false);
+  expect(skills.lock.has('foo')).toBe(false);
   for (const where of ['.claude/skills', '.codex/skills']) {
     expect(readFileSync(join(dir, where, 'foo/SKILL.md'), 'utf8')).toBe('mine');
     expect(existsSync(join(dir, where, 'foo', SKILL_MARKER))).toBe(true);
   }
   expect(existsSync(join(dir, '.agents/skills/foo'))).toBe(false);
+});
+
+test('a variable that moves a folder the skills CLI installs into makes a CLI skill an unknown shape, untouched', async () => {
+  for (const [name, value] of [
+    ['CLAUDE_CONFIG_DIR', '/elsewhere/claude'],
+    ['CLAUDE_CONFIG_DIR', '  /elsewhere/claude  '],
+    ['GROK_HOME', '/elsewhere/grok'],
+    ['XDG_CONFIG_HOME', '/elsewhere/config'],
+    // The CLI does not trim this one, so a blank value is a folder of its own.
+    ['XDG_CONFIG_HOME', '   '],
+  ] as const) {
+    const dir = home();
+    const skills = cli(dir);
+    const { executor, results } = run(
+      dir,
+      skills,
+      [
+        operation(skillsCliSkill, { state: 'absent', skill: 'foo' }),
+        operation(skillsCliSkill, {
+          state: 'present',
+          skill: 'bar',
+          source: 'owner/repo',
+          agents: ['claude-code'],
+        }),
+      ],
+      { [name]: value },
+    );
+    const done = await results;
+    expect(done.map((r) => r.status)).toEqual(['failed', 'failed']);
+    expect(done[0]?.detail).toContain(name);
+    // Nothing but the reads of the environment ran: no list, no add, no remove.
+    expect(executor.calls.filter(([program]) => program !== 'printenv')).toEqual([]);
+  }
+});
+
+test('a variable set to the folder the CLI uses anyway, blank, or CODEX_HOME changes nothing', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  const { results } = run(
+    dir,
+    skills,
+    [operation(skillsCliSkill, { state: 'absent', skill: 'foo' })],
+    {
+      XDG_CONFIG_HOME: join(dir, '.config'),
+      CLAUDE_CONFIG_DIR: ` ${join(dir, '.claude')}/ `,
+      // The CLI falls back to the usual folder for a value that is empty once trimmed.
+      GROK_HOME: '   ',
+      // It changes only how the CLI finds Codex, not where a folder is.
+      CODEX_HOME: '/elsewhere/codex',
+    },
+  );
+  expect((await results).map((r) => [r.status, r.detail])).toEqual([
+    ['completed', 'already holds'],
+  ]);
 });

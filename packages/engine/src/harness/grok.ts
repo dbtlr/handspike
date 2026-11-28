@@ -1,7 +1,5 @@
 import { join } from 'node:path';
 
-import { parse } from 'smol-toml';
-
 import { captureFile, readText, tilde } from '../capture/files.js';
 import { redactValue } from '../capture/redact.js';
 import {
@@ -9,6 +7,7 @@ import {
   captureSkills,
   flagPairs,
   isObject,
+  parseCapturedToml,
   pluginsNotSupported,
   versionOf,
 } from './adapter.js';
@@ -65,6 +64,14 @@ export const grok: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', '--scope', 'user', name],
   },
+  entryStores: {
+    mcpServers: {
+      file: '~/.grok/config.toml',
+      format: 'toml',
+      at: ['mcp_servers'],
+      writes: ['~/.grok/config.toml'],
+    },
+  },
   // mise's `grok` is xAI's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'grok' },
   skillsAgent: 'grok',
@@ -76,7 +83,9 @@ export const grok: HarnessAdapter = {
     const root = join(ctx.home, '.grok');
     const configFile = join(root, 'config.toml');
     const text = await readText(configFile);
-    const config = asObject(redactValue(text === undefined ? {} : parse(text)));
+    const config = asObject(
+      redactValue(text === undefined ? {} : parseCapturedToml('~/.grok/config.toml', text)),
+    );
     // Plugins and marketplaces stay settings until handspike drives them.
     const { mcp_servers: mcpServers, ...settings } = config;
     return {

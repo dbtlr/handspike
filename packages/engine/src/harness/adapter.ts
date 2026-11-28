@@ -1,6 +1,8 @@
 import { lstatSync, readlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
+import { parse as parseToml } from 'smol-toml';
+
 import { entries, hashFiles, isDir, readText, readTree, tilde } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
@@ -63,6 +65,24 @@ export type HarnessCli = {
   removeMcp(name: string): string[];
 };
 
+/** The sections of a harness that its own CLI changes. */
+export type CliSection = Exclude<HarnessSection, 'settings'>;
+
+/**
+ * Where a harness's CLI keeps the entries of one section, so a formula can read them live,
+ * unredacted, through an executor (ADR-0017). Paths are home-relative.
+ */
+export type EntryStore = {
+  file: string;
+  format: 'json' | 'toml';
+  /** The names from the top of the parsed file down to the table whose keys are the entries. */
+  at: string[];
+  /** What a declaration compares with, taken from one entry as the file holds it. Absent: the entry itself. */
+  entry?(raw: unknown): unknown;
+  /** Every file the CLI writes when it changes an entry, which apply backs up first. */
+  writes: string[];
+};
+
 export type HarnessAdapter = {
   name: HarnessName;
   label: string;
@@ -72,6 +92,8 @@ export type HarnessAdapter = {
   /** Where handspike installs skills written in this repo, home-relative. */
   ownSkillsDir: string;
   cli: HarnessCli;
+  /** Where the CLI keeps each section it drives. A section with no store is one handspike cannot read back. */
+  entryStores: Partial<Record<CliSection, EntryStore>>;
   install: HarnessInstall;
   /** This harness's `--agent` name in the skills CLI (vercel-labs/skills). */
   skillsAgent: string;
@@ -170,6 +192,19 @@ type Json = Record<string, unknown>;
 export const isObject = (v: unknown): v is Json =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
 export const asObject = (value: unknown): Json => (isObject(value) ? value : {});
+
+/**
+ * Parses a harness's TOML file for capture. One that does not parse is named, and its text is
+ * left out of the error: a parser's message quotes the lines around the fault, which may hold a
+ * secret, and a capture's failure is shown and stored as it is.
+ */
+export function parseCapturedToml(path: string, text: string): unknown {
+  try {
+    return parseToml(text);
+  } catch {
+    throw new Error(`${path} is not valid TOML`);
+  }
+}
 
 /** Marketplace and plugin hooks for a harness whose plugins handspike does not drive yet: declaring one is an error. */
 export const pluginsNotSupported = (

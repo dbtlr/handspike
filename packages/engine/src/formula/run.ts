@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { redacted, redactString, redactText, redactValue } from '../capture/redact.js';
+import { redacted, redactString, redactText, redactValue, secretForms } from '../capture/redact.js';
 import { createBackup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
 import type { Formula, FormulaContext, Operation, OperationResult } from './formula.js';
@@ -221,9 +221,14 @@ type Prepared = {
   inputs?: unknown;
 };
 
-/** Values to remove as text: four characters or more, the longest first so none is cut short. */
+/**
+ * Values to remove as text, in every form a program may print them (`secretForms`): four
+ * characters or more, the longest first so none is cut short.
+ */
 function textual(values: Iterable<string>): string[] {
-  return [...new Set(values)].filter((v) => v.length >= 4).toSorted((a, b) => b.length - a.length);
+  return [...new Set([...values].flatMap(secretForms))]
+    .filter((v) => v.length >= 4)
+    .toSorted((a, b) => b.length - a.length);
 }
 
 function removeValues(text: string, values: readonly string[]): string {

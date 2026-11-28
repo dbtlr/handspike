@@ -41,7 +41,8 @@ export const planHost: ActionHandler<typeof planCommand> = async ({
   }
 
   const changes = await plan(composed, observations, options.only);
-  await out.results(changes.map(({ file: _file, ...row }) => row));
+  // An operation's inputs hold declared values unredacted, so plan shows the change, not its operation.
+  await out.results(changes.map(({ file: _file, op: _op, ...row }) => row));
 
   if (options.diff) {
     for (const change of changes) {

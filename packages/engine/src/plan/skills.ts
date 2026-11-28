@@ -1,11 +1,12 @@
 import { skillsFor } from '../agents/content.js';
 import { operation } from '../formula/formula.js';
-import { miseTool, pinHolds } from '../formulas/mise.js';
+import { miseTool } from '../formulas/mise.js';
 import { skillsCliSkill, skillsLatest, sourceKey } from '../formulas/skills.js';
 import type { HarnessObservation } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
 import type { Composed } from '../layers/compose.js';
-import { desiredTools, misePlanner } from './mise.js';
+import { desiredTools, misePlanner, toolHolds } from './mise.js';
+import type { MiseObservation } from './mise.js';
 import { document, skillsSchema } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Observations, PlannedOperation, Planner } from './types.js';
@@ -41,22 +42,18 @@ export function repoSkillNames(composed: Composed): Set<string> {
 
 export type SkillsObservation = {
   installed: Record<string, { source: string | null }>;
-  updates?: boolean | null;
+  /** The skills `skills check -g` says have an update, or null when its output could not be read. */
+  outdated?: string[] | null;
 };
 
 /** The mise tool the skills CLI is, and the id of the operation that holds it. */
 const cliTool = 'npm:skills';
 const cliToolId = `${miseTool.name}:${cliTool}`;
 
-type MiseObservation = {
-  outdated?: Record<string, unknown>;
-  tools: Record<string, { requested: string | null; version: string; installed: boolean }[]>;
-};
-
 /**
  * What an operation that runs the skills CLI requires: the mise tool `npm:skills`, when the
- * layers hold it, which the mise planner plans; and the id when mise's planner would find it
- * installed and no operation is planned for it, as it decides in `misePlanner`. With no CLI skill
+ * layers hold it, which the mise planner plans; and the id when mise's planner finds it installed
+ * and current (`toolHolds`), so no operation is planned for it. With no CLI skill
  * declared the layers do not hold the tool, and `mise exec npm:skills` reaches the CLI itself, as
  * a removal needs.
  */
@@ -68,11 +65,7 @@ export function skillsCliRequirement(
   if (tool === undefined) {
     return { requires: [], satisfied: [], plannedBy: {} };
   }
-  const mise = observed<MiseObservation>(observations, 'mise');
-  const holds =
-    mise?.tools[cliTool]?.some(
-      (v) => v.installed && pinHolds(tool.version, { version: v.version, requested: v.requested }),
-    ) === true && !(tool.version === 'latest' && mise.outdated?.[cliTool] !== undefined);
+  const holds = toolHolds(observed<MiseObservation>(observations, 'mise'), cliTool, tool.version);
   return {
     requires: [cliToolId],
     satisfied: holds ? [cliToolId] : [],
@@ -83,8 +76,8 @@ export function skillsCliRequirement(
 /**
  * The removal of the CLI's copy of a skill that agents/skills replaces (ADR-0023), for each
  * harness planner that installs the replacement: they all plan the same operation, and the run
- * holds it once. It clears every harness's folder of that name, which is why every such harness
- * plans its own folder after it.
+ * holds it once. It clears the folders in `clearedByRemoval`, which is why a harness whose own
+ * folder is one of them plans that folder after it even when it holds.
  */
 export function cliSkillRemoval(
   composed: Composed,
@@ -114,8 +107,8 @@ function agentsMissing(observations: Observations, skill: DesiredSkill): string[
 
 /**
  * Refuses a plan that removes the skills CLI's copy of a skill under `--only` when a harness that
- * installs its replacement is left out: the removal clears that harness's folder too, and no
- * planner would put the replacement back. Throws, naming the harness to select.
+ * installs its replacement is left out: the removal takes the CLI's copy from that harness too,
+ * and no planner would put the replacement in its place. Throws, naming the harness to select.
  */
 export function refuseUnselectedReplacements(
   composed: Composed,
@@ -146,7 +139,7 @@ export function refuseUnselectedReplacements(
       .filter((name) => removed.has(name));
     if (replaced.length > 0) {
       throw new Error(
-        `removing the skills CLI copy of ${replaced.join(', ')} also clears the folder of ${adapter.label}, which harness.${adapter.name} would fill from agents/skills, and --only leaves it out: add harness.${adapter.name} to --only`,
+        `removing the skills CLI copy of ${replaced.join(', ')} also takes it from ${adapter.label}, which harness.${adapter.name} would give the copy from agents/skills, and --only leaves it out: add harness.${adapter.name} to --only`,
       );
     }
   }
@@ -207,7 +200,9 @@ export const skillsPlanner: Planner = {
         );
       }
     }
-    if (observation?.updates === true && declared.length > 0) {
+    // Only an update of a declared skill is planned, since `skills.latest` ignores the others.
+    const outdated = new Set(observation?.outdated);
+    if (declared.some((s) => outdated.has(s.name))) {
       const skills = declared.map((s) => s.name).toSorted((a, b) => a.localeCompare(b));
       const installs = skills.map((name) => `${skillsCliSkill.name}:${name}`);
       changes.push({

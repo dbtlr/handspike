@@ -12,11 +12,29 @@ import { document, miseSchema, skillsSchema } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Observations, PlannedOperation, Planner } from './types.js';
 
-type MiseObservation = {
+export type MiseObservation = {
   config: CapturedFile;
   outdated?: Record<string, { current: string | null; latest: string | null }>;
   tools: Record<string, { requested: string | null; version: string; installed: boolean }[]>;
 };
+
+/** The installed version of a tool that the pin accepts, as mise's capture lists it, if any. */
+const installedAt = (current: MiseObservation | undefined, name: string, version: string) =>
+  current?.tools[name]?.find(
+    (v) => v.installed && pinHolds(version, { version: v.version, requested: v.requested }),
+  );
+
+/**
+ * True when mise has the tool installed and current, so the mise planner plans nothing for it: a
+ * version the pin accepts is installed, and a tool at `latest` is not behind its latest release.
+ */
+export const toolHolds = (
+  current: MiseObservation | undefined,
+  name: string,
+  version: string,
+): boolean =>
+  installedAt(current, name, version) !== undefined &&
+  !(version === 'latest' && current?.outdated?.[name] !== undefined);
 
 /** The global config handspike owns, home-relative. */
 const configPath = '~/.config/mise/config.toml';
@@ -128,10 +146,10 @@ export const misePlanner: Planner = {
       });
     }
     for (const [name, { version, reason }] of Object.entries(tools)) {
-      const installed = current?.tools[name]?.find(
-        (v) => v.installed && pinHolds(version, { version: v.version, requested: v.requested }),
-      );
-      if (installed === undefined) {
+      if (toolHolds(current, name, version)) {
+        continue;
+      }
+      if (installedAt(current, name, version) === undefined) {
         changes.push({
           provider: 'mise',
           action: 'install',
@@ -139,8 +157,8 @@ export const misePlanner: Planner = {
           detail: `${version}, ${reason}`,
           ...miseToolOperation(composed, observations, name),
         });
-      } else if (version === 'latest' && current?.outdated?.[name] !== undefined) {
-        const { current: from, latest } = current.outdated[name];
+      } else {
+        const { current: from, latest } = current?.outdated?.[name] ?? {};
         changes.push({
           provider: 'mise',
           action: 'update',
