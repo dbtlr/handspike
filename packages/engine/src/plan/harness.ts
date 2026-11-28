@@ -2,6 +2,10 @@ import { compileInstructions, skillHash, skillsFor } from '../agents/content.js'
 import type { Operation } from '../apply/ops.js';
 import { sha256 } from '../capture/files.js';
 import { childPath } from '../executor/path.js';
+import { operation } from '../formula/formula.js';
+import { filesFile } from '../formulas/files.js';
+import { installerTool } from '../formulas/installer.js';
+import { miseTool } from '../formulas/mise.js';
 import type {
   CliArgs,
   HarnessAdapter,
@@ -9,6 +13,7 @@ import type {
   HarnessSection,
 } from '../harness/adapter.js';
 import { stableJson } from '../state/store.js';
+import { miseToolOperation } from './mise.js';
 import { document, harnessPluginsSchema, looseRecord } from './schemas.js';
 import { desiredCliSkills, skillsRemove } from './skills.js';
 import type { SkillsObservation } from './skills.js';
@@ -150,6 +155,11 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
   const { instructionsPath } = adapter;
   return {
     provider,
+    // The formulas of the install operations it plans, and of what a mise tool requires.
+    formulas:
+      adapter.install.via === 'mise'
+        ? [miseTool.name, installerTool.name, filesFile.name]
+        : [installerTool.name],
     async plan(composed, observations) {
       const current = observed<HarnessObservation>(observations, provider);
       if (!composed.host.harnesses.includes(adapter.name)) {
@@ -172,10 +182,9 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
           action: 'install',
           item: adapter.label,
           detail: `CLI not on PATH; installed with ${install.via === 'mise' ? `mise tool ${install.tool}` : install.command}`,
-          op:
-            install.via === 'mise'
-              ? { kind: 'mise-install', tools: [install.tool] }
-              : { kind: 'install-script', tool: adapter.name, command: install.command },
+          ...(install.via === 'mise'
+            ? miseToolOperation(composed, observations, install.tool)
+            : { op: operation(installerTool, { tool: adapter.name }) }),
         });
       }
 

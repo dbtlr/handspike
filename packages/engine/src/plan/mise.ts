@@ -2,20 +2,28 @@ import { stringify } from 'smol-toml';
 
 import { sha256 } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
+import { operation } from '../formula/formula.js';
+import { filesFile } from '../formulas/files.js';
+import { installerTool, miseInstaller } from '../formulas/installer.js';
+import { miseTool, pinHolds } from '../formulas/mise.js';
 import { adapters } from '../harness/index.js';
 import type { Composed } from '../layers/compose.js';
 import { document, miseSchema, skillsSchema } from './schemas.js';
 import { observed } from './types.js';
-import type { Change, Planner } from './types.js';
-
-/** mise's own installer (mise.jdx.dev): it puts the binary in ~/.local/bin. */
-export const miseInstaller = 'curl -fsSL https://mise.run | sh';
+import type { Change, Observations, PlannedOperation, Planner } from './types.js';
 
 type MiseObservation = {
   config: CapturedFile;
   outdated?: Record<string, { current: string | null; latest: string | null }>;
   tools: Record<string, { requested: string | null; version: string; installed: boolean }[]>;
 };
+
+/** The global config handspike owns, home-relative. */
+const configPath = '~/.config/mise/config.toml';
+
+/** The ids of the operations every mise tool depends on: the global config, and mise itself. */
+const configId = `${filesFile.name}:${configPath}`;
+const miseId = `${installerTool.name}:mise`;
 
 /** Declared tools plus the CLI of every harness the host lists that mise installs. Sorted by name. */
 export function desiredTools(
@@ -69,8 +77,38 @@ export function renderMiseConfig(composed: Composed): string {
   return `# Managed by handspike. Do not edit: handspike apply replaces this file.\n# Edit layers/*/mise.yaml in the handspike repository.\n\n${stringify(config)}\n`;
 }
 
+/**
+ * The operation that installs one tool mise holds in its global config, at the version
+ * `desiredTools` gives it, for the mise planner and for a harness planner whose CLI mise installs
+ * alike. It requires the global config and mise itself, and reports which of the two the
+ * observations show already true: mise is installed unless its provider found it absent, and
+ * the config holds when the file is what `renderMiseConfig` gives.
+ */
+export function miseToolOperation(
+  composed: Composed,
+  observations: Observations,
+  name: string,
+): { op: PlannedOperation; satisfied: string[] } {
+  const tool = desiredTools(composed)[name];
+  if (tool === undefined) {
+    throw new Error(`${name} is not a tool mise holds for this host`);
+  }
+  const config = observed<MiseObservation>(observations, 'mise')?.config;
+  const satisfied = [
+    ...(config?.exists === true && config.sha256 === sha256(renderMiseConfig(composed))
+      ? [configId]
+      : []),
+    ...(observations.get('mise')?.status === 'absent' ? [] : [miseId]),
+  ];
+  return {
+    op: operation(miseTool, { name, version: tool.version }, [configId, miseId]),
+    satisfied,
+  };
+}
+
 export const misePlanner: Planner = {
   provider: 'mise',
+  formulas: [miseTool.name, installerTool.name, filesFile.name],
   async plan(composed, observations) {
     const current = observed<MiseObservation>(observations, 'mise');
     const changes: Change[] = [];
@@ -86,18 +124,20 @@ export const misePlanner: Planner = {
         action: 'install',
         item: 'mise',
         detail: `standalone, into ~/.local/bin, with ${miseInstaller}`,
-        op: { kind: 'install-script', tool: 'mise', command: miseInstaller },
+        op: operation(installerTool, { tool: 'mise' }),
       });
     }
     for (const [name, { version, reason }] of Object.entries(tools)) {
-      const installed = current?.tools[name]?.find((v) => v.installed);
+      const installed = current?.tools[name]?.find(
+        (v) => v.installed && pinHolds(version, { version: v.version, requested: v.requested }),
+      );
       if (installed === undefined) {
         changes.push({
           provider: 'mise',
           action: 'install',
           item: name,
           detail: `${version}, ${reason}`,
-          op: { kind: 'mise-install', tools: [name] },
+          ...miseToolOperation(composed, observations, name),
         });
       } else if (version === 'latest' && current?.outdated?.[name] !== undefined) {
         const { current: from, latest } = current.outdated[name];
@@ -106,7 +146,7 @@ export const misePlanner: Planner = {
           action: 'update',
           item: name,
           detail: `${from ?? '?'} → ${latest ?? 'latest'}`,
-          op: { kind: 'mise-upgrade', tools: [name] },
+          ...miseToolOperation(composed, observations, name),
         });
       }
     }
@@ -121,7 +161,7 @@ export const misePlanner: Planner = {
       }
     }
     const config = renderMiseConfig(composed);
-    const path = '~/.config/mise/config.toml';
+    const path = configPath;
     if (current?.config.exists !== true) {
       changes.push({
         provider: 'mise',
@@ -129,7 +169,7 @@ export const misePlanner: Planner = {
         item: path,
         detail: 'owned global config',
         file: { path, before: null, after: config },
-        op: { kind: 'write-file', path, content: config, expectSha256: null },
+        op: operation(filesFile, { path, content: config, replaces: null }),
       });
     } else if (current.config.sha256 !== sha256(config)) {
       changes.push({
@@ -138,12 +178,11 @@ export const misePlanner: Planner = {
         item: path,
         detail: 'owned global config; replaces the current file (backed up)',
         file: { path, before: current.config.content ?? '', after: config },
-        op: {
-          kind: 'write-file',
+        op: operation(filesFile, {
           path,
           content: config,
-          expectSha256: current.config.sha256 ?? null,
-        },
+          replaces: current.config.sha256 ?? null,
+        }),
       });
     }
     return changes;
