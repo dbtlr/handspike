@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { withoutUserInfo, withoutUserInfoOf } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
@@ -43,8 +44,43 @@ export function isTopOfWorkTree(top: RunResult): boolean {
   return top.code === 0 && inside === 'true' && cdup === '';
 }
 
-/** The URL as stored, which is what `git clone` was given; `git remote get-url` rewrites it with `url.<base>.insteadOf`. */
-export const originArgs = ['config', '--get', 'remote.origin.url'];
+/**
+ * The URL as stored, which is what `git clone` was given; `git remote get-url` rewrites it with
+ * `url.<base>.insteadOf`. Read from the repository's own config (`--local`), so an origin in the
+ * account's global config does not make a work tree with none look like a clone, and with the
+ * files that config includes (`--includes`), which git leaves out when one file is named. Every
+ * value is read (`--get-all`): git fetches from the first of several, and `--get` gives the last.
+ * Each value ends with a NUL (`--null`), so one that holds a line break is still one value.
+ */
+export const originArgs = [
+  'config',
+  '--local',
+  '--includes',
+  '--null',
+  '--get-all',
+  'remote.origin.url',
+];
+
+/** The origin URLs in what `originArgs` printed, each without the user or token it can hold. */
+export const originUrls = (stdout: string): string[] =>
+  stdout
+    .split('\0')
+    .map((value) => value.trim())
+    .filter((value) => value !== '')
+    .map(withoutUserInfo);
+
+/** The one origin URL of a clone, or null when `originArgs` found none or several. */
+export function singleOrigin(origin: RunResult | undefined): string | null {
+  const urls = origin?.code === 0 ? originUrls(origin.stdout) : [];
+  return urls.length === 1 ? urls[0]! : null;
+}
+
+/**
+ * True when two origin URLs name one remote. A user or token before the host of an `http` or
+ * `https` URL is how the account signs in, not part of which repository it is.
+ */
+export const sameOrigin = (a: string, b: string): boolean =>
+  withoutUserInfo(a) === withoutUserInfo(b);
 
 /** `gitIn` for a formula, which fails when git is not installed. */
 async function gitOrFail(ctx: FormulaContext, dir: string, args: string[]) {
@@ -71,7 +107,7 @@ export const workspaceClone: Formula<CloneInputs, CloneFound> = {
   inputs: cloneInputs,
   subject: (inputs) => inputs.dir,
   describe: (inputs) =>
-    `git clone ${inputs.branch === null ? '' : `-b ${inputs.branch} `}${inputs.remote} ${inputs.dir}`,
+    `git clone ${inputs.branch === null ? '' : `-b ${inputs.branch} `}${withoutUserInfo(inputs.remote)} ${inputs.dir}`,
   async probe(ctx, inputs): Promise<Probed<CloneFound>> {
     const dir = resolvePath(ctx.executor, inputs.dir);
     const at = await ctx.executor.stat(dir, { follow: true });
@@ -104,12 +140,25 @@ export const workspaceClone: Formula<CloneInputs, CloneFound> = {
         findings: { dir, code: origin.code, stderr: origin.stderr },
       };
     }
-    const actual = origin.stdout.trim();
-    if (actual !== inputs.remote) {
+    const urls = originUrls(origin.stdout);
+    if (urls.length !== 1) {
       return {
         known: false,
-        reason: `${inputs.dir} is a work tree of ${actual}, not ${inputs.remote}; handspike leaves it to you`,
-        findings: { dir, origin: actual, declared: inputs.remote },
+        reason:
+          urls.length === 0
+            ? `${inputs.dir} is a work tree with no origin`
+            : `${inputs.dir} is a work tree with several origin URLs, and git fetches from the first: ${urls.join(', ')}`,
+        findings: { dir, origins: urls },
+      };
+    }
+    // Shown and recorded without the user or token an origin URL can hold.
+    const actual = urls[0]!;
+    const declared = withoutUserInfo(inputs.remote);
+    if (actual !== declared) {
+      return {
+        known: false,
+        reason: `${inputs.dir} is a work tree of ${actual}, not ${declared}; handspike leaves it to you`,
+        findings: { dir, origin: actual, declared },
       };
     }
     return { known: true, found: { cloned: true } };
@@ -117,7 +166,14 @@ export const workspaceClone: Formula<CloneInputs, CloneFound> = {
   check: (_inputs, found) => found.cloned,
   async apply(ctx, inputs) {
     const dir = resolvePath(ctx.executor, inputs.dir);
-    const args = ['clone', ...(inputs.branch === null ? [] : ['--branch', inputs.branch])];
+    // The remote is named `origin`, which is what the probe reads, whatever
+    // `clone.defaultRemoteName` the account has.
+    const args = [
+      'clone',
+      '--origin',
+      'origin',
+      ...(inputs.branch === null ? [] : ['--branch', inputs.branch]),
+    ];
     // `--` keeps a remote that starts with `-` from reading as an option.
     const result = await ctx.executor.run('git', [...args, '--', inputs.remote, dir], {
       cwd: ctx.executor.home,
@@ -126,7 +182,10 @@ export const workspaceClone: Formula<CloneInputs, CloneFound> = {
       return { ok: false, detail: 'git is not installed' };
     }
     return result.code === 0
-      ? { ok: true, detail: `cloned ${inputs.remote}` }
-      : { ok: false, detail: `git clone ${inputs.remote}: ${errorLines(result)}` };
+      ? { ok: true, detail: `cloned ${withoutUserInfo(inputs.remote)}` }
+      : {
+          ok: false,
+          detail: `git clone ${withoutUserInfo(inputs.remote)}: ${withoutUserInfoOf(inputs.remote, errorLines(result))}`,
+        };
   },
 };

@@ -8,7 +8,7 @@ import type { RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
-import { runOperations } from '../formula/run.js';
+import { describeOperation, runOperations } from '../formula/run.js';
 import { brewCask, brewFormula, brewTap } from './brew.js';
 import { builtInFormulas } from './index.js';
 
@@ -274,6 +274,56 @@ test('a tap installed from another remote than its url is an unknown shape, left
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('https://elsewhere.example/tools.git');
   expect(changes(executor.calls)).toEqual([]);
+});
+
+test('a user or token in a tap remote is not part of the remote, and never reaches a detail', async () => {
+  const same = world({
+    taps: [{ name: 'me/tools', remote: 'https://user:example-live-token@example.com/tools.git' }],
+  });
+  const held = run(home(), same, [tap('me/tools', 'https://example.com/tools.git')]);
+  expect((await held.results).map((r) => r.detail)).toEqual(['already holds']);
+  const other = world({
+    taps: [{ name: 'me/tools', remote: 'https://example-live-token@elsewhere.example/tools.git' }],
+  });
+  const refused = run(home(), other, [tap('me/tools', 'https://example.com/tools.git')]);
+  const [result] = await refused.results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('https://elsewhere.example/tools.git');
+  expect(JSON.stringify(result)).not.toContain('example-live-token');
+});
+
+test('a user or token in a declared tap URL never reaches a description or a detail', async () => {
+  const url = 'https://user:example-live-token@example.com/tools.git';
+  const op = tap('me/tools', url);
+  expect(describeOperation(builtInFormulas, op)).toBe(
+    'brew tap me/tools https://example.com/tools.git',
+  );
+  const { executor, results } = run(home(), world({}), [op]);
+  const done = await results;
+  // brew itself is handed the URL as declared.
+  expect(changes(executor.calls)).toEqual([['brew', 'tap', 'me/tools', url]]);
+  expect(JSON.stringify(done)).not.toContain('example-live-token');
+  // git names the URL in its own shorter form when it fails, with the token and without the path.
+  const w = world({});
+  const answer = brew(w);
+  for (const declared of [url, 'https://example-live-token@example.com/tools.git']) {
+    const failing = runWith(
+      home(),
+      (args) =>
+        args[0] === 'tap'
+          ? {
+              code: 1,
+              stdout: '',
+              stderr: `fatal: could not read Password for '${declared.replace('/tools.git', '')}': terminal prompts disabled\n`,
+            }
+          : answer(args),
+      [tap('me/tools', declared)],
+    );
+    const [failed] = await failing.results;
+    expect(failed?.status).toBe('failed');
+    expect(failed?.detail).toContain('could not read Password');
+    expect(JSON.stringify(failed)).not.toContain('example-live-token');
+  }
 });
 
 test('a tap with no url holds for any installed remote', async () => {

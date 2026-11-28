@@ -1,37 +1,37 @@
-import { mergeOperations, operationKey, operationOrder } from '../apply/ops.js';
-import type { Operation as HqOperation } from '../apply/ops.js';
-import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { combineOperations } from '../formula/run.js';
-import { hqOperation } from '../formulas/bridge.js';
 import type { Change } from './types.js';
 
-/** Where each ported formula runs in hq's operation order: where the operation it replaces ran. */
-const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
-  'brew.cask': 'brew-cask',
-  'brew.formula': 'brew-install',
-  'brew.tap': 'brew-tap',
-  'files.file': 'write-file',
-  'git.config': 'git-config',
-  'handspike.binary': 'install-file',
-  'harness.entry': 'harness-cli',
-  'installer.tool': 'install-script',
-  'mise.tool': 'mise-install',
-  'settings.key': 'merge-settings',
-  'workspace.clone': 'git-clone',
-  'mise.trust': 'mise-trust',
-  'mise.dir-tools': 'mise-install-dir',
-  't3.project': 't3-project-add',
-  'skills.cli-skill': 'skills-add',
-  'skills.folder': 'install-skill',
-  'skills.latest': 'skills-update',
-};
+/**
+ * The order of a run, by formula: files first, so tools see their new configuration; then tools;
+ * then skills, settings, and harness entries; then packages; then workspaces; then apps. Removing
+ * a CLI skill clears every agent's folder of that name, so skills.cli-skill comes before
+ * skills.folder.
+ */
+const runOrder: readonly string[] = [
+  'files.file',
+  'handspike.binary',
+  'installer.tool',
+  'mise.tool',
+  'skills.cli-skill',
+  'skills.latest',
+  'skills.folder',
+  'settings.key',
+  'git.config',
+  'harness.entry',
+  'brew.tap',
+  'brew.formula',
+  'workspace.clone',
+  'mise.trust',
+  'mise.dir-tools',
+  't3.project',
+  'brew.cask',
+];
 
 /**
- * The run for the changes the selected planners made (ADR-0031). hq's old operations merge as
- * `mergeOperations` merged them and are each bridged as an `hq.operation`; a formula's operation
- * takes the place in hq's `operationOrder` of the operation it replaces. Within one place, the
- * operations keep the order of the changes.
+ * The run for the changes the selected planners made (ADR-0031): their operations in `runOrder`
+ * by formula, and within one formula in the order of the changes. An operation whose formula is
+ * not in `runOrder` is a planning error, thrown.
  *
  * `combineOperations` then joins equal operations and drops two kinds of requirement: on what a
  * change reports already true (its `satisfied`), and on an id a change names, in its `plannedBy`,
@@ -40,36 +40,16 @@ const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
  * still fails. Two changes that name different planners for one id are a planning error, thrown.
  */
 export function planRun(changes: readonly Change[], selected: readonly string[] = []): Operation[] {
-  const placed: { place: number; position: number; op: Operation }[] = [];
-  const hq: { position: number; op: HqOperation }[] = [];
-  changes.forEach(({ op }, position) => {
-    if (op === undefined) {
-      return;
-    }
-    if (op.kind !== undefined) {
-      hq.push({ position, op });
-      return;
-    }
-    const kind = placeOf[op.formula];
-    if (kind === undefined) {
-      throw new Error(`${op.formula} has no place in the order of a run yet`);
-    }
-    placed.push({ place: operationOrder.indexOf(kind), position, op });
-  });
-  const firstAt = new Map<string, number>();
-  for (const { position, op } of hq) {
-    if (!firstAt.has(operationKey(op))) {
-      firstAt.set(operationKey(op), position);
-    }
-  }
-  for (const op of mergeOperations(hq.map((h) => h.op))) {
-    placed.push({
-      place: operationOrder.indexOf(op.kind),
-      position: firstAt.get(operationKey(op)) ?? 0,
-      op: operation(hqOperation, op),
-    });
-  }
-  const ordered = placed.toSorted((a, b) => a.place - b.place || a.position - b.position);
+  const ordered = changes
+    .flatMap(({ op }) => (op === undefined ? [] : [op]))
+    .map((op, position) => {
+      const place = runOrder.indexOf(op.formula);
+      if (place === -1) {
+        throw new Error(`${op.formula} has no place in the order of a run`);
+      }
+      return { place, position, op };
+    })
+    .toSorted((a, b) => a.place - b.place || a.position - b.position);
   const plannerOf = new Map<string, string>();
   for (const [id, planner] of changes.flatMap((c) => Object.entries(c.plannedBy ?? {}))) {
     const named = plannerOf.get(id);

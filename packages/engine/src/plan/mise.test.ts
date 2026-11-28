@@ -66,7 +66,7 @@ test('every mise tool needs the global config and mise itself', async () => {
   expect(node).toEqual(operation(miseTool, { name: 'node', version: '22' }, [configId, miseId]));
 });
 
-test('the global config is a files.file operation, and no planner emits an operation of hq for mise', async () => {
+test('the global config is a files.file operation, replacing the config the plan saw', async () => {
   const composed = await compose(repo({ 'layers/base/mise.yaml': 'tools:\n  node: "22"\n' }), host);
   const config = renderMiseConfig(composed);
   const fresh = await plan(composed, new Map([absent]), ['mise']);
@@ -94,10 +94,6 @@ test('the global config is a files.file operation, and no planner emits an opera
       replaces: sha256(old),
     }),
   );
-  const kinds = [...fresh, ...replaced].flatMap((c) =>
-    c.op?.kind === undefined ? [] : [c.op.kind],
-  );
-  expect(kinds).toEqual([]);
 });
 
 test('an outdated latest tool is planned as an update of the same operation', async () => {

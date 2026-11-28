@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so they are `accepted`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 extend the design and bind the same way as 0001 to 0016.
 
 | Status | How it binds |
 |---|---|
@@ -39,7 +39,7 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0018](0018-each-harness-is-one-provider.md) | Each harness is one provider, and skills are harness-neutral | accepted |
 | [0019](0019-every-app-on-a-node-has-a-declared-source.md) | Every app on a Node has a declared source, and some belong to another party | accepted |
 | [0020](0020-tools-and-harnesses-track-their-latest-release.md) | Tools and harnesses track their latest release by default | accepted |
-| [0021](0021-outside-skills-are-installed-with-the-skills-cli.md) | Outside skills are installed with the skills CLI | accepted |
+| [0021](0021-outside-skills-are-installed-with-the-skills-cli.md) | Outside skills are installed with the skills CLI | superseded |
 | [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md) | A workspace on a Node is a declared clone whose mise config handspike trusts | accepted |
 | [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md) | Harness rules and skills live in one agents/ folder and target by front matter | accepted |
 | [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md) | Config files come from a files/ folder, and git config is set by key | accepted |
@@ -53,6 +53,7 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0032](0032-operations-are-carried-out-by-formulas.md) | Operations are carried out by formulas, which never guess | proposed |
 | [0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) | The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works | proposed |
 | [0034](0034-an-executor-checks-every-path-as-text.md) | An executor checks every path as text, and a `..` part rejects | accepted |
+| [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) | Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up | proposed |
 
 ## Founding and restated records
 
@@ -83,7 +84,7 @@ The copied code came from `hq` with `hq`'s 17 records. Each one is restated here
 | 0008: hosts declare access and lifecycle | Not restated. The fields remain, and nothing acts on them; see the differences below. |
 | 0009: every app has a declared source | Restated as [0019](0019-every-app-on-a-node-has-a-declared-source.md). |
 | 0010: latest by default | Restated as [0020](0020-tools-and-harnesses-track-their-latest-release.md). |
-| 0011: skills from the skills CLI | Restated as [0021](0021-outside-skills-are-installed-with-the-skills-cli.md). |
+| 0011: skills from the skills CLI | Restated as [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), which [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) supersedes. |
 | 0012: workspaces are declared clones | Restated as [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md). |
 | 0013: agent rules and skills live in `agents/` | Restated as [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md). |
 | 0014: config files and git config | Restated as [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md). |
@@ -102,8 +103,8 @@ The copied code still behaves as `hq` did in these places. Each record below is 
 | [0001](0001-one-hub-and-an-agent-on-every-node.md), [0014](0014-the-cli-is-a-remote-control-for-the-hub.md) | One program does the work where it runs. Its `agent` command captures and applies on the machine it runs on, and applying to another machine is not built. |
 | [0002](0002-handspike-acts-only-on-upstream-configuration.md) | `plan` and `apply` read the Fleet configuration from the working checkout as it stands, uncommitted edits included. `workspace new` and `workspace add` write their declaration into `layers/base/workspaces.yaml` in place, without a commit. |
 | [0010](0010-the-hub-pairs-an-agent-over-ssh.md), [0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) | Nothing installs handspike on another machine or pairs it. It runs as one program wherever it is installed, and it manages no SSH keys, accounts, or sudo rules. |
-| [0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) | `apply` plans and applies in one process on the machine it changes. Operations carry no prerequisites, and the result is reported once, at the end, not per operation. |
-| [0032](0032-operations-are-carried-out-by-formulas.md) | Each operation kind is carried out by its own handler in `apply/`. The handlers run their programs and file changes through the executor in `packages/engine/src/executor`, but there is no formula interface yet, and no way for a fleet to add its own. |
+| [0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) | `apply` plans and applies in one process on the machine it changes, and the result is reported once, at the end, not per operation. |
+| [0032](0032-operations-are-carried-out-by-formulas.md) | Every operation is carried out by one of handspike's built-in formulas in `packages/engine/src/formulas`, through the local executor. The formula interface is not yet a published contract versioned with the API. A fleet cannot add its own formulas, and the Hub bundles none. An Agent does not report the formulas it holds or their versions. Planning does not compare a formula's privilege with what the Agent may do, and every operation runs as the account handspike runs as. Nothing runs a formula over SSH. Nothing keeps the desired state an operation reached, so no check is re-run to find drift. Formulas sit apart from their planners, not with them in a provider, and no skill teaches operators to write them. |
 | [0003](0003-observed-state-and-history-live-in-the-hubs-database.md) | Captured state is written into the Fleet configuration under `state/<host>/`. |
 | [0005](0005-tags-are-the-only-grouping.md) | Configuration composes from `base`, `os-<os>`, `role-<role>`, and `host-<host>` layers, so roles still group Nodes beside tags. |
 | [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md), [0015](0015-grants-set-what-a-node-may-ask.md) | Creating or adding a workspace runs on the machine where it is invoked, declares it for the whole fleet, and links it there in the same command. |

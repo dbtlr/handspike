@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 
-import { backupDirFor } from '@handspike/engine/apply/run.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { childPath } from '@handspike/engine/executor/path.js';
@@ -10,6 +10,7 @@ import { targetHost } from '@handspike/engine/fleet/target.js';
 import type { OperationResult } from '@handspike/engine/formula/formula.js';
 import { describeOperation, runOperations } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { originArgs, singleOrigin } from '@handspike/engine/formulas/workspace.js';
 import { compose } from '@handspike/engine/layers/compose.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
 import { planRun } from '@handspike/engine/plan/run.js';
@@ -82,9 +83,10 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   let origin: string | null = null;
   if (existsSync(dir)) {
     const got = existsSync(childPath(dir, '.git'))
-      ? await ctx.run('git', ['-C', dir, 'config', '--get', 'remote.origin.url'])
+      ? await ctx.run('git', ['-C', dir, ...originArgs])
       : undefined;
-    origin = got?.code === 0 ? got.stdout.trim() || null : null;
+    // Declared without the user or token an origin URL can hold, which the plan leaves out too.
+    origin = singleOrigin(got);
     if (origin === null || !sameRepo(origin, url)) {
       return out.fatal(
         `${shown} ${origin === null ? 'already exists with no origin' : `has origin ${origin}`}, not ${url}. handspike leaves it to you; pick another name with --name.`,

@@ -207,6 +207,39 @@ test('absent: a folder without the handspike marker is an unknown shape and is l
   expect(existsSync(join(dir, 'backups'))).toBe(false);
 });
 
+test('absent: a folder or a link named like the marker is not the marker, and the folder is left alone', async () => {
+  for (const marker of ['folder', 'link'] as const) {
+    const dir = home();
+    folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'someone else' }, false);
+    if (marker === 'folder') {
+      mkdirSync(join(dir, '.claude/skills/foo', SKILL_MARKER));
+    } else {
+      symlinkSync('nowhere', join(dir, '.claude/skills/foo', SKILL_MARKER));
+    }
+    const [result] = await run(dir, [remove('foo')]);
+    expect(result?.status, marker).toBe('failed');
+    expect(readFileSync(join(dir, '.claude/skills/foo/SKILL.md'), 'utf8'), marker).toBe(
+      'someone else',
+    );
+  }
+});
+
+test('two harness skills folders that are links to one folder elsewhere are both an unknown shape', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'dotfiles/skills'), { recursive: true });
+  for (const harness of ['.claude', '.codex']) {
+    mkdirSync(join(dir, harness));
+    symlinkSync(join(dir, 'dotfiles/skills'), join(dir, harness, 'skills'));
+  }
+  folder(join(dir, 'dotfiles/skills/foo'), { 'SKILL.md': 'old' }, true);
+  const results = await run(dir, [
+    install('foo', { 'SKILL.md': 'claude only' }),
+    remove('foo', '~/.codex/skills'),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'failed']);
+  expect(readFileSync(join(dir, 'dotfiles/skills/foo/SKILL.md'), 'utf8')).toBe('old');
+});
+
 test('absent: a symbolic link, even to a marked folder, is an unknown shape', async () => {
   const dir = home();
   folder(join(dir, '.codex/skills/foo'), { 'SKILL.md': 'codex' }, true);

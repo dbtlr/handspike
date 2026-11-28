@@ -50,6 +50,18 @@ export const codex: HarnessAdapter = {
         return { error: `MCP server ${name} must be an object` };
       }
       if (typeof declared.url === 'string') {
+        // `codex mcp add --url` sets the url alone. Adding the server without its other fields
+        // would replace one that works with one that does not, so it is refused before anything
+        // is removed.
+        // A null field is one left out, as the check reads it.
+        const others = Object.keys(declared).filter(
+          (field) => field !== 'url' && declared[field] != null,
+        );
+        if (others.length > 0) {
+          return {
+            error: `MCP server ${name} declares ${others.join(', ')} with its url, which codex mcp add cannot set`,
+          };
+        }
         return ['mcp', 'add', name, '--url', declared.url];
       }
       if (typeof declared.command !== 'string') {

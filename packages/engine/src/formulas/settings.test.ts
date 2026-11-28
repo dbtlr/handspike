@@ -95,7 +95,8 @@ test('a missing file is created, with no backup, and a TOML file is re-serialize
   const [created] = await run(dir, [set(['theme'], 'dark')]);
   expect(created?.status).toBe('completed');
   expect(JSON.parse(readFileSync(settingsFile(dir), 'utf8'))).toEqual({ theme: 'dark' });
-  expect(statSync(settingsFile(dir)).mode & 0o777).toBe(0o644);
+  // A new file can hold a secret, so only the account reads it.
+  expect(statSync(settingsFile(dir)).mode & 0o777).toBe(0o600);
 
   seed(dir, 'model = "a"\n[tui]\nx = 1\n', '.codex/config.toml');
   const [toml] = await run(dir, [
@@ -110,9 +111,9 @@ test('the file keeps its permission bits', async () => {
   const dir = home();
   seed(dir, '{}');
   const { chmodSync } = await import('node:fs');
-  chmodSync(settingsFile(dir), 0o600);
+  chmodSync(settingsFile(dir), 0o640);
   await run(dir, [set(['a'], 1)]);
-  expect(statSync(settingsFile(dir)).mode & 0o777).toBe(0o600);
+  expect(statSync(settingsFile(dir)).mode & 0o777).toBe(0o640);
 });
 
 test('a value written with ~/ matches the absolute path that apply wrote', async () => {
@@ -212,6 +213,20 @@ test('a scalar where a table must go is a shape it does not know, and the file i
     expect.stringMatching(/does not know this shape.*"at":\["env"\]/),
   ]);
   expect(readFileSync(settingsFile(dir), 'utf8')).toBe(text);
+});
+
+test('a TOML date where a table must go is a shape it does not know, and the file is untouched', async () => {
+  const dir = home();
+  const text = 'when = 2026-01-01T00:00:00Z\n';
+  seed(dir, text, '.codex/config.toml');
+  const [result] = await run(dir, [
+    set(['when', 'zone'], 'utc', { path: '~/.codex/config.toml', format: 'toml' }),
+  ]);
+  expect([result?.status, result?.detail]).toEqual([
+    'failed',
+    expect.stringMatching(/does not know this shape.*"at":\["when"\]/),
+  ]);
+  expect(readFileSync(join(dir, '.codex/config.toml'), 'utf8')).toBe(text);
 });
 
 test('several keys of one file are written in one write', async () => {

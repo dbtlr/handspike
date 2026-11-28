@@ -179,6 +179,32 @@ test('capture reads origin as git stored it, so a url insteadOf rule plans no ch
   expect(await planned(ctx, 'mine:api')).toEqual([]);
 });
 
+test('capture leaves a user or token out of an origin URL, and the clone still plans no change', async () => {
+  const dir = home();
+  const git = gitWith('/dev/null');
+  mkdirSync(join(dir, 'code/api'), { recursive: true });
+  git(['init', '-q'], { cwd: join(dir, 'code/api') });
+  git(['remote', 'add', 'origin', 'https://user:example-live-token@example.com/api.git'], {
+    cwd: join(dir, 'code/api'),
+  });
+  const ctx = context(dir, { git });
+  expect((await captured(ctx))[0]?.git?.remote).toBe('https://example.com/api.git');
+  expect(await planned(ctx, 'https://example.com/api.git')).toEqual([]);
+});
+
+test('capture records no remote for a clone with several origin URLs, so nothing is set up in it', async () => {
+  const dir = home();
+  const git = gitWith('/dev/null');
+  const api = join(dir, 'code/api');
+  mkdirSync(api, { recursive: true });
+  git(['init', '-q'], { cwd: api });
+  git(['remote', 'add', 'origin', 'https://elsewhere.example/api.git'], { cwd: api });
+  git(['config', '--add', 'remote.origin.url', 'https://example.com/api.git'], { cwd: api });
+  const ctx = context(dir, { git });
+  expect((await captured(ctx))[0]?.git?.remote).toBeNull();
+  expect((await planned(ctx, 'https://example.com/api.git')).map((op) => op.id)).toEqual([]);
+});
+
 /** The real git over a temporary home, answering for mise too, so a folder with a config plans trust. */
 function realContext(dir: string): CaptureContext {
   const mise: ScriptedProgram = (args, options) =>
@@ -267,4 +293,33 @@ test('one folder the account cannot search is reported, and the others are captu
   } finally {
     chmodSync(locked, 0o755);
   }
+});
+
+test('a workspace cloned from a local path is captured as that clone, and plans no change', async () => {
+  const dir = home();
+  const git = gitWith('/dev/null');
+  const source = join(dir, 'source');
+  mkdirSync(source);
+  git(['init', '-q', '-b', 'main'], { cwd: source });
+  git(
+    [
+      '-c',
+      'user.name=user',
+      '-c',
+      'user.email=user@example.com',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'one',
+    ],
+    {
+      cwd: source,
+    },
+  );
+  mkdirSync(join(dir, 'code'));
+  git(['clone', '-q', '--origin', 'origin', '--', source, join(dir, 'code/api')], {});
+  const ctx = context(dir, { git });
+  expect((await captured(ctx))[0]?.git?.remote).toBe(source);
+  expect(await planned(ctx, source)).toEqual([]);
 });

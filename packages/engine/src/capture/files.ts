@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
 import { redactText } from './redact.js';
@@ -26,7 +26,23 @@ export async function readText(path: string): Promise<string | undefined> {
 /** A JSON file's value. Missing and empty files (some tools create one empty) are undefined. */
 export async function readJson(path: string): Promise<unknown> {
   const text = await readText(path);
-  return text === undefined || text.trim() === '' ? undefined : (JSON.parse(text) as unknown);
+  if (text === undefined || text.trim() === '') {
+    return undefined;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    // The parser's message quotes the text it stopped at, which can be a credential.
+    throw new Error(`${path} is not valid JSON`);
+  }
+}
+
+/**
+ * Where a path leads on disk, home-relative, with every link on the way followed, in the path
+ * and in the home alike. Two paths that reach one folder give the same text.
+ */
+export async function onDisk(home: string, path: string): Promise<string> {
+  return tilde(await realpath(home), await realpath(path));
 }
 
 export const isDir = (path: string): boolean => existsSync(path) && statSync(path).isDirectory();
@@ -94,10 +110,22 @@ export type CapturedFile = {
   content?: string;
 };
 
+/**
+ * The hash is of the bytes on disk, which is what a formula's probe of the file hashes, so a file
+ * that is not valid UTF-8 has one hash in the plan and in the run. Only the content shown is
+ * decoded as text.
+ */
 export async function captureFile(home: string, path: string): Promise<CapturedFile> {
-  const text = await readText(path);
-  if (text === undefined) {
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(path);
+  } catch {
     return { path: tilde(home, path), exists: false };
   }
-  return { path: tilde(home, path), exists: true, sha256: sha256(text), content: redactText(text) };
+  return {
+    path: tilde(home, path),
+    exists: true,
+    sha256: sha256(bytes),
+    content: redactText(bytes.toString('utf8')),
+  };
 }

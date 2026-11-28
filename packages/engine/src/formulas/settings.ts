@@ -8,9 +8,17 @@ import type { Formula, FormulaContext } from '../formula/formula.js';
 import { stableJson } from '../state/store.js';
 
 type Json = Record<string, unknown>;
-/** A table of keys: a plain object, or the prototype-less one smol-toml builds for a TOML table. */
-export const isObject = (v: unknown): v is Json =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
+/**
+ * A table of keys: a plain object, or the prototype-less one smol-toml builds for a TOML table.
+ * A TOML date is an object too, and not a table: a key set on it is lost when the file is written.
+ */
+export const isObject = (v: unknown): v is Json => {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(v);
+  return prototype === Object.prototype || prototype === null;
+};
 
 /** A value as the data JSON holds: a date as its text, no undefined member, no prototype. */
 function asData(value: unknown): unknown {
@@ -230,7 +238,8 @@ async function writeFileOf(
     setKey(read.data, item.inputs.key, expandHome(item.inputs.value, ctx.executor.home));
   }
   const backup = await ctx.backup(file);
-  await ctx.executor.writeFile(file, renderSettings(read.data, inputs.format), read.mode ?? 0o644);
+  // A file that was not there is made for the account alone: a value set in it can be a secret.
+  await ctx.executor.writeFile(file, renderSettings(read.data, inputs.format), read.mode ?? 0o600);
   return `set ${items.map((i) => i.inputs.key.join('.')).join(', ')} in ${path}, kept every other key${
     backup === null ? '' : `; backup in ${backup}`
   }`;

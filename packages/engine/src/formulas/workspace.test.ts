@@ -17,7 +17,7 @@ import type { RunOptions, RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
-import { runOperations } from '../formula/run.js';
+import { describeOperation, runOperations } from '../formula/run.js';
 import { builtInFormulas } from './index.js';
 import { miseDirTools, miseTrust } from './mise-dir.js';
 import { workspaceClone } from './workspace.js';
@@ -112,9 +112,19 @@ test('a folder that is not there is cloned from the remote, at the declared bran
   const { executor, results } = run(dir, [clone('~/code/api', source, 'dev')]);
   expect((await results).map((r) => r.status)).toEqual(['completed']);
   expect(cloneCalls(executor.calls)).toEqual([
-    ['git', 'clone', '--branch', 'dev', '--', source, join(dir, 'code/api')],
+    ['git', 'clone', '--origin', 'origin', '--branch', 'dev', '--', source, join(dir, 'code/api')],
   ]);
   expect(readFileSync(join(dir, 'code/api/.git/HEAD'), 'utf8')).toBe('ref: refs/heads/dev\n');
+});
+
+test('a clone names its remote origin, whatever name the account gives new remotes', async () => {
+  const dir = home();
+  const source = sourceRepo(dir);
+  const config = join(dir, 'gitconfig');
+  writeFileSync(config, '[clone]\n\tdefaultRemoteName = upstream\n');
+  const results = await run(dir, [clone('~/code/api', source)], gitWith(config)).results;
+  expect(results.map((r) => [r.status, r.detail])).toEqual([['completed', `cloned ${source}`]]);
+  expect(realGit(['remote'], { cwd: join(dir, 'code/api') }).stdout).toBe('origin\n');
 });
 
 test('a clone with no branch declared takes the remote default', async () => {
@@ -125,6 +135,8 @@ test('a clone with no branch declared takes the remote default', async () => {
   expect(cloneCalls(executor.calls)[0]).toEqual([
     'git',
     'clone',
+    '--origin',
+    'origin',
     '--',
     source,
     join(dir, 'code/api'),
@@ -138,7 +150,7 @@ test('a remote that reads as an option reaches git after --, so git takes it as 
   const { executor, results } = run(dir, [clone('~/code/api', remote)]);
   expect((await results).map((r) => r.status)).toEqual(['failed']);
   expect(cloneCalls(executor.calls)).toEqual([
-    ['git', 'clone', '--', remote, join(dir, 'code/api')],
+    ['git', 'clone', '--origin', 'origin', '--', remote, join(dir, 'code/api')],
   ]);
   expect(existsSync(marker)).toBe(false);
 });
@@ -231,6 +243,110 @@ test('a work tree with no origin fails', async () => {
   expect(result?.detail).toContain('origin');
 });
 
+test('an origin in the global git config does not make a work tree with none a clone', async () => {
+  const dir = home();
+  const config = join(dir, 'gitconfig');
+  writeFileSync(config, '[remote "origin"]\n\turl = https://example.com/api.git\n');
+  mkdirSync(join(dir, 'code/api'), { recursive: true });
+  realGit(['init', '-q'], { cwd: join(dir, 'code/api') });
+  const [result] = await run(
+    dir,
+    [clone('~/code/api', 'https://example.com/api.git')],
+    gitWith(config),
+  ).results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('no origin');
+});
+
+test('a user or token in an origin URL is not part of the remote, and never reaches a detail', async () => {
+  const dir = home();
+  for (const [name, origin] of [
+    ['same', 'https://user:example-live-token@example.com/api.git'],
+    ['other', 'https://example-live-token@elsewhere.example/api.git'],
+  ] as const) {
+    mkdirSync(join(dir, 'code', name), { recursive: true });
+    realGit(['init', '-q'], { cwd: join(dir, 'code', name) });
+    realGit(['remote', 'add', 'origin', origin], { cwd: join(dir, 'code', name) });
+  }
+  const results = await run(dir, [
+    clone('~/code/same', 'https://example.com/api.git'),
+    clone('~/code/other', 'https://example.com/api.git'),
+  ]).results;
+  expect(results.map((r) => r.status)).toEqual(['completed', 'failed']);
+  expect(results[1]?.detail).toContain('https://elsewhere.example/api.git');
+  expect(JSON.stringify(results)).not.toContain('example-live-token');
+});
+
+test("an origin that the repository's own config includes from another file is its origin", async () => {
+  const dir = home();
+  const api = join(dir, 'code/api');
+  mkdirSync(api, { recursive: true });
+  realGit(['init', '-q'], { cwd: api });
+  writeFileSync(
+    join(dir, 'origin.inc'),
+    '[remote "origin"]\n\turl = https://example.com/api.git\n',
+  );
+  realGit(['config', '--local', 'include.path', join(dir, 'origin.inc')], { cwd: api });
+  const results = await run(dir, [clone('~/code/api', 'https://example.com/api.git')]).results;
+  expect(results.map((r) => [r.status, r.detail])).toEqual([['completed', 'already holds']]);
+});
+
+test('a work tree with several origin URLs fails: git fetches from the first, whichever is declared', async () => {
+  const dir = home();
+  const api = join(dir, 'code/api');
+  mkdirSync(api, { recursive: true });
+  realGit(['init', '-q'], { cwd: api });
+  realGit(['remote', 'add', 'origin', 'https://elsewhere.example/api.git'], { cwd: api });
+  realGit(['config', '--add', 'remote.origin.url', 'https://example.com/api.git'], { cwd: api });
+  const [result] = await run(dir, [clone('~/code/api', 'https://example.com/api.git')]).results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('several origin URLs');
+});
+
+test('an origin whose path holds a line break is one origin, not several', async () => {
+  const dir = home();
+  const api = join(dir, 'code/api');
+  mkdirSync(api, { recursive: true });
+  realGit(['init', '-q'], { cwd: api });
+  realGit(['remote', 'add', 'origin', '/srv/odd\nname/api.git'], { cwd: api });
+  const [result] = await run(dir, [clone('~/code/api', 'https://example.com/api.git')]).results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).not.toContain('several origin URLs');
+  expect(result?.detail).toContain('is a work tree of /srv/odd');
+});
+
+test('a user or token in a declared remote never reaches a description or a detail, and git gets it as declared', async () => {
+  const dir = home();
+  const remote = 'https://example-live-token@example.invalid/api.git';
+  const op = clone('~/code/api', remote);
+  expect(describeOperation(builtInFormulas, op)).toBe(
+    'git clone https://example.invalid/api.git ~/code/api',
+  );
+  const { executor, results } = run(dir, [op], (args) =>
+    args[0] === 'clone'
+      ? {
+          code: 128,
+          stdout: '',
+          // git names the URL in its own shorter form, with the token and without the path.
+          stderr:
+            "fatal: could not read Password for 'https://example-live-token@example.invalid': terminal prompts disabled\n",
+        }
+      : realGit(args),
+  );
+  const done = await results;
+  expect(cloneCalls(executor.calls)[0]).toContain(remote);
+  expect(done[0]?.status).toBe('failed');
+  expect(JSON.stringify(done)).not.toContain('example-live-token');
+  // A clone that is there holds for a remote declared with a user or token too.
+  mkdirSync(join(dir, 'code/held'), { recursive: true });
+  realGit(['init', '-q'], { cwd: join(dir, 'code/held') });
+  realGit(['remote', 'add', 'origin', 'https://example.invalid/api.git'], {
+    cwd: join(dir, 'code/held'),
+  });
+  const held = await run(dir, [clone('~/code/held', remote)]).results;
+  expect(held.map((r) => r.detail)).toEqual(['already holds']);
+});
+
 test('a folder that is not a work tree fails, and is left as it is', async () => {
   const dir = home();
   mkdirSync(join(dir, 'code/api'), { recursive: true });
@@ -319,4 +435,35 @@ test('a clone, its trust, and its tools run in order on a repository that holds 
   );
   expect(results.map((r) => r.status)).toEqual(['completed', 'completed', 'completed']);
   expect([trusted, installed]).toEqual([true, true]);
+});
+
+test('a clone or a trust whose folder has a .. part fails with the path error, and nothing is run', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'a'));
+  mkdirSync(join(dir, 'deep/inner'), { recursive: true });
+  writeFileSync(join(dir, 'deep/mise.toml'), '[tools]\n');
+  symlinkSync('../deep/inner', join(dir, 'a/L'));
+  const executor = scriptedExecutor(dir, {
+    git: realGit,
+    mise: () => ({ code: 0, stdout: '', stderr: '' }),
+  });
+  const results = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    [
+      clone('~/a/L/../repo', 'https://example.com/repo.git'),
+      operation(miseTrust, { dir: '~/a/L/..' }),
+    ],
+  );
+  for (const result of results) {
+    expect(result.status).toBe('failed');
+    expect(result.detail).toMatch(/^EINVAL: .* has a \.\. part$/);
+  }
+  expect(executor.calls).toEqual([]);
+  expect(existsSync(join(dir, 'repo'))).toBe(false);
 });

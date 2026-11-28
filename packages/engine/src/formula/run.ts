@@ -447,11 +447,11 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * Combines the operations of every selected planner into one run (ADR-0031), replacing hq's
- * `mergeOperations`. Operations with the same id and equal inputs become one, with their
+ * Combines the operations of every selected planner into one run (ADR-0031). Operations with the
+ * same id and equal inputs become one, with their
  * `requires` joined; the same id with different inputs is a planning error, thrown. A required id
- * that no planner produced is dropped when the planner that requires it reported it already true
- * (in `satisfied`) or the planner named for it was not selected (the id is in `unselected`); any
+ * that no planner produced is dropped when a change of the run reported it already true (in
+ * `satisfied`) or the planner named for it was not selected (the id is in `unselected`); any
  * other is a planning error, thrown, so a misspelled prerequisite never opens its gate. The order
  * is the order given.
  */

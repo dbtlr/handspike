@@ -1,7 +1,7 @@
 import type { HarnessAdapter } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
 
-/** Where the skills CLI keeps the shared copy of a global skill, home-relative (ADR-0021). */
+/** Where the skills CLI keeps the shared copy of a global skill, home-relative (ADR-0035). */
 export const sharedSkillsDir = '~/.agents/skills';
 
 /**

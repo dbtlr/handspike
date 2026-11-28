@@ -10,6 +10,7 @@ import type { Host } from '../fleet/schema.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { brewCask, brewFormula, brewTap } from '../formulas/brew.js';
+import { filesFile } from '../formulas/files.js';
 import { gitConfig } from '../formulas/git.js';
 import { handspikeBinary } from '../formulas/handspike.js';
 import { installerTool } from '../formulas/installer.js';
@@ -94,6 +95,41 @@ test('a host that matches its layers plans no changes', async () => {
     }),
   ]);
   expect(await plan(composed, observations, ['shell', 'harness.claude'])).toEqual([]);
+});
+
+test('a startup file that is missing, or differs, is written by files.file, checked by its shell', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/shell/zshrc/50-mise.zsh': 'eval mise',
+      'layers/base/shell/bashrc/50-mise.sh': 'eval mise',
+    }),
+    host,
+  );
+  const [zshrc, bashrc] = await renderShell(composed);
+  const observations = new Map([
+    captured('shell', { files: [{ path: '~/.bashrc', exists: true, sha256: sha256('old') }] }),
+  ]);
+  const changes = await plan(composed, observations, ['shell']);
+  expect(changes.map((c) => [c.action, c.op])).toEqual([
+    [
+      'install',
+      operation(filesFile, {
+        path: '~/.zshrc',
+        content: zshrc?.content ?? '',
+        replaces: null,
+        syntax: 'zsh',
+      }),
+    ],
+    [
+      'update',
+      operation(filesFile, {
+        path: '~/.bashrc',
+        content: bashrc?.content ?? '',
+        replaces: sha256('old'),
+        syntax: 'bash',
+      }),
+    ],
+  ]);
 });
 
 test('apps: a hand-installed app with a cask converts, an undeclared one is unmanaged, external ones are ignored', async () => {
@@ -412,6 +448,36 @@ test('workspaces: a folder that is not a clone of the declared remote is reporte
   ]);
 });
 
+test('workspaces: a saved origin with a user or token in it is compared and shown without it', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml':
+        'root: ~/code\nrepos:\n  - { name: same, remote: https://example.com/api.git, trust: false, t3: false }\n  - { name: fork, remote: https://example.com/api.git, trust: false, t3: false }\n',
+    }),
+    host,
+  );
+  const folder = (name: string, remote: string) => ({
+    name,
+    git: { remote, branch: 'main' },
+    mise: { trusted: null, missing: [] },
+    t3Project: false,
+  });
+  // State saved before capture left the user and token out still holds them.
+  const observations = new Map([
+    captured('workspaces', {
+      root: '~/code',
+      t3: null,
+      workspaces: [
+        folder('same', 'https://user:example-live-token@example.com/api.git'),
+        folder('fork', 'https://example-live-token@elsewhere.example/api.git'),
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['workspaces']);
+  expect(changes.map((c) => [c.action, c.item])).toEqual([['update', '~/code/fork']]);
+  expect(JSON.stringify(changes)).not.toContain('example-live-token');
+});
+
 test('workspaces: a folder declared with no remote keeps its mise setup and T3 project', async () => {
   const composed = await compose(
     repo({
@@ -503,6 +569,11 @@ test('workspaces: on a host with t3, every declared workspace becomes a T3 Code 
     trust,
     tools,
   ]);
+  // `web` is already cloned, so its project requires nothing the run does not hold.
+  const run = planRun(await plan(composed, observe('~/.t3/bin/t3'), ['workspaces']), [
+    'workspaces',
+  ]);
+  expect(run.find((op) => op.id === 't3.project:~/code/web')?.requires).toEqual([]);
 });
 
 test('workspaces: a repo is planned under the root as the path rule gives it', async () => {
@@ -714,6 +785,19 @@ test('a brew tap installs when missing, from its url when one is given, and plan
   ]);
 });
 
+test('brew state saved in the older shape is refused with what to do, not read as nothing installed', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/packages.yaml': 'brew:\n  taps:\n    - { name: me/present }\n' }),
+    host,
+  );
+  const observations = new Map([
+    captured('packages.brew', { casks: [], formulae: [], taps: ['me/present'] }),
+  ]);
+  await expect(plan(composed, observations, ['packages.brew'])).rejects.toThrow(
+    /older handspike.*capture/,
+  );
+});
+
 const brewComposed = (yaml: string, apps?: string) =>
   compose(
     repo({
@@ -789,18 +873,27 @@ test('a cask declared under both apps and packages is one operation, not a plann
   expect(planRun(changes)).toEqual([operation(brewCask, { cask: 'ghostty' })]);
 });
 
-test('no planner emits an hq brew operation', async () => {
-  const composed = await brewComposed(
-    'brew:\n  taps: [{ name: me/tools }]\n  formulae: [jq]\n  casks: [font-hack]\n',
-    'casks:\n  - { name: Ghostty, cask: ghostty }\n',
-  );
-  const observations = new Map([
-    captured('apps', { apps: [] }),
-    captured('packages.brew', { casks: [], formulae: [], taps: [] }),
-  ]);
-  const changes = await plan(composed, observations, ['apps', 'packages.brew']);
-  expect(changes.flatMap((c) => (c.op?.kind === undefined ? [] : [c.op.kind]))).toEqual([]);
-  expect(changes.filter((c) => c.op !== undefined)).toHaveLength(4);
+test('files: a copy that is not UTF-8 text is reported and never written, whatever is on the Node', async () => {
+  const dir = repo({ 'layers/base/files/.config/a.conf': 'text\n' });
+  // Bytes that are not valid UTF-8, as a compiled tool's are.
+  const bytes = Buffer.from([127, 69, 76, 70, 255, 254, 0, 10]);
+  mkdirSync(join(dir, 'layers/base/files/.local/bin'), { recursive: true });
+  writeFileSync(join(dir, 'layers/base/files/.local/bin/tool'), bytes);
+  const composed = await compose(dir, host);
+  const text = { path: '~/.config/a.conf', exists: true, sha256: sha256('text\n') };
+  for (const tool of [
+    { path: '~/.local/bin/tool', exists: false },
+    { path: '~/.local/bin/tool', exists: true, sha256: sha256(bytes), executable: false },
+    { path: '~/.local/bin/tool', exists: true, sha256: sha256('other'), executable: false },
+  ]) {
+    const changes = await plan(composed, new Map([captured('files', { files: [text, tool] })]), [
+      'files',
+    ]);
+    expect(changes.map((c) => [c.action, c.item, c.op])).toEqual([
+      ['missing', '~/.local/bin/tool', undefined],
+    ]);
+    expect(changes[0]?.detail).toContain('is not UTF-8 text');
+  }
 });
 
 test('files: an executable layer file is written executable, and a copy that lost the bit is updated', async () => {
@@ -824,9 +917,7 @@ test('files: an executable layer file is written executable, and a copy that los
     }),
   ]);
   const changes = await plan(composed, observations, ['files']);
-  expect(
-    changes.map((c) => [c.action, c.item, c.op?.kind === undefined ? c.op?.inputs : null]),
-  ).toEqual([
+  expect(changes.map((c) => [c.action, c.item, c.op?.inputs])).toEqual([
     [
       'update',
       '~/.local/bin/tool',
@@ -936,7 +1027,7 @@ test('a short formula name that another tap’s installed formula also answers t
   ]);
   // `jq` could be the core formula or the installed me/tools/jq: nothing is planned for it but
   // the report that says which names to declare.
-  expect(short.map((c) => [c.action, c.item, (c.op as Operation | undefined)?.id])).toEqual([
+  expect(short.map((c) => [c.action, c.item, c.op?.id])).toEqual([
     ['missing', 'jq', undefined],
     ['unmanaged', 'me/tools/jq', undefined],
   ]);
@@ -947,7 +1038,7 @@ test('a short formula name that another tap’s installed formula also answers t
     observations,
     ['packages.brew'],
   );
-  expect(spelled.map((c) => [c.action, c.item, (c.op as Operation | undefined)?.id])).toEqual([
+  expect(spelled.map((c) => [c.action, c.item, c.op?.id])).toEqual([
     ['install', 'homebrew/core/jq', 'brew.formula:homebrew/core/jq'],
     ['unmanaged', 'me/tools/jq', undefined],
   ]);
@@ -975,7 +1066,7 @@ test('a short cask token that another tap’s installed cask also answers to is 
     ['apps', 'packages.brew'],
   );
   const refused = changes.filter((c) => c.action === 'missing');
-  expect(refused.map((c) => [c.provider, c.item, (c.op as Operation | undefined)?.id])).toEqual([
+  expect(refused.map((c) => [c.provider, c.item, c.op?.id])).toEqual([
     ['packages.brew', 'ghostty', undefined],
     ['apps', 'Ghostty', undefined],
   ]);

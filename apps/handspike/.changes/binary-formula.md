@@ -1,2 +1,3 @@
 - Change installing handspike's own binary to fail without acting when a link or a folder is at `~/.local/bin/handspike`, or when the build is missing or is not the one the plan saw; it used to replace a link or a folder.
 - Fix an installed handspike binary with the right bytes but the wrong mode, including a setuid, setgid, or sticky bit, to be planned for repair.
+- Change replacing handspike's own binary to back up the build that is there first, and to say where the copy is.

@@ -54,7 +54,12 @@ export const skills: Provider = {
     return {
       status: 'captured',
       summary: `${Object.keys(installed).length} skills${outdated !== null && outdated.length > 0 ? `, updates for ${outdated.join(', ')}` : ''} (${Object.keys(installed).join(', ') || 'none'})`,
-      data: { lock: tilde(ctx.home, skillLockPath(ctx.home)), installed, folders, outdated },
+      data: {
+        lock: tilde(ctx.home, skillLockPath(ctx.home)),
+        installed,
+        folders,
+        outdated,
+      },
     };
   },
 };

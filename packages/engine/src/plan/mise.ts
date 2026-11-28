@@ -3,6 +3,7 @@ import { stringify } from 'smol-toml';
 import { sha256 } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
 import { filesFile } from '../formulas/files.js';
 import { installerTool, miseInstaller } from '../formulas/installer.js';
 import { miseTool, pinHolds } from '../formulas/mise.js';
@@ -10,7 +11,7 @@ import { adapters } from '../harness/index.js';
 import type { Composed } from '../layers/compose.js';
 import { document, miseSchema, skillsSchema } from './schemas.js';
 import { observed } from './types.js';
-import type { Change, Observations, PlannedOperation, Planner } from './types.js';
+import type { Change, Observations, Planner } from './types.js';
 
 export type MiseObservation = {
   config: CapturedFile;
@@ -106,7 +107,7 @@ export function miseToolOperation(
   composed: Composed,
   observations: Observations,
   name: string,
-): { op: PlannedOperation; satisfied: string[]; plannedBy: Record<string, string> } {
+): { op: Operation; satisfied: string[]; plannedBy: Record<string, string> } {
   const tool = desiredTools(composed)[name];
   if (tool === undefined) {
     throw new Error(`${name} is not a tool mise holds for this host`);

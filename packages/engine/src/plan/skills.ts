@@ -1,5 +1,6 @@
 import { skillsFor } from '../agents/content.js';
 import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
 import { miseTool } from '../formulas/mise.js';
 import { skillsCliSkill, skillsLatest, sourceKey } from '../formulas/skills.js';
 import type { HarnessObservation } from '../harness/adapter.js';
@@ -9,7 +10,7 @@ import { desiredTools, misePlanner, toolHolds } from './mise.js';
 import type { MiseObservation } from './mise.js';
 import { document, skillsSchema } from './schemas.js';
 import { observed } from './types.js';
-import type { Change, Observations, PlannedOperation, Planner } from './types.js';
+import type { Change, Observations, Planner } from './types.js';
 
 export type DesiredSkill = {
   name: string;
@@ -83,7 +84,7 @@ export function cliSkillRemoval(
   composed: Composed,
   observations: Observations,
   skill: string,
-): { op: PlannedOperation; satisfied: string[]; plannedBy: Record<string, string> } {
+): { op: Operation; satisfied: string[]; plannedBy: Record<string, string> } {
   const { requires, satisfied, plannedBy } = skillsCliRequirement(composed, observations);
   return {
     op: operation(skillsCliSkill, { state: 'absent', skill }, requires),
@@ -92,14 +93,19 @@ export function cliSkillRemoval(
   };
 }
 
-/** The skills CLI agents whose harness folder lacks the skill, by each harness's own capture. */
+/**
+ * The skills CLI agents whose harness folder lacks the skill, by each harness's own capture. A
+ * folder there that handspike installed counts as lacking it: the install is then planned, and
+ * the formula's probe says what is in the way. Any other folder or link of the skill's name
+ * counts as the skill: the planner does not judge where a link leads.
+ */
 function agentsMissing(observations: Observations, skill: DesiredSkill): string[] {
   return adapters
     .filter((a) => skill.agents.includes(a.skillsAgent))
     .filter(
       (a) =>
         !(observed<HarnessObservation>(observations, `harness.${a.name}`)?.skills ?? []).some(
-          (s) => s.name === skill.name,
+          (s) => s.name === skill.name && !s.managed,
         ),
     )
     .map((a) => a.skillsAgent);
@@ -120,7 +126,7 @@ export function refuseUnselectedReplacements(
   }
   const removed = new Set(
     changes.flatMap(({ op }) => {
-      if (op === undefined || op.kind !== undefined || op.formula !== skillsCliSkill.name) {
+      if (op === undefined || op.formula !== skillsCliSkill.name) {
         return [];
       }
       const inputs = skillsCliSkill.inputs.parse(op.inputs);
@@ -200,7 +206,8 @@ export const skillsPlanner: Planner = {
         );
       }
     }
-    // Only an update of a declared skill is planned, since `skills.latest` ignores the others.
+    // Only an update of a declared skill is planned: `skills.latest` names the declared skills, so
+    // the CLI leaves the others as they are. Which harnesses it updates is the CLI's to decide.
     const outdated = new Set(observation?.outdated);
     if (declared.some((s) => outdated.has(s.name))) {
       const skills = declared.map((s) => s.name).toSorted((a, b) => a.localeCompare(b));
@@ -209,7 +216,11 @@ export const skillsPlanner: Planner = {
         provider: 'skills',
         action: 'update',
         item: 'skills',
-        detail: 'newer versions upstream (skills check)',
+        detail: `newer versions upstream of ${declared
+          .map((s) => s.name)
+          .filter((name) => outdated.has(name))
+          .toSorted((a, b) => a.localeCompare(b))
+          .join(', ')} (skills check)`,
         op: operation(skillsLatest, { skills }, [...requires, ...installs]),
         // An install the planner did not plan is already true.
         satisfied: [...satisfied, ...installs.filter((id) => !planned.has(id))],

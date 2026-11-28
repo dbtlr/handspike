@@ -6,6 +6,7 @@ import { parse } from 'smol-toml';
 import { createLocalExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
 import { ownConfigNames } from '../formulas/mise-dir.js';
+import { originArgs, singleOrigin } from '../formulas/workspace.js';
 import { miseStatus } from '../providers/workspaces.js';
 import { declareWorkspace, declaredEntry } from './entry.js';
 import { createRepo, repoExists } from './github.js';
@@ -47,14 +48,12 @@ export async function observe(
   const git = existsSync(childPath(ws.dir, '.git'));
   const ok = async (args: string[]) =>
     git && (await run('git', ['-C', ws.dir, ...args]))?.code === 0;
-  const origin = git
-    ? await run('git', ['-C', ws.dir, 'config', '--get', 'remote.origin.url'])
-    : undefined;
+  const origin = git ? await run('git', ['-C', ws.dir, ...originArgs]) : undefined;
   return {
     dir: existsSync(ws.dir),
     git,
     commit: await ok(['rev-parse', '--verify', '--quiet', 'HEAD']),
-    origin: origin?.code === 0 ? origin.stdout.trim() || null : null,
+    origin: singleOrigin(origin),
     upstream: await ok(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']),
     entry: await declaredEntry(repo, ws.name),
     githubRepo:

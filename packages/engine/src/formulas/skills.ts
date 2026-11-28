@@ -13,6 +13,7 @@ import {
   clearedByRemoval,
   cliInstallDir,
   cliLabel,
+  everySkillsDir,
   knownLabels,
   loneCopyDirs,
   removalAgents,
@@ -44,19 +45,42 @@ const folderVariables: readonly (readonly [name: string, usual: string, trimmed:
 /**
  * The names of those variables the account sets to anything but the default folder. With one set,
  * the CLI adds into and removes from a folder handspike has not looked at, so a CLI skill there is
- * a shape it does not know. Read with `printenv`, as a formula reads the account's environment
- * only through the executor.
+ * a shape it does not know. Read with `printenv` run the way the CLI is run, through `mise exec`,
+ * because mise adds the variables its config files set to the ones the account has.
  */
 async function movedFolderVariables(ctx: FormulaContext): Promise<string[]> {
+  // The whole environment in one read, which exits 0 whatever is set: a read that fails is then
+  // told from a variable that is not set, and stops the operation.
+  const { program, args, env } = asTheCli('printenv', []);
+  const result = await ctx.executor.run(program, args, { cwd: ctx.executor.home, env });
+  if (result === undefined) {
+    throw new Error('mise is not installed');
+  }
+  if (result.code !== 0) {
+    throw new Error(`could not read the environment the skills CLI runs in: ${errorLines(result)}`);
+  }
+  const lines = result.stdout.split('\n');
   const moved: string[] = [];
   for (const [name, usual, trimmed] of folderVariables) {
-    const result = await ctx.executor.run('printenv', [name], { cwd: ctx.executor.home });
-    if (result === undefined) {
-      throw new Error(`printenv is not installed to read ${name}`);
+    if (!lines.some((line) => line.startsWith(`${name}=`))) {
+      continue;
     }
-    const printed = result.stdout.replace(/\n$/, '');
-    const value = (trimmed ? printed.trim() : printed).replace(/\/+$/, '');
-    if (result.code === 0 && value !== '' && value !== resolvePath(ctx.executor, usual)) {
+    // A variable that is set is read on its own, so a value that holds a line break is read whole.
+    const one = asTheCli('printenv', [name]);
+    const read = await ctx.executor.run(one.program, one.args, {
+      cwd: ctx.executor.home,
+      env: one.env,
+    });
+    if (read === undefined || read.code !== 0) {
+      throw new Error(
+        `could not read ${name} in the environment the skills CLI runs in${read === undefined ? '' : `: ${errorLines(read)}`}`,
+      );
+    }
+    const printed = read.stdout.replace(/\n$/, '');
+    const given = trimmed ? printed.trim() : printed;
+    // Without its trailing slashes, but `/` stays `/`: the root is a folder, not an unset variable.
+    const value = given.replace(/\/+$/, '') || (given === '' ? '' : '/');
+    if (value !== '' && value !== resolvePath(ctx.executor, usual)) {
       moved.push(name);
     }
   }
@@ -66,7 +90,8 @@ async function movedFolderVariables(ctx: FormulaContext): Promise<string[]> {
 /**
  * The name of a skill installed with the skills CLI: one the CLI writes its folders under as it is,
  * which it lower-cases, turns each run of other characters into `-`, trims of `.` and `-`, and
- * cuts at 255 characters. Any other name would never match the folders the CLI writes.
+ * cuts at 255 characters. Any other name would never match the folders the CLI writes. A `_` is
+ * refused too: the CLI reads it as `-` when it picks a skill, so the name would not be exact.
  */
 export const cliSkillName = skillName.refine(
   (name) =>
@@ -74,10 +99,35 @@ export const cliSkillName = skillName.refine(
     name ===
       name
         .toLowerCase()
-        .replace(/[^a-z0-9._]+/g, '-')
+        .replace(/[^a-z0-9.]+/g, '-')
         .replace(/^[.-]+|[.-]+$/g, ''),
-  'is not the folder name the skills CLI writes for it: use lower case, and no run of - or trailing . or -',
+  'is not a name the skills CLI takes exactly: use lower case, no _, and no run of - or trailing . or -',
 );
+
+/**
+ * A name as loosely as the CLI can take it. It picks which skill of a source to add with each run
+ * of spaces and `_` read as `-`, and names the folder it writes after the source's skill, keeping
+ * `_` and turning a space into `-`. So a folder it writes for a declared name differs from that
+ * name only in its runs of `-`, `_`, and spaces, and here every such run is one `-`.
+ */
+const looseName = (name: string): string => name.toLowerCase().replace(/[\s_-]+/g, '-');
+
+/**
+ * The folders in any skills folder whose name is not the skill's but is the same loose name, as
+ * home-relative paths. The CLI could take one for the skill and remove it, and handspike would
+ * have probed and backed up only the exact name, so the skill is then a shape it does not know.
+ */
+async function looseNamesakes(executor: Executor, skill: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const dir of everySkillsDir) {
+    for (const name of (await executor.list(resolvePath(executor, dir))) ?? []) {
+      if (name !== skill && looseName(name) === looseName(skill)) {
+        found.push(`${dir}/${name}`);
+      }
+    }
+  }
+  return found;
+}
 
 const cliSkillInputs = z.discriminatedUnion('state', [
   z.object({
@@ -113,9 +163,12 @@ export type CliSkillFound = {
  * declares a CLI skill and mise no longer lists it (ADR-0017), and with the usage telemetry the CLI
  * sends unless told not to turned off. The capture runs it the same way.
  */
-export const skillsCommand = (args: readonly string[]) => ({
+export const skillsCommand = (args: readonly string[]) => asTheCli('skills', args);
+
+/** A program run the way the skills CLI is run, so it sees the environment the CLI will see. */
+const asTheCli = (program: string, args: readonly string[]) => ({
   program: 'mise',
-  args: ['exec', 'npm:skills', '--', 'skills', ...args],
+  args: ['exec', 'npm:skills', '--', program, ...args],
   env: { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' },
 });
 
@@ -244,7 +297,7 @@ async function folderKinds(
     if (info.type !== 'directory') {
       return is('other');
     }
-    if ((await executor.stat(childPath(path, SKILL_MARKER))) !== null) {
+    if ((await executor.stat(childPath(path, SKILL_MARKER)))?.type === 'file') {
       return is('handspike');
     }
     return is(lone.has(path) || (await isSharedFiles(path)) ? 'copy' : 'other');
@@ -252,7 +305,7 @@ async function folderKinds(
 }
 
 /**
- * One skill installed with the skills CLI (ADR-0017, ADR-0021), or removed from every harness.
+ * One skill installed with the skills CLI (ADR-0017, ADR-0035), or removed from every harness.
  *
  * Present: the CLI lists it from the declared source, and each declared agent's folders hold the
  * CLI's copy, which the CLI's list says and a folder confirms: a lock that names the source is not
@@ -298,6 +351,14 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
     const entry = read.data.find((e) => e.name === inputs.skill);
     const listed = entry === undefined ? null : { source: entry.source, agents: entry.agents };
     const tracked = listed?.source != null;
+    const namesakes = await looseNamesakes(ctx.executor, inputs.skill);
+    if (namesakes.length > 0) {
+      return {
+        known: false,
+        reason: `${namesakes.join(', ')} is a name the skills CLI would take for ${inputs.skill}, and could remove in its place`,
+        findings: { skill: inputs.skill, listed, namesakes },
+      };
+    }
     const kindOf = await folderKinds(ctx.executor, inputs.skill, {
       tracked,
       lone: tracked,
@@ -321,13 +382,24 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
           foreign.push({ dir: found.dir, type: found.type, linkTarget: found.linkTarget });
         }
       }
-      return foreign.length > 0
-        ? {
-            known: false,
-            reason: `${foreign.map((f) => f.dir).join(', ')} is not the skills CLI's copy of ${inputs.skill}, which its removal would clear`,
-            findings: { skill: inputs.skill, listed, foreign },
-          }
-        : { known: true, found: { listed, held: [], copies } };
+      if (foreign.length > 0) {
+        return {
+          known: false,
+          reason: `${foreign.map((f) => f.dir).join(', ')} is not the skills CLI's copy of ${inputs.skill}, which its removal would clear`,
+          findings: { skill: inputs.skill, listed, foreign },
+        };
+      }
+      // Listed, but by no lock entry and no folder of this name: the CLI names a skill by its
+      // SKILL.md, so the entry is some other folder's, and a removal by this name would fall back
+      // to whatever the CLI can match it to.
+      if (entry !== undefined && !tracked && copies.length === 0) {
+        return {
+          known: false,
+          reason: `the skills CLI lists ${inputs.skill}, but its lock does not track it and no folder has that name, so its removal would act on something else`,
+          findings: { skill: inputs.skill, listed },
+        };
+      }
+      return { known: true, found: { listed, held: [], copies } };
     }
     const unlisted = inputs.agents.filter((a) => cliLabel(a) === undefined);
     if (unlisted.length > 0) {
@@ -492,8 +564,10 @@ export function readCheck(result: RunResult): Read<string[]> {
 /**
  * The declared skills at the latest release of their source (ADR-0020). It holds when `skills
  * check -g` lists none of them as outdated; an update of a skill nothing declares is ignored, and
- * apply updates only the declared skills, so the others stay as they are. Output that cannot be
- * read per skill is a shape it does not know.
+ * apply names only the declared skills, so the CLI leaves the others as they are. Which harnesses
+ * the CLI updates a skill for is the CLI's to decide. Output that cannot be read per skill is a
+ * shape it does not know. Apply first backs up the copies of each outdated declared skill in the
+ * folders handspike knows, since the CLI removes a folder before it writes it.
  */
 export const skillsLatest: Formula<LatestInputs, LatestFound> = {
   name: 'skills.latest',
@@ -507,7 +581,12 @@ export const skillsLatest: Formula<LatestInputs, LatestFound> = {
     return read.ok ? { known: true, found: { outdated: read.data } } : unknown(read);
   },
   check: (inputs, found) => !inputs.skills.some((s) => found.outdated.includes(s)),
-  async apply(ctx, inputs) {
+  async apply(ctx, inputs, found) {
+    for (const skill of inputs.skills.filter((s) => found.outdated.includes(s))) {
+      for (const dir of everySkillsDir) {
+        await ctx.backup(childPath(dir, skill));
+      }
+    }
     return finished(await runSkills(ctx, ['update', ...inputs.skills, '-g', '-y']), 'update');
   },
 };

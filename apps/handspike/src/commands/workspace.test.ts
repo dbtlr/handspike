@@ -468,7 +468,7 @@ test('add declares a repo from a declared owner in base, named by undoing its na
     .filter((c) => c.args[0] === 'clone' || c.args[0] === 'project')
     .map((c) => c.args.join(' '));
   expect(acting).toEqual([
-    `clone -- https://github.com/org-b/user-tool.git ${dir}`,
+    `clone --origin origin -- https://github.com/org-b/user-tool.git ${dir}`,
     `project add ${dir} --title tool`,
   ]);
   expect(mock.stderr.text).toContain('commit that change in the handspike repo');

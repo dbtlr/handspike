@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { fingerprint, redactText, redactValue } from './redact.js';
+import { fingerprint, redactText, redactValue, withoutUserInfo } from './redact.js';
 
 const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -35,4 +35,24 @@ test('shell assignments of secrets are redacted, ordinary ones kept', () => {
 
 test('a token pasted into an alias is redacted', () => {
   expect(redactText(`alias gh-api="curl -H 'Authorization: token ${token}'"`)).not.toContain(token);
+});
+
+test('the user and password of an http URL are removed, and nothing else that holds an @', () => {
+  expect(withoutUserInfo('https://user:pass@example.com/a.git')).toBe('https://example.com/a.git');
+  expect(withoutUserInfo('HTTPS://token@example.com/a.git')).toBe('HTTPS://example.com/a.git');
+  // After a `?` or a `#` the host has ended: what follows is not a user, and git connects to
+  // the host before it.
+  // A backslash does not end the user: git connects to the host after the `@`.
+  expect(withoutUserInfo(String.raw`https://to\ken@example.com/a.git`)).toBe(
+    'https://example.com/a.git',
+  );
+  for (const url of [
+    'https://other.example?@example.com/a.git',
+    'https://other.example#@example.com/a.git',
+    'https://example.com/a@b.git',
+    'git@example.com:a/b.git',
+    'ssh://git@example.com/a/b.git',
+  ]) {
+    expect(withoutUserInfo(url), url).toBe(url);
+  }
 });

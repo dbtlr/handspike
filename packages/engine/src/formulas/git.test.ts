@@ -491,3 +491,16 @@ test('the value of a token-named key is redacted, in the inputs and in what the 
   expect(JSON.stringify(result)).not.toContain(token);
   expect(result?.detail).toContain(redacted(old));
 });
+
+test('a key set where ~/.gitconfig did not exist backs up nothing, though git then creates the file', async () => {
+  const dir = home();
+  const { results } = run(dir, {}, [set('init.defaultbranch', 'main'), set('pull.rebase', 'true')]);
+  const done = await results;
+  expect(done.map((r) => r.status)).toEqual(['completed', 'completed']);
+  expect(existsSync(join(dir, '.gitconfig'))).toBe(true);
+  // Recorded as absent before the first apply, so the file git created is never taken for a backup.
+  expect(existsSync(join(dir, 'backups/home/.gitconfig'))).toBe(false);
+  for (const result of done) {
+    expect(result.detail).not.toContain('backup in');
+  }
+});

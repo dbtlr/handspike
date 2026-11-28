@@ -75,7 +75,13 @@ export const handspikeBinary: Formula<BinaryInputs, BinaryFound> = {
     if (built === null || sha256(built) !== inputs.sha256) {
       return { ok: false, detail: 'the build changed while it was being installed' };
     }
-    await ctx.executor.writeFile(resolvePath(ctx.executor, inputs.path), built, inputs.mode);
-    return { ok: true, detail: `copied ${built.length} bytes` };
+    // The build that is there is kept: it is what a bad new build is rolled back to.
+    const path = resolvePath(ctx.executor, inputs.path);
+    const backup = await ctx.backup(path);
+    await ctx.executor.writeFile(path, built, inputs.mode);
+    return {
+      ok: true,
+      detail: `copied ${built.length} bytes${backup === null ? '' : `; backup in ${backup}`}`,
+    };
   },
 };
