@@ -88,7 +88,6 @@ type FilesObservation = {
 
 export const filesPlanner: Planner = {
   provider: 'files',
-  formulas: [filesFile.name],
   async plan(composed, observations) {
     const current = new Map(
       (observed<FilesObservation>(observations, 'files')?.files ?? []).map((f) => [f.path, f]),

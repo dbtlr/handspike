@@ -178,6 +178,20 @@ test('what the planner found already true is reported, so the run drops those re
   expect(missing?.satisfied).toEqual([]);
 });
 
+test('a full run drops the requirements a change reports already true', async () => {
+  const composed = await compose(repo({ 'layers/base/mise.yaml': 'tools:\n  node: "22"\n' }), {
+    ...host,
+    harnesses: [],
+  });
+  const present = captured('mise', {
+    config: { exists: true, sha256: sha256(renderMiseConfig(composed)) },
+    tools: {},
+  });
+  expect(planRun(await plan(composed, new Map([present])))).toEqual([
+    operation(miseTool, { name: 'node', version: '22' }),
+  ]);
+});
+
 test('a run without the mise planner drops the requirements on what it would have produced', async () => {
   const composed = await compose(
     repo({ 'layers/base/mise.yaml': 'tools:\n  node: latest\n' }),

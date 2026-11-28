@@ -3,9 +3,9 @@ import type { Operation } from '../apply/ops.js';
 import { sha256 } from '../capture/files.js';
 import { childPath } from '../executor/path.js';
 import { operation } from '../formula/formula.js';
-import { filesFile } from '../formulas/files.js';
 import { installerTool } from '../formulas/installer.js';
-import { miseTool } from '../formulas/mise.js';
+import { skillsFolder } from '../formulas/skillfolder.js';
+import { skillsCliSkill } from '../formulas/skills.js';
 import type {
   CliArgs,
   HarnessAdapter,
@@ -15,7 +15,7 @@ import type {
 import { stableJson } from '../state/store.js';
 import { miseToolOperation } from './mise.js';
 import { document, harnessPluginsSchema, looseRecord } from './schemas.js';
-import { desiredCliSkills, skillsRemove } from './skills.js';
+import { cliSkillRemoval, desiredCliSkills } from './skills.js';
 import type { SkillsObservation } from './skills.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -155,11 +155,6 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
   const { instructionsPath } = adapter;
   return {
     provider,
-    // The formulas of the install operations it plans, and of what a mise tool requires.
-    formulas:
-      adapter.install.via === 'mise'
-        ? [miseTool.name, installerTool.name, filesFile.name]
-        : [installerTool.name],
     async plan(composed, observations) {
       const current = observed<HarnessObservation>(observations, provider);
       if (!composed.host.harnesses.includes(adapter.name)) {
@@ -282,20 +277,23 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
       );
       const cliInstalled = observed<SkillsObservation>(observations, 'skills')?.installed ?? {};
       for (const skill of skills) {
-        // A skills CLI copy of the same name would shadow or later delete handspike's; remove it first.
-        // Every harness plans the same removal, and apply runs it once.
-        if (skill.name in cliInstalled) {
+        // A skills CLI copy of the same name would shadow or later delete handspike's; remove it
+        // first. Every harness plans the same removal, which clears every harness's folder of that
+        // name, so each folder operation below requires it and is planned even when it holds now.
+        const removal = skill.name in cliInstalled;
+        if (removal) {
           changes.push({
             provider,
             action: 'convert',
             item: `skill ${skill.name}`,
             detail: 'installed by the skills CLI; replaced by agents/skills',
-            op: skillsRemove(skill.name),
+            ...cliSkillRemoval(composed, observations, skill.name),
           });
         }
         const here = owned.get(skill.name);
         // An unmarked copy is reinstalled once, so a later removal can recognize it as handspike's.
         if (
+          !removal &&
           here !== undefined &&
           here.linkTo === null &&
           here.sha256 === skillHash(skill) &&
@@ -311,12 +309,16 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
           action: here === undefined ? 'install' : 'update',
           item: `skill ${skill.name}`,
           detail: 'from agents/skills',
-          op: {
-            kind: 'install-skill',
-            name: skill.name,
-            dir: childPath(adapter.ownSkillsDir, skill.name),
-            files,
-          },
+          op: operation(
+            skillsFolder,
+            {
+              state: 'present',
+              name: skill.name,
+              dir: childPath(adapter.ownSkillsDir, skill.name),
+              files,
+            },
+            removal ? [`${skillsCliSkill.name}:${skill.name}`] : [],
+          ),
         });
       }
       // Skills the skills CLI installs are planned by the skills provider; here they only need to be visible.
@@ -333,7 +335,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
             action: 'remove',
             item: `skill ${name}`,
             detail: 'no longer in agents/skills for this harness',
-            op: { kind: 'remove-skill', name, dir },
+            op: operation(skillsFolder, { state: 'absent', name, dir }),
           });
         } else {
           changes.push({

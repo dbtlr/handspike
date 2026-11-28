@@ -2,7 +2,7 @@ import type { z } from 'zod';
 
 import { operation } from '../formula/formula.js';
 import { brewCask } from '../formulas/brew.js';
-import { caskInstalled, tapRequirement } from './brew.js';
+import { caskInstalled, caskRefused, tapRequirement } from './brew.js';
 import type { BrewObservation } from './brew.js';
 import { appsSchema, document, packagesSchema } from './schemas.js';
 import { observed } from './types.js';
@@ -37,7 +37,6 @@ export function appDeclaration(declared: DeclaredApps, app: App): string | null 
 
 export const appsPlanner: Planner = {
   provider: 'apps',
-  formulas: [brewCask.name],
   async plan(composed, observations) {
     if (composed.host.os !== 'darwin') {
       return [];
@@ -53,11 +52,16 @@ export const appsPlanner: Planner = {
       if (caskInstalled(cask, brew)) {
         continue;
       }
-      const { requires, satisfied } = tapRequirement(cask, taps, brew?.taps ?? []);
-      const planned = {
-        op: operation(brewCask, { cask }, requires),
-        ...(satisfied === undefined ? {} : { satisfied }),
-      };
+      const refused = caskRefused(cask, brew);
+      if (refused !== undefined) {
+        changes.push({ provider: 'apps', action: 'missing', item: name, detail: refused });
+        continue;
+      }
+      // Without a capture of brew, the brew planner plans no tap, so the cask waits for none: its
+      // own probe then says that brew is not installed.
+      const { requires, ...reported } =
+        brew === undefined ? { requires: [] } : tapRequirement(cask, taps, brew.taps);
+      const planned = { op: operation(brewCask, { cask }, requires), ...reported };
       const app = byName.get(name);
       if (app === undefined) {
         changes.push({

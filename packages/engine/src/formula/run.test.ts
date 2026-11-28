@@ -549,10 +549,9 @@ test('combineOperations joins equal operations, keeps the order given, and drops
   const a = op('t.set', 'a');
   const b = op('t.set', 'b', 'v', ['t.set:a', 't.set:true']);
   const b2 = op('t.set', 'b', 'v', ['other.thing:x', 't.set:a']);
-  expect(combineOperations([b, a, b2], new Set(['t.set:true']), new Set(['other.thing']))).toEqual([
-    { ...b, requires: ['t.set:a'] },
-    a,
-  ]);
+  expect(
+    combineOperations([b, a, b2], new Set(['t.set:true']), new Set(['other.thing:x'])),
+  ).toEqual([{ ...b, requires: ['t.set:a'] }, a]);
 });
 
 test('combineOperations throws on one id with different inputs, and on a requirement nobody owns', () => {

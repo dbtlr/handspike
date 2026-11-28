@@ -80,15 +80,15 @@ export function renderMiseConfig(composed: Composed): string {
 /**
  * The operation that installs one tool mise holds in its global config, at the version
  * `desiredTools` gives it, for the mise planner and for a harness planner whose CLI mise installs
- * alike. It requires the global config and mise itself, and reports which of the two the
- * observations show already true: mise is installed unless its provider found it absent, and
- * the config holds when the file is what `renderMiseConfig` gives.
+ * alike. It requires the global config and mise itself, both planned by the mise planner, and
+ * reports which of the two the observations show already true: mise is installed unless its
+ * provider found it absent, and the config holds when the file is what `renderMiseConfig` gives.
  */
 export function miseToolOperation(
   composed: Composed,
   observations: Observations,
   name: string,
-): { op: PlannedOperation; satisfied: string[] } {
+): { op: PlannedOperation; satisfied: string[]; plannedBy: Record<string, string> } {
   const tool = desiredTools(composed)[name];
   if (tool === undefined) {
     throw new Error(`${name} is not a tool mise holds for this host`);
@@ -103,12 +103,12 @@ export function miseToolOperation(
   return {
     op: operation(miseTool, { name, version: tool.version }, [configId, miseId]),
     satisfied,
+    plannedBy: { [configId]: misePlanner.provider, [miseId]: misePlanner.provider },
   };
 }
 
 export const misePlanner: Planner = {
   provider: 'mise',
-  formulas: [miseTool.name, installerTool.name, filesFile.name],
   async plan(composed, observations) {
     const current = observed<MiseObservation>(observations, 'mise');
     const changes: Change[] = [];

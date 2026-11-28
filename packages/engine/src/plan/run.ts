@@ -4,7 +4,6 @@ import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { combineOperations } from '../formula/run.js';
 import { hqOperation } from '../formulas/bridge.js';
-import { planners } from './index.js';
 import type { Change } from './types.js';
 
 /** Where each ported formula runs in hq's operation order: where the operation it replaces ran. */
@@ -21,22 +20,24 @@ const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
   'mise.trust': 'mise-trust',
   'mise.dir-tools': 'mise-install-dir',
   't3.project': 't3-project-add',
+  'skills.cli-skill': 'skills-add',
+  'skills.folder': 'install-skill',
+  'skills.latest': 'skills-update',
 };
 
 /**
  * The run for the changes the selected planners made (ADR-0031). hq's old operations merge as
  * `mergeOperations` merged them and are each bridged as an `hq.operation`; a formula's operation
  * takes the place in hq's `operationOrder` of the operation it replaces. Within one place, the
- * operations keep the order of the changes. `combineOperations` then joins equal operations and
- * drops requirements on what a planner reported already true (`satisfied`, or a change's own
- * `satisfied`) or what a planner
- * left out of `selected`, by provider id, owns; none selected means every planner was.
+ * operations keep the order of the changes.
+ *
+ * `combineOperations` then joins equal operations and drops two kinds of requirement: on what a
+ * change reports already true (its `satisfied`), and on an id a change names, in its `plannedBy`,
+ * a planner left out of `selected`, by provider id. None selected means every planner was, so
+ * none is dropped for the second reason. Any other requirement no operation in the run meets
+ * still fails. Two changes that name different planners for one id are a planning error, thrown.
  */
-export function planRun(
-  changes: readonly Change[],
-  selected: readonly string[] = [],
-  satisfied: ReadonlySet<string> = new Set(),
-): Operation[] {
+export function planRun(changes: readonly Change[], selected: readonly string[] = []): Operation[] {
   const placed: { place: number; position: number; op: Operation }[] = [];
   const hq: { position: number; op: HqOperation }[] = [];
   changes.forEach(({ op }, position) => {
@@ -67,14 +68,20 @@ export function planRun(
     });
   }
   const ordered = placed.toSorted((a, b) => a.place - b.place || a.position - b.position);
-  const unselected = new Set(
-    planners
-      .filter((p) => selected.length > 0 && !selected.includes(p.provider))
-      .flatMap((p) => p.formulas ?? []),
+  const plannerOf = new Map<string, string>();
+  for (const [id, planner] of changes.flatMap((c) => Object.entries(c.plannedBy ?? {}))) {
+    const named = plannerOf.get(id);
+    if (named !== undefined && named !== planner) {
+      throw new Error(`${id} is planned by ${named} and by ${planner}`);
+    }
+    plannerOf.set(id, planner);
+  }
+  const unselected = [...plannerOf].filter(
+    ([, planner]) => selected.length > 0 && !selected.includes(planner),
   );
   return combineOperations(
     ordered.map((p) => p.op),
-    new Set([...satisfied, ...changes.flatMap((c) => c.satisfied ?? [])]),
-    unselected,
+    new Set(changes.flatMap((c) => c.satisfied ?? [])),
+    new Set(unselected.map(([id]) => id)),
   );
 }

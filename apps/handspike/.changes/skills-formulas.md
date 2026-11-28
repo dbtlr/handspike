@@ -1,0 +1,4 @@
+- Fix updating declared skills so that a skill nothing declares is left as it is; an update of one is ignored.
+- Change installing a skills CLI skill to check that each agent's own skills folder holds the CLI's copy, not only that the skills CLI's lock names the source.
+- Change replacing a skills CLI skill with one in `agents/skills` to refuse a folder in a harness's skills folder that is neither the CLI's copy nor installed by handspike, to back up every harness's folder first, and, under `--only`, to refuse when another harness that installs the replacement is not selected.
+- Change installing and removing the skills in `agents/skills` to fail without acting on a skills folder that is a symbolic link into another skills folder, and on a folder without handspike's marker that should be removed.

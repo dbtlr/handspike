@@ -1,0 +1,203 @@
+import { randomBytes } from 'node:crypto';
+
+import { z } from 'zod';
+
+import { hashFiles } from '../capture/files.js';
+import { resolvePath } from '../executor/executor.js';
+import type { Executor } from '../executor/executor.js';
+import { changeablePath, childPath, declaredPath } from '../executor/path.js';
+import type { Formula, FormulaContext } from '../formula/formula.js';
+import { SKILL_MARKER } from '../harness/adapter.js';
+import { everySkillsDir } from './skilldirs.js';
+
+/** A skill's name: one folder name, so it never holds a slash or starts with a dot. */
+export const skillName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+
+/** A home-relative folder path that is already in the one form `declaredPath` gives. */
+const skillDir = z
+  .string()
+  .startsWith('~/')
+  .refine((dir) => declaredPath(dir) === dir, 'is not in its one home-relative form');
+
+const folderInputs = z.discriminatedUnion('state', [
+  z.object({
+    state: z.literal('present'),
+    dir: skillDir,
+    name: skillName,
+    /** Every file of the skill, by path inside the folder, as base64 so it crosses SSH intact. */
+    files: z.record(z.string(), z.string()),
+  }),
+  z.object({ state: z.literal('absent'), dir: skillDir, name: skillName }),
+]);
+
+export type SkillFolderInputs = z.infer<typeof folderInputs>;
+
+/** What is at the folder. */
+export type SkillFolderFound =
+  | { kind: 'absent' }
+  | { kind: 'folder'; managed: boolean; sha256: string };
+
+/** The text of the marker file handspike writes into every skill folder it installs (ADR-0027). */
+const markerText =
+  'Installed by handspike from agents/skills. handspike removes this folder once no skill there applies.\n';
+
+/** True when `real` is a skills folder or lies inside one, so another operation owns what it names. */
+async function inSkillsFolder(executor: Executor, real: string): Promise<boolean> {
+  for (const known of everySkillsDir) {
+    const folder = await executor.physicalPath(resolvePath(executor, known));
+    if (real === folder || real.startsWith(`${folder}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Every entry below a folder, by path inside it, with the marker left out. A file is its bytes;
+ * a link or anything else is a text that names it, so a folder holding one never equals a copy.
+ */
+async function readFolder(executor: Executor, root: string): Promise<Map<string, Uint8Array>> {
+  const files = new Map<string, Uint8Array>();
+  const walk = async (path: string, prefix: string): Promise<void> => {
+    for (const name of (await executor.list(path)) ?? []) {
+      const child = childPath(path, name);
+      const relative = prefix === '' ? name : `${prefix}/${name}`;
+      const info = await executor.stat(child);
+      if (info?.type === 'directory') {
+        await walk(child, relative);
+      } else if (info?.type === 'file') {
+        files.set(relative, (await executor.readFile(child)) ?? new Uint8Array());
+      } else if (info !== null) {
+        files.set(relative, new TextEncoder().encode(`\0${info.type}:${info.linkTarget ?? ''}`));
+      }
+    }
+  };
+  await walk(root, '');
+  files.delete(SKILL_MARKER);
+  return files;
+}
+
+const wantedFiles = (files: Record<string, string>): Map<string, Uint8Array> =>
+  new Map(Object.entries(files).map(([path, data]) => [path, Buffer.from(data, 'base64')]));
+
+/**
+ * One skill folder handspike owns in a harness's skills folder (ADR-0018, ADR-0023, ADR-0027).
+ * Present: the folder holds exactly the files, plus handspike's marker; it is staged beside the
+ * target, the target is backed up, and the staging folder is moved in. Absent: a folder with the
+ * marker is backed up and removed. A symbolic link into a skills folder, whose own operation
+ * would then name the same folder, and a link or a folder without the marker when it should go,
+ * are shapes it does not know, and fail untouched.
+ */
+export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
+  name: 'skills.folder',
+  version: 1,
+  privilege: 'user',
+  inputs: folderInputs,
+  subject: (inputs) => inputs.dir,
+  describe: (inputs) =>
+    inputs.state === 'present'
+      ? `install skill ${inputs.name} into ${inputs.dir}`
+      : `remove skill ${inputs.name} from ${inputs.dir}`,
+  async probe(ctx, inputs) {
+    const { executor } = ctx;
+    const path = resolvePath(executor, inputs.dir);
+    const info = await executor.stat(path);
+    if (info === null) {
+      return { known: true, found: { kind: 'absent' } };
+    }
+    const findings = { dir: inputs.dir, type: info.type, linkTarget: info.linkTarget };
+    if (info.type === 'symlink') {
+      const real = await executor.physicalPath(path, { follow: true });
+      if (await inSkillsFolder(executor, real)) {
+        return {
+          known: false,
+          reason: `${inputs.dir} is a symbolic link into a skills folder, which holds the skill under its own id`,
+          findings: { ...findings, resolvesTo: real },
+        };
+      }
+      if (inputs.state === 'absent') {
+        return {
+          known: false,
+          reason: `${inputs.dir} is a symbolic link, which handspike did not install`,
+          findings,
+        };
+      }
+      // A link elsewhere is replaced by the folder; what it points at is not touched.
+      return { known: true, found: { kind: 'folder', managed: false, sha256: '' } };
+    }
+    if (info.type !== 'directory') {
+      return {
+        known: false,
+        reason: `a ${info.type} is at ${inputs.dir}, not a folder`,
+        findings,
+      };
+    }
+    const managed = (await executor.stat(childPath(path, SKILL_MARKER))) !== null;
+    if (inputs.state === 'absent' && !managed) {
+      return {
+        known: false,
+        reason: `${inputs.dir} has no handspike marker, so handspike did not install it`,
+        findings,
+      };
+    }
+    const sha256 = hashFiles(await readFolder(executor, path));
+    return { known: true, found: { kind: 'folder', managed, sha256 } };
+  },
+  check: (inputs, found) =>
+    inputs.state === 'absent'
+      ? found.kind === 'absent'
+      : found.kind === 'folder' &&
+        found.managed &&
+        found.sha256 === hashFiles(wantedFiles(inputs.files)),
+  async apply(ctx, inputs) {
+    // The root rejects here, so the staging suffix never names an entry at the top of the filesystem.
+    const dir = changeablePath(resolvePath(ctx.executor, inputs.dir));
+    if (inputs.state === 'absent') {
+      const saved = await ctx.backup(dir);
+      await ctx.executor.remove(dir);
+      return { ok: true, detail: saved === null ? 'removed' : `removed; backup in ${saved}` };
+    }
+    return installFolder(ctx, dir, inputs.files);
+  },
+};
+
+/**
+ * Writes the files into a staging folder beside the target, then moves it into place. Every file's
+ * path is checked before anything is backed up or written, so a bad name fails with nothing
+ * changed, and a write or move that fails removes the staging folder.
+ */
+async function installFolder(
+  ctx: FormulaContext,
+  dir: string,
+  files: Record<string, string>,
+): Promise<{ ok: true; detail: string }> {
+  const staging = `${dir}.handspike-${randomBytes(4).toString('hex')}`;
+  const writes: [string, Uint8Array][] = [
+    ...Object.entries(files).map(([name, data]): [string, Uint8Array] => [
+      childPath(staging, name),
+      Buffer.from(data, 'base64'),
+    ]),
+    [childPath(staging, SKILL_MARKER), Buffer.from(markerText)],
+  ];
+  const saved = await ctx.backup(dir);
+  try {
+    for (const [path, content] of writes) {
+      await ctx.executor.writeFile(path, content, 0o644);
+    }
+    await ctx.executor.move(staging, dir);
+  } catch (error) {
+    // The failure is reported as its own error; a cleanup that fails too is named after it.
+    const message = error instanceof Error ? error.message : String(error);
+    await ctx.executor.remove(staging).catch((cleanup: unknown) => {
+      throw new Error(
+        `${message}; the staging folder ${staging} could not be removed: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`,
+        { cause: error },
+      );
+    });
+    throw error;
+  }
+  return {
+    ok: true,
+    detail: `${Object.keys(files).length} files${saved === null ? '' : `; backup in ${saved}`}`,
+  };
+}

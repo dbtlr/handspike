@@ -15,7 +15,6 @@ export const handspikeBuildPath = (repo: string): string => childPath(repo, 'cli
 /** Installs the repo's build of handspike as the host's `handspike` command, so it and its completions are on PATH. */
 export const handspikePlanner: Planner = {
   provider: 'handspike',
-  formulas: [handspikeBinary.name],
   async plan(composed, observations) {
     const source = handspikeBuildPath(composed.repo);
     const current = observed<{ exists: boolean; sha256?: string; mode?: number }>(
