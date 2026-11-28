@@ -1,16 +1,74 @@
+import { operation } from '../formula/formula.js';
+import {
+  brewCask,
+  brewFormula,
+  brewTap,
+  caskIs,
+  formulaIs,
+  sameTap,
+  tapRemoteHolds,
+} from '../formulas/brew.js';
 import { document, packagesSchema } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
-type BrewObservation = {
-  taps: string[];
-  formulae: { name: string }[];
-  casks?: { name: string }[];
+/** What the packages.brew provider captured. Formulae and casks go by their full name or token. */
+export type BrewObservation = {
+  taps: ObservedTap[];
+  formulae: {
+    name: string;
+    tap: string | null;
+    aliases?: string[];
+    oldnames?: string[];
+  }[];
+  casks?: { name: string; tap: string | null; old_tokens?: string[] }[];
   outdated?: { name: string; current: string | null; latest: string }[];
 };
 
+/** A tap capture read from `brew tap-info`, with the remote it was cloned from. */
+type ObservedTap = { name: string; remote: string | null };
+type DeclaredTap = { name: string; url?: string | undefined };
+
+/** The tap a full name (`user/repo/name`) belongs to, or null for a core formula or cask. */
+function tapOf(name: string): string | null {
+  const parts = name.split('/');
+  return parts.length === 3 ? `${parts[0]}/${parts[1]}` : null;
+}
+
+/** True when capture saw the declared tap installed, from its `url` when it has one. */
+const tapHolds = (tap: DeclaredTap, observedTaps: readonly ObservedTap[]) =>
+  observedTaps.some((t) => sameTap(t.name, tap.name) && tapRemoteHolds(tap.url, t.remote));
+
+/**
+ * A formula or cask from a tap the layers declare waits for that tap's operation, or has it
+ * reported already true when capture saw the tap holding. Both brew planners use it.
+ */
+export function tapRequirement(
+  name: string,
+  declaredTaps: readonly DeclaredTap[],
+  observedTaps: readonly ObservedTap[],
+): { requires: string[]; satisfied?: string[] } {
+  const tap = tapOf(name);
+  const declared = tap === null ? undefined : declaredTaps.find((t) => sameTap(t.name, tap));
+  if (declared === undefined) {
+    return { requires: [] };
+  }
+  const id = `${brewTap.name}:${declared.name}`;
+  return tapHolds(declared, observedTaps)
+    ? { requires: [id], satisfied: [id] }
+    : { requires: [id] };
+}
+
+/** A captured formula in the names `formulaIs` reads. */
+const formulaNames = (f: BrewObservation['formulae'][number]) => ({ ...f, full_name: f.name });
+
+/** True when capture saw a cask the declared token means. */
+export const caskInstalled = (cask: string, current: Pick<BrewObservation, 'casks'> | undefined) =>
+  (current?.casks ?? []).some((c) => caskIs(cask, { ...c, full_token: c.name }));
+
 export const brewPlanner: Planner = {
   provider: 'packages.brew',
+  formulas: [brewTap.name, brewFormula.name, brewCask.name],
   async plan(composed, observations) {
     const { brew } = document(composed.data, 'packages', packagesSchema);
     if (brew.formulae.length === 0 && brew.taps.length === 0 && brew.casks.length === 0) {
@@ -28,29 +86,39 @@ export const brewPlanner: Planner = {
       ];
     }
     const changes: Change[] = [];
-    const taps = new Set(current.taps);
-    const formulae = new Set(current.formulae.map((f) => f.name));
-    const outdated = new Map((current.outdated ?? []).map((o) => [o.name, o]));
-    for (const { name, url } of brew.taps) {
-      if (!taps.has(name)) {
+    // A tap from another remote than its url is planned, so its operation fails as an unknown shape.
+    for (const tap of brew.taps) {
+      if (!tapHolds(tap, current.taps)) {
         changes.push({
           provider: 'packages.brew',
           action: 'install',
-          item: name,
+          item: tap.name,
           detail: 'tap',
-          op: { kind: 'brew-tap', tap: name, ...(url === undefined ? {} : { url }) },
+          op: operation(
+            brewTap,
+            tap.url === undefined ? { tap: tap.name } : { tap: tap.name, url: tap.url },
+          ),
         });
       }
     }
+    const requiring = (name: string) => tapRequirement(name, brew.taps, current.taps);
+    const outdated = new Map((current.outdated ?? []).map((o) => [o.name, o]));
     for (const name of brew.formulae) {
-      const old = outdated.get(name);
-      if (!formulae.has(name)) {
+      const installed = current.formulae.find((f) => formulaIs(name, formulaNames(f)));
+      const { requires, satisfied } = requiring(name);
+      const planned = {
+        op: operation(brewFormula, { name, latest: true }, requires),
+        ...(satisfied === undefined ? {} : { satisfied }),
+      };
+      // `brew outdated` names a formula by its full name.
+      const old = installed === undefined ? undefined : outdated.get(installed.name);
+      if (installed === undefined) {
         changes.push({
           provider: 'packages.brew',
           action: 'install',
           item: name,
           detail: 'formula',
-          op: { kind: 'brew-install', formulae: [name] },
+          ...planned,
         });
       } else if (old !== undefined) {
         changes.push({
@@ -58,35 +126,35 @@ export const brewPlanner: Planner = {
           action: 'update',
           item: name,
           detail: `${old.current ?? '?'} → ${old.latest}`,
-          op: { kind: 'brew-upgrade', formulae: [name] },
+          ...planned,
         });
       }
     }
     // Casks update themselves, so only missing ones are planned. Undeclared app casks are reported by apps.
-    const casks = new Set((current.casks ?? []).map((c) => c.name));
     for (const cask of brew.casks) {
-      if (!casks.has(cask)) {
+      if (!caskInstalled(cask, current)) {
+        const { requires, satisfied } = requiring(cask);
         changes.push({
           provider: 'packages.brew',
           action: 'install',
           item: cask,
           detail: 'cask',
-          op: { kind: 'brew-cask', cask, adopt: false },
+          op: operation(brewCask, { cask }, requires),
+          ...(satisfied === undefined ? {} : { satisfied }),
         });
       }
     }
-    const declared = new Set([...brew.taps.map((t) => t.name), ...brew.formulae]);
-    for (const tap of taps) {
-      if (!declared.has(tap)) {
-        changes.push({ provider: 'packages.brew', action: 'unmanaged', item: tap, detail: 'tap' });
+    for (const { name } of current.taps) {
+      if (!brew.taps.some((t) => sameTap(t.name, name))) {
+        changes.push({ provider: 'packages.brew', action: 'unmanaged', item: name, detail: 'tap' });
       }
     }
-    for (const name of formulae) {
-      if (!declared.has(name)) {
+    for (const formula of current.formulae) {
+      if (!brew.formulae.some((name) => formulaIs(name, formulaNames(formula)))) {
         changes.push({
           provider: 'packages.brew',
           action: 'unmanaged',
-          item: name,
+          item: formula.name,
           detail: 'formula installed on request',
         });
       }

@@ -8,6 +8,7 @@ import { sha256 } from '../capture/files.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
 import { operation } from '../formula/formula.js';
+import { brewCask, brewFormula, brewTap } from '../formulas/brew.js';
 import { gitConfig } from '../formulas/git.js';
 import { handspikeBinary } from '../formulas/handspike.js';
 import { compose } from '../layers/compose.js';
@@ -453,6 +454,19 @@ test('git: declared keys are set by git name, matching ones plan nothing, and cr
   );
 });
 
+/** A homebrew/core formula as capture records it from `brew info`. */
+const core = (name: string, more: { aliases?: string[]; oldnames?: string[] } = {}) => ({
+  name,
+  version: '1.0',
+  tap: 'homebrew/core',
+  aliases: [],
+  oldnames: [],
+  ...more,
+});
+
+/** A tap as capture records it from `brew tap-info`. */
+const tapRemote = (name: string, remote: string | null) => ({ name, remote });
+
 test('brew casks that are not apps, such as fonts, install when missing and plan nothing once present', async () => {
   const composed = await compose(
     repo({
@@ -462,14 +476,20 @@ test('brew casks that are not apps, such as fonts, install when missing and plan
     host,
   );
   const observations = new Map([
-    captured('packages.brew', { casks: [{ name: 'font-hack-nerd-font' }], formulae: [], taps: [] }),
+    captured('packages.brew', {
+      casks: [
+        { name: 'font-hack-nerd-font', version: '1.0', tap: 'homebrew/cask', old_tokens: [] },
+      ],
+      formulae: [],
+      taps: [],
+    }),
   ]);
   const changes = await plan(composed, observations, ['packages.brew']);
   expect(changes.map((c) => [c.action, c.item, c.op])).toEqual([
     [
       'install',
       'font-fira-code-nerd-font',
-      { kind: 'brew-cask', cask: 'font-fira-code-nerd-font', adopt: false },
+      operation(brewCask, { cask: 'font-fira-code-nerd-font' }),
     ],
   ]);
 });
@@ -483,17 +503,110 @@ test('a brew tap installs when missing, from its url when one is given, and plan
     host,
   );
   const observations = new Map([
-    captured('packages.brew', { casks: [], formulae: [], taps: ['me/present'] }),
+    captured('packages.brew', {
+      casks: [],
+      formulae: [],
+      taps: [tapRemote('me/present', 'https://github.com/me/homebrew-present')],
+    }),
   ]);
   const changes = await plan(composed, observations, ['packages.brew']);
   expect(changes.map((c) => [c.action, c.item, c.op])).toEqual([
     [
       'install',
       'me/tools',
-      { kind: 'brew-tap', tap: 'me/tools', url: 'https://example.com/tools.git' },
+      operation(brewTap, { tap: 'me/tools', url: 'https://example.com/tools.git' }),
     ],
-    ['install', 'me/plain', { kind: 'brew-tap', tap: 'me/plain' }],
+    ['install', 'me/plain', operation(brewTap, { tap: 'me/plain' })],
   ]);
+});
+
+const brewComposed = (yaml: string, apps?: string) =>
+  compose(
+    repo({
+      'layers/base/packages.yaml': yaml,
+      ...(apps === undefined ? {} : { 'layers/base/apps.yaml': apps }),
+    }),
+    host,
+  );
+
+test('brew formulae install when missing and upgrade when behind, each as one operation that follows the latest release', async () => {
+  const composed = await brewComposed('brew:\n  formulae: [jq, ripgrep, fd]\n');
+  const observations = new Map([
+    captured('packages.brew', {
+      casks: [],
+      taps: [],
+      formulae: [core('ripgrep'), core('fd')],
+      outdated: [{ name: 'ripgrep', current: '14.0', latest: '14.1' }],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['packages.brew']);
+  expect(changes.map((c) => [c.action, c.item, c.detail, c.op])).toEqual([
+    ['install', 'jq', 'formula', operation(brewFormula, { name: 'jq', latest: true })],
+    ['update', 'ripgrep', '14.0 → 14.1', operation(brewFormula, { name: 'ripgrep', latest: true })],
+  ]);
+});
+
+test('a formula from a declared tap requires that tap, and reports it already true when it is installed', async () => {
+  const composed = await brewComposed(
+    'brew:\n  taps:\n    - { name: me/tools }\n    - { name: me/done }\n  formulae: [me/tools/a, me/done/b, other/x/c]\n',
+  );
+  const observations = new Map([
+    captured('packages.brew', {
+      casks: [],
+      formulae: [],
+      taps: [tapRemote('me/done', 'https://github.com/me/homebrew-done')],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['packages.brew']);
+  const formulae = changes.filter((c) => c.detail === 'formula');
+  expect(
+    formulae.map((c) => [
+      c.item,
+      (c.op as unknown as { requires: string[] }).requires,
+      c.satisfied,
+    ]),
+  ).toEqual([
+    ['me/tools/a', ['brew.tap:me/tools'], undefined],
+    ['me/done/b', ['brew.tap:me/done'], ['brew.tap:me/done']],
+    ['other/x/c', [], undefined],
+  ]);
+  expect(planRun(changes).map((o) => [o.id, o.requires])).toEqual([
+    ['brew.tap:me/tools', []],
+    ['brew.formula:me/tools/a', ['brew.tap:me/tools']],
+    ['brew.formula:me/done/b', []],
+    ['brew.formula:other/x/c', []],
+  ]);
+});
+
+test('a cask declared under both apps and packages is one operation, not a planning conflict', async () => {
+  const composed = await brewComposed(
+    'brew:\n  casks: [ghostty]\n',
+    'casks:\n  - { name: Ghostty, cask: ghostty }\n',
+  );
+  const observations = new Map([
+    captured('apps', { apps: [{ name: 'Ghostty', bundleId: 'g', source: 'manual' }] }),
+    captured('packages.brew', { casks: [], formulae: [], taps: [] }),
+  ]);
+  const changes = await plan(composed, observations, ['apps', 'packages.brew']);
+  expect(changes.filter((c) => c.op !== undefined).map((c) => [c.provider, c.action])).toEqual([
+    ['packages.brew', 'install'],
+    ['apps', 'convert'],
+  ]);
+  expect(planRun(changes)).toEqual([operation(brewCask, { cask: 'ghostty' })]);
+});
+
+test('no planner emits an hq brew operation', async () => {
+  const composed = await brewComposed(
+    'brew:\n  taps: [{ name: me/tools }]\n  formulae: [jq]\n  casks: [font-hack]\n',
+    'casks:\n  - { name: Ghostty, cask: ghostty }\n',
+  );
+  const observations = new Map([
+    captured('apps', { apps: [] }),
+    captured('packages.brew', { casks: [], formulae: [], taps: [] }),
+  ]);
+  const changes = await plan(composed, observations, ['apps', 'packages.brew']);
+  expect(changes.flatMap((c) => (c.op?.kind === undefined ? [] : [c.op.kind]))).toEqual([]);
+  expect(changes.filter((c) => c.op !== undefined)).toHaveLength(4);
 });
 
 test('files: an executable layer file is written executable, and a copy that lost the bit is updated', async () => {
@@ -576,4 +689,180 @@ test('handspike: the repo build installs to ~/.local/bin/handspike, a matching c
     ['handspike'],
   );
   expect(unbuilt.map((c) => [c.action, c.op])).toEqual([['missing', undefined]]);
+});
+
+test('a formula declared by an alias or an old name is the installed one: not planned, not unmanaged, and upgraded when it is behind', async () => {
+  const composed = await brewComposed('brew:\n  formulae: [gpg, pinentry-mac-old]\n');
+  const held = await plan(
+    composed,
+    new Map([
+      captured('packages.brew', {
+        casks: [],
+        taps: [],
+        formulae: [
+          core('gnupg', { aliases: ['gnupg@2.5', 'gpg', 'gpg2'] }),
+          core('pinentry-mac', { oldnames: ['pinentry-mac-old'] }),
+        ],
+      }),
+    ]),
+    ['packages.brew'],
+  );
+  expect(held).toEqual([]);
+  const behind = await plan(
+    composed,
+    new Map([
+      captured('packages.brew', {
+        casks: [],
+        taps: [],
+        formulae: [
+          core('gnupg', { aliases: ['gpg'] }),
+          core('pinentry-mac', { oldnames: ['pinentry-mac-old'] }),
+        ],
+        outdated: [{ name: 'gnupg', current: '2.4', latest: '2.5' }],
+      }),
+    ]),
+    ['packages.brew'],
+  );
+  expect(behind.map((c) => [c.action, c.item, c.detail])).toEqual([['update', 'gpg', '2.4 → 2.5']]);
+});
+
+test('a short formula name is the homebrew/core one: another tap’s jq does not hold it, and its full name does', async () => {
+  const tapped = {
+    name: 'me/tools/jq',
+    version: '1.0',
+    tap: 'me/tools',
+    aliases: [],
+    oldnames: [],
+  };
+  const observations = new Map([
+    captured('packages.brew', { casks: [], taps: [], formulae: [tapped] }),
+  ]);
+  const short = await plan(await brewComposed('brew:\n  formulae: [jq]\n'), observations, [
+    'packages.brew',
+  ]);
+  expect(short.map((c) => [c.action, c.item])).toEqual([
+    ['install', 'jq'],
+    ['unmanaged', 'me/tools/jq'],
+  ]);
+  const full = await plan(await brewComposed('brew:\n  formulae: [me/tools/jq]\n'), observations, [
+    'packages.brew',
+  ]);
+  expect(full).toEqual([]);
+});
+
+test('a cask declared by an old token is the installed one, under packages and under apps', async () => {
+  const composed = await brewComposed(
+    'brew:\n  casks: [font-old]\n',
+    'casks:\n  - { name: Docker, cask: docker }\n',
+  );
+  const changes = await plan(
+    composed,
+    new Map([
+      captured('apps', { apps: [{ name: 'Docker', bundleId: 'd', source: 'brew' }] }),
+      captured('packages.brew', {
+        formulae: [],
+        taps: [],
+        casks: [
+          { name: 'docker-desktop', version: '4.0', tap: 'homebrew/cask', old_tokens: ['docker'] },
+          { name: 'font-new', version: '1.0', tap: 'homebrew/cask', old_tokens: ['font-old'] },
+        ],
+      }),
+    ]),
+    ['apps', 'packages.brew'],
+  );
+  expect(changes).toEqual([]);
+});
+
+test('a declared tap present from its url, or with no url declared, is not planned and is reported already true', async () => {
+  const composed = await brewComposed(
+    'brew:\n  taps:\n    - { name: me/tools, url: "https://example.com/tools.git" }\n    - { name: me/plain }\n  formulae: [me/tools/a, me/plain/b]\n',
+  );
+  const changes = await plan(
+    composed,
+    new Map([
+      captured('packages.brew', {
+        casks: [],
+        formulae: [],
+        taps: [
+          tapRemote('me/tools', 'https://example.com/tools'),
+          tapRemote('me/plain', 'https://github.com/me/homebrew-plain'),
+        ],
+      }),
+    ]),
+    ['packages.brew'],
+  );
+  expect(changes.map((c) => [c.item, c.satisfied])).toEqual([
+    ['me/tools/a', ['brew.tap:me/tools']],
+    ['me/plain/b', ['brew.tap:me/plain']],
+  ]);
+  expect(planRun(changes).map((o) => [o.id, o.requires])).toEqual([
+    ['brew.formula:me/tools/a', []],
+    ['brew.formula:me/plain/b', []],
+  ]);
+});
+
+test('a declared tap present from another remote is planned, and a formula from it waits for it', async () => {
+  const composed = await brewComposed(
+    'brew:\n  taps:\n    - { name: me/tools, url: "https://example.com/tools.git" }\n  formulae: [me/tools/a]\n',
+  );
+  const changes = await plan(
+    composed,
+    new Map([
+      captured('packages.brew', {
+        casks: [],
+        formulae: [],
+        taps: [tapRemote('me/tools', 'https://elsewhere.example/tools.git')],
+      }),
+    ]),
+    ['packages.brew'],
+  );
+  expect(changes.map((c) => [c.item, c.satisfied])).toEqual([
+    ['me/tools', undefined],
+    ['me/tools/a', undefined],
+  ]);
+  expect(planRun(changes).map((o) => [o.id, o.requires])).toEqual([
+    ['brew.tap:me/tools', []],
+    ['brew.formula:me/tools/a', ['brew.tap:me/tools']],
+  ]);
+});
+
+test('a tap declared in another letter case is the tap capture saw', async () => {
+  const composed = await brewComposed('brew:\n  taps:\n    - { name: Me/Tools }\n');
+  const changes = await plan(
+    composed,
+    new Map([
+      captured('packages.brew', {
+        casks: [],
+        formulae: [],
+        taps: [tapRemote('me/tools', 'https://github.com/me/homebrew-tools')],
+      }),
+    ]),
+    ['packages.brew'],
+  );
+  expect(changes).toEqual([]);
+});
+
+test('a cask from a declared tap requires that tap, under packages and under apps', async () => {
+  const composed = await brewComposed(
+    'brew:\n  taps:\n    - { name: me/tools }\n    - { name: me/done }\n  casks: [me/tools/c, me/done/d]\n',
+    'casks:\n  - { name: Tool, cask: me/tools/app }\n',
+  );
+  const changes = await plan(
+    composed,
+    new Map([
+      captured('apps', { apps: [] }),
+      captured('packages.brew', {
+        casks: [],
+        formulae: [],
+        taps: [tapRemote('me/done', 'https://github.com/me/homebrew-done')],
+      }),
+    ]),
+    ['apps', 'packages.brew'],
+  );
+  expect(planRun(changes).map((o) => [o.id, o.requires])).toEqual([
+    ['brew.tap:me/tools', []],
+    ['brew.cask:me/tools/c', ['brew.tap:me/tools']],
+    ['brew.cask:me/done/d', []],
+    ['brew.cask:me/tools/app', ['brew.tap:me/tools']],
+  ]);
 });

@@ -1,0 +1,4 @@
+- Change installing a Homebrew tap, formula, or cask to check first whether it is already there, and to fail without acting when the tap came from another remote than the one declared or brew answers in a shape handspike does not know.
+- Change a cask declared under packages to take over an app of the cask already in place, by hand or from the App Store, as a cask declared under apps does.
+- Fix a cask declared under both packages and apps: it is now one operation, not a planning conflict.
+- Change a formula or cask declared by a short name to mean the one in `homebrew/core` or `homebrew/cask`, which may also be declared with that tap spelled out, such as `homebrew/core/jq`. When a formula or cask of another tap with the same short name is installed and the official one is not, `plan` reports the short name with the two full names it could mean, and `apply` installs nothing for it.

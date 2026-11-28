@@ -1,6 +1,10 @@
 import type { z } from 'zod';
 
-import { appsSchema, document } from './schemas.js';
+import { operation } from '../formula/formula.js';
+import { brewCask } from '../formulas/brew.js';
+import { caskInstalled, tapRequirement } from './brew.js';
+import type { BrewObservation } from './brew.js';
+import { appsSchema, document, packagesSchema } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
@@ -33,24 +37,27 @@ export function appDeclaration(declared: DeclaredApps, app: App): string | null 
 
 export const appsPlanner: Planner = {
   provider: 'apps',
+  formulas: [brewCask.name],
   async plan(composed, observations) {
     if (composed.host.os !== 'darwin') {
       return [];
     }
     const declared = document(composed.data, 'apps', appsSchema);
     const apps = observed<{ apps: App[] }>(observations, 'apps')?.apps ?? [];
-    const casks = new Set(
-      (observed<{ casks: { name: string }[] }>(observations, 'packages.brew')?.casks ?? []).map(
-        (c) => c.name,
-      ),
-    );
+    const brew = observed<BrewObservation>(observations, 'packages.brew');
+    const { taps } = document(composed.data, 'packages', packagesSchema).brew;
     const byName = new Map(apps.map((a) => [a.name, a]));
     const changes: Change[] = [];
 
     for (const { name, cask } of declared.casks) {
-      if (casks.has(cask)) {
+      if (caskInstalled(cask, brew)) {
         continue;
       }
+      const { requires, satisfied } = tapRequirement(cask, taps, brew?.taps ?? []);
+      const planned = {
+        op: operation(brewCask, { cask }, requires),
+        ...(satisfied === undefined ? {} : { satisfied }),
+      };
       const app = byName.get(name);
       if (app === undefined) {
         changes.push({
@@ -58,15 +65,15 @@ export const appsPlanner: Planner = {
           action: 'install',
           item: name,
           detail: `brew install --cask ${cask}`,
-          op: { kind: 'brew-cask', cask, adopt: false },
+          ...planned,
         });
       } else {
         changes.push({
           provider: 'apps',
           action: 'convert',
           item: name,
-          detail: `installed ${app.source === 'app-store' ? 'from the App Store' : 'by hand'}; brew install --cask --adopt ${cask} takes it over`,
-          op: { kind: 'brew-cask', cask, adopt: true },
+          detail: `installed ${app.source === 'app-store' ? 'from the App Store' : 'by hand'}; the ${cask} cask takes it over`,
+          ...planned,
         });
       }
     }
