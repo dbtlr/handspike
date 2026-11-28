@@ -29,6 +29,11 @@ export type Change = {
    * `kind`, which tells them apart.
    */
   op?: HqOperation | PlannedOperation;
+  /**
+   * The ids of operations this change's `op` requires that its planner found already true, so no
+   * operation for them is in the run. `planRun` drops requirements on them.
+   */
+  satisfied?: readonly string[];
 };
 
 /** A formula's operation, as a change carries it: it has no `kind`, which hq's operations have. */

@@ -11,6 +11,8 @@ import type { Change } from './types.js';
 const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
   'files.file': 'write-file',
   'git.config': 'git-config',
+  'installer.tool': 'install-script',
+  'mise.tool': 'mise-install',
 };
 
 /**
@@ -18,7 +20,8 @@ const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
  * `mergeOperations` merged them and are each bridged as an `hq.operation`; a formula's operation
  * takes the place in hq's `operationOrder` of the operation it replaces. Within one place, the
  * operations keep the order of the changes. `combineOperations` then joins equal operations and
- * drops requirements on what a planner reported already true (`satisfied`) or what a planner
+ * drops requirements on what a planner reported already true (`satisfied`, or a change's own
+ * `satisfied`) or what a planner
  * left out of `selected`, by provider id, owns; none selected means every planner was.
  */
 export function planRun(
@@ -63,7 +66,7 @@ export function planRun(
   );
   return combineOperations(
     ordered.map((p) => p.op),
-    satisfied,
+    new Set([...satisfied, ...changes.flatMap((c) => c.satisfied ?? [])]),
     unselected,
   );
 }

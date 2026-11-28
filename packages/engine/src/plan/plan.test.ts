@@ -4,7 +4,6 @@ import { dirname, join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
 
-import { mergeOperations } from '../apply/ops.js';
 import { sha256 } from '../capture/files.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
@@ -378,12 +377,15 @@ test('a host without mise gets the standalone install before its tools', async (
     new Map([['mise', { provider: 'mise', status: 'absent', summary: '' }]]),
     ['mise'],
   );
-  expect(changes.map((c) => c.op?.kind)).toEqual(['install-script', 'mise-install', 'write-file']);
   expect(
-    mergeOperations(changes.flatMap((c) => (c.op?.kind === undefined ? [] : [c.op]))).map(
-      (o) => o.kind,
-    ),
-  ).toEqual(['write-file', 'install-script', 'mise-install']);
+    changes.map((c) => (c.op !== undefined && 'formula' in c.op ? c.op.formula : null)),
+  ).toEqual(['installer.tool', 'mise.tool', 'files.file']);
+  // The config is written first, then mise installed, then the tools: the order hq ran them in.
+  expect(planRun(changes, ['mise']).map((o) => o.id)).toEqual([
+    'files.file:~/.config/mise/config.toml',
+    'installer.tool:mise',
+    'mise.tool:node',
+  ]);
 });
 
 test('files: copies keep their bytes, .toml.yaml data merges across layers, and a matching file plans nothing', async () => {

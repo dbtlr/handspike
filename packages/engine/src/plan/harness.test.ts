@@ -8,6 +8,8 @@ import { skillHash } from '../agents/content.js';
 import { mergeOperations } from '../apply/ops.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
+import { operation } from '../formula/formula.js';
+import { installerTool } from '../formulas/installer.js';
 import { compose } from '../layers/compose.js';
 import { plan } from './index.js';
 
@@ -55,11 +57,7 @@ const harness = (
 
 test('Claude Code is installed with its native installer when it is missing', async () => {
   const changes = await plan(await compose(repo({}), host), new Map(), ['harness.claude']);
-  expect(changes[0]?.op).toEqual({
-    kind: 'install-script',
-    tool: 'claude',
-    command: 'curl -fsSL https://claude.ai/install.sh | bash',
-  });
+  expect(changes[0]?.op).toEqual(operation(installerTool, { tool: 'claude' }));
 });
 
 test('declared marketplaces, plugins, and MCP servers become harness CLI runs, marketplaces first', async () => {
