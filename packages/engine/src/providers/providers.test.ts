@@ -68,41 +68,72 @@ test('shell records present startup files, redacted, and lists the missing ones'
   expect(data.missing).toContain('~/.bashrc');
 });
 
-test('brew separates requested formulae from dependencies', async () => {
+test('brew separates requested formulae from dependencies, and keeps the names and taps the planner matches on', async () => {
   const info = {
     formulae: [
       {
-        name: 'gh',
-        full_name: 'gh',
+        name: 'gnupg',
+        full_name: 'gnupg',
         tap: 'homebrew/core',
-        installed: [{ version: '2.0', installed_on_request: true }],
+        aliases: ['gpg'],
+        oldnames: [],
+        installed: [{ version: '2.5', installed_on_request: true }],
       },
       {
         name: 'pcre',
         full_name: 'pcre',
         tap: 'homebrew/core',
+        aliases: [],
+        oldnames: [],
         installed: [{ version: '8', installed_on_request: false }],
       },
     ],
-    casks: [{ token: 'ghostty', full_token: 'ghostty', tap: 'homebrew/cask', installed: '1.4' }],
+    casks: [
+      {
+        token: 'docker-desktop',
+        full_token: 'docker-desktop',
+        tap: 'homebrew/cask',
+        old_tokens: ['docker'],
+        installed: '4.0',
+      },
+    ],
   };
+  // The real `brew tap-info --installed` also lists the official taps, as not installed.
+  const tapInfo = [
+    { name: 'homebrew/cask', installed: false, official: true, remote: null },
+    { name: 'homebrew/core', installed: false, official: true, remote: null },
+    {
+      name: 'me/tools',
+      installed: true,
+      official: false,
+      remote: 'https://example.com/tools.git',
+      custom_remote: true,
+    },
+  ];
   const [outcome] = await capture(
     [brew],
     context(home(), {
       brew: (args) =>
         args[0] === 'info'
           ? ok(JSON.stringify(info))
-          : args[0] === '--prefix'
-            ? ok('/opt/homebrew\n')
-            : ok(''),
+          : args[0] === 'tap-info'
+            ? ok(JSON.stringify(tapInfo))
+            : args[0] === '--prefix'
+              ? ok('/opt/homebrew\n')
+              : ok(''),
     }),
   );
   expect(outcome).toMatchObject({
     status: 'captured',
     data: {
-      formulae: [{ name: 'gh', version: '2.0' }],
+      taps: [{ name: 'me/tools', remote: 'https://example.com/tools.git' }],
+      formulae: [
+        { name: 'gnupg', version: '2.5', tap: 'homebrew/core', aliases: ['gpg'], oldnames: [] },
+      ],
       dependencies: ['pcre'],
-      casks: [{ name: 'ghostty', version: '1.4' }],
+      casks: [
+        { name: 'docker-desktop', version: '4.0', tap: 'homebrew/cask', old_tokens: ['docker'] },
+      ],
     },
   });
 });

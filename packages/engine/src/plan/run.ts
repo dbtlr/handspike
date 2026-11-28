@@ -9,6 +9,9 @@ import type { Change } from './types.js';
 
 /** Where each ported formula runs in hq's operation order: where the operation it replaces ran. */
 const placeOf: Readonly<Record<string, HqOperation['kind']>> = {
+  'brew.cask': 'brew-cask',
+  'brew.formula': 'brew-install',
+  'brew.tap': 'brew-tap',
   'files.file': 'write-file',
   'git.config': 'git-config',
   'handspike.binary': 'install-file',

@@ -3,13 +3,16 @@ import type { CaptureContext, Provider } from '../capture/types.js';
 type BrewFormula = {
   name: string;
   full_name: string;
-  tap: string;
+  tap: string | null;
+  aliases: string[];
+  oldnames: string[];
   installed: { version: string; installed_on_request: boolean }[];
 };
 type BrewCask = {
   token: string;
   full_token: string;
-  tap: string;
+  tap: string | null;
+  old_tokens: string[];
   installed: string | null;
   artifacts?: unknown[];
 };
@@ -41,14 +44,35 @@ export const brew: Provider = {
     if (info === undefined) {
       return { status: 'absent', summary: 'Homebrew is not installed' };
     }
-    const [prefix, taps] = await Promise.all([
-      ctx.run('brew', ['--prefix']),
-      ctx.run('brew', ['tap']),
-    ]);
     const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+    const [prefix, tapInfo] = await Promise.all([
+      ctx.run('brew', ['--prefix']),
+      ctx.run('brew', ['tap-info', '--json', '--installed']),
+    ]);
+    // `tap-info --installed` also lists the official taps, with `installed` false when they are not tapped.
+    const taps =
+      tapInfo?.code === 0
+        ? (
+            JSON.parse(tapInfo.stdout) as {
+              name: string;
+              installed: boolean;
+              remote?: string | null;
+            }[]
+          )
+            .filter((t) => t.installed)
+            .map((t) => ({ name: t.name, remote: t.remote ?? null }))
+            .toSorted(byName)
+        : [];
     const requested = info.formulae
       .filter((f) => f.installed.some((i) => i.installed_on_request))
-      .map((f) => ({ name: f.full_name, version: f.installed[0]?.version ?? null }))
+      // The tap and the other names brew resolves to it, which the planner matches a declared name on.
+      .map((f) => ({
+        name: f.full_name,
+        version: f.installed[0]?.version ?? null,
+        tap: f.tap,
+        aliases: f.aliases,
+        oldnames: f.oldnames,
+      }))
       .toSorted(byName);
     const dependencies = info.formulae
       .filter((f) => !f.installed.some((i) => i.installed_on_request))
@@ -75,14 +99,19 @@ export const brew: Provider = {
             }))
             .toSorted((a, b) => a.name.localeCompare(b.name));
     const casks = info.casks
-      .map((c) => ({ name: c.full_token, version: c.installed }))
+      .map((c) => ({
+        name: c.full_token,
+        version: c.installed,
+        tap: c.tap,
+        old_tokens: c.old_tokens,
+      }))
       .toSorted(byName);
     return {
       status: 'captured',
       summary: `${requested.length} formulae, ${casks.length} casks, ${dependencies.length} dependencies`,
       data: {
         prefix: prefix?.stdout.trim() ?? null,
-        taps: (taps?.stdout ?? '').split('\n').filter(Boolean).toSorted(),
+        taps,
         formulae: requested,
         casks,
         dependencies,
