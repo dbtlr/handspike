@@ -54,7 +54,7 @@ export const newWorkspace: ActionHandler<typeof newCommand> = async (context) =>
     );
   }
 
-  const steps = planSteps(ws, await observe(run, repo, ws));
+  const steps = planSteps(ws, await observe(run, context.host.home, repo, ws));
   if (steps.every((s) => s.done)) {
     await out.info(`${resolved.dir} is already created.`);
     return out.results([]);

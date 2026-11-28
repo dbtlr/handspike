@@ -8,9 +8,14 @@ import { sha256 } from '../capture/files.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
 import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
 import { brewCask, brewFormula, brewTap } from '../formulas/brew.js';
 import { gitConfig } from '../formulas/git.js';
 import { handspikeBinary } from '../formulas/handspike.js';
+import { installerTool } from '../formulas/installer.js';
+import { miseDirTools, miseTrust } from '../formulas/mise-dir.js';
+import { t3Project } from '../formulas/t3.js';
+import { workspaceClone } from '../formulas/workspace.js';
 import { compose } from '../layers/compose.js';
 import { plan } from './index.js';
 import { renderMiseConfig } from './mise.js';
@@ -35,6 +40,9 @@ function repo(files: Record<string, string>): string {
   }
   return dir;
 }
+
+/** The operation that installs mise, which every mise.trust requires. */
+const miseId = `${installerTool.name}:mise`;
 
 const captured = (provider: string, data: unknown): [string, CaptureOutcome] => [
   provider,
@@ -265,16 +273,185 @@ test('workspaces: a missing repo is cloned, an untrusted one is trusted, and mis
     }),
   ]);
   const changes = await plan(composed, observations, ['workspaces']);
+  const api = operation(workspaceClone, {
+    dir: '~/code/api',
+    remote: 'git@github.com:o/api.git',
+    branch: 'main',
+  });
+  const apiTrust = operation(miseTrust, { dir: '~/code/api' }, [api.id, miseId]);
+  const webTrust = operation(miseTrust, { dir: '~/code/web' }, [
+    `workspace.clone:~/code/web`,
+    miseId,
+  ]);
   expect(changes.map((c) => c.op)).toEqual([
-    {
-      kind: 'git-clone',
-      remote: 'git@github.com:o/api.git',
-      dir: '~/code/api',
-      branch: 'main',
-      trust: true,
-    },
-    { kind: 'mise-trust', dir: '~/code/web' },
-    { kind: 'mise-install-dir', dir: '~/code/web' },
+    api,
+    apiTrust,
+    operation(miseDirTools, { dir: '~/code/api' }, [apiTrust.id]),
+    webTrust,
+    operation(miseDirTools, { dir: '~/code/web' }, [webTrust.id]),
+  ]);
+  // The planner reports what it found already true: web's clone, and mise itself.
+  expect(changes.map((c) => c.satisfied ?? [])).toEqual([
+    [],
+    [miseId],
+    [],
+    ['workspace.clone:~/code/web', miseId],
+    [],
+  ]);
+});
+
+test('workspaces: a run keeps the order of clone, trust, tools, and drops a clone found already there', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml':
+        'root: ~/code\nrepos:\n  - { name: api, remote: r/api }\n  - { name: web, remote: r/web }\n',
+    }),
+    host,
+  );
+  const observations = new Map([
+    captured('workspaces', {
+      root: '~/code',
+      workspaces: [
+        {
+          name: 'web',
+          git: { remote: 'r/web', branch: 'main' },
+          mise: { trusted: true, missing: ['node@22'] },
+        },
+      ],
+    }),
+  ]);
+  const run = planRun(await plan(composed, observations, ['workspaces']), ['workspaces']);
+  expect(run.map((op) => [op.id, op.requires])).toEqual([
+    ['workspace.clone:~/code/api', []],
+    ['mise.trust:~/code/api', ['workspace.clone:~/code/api']],
+    ['mise.dir-tools:~/code/api', ['mise.trust:~/code/api']],
+    // web's config is already trusted, so nothing trusts it, and nothing is required of it.
+    ['mise.dir-tools:~/code/web', []],
+  ]);
+});
+
+test('workspaces: when mise is not on the host, its install joins the run once, ahead of what needs it', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml':
+        'root: ~/code\nrepos:\n  - { name: api, remote: r/api }\n  - { name: web, remote: r/web }\n',
+    }),
+    host,
+  );
+  const observations = new Map<string, CaptureOutcome>([
+    captured('workspaces', { root: '~/code', workspaces: [] }),
+    ['mise', { provider: 'mise', status: 'absent', summary: 'mise is not installed' }],
+  ]);
+  const run = planRun(await plan(composed, observations, ['workspaces']), ['workspaces']);
+  expect(run.map((op) => op.id).filter((id) => id.startsWith('installer.tool'))).toEqual([miseId]);
+  expect(run.find((op) => op.id === 'mise.trust:~/code/api')?.requires).toEqual([
+    'workspace.clone:~/code/api',
+    miseId,
+  ]);
+});
+
+test('workspaces: a run of this planner alone drops the prerequisites it did not select', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml': 'root: ~/code\nrepos:\n  - { name: api, remote: r/api }\n',
+    }),
+    host,
+  );
+  const changes = await plan(composed, new Map([captured('workspaces', { workspaces: [] })]), [
+    'workspaces',
+  ]);
+  // mise is assumed present here, so mise.trust requires nothing of the mise planner.
+  expect(planRun(changes, ['workspaces']).map((op) => [op.id, op.requires])).toEqual([
+    ['workspace.clone:~/code/api', []],
+    ['mise.trust:~/code/api', ['workspace.clone:~/code/api']],
+    ['mise.dir-tools:~/code/api', ['mise.trust:~/code/api']],
+  ]);
+});
+
+test('workspaces: a folder that is not a clone of the declared remote is reported, and nothing more is planned for it', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml':
+        'root: ~/code\nrepos:\n  - { name: fork, remote: r/api }\n  - { name: bare, remote: r/bare }\n  - { name: plain, remote: r/plain }\n',
+    }),
+    host,
+  );
+  const folder = (name: string, git: unknown) => ({
+    name,
+    git,
+    mise: { trusted: false, missing: ['node@22'] },
+    t3Project: false,
+  });
+  const observations = new Map([
+    captured('workspaces', {
+      root: '~/code',
+      t3: '~/.t3/bin/t3',
+      workspaces: [
+        folder('fork', { remote: 'r/fork', branch: 'main' }),
+        folder('bare', { remote: null, branch: 'main' }),
+        folder('plain', null),
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['workspaces']);
+  expect(changes.map((c) => [c.action, c.item, c.op ?? null])).toEqual([
+    ['update', '~/code/fork', null],
+    ['update', '~/code/bare', null],
+    ['update', '~/code/plain', null],
+  ]);
+});
+
+test('workspaces: a folder declared with no remote keeps its mise setup and T3 project', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml': 'root: ~/code\nrepos:\n  - { name: notes, remote: null }\n',
+    }),
+    host,
+  );
+  const observations = new Map([
+    captured('workspaces', {
+      root: '~/code',
+      t3: '~/.t3/bin/t3',
+      workspaces: [
+        {
+          name: 'notes',
+          git: null,
+          mise: { trusted: false, missing: ['node@22'] },
+          t3Project: false,
+        },
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['workspaces']);
+  expect(planRun(changes, ['workspaces']).map((op) => [op.id, op.requires])).toEqual([
+    ['mise.trust:~/code/notes', []],
+    ['mise.dir-tools:~/code/notes', ['mise.trust:~/code/notes']],
+    ['t3.project:~/code/notes', []],
+  ]);
+});
+
+test('workspaces: a folder whose trust capture could not read is trusted', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml': 'root: ~/code\nrepos:\n  - { name: api, remote: r/api }\n',
+    }),
+    host,
+  );
+  const observations = new Map([
+    captured('workspaces', {
+      root: '~/code',
+      workspaces: [
+        {
+          name: 'api',
+          git: { remote: 'r/api', branch: 'main' },
+          mise: { trusted: null, missing: [] },
+        },
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['workspaces']);
+  expect(planRun(changes, ['workspaces']).map((op) => [op.id, op.requires])).toEqual([
+    ['mise.trust:~/code/api', []],
   ]);
 });
 
@@ -286,11 +463,11 @@ test('workspaces: on a host with t3, every declared workspace becomes a T3 Code 
     }),
     host,
   );
-  const workspace = (name: string, t3Project: boolean) => ({
+  const workspace = (name: string, isProject: boolean) => ({
     name,
     git: { remote: `r/${name}`, branch: 'main' },
     mise: null,
-    t3Project,
+    t3Project: isProject,
   });
   const observe = (t3: string | null) =>
     new Map([
@@ -300,13 +477,20 @@ test('workspaces: on a host with t3, every declared workspace becomes a T3 Code 
         workspaces: [workspace('web', false), workspace('done', true), workspace('off', false)],
       }),
     ]);
+  const clone = operation(workspaceClone, { dir: '~/code/api', remote: 'r/api', branch: null });
+  const trust = operation(miseTrust, { dir: '~/code/api' }, [clone.id, miseId]);
+  const tools = operation(miseDirTools, { dir: '~/code/api' }, [trust.id]);
   expect((await plan(composed, observe('~/.t3/bin/t3'), ['workspaces'])).map((c) => c.op)).toEqual([
-    { kind: 'git-clone', remote: 'r/api', dir: '~/code/api', branch: null, trust: true },
-    { kind: 't3-project-add', program: '~/.t3/bin/t3', dir: '~/code/api', title: 'api' },
-    { kind: 't3-project-add', program: '~/.t3/bin/t3', dir: '~/code/web', title: 'web' },
+    clone,
+    trust,
+    tools,
+    operation(t3Project, { dir: '~/code/api', title: 'api' }, [clone.id]),
+    operation(t3Project, { dir: '~/code/web', title: 'web' }, ['workspace.clone:~/code/web']),
   ]);
-  expect((await plan(composed, observe(null), ['workspaces'])).map((c) => c.op?.kind)).toEqual([
-    'git-clone',
+  expect((await plan(composed, observe(null), ['workspaces'])).map((c) => c.op)).toEqual([
+    clone,
+    trust,
+    tools,
   ]);
 });
 
@@ -319,11 +503,10 @@ test('workspaces: a repo is planned under the root as the path rule gives it', a
     host,
   );
   const changes = await plan(composed, new Map(), ['workspaces']);
-  expect(changes.map((c) => [c.item, c.op])).toEqual([
-    [
-      '~/code/work/api',
-      { kind: 'git-clone', remote: 'r/api', dir: '~/code/work/api', branch: null, trust: true },
-    ],
+  expect(changes.map((c) => [c.item, (c.op as Operation).id])).toEqual([
+    ['~/code/work/api', 'workspace.clone:~/code/work/api'],
+    ['~/code/work/api (mise)', 'mise.trust:~/code/work/api'],
+    ['~/code/work/api (mise)', 'mise.dir-tools:~/code/work/api'],
   ]);
 });
 

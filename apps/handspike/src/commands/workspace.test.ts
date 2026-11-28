@@ -73,7 +73,9 @@ function programs(calls: ProgramCall[]) {
     },
     git: (call: ProgramCall) => {
       calls.push(call);
-      return call.args.includes('rev-parse') || call.args.includes('get-url') ? { code: 1 } : {};
+      return call.args.includes('rev-parse') || call.args.includes('remote.origin.url')
+        ? { code: 1 }
+        : {};
     },
     mise: (call: ProgramCall) => {
       calls.push(call);
@@ -132,7 +134,7 @@ test('new creates the folder and git repo, declares it in base, then creates and
   const acting = calls.filter(
     (c) =>
       !c.args.includes('rev-parse') &&
-      !c.args.includes('get-url') &&
+      !c.args.includes('remote.origin.url') &&
       !(c.command === 'gh' && c.args[0] !== 'api'),
   );
   expect(
@@ -394,7 +396,11 @@ test('questions for a template include its copier.yml questions, and an unknown 
   expect(wrong.stderr.text).toContain('common and bun ask: cli');
 });
 
-/** programs(), where gh can read every repo, and each folder's origin is the one given. */
+/**
+ * programs(), where gh can read every repo, and each folder's origin is the one given. A clone
+ * makes its folder, a work tree whose origin is what was cloned, as the workspace.clone formula
+ * checks it after it clones.
+ */
 function cloning(calls: ProgramCall[], origins: Record<string, string> = {}) {
   const base = programs(calls);
   return {
@@ -402,7 +408,16 @@ function cloning(calls: ProgramCall[], origins: Record<string, string> = {}) {
     gh: (c: ProgramCall) =>
       c.args[0] === 'api' && c.args[1]?.startsWith('repos/') ? (calls.push(c), {}) : base.gh(c),
     git: (c: ProgramCall) => {
-      const origin = c.args.includes('get-url') ? origins[c.args[1] ?? ''] : undefined;
+      if (c.args[0] === 'clone') {
+        const [remote, dir] = c.args.slice(-2) as [string, string];
+        mkdirSync(dir, { recursive: true });
+        origins[dir] = remote;
+        return base.git(c);
+      }
+      if (c.args.includes('rev-parse')) {
+        return { stdout: 'true\n\n' };
+      }
+      const origin = c.args.includes('remote.origin.url') ? origins[c.args[1] ?? ''] : undefined;
       if (origin !== undefined) {
         return (calls.push(c), { stdout: `${origin}\n` });
       }
@@ -418,11 +433,19 @@ function withT3(
   const t3 = join(home, '.t3', 'bin', 't3');
   mkdirSync(dirname(t3), { recursive: true });
   writeFileSync(t3, '');
+  const projects = new Set<string>();
   return {
-    [t3]: (c) => (
-      calls.push(c),
-      c.args[0] === 'thread' ? { code: 1, stderr: 'No T3 Code project matches it.' } : {}
-    ),
+    // t3 has no project list: `thread list --project <dir>` fails for a folder that is not one.
+    [t3]: (c) => {
+      calls.push(c);
+      if (c.args[0] === 'project') {
+        projects.add(c.args[2] ?? '');
+        return {};
+      }
+      return projects.has(c.args[c.args.indexOf('--project') + 1] ?? '')
+        ? {}
+        : { code: 1, stderr: 'No T3 Code project matches it.' };
+    },
   };
 }
 
@@ -445,7 +468,7 @@ test('add declares a repo from a declared owner in base, named by undoing its na
     .filter((c) => c.args[0] === 'clone' || c.args[0] === 'project')
     .map((c) => c.args.join(' '));
   expect(acting).toEqual([
-    `clone https://github.com/org-b/user-tool.git ${dir}`,
+    `clone -- https://github.com/org-b/user-tool.git ${dir}`,
     `project add ${dir} --title tool`,
   ]);
   expect(mock.stderr.text).toContain('commit that change in the handspike repo');
