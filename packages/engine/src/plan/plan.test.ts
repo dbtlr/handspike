@@ -14,6 +14,7 @@ import { gitConfig } from '../formulas/git.js';
 import { handspikeBinary } from '../formulas/handspike.js';
 import { installerTool } from '../formulas/installer.js';
 import { miseDirTools, miseTrust } from '../formulas/mise-dir.js';
+import { skillsCliSkill } from '../formulas/skills.js';
 import { t3Project } from '../formulas/t3.js';
 import { workspaceClone } from '../formulas/workspace.js';
 import { compose } from '../layers/compose.js';
@@ -182,15 +183,25 @@ test('a declared CLI skill installs for every listed harness, adds the skills CL
     host,
   );
   const before = await plan(composed, new Map(), ['skills']);
+  const needsSkillsCli = ['mise.tool:npm:skills'];
   expect(before.map((c) => c.op)).toEqual([
-    {
-      kind: 'skills-add',
-      source: 'https://github.com/o/skills',
-      skill: 'grilling',
-      agents: ['claude-code', 'codex'],
-    },
-    { kind: 'skills-add', source: 'a/b', skill: 'only-claude', agents: ['claude-code'] },
+    operation(
+      skillsCliSkill,
+      {
+        state: 'present',
+        source: 'https://github.com/o/skills',
+        skill: 'grilling',
+        agents: ['claude-code', 'codex'],
+      },
+      needsSkillsCli,
+    ),
+    operation(
+      skillsCliSkill,
+      { state: 'present', source: 'a/b', skill: 'only-claude', agents: ['claude-code'] },
+      needsSkillsCli,
+    ),
   ]);
+  expect(before.map((c) => c.satisfied)).toEqual([[], []]);
 
   const observations = new Map([
     captured('skills', {
@@ -909,7 +920,7 @@ test('a formula declared by an alias or an old name is the installed one: not pl
   expect(behind.map((c) => [c.action, c.item, c.detail])).toEqual([['update', 'gpg', '2.4 → 2.5']]);
 });
 
-test('a short formula name is the homebrew/core one: another tap’s jq does not hold it, and its full name does', async () => {
+test('a short formula name that another tap’s installed formula also answers to is reported, and either full name is planned as itself', async () => {
   const tapped = {
     name: 'me/tools/jq',
     version: '1.0',
@@ -923,14 +934,69 @@ test('a short formula name is the homebrew/core one: another tap’s jq does not
   const short = await plan(await brewComposed('brew:\n  formulae: [jq]\n'), observations, [
     'packages.brew',
   ]);
-  expect(short.map((c) => [c.action, c.item])).toEqual([
-    ['install', 'jq'],
-    ['unmanaged', 'me/tools/jq'],
+  // `jq` could be the core formula or the installed me/tools/jq: nothing is planned for it but
+  // the report that says which names to declare.
+  expect(short.map((c) => [c.action, c.item, (c.op as Operation | undefined)?.id])).toEqual([
+    ['missing', 'jq', undefined],
+    ['unmanaged', 'me/tools/jq', undefined],
+  ]);
+  expect(short[0]?.detail).toContain('homebrew/core/jq');
+  expect(short[0]?.detail).toContain('me/tools/jq');
+  const spelled = await plan(
+    await brewComposed('brew:\n  formulae: [homebrew/core/jq]\n'),
+    observations,
+    ['packages.brew'],
+  );
+  expect(spelled.map((c) => [c.action, c.item, (c.op as Operation | undefined)?.id])).toEqual([
+    ['install', 'homebrew/core/jq', 'brew.formula:homebrew/core/jq'],
+    ['unmanaged', 'me/tools/jq', undefined],
   ]);
   const full = await plan(await brewComposed('brew:\n  formulae: [me/tools/jq]\n'), observations, [
     'packages.brew',
   ]);
   expect(full).toEqual([]);
+});
+
+test('a short cask token that another tap’s installed cask also answers to is reported by both planners, with no operation', async () => {
+  const composed = await brewComposed(
+    'brew:\n  casks: [ghostty]\n',
+    'casks:\n  - { name: Ghostty, cask: ghostty }\n',
+  );
+  const changes = await plan(
+    composed,
+    new Map([
+      captured('apps', { apps: [] }),
+      captured('packages.brew', {
+        formulae: [],
+        taps: [],
+        casks: [{ name: 'me/tools/ghostty', version: '1.0', tap: 'me/tools', old_tokens: [] }],
+      }),
+    ]),
+    ['apps', 'packages.brew'],
+  );
+  const refused = changes.filter((c) => c.action === 'missing');
+  expect(refused.map((c) => [c.provider, c.item, (c.op as Operation | undefined)?.id])).toEqual([
+    ['packages.brew', 'ghostty', undefined],
+    ['apps', 'Ghostty', undefined],
+  ]);
+  for (const change of refused) {
+    expect(change.detail).toContain('homebrew/cask/ghostty');
+    expect(change.detail).toContain('me/tools/ghostty');
+  }
+  expect(planRun(changes)).toEqual([]);
+});
+
+test('a formula installed from a local file, with no tap, is not another tap’s namesake', async () => {
+  const local = { name: 'foo', version: '1.0', tap: null, aliases: [], oldnames: [] };
+  const changes = await plan(
+    await brewComposed('brew:\n  formulae: [foo]\n'),
+    new Map([captured('packages.brew', { casks: [], taps: [], formulae: [local] })]),
+    ['packages.brew'],
+  );
+  expect(changes.map((c) => [c.action, c.item])).toEqual([
+    ['install', 'foo'],
+    ['unmanaged', 'foo'],
+  ]);
 });
 
 test('a cask declared by an old token is the installed one, under packages and under apps', async () => {
@@ -1048,4 +1114,109 @@ test('a cask from a declared tap requires that tap, under packages and under app
     ['brew.cask:me/done/d', []],
     ['brew.cask:me/tools/app', ['brew.tap:me/tools']],
   ]);
+});
+
+test('a run of the apps planner alone drops the tap its cask requires of the brew planner', async () => {
+  const composed = await brewComposed(
+    'brew:\n  taps:\n    - { name: me/tools }\n',
+    'casks:\n  - { name: Tool, cask: me/tools/app }\n',
+  );
+  const observations = new Map([
+    captured('apps', { apps: [] }),
+    captured('packages.brew', { casks: [], formulae: [], taps: [] }),
+  ]);
+  const changes = await plan(composed, observations, ['apps']);
+  expect(planRun(changes, ['apps']).map((o) => [o.id, o.requires])).toEqual([
+    ['brew.cask:me/tools/app', []],
+  ]);
+});
+
+test('a full run on a Node without Homebrew plans an app cask from a declared tap, requiring no tap', async () => {
+  const composed = await brewComposed(
+    'brew:\n  taps:\n    - { name: me/tools }\n',
+    'casks:\n  - { name: Tool, cask: me/tools/app }\n',
+  );
+  const observations = new Map<string, CaptureOutcome>([
+    captured('apps', { apps: [] }),
+    [
+      'packages.brew',
+      { provider: 'packages.brew', status: 'absent', summary: 'brew is not installed' },
+    ],
+  ]);
+  const changes = await plan(composed, observations, ['apps', 'packages.brew']);
+  // The brew planner plans no tap it cannot see, so the cask must not wait for one: its own
+  // probe says that brew is not installed.
+  expect(planRun(changes).map((o) => [o.id, o.requires])).toEqual([['brew.cask:me/tools/app', []]]);
+});
+
+/** A harness's capture with its CLI not on PATH, so its planner installs the CLI. */
+const cliMissing = (provider: string, path: string): [string, CaptureOutcome] =>
+  captured(provider, {
+    version: null,
+    settings: { values: {} },
+    instructions: { exists: false, path },
+    skills: [],
+    marketplaces: {},
+    plugins: {},
+    mcpServers: {},
+    extras: { cliOnPath: false },
+  });
+
+/** Layers with a mise tool and one skills CLI install, for the limited runs below. */
+const limitedRunLayers = () =>
+  compose(
+    repo({
+      'layers/base/mise.yaml': 'tools:\n  node: latest\n',
+      'layers/base/skills.yaml': 'install:\n  - { name: demo, source: o/skills }\n',
+    }),
+    host,
+  );
+
+/** The ids each operation of a run requires, by operation id. */
+const requirements = (run: readonly Operation[]) =>
+  Object.fromEntries(run.map((op) => [op.id, op.requires]));
+
+test('a run of files and harness.codex drops what mise.tool:codex requires of the mise planner', async () => {
+  const observations = new Map([
+    captured('mise', { config: { exists: false }, tools: {} }),
+    cliMissing('harness.codex', '~/.codex/AGENTS.md'),
+  ]);
+  const only = ['files', 'harness.codex'];
+  const run = planRun(await plan(await limitedRunLayers(), observations, only), only);
+  expect(requirements(run)['mise.tool:codex']).toEqual([]);
+});
+
+test('a run of skills and harness.codex drops what the skills CLI install requires of the mise planner', async () => {
+  const observations = new Map([
+    captured('mise', { config: { exists: false }, tools: {} }),
+    cliMissing('harness.codex', '~/.codex/AGENTS.md'),
+  ]);
+  const only = ['skills', 'harness.codex'];
+  const run = planRun(await plan(await limitedRunLayers(), observations, only), only);
+  expect(requirements(run)['skills.cli-skill:demo']).toEqual([]);
+  expect(requirements(run)['mise.tool:codex']).toEqual([]);
+});
+
+test('a run of two harnesses with mise absent drops the mise install that mise.tool:codex requires', async () => {
+  const observations = new Map<string, CaptureOutcome>([
+    ['mise', { provider: 'mise', status: 'absent', summary: 'mise is not installed' }],
+    cliMissing('harness.claude', '~/.claude/CLAUDE.md'),
+    cliMissing('harness.codex', '~/.codex/AGENTS.md'),
+  ]);
+  const only = ['harness.claude', 'harness.codex'];
+  const run = planRun(await plan(await limitedRunLayers(), observations, only), only);
+  expect(requirements(run)).toMatchObject({
+    'installer.tool:claude': [],
+    'mise.tool:codex': [],
+  });
+});
+
+test('a run of one harness whose CLI mise installs drops the config and mise requirements', async () => {
+  const observations = new Map<string, CaptureOutcome>([
+    ['mise', { provider: 'mise', status: 'absent', summary: 'mise is not installed' }],
+    cliMissing('harness.codex', '~/.codex/AGENTS.md'),
+  ]);
+  const only = ['harness.codex'];
+  const run = planRun(await plan(await limitedRunLayers(), observations, only), only);
+  expect(requirements(run)['mise.tool:codex']).toEqual([]);
 });

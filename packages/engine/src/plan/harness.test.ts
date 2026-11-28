@@ -5,13 +5,16 @@ import { dirname, join } from 'node:path';
 import { expect, test } from 'vite-plus/test';
 
 import { skillHash } from '../agents/content.js';
-import { mergeOperations } from '../apply/ops.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
 import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
 import { installerTool } from '../formulas/installer.js';
+import { skillsFolder } from '../formulas/skillfolder.js';
+import { skillsCliSkill, skillsLatest } from '../formulas/skills.js';
 import { compose } from '../layers/compose.js';
 import { plan } from './index.js';
+import { planRun } from './run.js';
 
 const host: Host = {
   name: 'mac',
@@ -31,6 +34,11 @@ function repo(files: Record<string, string>): string {
   }
   return dir;
 }
+
+const captured = (provider: string, data: unknown): [string, CaptureOutcome] => [
+  provider,
+  { provider, status: 'captured', summary: '', data },
+];
 
 const harness = (
   provider: string,
@@ -149,22 +157,24 @@ test('rules compile into each harness instructions file and skills install into 
     new Map([harness('harness.claude'), harness('harness.codex')]),
     ['harness.claude', 'harness.codex'],
   );
-  expect(changes.map((c) => [c.provider, c.item, c.op?.kind])).toEqual([
+  expect(changes.map((c) => [c.provider, c.item, c.op?.kind ?? c.op?.formula])).toEqual([
     ['harness.claude', '~/.claude/CLAUDE.md', 'write-file'],
-    ['harness.claude', 'skill deploy', 'install-skill'],
-    ['harness.claude', 'skill shape', 'install-skill'],
+    ['harness.claude', 'skill deploy', 'skills.folder'],
+    ['harness.claude', 'skill shape', 'skills.folder'],
     ['harness.codex', '~/.codex/AGENTS.md', 'write-file'],
-    ['harness.codex', 'skill deploy', 'install-skill'],
-    ['harness.codex', 'skill shape', 'install-skill'],
+    ['harness.codex', 'skill deploy', 'skills.folder'],
+    ['harness.codex', 'skill shape', 'skills.folder'],
   ]);
   expect(changes[0]?.file?.after).toBe('# Head\n\nRunners only.\n\nClaude only.\n');
   expect(changes[3]?.file?.after).toBe('# Head\n\nRunners only.\n');
-  const shape = changes[5]?.op;
-  expect(
-    shape?.kind === 'install-skill'
-      ? [shape.dir, Buffer.from(shape.files['SKILL.md'] ?? '', 'base64').toString()]
-      : [],
-  ).toEqual(['~/.codex/skills/shape', '---\nname: shape\n---\n']);
+  expect(changes[5]?.op).toEqual(
+    operation(skillsFolder, {
+      state: 'present',
+      dir: '~/.codex/skills/shape',
+      name: 'shape',
+      files: { 'SKILL.md': Buffer.from('---\nname: shape\n---\n').toString('base64') },
+    }),
+  );
 
   const untagged = await compose(
     repo({ 'agents/skills/shape/SKILL.md': '---\ntargets:\n  tags: [agent-runner]\n---\n' }),
@@ -201,9 +211,9 @@ test('an installed repo skill matches when its folder holds the rendered files',
     new Map([harness('harness.claude', { skills: [{ ...installed, managed: false }] })]),
     ['harness.claude'],
   );
-  expect(unmarked.map((c) => [c.action, c.item, c.op?.kind])).toEqual([
-    ['update', 'skill shape', 'install-skill'],
-  ]);
+  expect(unmarked.map((c) => [c.action, c.item, (c.op as Operation | undefined)?.formula])).toEqual(
+    [['update', 'skill shape', 'skills.folder']],
+  );
 });
 
 test('a skill handspike installed that agents/skills no longer gives this harness is removed; an unmarked one is left unmanaged', async () => {
@@ -227,12 +237,20 @@ test('a skill handspike installed that agents/skills no longer gives this harnes
     [
       'remove',
       'skill deleted',
-      { kind: 'remove-skill', name: 'deleted', dir: '~/.claude/skills/deleted' },
+      operation(skillsFolder, {
+        state: 'absent',
+        name: 'deleted',
+        dir: '~/.claude/skills/deleted',
+      }),
     ],
     [
       'remove',
       'skill codex-only',
-      { kind: 'remove-skill', name: 'codex-only', dir: '~/.claude/skills/codex-only' },
+      operation(skillsFolder, {
+        state: 'absent',
+        name: 'codex-only',
+        dir: '~/.claude/skills/codex-only',
+      }),
     ],
     ['unmanaged', 'skill by-hand', undefined],
   ]);
@@ -266,17 +284,21 @@ test('a repo skill replaces a skills CLI copy of the same name, removed once bef
     }),
   ]);
   const changes = await plan(composed, observations, ['skills', 'harness.claude', 'harness.codex']);
-  expect(changes.map((c) => [c.provider, c.action, c.op?.kind])).toEqual([
-    ['harness.claude', 'convert', 'skills-remove'],
-    ['harness.claude', 'update', 'install-skill'],
-    ['harness.codex', 'convert', 'skills-remove'],
-    ['harness.codex', 'install', 'install-skill'],
-  ]);
   expect(
-    mergeOperations(changes.flatMap((c) => (c.op?.kind === undefined ? [] : [c.op]))).map(
-      (op) => op.kind,
-    ),
-  ).toEqual(['skills-remove', 'install-skill', 'install-skill']);
+    changes.map((c) => [c.provider, c.action, (c.op as Operation | undefined)?.formula]),
+  ).toEqual([
+    ['harness.claude', 'convert', 'skills.cli-skill'],
+    ['harness.claude', 'update', 'skills.folder'],
+    ['harness.codex', 'convert', 'skills.cli-skill'],
+    ['harness.codex', 'install', 'skills.folder'],
+  ]);
+  // The one removal runs first, and each harness's folder requires it.
+  const removal = 'skills.cli-skill:grilling';
+  expect(planRun(changes).map((op) => [op.id, op.requires])).toEqual([
+    [removal, []],
+    ['skills.folder:~/.claude/skills/grilling', [removal]],
+    ['skills.folder:~/.codex/skills/grilling', [removal]],
+  ]);
 });
 
 test('a layer that still holds a skill or an instructions file is rejected', async () => {
@@ -310,7 +332,14 @@ test('upstream skill updates are planned as skills update', async () => {
     ),
   ]);
   const changes = await plan(composed, observations, ['skills']);
-  expect(changes.map((c) => c.op)).toEqual([{ kind: 'skills-update' }]);
+  expect(changes.map((c) => c.op)).toEqual([
+    operation(skillsLatest, { skills: ['grilling'] }, [
+      'mise.tool:npm:skills',
+      'skills.cli-skill:grilling',
+    ]),
+  ]);
+  // The skill is installed from its source for both harnesses, so its operation is not in the run.
+  expect(changes.map((c) => c.satisfied)).toEqual([['skills.cli-skill:grilling']]);
 });
 
 test('a rule can target roles, and an empty settings map the harness left behind is not unmanaged', async () => {
@@ -407,7 +436,15 @@ test('a skills CLI skill installs only into the harnesses that do not have it ye
   ]);
   const changes = await plan(composed, observations, ['skills']);
   expect(changes.map((c) => [c.action, c.item, c.op])).toEqual([
-    ['install', 'wfa', { kind: 'skills-add', source: 'o/skills', skill: 'wfa', agents: ['grok'] }],
+    [
+      'install',
+      'wfa',
+      operation(
+        skillsCliSkill,
+        { state: 'present', source: 'o/skills', skill: 'wfa', agents: ['claude-code', 'grok'] },
+        ['mise.tool:npm:skills'],
+      ),
+    ],
   ]);
 });
 
@@ -423,4 +460,116 @@ test('the settings Claude Code writes when handspike installs plugins are not un
     ['harness.claude'],
   );
   expect(changes.filter((c) => c.action === 'unmanaged')).toEqual([]);
+});
+
+/** The skills provider, as captured when the skills CLI holds `names`. */
+const cliHolds = (...names: string[]): [string, CaptureOutcome] => [
+  'skills',
+  {
+    provider: 'skills',
+    status: 'captured',
+    summary: '',
+    data: { installed: Object.fromEntries(names.map((n) => [n, { source: 'o/skills' }])) },
+  },
+];
+
+test('a skill folder still gets its operation when the removal of the CLI copy would clear it', async () => {
+  const composed = await compose(
+    repo({ 'agents/skills/grilling/SKILL.md': '---\nname: grilling\n---\nmine\n' }),
+    { ...host, harnesses: ['claude'] },
+  );
+  const skill = composed.agents.skills[0];
+  const mine = {
+    name: 'grilling',
+    path: '~/.claude/skills/grilling',
+    linkTo: null,
+    sha256: skill ? skillHash(skill) : '',
+    description: null,
+    managed: true,
+  };
+  const observations = new Map([
+    cliHolds('grilling'),
+    harness('harness.claude', { skills: [mine] }),
+  ]);
+  const changes = await plan(composed, observations, ['harness.claude']);
+  // Equal to the repo copy, and it would be skipped, but the removal clears every agent's folder.
+  expect(changes.map((c) => (c.op as Operation | undefined)?.id)).toEqual([
+    'skills.cli-skill:grilling',
+    'skills.folder:~/.claude/skills/grilling',
+  ]);
+  // Without the CLI copy, the same folder holds and nothing is planned.
+  expect(
+    await plan(composed, new Map([harness('harness.claude', { skills: [mine] })]), [
+      'harness.claude',
+    ]),
+  ).toEqual([]);
+});
+
+test('removing a CLI skill is refused when another harness that installs the repo skill is not selected', async () => {
+  const composed = await compose(
+    repo({ 'agents/skills/grilling/SKILL.md': '---\nname: grilling\n---\nmine\n' }),
+    host,
+  );
+  const observations = new Map([
+    cliHolds('grilling'),
+    harness('harness.claude'),
+    harness('harness.codex'),
+  ]);
+  await expect(plan(composed, observations, ['skills', 'harness.claude'])).rejects.toThrow(
+    /grilling.*harness\.codex/,
+  );
+  // Selecting every harness that installs it, or none at all, is not refused.
+  expect(
+    (await plan(composed, observations, ['harness.claude', 'harness.codex'])).length,
+  ).toBeGreaterThan(0);
+  expect((await plan(composed, observations)).length).toBeGreaterThan(0);
+  // A harness the host does not list installs nothing, so leaving it out is fine.
+  const claudeOnly = await compose(
+    repo({ 'agents/skills/grilling/SKILL.md': '---\nname: grilling\n---\nmine\n' }),
+    { ...host, harnesses: ['claude'] },
+  );
+  expect(
+    (
+      await plan(claudeOnly, new Map([cliHolds('grilling'), harness('harness.claude')]), [
+        'harness.claude',
+      ])
+    ).length,
+  ).toBeGreaterThan(0);
+});
+
+test('a CLI skill requires the skills CLI in mise, and a planner that finds it already installed says so', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/skills.yaml': 'install:\n  - { name: wfa, source: o/skills }\n' }),
+    { ...host, harnesses: ['claude'] },
+  );
+  const installed = captured('mise', {
+    config: { exists: false },
+    tools: { 'npm:skills': [{ requested: 'latest', version: '1.9.0', installed: true }] },
+  });
+  const [change] = await plan(composed, new Map([installed]), ['skills']);
+  expect((change?.op as Operation | undefined)?.requires).toEqual(['mise.tool:npm:skills']);
+  expect(change?.satisfied).toEqual(['mise.tool:npm:skills']);
+  // Behind its latest release, mise's own planner upgrades it, so the run holds the operation.
+  const behind = captured('mise', {
+    config: { exists: false },
+    tools: { 'npm:skills': [{ requested: 'latest', version: '1.8.0', installed: true }] },
+    outdated: { 'npm:skills': { current: '1.8.0', latest: '1.9.0' } },
+  });
+  const [again] = await plan(composed, new Map([behind]), ['skills']);
+  expect(again?.satisfied).toEqual([]);
+});
+
+test('removing a CLI copy needs no mise tool when no layer declares a CLI skill', async () => {
+  const composed = await compose(
+    repo({ 'agents/skills/grilling/SKILL.md': '---\nname: grilling\n---\nmine\n' }),
+    { ...host, harnesses: ['claude'] },
+  );
+  const changes = await plan(composed, new Map([cliHolds('grilling'), harness('harness.claude')]), [
+    'harness.claude',
+  ]);
+  expect((changes[0]?.op as Operation | undefined)?.requires).toEqual([]);
+  expect(planRun(changes).map((op) => op.id)).toEqual([
+    'skills.cli-skill:grilling',
+    'skills.folder:~/.claude/skills/grilling',
+  ]);
 });

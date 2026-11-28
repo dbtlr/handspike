@@ -57,7 +57,6 @@ type GitObservation = {
 
 export const gitPlanner: Planner = {
   provider: 'git',
-  formulas: [gitConfig.name],
   async plan(composed, observations) {
     const declared = declaredGitConfig(composed);
     if (declared.size === 0) {

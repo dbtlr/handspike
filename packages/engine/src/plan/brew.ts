@@ -4,7 +4,9 @@ import {
   brewFormula,
   brewTap,
   caskIs,
+  caskNamesake,
   formulaIs,
+  formulaNamesake,
   sameTap,
   tapRemoteHolds,
 } from '../formulas/brew.js';
@@ -39,36 +41,51 @@ function tapOf(name: string): string | null {
 const tapHolds = (tap: DeclaredTap, observedTaps: readonly ObservedTap[]) =>
   observedTaps.some((t) => sameTap(t.name, tap.name) && tapRemoteHolds(tap.url, t.remote));
 
+/** The brew planner's provider id, which a cask the apps planner plans names for its tap. */
+const brewProvider = 'packages.brew';
+
 /**
  * A formula or cask from a tap the layers declare waits for that tap's operation, or has it
- * reported already true when capture saw the tap holding. Both brew planners use it.
+ * reported already true when capture saw the tap holding. Both brew planners use it, and the tap
+ * is the brew planner's to plan, so a run of the apps planner alone drops the requirement.
  */
 export function tapRequirement(
   name: string,
   declaredTaps: readonly DeclaredTap[],
   observedTaps: readonly ObservedTap[],
-): { requires: string[]; satisfied?: string[] } {
+): { requires: string[]; satisfied?: string[]; plannedBy?: Record<string, string> } {
   const tap = tapOf(name);
   const declared = tap === null ? undefined : declaredTaps.find((t) => sameTap(t.name, tap));
   if (declared === undefined) {
     return { requires: [] };
   }
   const id = `${brewTap.name}:${declared.name}`;
-  return tapHolds(declared, observedTaps)
-    ? { requires: [id], satisfied: [id] }
-    : { requires: [id] };
+  return {
+    requires: [id],
+    ...(tapHolds(declared, observedTaps) ? { satisfied: [id] } : {}),
+    plannedBy: { [id]: brewProvider },
+  };
 }
 
 /** A captured formula in the names `formulaIs` reads. */
 const formulaNames = (f: BrewObservation['formulae'][number]) => ({ ...f, full_name: f.name });
 
+/** A captured cask in the names `caskIs` reads. */
+const caskNames = (c: NonNullable<BrewObservation['casks']>[number]) => ({
+  ...c,
+  full_token: c.name,
+});
+
 /** True when capture saw a cask the declared token means. */
 export const caskInstalled = (cask: string, current: Pick<BrewObservation, 'casks'> | undefined) =>
-  (current?.casks ?? []).some((c) => caskIs(cask, { ...c, full_token: c.name }));
+  (current?.casks ?? []).some((c) => caskIs(cask, caskNames(c)));
+
+/** Why a declared cask that is not installed is refused and not planned, or undefined (`caskNamesake`). */
+export const caskRefused = (cask: string, current: Pick<BrewObservation, 'casks'> | undefined) =>
+  caskNamesake(cask, (current?.casks ?? []).map(caskNames));
 
 export const brewPlanner: Planner = {
-  provider: 'packages.brew',
-  formulas: [brewTap.name, brewFormula.name, brewCask.name],
+  provider: brewProvider,
   async plan(composed, observations) {
     const { brew } = document(composed.data, 'packages', packagesSchema);
     if (brew.formulae.length === 0 && brew.taps.length === 0 && brew.casks.length === 0) {
@@ -105,14 +122,18 @@ export const brewPlanner: Planner = {
     const outdated = new Map((current.outdated ?? []).map((o) => [o.name, o]));
     for (const name of brew.formulae) {
       const installed = current.formulae.find((f) => formulaIs(name, formulaNames(f)));
-      const { requires, satisfied } = requiring(name);
-      const planned = {
-        op: operation(brewFormula, { name, latest: true }, requires),
-        ...(satisfied === undefined ? {} : { satisfied }),
-      };
+      const { requires, ...reported } = requiring(name);
+      const planned = { op: operation(brewFormula, { name, latest: true }, requires), ...reported };
       // `brew outdated` names a formula by its full name.
       const old = installed === undefined ? undefined : outdated.get(installed.name);
-      if (installed === undefined) {
+      const refused =
+        installed === undefined
+          ? formulaNamesake(name, current.formulae.map(formulaNames))
+          : undefined;
+      if (refused !== undefined) {
+        // The same refusal the formula's probe makes, said in the plan, where nothing is tried.
+        changes.push({ provider: 'packages.brew', action: 'missing', item: name, detail: refused });
+      } else if (installed === undefined) {
         changes.push({
           provider: 'packages.brew',
           action: 'install',
@@ -132,15 +153,18 @@ export const brewPlanner: Planner = {
     }
     // Casks update themselves, so only missing ones are planned. Undeclared app casks are reported by apps.
     for (const cask of brew.casks) {
-      if (!caskInstalled(cask, current)) {
-        const { requires, satisfied } = requiring(cask);
+      const refused = caskInstalled(cask, current) ? undefined : caskRefused(cask, current);
+      if (refused !== undefined) {
+        changes.push({ provider: 'packages.brew', action: 'missing', item: cask, detail: refused });
+      } else if (!caskInstalled(cask, current)) {
+        const { requires, ...reported } = requiring(cask);
         changes.push({
           provider: 'packages.brew',
           action: 'install',
           item: cask,
           detail: 'cask',
           op: operation(brewCask, { cask }, requires),
-          ...(satisfied === undefined ? {} : { satisfied }),
+          ...reported,
         });
       }
     }

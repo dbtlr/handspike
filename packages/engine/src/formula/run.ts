@@ -445,9 +445,10 @@ function messageOf(error: unknown): string {
  * Combines the operations of every selected planner into one run (ADR-0031), replacing hq's
  * `mergeOperations`. Operations with the same id and equal inputs become one, with their
  * `requires` joined; the same id with different inputs is a planning error, thrown. A required id
- * that no planner produced is dropped when its owning planner reported it already true (in
- * `satisfied`) or was not selected (its formula is in `unselected`); any other is a planning
- * error, thrown, so a misspelled prerequisite never opens its gate. The order is the order given.
+ * that no planner produced is dropped when the planner that requires it reported it already true
+ * (in `satisfied`) or the planner named for it was not selected (the id is in `unselected`); any
+ * other is a planning error, thrown, so a misspelled prerequisite never opens its gate. The order
+ * is the order given.
  */
 export function combineOperations(
   ops: readonly Operation[],
@@ -474,7 +475,7 @@ export function combineOperations(
       if (combined.has(id)) {
         return true;
       }
-      if (satisfied.has(id) || unselected.has(id.slice(0, id.indexOf(':')))) {
+      if (satisfied.has(id) || unselected.has(id)) {
         return false;
       }
       throw new Error(`${op.id} requires ${id}, which no planner produced`);

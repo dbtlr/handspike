@@ -5,6 +5,7 @@ import { operation } from '../formula/formula.js';
 import { hqOperation } from '../formulas/bridge.js';
 import { filesFile } from '../formulas/files.js';
 import { gitConfig } from '../formulas/git.js';
+import { miseTool } from '../formulas/mise.js';
 import { planRun } from './run.js';
 import type { Change } from './types.js';
 
@@ -61,10 +62,51 @@ test('the same formula operation from two planners runs once, and a requirement 
     tmux.id,
     'files.file:~/.unplanned',
   ]);
-  const satisfied = new Set(['files.file:~/.unplanned']);
-  expect(
-    planRun([change('git', branch), change('files', tmux), change('x', tmux)], [], satisfied),
-  ).toEqual([tmux, { ...branch, requires: [tmux.id] }]);
-  expect(() => planRun([change('git', branch)])).toThrow('files.file:~/.tmux.conf');
-  expect(planRun([change('git', branch)], ['git'])).toEqual([{ ...branch, requires: [] }]);
+  const planned = { ...change('git', branch), satisfied: ['files.file:~/.unplanned'] };
+  expect(planRun([planned, change('files', tmux), change('x', tmux)])).toEqual([
+    tmux,
+    { ...branch, requires: [tmux.id] },
+  ]);
+  const byFiles = { ...planned, plannedBy: { [tmux.id]: 'files' } };
+  expect(() => planRun([byFiles])).toThrow('files.file:~/.tmux.conf');
+  expect(planRun([byFiles], ['git'])).toEqual([{ ...branch, requires: [] }]);
+});
+
+const typo = operation(miseTool, { name: 'node', version: '22' }, [
+  'files.file:~/.config/mise/config.tom',
+  'installer.tool:mize',
+]);
+
+test('a misspelled requirement throws when its planner is selected, or when no planner is named for it', () => {
+  const byMise = {
+    ...change('harness.codex', typo),
+    plannedBy: { 'files.file:~/.config/mise/config.tom': 'mise', 'installer.tool:mize': 'mise' },
+  };
+  expect(() => planRun([byMise], ['mise', 'harness.codex'])).toThrow('mise.tool:node requires');
+  expect(() => planRun([change('mise', typo)], ['mise'])).toThrow('mise.tool:node requires');
+  expect(() => planRun([change('harness.codex', typo)], ['harness.codex'])).toThrow(
+    'mise.tool:node requires',
+  );
+});
+
+test('a full run throws on a requirement nobody carries or reported true, whatever planner is named for it', () => {
+  const byMise = {
+    ...change('harness.codex', typo),
+    plannedBy: { 'files.file:~/.config/mise/config.tom': 'mise', 'installer.tool:mize': 'mise' },
+  };
+  expect(() => planRun([byMise])).toThrow('mise.tool:node requires');
+});
+
+test('two changes that name different planners for one id are a planning error', () => {
+  const id = 'files.file:~/.config/mise/config.toml';
+  const node = operation(miseTool, { name: 'node', version: '22' }, [id]);
+  expect(() =>
+    planRun(
+      [
+        { ...change('mise', node), plannedBy: { [id]: 'mise' } },
+        { ...change('harness.codex', node), plannedBy: { [id]: 'files' } },
+      ],
+      ['harness.codex'],
+    ),
+  ).toThrow(`${id} is planned by mise and by files`);
 });

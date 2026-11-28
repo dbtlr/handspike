@@ -7,6 +7,7 @@ import { handspikeBinary } from './handspike.js';
 import { installerTool } from './installer.js';
 import { miseDirTools, miseTrust } from './mise-dir.js';
 import { miseTool } from './mise.js';
+import { skillsFormulas } from './skills.js';
 import { t3Project } from './t3.js';
 import { workspaceClone } from './workspace.js';
 
@@ -23,6 +24,7 @@ export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
     miseTool,
     miseTrust,
     miseDirTools,
+    ...skillsFormulas,
     t3Project,
     workspaceClone,
     hqOperation,

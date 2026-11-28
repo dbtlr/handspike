@@ -8,7 +8,7 @@ import { handspikePlanner } from './handspike.js';
 import { harnessPlanner } from './harness.js';
 import { misePlanner } from './mise.js';
 import { shellPlanner } from './shell.js';
-import { skillsPlanner } from './skills.js';
+import { refuseUnselectedReplacements, skillsPlanner } from './skills.js';
 import type { Change, Observations, Planner } from './types.js';
 import { workspacesPlanner } from './workspaces.js';
 
@@ -36,5 +36,6 @@ export async function plan(
   for (const planner of selected) {
     changes.push(...(await planner.plan(composed, observations)));
   }
+  refuseUnselectedReplacements(composed, changes, only);
   return changes;
 }

@@ -1,0 +1,216 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { expect, test } from 'vite-plus/test';
+
+import { scriptedExecutor } from '../executor/scripted.js';
+import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
+import { runOperations } from '../formula/run.js';
+import { SKILL_MARKER } from '../harness/adapter.js';
+import { builtInFormulas } from './index.js';
+import { skillsFolder } from './skillfolder.js';
+
+const home = () => realpathSync(mkdtempSync(join(tmpdir(), 'handspike-skillfolder-')));
+
+function run(dir: string, ops: Operation[]) {
+  return runOperations(
+    {
+      executor: scriptedExecutor(dir),
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    ops,
+  );
+}
+
+const b64 = (text: string) => Buffer.from(text).toString('base64');
+
+const install = (name: string, files: Record<string, string>, root = '~/.claude/skills') =>
+  operation(skillsFolder, {
+    state: 'present',
+    dir: `${root}/${name}`,
+    name,
+    files: Object.fromEntries(Object.entries(files).map(([path, text]) => [path, b64(text)])),
+  });
+
+const remove = (name: string, root = '~/.claude/skills') =>
+  operation(skillsFolder, { state: 'absent', dir: `${root}/${name}`, name });
+
+/** A skill folder on disk, with handspike's marker when `managed`. */
+function folder(path: string, files: Record<string, string>, managed: boolean) {
+  mkdirSync(path, { recursive: true });
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(join(path, name, '..'), { recursive: true });
+    writeFileSync(join(path, name), text);
+  }
+  if (managed) {
+    writeFileSync(join(path, SKILL_MARKER), 'marker\n');
+  }
+}
+
+const backups = (dir: string) => existsSync(join(dir, 'backups'));
+
+test('skills.folder is a user formula whose id is the folder', () => {
+  expect(install('foo', { 'SKILL.md': 'a' }).id).toBe('skills.folder:~/.claude/skills/foo');
+  expect(remove('foo').id).toBe('skills.folder:~/.claude/skills/foo');
+  expect([skillsFolder.privilege, skillsFolder.version]).toEqual(['user', 1]);
+  expect(skillsFolder.describe(install('foo', {}).inputs as never)).toBe(
+    'install skill foo into ~/.claude/skills/foo',
+  );
+  expect(skillsFolder.describe(remove('foo').inputs as never)).toBe(
+    'remove skill foo from ~/.claude/skills/foo',
+  );
+  expect(() =>
+    operation(skillsFolder, { state: 'absent', dir: '/abs/foo', name: 'foo' }),
+  ).toThrow();
+  expect(() =>
+    operation(skillsFolder, { state: 'absent', dir: '~/a/../foo', name: 'foo' }),
+  ).toThrow();
+});
+
+test('present: a missing folder is staged and moved in with the files and handspike marker', async () => {
+  const dir = home();
+  const [result] = await run(dir, [install('foo', { 'SKILL.md': 'hi', 'sub/x.txt': 'x' })]);
+  expect(result?.status).toBe('completed');
+  const target = join(dir, '.claude/skills/foo');
+  expect(readFileSync(join(target, 'SKILL.md'), 'utf8')).toBe('hi');
+  expect(readFileSync(join(target, 'sub/x.txt'), 'utf8')).toBe('x');
+  expect(existsSync(join(target, SKILL_MARKER))).toBe(true);
+  // No staging folder is left beside it.
+  expect(readdirSync(join(dir, '.claude/skills'))).toEqual(['foo']);
+  expect(backups(dir)).toBe(false);
+});
+
+test('present: a marked folder with the same files already holds, and nothing is touched', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'hi' }, true);
+  const [result] = await run(dir, [install('foo', { 'SKILL.md': 'hi' })]);
+  expect(result).toMatchObject({ status: 'completed', detail: 'already holds' });
+  expect(backups(dir)).toBe(false);
+});
+
+test('present: a marked folder with other files is backed up, then replaced', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'old', 'gone.md': 'g' }, true);
+  const [result] = await run(dir, [install('foo', { 'SKILL.md': 'new' })]);
+  expect(result?.status).toBe('completed');
+  expect(result?.detail).toContain('backup in ');
+  const target = join(dir, '.claude/skills/foo');
+  expect(readFileSync(join(target, 'SKILL.md'), 'utf8')).toBe('new');
+  expect(existsSync(join(target, 'gone.md'))).toBe(false);
+  const saved = join(dir, 'backups');
+  expect(existsSync(saved)).toBe(true);
+});
+
+test('present: an unmarked copy with the same files is reinstalled once, so a later removal knows it', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'hi' }, false);
+  const [result] = await run(dir, [install('foo', { 'SKILL.md': 'hi' })]);
+  expect(result?.status).toBe('completed');
+  expect(result?.detail).not.toBe('already holds');
+  expect(existsSync(join(dir, '.claude/skills/foo', SKILL_MARKER))).toBe(true);
+  expect(backups(dir)).toBe(true);
+});
+
+test('present: a file name that is not a name inside the folder fails with the old folder untouched', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'old' }, true);
+  for (const bad of ['../escape', '/abs', 'a//b', './x', 'trailing/', '']) {
+    const [result] = await run(dir, [install('foo', { 'SKILL.md': 'new', [bad]: 'x' })]);
+    expect(result?.status).toBe('failed');
+    expect(readFileSync(join(dir, '.claude/skills/foo/SKILL.md'), 'utf8')).toBe('old');
+    expect(readdirSync(join(dir, '.claude/skills'))).toEqual(['foo']);
+    expect(backups(dir)).toBe(false);
+  }
+  expect(existsSync(join(dir, '.claude/escape'))).toBe(false);
+});
+
+test('present: a symbolic link into another harness folder is an unknown shape and the target is untouched', async () => {
+  const dir = home();
+  folder(join(dir, '.codex/skills/foo'), { 'SKILL.md': 'codex' }, true);
+  mkdirSync(join(dir, '.claude/skills'), { recursive: true });
+  symlinkSync(join(dir, '.codex/skills/foo'), join(dir, '.claude/skills/foo'));
+  const [result] = await run(dir, [install('foo', { 'SKILL.md': 'new' })]);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('skills.folder does not know this shape');
+  expect(result?.detail).toContain('symbolic link');
+  expect(readFileSync(join(dir, '.codex/skills/foo/SKILL.md'), 'utf8')).toBe('codex');
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('present: a link into the shared skills folder is an unknown shape too, but a link elsewhere is replaced', async () => {
+  const dir = home();
+  folder(join(dir, '.agents/skills/foo'), { 'SKILL.md': 'shared' }, false);
+  mkdirSync(join(dir, '.claude/skills'), { recursive: true });
+  symlinkSync('../../.agents/skills/foo', join(dir, '.claude/skills/foo'));
+  const [shared] = await run(dir, [install('foo', { 'SKILL.md': 'new' })]);
+  expect(shared?.status).toBe('failed');
+  expect(readFileSync(join(dir, '.agents/skills/foo/SKILL.md'), 'utf8')).toBe('shared');
+
+  const other = home();
+  folder(join(other, 'workspace/foo'), { 'SKILL.md': 'mine' }, false);
+  mkdirSync(join(other, '.claude/skills'), { recursive: true });
+  symlinkSync(join(other, 'workspace/foo'), join(other, '.claude/skills/foo'));
+  const [replaced] = await run(other, [install('foo', { 'SKILL.md': 'new' })]);
+  expect(replaced?.status).toBe('completed');
+  expect(readFileSync(join(other, 'workspace/foo/SKILL.md'), 'utf8')).toBe('mine');
+  expect(readFileSync(join(other, '.claude/skills/foo/SKILL.md'), 'utf8')).toBe('new');
+});
+
+test('present: a file where the folder belongs is an unknown shape', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.claude/skills'), { recursive: true });
+  writeFileSync(join(dir, '.claude/skills/foo'), 'a file');
+  const [result] = await run(dir, [install('foo', { 'SKILL.md': 'new' })]);
+  expect(result?.status).toBe('failed');
+  expect(readFileSync(join(dir, '.claude/skills/foo'), 'utf8')).toBe('a file');
+});
+
+test('absent: a marked folder is backed up and removed', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'hi' }, true);
+  const [result] = await run(dir, [remove('foo')]);
+  expect(result?.status).toBe('completed');
+  expect(result?.detail).toContain('backup in ');
+  expect(existsSync(join(dir, '.claude/skills/foo'))).toBe(false);
+  expect(existsSync(join(dir, 'backups'))).toBe(true);
+});
+
+test('absent: nothing at the folder already holds', async () => {
+  const dir = home();
+  const [result] = await run(dir, [remove('foo')]);
+  expect(result).toMatchObject({ status: 'completed', detail: 'already holds' });
+});
+
+test('absent: a folder without the handspike marker is an unknown shape and is left alone', async () => {
+  const dir = home();
+  folder(join(dir, '.claude/skills/foo'), { 'SKILL.md': 'someone else' }, false);
+  const [result] = await run(dir, [remove('foo')]);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('skills.folder does not know this shape');
+  expect(readFileSync(join(dir, '.claude/skills/foo/SKILL.md'), 'utf8')).toBe('someone else');
+  expect(existsSync(join(dir, 'backups'))).toBe(false);
+});
+
+test('absent: a symbolic link, even to a marked folder, is an unknown shape', async () => {
+  const dir = home();
+  folder(join(dir, '.codex/skills/foo'), { 'SKILL.md': 'codex' }, true);
+  mkdirSync(join(dir, '.claude/skills'), { recursive: true });
+  symlinkSync(join(dir, '.codex/skills/foo'), join(dir, '.claude/skills/foo'));
+  const [result] = await run(dir, [remove('foo')]);
+  expect(result?.status).toBe('failed');
+  expect(existsSync(join(dir, '.codex/skills/foo/SKILL.md'))).toBe(true);
+});

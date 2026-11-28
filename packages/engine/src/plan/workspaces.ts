@@ -4,6 +4,7 @@ import { installerTool } from '../formulas/installer.js';
 import { miseDirTools, miseTrust } from '../formulas/mise-dir.js';
 import { t3Project } from '../formulas/t3.js';
 import { workspaceClone } from '../formulas/workspace.js';
+import { misePlanner } from './mise.js';
 import { document, workspacesSchema } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -18,14 +19,14 @@ type Workspace = {
   unreadable?: string;
 };
 
-/** The operation that installs mise itself, which trusting a folder's mise config needs. */
+/**
+ * The operation that installs mise itself, which trusting a folder's mise config needs. The mise
+ * planner plans it; this planner adds it too when mise is absent, so it is in the run either way.
+ */
 const miseInstall = operation(installerTool, { tool: 'mise' });
 
 export const workspacesPlanner: Planner = {
   provider: 'workspaces',
-  // The formulas of the operations it plans. `installer.tool` is the mise planner's, though this
-  // planner adds its operation too when mise is absent.
-  formulas: [workspaceClone.name, miseTrust.name, miseDirTools.name, t3Project.name],
   async plan(composed, observations) {
     const { root, repos } = document(composed.data, 'workspaces', workspacesSchema);
     const current = observed<{ root: string; t3?: string | null; workspaces: Workspace[] }>(
@@ -77,6 +78,7 @@ export const workspacesPlanner: Planner = {
           detail,
           op: trustOp,
           satisfied: miseAbsent ? satisfied : [...satisfied, miseId],
+          plannedBy: { [miseId]: misePlanner.provider },
         },
       ];
       const toolsChange = (detail: string, trustHolds: boolean): Change => ({

@@ -34,6 +34,12 @@ export type Change = {
    * operation for them is in the run. `planRun` drops requirements on them.
    */
   satisfied?: readonly string[];
+  /**
+   * For each id its `op` requires that another planner plans, that planner's provider id. A run
+   * that leaves that planner out drops the requirement (`planRun`); one on an operation this
+   * change's own planner plans needs no entry.
+   */
+  plannedBy?: Readonly<Record<string, string>>;
 };
 
 /** A formula's operation, as a change carries it: it has no `kind`, which hq's operations have. */
@@ -50,10 +56,12 @@ export function observed<T>(observations: Observations, provider: string): T | u
   return outcome?.status === 'captured' ? (outcome.data as T) : undefined;
 }
 
-/** Turns composed layers plus observations into the changes for one provider. Runs on the controller. */
+/**
+ * Turns composed layers plus observations into the changes for one provider. Runs on the
+ * controller. A change it makes names, in `plannedBy`, the planner of each thing it requires of
+ * another planner.
+ */
 export type Planner = {
   provider: string;
-  /** The formulas whose operations it plans, so a run without this planner drops requirements on them. */
-  formulas?: readonly string[];
   plan(composed: Composed, observations: Observations): Promise<Change[]>;
 };
