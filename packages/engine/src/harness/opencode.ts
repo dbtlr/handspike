@@ -26,6 +26,8 @@ export const opencode: HarnessAdapter = {
     }),
     removeMcp: () => [],
   },
+  // Its servers are merged into opencode.json by the settings.key formula, not read back from a store.
+  entryStores: {},
   // mise's `opencode` is OpenCode 2 (npm:@opencode/cli); `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'opencode' },
   skillsAgent: 'opencode',

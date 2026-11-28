@@ -57,6 +57,14 @@ export const antigravity: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', name],
   },
+  entryStores: {
+    mcpServers: {
+      file: '~/.gemini/config/mcp_config.json',
+      format: 'json',
+      at: ['mcpServers'],
+      writes: ['~/.gemini/config/mcp_config.json'],
+    },
+  },
   // mise's `antigravity-cli` is Google's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'antigravity-cli' },
   skillsAgent: 'antigravity',

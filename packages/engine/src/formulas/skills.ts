@@ -1,20 +1,24 @@
 import { z } from 'zod';
 
+import { hashFiles } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
 import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
-import { adapters } from '../harness/index.js';
 import {
   adapterOfAgent,
   agentSkillDirs,
+  clearedByRemoval,
+  cliInstallDir,
   cliLabel,
-  everySkillsDir,
+  knownLabels,
+  loneCopyDirs,
+  removalAgents,
   sharedSkillsDir,
 } from './skilldirs.js';
-import { skillName, skillsFolder } from './skillfolder.js';
+import { readFolder, skillName, skillsFolder } from './skillfolder.js';
 
 /** `https://github.com/owner/repo(.git)` and `owner/repo` name the same source, as the lock records it. */
 export function sourceKey(source: string): string {
@@ -24,16 +28,73 @@ export function sourceKey(source: string): string {
     .replace(/\/$/, '');
 }
 
+/**
+ * The variables by which the skills CLI (1.9.0) puts a harness's folder somewhere else, with the
+ * folder each one names by default, and whether the CLI trims the value first. An empty value, or
+ * for a trimmed one a blank one, falls back to the default. `CODEX_HOME` is not one: it changes
+ * only how the CLI finds Codex installed, not where a folder is. Handspike probes and backs up the
+ * default folders only.
+ */
+const folderVariables: readonly (readonly [name: string, usual: string, trimmed: boolean])[] = [
+  ['CLAUDE_CONFIG_DIR', '~/.claude', true],
+  ['GROK_HOME', '~/.grok', true],
+  ['XDG_CONFIG_HOME', '~/.config', false],
+];
+
+/**
+ * The names of those variables the account sets to anything but the default folder. With one set,
+ * the CLI adds into and removes from a folder handspike has not looked at, so a CLI skill there is
+ * a shape it does not know. Read with `printenv`, as a formula reads the account's environment
+ * only through the executor.
+ */
+async function movedFolderVariables(ctx: FormulaContext): Promise<string[]> {
+  const moved: string[] = [];
+  for (const [name, usual, trimmed] of folderVariables) {
+    const result = await ctx.executor.run('printenv', [name], { cwd: ctx.executor.home });
+    if (result === undefined) {
+      throw new Error(`printenv is not installed to read ${name}`);
+    }
+    const printed = result.stdout.replace(/\n$/, '');
+    const value = (trimmed ? printed.trim() : printed).replace(/\/+$/, '');
+    if (result.code === 0 && value !== '' && value !== resolvePath(ctx.executor, usual)) {
+      moved.push(name);
+    }
+  }
+  return moved;
+}
+
+/**
+ * The name of a skill installed with the skills CLI: one the CLI writes its folders under as it is,
+ * which it lower-cases, turns each run of other characters into `-`, trims of `.` and `-`, and
+ * cuts at 255 characters. Any other name would never match the folders the CLI writes.
+ */
+export const cliSkillName = skillName.refine(
+  (name) =>
+    name.length <= 255 &&
+    name ===
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9._]+/g, '-')
+        .replace(/^[.-]+|[.-]+$/g, ''),
+  'is not the folder name the skills CLI writes for it: use lower case, and no run of - or trailing . or -',
+);
+
 const cliSkillInputs = z.discriminatedUnion('state', [
   z.object({
     state: z.literal('present'),
-    skill: skillName,
-    /** As the layers declare it: `owner/repo` or a URL. */
-    source: z.string().min(1),
+    skill: cliSkillName,
+    /** As the layers declare it: `owner/repo` or a URL. Never a flag, which the CLI would read as one. */
+    source: z
+      .string()
+      .min(1)
+      .refine(
+        (source) => !source.startsWith('-'),
+        'begins with -, which the skills CLI reads as a flag',
+      ),
     /** The skills CLI's `--agent` names the skill is installed for. */
     agents: z.array(z.string().min(1)).min(1),
   }),
-  z.object({ state: z.literal('absent'), skill: skillName }),
+  z.object({ state: z.literal('absent'), skill: cliSkillName }),
 ]);
 
 export type CliSkillInputs = z.infer<typeof cliSkillInputs>;
@@ -43,22 +104,25 @@ export type CliSkillFound = {
   listed: { source: string | null; agents: string[] } | null;
   /** Present: the declared agents whose folder holds the CLI's copy. */
   held: string[];
-  /** Absent: the folders of the CLI's copies, home-relative. */
+  /** Absent: the folders of the CLI's copies its removal clears, home-relative. */
   copies: string[];
 };
 
-/** The skills CLI sends usage telemetry unless told not to; handspike turns it off. */
-const telemetryOff = { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' };
-
 /**
- * Runs `skills <args>` through mise, naming the tool, so it runs once no layer declares a CLI skill
- * and mise no longer lists it (ADR-0017). A mise that cannot start fails the operation.
+ * How handspike runs `skills <args>`: through mise, naming the tool, so it runs once no layer
+ * declares a CLI skill and mise no longer lists it (ADR-0017), and with the usage telemetry the CLI
+ * sends unless told not to turned off. The capture runs it the same way.
  */
+export const skillsCommand = (args: readonly string[]) => ({
+  program: 'mise',
+  args: ['exec', 'npm:skills', '--', 'skills', ...args],
+  env: { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' },
+});
+
+/** Runs `skills <args>` as `skillsCommand` gives it. A mise that cannot start fails the operation. */
 async function runSkills(ctx: FormulaContext, args: string[]): Promise<RunResult> {
-  const result = await ctx.executor.run('mise', ['exec', 'npm:skills', '--', 'skills', ...args], {
-    cwd: ctx.executor.home,
-    env: telemetryOff,
-  });
+  const { program, args: argv, env } = skillsCommand(args);
+  const result = await ctx.executor.run(program, argv, { cwd: ctx.executor.home, env });
   if (result === undefined) {
     throw new Error('mise is not installed');
   }
@@ -117,89 +181,94 @@ const unknown = (read: { reason: string; findings: unknown }): Probed<never> => 
   findings: read.findings,
 });
 
-/** True when a folder is at the agent's own skills folder or the shared one, following links. */
-async function agentHoldsFolder(
-  executor: Executor,
-  agent: string,
-  skill: string,
-): Promise<boolean> {
-  const adapter = adapterOfAgent(agent)!;
-  for (const dir of agentSkillDirs(adapter)) {
-    const info = await executor.stat(resolvePath(executor, childPath(dir, skill)), {
-      follow: true,
-    });
-    if (info?.type === 'directory') {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** The skill folders a removal clears that are not the CLI's copy, which make its shape unknown. */
+/** A folder of the skill's name that the formula found and that is not the skills CLI's copy. */
 type Foreign = { dir: string; type: string; linkTarget: string | null };
 
 /**
- * Sorts the folders of a skill's name in every harness's skills folder: the CLI's copies, which
- * its removal clears; folders handspike installed, which `skills.folder` owns and a removal only
- * saves; and anything else, which is not the CLI's to clear. A copy is the shared folder, a link
- * to it, or a folder the CLI itself lists for the agent that reads that folder.
+ * Tells what is at each folder of a skill's name: nothing, the skills CLI's copy, a folder handspike
+ * installed from agents/skills, which carries its marker, or something else. The CLI's list names
+ * an agent for any folder of that name with a `SKILL.md`, so it does not tell the CLI's copy from a
+ * person's own folder, and the lock decides: `tracked` is true when it tracks the skill. Then the
+ * CLI's copy is the shared folder, a link that leads to it, or a real folder that holds the shared
+ * folder's files, as when the CLI copied instead of linking. With nothing at the shared path, a
+ * real folder in an agent's global folder (`loneCopyDirs`) is the CLI's copy when `lone` is true,
+ * as the CLI writes one there with no shared copy when it installs for that agent's folder alone.
  */
-async function sortFolders(
+async function folderKinds(
   executor: Executor,
   skill: string,
-  listed: Listed | undefined,
-): Promise<{ copies: string[]; foreign: Foreign[] }> {
+  trust: { tracked: boolean; lone: boolean },
+): Promise<
+  (home: string) => Promise<{ kind: 'none' } | ({ kind: 'copy' | 'handspike' | 'other' } & Foreign)>
+> {
   const shared = resolvePath(executor, childPath(sharedSkillsDir, skill));
-  const sharedReal = await executor.physicalPath(shared, { follow: true });
-  const copies: string[] = [];
-  const foreign: Foreign[] = [];
-  for (const dir of everySkillsDir) {
-    const home = childPath(dir, skill);
+  const sharedAbsent = (await executor.stat(shared)) === null;
+  const sharedIsCopy =
+    trust.tracked && (await executor.stat(shared, { follow: true }))?.type === 'directory';
+  const sharedReal = sharedIsCopy ? await executor.physicalPath(shared, { follow: true }) : null;
+  const lone = new Set(
+    trust.lone && sharedAbsent
+      ? loneCopyDirs.map((dir) => resolvePath(executor, childPath(dir, skill)))
+      : [],
+  );
+  let sharedHash: string | undefined;
+  const isSharedFiles = async (path: string): Promise<boolean> => {
+    if (sharedReal === null) {
+      return false;
+    }
+    sharedHash ??= hashFiles(await readFolder(executor, sharedReal));
+    return hashFiles(await readFolder(executor, path)) === sharedHash;
+  };
+  return async (home) => {
     const path = resolvePath(executor, home);
     const info = await executor.stat(path);
     if (info === null) {
-      continue;
+      return { kind: 'none' };
     }
-    const isCopy = async (): Promise<boolean> => {
-      if (info.type === 'symlink') {
-        return (await executor.physicalPath(path, { follow: true })) === sharedReal;
-      }
-      const owners = adapters.filter((a) => a.ownSkillsDir === dir);
-      return (
-        listed !== undefined &&
-        (path === shared ||
-          (owners.length > 0 &&
-            owners.every((a) => listed.agents.includes(cliLabel(a.skillsAgent) ?? ''))))
+    const is = (kind: 'copy' | 'handspike' | 'other') => ({
+      kind,
+      dir: home,
+      type: info.type,
+      linkTarget: info.linkTarget,
+    });
+    if (path === shared) {
+      return is(sharedIsCopy ? 'copy' : 'other');
+    }
+    if (info.type === 'symlink') {
+      return is(
+        sharedReal !== null && (await executor.physicalPath(path, { follow: true })) === sharedReal
+          ? 'copy'
+          : 'other',
       );
-    };
-    if (info.type !== 'symlink' && info.type !== 'directory') {
-      foreign.push({ dir: home, type: info.type, linkTarget: info.linkTarget });
-    } else if (
-      info.type === 'directory' &&
-      (await executor.stat(childPath(path, SKILL_MARKER))) !== null
-    ) {
-      // handspike's own folder: `skills.folder` replaces or removes it.
-    } else if (await isCopy()) {
-      copies.push(home);
-    } else {
-      foreign.push({ dir: home, type: info.type, linkTarget: info.linkTarget });
     }
-  }
-  return { copies, foreign };
+    if (info.type !== 'directory') {
+      return is('other');
+    }
+    if ((await executor.stat(childPath(path, SKILL_MARKER))) !== null) {
+      return is('handspike');
+    }
+    return is(lone.has(path) || (await isSharedFiles(path)) ? 'copy' : 'other');
+  };
 }
 
 /**
  * One skill installed with the skills CLI (ADR-0017, ADR-0021), or removed from every harness.
  *
- * Present: the CLI lists it from the declared source, and each declared agent's own folder holds
- * the CLI's copy, which the CLI's list says and a folder confirms: a lock that names the source
- * is not enough. Apply adds it for the agents that lack it, or for all of them when the source
- * differs.
+ * Present: the CLI lists it from the declared source, and each declared agent's folders hold the
+ * CLI's copy, which the CLI's list says and a folder confirms: a lock that names the source is not
+ * enough. A copy alone in an agent's folder counts while the lock tracks the skill, from any
+ * source: from another one it does not hold, and is replaced like a shared copy, after its backup.
+ * Anything else of that name in a folder the harness reads, or at the shared path,
+ * is a shape it does not know. Apply backs up every folder the add can replace, the shared one and
+ * each declared agent's, since the CLI removes a folder before writing it, then adds the skill for
+ * the agents that lack it, or for all of them when the source differs.
  *
- * Absent: the CLI lists no such skill and no folder of its copy is left. Its removal clears every
- * agent's folder of that name, so the probe looks at every harness's skills folder: a folder
- * that is neither the CLI's copy nor one handspike installed is a shape it does not know, and apply
- * saves every one of them before the CLI removes the skill.
+ * Absent: the CLI lists no such skill, not even as a lock entry, and no copy of it is left in the
+ * folders its removal clears (`clearedByRemoval`). The removal names every adapter's agent, so it
+ * clears only those folders, and keeps the shared copy and the lock entry while an agent it finds
+ * installed and was not named still has the skill; then the skill is still listed, and verify
+ * fails. A folder there that is neither the CLI's copy nor one handspike installed, or an agent the
+ * CLI lists the skill for that handspike does not know, is a shape it does not know.
  */
 export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
   name: 'skills.cli-skill',
@@ -210,16 +279,48 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
   describe: (inputs) =>
     inputs.state === 'present'
       ? `skills add ${inputs.source} --skill ${inputs.skill} -g ${inputs.agents.map((a) => `-a ${a}`).join(' ')}`
-      : `skills remove ${inputs.skill} -g`,
+      : `skills remove ${inputs.skill} -g ${removalAgents.map((a) => `-a ${a}`).join(' ')}`,
   async probe(ctx, inputs): Promise<Probed<CliSkillFound>> {
+    const moved = await ctx.memo(`skills:moved:${ctx.executor.home}`, () =>
+      movedFolderVariables(ctx),
+    );
+    if (moved.length > 0) {
+      return {
+        known: false,
+        reason: `${moved.join(', ')} moves a folder the skills CLI installs into, and handspike knows only the usual folders`,
+        findings: { skill: inputs.skill, variables: moved },
+      };
+    }
     const read = await readList(ctx);
     if (!read.ok) {
       return unknown(read);
     }
     const entry = read.data.find((e) => e.name === inputs.skill);
     const listed = entry === undefined ? null : { source: entry.source, agents: entry.agents };
+    const tracked = listed?.source != null;
+    const kindOf = await folderKinds(ctx.executor, inputs.skill, {
+      tracked,
+      lone: tracked,
+    });
     if (inputs.state === 'absent') {
-      const { copies, foreign } = await sortFolders(ctx.executor, inputs.skill, entry);
+      const strangers = (entry?.agents ?? []).filter((label) => !knownLabels.has(label));
+      if (strangers.length > 0) {
+        return {
+          known: false,
+          reason: `the skills CLI lists ${inputs.skill} for ${strangers.join(', ')}, which handspike does not know, so its removal would leave or clear what handspike cannot see`,
+          findings: { skill: inputs.skill, listed, strangers },
+        };
+      }
+      const copies: string[] = [];
+      const foreign: Foreign[] = [];
+      for (const dir of clearedByRemoval) {
+        const found = await kindOf(childPath(dir, inputs.skill));
+        if (found.kind === 'copy') {
+          copies.push(found.dir);
+        } else if (found.kind === 'other') {
+          foreign.push({ dir: found.dir, type: found.type, linkTarget: found.linkTarget });
+        }
+      }
       return foreign.length > 0
         ? {
             known: false,
@@ -237,31 +338,75 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
       };
     }
     const held: string[] = [];
+    const foreign = new Map<string, Foreign>();
+    // The shared folder is looked at whichever agents are declared: an add for agents with
+    // different folders writes it, and the CLI lists any folder there as the skill.
+    const shared = await kindOf(childPath(sharedSkillsDir, inputs.skill));
+    if (shared.kind === 'other' || shared.kind === 'handspike') {
+      foreign.set(shared.dir, {
+        dir: shared.dir,
+        type: shared.type,
+        linkTarget: shared.linkTarget,
+      });
+    }
     for (const agent of inputs.agents) {
-      if (
-        entry?.agents.includes(cliLabel(agent)!) === true &&
-        (await agentHoldsFolder(ctx.executor, agent, inputs.skill))
-      ) {
+      let copy = false;
+      for (const dir of agentSkillDirs(adapterOfAgent(agent)!)) {
+        const found = await kindOf(childPath(dir, inputs.skill));
+        if (found.kind === 'copy') {
+          copy = true;
+        } else if (found.kind !== 'none') {
+          foreign.set(found.dir, {
+            dir: found.dir,
+            type: found.type,
+            linkTarget: found.linkTarget,
+          });
+        }
+      }
+      if (copy && entry?.agents.includes(cliLabel(agent)!) === true) {
         held.push(agent);
       }
+    }
+    if (foreign.size > 0) {
+      return {
+        known: false,
+        reason: `${[...foreign.keys()].join(', ')} is not the skills CLI's copy of ${inputs.skill}, and the harness reads it`,
+        findings: { skill: inputs.skill, listed, foreign: [...foreign.values()] },
+      };
     }
     return { known: true, found: { listed, held, copies: [] } };
   },
   check: (inputs, found) =>
     inputs.state === 'absent'
       ? found.listed === null && found.copies.length === 0
-      : sameSource(inputs.source, found) && inputs.agents.every((a) => found.held.includes(a)),
+      : sameSource(inputs.source, found.listed) &&
+        inputs.agents.every((a) => found.held.includes(a)),
   async apply(ctx, inputs, found) {
     if (inputs.state === 'absent') {
-      // Every folder the removal can clear is saved first, so nothing it deletes is lost.
-      for (const dir of everySkillsDir) {
+      // The removal names its agents, so it clears only the folders in `clearedByRemoval`, and
+      // each of them is saved first: nothing it deletes is lost.
+      for (const dir of clearedByRemoval) {
         await ctx.backup(childPath(dir, inputs.skill));
       }
-      return finished(await runSkills(ctx, ['remove', inputs.skill, '-g', '-y']), 'remove');
+      return finished(
+        await runSkills(ctx, [
+          'remove',
+          inputs.skill,
+          '-g',
+          ...removalAgents.flatMap((a) => ['-a', a]),
+          '-y',
+        ]),
+        'remove',
+      );
     }
-    const agents = sameSource(inputs.source, found)
+    const agents = sameSource(inputs.source, found.listed)
       ? inputs.agents.filter((a) => !found.held.includes(a))
       : inputs.agents;
+    // The CLI removes each folder it writes first, the shared one and each agent's, and the
+    // agents it names decide which: every one an add for the declared agents can write is saved.
+    for (const dir of new Set([sharedSkillsDir, ...inputs.agents.map((a) => cliInstallDir(a)!)])) {
+      await ctx.backup(childPath(dir, inputs.skill));
+    }
     return finished(
       await runSkills(ctx, [
         'add',
@@ -278,8 +423,8 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
 };
 
 /** True when the CLI lists the skill, and from the declared source. */
-const sameSource = (source: string, found: CliSkillFound): boolean =>
-  found.listed?.source != null && sourceKey(found.listed.source) === sourceKey(source);
+const sameSource = (source: string, listed: CliSkillFound['listed']): boolean =>
+  listed?.source != null && sourceKey(listed.source) === sourceKey(source);
 
 /** How a run of the CLI went, as an apply result. */
 const finished = (result: RunResult, verb: string) =>
@@ -289,7 +434,7 @@ const finished = (result: RunResult, verb: string) =>
 
 const latestInputs = z.object({
   /** The declared CLI skills, sorted, whose updates are applied. */
-  skills: z.array(skillName).min(1),
+  skills: z.array(cliSkillName).min(1),
 });
 
 export type LatestInputs = z.infer<typeof latestInputs>;
@@ -306,7 +451,7 @@ const colours = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
  * or none is tracked. Anything else, such as a count that does not match the lines or a source it
  * could not check, is not read.
  */
-function readCheck(result: RunResult): Read<string[]> {
+export function readCheck(result: RunResult): Read<string[]> {
   const lines = result.stdout
     .replace(colours, '')
     .split('\n')

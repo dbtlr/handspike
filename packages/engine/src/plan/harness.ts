@@ -1,86 +1,78 @@
 import { compileInstructions, skillHash, skillsFor } from '../agents/content.js';
-import type { Operation } from '../apply/ops.js';
 import { sha256 } from '../capture/files.js';
+import { redactValue } from '../capture/redact.js';
 import { childPath } from '../executor/path.js';
 import { operation } from '../formula/formula.js';
+import { filesFile } from '../formulas/files.js';
+import { addArgs, declaredMatches, harnessEntry, leaves } from '../formulas/harness.js';
+import type { EntryInputs } from '../formulas/harness.js';
 import { installerTool } from '../formulas/installer.js';
+import { miseTool } from '../formulas/mise.js';
+import {
+  ancestorConflict,
+  isObject,
+  sameValue,
+  settingsKey,
+  valueAt,
+} from '../formulas/settings.js';
+import { clearedByRemoval } from '../formulas/skilldirs.js';
 import { skillsFolder } from '../formulas/skillfolder.js';
 import { skillsCliSkill } from '../formulas/skills.js';
-import type {
-  CliArgs,
-  HarnessAdapter,
-  HarnessObservation,
-  HarnessSection,
-} from '../harness/adapter.js';
-import { stableJson } from '../state/store.js';
+import type { CliSection, HarnessAdapter, HarnessObservation } from '../harness/adapter.js';
 import { miseToolOperation } from './mise.js';
 import { document, harnessPluginsSchema, looseRecord } from './schemas.js';
 import { cliSkillRemoval, desiredCliSkills } from './skills.js';
 import type { SkillsObservation } from './skills.js';
 import { observed } from './types.js';
-import type { Change, Planner } from './types.js';
+import type { Change, PlannedOperation, Planner } from './types.js';
 
 type Json = Record<string, unknown>;
-const isObject = (v: unknown): v is Json =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
-/** Equal as data: key order does not matter, since stored state sorts its keys. */
-const same = (a: unknown, b: unknown): boolean => stableJson(a ?? null) === stableJson(b ?? null);
-
-/**
- * Every declared leaf as a dotted path, so a declared key is enforced and its siblings are left
- * alone: hq's shared-file rule, which ADR-0013 replaces (see docs/decisions/README.md).
- */
-function leaves(value: unknown, prefix: string[] = []): [string[], unknown][] {
-  if (isObject(value) && Object.keys(value).length > 0) {
-    return Object.entries(value).flatMap(([k, v]) => leaves(v, [...prefix, k]));
-  }
-  return prefix.length === 0 ? [] : [[prefix, value]];
-}
-
-function at(value: unknown, path: string[]): unknown {
-  return path.reduce<unknown>((v, k) => (isObject(v) ? v[k] : undefined), value);
-}
-
-/** True when every declared leaf holds its declared value; keys the harness adds itself are ignored. */
-function matches(declared: unknown, current: unknown): boolean {
-  if (!isObject(declared)) {
-    return same(declared, current);
-  }
-  return leaves(declared).every(([path, value]) => same(at(current, path), value));
-}
+/** What a declaration holds once YAML has parsed it: the JSON values an operation carries. */
+type JsonValue = EntryInputs['declared'];
 
 /** Secret references are resolved by the Hub and delivered to the Node in a later phase (ADR-0009). */
 const hasSecretReference = (value: unknown): boolean =>
   JSON.stringify(value ?? null).includes('"op://');
 
-const cliOp = (adapter: HarnessAdapter, args: string[]): Operation => ({
-  kind: 'harness-cli',
-  program: adapter.cli.program,
-  launcher: adapter.install.via === 'mise' ? ['mise', 'exec', '--'] : [],
-  args,
-});
+/**
+ * A declared value redacted as capture redacts it under the name of the key it is set under: what a
+ * change's detail may show, and what the capture is compared with, so a secret that holds plans
+ * nothing and one that changed shows by its fingerprint (ADR-0028).
+ */
+function shown(name: string, value: unknown): unknown {
+  return (redactValue({ [name]: value }) as Json)[name];
+}
+
+/** The operation that installs a harness's CLI, which every entry of the harness waits on. */
+const installIdOf = (adapter: HarnessAdapter): string =>
+  adapter.install.via === 'mise'
+    ? `${miseTool.name}:${adapter.install.tool}`
+    : `${installerTool.name}:${adapter.name}`;
+
+/** What an entry waits on: the id, and whether the planner found it already true, so no operation for it is in the run. */
+type Needs = { id: string; done: boolean };
+
+/** The name of the marketplace a plugin id names: `m` for `p@m`. */
+const marketplaceOf = (plugin: string): string | undefined =>
+  plugin.includes('@') ? plugin.slice(plugin.lastIndexOf('@') + 1) : undefined;
 
 /** Declared entries of one named section compared with the observed ones, each turned into harness CLI runs. */
 function planSection(
   adapter: HarnessAdapter,
-  section: Exclude<HarnessSection, 'settings'>,
+  section: CliSection,
   declared: Json,
   current: Json,
   provider: string,
+  install: Needs,
+  marketplaces: ReadonlyMap<string, Needs>,
 ): Change[] {
   const label = { marketplaces: 'marketplace', plugins: 'plugin', mcpServers: 'MCP server' }[
     section
   ];
-  const add = (key: string, value: unknown): CliArgs =>
-    section === 'marketplaces'
-      ? adapter.cli.addMarketplace(key, value)
-      : section === 'plugins'
-        ? adapter.cli.installPlugin(key, value)
-        : adapter.cli.addMcp(key, value);
   const changes: Change[] = [];
   for (const [key, value] of Object.entries(declared)) {
     const present = key in current;
-    if (present && matches(value, current[key])) {
+    if (present && declaredMatches(shown(key, value), current[key])) {
       continue;
     }
     const action = present ? 'update' : 'install';
@@ -96,12 +88,12 @@ function planSection(
     if (section === 'mcpServers' && adapter.mcpSettingsKey !== undefined) {
       // Replaces the whole server entry in the settings file; every other key is kept. This is
       // hq's shared-file rule, which ADR-0013 replaces (see docs/decisions/README.md).
-      const op: Operation = {
-        kind: 'merge-settings',
+      const op = operation(settingsKey, {
         path: adapter.settingsFile,
         format: adapter.settingsFormat,
-        set: [{ key: [...adapter.mcpSettingsKey, key], value }],
-      };
+        key: [...adapter.mcpSettingsKey, key],
+        value: value as JsonValue,
+      });
       changes.push({
         provider,
         action,
@@ -111,26 +103,31 @@ function planSection(
       });
       continue;
     }
-    const args = add(key, value);
+    // The formula builds the CLI's arguments when it applies; here they only show a declaration
+    // that cannot become them.
+    const args = addArgs(adapter, section, key, value);
     if (!Array.isArray(args)) {
       changes.push({ provider, action, item: key, detail: args.error });
-    } else if (!present) {
-      changes.push({ provider, action, item: key, detail: label, op: cliOp(adapter, args) });
-    } else if (section === 'mcpServers') {
-      // An MCP server is replaced: removed, then added as declared. Both run in order.
+    } else if (!present || section === 'mcpServers') {
+      // An MCP server that differs is replaced: the one operation removes it, then adds it as declared.
+      const market = section === 'plugins' ? marketplaces.get(marketplaceOf(key) ?? '') : undefined;
+      const needs = market === undefined ? [install] : [install, market];
       changes.push({
         provider,
         action,
         item: key,
-        detail: `${label} differs; re-added as declared`,
-        op: cliOp(adapter, adapter.cli.removeMcp(key)),
-      });
-      changes.push({
-        provider,
-        action,
-        item: key,
-        detail: `${label} differs; re-added as declared`,
-        op: cliOp(adapter, args),
+        detail: present ? `${label} differs; re-added as declared` : label,
+        op: operation(
+          harnessEntry,
+          {
+            harness: adapter.name,
+            section,
+            key,
+            declared: value as JsonValue,
+          },
+          needs.map((n) => n.id),
+        ),
+        satisfied: needs.filter((n) => n.done).map((n) => n.id),
       });
     } else {
       changes.push({
@@ -147,6 +144,23 @@ function planSection(
     }
   }
   return changes;
+}
+
+/**
+ * Throws when the changes set a key and one inside it in the settings file: an MCP server merged
+ * as a whole and a declared setting under it. The later write would decide what the earlier meant.
+ */
+function refuseNestedKeys(adapter: HarnessAdapter, changes: readonly Change[]): void {
+  const keys = changes.flatMap((c) => {
+    const op = c.op as PlannedOperation | undefined;
+    return op?.formula === settingsKey.name ? [(op.inputs as { key: string[] }).key] : [];
+  });
+  const nested = ancestorConflict(keys);
+  if (nested !== undefined) {
+    throw new Error(
+      `${adapter.settingsFile} would set ${nested[0].join('.')} as a whole and ${nested[1].join('.')} inside it; declare it once`,
+    );
+  }
 }
 
 export function harnessPlanner(adapter: HarnessAdapter): Planner {
@@ -170,6 +184,11 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
             ];
       }
       const changes: Change[] = [];
+      // Every entry waits on the install of the harness's CLI, in the run when the CLI is missing.
+      const installNeeds: Needs = {
+        id: installIdOf(adapter),
+        done: !adapter.needsInstall(current),
+      };
       if (adapter.needsInstall(current)) {
         const { install } = adapter;
         changes.push({
@@ -188,8 +207,9 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
       const settings = document(composed.data, `${prefix}/settings`, looseRecord);
       const values = current?.settings.values ?? {};
       for (const [path, value] of leaves(settings)) {
-        const now = at(values, path);
-        if (same(now, value)) {
+        const live = valueAt(values, path);
+        const now = live.present ? live.value : undefined;
+        if (sameValue(now, shown(path.at(-1) ?? '', value))) {
           continue;
         }
         const item = `settings.${path.join('.')}`;
@@ -209,14 +229,14 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
           item,
           detail:
             now === undefined
-              ? `set to ${JSON.stringify(value)}`
-              : `${JSON.stringify(now)} → ${JSON.stringify(value)}`,
-          op: {
-            kind: 'merge-settings',
+              ? `set to ${JSON.stringify(shown(path.at(-1) ?? '', value))}`
+              : `${JSON.stringify(now)} → ${JSON.stringify(shown(path.at(-1) ?? '', value))}`,
+          op: operation(settingsKey, {
             path: adapter.settingsFile,
             format: adapter.settingsFormat,
-            set: [{ key: path, value }],
-          },
+            key: path,
+            value: value as JsonValue,
+          }),
         });
       }
       for (const [key, value] of Object.entries(values)) {
@@ -249,12 +269,11 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
               before: exists ? (current?.instructions.content ?? '') : null,
               after,
             },
-            op: {
-              kind: 'write-file',
+            op: operation(filesFile, {
               path: instructionsPath,
               content: after,
-              expectSha256: exists ? (current?.instructions.sha256 ?? null) : null,
-            },
+              replaces: exists ? (current?.instructions.sha256 ?? null) : null,
+            }),
           });
         }
       } else if (current?.instructions.exists === true) {
@@ -278,9 +297,11 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
       const cliInstalled = observed<SkillsObservation>(observations, 'skills')?.installed ?? {};
       for (const skill of skills) {
         // A skills CLI copy of the same name would shadow or later delete handspike's; remove it
-        // first. Every harness plans the same removal, which clears every harness's folder of that
-        // name, so each folder operation below requires it and is planned even when it holds now.
+        // first. Every harness plans the same removal, and each folder operation below requires it.
+        // The removal clears the folders in `clearedByRemoval`, so a folder there is planned even
+        // when it holds now; Codex's own folder is not one of them.
         const removal = skill.name in cliInstalled;
+        const cleared = removal && clearedByRemoval.includes(adapter.ownSkillsDir);
         if (removal) {
           changes.push({
             provider,
@@ -293,7 +314,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
         const here = owned.get(skill.name);
         // An unmarked copy is reinstalled once, so a later removal can recognize it as handspike's.
         if (
-          !removal &&
+          !cleared &&
           here !== undefined &&
           here.linkTo === null &&
           here.sha256 === skillHash(skill) &&
@@ -350,17 +371,47 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
       // Marketplaces before plugins, so a plugin's marketplace exists when it installs.
       const plugins = document(composed.data, `${prefix}/plugins`, harnessPluginsSchema);
       const mcp = document(composed.data, `${prefix}/mcp`, looseRecord);
+      const marketplaces = planSection(
+        adapter,
+        'marketplaces',
+        plugins.marketplaces,
+        current?.marketplaces ?? {},
+        provider,
+        installNeeds,
+        new Map(),
+      );
+      // A plugin waits on its marketplace when this plan adds it, and counts it done when it is there.
+      const marketplaceNeeds = new Map<string, Needs>();
+      for (const name of Object.keys(plugins.marketplaces)) {
+        const id = `${harnessEntry.name}:${adapter.name}/marketplaces/${name}`;
+        if (marketplaces.some((c) => (c.op as PlannedOperation | undefined)?.id === id)) {
+          marketplaceNeeds.set(name, { id, done: false });
+        } else if (name in (current?.marketplaces ?? {})) {
+          marketplaceNeeds.set(name, { id, done: true });
+        }
+      }
       changes.push(
+        ...marketplaces,
         ...planSection(
           adapter,
-          'marketplaces',
-          plugins.marketplaces,
-          current?.marketplaces ?? {},
+          'plugins',
+          plugins.plugins,
+          current?.plugins ?? {},
           provider,
+          installNeeds,
+          marketplaceNeeds,
         ),
-        ...planSection(adapter, 'plugins', plugins.plugins, current?.plugins ?? {}, provider),
-        ...planSection(adapter, 'mcpServers', mcp, current?.mcpServers ?? {}, provider),
+        ...planSection(
+          adapter,
+          'mcpServers',
+          mcp,
+          current?.mcpServers ?? {},
+          provider,
+          installNeeds,
+          new Map(),
+        ),
       );
+      refuseNestedKeys(adapter, changes);
       return changes;
     },
   };

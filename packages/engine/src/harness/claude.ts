@@ -44,6 +44,29 @@ export const claude: HarnessAdapter = {
         : { error: `MCP server ${name} must be an object` },
     removeMcp: (name) => ['mcp', 'remove', name, '--scope', 'user'],
   },
+  entryStores: {
+    // The source of each marketplace, not where it is cached or when it last refreshed.
+    marketplaces: {
+      file: '~/.claude/plugins/known_marketplaces.json',
+      format: 'json',
+      at: [],
+      entry: (raw) => asObject(raw).source ?? null,
+      writes: ['~/.claude/plugins/known_marketplaces.json', '~/.claude/settings.json'],
+    },
+    plugins: {
+      file: '~/.claude/plugins/installed_plugins.json',
+      format: 'json',
+      at: ['plugins'],
+      writes: ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json'],
+    },
+    // User-scope MCP servers live in ~/.claude.json, beside a lot of state handspike does not record.
+    mcpServers: {
+      file: '~/.claude.json',
+      format: 'json',
+      at: ['mcpServers'],
+      writes: ['~/.claude.json'],
+    },
+  },
   // The native install updates itself, so harness updates arrive as they are released.
   install: { via: 'script', command: 'curl -fsSL https://claude.ai/install.sh | bash' },
   skillsAgent: 'claude-code',

@@ -5,30 +5,38 @@ import { z } from 'zod';
 import { hashFiles } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
-import { changeablePath, childPath, declaredPath } from '../executor/path.js';
+import { changeablePath, childPath } from '../executor/path.js';
 import type { Formula, FormulaContext } from '../formula/formula.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
-import { everySkillsDir } from './skilldirs.js';
+import { everySkillsDir, harnessSkillsDirs } from './skilldirs.js';
 
 /** A skill's name: one folder name, so it never holds a slash or starts with a dot. */
 export const skillName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
-/** A home-relative folder path that is already in the one form `declaredPath` gives. */
-const skillDir = z
-  .string()
-  .startsWith('~/')
-  .refine((dir) => declaredPath(dir) === dir, 'is not in its one home-relative form');
+/** The harness skills folder that holds `dir` as the folder of skill `name`, if one does. */
+const rootOf = (inputs: { dir: string; name: string }): string | undefined =>
+  harnessSkillsDirs.find((root) => childPath(root, inputs.name) === inputs.dir);
 
-const folderInputs = z.discriminatedUnion('state', [
-  z.object({
-    state: z.literal('present'),
-    dir: skillDir,
-    name: skillName,
-    /** Every file of the skill, by path inside the folder, as base64 so it crosses SSH intact. */
-    files: z.record(z.string(), z.string()),
-  }),
-  z.object({ state: z.literal('absent'), dir: skillDir, name: skillName }),
-]);
+const folderInputs = z
+  .discriminatedUnion('state', [
+    z.object({
+      state: z.literal('present'),
+      dir: z.string(),
+      name: skillName,
+      /**
+       * Every file of the skill, by path inside the folder, as base64 so it crosses SSH intact.
+       * Never handspike's marker, which apply writes and the folder's files leave out.
+       */
+      files: z
+        .record(z.string(), z.string())
+        .refine((files) => !Object.hasOwn(files, SKILL_MARKER), `holds ${SKILL_MARKER}`),
+    }),
+    z.object({ state: z.literal('absent'), dir: z.string(), name: skillName }),
+  ])
+  .refine((inputs) => rootOf(inputs) !== undefined, {
+    message: 'is not the folder of the named skill in a harness skills folder',
+    path: ['dir'],
+  });
 
 export type SkillFolderInputs = z.infer<typeof folderInputs>;
 
@@ -56,7 +64,10 @@ async function inSkillsFolder(executor: Executor, real: string): Promise<boolean
  * Every entry below a folder, by path inside it, with the marker left out. A file is its bytes;
  * a link or anything else is a text that names it, so a folder holding one never equals a copy.
  */
-async function readFolder(executor: Executor, root: string): Promise<Map<string, Uint8Array>> {
+export async function readFolder(
+  executor: Executor,
+  root: string,
+): Promise<Map<string, Uint8Array>> {
   const files = new Map<string, Uint8Array>();
   const walk = async (path: string, prefix: string): Promise<void> => {
     for (const name of (await executor.list(path)) ?? []) {
@@ -82,11 +93,13 @@ const wantedFiles = (files: Record<string, string>): Map<string, Uint8Array> =>
 
 /**
  * One skill folder handspike owns in a harness's skills folder (ADR-0018, ADR-0023, ADR-0027).
+ * The folder is the named skill's in a harness's own skills folder, and nowhere else.
  * Present: the folder holds exactly the files, plus handspike's marker; it is staged beside the
  * target, the target is backed up, and the staging folder is moved in. Absent: a folder with the
- * marker is backed up and removed. A symbolic link into a skills folder, whose own operation
- * would then name the same folder, and a link or a folder without the marker when it should go,
- * are shapes it does not know, and fail untouched.
+ * marker is backed up and removed. A harness skills folder that is a link to another skills
+ * folder, and a symbolic link into a skills folder, whose own operation would then name the same
+ * folder, and a link or a folder without the marker when it should go, are shapes it does not
+ * know, and fail untouched.
  */
 export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
   name: 'skills.folder',
@@ -100,6 +113,18 @@ export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
       : `remove skill ${inputs.name} from ${inputs.dir}`,
   async probe(ctx, inputs) {
     const { executor } = ctx;
+    // One folder on disk under two harnesses' ids would let one operation undo the other's.
+    const root = rootOf(inputs)!;
+    const rootReal = await executor.physicalPath(resolvePath(executor, root), { follow: true });
+    for (const other of everySkillsDir.filter((dir) => dir !== root)) {
+      if ((await executor.physicalPath(resolvePath(executor, other))) === rootReal) {
+        return {
+          known: false,
+          reason: `${root} is ${other} on disk, which holds the skill under its own id`,
+          findings: { dir: inputs.dir, root, resolvesTo: rootReal },
+        };
+      }
+    }
     const path = resolvePath(executor, inputs.dir);
     const info = await executor.stat(path);
     if (info === null) {

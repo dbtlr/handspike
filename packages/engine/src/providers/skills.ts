@@ -2,6 +2,7 @@ import { join } from 'node:path';
 
 import { entries, readJson, tilde } from '../capture/files.js';
 import type { Provider } from '../capture/types.js';
+import { readCheck, skillsCommand } from '../formulas/skills.js';
 
 /** Where the skills CLI (vercel-labs/skills) keeps global skills and its record of them. */
 export const sharedSkillsDir = (home: string): string => join(home, '.agents', 'skills');
@@ -41,25 +42,19 @@ export const skills: Provider = {
           },
         ]),
     );
-    // `skills check` exits 1 when a source has moved on (ADR-0020). Null when the CLI is missing or the check failed.
-    let updates: boolean | null = null;
+    // The skills `skills check -g` says have an update (ADR-0020), read as `skills.latest` reads
+    // them. Null when the CLI is missing or its output cannot be read per skill.
+    let outdated: string[] | null = null;
     if (Object.keys(installed).length > 0) {
-      const check = await ctx.run('mise', ['exec', '--', 'skills', 'check', '-g'], {
-        cwd: ctx.home,
-        env: { DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' },
-      });
-      if (
-        check !== undefined &&
-        (check.code === 0 || check.code === 1) &&
-        /up to date|update/i.test(check.stdout + check.stderr)
-      ) {
-        updates = check.code === 1;
-      }
+      const { program, args, env } = skillsCommand(['check', '-g']);
+      const check = await ctx.run(program, args, { cwd: ctx.home, env });
+      const read = check === undefined ? undefined : readCheck(check);
+      outdated = read?.ok === true ? read.data : null;
     }
     return {
       status: 'captured',
-      summary: `${Object.keys(installed).length} skills${updates === true ? ', updates available' : ''} (${Object.keys(installed).join(', ') || 'none'})`,
-      data: { lock: tilde(ctx.home, skillLockPath(ctx.home)), installed, folders, updates },
+      summary: `${Object.keys(installed).length} skills${outdated !== null && outdated.length > 0 ? `, updates for ${outdated.join(', ')}` : ''} (${Object.keys(installed).join(', ') || 'none'})`,
+      data: { lock: tilde(ctx.home, skillLockPath(ctx.home)), installed, folders, outdated },
     };
   },
 };

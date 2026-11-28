@@ -1,12 +1,10 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { parse } from 'smol-toml';
-
 import { captureFile, readText, tilde } from '../capture/files.js';
 import { redactValue } from '../capture/redact.js';
-import { captureSkills, versionOf } from './adapter.js';
-import type { HarnessAdapter } from './adapter.js';
+import { captureSkills, parseCapturedToml, versionOf } from './adapter.js';
+import type { EntryStore, HarnessAdapter } from './adapter.js';
 
 type Json = Record<string, unknown>;
 const asObject = (value: unknown): Json =>
@@ -22,6 +20,13 @@ const bundlingApps = ['/Applications/Codex.app', '/Applications/ChatGPT.app'];
 
 const isObject = (v: unknown): v is Json =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
+
+const codexStore = (table: string): EntryStore => ({
+  file: '~/.codex/config.toml',
+  format: 'toml',
+  at: [table],
+  writes: ['~/.codex/config.toml'],
+});
 
 export const codex: HarnessAdapter = {
   name: 'codex',
@@ -58,6 +63,12 @@ export const codex: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', name],
   },
+  // config.toml holds marketplaces, plugins, and MCP servers, and the CLI writes all of them there.
+  entryStores: {
+    marketplaces: codexStore('marketplaces'),
+    plugins: codexStore('plugins'),
+    mcpServers: codexStore('mcp_servers'),
+  },
   // mise's `codex` is the prebuilt CLI on macOS and Linux; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'codex' },
   skillsAgent: 'codex',
@@ -80,7 +91,9 @@ export const codex: HarnessAdapter = {
     const root = join(ctx.home, '.codex');
     const configFile = join(root, 'config.toml');
     const text = await readText(configFile);
-    const config = asObject(redactValue(text === undefined ? {} : parse(text)));
+    const config = asObject(
+      redactValue(text === undefined ? {} : parseCapturedToml('~/.codex/config.toml', text)),
+    );
 
     // config.toml holds settings, plugins, marketplaces, and MCP servers together; split them so
     // every harness reports the same shape.

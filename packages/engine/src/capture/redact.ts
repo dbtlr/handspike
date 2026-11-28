@@ -28,6 +28,19 @@ export function redacted(value: string): string {
   return `<redacted ${fingerprint(value)}>`;
 }
 
+/**
+ * The forms a program may print one secret value in: the value itself, the value without a leading
+ * authorization scheme word such as `Bearer`, since the credential is what follows it, and each of
+ * those as it reads inside JSON text, with its quotes and backslashes escaped. Whatever removes a
+ * secret from text removes every form.
+ */
+export function secretForms(value: string): string[] {
+  const credential = value.replace(/^(?:Bearer|Basic|Token|Digest)\s+/i, '');
+  return [
+    ...new Set([value, credential].flatMap((form) => [form, JSON.stringify(form).slice(1, -1)])),
+  ];
+}
+
 /** An `op://` reference is a pointer, not a secret, so it stays readable. */
 const isReference = (value: string): boolean => value.startsWith('op://');
 

@@ -12,6 +12,7 @@ import { harnessProvider, SKILL_MARKER } from '../harness/adapter.js';
 import type { CapturedSkill } from '../harness/adapter.js';
 import { claude } from '../harness/claude.js';
 import { codex } from '../harness/codex.js';
+import { grok } from '../harness/grok.js';
 import { opencode } from '../harness/opencode.js';
 import { brew } from './brew.js';
 import { files } from './files.js';
@@ -354,4 +355,22 @@ test('handspike records a link or a folder at its binary path as there, with no 
   const folder = home();
   mkdirSync(join(folder, '.local', 'bin', 'handspike'), { recursive: true });
   expect(await handspike.capture(context(folder))).toMatchObject({ data: { exists: true } });
+});
+
+test('a harness config that does not parse fails its capture without quoting the file', async () => {
+  for (const [adapter, folder, name] of [
+    [codex, '.codex', 'codex'],
+    [grok, '.grok', 'grok'],
+  ] as const) {
+    const dir = home();
+    mkdirSync(join(dir, folder), { recursive: true });
+    writeFileSync(
+      join(dir, folder, 'config.toml'),
+      'API_TOKEN = "example-live-secret-42"\nthis line is not toml\n',
+    );
+    const [outcome] = await capture([harnessProvider(adapter)], context(dir, {}, [name]));
+    expect(outcome?.status, name).toBe('failed');
+    expect(outcome?.summary, name).toContain(`~/${folder}/config.toml`);
+    expect(JSON.stringify(outcome), name).not.toContain('example-live-secret-42');
+  }
 });
