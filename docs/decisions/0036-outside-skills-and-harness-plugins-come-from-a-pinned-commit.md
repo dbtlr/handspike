@@ -38,7 +38,7 @@ A declaration without a full commit is invalid. The release names the commit, so
 
 **Harness plugins come from handspike's own marketplace.** For a harness that installs plugins from a marketplace, the Hub places one local marketplace on the Node, which handspike owns whole. It holds the files of each declared harness plugin at its pinned commit, and lists only those. The harness's own CLI installs each one from it ([ADR-0017](0017-handspike-drives-native-tools.md)), so the harness cannot update a harness plugin past its pin. Every harness plugin is pinned, the harness vendor's included.
 
-**Other copies stay unmanaged.** A skill folder that no declaration targets, and a harness plugin installed from any other marketplace, is an unmanaged item. Handspike reports it and never changes it. A harness plugin that the provider names as another program's stays out of that report ([ADR-0018](0018-each-harness-is-one-provider.md)).
+**Other copies stay unmanaged.** A skill folder that handspike did not write and that no declaration targets, and a harness plugin installed from any other marketplace, is an unmanaged item. Handspike reports it and never changes it. A harness plugin that the provider names as another program's stays out of that report ([ADR-0018](0018-each-harness-is-one-provider.md)).
 
 ## Considered options
 

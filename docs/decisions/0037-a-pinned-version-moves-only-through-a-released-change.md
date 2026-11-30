@@ -23,8 +23,6 @@ modified: 2026-11-30
 
 These requests change the Fleet configuration, so a Node sends them under the grant to manage it ([ADR-0015](0015-grants-set-what-a-node-may-ask.md)).
 
-Every version that reaches a Node is either named in the release, or follows from a `latest` that the release declared.
-
 ## Considered options
 
 - **The Hub opens a pull request for each newer upstream commit, on a schedule.** It depends on the optional pull-request route ([ADR-0011](0011-the-hub-polls-for-pull-requests.md)). It can be added later on top of this record, because a merged pull request is the same released change.
@@ -34,5 +32,5 @@ Every version that reaches a Node is either named in the release, or follows fro
 
 ## Consequences
 
-- An outside skill or harness plugin falls behind its upstream until an operator moves its pin. The Hub's list shows which pins are outdated.
+- An outside skill or harness plugin stays at its pinned commit until an operator moves the pin. The Hub's list shows which pins are outdated.
 - This record does not let a request pin a harness. A harness still follows its latest release, as ADR-0020 has it.

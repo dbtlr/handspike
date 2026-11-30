@@ -4,7 +4,7 @@ title: "ADR-0031 - The Hub plans each change and pushes it to the Agent as a run
 description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent, or the Hub over SSH, works the run as a queue and reports each operation's status, with redacted detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-30
 ---
 # ADR-0031 - The Hub plans each change and pushes it to the Agent as a run of operations
 

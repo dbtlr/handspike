@@ -4,7 +4,7 @@ title: "ADR-0001 - A fleet has one Hub and an Agent on every Node"
 description: "Each fleet has exactly one Hub service. Every Node has a stable identity and runs an Agent service. The Hub pushes work to the Agent's API, and the Agent reports to the Hub's API and checks in on a schedule."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-11-30
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 

@@ -49,7 +49,7 @@ Skills are harness-neutral. A skill is written once, in the common `SKILL.md` fo
 ## Gives way to
 
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md), for how handspike holds a value in a harness's settings file and for entries another program writes there. The copied code does not record what it wrote, and it plans a declared entry that another program owns like any other declaration.
-- [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). The provider's skills CLI name has no use in the rebuild, because no Node runs the skills CLI. A harness's plugins come from a local marketplace that handspike owns, holding each declared plugin at its pinned commit.
+- [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). The provider's skills CLI name has no use in the rebuild, because no Node runs the skills CLI. A harness's plugins come from a local marketplace that handspike owns, holding each declared harness plugin at its pinned commit.
 
 ## Changelog
 
