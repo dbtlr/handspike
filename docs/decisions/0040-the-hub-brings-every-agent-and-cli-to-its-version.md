@@ -70,7 +70,7 @@ A fleet's formula bundle names the handspike version that built it. When the Hub
 ## Considered options
 
 - **Each program with its own version, and an API version that alone decides compatibility.** It pays off only when the programs are built on separate schedules, and they are built from one commit.
-- **Each program updating itself from published builds.** Any program could then be ahead of any other, and the rule would have to cover every direction.
+- **Each program updating itself from the builds of each new version.** Any program could then be ahead of any other, and the rule would have to cover every direction.
 - **Operators updating each program by hand.** Nothing would bound how far apart the versions drift, or in which order.
 - **The same `major.minor` only, any patch.** It is the simplest rule and needs no old API shapes. A Node offline through one new minor version could then not even report until it was reinstalled.
 - **The same major and any older minor, by strict semantic versioning.** Every change to the API would have to stay compatible for the whole major, and before `1.0` it gives no window at all.
