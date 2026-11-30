@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0039 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0040 extend the design and bind the same way as 0001 to 0016.
 
 | Status | How it binds |
 |---|---|
@@ -58,13 +58,14 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0037](0037-a-pinned-version-moves-only-through-a-released-change.md) | A pinned version moves only through a released change, and the Hub lists outdated pins | proposed |
 | [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) | Skills and rules target Nodes and harnesses with one block, and a harness's instructions file is owned whole | proposed |
 | [0039](0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md) | A native tool gets the declared value as written, and a path compares in one form | proposed |
+| [0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) | The Hub brings every Agent and CLI to its own version, and serves them two minor versions back | proposed |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0039) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0040) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 
@@ -119,4 +120,5 @@ The copied code still behaves as `hq` did in these places. Each record below is 
 | [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md), [0037](0037-a-pinned-version-moves-only-through-a-released-change.md) | Outside skills are declared by name and source, with no pinned commit, and installed and updated on each Node by the skills CLI at `latest` ([ADR-0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md)). Harness plugins are declared by marketplace, and each harness updates them itself. No request pins a tool or moves a pin, and nothing lists outdated pins. |
 | [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) | Targets accept `roles` and `hosts`, and skills CLI names for harnesses, and have no `nodes` key. When no rule applies to a harness any more, the compiled instructions file is left in place. An outside skill is limited only by a `harnesses` list, and is declared at a layer. |
 | [0039](0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md) | Capture writes the home folder followed by `/` as `~/` in every string value it records, and keeps map keys as written. The planner compares a declaration with that form as written, so a declaration that writes a path under the home folder in full is planned as a change on every run. The harness entry formula's check compares the declaration with the full value it reads live, so a `~/` declaration that the tool stores in full fails its check. The settings formula expands `~/` itself when it writes a settings key. |
+| [0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) | Every package is at version `0.0.0`, and nothing compares versions: no request carries a `Handspike-Version` header, nothing refuses a caller outside the window, and nothing brings an Agent or a CLI to another version. An operation names its formula but not that formula's version, and a formula's inputs schema drops a key it does not know. |
 | No record (`hq`'s 0008) | A Node's file still carries `access` and `lifecycle`. Nothing acts on them. |
