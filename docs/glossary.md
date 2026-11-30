@@ -106,7 +106,7 @@ _Avoid_: Foreign, unknown
 A difference between a Node's observed state and its desired state.
 
 **Behind**:
-Said of a Node whose planned changes have not all completed, because the Hub could not reach it, some of its operations did not complete, or its Agent or CLI is not yet at the Hub's version of handspike.
+Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
 
 **Report**:
 An Agent's message to the Hub stating what it observed and where its Node has drifted. What an operation changed is reported in its status.
