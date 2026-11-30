@@ -54,3 +54,4 @@ Skills are harness-neutral. A skill is written once, in the common `SKILL.md` fo
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`. The adapter list this record calls `src/harness/adapter.ts` is `packages/engine/src/harness/adapter.ts`.
+- 2026-11-30: Added the `Gives way to` entry for [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).

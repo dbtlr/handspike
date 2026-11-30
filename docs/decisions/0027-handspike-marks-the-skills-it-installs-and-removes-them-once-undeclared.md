@@ -33,6 +33,11 @@ The marker travels with the folder. It needs no record on the Node besides the f
 
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md). The rebuild records what handspike wrote, and removes a skill folder only when that record says handspike installed it.
 
+## Gives way to
+
+- [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). In the rebuild, outside skills are installed and recorded the way skills from `agents/skills/` are. A folder handspike wrote is removed once no skill, written or outside, gives that harness, and a folder already where a declared skill goes, matching or not, is backed up and replaced.
+
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-11-30: Added the `Gives way to` entry for [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).

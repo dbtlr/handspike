@@ -56,7 +56,11 @@ Every status can carry detail. Today that is the output of the programs the form
 
 ## Consequences
 
-- Planning needs only the Hub's checkout and its database, so a plan can be shown before anything is sent.
+- Planning needs only the Hub's checkout, its database, and its cache of outside sources ([ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md)), so a plan can be shown before anything is sent.
 - A run's record on the Hub is the answer to "what happened on this Node", step by step, whoever carried each operation out.
 - An operation that fails every time is planned again every time, and its failure is recorded each time until someone changes the configuration or the Node.
 - The run and status schemas are part of the API between the Hub and the Agent.
+
+## Changelog
+
+- 2026-11-30: Planning also reads the Hub's cache of outside sources, from [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).
