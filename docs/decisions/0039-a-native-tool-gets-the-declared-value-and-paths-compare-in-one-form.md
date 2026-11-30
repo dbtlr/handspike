@@ -31,4 +31,5 @@ Handspike does not learn how each tool rewrites what it stores. How to compare a
 
 ## Consequences
 
+- The form applies to every string, not only to paths, because capture cannot tell which strings are paths. A declared string that changes only between the full home path and its `~/` form, such as `/home/user/work` to `~/work`, is not a change, and the Node keeps the text it has.
 - Two spellings of one path that differ only in case, in Unicode form, or through a link are two values, as they are under [ADR-0034](0034-an-executor-checks-every-path-as-text.md). A tool that stores one of them in place of the declared one shows as a change on every run.
