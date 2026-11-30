@@ -70,7 +70,47 @@ const op = (
   key: string,
   value = 'v',
   requires: readonly string[] = [],
-): Operation => ({ id: `${formula}:${key}`, formula, inputs: { key, value }, requires });
+): Operation => ({
+  id: `${formula}:${key}`,
+  formula,
+  formulaVersion: 1,
+  inputs: { key, value },
+  requires,
+});
+
+test('an operation built for version 2 of a formula fails on a registry holding version 1, naming both', async () => {
+  const { calls, formula } = machine();
+  const v2 = { ...formula('t.set'), version: 2 };
+  const [result] = await runOperations(context([formula('t.set')]), [
+    operation(v2, { key: 'a', value: 'v' }),
+  ]);
+  expect(result!.status).toBe('failed');
+  expect(result!.detail).toContain('version 2');
+  expect(result!.detail).toContain('version 1');
+  expect(calls).toEqual([]);
+});
+
+test('an operation whose formula is not in the registry fails, naming the version it wants', async () => {
+  const { formula } = machine();
+  const [result] = await runOperations(context([formula('t.other')]), [op('t.set', 'a')]);
+  expect(result!.status).toBe('failed');
+  expect(result!.detail).toBe(
+    'no formula named t.set is held here, and the operation names version 1',
+  );
+});
+
+test('an operation whose inputs carry a key the formula does not know fails its inputs check', async () => {
+  const { calls, formula } = machine();
+  const strict = {
+    ...formula('t.set'),
+    inputs: z.strictObject({ key: z.string(), value: z.string() }),
+  };
+  const extra = { ...op('t.set', 'a'), inputs: { key: 'a', value: 'v', stray: 1 } };
+  const [result] = await runOperations(context([strict]), [extra]);
+  expect(result!.status).toBe('failed');
+  expect(result!.detail).toContain('its inputs do not fit t.set');
+  expect(calls).toEqual([]);
+});
 
 test('an operation whose check fails is applied and verified; one already true completes with nothing applied', async () => {
   const { state, calls, formula } = machine({ b: 'v' });
@@ -188,7 +228,13 @@ test('an unknown formula and inputs its schema rejects each fail the operation b
   const ctx = context([formula('t.set')]);
   const results = await runOperations(ctx, [
     op('t.missing', 'a'),
-    { id: 't.set:x', formula: 't.set', inputs: { key: 'x', value: 3 }, requires: [] },
+    {
+      id: 't.set:x',
+      formula: 't.set',
+      formulaVersion: 1,
+      inputs: { key: 'x', value: 3 },
+      requires: [],
+    },
   ]);
   expect(results.map((r) => r.status)).toEqual(['failed', 'failed']);
   expect(results[0]?.detail).toContain('t.missing');
@@ -201,7 +247,13 @@ test('an id that is not its formula and subject fails, and a credential in it is
   const ctx = context([formula('t.set')]);
   const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
   const results = await runOperations(ctx, [
-    { id: `t.set:${token}`, formula: 't.set', inputs: { key: 'x', value: 'v' }, requires: [] },
+    {
+      id: `t.set:${token}`,
+      formula: 't.set',
+      formulaVersion: 1,
+      inputs: { key: 'x', value: 'v' },
+      requires: [],
+    },
     op('t.set', 'free'),
   ]);
   expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
@@ -215,7 +267,13 @@ test('an inputs schema that throws fails only its operation, and independent one
   });
   const ctx = context([formula('t.set'), { ...formula('t.bad'), inputs: throwing }]);
   const results = await runOperations(ctx, [
-    { id: 't.bad:x', formula: 't.bad', inputs: { key: 'x', value: 'v' }, requires: [] },
+    {
+      id: 't.bad:x',
+      formula: 't.bad',
+      formulaVersion: 1,
+      inputs: { key: 'x', value: 'v' },
+      requires: [],
+    },
     op('t.set', 'free'),
   ]);
   expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
@@ -406,6 +464,7 @@ test('the inputs are redacted by key before describe, and what redaction removed
     {
       id: 't.set:token',
       formula: 't.set',
+      formulaVersion: 1,
       inputs: { key: 'token', value: secret },
       requires: [],
     },
@@ -421,7 +480,13 @@ test('the inputs are redacted by key before describe, and what redaction removed
     }),
   ]);
   const [hidden] = await runOperations(withRedact, [
-    { id: 't.set:token', formula: 't.set', inputs: { key: 'token', value: secret }, requires: [] },
+    {
+      id: 't.set:token',
+      formula: 't.set',
+      formulaVersion: 1,
+      inputs: { key: 'token', value: secret },
+      requires: [],
+    },
   ]);
   expect(hidden?.operation).toBe(`set token to ${redacted(secret)}`);
   expect(hidden?.detail).toBe(`git said: bad value ${redacted(secret)}`);
@@ -600,7 +665,13 @@ test('a skipped or plan-failed operation is described by its formula, or by its 
     op('t.set', 'twice'),
     op('t.set', 'twice', 'w'),
     op('t.missing', 'gone', 'v', ['t.set:bad']),
-    { id: 't.set:odd', formula: 't.set', inputs: { key: 3 }, requires: ['t.set:bad'] },
+    {
+      id: 't.set:odd',
+      formula: 't.set',
+      formulaVersion: 1,
+      inputs: { key: 3 },
+      requires: ['t.set:bad'],
+    },
   ]);
   expect(results.map((r) => [r.status, r.operation])).toEqual([
     ['failed', 'set bad to v'],
@@ -727,6 +798,7 @@ test('inputs that do not parse still have what redaction removes from them remov
       {
         id: 't.account:ada',
         formula: 't.account',
+        formulaVersion: 1,
         inputs: { name: 'ada', password: secret },
         requires: [],
       },

@@ -51,7 +51,7 @@ export const agentApply: ActionHandler<typeof applyCommand> = async ({
   if (!operations.success) {
     const [issue] = operations.error.issues;
     return out.fatal(
-      `The operations on stdin are not valid operations: ${issue?.path.join('.') || 'operations'}: ${issue?.message ?? 'not an array'}. Each needs an id, a formula, inputs, and requires.`,
+      `The operations on stdin are not valid operations: ${issue?.path.join('.') || 'operations'}: ${issue?.message ?? 'not an array'}. Each needs an id, a formula, a formulaVersion, inputs, and requires.`,
     );
   }
   const results = await runOperations(

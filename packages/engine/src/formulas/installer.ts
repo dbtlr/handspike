@@ -7,7 +7,7 @@ import { adapters } from '../harness/index.js';
 /** mise's own installer (mise.jdx.dev): it puts the binary in ~/.local/bin. */
 export const miseInstaller = 'curl -fsSL https://mise.run | sh';
 
-const installerInputs = z.object({
+const installerInputs = z.strictObject({
   /** The tool, as the formula's own table names it: `mise`, or a harness such as `claude`. */
   tool: z.string().min(1),
 });

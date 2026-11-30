@@ -19,7 +19,7 @@ const rootOf = (inputs: { dir: string; name: string }): string | undefined =>
 
 const folderInputs = z
   .discriminatedUnion('state', [
-    z.object({
+    z.strictObject({
       state: z.literal('present'),
       dir: z.string(),
       name: skillName,
@@ -31,7 +31,7 @@ const folderInputs = z
         .record(z.string(), z.string())
         .refine((files) => !Object.hasOwn(files, SKILL_MARKER), `holds ${SKILL_MARKER}`),
     }),
-    z.object({ state: z.literal('absent'), dir: z.string(), name: skillName }),
+    z.strictObject({ state: z.literal('absent'), dir: z.string(), name: skillName }),
   ])
   .refine((inputs) => rootOf(inputs) !== undefined, {
     message: 'is not the folder of the named skill in a harness skills folder',

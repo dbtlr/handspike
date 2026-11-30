@@ -23,9 +23,15 @@ test('an operation carries its inputs as parsed, and its id is the formula and t
   expect(operation(f, { name: '  jq ' }, ['t.other:x'])).toEqual({
     id: 't.thing:jq',
     formula: 't.thing',
+    formulaVersion: 1,
     inputs: { name: 'jq' },
     requires: ['t.other:x'],
   });
+});
+
+test('an operation names the version of the formula it was built from', () => {
+  const f = { ...formula(z.strictObject({ name: z.string() }), (i) => i.name), version: 2 };
+  expect(operation(f, { name: 'jq' }).formulaVersion).toBe(2);
 });
 
 test('operation throws on inputs the schema rejects', () => {

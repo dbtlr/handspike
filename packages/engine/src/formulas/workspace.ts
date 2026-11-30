@@ -6,7 +6,7 @@ import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
 
-const cloneInputs = z.object({
+const cloneInputs = z.strictObject({
   /** The folder the clone is, home-relative as `~/…` or absolute. */
   dir: z.string().min(1),
   /** What `origin` is, as git stores it: `remote.origin.url`, before any `insteadOf` rewrite. */

@@ -6,7 +6,7 @@ import type { FileInfo } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import type { Formula } from '../formula/formula.js';
 
-const fileInputs = z.object({
+const fileInputs = z.strictObject({
   /** Home-relative: `~/.zshrc`. */
   path: z.string().startsWith('~/'),
   content: z.string(),

@@ -44,6 +44,7 @@ const runOrder = [
 const of = (formula: string, subject = 'x'): Operation => ({
   id: `${formula}:${subject}`,
   formula,
+  formulaVersion: 1,
   inputs: { subject },
   requires: [],
 });

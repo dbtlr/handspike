@@ -15,6 +15,8 @@ export type Operation = {
   id: string;
   /** The name of the formula that carries it out. */
   formula: string;
+  /** The version of that formula the operation was built from; only that exact version carries it out (ADR-0040). */
+  formulaVersion: number;
   /**
    * The whole desired state of the thing, as JSON values in the shape the formula's `inputs`
    * schema reads: not only the part that differs, because it is also what the thing is later
@@ -38,6 +40,7 @@ export type Operation = {
 export const operationSchema = z.object({
   id: z.string(),
   formula: z.string(),
+  formulaVersion: z.number().int(),
   inputs: z.unknown(),
   requires: z.array(z.string()),
 });
@@ -181,6 +184,7 @@ export function operation<Inputs, Found>(
   return {
     id: `${formula.name}:${subject}`,
     formula: formula.name,
+    formulaVersion: formula.version,
     inputs: parsed,
     requires,
   };

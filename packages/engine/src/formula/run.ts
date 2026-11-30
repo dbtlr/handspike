@@ -34,7 +34,8 @@ export type RunContext = {
  *   ready to start, the one given first goes first.
  * - Failure: an operation that requires one that failed or was skipped is skipped, and its detail
  *   names that operation. Operations that do not depend on it carry on.
- * - Each operation: an unknown formula, inputs its schema rejects, a probe that finds an unknown
+ * - Each operation: an unknown formula, a formula held at another version than the operation
+ *   names (the detail names both), inputs its schema rejects, a probe that finds an unknown
  *   shape, an apply that fails, a verify whose check still fails, or a formula that throws, each
  *   fails it, and nothing more of it runs. A check that holds completes it with nothing applied.
  * - Batching: when the operation about to start names a formula with `applyMany`, every other
@@ -297,7 +298,16 @@ function prepare(
     textual([...secrets, ...removedBy(op.inputs, redactValue(op.inputs))]),
   );
   if (formula === undefined) {
-    return { ...given, failure: `no formula named ${op.formula} is held here` };
+    return {
+      ...given,
+      failure: `no formula named ${op.formula} is held here, and the operation names version ${op.formulaVersion}`,
+    };
+  }
+  if (formula.version !== op.formulaVersion) {
+    return {
+      ...given,
+      failure: `${formula.name} is at version ${formula.version} here, and the operation names version ${op.formulaVersion}`,
+    };
   }
   try {
     // Inside the try: a schema's own refinement can throw, which fails only this operation.

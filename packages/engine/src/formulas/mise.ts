@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { errorLines } from '../executor/output.js';
 import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
 
-const miseInputs = z.object({
+const miseInputs = z.strictObject({
   /** As mise names it: `node`, `npm:skills`. */
   name: z.string().min(1),
   /** A pin mise reads, such as `22` or `1.4.5`, or `latest`. */

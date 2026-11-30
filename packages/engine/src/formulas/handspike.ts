@@ -5,7 +5,7 @@ import { resolvePath } from '../executor/executor.js';
 import type { Formula } from '../formula/formula.js';
 
 /** Home-relative target, the build to copy from (on the Node, so local only), its hash, and the mode. */
-const binaryInputs = z.object({
+const binaryInputs = z.strictObject({
   path: z.string().startsWith('~/'),
   source: z.string().startsWith('/'),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),

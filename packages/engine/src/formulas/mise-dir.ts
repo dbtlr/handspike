@@ -6,7 +6,7 @@ import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
 import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
 
-const dirInputs = z.object({
+const dirInputs = z.strictObject({
   /** The folder, home-relative as `~/…` or absolute. */
   dir: z.string().min(1),
 });

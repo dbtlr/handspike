@@ -130,7 +130,7 @@ async function looseNamesakes(executor: Executor, skill: string): Promise<string
 }
 
 const cliSkillInputs = z.discriminatedUnion('state', [
-  z.object({
+  z.strictObject({
     state: z.literal('present'),
     skill: cliSkillName,
     /** As the layers declare it: `owner/repo` or a URL. Never a flag, which the CLI would read as one. */
@@ -144,7 +144,7 @@ const cliSkillInputs = z.discriminatedUnion('state', [
     /** The skills CLI's `--agent` names the skill is installed for. */
     agents: z.array(z.string().min(1)).min(1),
   }),
-  z.object({ state: z.literal('absent'), skill: cliSkillName }),
+  z.strictObject({ state: z.literal('absent'), skill: cliSkillName }),
 ]);
 
 export type CliSkillInputs = z.infer<typeof cliSkillInputs>;
@@ -504,7 +504,7 @@ const finished = (result: RunResult, verb: string) =>
     ? { ok: true as const, detail: `skills ${verb}` }
     : { ok: false as const, detail: `skills ${verb}: ${errorLines(result)}` };
 
-const latestInputs = z.object({
+const latestInputs = z.strictObject({
   /** The declared CLI skills, sorted, whose updates are applied. */
   skills: z.array(cliSkillName).min(1),
 });
