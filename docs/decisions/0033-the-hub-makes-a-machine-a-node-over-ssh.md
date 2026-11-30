@@ -51,8 +51,8 @@ Each formula states the privilege it needs, and the planner gives each operation
 - The rules guard against mistakes, not against a formula written to escape them: installing a package or a system service can run code as root. A fleet's own formulas are released configuration, reviewed in a plan like any other change ([ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md)).
 - The CLI's credential sits in the account the Agent acts as, so anything the Agent runs can send that Node's requests to the Hub, within the Node's grants ([ADR-0015](0015-grants-set-what-a-node-may-ask.md)). This follows from the Agent acting as the account it manages, where an operator's own tools already hold the same reach. A Node that holds the grant to manage the Fleet configuration should be one where that reach is acceptable.
 - Accounts beyond the Hub's and the declared ones, such as an unprivileged account for coding harnesses, are configuration of the Node, not part of making it one.
-- Reinstalling the Agent over the Hub's key, as in step 4, is also how the Hub brings an Agent to its version when the Agent's update call fails ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
+- Installing the Agent over the Hub's key, as in step 4 but without pairing, is also how the Hub brings an Agent to its version when the Agent's update call fails ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
 
 ## Changelog
 
-- 2026-11-30: Step 4 also serves as the second way to bring an Agent to the Hub's version, from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
+- 2026-11-30: The install part of step 4, without pairing, also serves as the second way to bring an Agent to the Hub's version, from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).

@@ -36,7 +36,7 @@ A program that fails while applying, or a verify that does not pass, fails the o
 
 **A formula runs through an executor.** A formula never starts a program itself: it asks the executor it was handed to run each probe and program. An Agent hands formulas a local executor. The Hub hands them an SSH executor for a Satellite ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)), for a machine it is making a Node through its lockdown, and for an operation that changes SSH access on a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). The same formula describes a change wherever it runs.
 
-**An Agent reports the formulas it holds,** with their versions and the version of the fleet's bundle, so the Hub plans only operations it can carry out. An operation names its formula's version as well as its name, and the Agent carries it out only with that exact version. A formula's inputs schema rejects a key it does not know ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
+**An Agent reports the formulas it holds,** with their versions and the version of the fleet's bundle, so the Hub plans only operations it can carry out. An operation names its formula's version as well as its name, and the Agent carries it out only with that exact version. A formula's inputs schema rejects a key it does not know. The desired state an Agent keeps names the formula version that reached it, and a bundle names the handspike version that built it ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
 
 **The check is also how drift is found.** Whoever carried out an operation keeps the desired state it reached, the latest for each thing: a later operation on the same thing replaces it, and one that removes the thing retires it. Secret values in it, and credentials capture redacts, are kept only as fingerprints ([ADR-0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md)). Re-running those checks on a schedule shows whether the thing still matches, and a mismatch is reported as drift. Drift from what was never reached, such as an operation that failed, is found by the Hub when it compares the Node's state with the configuration.
 
@@ -53,10 +53,10 @@ A program that fails while applying, or a verify that does not pass, fails the o
 - A probe that finds an unknown shape stops the change on that machine instead of making a guess on it.
 - The formula interface is a published contract. Changing it breaks operators' formulas, so it is versioned with the API.
 - Delivering a fleet's formulas ships code from the Hub to every Agent. The Hub already has full control of the fleet, so this adds no new trust, but the bundle must be type-checked before it is released.
-- A Node whose Agent is older than the Hub receives no run until the Hub brings the Agent to its version ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
+- A Node whose Agent is not at the Hub's version receives no run until the Hub brings the Agent to its version ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
 
 ## Changelog
 
 - 2026-11-26: When a formula applies several of its operations in one call, each operation's verify decides it.
 - 2026-11-26: A provider, not each formula, states the configuration its planner reads, because one provider's formulas share one reading of the configuration and of the Node. Operator formulas come with their planners.
-- 2026-11-30: An operation names its formula's version, the Agent carries it out only with that exact version, and an inputs schema rejects unknown keys. An older Agent is brought to the Hub's version before a run reaches it. Both from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
+- 2026-11-30: An operation names its formula's version, the Agent carries it out only with that exact version, and an inputs schema rejects unknown keys. An Agent not at the Hub's version is brought to it before a run reaches it, the desired state an Agent keeps names its formula's version, and a bundle is built again when the Hub's version changes. All from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
