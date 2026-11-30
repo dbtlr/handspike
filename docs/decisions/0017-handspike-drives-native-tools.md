@@ -4,7 +4,7 @@ title: "ADR-0017 - Handspike drives native tools rather than replacing them"
 description: "To install or configure something on a Node, handspike produces the native tool's own input and runs that tool. It does not reimplement package, version, or plugin management."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-11-30
 ---
 # ADR-0017 - Handspike drives native tools rather than replacing them
 
@@ -49,6 +49,7 @@ Where a harness's CLI cannot do what a declaration needs, such as removing an MC
 
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md). mise also writes its global config, for example with `mise use -g`. The copied code owns that file whole, so such an entry is lost at the next apply. The rebuild holds only what handspike wrote there.
 - [ADR-0008](0008-new-capability-starts-as-configuration.md). This record names a vendor's installer script as the one operation that runs through a shell. A declared action is also carried out as an operation on a Node, and its declared command may be a shell script. That command comes from the released configuration, not from handspike, so it is a second exception, which the rebuild adds.
+- [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). This record has outside skills installed by the skills CLI, and harness plugins installed from their declared marketplaces. In the rebuild, the Hub fetches each outside skill and plugin at a commit pinned in the Fleet configuration. Outside skills are installed the way written skills are, and no Node runs the skills CLI. Plugins are installed by the harness's own CLI from a local marketplace that handspike owns.
 - [ADR-0032](0032-operations-are-carried-out-by-formulas.md). This record says bootstrapping a workspace is not an operation but a sequence of typed steps. Under formulas, the steps that change a machine, such as cloning a workspace and trusting its mise config, are operations carried out by formulas, while declaring the workspace in the Fleet configuration stays the Hub's handling of the request ([ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md)). The copied code runs bootstrap outside the operation list; the rebuild of workspaces moves those steps into formulas.
 
 ## Changelog

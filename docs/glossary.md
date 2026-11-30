@@ -180,3 +180,18 @@ _Avoid_: Script, task, job
 **Harness**:
 An AI coding program installed on a Node whose settings, instructions, and skills handspike manages.
 _Avoid_: Agent, assistant
+
+**Skill**:
+A folder of instructions in the common `SKILL.md` format that a harness loads when a task needs it. A skill is either written in the Fleet configuration or taken from another repository, as an outside skill.
+
+**Rule**:
+A standing instruction, written in the Fleet configuration, that handspike compiles into a harness's instructions file.
+_Avoid_: Prompt, memory
+
+**Harness plugin**:
+A package a harness installs from a marketplace, which can carry skills, hooks, subagents, and programs.
+_Avoid_: Plugin, which reads as an extension
+
+**Pin**:
+The commit or version a declaration names, which holds what is installed until a released change moves it.
+_Avoid_: Lock, freeze

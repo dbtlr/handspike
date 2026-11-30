@@ -4,7 +4,7 @@ title: "ADR-0018 - Each harness is one provider, and skills are harness-neutral"
 description: "Each harness is one provider that names its settings file, instructions file, skills folder, CLI, and installer. Every harness-specific path and command lives in that provider, and skills are written once for every harness."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-11-30
 ---
 # ADR-0018 - Each harness is one provider, and skills are harness-neutral
 
@@ -49,6 +49,7 @@ Skills are harness-neutral. A skill is written once, in the common `SKILL.md` fo
 ## Gives way to
 
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md), for how handspike holds a value in a harness's settings file and for entries another program writes there. The copied code does not record what it wrote, and it plans a declared entry that another program owns like any other declaration.
+- [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). The provider's skills CLI name has no use in the rebuild, because no Node runs the skills CLI. A harness's plugins come from a local marketplace that handspike owns, holding each declared plugin at its pinned commit.
 
 ## Changelog
 

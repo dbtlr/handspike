@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0035 - Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up"
 description: "Outside skills are still declared by name and source and installed with the skills CLI. Handspike installs or removes one only when it can name every folder the command writes or removes, has checked each, and has backed each up. An update names the declared skills and is left to the CLI."
-status: proposed
+status: superseded
+superseded_by: ADR-0036
 created: 2026-11-28
-modified: 2026-11-28
+modified: 2026-11-30
 ---
 # ADR-0035 - Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up
 
@@ -62,3 +63,7 @@ Skills written in the Fleet configuration are installed by handspike itself, not
 - An update can install a declared skill for a harness it was not declared for, and replace a folder of its name there, since the CLI updates for every harness it finds. A copy in a folder handspike knows is backed up first; one elsewhere is not.
 - A Node where the CLI lists a skill for a harness handspike does not know cannot have that skill replaced by one from the Fleet configuration until the CLI skill is removed by hand. The same holds for a Node that moves a harness's folder with one of the three variables: its CLI skills are not managed.
 - The CLI is installed at `latest`, and the cases above were checked against version 1.9.0. A later release that writes or removes other folders is not caught until they are checked against it again.
+
+## Changelog
+
+- 2026-11-30: Superseded by [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). Outside skills come from a commit pinned in the Fleet configuration, which the Hub fetches, and no Node runs the skills CLI. This record still states what the copied code does until ADR-0036's code lands.
