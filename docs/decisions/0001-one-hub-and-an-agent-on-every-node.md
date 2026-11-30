@@ -4,7 +4,7 @@ title: "ADR-0001 - A fleet has one Hub and an Agent on every Node"
 description: "Each fleet has exactly one Hub service. Every Node has a stable identity and runs an Agent service. The Hub pushes work to the Agent's API, and the Agent reports to the Hub's API and checks in on a schedule."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-11-30
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 
@@ -14,7 +14,7 @@ Both predecessors delivered configuration by push from a controlling machine. A 
 
 ## Decision
 
-A fleet has exactly one **Hub**: a long-running service on one Node. The Hub holds a checkout of the Fleet configuration, the recorded state of every Node, the secrets, and the SSH keys that reach every Node.
+A fleet has exactly one **Hub**: a long-running service on one Node. The Hub holds a checkout of the Fleet configuration, the recorded state of every Node, the secrets, the SSH keys that reach every Node, and a cache of the sources that outside skills and harness plugins come from ([ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md)).
 
 Every Node, the Hub's own included, runs an **Agent**: a long-running service paired to the Hub ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). The Hub and the Agent each serve an HTTP API, and four flows connect them.
 
@@ -57,3 +57,7 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 - Every Agent serves an API the Hub can reach at the Node's identity, and refuses any call that does not carry the Hub's credential.
 - Every Node needs an identity the Hub can address. A Node that checks in but cannot be reached at its identity is planned for and stays behind, because the Hub delivers a run only by calling the Agent's API.
 - Unattended delivery removes the per-apply review both predecessors relied on. [ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md) moves that review to a plan before release.
+
+## Changelog
+
+- 2026-11-30: The Hub also holds a cache of outside sources, from [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).

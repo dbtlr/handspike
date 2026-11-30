@@ -4,7 +4,7 @@ title: "ADR-0023 - Harness rules and skills live in one agents/ folder and targe
 description: "In the copied code, harness rules and skills written in the Fleet configuration live in agents/ at its root. Rules compile into each harness's instructions file; skills install into each harness's skills folder; front matter limits where each applies."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-11-30
 ---
 # ADR-0023 - Harness rules and skills live in one agents/ folder and target by front matter
 
@@ -57,8 +57,10 @@ order: 10                    # rules only, required
 
 - [ADR-0005](0005-tags-are-the-only-grouping.md). The single `agents/` folder and the front-matter `targets` describe the copied code. ADR-0005 governs the rebuild: a scope may hold any declaration, skills and rules included, so a rule or skill may also be declared at a scope. The `roles` and `hosts` keys give way to ADR-0005's tags and Node scope.
 - [ADR-0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md). A harness can write its own instructions file, for example when an operator asks it to remember something. The copied code owns that file whole, so such an entry is lost at the next apply. The rebuild holds only what handspike wrote there.
+- [ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) replaces, for skills and rules, the two statements above about the rebuild. Every skill and rule, outside skills included, is targeted by one `targets` block, with `nodes` in place of `hosts` and no `roles`, and none is declared at a scope. Each harness's instructions file stays owned whole while at least one rule targets that harness.
 - [The glossary](../glossary.md)'s Agent, which names the handspike service on a Node. The `agents/` folder name gives way to it in the rebuild.
 
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-11-30: Added the `Gives way to` entry for [ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md).

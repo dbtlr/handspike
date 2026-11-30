@@ -4,7 +4,7 @@ title: "ADR-0013 - Handspike holds only what it wrote in a file another program 
 description: "In a settings file or shell startup file that another program also writes, handspike manages only its own entries, records what it wrote, and never asserts that something is absent."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-11-30
 ---
 # ADR-0013 - Handspike holds only what it wrote in a file another program also writes
 
@@ -47,3 +47,8 @@ Handspike edits a file in place and keeps its comments and formatting. Where a h
 - A value held as a default can differ between Nodes without being drift.
 - The record of what handspike wrote is part of a Node's state ([ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md)). Losing it means handspike can no longer tell its entries from another writer's.
 - Other content in a shell startup file can run before or after handspike's section, so its position matters.
+- A harness's global instructions file is the exception: handspike owns it whole while any rule targets that harness, so an entry the harness writes there is replaced at the next apply ([ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md)).
+
+## Changelog
+
+- 2026-11-30: Added the exception for a harness's instructions file, from [ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md).

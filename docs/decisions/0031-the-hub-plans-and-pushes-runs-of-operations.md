@@ -4,7 +4,7 @@ title: "ADR-0031 - The Hub plans each change and pushes it to the Agent as a run
 description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent, or the Hub over SSH, works the run as a queue and reports each operation's status, with redacted detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-30
 ---
 # ADR-0031 - The Hub plans each change and pushes it to the Agent as a run of operations
 
@@ -56,7 +56,11 @@ Every status can carry detail. Today that is the output of the programs the form
 
 ## Consequences
 
-- Planning needs only the Hub's checkout and its database, so a plan can be shown before anything is sent.
+- Planning needs only the Hub's checkout, its database, and its cache of outside sources ([ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md)), so a plan can be shown before anything is sent. A plan that names a commit the cache lacks first fetches it from its source.
 - A run's record on the Hub is the answer to "what happened on this Node", step by step, whoever carried each operation out.
 - An operation that fails every time is planned again every time, and its failure is recorded each time until someone changes the configuration or the Node.
 - The run and status schemas are part of the API between the Hub and the Agent.
+
+## Changelog
+
+- 2026-11-30: Planning also reads the Hub's cache of outside sources, from [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).

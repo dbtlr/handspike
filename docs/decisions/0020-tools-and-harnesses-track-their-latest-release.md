@@ -4,7 +4,7 @@ title: "ADR-0020 - Tools and harnesses track their latest release by default"
 description: "Global tools and harnesses follow their latest release unless a declaration pins a version for a reason. Listing a harness on a Node is the one switch that installs it and keeps it current."
 status: accepted
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-11-30
 ---
 # ADR-0020 - Tools and harnesses track their latest release by default
 
@@ -39,7 +39,9 @@ mise itself is installed with its own installer and updates itself.
 
 - [ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md), which requires every change to pass a plan before it reaches a Node. A `latest` upgrade is compatible with it because the release that declared `latest` covers the upgrade. The two part on rollback: under ADR-0002 rolling back is releasing an earlier state, which does not restore an earlier version of a `latest` tool. The rebuild follows ADR-0002 there.
 - [ADR-0005](0005-tags-are-the-only-grouping.md), for where harnesses are listed.
+- [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). The consequence that the skills CLI is a `latest` tool ends in the rebuild, which does not install the skills CLI. [ADR-0037](0037-a-pinned-version-moves-only-through-a-released-change.md) keeps this record's default of following the latest release, and adds that an operator can pin a tool through the Hub. It does not let a request pin a harness.
 
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-11-30: Added the `Gives way to` entry for [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md) and [ADR-0037](0037-a-pinned-version-moves-only-through-a-released-change.md).

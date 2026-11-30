@@ -77,7 +77,7 @@ export type SettingsFound = { present: false } | { present: true; value: unknown
 
 /**
  * A declared value with every string that starts with `~/` made absolute, as it is written to a
- * file or given to a harness CLI, since tools such as Codex's `desktop.git-worktree-root` need the
+ * settings file, since tools such as Codex's `desktop.git-worktree-root` need the
  * absolute path and no shell expands one for them. A string that holds `~/` further in is kept.
  */
 export function expandHome(value: unknown, home: string): unknown {
