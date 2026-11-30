@@ -292,6 +292,7 @@ test('a run handed a whole skills folder as the skill fails it, with every skill
   const op: Operation = {
     id: 'skills.folder:~/.claude/skills',
     formula: skillsFolder.name,
+    formulaVersion: skillsFolder.version,
     inputs: {
       state: 'present',
       dir: '~/.claude/skills',

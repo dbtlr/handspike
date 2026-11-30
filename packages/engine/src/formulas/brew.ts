@@ -6,11 +6,11 @@ import { errorLines } from '../executor/output.js';
 import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
 
 /** A tap, from a remote when its repository is not named `homebrew-<name>`. */
-const tapInputs = z.object({ tap: z.string().min(1), url: z.string().min(1).optional() });
+const tapInputs = z.strictObject({ tap: z.string().min(1), url: z.string().min(1).optional() });
 /** `latest`: the formula follows each release, so one that is behind is upgraded (ADR-0020). */
-const formulaInputs = z.object({ name: z.string().min(1), latest: z.boolean() });
+const formulaInputs = z.strictObject({ name: z.string().min(1), latest: z.boolean() });
 /** Only the cask: the probe finds whether an app is already there to adopt, so every planner builds equal inputs. */
-const caskInputs = z.object({ cask: z.string().min(1) });
+const caskInputs = z.strictObject({ cask: z.string().min(1) });
 
 export type BrewTapInputs = z.infer<typeof tapInputs>;
 export type BrewFormulaInputs = z.infer<typeof formulaInputs>;

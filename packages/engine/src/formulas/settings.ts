@@ -53,7 +53,7 @@ export const sameValue = (a: unknown, b: unknown): boolean =>
 /** Names that would write to an object's prototype instead of the object. */
 const prototypeNames = new Set(['__proto__', 'constructor', 'prototype']);
 
-const settingsInputs = z.object({
+const settingsInputs = z.strictObject({
   /** Home-relative: `~/.claude/settings.json`. */
   path: z.string().startsWith('~/'),
   format: z.enum(['json', 'toml']),

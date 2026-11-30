@@ -5,7 +5,7 @@ import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
 import type { Formula, FormulaContext } from '../formula/formula.js';
 
-const gitInputs = z.object({
+const gitInputs = z.strictObject({
   /** As git names it: section and key lowercased, such as `init.defaultbranch`. */
   key: z.string().min(1),
   value: z.string(),

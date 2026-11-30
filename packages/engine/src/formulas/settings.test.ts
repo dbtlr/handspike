@@ -173,6 +173,7 @@ test('a key that could reach an object prototype is rejected', async () => {
     {
       id: 'settings.key:["~/.claude/settings.json",["__proto__"]]',
       formula: 'settings.key',
+      formulaVersion: 1,
       inputs: { path: '~/.claude/settings.json', format: 'json', key: ['__proto__'], value: 1 },
       requires: [],
     },
