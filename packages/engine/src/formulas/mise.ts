@@ -122,7 +122,7 @@ async function runMise(
  */
 export const miseTool: Formula<MiseInputs, MiseFound> = {
   name: 'mise.tool',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: miseInputs,
   subject: (inputs) => inputs.name,

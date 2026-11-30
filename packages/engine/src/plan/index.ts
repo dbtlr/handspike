@@ -26,16 +26,24 @@ export const planners: readonly Planner[] = [
   ...adapters.map(harnessPlanner),
 ];
 
+/**
+ * Plans the changes of every planner, or of the providers in `only` when it names any. `home` is the home folder of
+ * the Node being planned for, or `undefined` when it is not known, as for a stored capture of
+ * another Node: the planners then compare declarations as written, not in the `~/` form.
+ */
 export async function plan(
   composed: Composed,
   observations: Observations,
-  only: readonly string[] = [],
+  only: readonly string[] | undefined,
+  home: string | undefined,
 ): Promise<Change[]> {
-  const selected = only.length === 0 ? planners : planners.filter((p) => only.includes(p.provider));
+  const named = only ?? [];
+  const selected =
+    named.length === 0 ? planners : planners.filter((p) => named.includes(p.provider));
   const changes: Change[] = [];
   for (const planner of selected) {
-    changes.push(...(await planner.plan(composed, observations)));
+    changes.push(...(await planner.plan(composed, observations, home)));
   }
-  refuseUnselectedReplacements(composed, changes, only);
+  refuseUnselectedReplacements(composed, changes, named);
   return changes;
 }

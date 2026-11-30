@@ -40,7 +40,14 @@ export const planHost: ActionHandler<typeof planCommand> = async ({
     observations = new Map(outcomes.map((o) => [o.provider, o]));
   }
 
-  const changes = await plan(composed, observations, options.only);
+  // This machine's home is the Node's only when the Node is this machine: a stored capture of
+  // another Node does not record its home, so that plan compares as written (ADR-0039).
+  const changes = await plan(
+    composed,
+    observations,
+    options.only,
+    target.local ? host.home : undefined,
+  );
   // An operation's inputs hold declared values unredacted, so plan shows the change, not its operation.
   await out.results(changes.map(({ file: _file, op: _op, ...row }) => row));
 

@@ -1,3 +1,4 @@
+import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import type { Provider } from '../capture/types.js';
 
@@ -42,7 +43,7 @@ export const git: Provider = {
       summary: `${Object.keys(sorted).length} global keys`,
       data: {
         version: version.stdout.trim().replace(/^git version /, ''),
-        values: redactValue(sorted),
+        values: redactValue(homeRelative(sorted, ctx.home)),
       },
     };
   },

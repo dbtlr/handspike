@@ -9,7 +9,7 @@ import type { Composed } from '../layers/compose.js';
 import { desiredTools, misePlanner, toolHolds } from './mise.js';
 import type { MiseObservation } from './mise.js';
 import { document, skillsSchema } from './schemas.js';
-import { observed } from './types.js';
+import { inCapturedForm, observed } from './types.js';
 import type { Change, Observations, Planner } from './types.js';
 
 export type DesiredSkill = {
@@ -153,7 +153,7 @@ export function refuseUnselectedReplacements(
 
 export const skillsPlanner: Planner = {
   provider: 'skills',
-  async plan(composed, observations) {
+  async plan(composed, observations, home) {
     const observation = observed<SkillsObservation>(observations, 'skills');
     const current = observation?.installed ?? {};
     const changes: Change[] = [];
@@ -199,7 +199,11 @@ export const skillsPlanner: Planner = {
         change('install', `from ${sourceKey(skill.source)} for ${skill.agents.join(', ')}`);
       } else if (missing.length > 0) {
         change('install', `from ${sourceKey(skill.source)} for ${missing.join(', ')}`);
-      } else if (here.source === null || sourceKey(here.source) !== sourceKey(skill.source)) {
+      } else if (
+        here.source === null ||
+        // Capture records the source in the `~/` form, so the declared one is compared in it.
+        sourceKey(here.source) !== sourceKey(inCapturedForm(skill.source, home))
+      ) {
         change(
           'update',
           `installed from ${here.source ?? 'unknown'}, declared ${sourceKey(skill.source)}`,

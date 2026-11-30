@@ -36,7 +36,7 @@ export function appDeclaration(declared: DeclaredApps, app: App): string | null 
 
 export const appsPlanner: Planner = {
   provider: 'apps',
-  async plan(composed, observations) {
+  async plan(composed, observations, home) {
     if (composed.host.os !== 'darwin') {
       return [];
     }
@@ -59,7 +59,7 @@ export const appsPlanner: Planner = {
       // Without a capture of brew, the brew planner plans no tap, so the cask waits for none: its
       // own probe then says that brew is not installed.
       const { requires, ...reported } =
-        brew === undefined ? { requires: [] } : tapRequirement(cask, taps, brew.taps);
+        brew === undefined ? { requires: [] } : tapRequirement(cask, taps, brew.taps, home);
       const planned = { op: operation(brewCask, { cask }, requires), ...reported };
       const app = byName.get(name);
       if (app === undefined) {

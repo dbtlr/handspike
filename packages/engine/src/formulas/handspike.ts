@@ -26,7 +26,7 @@ const holds = (inputs: BinaryInputs, found: BinaryFound): boolean =>
  */
 export const handspikeBinary: Formula<BinaryInputs, BinaryFound> = {
   name: 'handspike.binary',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: binaryInputs,
   subject: (inputs) => inputs.path,

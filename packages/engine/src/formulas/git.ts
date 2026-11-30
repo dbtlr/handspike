@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
@@ -90,7 +91,7 @@ async function xdgConfigFile(
  */
 export const gitConfig: Formula<GitInputs, GitFound> = {
   name: 'git.config',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: gitInputs,
   subject: (inputs) => inputs.key,
@@ -165,7 +166,10 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
     }
     return { known: true, found: { values } };
   },
-  check: (inputs, found) => found.values.length === 1 && found.values[0]?.value === inputs.value,
+  // Both sides are compared in the captured `~/` form (ADR-0039).
+  check: (inputs, found, home) =>
+    found.values.length === 1 &&
+    homeRelative(found.values[0]?.value, home) === homeRelative(inputs.value, home),
   async apply(ctx, inputs) {
     const saved = await ctx.backup('~/.gitconfig');
     const result = await ctx.executor.run(

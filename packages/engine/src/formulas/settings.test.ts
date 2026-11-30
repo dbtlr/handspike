@@ -58,7 +58,7 @@ const seed = (dir: string, text: string, file = '.claude/settings.json') => {
 test('settings.key names its subject by the file and the key, and runs as the user', () => {
   const op = set(['env', 'MODE'], 'fast');
   expect(op.id).toBe('settings.key:["~/.claude/settings.json",["env","MODE"]]');
-  expect([settingsKey.privilege, settingsKey.version]).toEqual(['user', 1]);
+  expect([settingsKey.privilege, settingsKey.version]).toEqual(['user', 2]);
   expect(describeOperation(builtInFormulas, op)).toBe('set env.MODE in ~/.claude/settings.json');
 });
 
@@ -173,7 +173,7 @@ test('a key that could reach an object prototype is rejected', async () => {
     {
       id: 'settings.key:["~/.claude/settings.json",["__proto__"]]',
       formula: 'settings.key',
-      formulaVersion: 1,
+      formulaVersion: settingsKey.version,
       inputs: { path: '~/.claude/settings.json', format: 'json', key: ['__proto__'], value: 1 },
       requires: [],
     },
@@ -295,4 +295,42 @@ test('equal as data tells dates apart, from each other and from an empty table',
   expect(sameValue(new Date(0), {})).toBe(false);
   expect(sameValue({ b: 1, a: [1, { c: undefined }] }, { a: [1, {}], b: 1 })).toBe(true);
   expect(sameValue(undefined, null)).toBe(true);
+});
+
+test('a list of ~/ strings settles: the next run finds what apply wrote the same as declared', async () => {
+  const dir = home();
+  seed(dir, '{}');
+  const op = set(['roots'], ['~/a', '~/b', 'keep/~/c']);
+  expect((await run(dir, [op])).map((r) => r.status)).toEqual(['completed']);
+  expect(JSON.parse(readFileSync(settingsFile(dir), 'utf8')).roots).toEqual([
+    `${dir}/a`,
+    `${dir}/b`,
+    'keep/~/c',
+  ]);
+  const [again] = await run(dir, [op]);
+  expect([again?.status, again?.detail]).toEqual(['completed', 'already holds']);
+});
+
+test('a value written in full and one written with ~/ are one value, inside lists and maps', () => {
+  const nodeHome = '/home/user';
+  const inputs = { path: '~/.x.json', format: 'json' as const, key: ['k'] };
+  const holds = (value: unknown, live: unknown) =>
+    settingsKey.check(
+      { ...inputs, value: value as SettingsInputs['value'] },
+      { present: true, value: live },
+      nodeHome,
+    );
+  expect(holds(['/home/user/a'], ['~/a'])).toBe(true);
+  expect(holds({ dir: '~/a' }, { dir: '/home/user/a' })).toBe(true);
+  // Map keys are kept as written, so a key in full is not a key with ~/.
+  expect(holds({ '/home/user/a': 1 }, { '~/a': 1 })).toBe(false);
+  // Another folder, or another case, is another value (ADR-0034).
+  expect(holds('/home/other/a', '~/a')).toBe(false);
+  expect(holds('/HOME/USER/a', '~/a')).toBe(false);
+});
+
+test('a ~/ value written for a home of / holds after the write', () => {
+  // expandHome writes `~/a` as `//a` for a home of `/`, and the form writes it back as `~/a`.
+  const inputs = { path: '~/.x.json', format: 'json' as const, key: ['k'], value: '~/a' };
+  expect(settingsKey.check(inputs, { present: true, value: '//a' }, '/')).toBe(true);
 });

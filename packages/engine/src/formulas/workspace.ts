@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { homeRelative } from '../capture/home.js';
 import { withoutUserInfo, withoutUserInfoOf } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor, RunResult } from '../executor/executor.js';
@@ -102,7 +103,7 @@ async function gitOrFail(ctx: FormulaContext, dir: string, args: string[]) {
  */
 export const workspaceClone: Formula<CloneInputs, CloneFound> = {
   name: 'workspace.clone',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: cloneInputs,
   subject: (inputs) => inputs.dir,
@@ -154,7 +155,9 @@ export const workspaceClone: Formula<CloneInputs, CloneFound> = {
     // Shown and recorded without the user or token an origin URL can hold.
     const actual = urls[0]!;
     const declared = withoutUserInfo(inputs.remote);
-    if (actual !== declared) {
+    // Both are compared in the captured `~/` form (ADR-0039), as the planner compares them.
+    const { home } = ctx.executor;
+    if (homeRelative(actual, home) !== homeRelative(declared, home)) {
       return {
         known: false,
         reason: `${inputs.dir} is a work tree of ${actual}, not ${declared}; handspike leaves it to you`,

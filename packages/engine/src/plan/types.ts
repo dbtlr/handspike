@@ -1,3 +1,4 @@
+import { homeRelative } from '../capture/home.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Operation } from '../formula/formula.js';
 import type { Composed } from '../layers/compose.js';
@@ -54,5 +55,23 @@ export function observed<T>(observations: Observations, provider: string): T | u
  */
 export type Planner = {
   provider: string;
-  plan(composed: Composed, observations: Observations): Promise<Change[]>;
+  /**
+   * `home` is the home folder of the Node being planned for, which a planner uses to compare a
+   * declaration with captured state in the captured `~/` form (`inCapturedForm`). It is
+   * `undefined` when that Node's home is not known, as for a stored capture of another Node; the
+   * declaration is then compared as written. Every caller passes it, so none skips the form by
+   * leaving it out.
+   */
+  plan(composed: Composed, observations: Observations, home: string | undefined): Promise<Change[]>;
 };
+
+/**
+ * A declared value in the form captured state is kept in (ADR-0039): the Node's home folder
+ * followed by `/` written as `~/` in every string, map keys kept. Compare this, not the declaration
+ * as written, with captured state. The operation still carries the declaration as written.
+ */
+export function inCapturedForm(value: string, home: string | undefined): string;
+export function inCapturedForm(value: unknown, home: string | undefined): unknown;
+export function inCapturedForm(value: unknown, home: string | undefined): unknown {
+  return home === undefined ? value : homeRelative(value, home);
+}

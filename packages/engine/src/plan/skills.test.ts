@@ -22,6 +22,9 @@ const host: Host = {
   tags: [],
 };
 
+/** The home folder of the Node a test plans for. */
+const nodeHome = '/home/user';
+
 function files(root: string, contents: Record<string, string>): string {
   for (const [path, text] of Object.entries(contents)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -95,15 +98,21 @@ test('an update of a skill nothing declares plans no update, and one of a declar
   // The capture runs the CLI as the formula does.
   const { program, args, env } = skillsCommand(['check', '-g']);
   expect(only.calls).toEqual([[program, args, { cwd: only.home, env }]]);
-  const quiet = await plan(composed, new Map([['skills', only.outcome], harness(['grilling'])]), [
-    'skills',
-  ]);
+  const quiet = await plan(
+    composed,
+    new Map([['skills', only.outcome], harness(['grilling'])]),
+    ['skills'],
+    nodeHome,
+  );
   expect(quiet.filter((c) => c.op !== undefined)).toEqual([]);
 
   const both = await capture(lock, outdated('grilling', 'stranger'));
-  const changes = await plan(composed, new Map([['skills', both.outcome], harness(['grilling'])]), [
-    'skills',
-  ]);
+  const changes = await plan(
+    composed,
+    new Map([['skills', both.outcome], harness(['grilling'])]),
+    ['skills'],
+    nodeHome,
+  );
   expect(changes.flatMap((c) => (c.op === undefined ? [] : [c.op.id]))).toEqual([
     'skills.latest:global',
   ]);
@@ -125,9 +134,12 @@ test('a check the capture cannot read plans no update', async () => {
       stderr: '',
     },
   );
-  const changes = await plan(composed, new Map([['skills', outcome], harness(['grilling'])]), [
-    'skills',
-  ]);
+  const changes = await plan(
+    composed,
+    new Map([['skills', outcome], harness(['grilling'])]),
+    ['skills'],
+    nodeHome,
+  );
   expect(changes.filter((c) => c.op !== undefined)).toEqual([]);
 });
 
@@ -141,9 +153,12 @@ test('skills.latest leaves out a declared skill that a repo skill replaces', asy
     host,
   );
   const { outcome } = await capture({ grilling: 'a/b' }, outdated('grilling', 'shaping'));
-  const changes = await plan(composed, new Map([['skills', outcome], harness(['grilling'])]), [
-    'skills',
-  ]);
+  const changes = await plan(
+    composed,
+    new Map([['skills', outcome], harness(['grilling'])]),
+    ['skills'],
+    nodeHome,
+  );
   const latest = changes.find((c) => c.op?.formula === 'skills.latest');
   expect(latest?.op?.inputs).toEqual({ skills: ['grilling'] });
 });
@@ -157,9 +172,12 @@ test('removing a CLI copy requires the skills CLI in mise when a layer declares 
     host,
   );
   const { outcome } = await capture({ grilling: 'a/b', shaping: 'a/b' }, outdated());
-  const changes = await plan(composed, new Map([['skills', outcome], harness(['grilling'])]), [
-    'harness.claude',
-  ]);
+  const changes = await plan(
+    composed,
+    new Map([['skills', outcome], harness(['grilling'])]),
+    ['harness.claude'],
+    nodeHome,
+  );
   const removal = changes.find((c) => c.op?.id === 'skills.cli-skill:shaping');
   expect(removal?.op?.requires).toEqual(['mise.tool:npm:skills']);
 });
@@ -182,9 +200,9 @@ test('a folder in a harness that cannot be the CLI copy does not count as the sk
     return [provider, captured] as [string, CaptureOutcome];
   };
   const planned = async (over: { linkTo: string | null; managed: boolean }) =>
-    (await plan(composed, new Map([['skills', outcome], withFolder(over)]), ['skills'])).flatMap(
-      (c) => (c.op === undefined ? [] : [c.op.id]),
-    );
+    (
+      await plan(composed, new Map([['skills', outcome], withFolder(over)]), ['skills'], nodeHome)
+    ).flatMap((c) => (c.op === undefined ? [] : [c.op.id]));
   // A folder handspike installed is not the CLI's copy: the install is planned, and the formula's
   // probe then says what is there.
   expect(await planned({ linkTo: null, managed: true })).toEqual(['skills.cli-skill:grilling']);
@@ -193,4 +211,23 @@ test('a folder in a harness that cannot be the CLI copy does not count as the sk
   expect(await planned({ linkTo: '~/elsewhere/grilling', managed: false })).toEqual([]);
   expect(await planned({ linkTo: '~/.agents/skills/grilling', managed: false })).toEqual([]);
   expect(await planned({ linkTo: null, managed: false })).toEqual([]);
+});
+
+test('a skill source declared in full under the home folder matches the captured ~/ source', async () => {
+  const declaring = (source: string) =>
+    compose(
+      files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+        'layers/base/skills.yaml': `install:\n  - { name: grilling, source: "${source}" }\n`,
+      }),
+      host,
+    );
+  const upToDate = { code: 0, stdout: '✓ All global skills are up to date\n', stderr: '' };
+  // Capture records the source in the `~/` form.
+  const { outcome } = await capture({ grilling: '~/src/skills' }, upToDate);
+  const observations = new Map([['skills', outcome], harness(['grilling'])]);
+  const planned = async (source: string) =>
+    (await plan(await declaring(source), observations, ['skills'], nodeHome)).map((c) => c.action);
+  expect(await planned('/home/user/src/skills')).toEqual([]);
+  expect(await planned('~/src/skills')).toEqual([]);
+  expect(await planned('/home/other/src/skills')).toEqual(['update']);
 });

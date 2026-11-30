@@ -104,8 +104,8 @@ export type FormulaContext = {
  * 1. Inputs: parse the operation's inputs with `inputs`. Inputs that do not parse fail it.
  * 2. Probe: `probe` reads the current state and the facts the formula depends on. It reads live
  *    values, unredacted, since redaction happens only when results leave `runOperations`.
- *    `check` is handed the executor's home, so it compares live values with the inputs after
- *    making their `~/` paths absolute.
+ *    `check` is handed the executor's home, so it compares the inputs and the live values with
+ *    both in the captured `~/` form (`homeRelative`, ADR-0039).
  * 3. Check: `check` compares what was found with the inputs. When it holds, the operation completes
  *    with nothing changed.
  * 4. Apply: `apply` runs fixed programs, chosen from what was found, through the executor.
@@ -143,7 +143,8 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   probe(ctx: FormulaContext, inputs: Inputs): Promise<Probed<Found>>;
   /**
    * True when the desired state already holds. Pure: it reads only what the probe found, and the
-   * executor's home to make the inputs' `~/` paths absolute.
+   * executor's home, with which it puts the declared and the live value in the captured `~/` form
+   * before comparing them (`homeRelative`, ADR-0039).
    */
   check(inputs: Inputs, found: Found, home: string): boolean;
   apply(ctx: FormulaContext, inputs: Inputs, found: Found): Promise<Applied>;

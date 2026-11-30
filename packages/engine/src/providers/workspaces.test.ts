@@ -58,6 +58,7 @@ async function planned(ctx: CaptureContext, remote = 'r/api') {
   const changes = await workspacesPlanner.plan(
     composed as never,
     new Map([['workspaces', { provider: 'workspaces', ...observation }]]),
+    ctx.home,
   );
   return planRun(changes, ['workspaces']);
 }
@@ -223,6 +224,7 @@ async function planOf(ctx: CaptureContext, repos: { name: string; remote: string
   const changes = await workspacesPlanner.plan(
     composed as never,
     new Map([['workspaces', { provider: 'workspaces', ...observation }]]),
+    ctx.home,
   );
   return { changes, ops: planRun(changes, ['workspaces']).map((op) => op.id) };
 }

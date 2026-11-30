@@ -103,7 +103,7 @@ test('workspace.clone is a user formula named for the folder', () => {
   expect(workspaceClone.describe({ dir: '~/code/api', remote: 'r/api', branch: null })).toBe(
     'git clone r/api ~/code/api',
   );
-  expect([workspaceClone.privilege, workspaceClone.version]).toEqual(['user', 1]);
+  expect([workspaceClone.privilege, workspaceClone.version]).toEqual(['user', 2]);
 });
 
 test('a folder that is not there is cloned from the remote, at the declared branch', async () => {
@@ -194,6 +194,17 @@ test('a work tree whose origin is the remote already holds, whatever branch it i
   expect((await results).map((r) => r.status)).toEqual(['completed']);
   expect(cloneCalls(executor.calls)).toEqual([]);
   expect(readFileSync(join(dir, 'code/api/.git/HEAD'), 'utf8')).toBe('ref: refs/heads/dev\n');
+});
+
+test('a work tree whose origin is the full path of a ~/ remote holds, as the planner finds it', async () => {
+  const dir = home();
+  sourceRepo(dir);
+  await run(dir, [clone('~/code/api', join(dir, 'source'))]).results;
+  const { executor, results } = run(dir, [clone('~/code/api', '~/source')]);
+  expect((await results).map((r) => [r.status, r.detail])).toEqual([
+    ['completed', 'already holds'],
+  ]);
+  expect(cloneCalls(executor.calls)).toEqual([]);
 });
 
 test('the .git folder of a clone with the right origin is not the top of a work tree', async () => {

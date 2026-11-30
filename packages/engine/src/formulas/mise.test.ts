@@ -107,7 +107,7 @@ test('mise.tool is a user formula named for the tool', () => {
   expect(tool('npm:skills', 'latest').id).toBe('mise.tool:npm:skills');
   expect(miseTool.describe({ name: 'node', version: '22' })).toBe('mise install node@22');
   expect(miseTool.describe({ name: 'node', version: 'latest' })).toBe('mise latest node');
-  expect([miseTool.privilege, miseTool.version]).toEqual(['user', 1]);
+  expect([miseTool.privilege, miseTool.version]).toEqual(['user', 2]);
 });
 
 test('a tool that is not installed is installed at its version', async () => {

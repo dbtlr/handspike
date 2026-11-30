@@ -1,6 +1,7 @@
 import { parse, stringify } from 'smol-toml';
 import { z } from 'zod';
 
+import { homeRelative, isTable } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
@@ -8,18 +9,6 @@ import type { Formula, FormulaContext } from '../formula/formula.js';
 import { stableJson } from '../state/store.js';
 
 type Json = Record<string, unknown>;
-/**
- * A table of keys: a plain object, or the prototype-less one smol-toml builds for a TOML table.
- * A TOML date is an object too, and not a table: a key set on it is lost when the file is written.
- */
-export const isObject = (v: unknown): v is Json => {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) {
-    return false;
-  }
-  const prototype: unknown = Object.getPrototypeOf(v);
-  return prototype === Object.prototype || prototype === null;
-};
-
 /** A value as the data JSON holds: a date as its text, no undefined member, no prototype. */
 function asData(value: unknown): unknown {
   if (value === undefined || value === null) {
@@ -87,7 +76,7 @@ export function expandHome(value: unknown, home: string): unknown {
   if (Array.isArray(value)) {
     return value.map((v) => expandHome(v, home));
   }
-  if (isObject(value)) {
+  if (isTable(value)) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, expandHome(v, home)]));
   }
   return value;
@@ -97,7 +86,7 @@ export function expandHome(value: unknown, home: string): unknown {
 export function valueAt(data: Json, key: readonly string[]): SettingsFound {
   let node: unknown = data;
   for (const name of key) {
-    if (!isObject(node) || !Object.hasOwn(node, name)) {
+    if (!isTable(node) || !Object.hasOwn(node, name)) {
       return { present: false };
     }
     node = node[name];
@@ -113,7 +102,7 @@ function blockedAt(data: Json, key: readonly string[]): string[] | undefined {
       return undefined;
     }
     const next = node[name];
-    if (!isObject(next)) {
+    if (!isTable(next)) {
       return key.slice(0, i + 1);
     }
     node = next;
@@ -133,7 +122,7 @@ export function setKey(target: Json, key: readonly string[], value: unknown): vo
     }
     if (!Object.hasOwn(node, part)) {
       node[part] = {};
-    } else if (!isObject(node[part])) {
+    } else if (!isTable(node[part])) {
       throw new Error(`${part} holds something other than a table`);
     }
     node = node[part] as Json;
@@ -173,7 +162,7 @@ export function parseSettings(text: string | null, format: 'json' | 'toml'): Jso
   } catch {
     throw new Error(`it is not valid ${format}`);
   }
-  if (!isObject(data)) {
+  if (!isTable(data)) {
     throw new Error(`it is ${format}, but not a table of keys`);
   }
   return data;
@@ -257,7 +246,7 @@ async function writeFileOf(
  */
 export const settingsKey: Formula<SettingsInputs, SettingsFound> = {
   name: 'settings.key',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: settingsInputs,
   subject: (inputs) => JSON.stringify([inputs.path, inputs.key]),
@@ -282,8 +271,10 @@ export const settingsKey: Formula<SettingsInputs, SettingsFound> = {
     }
     return { known: true, found: valueAt(read.data, inputs.key) };
   },
+  // Both sides are compared in the captured `~/` form (ADR-0039): the value written in full and
+  // the declared `~/` value are one, and so is a `~/` value another writer put in the file.
   check: (inputs, found, home) =>
-    found.present && sameValue(found.value, expandHome(inputs.value, home)),
+    found.present && sameValue(homeRelative(found.value, home), homeRelative(inputs.value, home)),
   apply: (ctx, inputs, found) => settingsKey.applyMany!(ctx, [{ inputs, found }]),
   async applyMany(ctx, items) {
     // Each file on its own: one that fails neither stops nor relabels the others. The detail is

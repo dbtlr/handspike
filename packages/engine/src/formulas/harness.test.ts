@@ -124,7 +124,7 @@ const mcp = (
 test('harness.entry is named for the harness, the section, and the key, and describes no value', () => {
   const op = mcp({ command: 'db-mcp', env: { API_TOKEN: 'example-token-value' } });
   expect(op.id).toBe('harness.entry:claude/mcpServers/db');
-  expect([harnessEntry.privilege, harnessEntry.version]).toEqual(['user', 1]);
+  expect([harnessEntry.privilege, harnessEntry.version]).toEqual(['user', 2]);
   expect(describeOperation(builtInFormulas, op)).toBe('claude: add MCP server db');
 });
 
@@ -631,4 +631,41 @@ test('a name or a value the CLI would read as an option is an unknown shape, and
     entry({ declared: { command: 'npx', args: ['-y', 'pkg'], env: { OPTS: '-Xmx1g' } } }),
   ]);
   expect((await fine.results).map((r) => r.status)).toEqual(['completed']);
+});
+
+test('a ~/ entry the tool stores in full passes its check after apply, and the CLI got ~/ as declared', async () => {
+  const dir = home();
+  const cli = claudeCli(dir);
+  // The tool makes the path absolute before it stores it.
+  const storing: ScriptedProgram = (args, ...rest) =>
+    cli(
+      args.map((a) => a.replaceAll('~/', `${dir}/`)),
+      ...rest,
+    );
+  const op = mcp({ command: '~/bin/db-mcp', args: ['--root', '~/work'] });
+  const { executor, results } = run(dir, { claude: storing }, [op]);
+  expect((await results).map((r) => r.status)).toEqual(['completed']);
+  expect(executor.calls[0]).toContain(
+    JSON.stringify({ command: '~/bin/db-mcp', args: ['--root', '~/work'] }),
+  );
+  expect(read(dir, '.claude.json').mcpServers.db.command).toBe(`${dir}/bin/db-mcp`);
+  // The entry is there as the tool stored it, so a second run changes nothing.
+  const again = run(dir, { claude: storing }, [op]);
+  expect((await again.results).map((r) => [r.status, r.detail])).toEqual([
+    ['completed', 'already holds'],
+  ]);
+  expect(again.executor.calls).toEqual([]);
+});
+
+test('a declaration in full matches a live ~/ value, and the other way round', () => {
+  const nodeHome = '/home/user';
+  const holds = (declared: EntryInputs['declared'], live: unknown) =>
+    harnessEntry.check(
+      { harness: 'claude', section: 'mcpServers', key: 'db', declared, add: ['x'] },
+      { present: true, value: live },
+      nodeHome,
+    );
+  expect(holds({ command: '/home/user/bin/db' }, { command: '~/bin/db' })).toBe(true);
+  expect(holds({ command: '~/bin/db' }, { command: '/home/user/bin/db', args: [] })).toBe(true);
+  expect(holds({ command: '~/bin/db' }, { command: '/home/other/bin/db' })).toBe(false);
 });

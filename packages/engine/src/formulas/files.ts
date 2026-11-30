@@ -30,7 +30,7 @@ export type FileFound = { exists: false } | { exists: true; sha256: string; mode
  */
 export const filesFile: Formula<FileInputs, FileFound> = {
   name: 'files.file',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: fileInputs,
   subject: (inputs) => inputs.path,

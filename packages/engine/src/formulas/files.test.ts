@@ -50,7 +50,7 @@ test('files.file is a user formula named for the path, described as a write', ()
   const op = write({ path: '~/.zshrc', content: 'x' });
   expect(op.id).toBe('files.file:~/.zshrc');
   expect(filesFile.describe(op.inputs as FileInputs)).toBe('write ~/.zshrc');
-  expect([filesFile.privilege, filesFile.version]).toEqual(['user', 1]);
+  expect([filesFile.privilege, filesFile.version]).toEqual(['user', 2]);
   expect(() => operation(filesFile, { path: '/etc/x', content: '', replaces: null })).toThrow();
 });
 

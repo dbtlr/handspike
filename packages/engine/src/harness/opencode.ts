@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { captureFile, readText, tilde } from '../capture/files.js';
+import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { asObject, captureSkills, pluginsNotSupported, versionOf } from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
@@ -41,7 +42,9 @@ export const opencode: HarnessAdapter = {
     const text = await readText(configFile);
     let config: Record<string, unknown> = {};
     try {
-      config = asObject(redactValue(text === undefined ? {} : JSON.parse(text)));
+      config = asObject(
+        redactValue(homeRelative(text === undefined ? {} : JSON.parse(text), ctx.home)),
+      );
     } catch {
       throw new Error(
         `${tilde(ctx.home, configFile)} is not plain JSON; handspike cannot merge into JSONC`,

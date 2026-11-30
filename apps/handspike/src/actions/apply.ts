@@ -54,7 +54,7 @@ export const applyHost: ActionHandler<typeof applyCommand> = async (context) => 
     return new Map(outcomes.map((o) => [o.provider, o]));
   };
 
-  const changes = await plan(composed, await recapture(), options.only);
+  const changes = await plan(composed, await recapture(), options.only, host.home);
   const applicable = changes.filter((c) => c.op !== undefined);
   const later = changes.filter((c) => c.op === undefined && c.action !== 'unmanaged');
   if (later.length > 0) {
@@ -97,7 +97,7 @@ export const applyHost: ActionHandler<typeof applyCommand> = async (context) => 
   );
   await out.results(results);
 
-  const after = await plan(composed, await recapture(), options.only);
+  const after = await plan(composed, await recapture(), options.only, host.home);
   const remaining = after.filter((c) => c.op !== undefined).length;
   await out.info(
     remaining === 0

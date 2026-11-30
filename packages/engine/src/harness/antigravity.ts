@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { captureFile, readJson, tilde } from '../capture/files.js';
+import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import {
   asObject,
@@ -82,13 +83,13 @@ export const antigravity: HarnessAdapter = {
       settings: {
         path: tilde(ctx.home, settingsFile),
         exists: settings !== undefined,
-        values: asObject(redactValue(settings ?? {})),
+        values: asObject(redactValue(homeRelative(settings ?? {}, ctx.home))),
       },
       instructions: await captureFile(ctx.home, join(root, 'GEMINI.md')),
       skills: await captureSkills(ctx, join(root, 'config', 'skills')),
       marketplaces: {},
       plugins: {},
-      mcpServers: asObject(redactValue(mcp.mcpServers ?? {})),
+      mcpServers: asObject(redactValue(homeRelative(mcp.mcpServers ?? {}, ctx.home))),
       extras: {},
     };
   },
