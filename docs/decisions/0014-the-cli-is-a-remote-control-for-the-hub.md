@@ -4,7 +4,7 @@ title: "ADR-0014 - The CLI is a remote control for the Hub"
 description: "Handspike is three programs: a Hub service, an Agent service, and a CLI. The CLI is paired to the Hub, sends it requests, and does no work itself."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-11-30
 ---
 # ADR-0014 - The CLI is a remote control for the Hub
 
@@ -48,5 +48,9 @@ Acting from a Node other than the Hub is a convenience. Fleet-wide work is done 
 
 - A fleet of one Node still runs three programs.
 - Nothing can be changed while the Hub is unreachable. An Agent keeps what it has already applied.
-- The CLI and the Hub can be at different versions, so the API needs a compatibility rule.
+- The CLI and the Hub can be at different versions, so the API needs a compatibility rule. [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) sets it: the Hub accepts a CLI up to two minor versions older than itself and refuses a newer one.
 - Every request reaches the Hub with a Node's identity, so the Hub can check it against that Node's grants and record it.
+
+## Changelog
+
+- 2026-11-30: The compatibility rule this record called for is [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).

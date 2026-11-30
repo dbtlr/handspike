@@ -4,7 +4,7 @@ title: "ADR-0002 - Handspike acts only on upstream configuration, and every chan
 description: "The upstream branch of the Fleet configuration is the released state. A change reaches it only through a route that shows a plan first."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-11-30
 ---
 # ADR-0002 - Handspike acts only on upstream configuration, and every change is planned first
 
@@ -44,3 +44,7 @@ Free-form text may live in the configuration: commands, scripts, rules, and dotf
 - Each change lives in its own worktree or branch, so unfinished work never appears in another operator's view.
 - The Fleet configuration can be checked out and edited on a Node other than the Hub, when that Node holds the grant.
 - Planning can run code from a change, so the Hub plans only changes from sources it trusts.
+
+## Changelog
+
+- 2026-11-30: Handspike's own programs are not part of the Fleet configuration. The Hub brings each Node to its own version of them without a plan ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).

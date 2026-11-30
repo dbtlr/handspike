@@ -16,7 +16,7 @@ Both predecessors delivered configuration by push from a controlling machine. A 
 
 A fleet has exactly one **Hub**: a long-running service on one Node. The Hub holds a checkout of the Fleet configuration, the recorded state of every Node, the secrets, the SSH keys that reach every Node, and a cache of the sources that outside skills and harness plugins come from ([ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md)).
 
-Every Node, the Hub's own included, runs an **Agent**: a long-running service paired to the Hub ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). The Hub and the Agent each serve an HTTP API, and four flows connect them.
+Every Node, the Hub's own included, runs an **Agent**: a long-running service paired to the Hub ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). The Hub and the Agent each serve an HTTP API, and four flows connect them. Beside them, the Hub brings an Agent to its own version of handspike through the Agent's update call ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
 
 | Flow | Direction | What moves |
 |---|---|---|
@@ -61,3 +61,4 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 ## Changelog
 
 - 2026-11-30: The Hub also holds a cache of outside sources, from [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).
+- 2026-11-30: The Hub brings an Agent to its version through the Agent's update call, from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
