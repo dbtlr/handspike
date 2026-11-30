@@ -236,9 +236,9 @@ test('the brew formulas are user formulas named for their thing', () => {
     'brew.cask:ghostty',
   ]);
   expect([brewTap, brewFormula, brewCask].map((f) => [f.privilege, f.version])).toEqual([
-    ['user', 1],
-    ['user', 1],
-    ['user', 1],
+    ['user', 2],
+    ['user', 2],
+    ['user', 2],
   ]);
   expect(brewTap.describe({ tap: 'me/tools', url: 'https://example.com/tools.git' })).toBe(
     'brew tap me/tools https://example.com/tools.git',
@@ -751,4 +751,28 @@ test('one formula brew does not know fails only itself: the others of its batch 
     ['brew', 'install', 'zz-no-such-formula'],
     ['brew', 'install', 'bat'],
   ]);
+});
+
+test('a tap url and its remote compare in the ~/ form, in full or with ~/ on either side', async () => {
+  const dir = home();
+  for (const [url, remote] of [
+    ['~/taps/tools.git', `${dir}/taps/tools`],
+    [`${dir}/taps/tools.git`, '~/taps/tools'],
+  ] as const) {
+    const w = world({ taps: [{ name: 'me/tools', remote }] });
+    const { executor, results } = run(dir, w, [tap('me/tools', url)]);
+    const [result] = await results;
+    expect([result?.status, result?.detail]).toEqual(['completed', 'already holds']);
+    expect(changes(executor.calls)).toEqual([]);
+  }
+});
+
+test('a tap url with a user and token matches its installed remote for a home of /', async () => {
+  // For a home of `/` the form rewrites `//`, so the user and token come off before it.
+  const w = world({ taps: [{ name: 'me/tools', remote: 'https://github.com/me/homebrew-tools' }] });
+  const url = 'https://user:token@github.com/me/homebrew-tools';
+  const { executor, results } = run('/', w, [tap('me/tools', url)]);
+  const [result] = await results;
+  expect([result?.status, result?.detail]).toEqual(['completed', 'already holds']);
+  expect(changes(executor.calls)).toEqual([]);
 });

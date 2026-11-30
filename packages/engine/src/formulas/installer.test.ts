@@ -38,7 +38,7 @@ const versioned = (installed: () => boolean) => (): RunResult | undefined =>
 test('installer.tool is a user formula named for the tool', () => {
   expect(install('mise').id).toBe('installer.tool:mise');
   expect(installerTool.describe({ tool: 'claude' })).toBe('install claude with its own installer');
-  expect([installerTool.privilege, installerTool.version]).toEqual(['user', 1]);
+  expect([installerTool.privilege, installerTool.version]).toEqual(['user', 2]);
 });
 
 test('a tool whose program answers is installed, with nothing applied', async () => {

@@ -122,7 +122,7 @@ test('git.config is a user formula named for the key', () => {
   expect(gitConfig.describe({ key: 'init.defaultbranch', value: 'main' })).toBe(
     'git config --global init.defaultbranch',
   );
-  expect([gitConfig.privilege, gitConfig.version]).toEqual(['user', 1]);
+  expect([gitConfig.privilege, gitConfig.version]).toEqual(['user', 2]);
 });
 
 test('an unset key is set with --replace-all, after backing up ~/.gitconfig, the file git writes', async () => {
@@ -503,4 +503,18 @@ test('a key set where ~/.gitconfig did not exist backs up nothing, though git th
   for (const result of done) {
     expect(result.detail).not.toContain('backup in');
   }
+});
+
+test('git.config holds when the declared and the live value are one path, in full or with ~/', () => {
+  const found = (value: string) => ({ values: [{ origin: 'x', value }] });
+  const inputs = (value: string) => ({ key: 'core.excludesfile', value });
+  expect(
+    gitConfig.check(inputs('/home/user/.gitignore'), found('~/.gitignore'), '/home/user'),
+  ).toBe(true);
+  expect(
+    gitConfig.check(inputs('~/.gitignore'), found('/home/user/.gitignore'), '/home/user'),
+  ).toBe(true);
+  expect(
+    gitConfig.check(inputs('~/.gitignore'), found('/home/other/.gitignore'), '/home/user'),
+  ).toBe(false);
 });

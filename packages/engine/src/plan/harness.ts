@@ -1,5 +1,6 @@
 import { compileInstructions, skillHash, skillsFor } from '../agents/content.js';
 import { sha256 } from '../capture/files.js';
+import { isTable } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { childPath } from '../executor/path.js';
 import { operation } from '../formula/formula.js';
@@ -8,13 +9,7 @@ import { declaredMatches, entryInputsFor, harnessEntry, leaves } from '../formul
 import type { EntryInputs } from '../formulas/harness.js';
 import { installerTool } from '../formulas/installer.js';
 import { miseTool } from '../formulas/mise.js';
-import {
-  ancestorConflict,
-  isObject,
-  sameValue,
-  settingsKey,
-  valueAt,
-} from '../formulas/settings.js';
+import { ancestorConflict, sameValue, settingsKey, valueAt } from '../formulas/settings.js';
 import { clearedByRemoval } from '../formulas/skilldirs.js';
 import { skillsFolder } from '../formulas/skillfolder.js';
 import { skillsCliSkill } from '../formulas/skills.js';
@@ -23,7 +18,7 @@ import { miseToolOperation } from './mise.js';
 import { document, harnessPluginsSchema, looseRecord } from './schemas.js';
 import { cliSkillRemoval, desiredCliSkills } from './skills.js';
 import type { SkillsObservation } from './skills.js';
-import { observed } from './types.js';
+import { inCapturedForm, observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
 type Json = Record<string, unknown>;
@@ -65,6 +60,7 @@ function planSection(
   provider: string,
   install: Needs,
   marketplaces: ReadonlyMap<string, Needs>,
+  home: string | undefined,
 ): Change[] {
   const label = { marketplaces: 'marketplace', plugins: 'plugin', mcpServers: 'MCP server' }[
     section
@@ -72,7 +68,7 @@ function planSection(
   const changes: Change[] = [];
   for (const [key, value] of Object.entries(declared)) {
     const present = key in current;
-    if (present && declaredMatches(shown(key, value), current[key])) {
+    if (present && declaredMatches(shown(key, inCapturedForm(value, home)), current[key])) {
       continue;
     }
     const action = present ? 'update' : 'install';
@@ -163,7 +159,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
   const { instructionsPath } = adapter;
   return {
     provider,
-    async plan(composed, observations) {
+    async plan(composed, observations, home) {
       const current = observed<HarnessObservation>(observations, provider);
       if (!composed.host.harnesses.includes(adapter.name)) {
         return current === undefined
@@ -203,7 +199,9 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
       for (const [path, value] of leaves(settings)) {
         const live = valueAt(values, path);
         const now = live.present ? live.value : undefined;
-        if (sameValue(now, shown(path.at(-1) ?? '', value))) {
+        // What capture will record for the declaration: compared, and shown in the detail.
+        const recorded = shown(path.at(-1) ?? '', inCapturedForm(value, home));
+        if (sameValue(now, recorded)) {
           continue;
         }
         const item = `settings.${path.join('.')}`;
@@ -223,8 +221,8 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
           item,
           detail:
             now === undefined
-              ? `set to ${JSON.stringify(shown(path.at(-1) ?? '', value))}`
-              : `${JSON.stringify(now)} → ${JSON.stringify(shown(path.at(-1) ?? '', value))}`,
+              ? `set to ${JSON.stringify(recorded)}`
+              : `${JSON.stringify(now)} → ${JSON.stringify(recorded)}`,
           op: operation(settingsKey, {
             path: adapter.settingsFile,
             format: adapter.settingsFormat,
@@ -236,7 +234,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
       for (const [key, value] of Object.entries(values)) {
         // A key the harness left empty, such as enabledPlugins after the last plugin goes, holds nothing to declare.
         const empty =
-          (isObject(value) && Object.keys(value).length === 0) ||
+          (isTable(value) && Object.keys(value).length === 0) ||
           (Array.isArray(value) && value.length === 0);
         if (!(key in settings) && !empty && !adapter.isAppManaged('settings', key)) {
           changes.push({
@@ -373,6 +371,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
         provider,
         installNeeds,
         new Map(),
+        home,
       );
       // A plugin waits on its marketplace when this plan adds it, and counts it done when it is there.
       const marketplaceNeeds = new Map<string, Needs>();
@@ -394,6 +393,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
           provider,
           installNeeds,
           marketplaceNeeds,
+          home,
         ),
         ...planSection(
           adapter,
@@ -403,6 +403,7 @@ export function harnessPlanner(adapter: HarnessAdapter): Planner {
           provider,
           installNeeds,
           new Map(),
+          home,
         ),
       );
       refuseNestedKeys(adapter, changes);

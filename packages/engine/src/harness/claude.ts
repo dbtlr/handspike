@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { captureFile, entries, readJson, tilde } from '../capture/files.js';
+import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { captureSkills, versionOf } from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
@@ -86,7 +87,10 @@ export const claude: HarnessAdapter = {
     const marketplaces = Object.fromEntries(
       Object.entries(known)
         .toSorted(([a], [b]) => a.localeCompare(b))
-        .map(([name, entry]) => [name, redactValue(asObject(entry).source ?? null)]),
+        .map(([name, entry]) => [
+          name,
+          redactValue(homeRelative(asObject(entry).source ?? null, ctx.home)),
+        ]),
     );
 
     // Installed plugins, by id, with the version and scope Claude Code recorded.
@@ -107,7 +111,9 @@ export const claude: HarnessAdapter = {
 
     // User-scope MCP servers live in ~/.claude.json, beside a lot of state handspike does not record.
     const mcpServers = asObject(
-      redactValue(asObject(await readJson(join(ctx.home, '.claude.json'))).mcpServers),
+      redactValue(
+        homeRelative(asObject(await readJson(join(ctx.home, '.claude.json'))).mcpServers, ctx.home),
+      ),
     );
 
     return {
@@ -115,7 +121,7 @@ export const claude: HarnessAdapter = {
       settings: {
         path: tilde(ctx.home, settingsFile),
         exists: settings !== undefined,
-        values: asObject(redactValue(settings ?? {})),
+        values: asObject(redactValue(homeRelative(settings ?? {}, ctx.home))),
       },
       instructions: await captureFile(ctx.home, join(root, 'CLAUDE.md')),
       skills: await captureSkills(ctx, join(root, 'skills')),

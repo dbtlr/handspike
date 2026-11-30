@@ -42,7 +42,7 @@ export type InstallerFound = { installed: boolean };
  */
 export const installerTool: Formula<InstallerInputs, InstallerFound> = {
   name: 'installer.tool',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: installerInputs,
   subject: (inputs) => inputs.tool,

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { homeRelative } from '../capture/home.js';
 import { withoutUserInfo, withoutUserInfoOf } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
@@ -125,7 +126,7 @@ export const tapRemoteHolds = (url: string | undefined, remote: string | null): 
  */
 export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
   name: 'brew.tap',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: tapInputs,
   subject: (inputs) => inputs.tap,
@@ -145,7 +146,11 @@ export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
     }
     // Shown and recorded without the user or token a remote can hold.
     const remote = found.remote == null ? null : withoutUserInfo(found.remote);
-    if (!tapRemoteHolds(inputs.url, remote)) {
+    // Both sides are compared in the captured `~/` form (ADR-0039), as the planner compares them,
+    // and without a user or token first, as capture records a remote.
+    const url =
+      inputs.url === undefined ? undefined : homeRelative(withoutUserInfo(inputs.url), home);
+    if (!tapRemoteHolds(url, remote === null ? null : homeRelative(remote, home))) {
       return {
         known: false,
         reason: `${inputs.tap} is installed from ${remote ?? 'no remote'}, not ${withoutUserInfo(inputs.url ?? '')}`,
@@ -320,7 +325,7 @@ const readInfo = (ctx: FormulaContext) =>
  */
 export const brewFormula: Formula<BrewFormulaInputs, BrewFormulaFound> = {
   name: 'brew.formula',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: formulaInputs,
   subject: (inputs) => inputs.name,
@@ -425,7 +430,7 @@ async function present(executor: Executor, path: string): Promise<boolean> {
  */
 export const brewCask: Formula<BrewCaskInputs, BrewCaskFound> = {
   name: 'brew.cask',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: caskInputs,
   subject: (inputs) => inputs.cask,

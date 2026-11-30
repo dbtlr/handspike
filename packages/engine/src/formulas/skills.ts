@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { hashFiles } from '../capture/files.js';
+import { homeRelative } from '../capture/home.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
@@ -325,7 +326,7 @@ async function folderKinds(
  */
 export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
   name: 'skills.cli-skill',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: cliSkillInputs,
   subject: (inputs) => inputs.skill,
@@ -448,10 +449,10 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
     }
     return { known: true, found: { listed, held, copies: [] } };
   },
-  check: (inputs, found) =>
+  check: (inputs, found, home) =>
     inputs.state === 'absent'
       ? found.listed === null && found.copies.length === 0
-      : sameSource(inputs.source, found.listed) &&
+      : sameSource(inputs.source, found.listed, home) &&
         inputs.agents.every((a) => found.held.includes(a)),
   async apply(ctx, inputs, found) {
     if (inputs.state === 'absent') {
@@ -471,7 +472,7 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
         'remove',
       );
     }
-    const agents = sameSource(inputs.source, found.listed)
+    const agents = sameSource(inputs.source, found.listed, ctx.executor.home)
       ? inputs.agents.filter((a) => !found.held.includes(a))
       : inputs.agents;
     // The CLI removes each folder it writes first, the shared one and each agent's, and the
@@ -494,9 +495,10 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
   },
 };
 
-/** True when the CLI lists the skill, and from the declared source. */
-const sameSource = (source: string, listed: CliSkillFound['listed']): boolean =>
-  listed?.source != null && sourceKey(listed.source) === sourceKey(source);
+/** True when the CLI lists the skill, and from the declared source, both in the `~/` form (ADR-0039). */
+const sameSource = (source: string, listed: CliSkillFound['listed'], home: string): boolean =>
+  listed?.source != null &&
+  sourceKey(homeRelative(listed.source, home)) === sourceKey(homeRelative(source, home));
 
 /** How a run of the CLI went, as an apply result. */
 const finished = (result: RunResult, verb: string) =>
@@ -571,7 +573,7 @@ export function readCheck(result: RunResult): Read<string[]> {
  */
 export const skillsLatest: Formula<LatestInputs, LatestFound> = {
   name: 'skills.latest',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: latestInputs,
   subject: () => 'global',

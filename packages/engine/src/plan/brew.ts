@@ -1,3 +1,4 @@
+import { withoutUserInfo } from '../capture/redact.js';
 import { operation } from '../formula/formula.js';
 import {
   brewCask,
@@ -11,7 +12,7 @@ import {
   tapRemoteHolds,
 } from '../formulas/brew.js';
 import { document, packagesSchema } from './schemas.js';
-import { observed } from './types.js';
+import { inCapturedForm, observed } from './types.js';
 import type { Change, Observations, Planner } from './types.js';
 
 /** What the packages.brew provider captured. Formulae and casks go by their full name or token. */
@@ -51,9 +52,19 @@ function tapOf(name: string): string | null {
   return parts.length === 3 ? `${parts[0]}/${parts[1]}` : null;
 }
 
-/** True when capture saw the declared tap installed, from its `url` when it has one. */
-const tapHolds = (tap: DeclaredTap, observedTaps: readonly ObservedTap[]) =>
-  observedTaps.some((t) => sameTap(t.name, tap.name) && tapRemoteHolds(tap.url, t.remote));
+/**
+ * True when capture saw the declared tap installed, from its `url` when it has one. Capture records
+ * the remote in the `~/` form, so the url is compared in it (ADR-0039).
+ */
+const tapHolds = (
+  tap: DeclaredTap,
+  observedTaps: readonly ObservedTap[],
+  home: string | undefined,
+) => {
+  // Without a user or token, then in the `~/` form, as capture records a remote.
+  const url = tap.url === undefined ? undefined : inCapturedForm(withoutUserInfo(tap.url), home);
+  return observedTaps.some((t) => sameTap(t.name, tap.name) && tapRemoteHolds(url, t.remote));
+};
 
 /** The brew planner's provider id, which a cask the apps planner plans names for its tap. */
 const brewProvider = 'packages.brew';
@@ -67,6 +78,7 @@ export function tapRequirement(
   name: string,
   declaredTaps: readonly DeclaredTap[],
   observedTaps: readonly ObservedTap[],
+  home: string | undefined,
 ): { requires: string[]; satisfied?: string[]; plannedBy?: Record<string, string> } {
   const tap = tapOf(name);
   const declared = tap === null ? undefined : declaredTaps.find((t) => sameTap(t.name, tap));
@@ -76,7 +88,7 @@ export function tapRequirement(
   const id = `${brewTap.name}:${declared.name}`;
   return {
     requires: [id],
-    ...(tapHolds(declared, observedTaps) ? { satisfied: [id] } : {}),
+    ...(tapHolds(declared, observedTaps, home) ? { satisfied: [id] } : {}),
     plannedBy: { [id]: brewProvider },
   };
 }
@@ -100,7 +112,7 @@ export const caskRefused = (cask: string, current: Pick<BrewObservation, 'casks'
 
 export const brewPlanner: Planner = {
   provider: brewProvider,
-  async plan(composed, observations) {
+  async plan(composed, observations, home) {
     const { brew } = document(composed.data, 'packages', packagesSchema);
     if (brew.formulae.length === 0 && brew.taps.length === 0 && brew.casks.length === 0) {
       return [];
@@ -119,7 +131,7 @@ export const brewPlanner: Planner = {
     const changes: Change[] = [];
     // A tap from another remote than its url is planned, so its operation fails as an unknown shape.
     for (const tap of brew.taps) {
-      if (!tapHolds(tap, current.taps)) {
+      if (!tapHolds(tap, current.taps, home)) {
         changes.push({
           provider: 'packages.brew',
           action: 'install',
@@ -132,7 +144,7 @@ export const brewPlanner: Planner = {
         });
       }
     }
-    const requiring = (name: string) => tapRequirement(name, brew.taps, current.taps);
+    const requiring = (name: string) => tapRequirement(name, brew.taps, current.taps, home);
     const outdated = new Map((current.outdated ?? []).map((o) => [o.name, o]));
     for (const name of brew.formulae) {
       const installed = current.formulae.find((f) => formulaIs(name, formulaNames(f)));

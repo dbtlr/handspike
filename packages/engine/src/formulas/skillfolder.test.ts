@@ -68,7 +68,7 @@ const backups = (dir: string) => existsSync(join(dir, 'backups'));
 test('skills.folder is a user formula whose id is the folder', () => {
   expect(install('foo', { 'SKILL.md': 'a' }).id).toBe('skills.folder:~/.claude/skills/foo');
   expect(remove('foo').id).toBe('skills.folder:~/.claude/skills/foo');
-  expect([skillsFolder.privilege, skillsFolder.version]).toEqual(['user', 1]);
+  expect([skillsFolder.privilege, skillsFolder.version]).toEqual(['user', 2]);
   expect(skillsFolder.describe(install('foo', {}).inputs as never)).toBe(
     'install skill foo into ~/.claude/skills/foo',
   );

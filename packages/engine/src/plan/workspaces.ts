@@ -7,7 +7,7 @@ import { t3Project } from '../formulas/t3.js';
 import { workspaceClone } from '../formulas/workspace.js';
 import { misePlanner } from './mise.js';
 import { document, workspacesSchema } from './schemas.js';
-import { observed } from './types.js';
+import { inCapturedForm, observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
 type Workspace = {
@@ -28,7 +28,7 @@ const miseInstall = operation(installerTool, { tool: 'mise' });
 
 export const workspacesPlanner: Planner = {
   provider: 'workspaces',
-  async plan(composed, observations) {
+  async plan(composed, observations, home) {
     const { root, repos } = document(composed.data, 'workspaces', workspacesSchema);
     const current = observed<{ root: string; t3?: string | null; workspaces: Workspace[] }>(
       observations,
@@ -141,10 +141,11 @@ export const workspacesPlanner: Planner = {
       // A folder that is not a clone of the declared remote is the owner's: it is reported, and
       // handspike neither trusts its mise config, installs its tools, nor adds it to T3 Code
       // (ADR-0022).
-      // State saved before capture left the user or token out of an origin still holds it.
+      // State saved before capture left the user or token out of an origin still holds it. Capture
+      // records the origin in the `~/` form, so the declared remote is compared in it (ADR-0039).
       const declared = repo.remote === null ? null : withoutUserInfo(repo.remote);
       const origin = here.git?.remote == null ? null : withoutUserInfo(here.git.remote);
-      if (declared !== null && origin !== declared) {
+      if (declared !== null && origin !== inCapturedForm(declared, home)) {
         changes.push({
           provider: 'workspaces',
           action: 'update',

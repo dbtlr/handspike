@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { captureFile, readText, tilde } from '../capture/files.js';
+import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { captureSkills, parseCapturedToml, versionOf } from './adapter.js';
 import type { EntryStore, HarnessAdapter } from './adapter.js';
@@ -104,7 +105,12 @@ export const codex: HarnessAdapter = {
     const configFile = join(root, 'config.toml');
     const text = await readText(configFile);
     const config = asObject(
-      redactValue(text === undefined ? {} : parseCapturedToml('~/.codex/config.toml', text)),
+      redactValue(
+        homeRelative(
+          text === undefined ? {} : parseCapturedToml('~/.codex/config.toml', text),
+          ctx.home,
+        ),
+      ),
     );
 
     // config.toml holds settings, plugins, marketplaces, and MCP servers together; split them so

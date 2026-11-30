@@ -126,8 +126,8 @@ test('mise.trust and mise.dir-tools are user formulas named for the folder', () 
   expect(miseDirTools.describe({ dir: '~/code/api' })).toBe(
     'mise install the tools ~/code/api asks for',
   );
-  expect([miseTrust.privilege, miseTrust.version]).toEqual(['user', 1]);
-  expect([miseDirTools.privilege, miseDirTools.version]).toEqual(['user', 1]);
+  expect([miseTrust.privilege, miseTrust.version]).toEqual(['user', 2]);
+  expect([miseDirTools.privilege, miseDirTools.version]).toEqual(['user', 2]);
 });
 
 test('a folder with no mise config of its own holds, and mise is never run', async () => {

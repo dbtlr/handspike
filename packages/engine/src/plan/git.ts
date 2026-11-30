@@ -1,9 +1,10 @@
+import { redactValue } from '../capture/redact.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { operation } from '../formula/formula.js';
 import { gitConfig } from '../formulas/git.js';
 import type { Composed } from '../layers/compose.js';
 import { document, looseRecord } from './schemas.js';
-import { observed } from './types.js';
+import { inCapturedForm, observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
 type Json = Record<string, unknown>;
@@ -57,7 +58,7 @@ type GitObservation = {
 
 export const gitPlanner: Planner = {
   provider: 'git',
-  async plan(composed, observations) {
+  async plan(composed, observations, home) {
     const declared = declaredGitConfig(composed);
     if (declared.size === 0) {
       return [];
@@ -66,15 +67,18 @@ export const gitPlanner: Planner = {
     const changes: Change[] = [];
     for (const [key, value] of declared) {
       const now = values[key];
-      if (now?.length === 1 && now[0] === value) {
+      // Capture records a value in the `~/` form, then redacted under its key, so the declaration is
+      // compared, and shown, the same way.
+      const recorded = redactValue(inCapturedForm(value, home), key);
+      if (now?.length === 1 && now[0] === recorded) {
         continue;
       }
       const detail =
         now === undefined
-          ? `set to ${JSON.stringify(value)}`
+          ? `set to ${JSON.stringify(recorded)}`
           : now.length === 1
-            ? `${JSON.stringify(now[0])} → ${JSON.stringify(value)}`
-            : `${now.length} values → ${JSON.stringify(value)}`;
+            ? `${JSON.stringify(now[0])} → ${JSON.stringify(recorded)}`
+            : `${now.length} values → ${JSON.stringify(recorded)}`;
       if (value.includes('op://')) {
         changes.push({
           provider: 'git',

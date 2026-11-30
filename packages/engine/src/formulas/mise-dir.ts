@@ -87,7 +87,7 @@ export async function trustOf(
  */
 export const miseTrust: Formula<DirInputs, TrustFound> = {
   name: 'mise.trust',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: dirInputs,
   subject: (inputs) => inputs.dir,
@@ -181,7 +181,7 @@ export function missingOwnTools(stdout: string, own: readonly string[]): string[
  */
 export const miseDirTools: Formula<DirInputs, DirToolsFound> = {
   name: 'mise.dir-tools',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: dirInputs,
   subject: (inputs) => inputs.dir,

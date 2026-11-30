@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { captureFile, readText, tilde } from '../capture/files.js';
+import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import {
   asObject,
@@ -84,7 +85,12 @@ export const grok: HarnessAdapter = {
     const configFile = join(root, 'config.toml');
     const text = await readText(configFile);
     const config = asObject(
-      redactValue(text === undefined ? {} : parseCapturedToml('~/.grok/config.toml', text)),
+      redactValue(
+        homeRelative(
+          text === undefined ? {} : parseCapturedToml('~/.grok/config.toml', text),
+          ctx.home,
+        ),
+      ),
     );
     // Plugins and marketplaces stay settings until handspike drives them.
     const { mcp_servers: mcpServers, ...settings } = config;

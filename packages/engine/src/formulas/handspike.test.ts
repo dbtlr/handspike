@@ -84,7 +84,7 @@ test('handspike.binary is a user formula named for the path', () => {
   expect(handspikeBinary.describe(op.inputs as BinaryInputs)).toBe(
     'install ~/.local/bin/handspike',
   );
-  expect([handspikeBinary.privilege, handspikeBinary.version]).toEqual(['user', 1]);
+  expect([handspikeBinary.privilege, handspikeBinary.version]).toEqual(['user', 2]);
   expect(() => fixture('x', { path: '/etc/handspike' })).toThrow();
   expect(() => fixture('x', { mode: 0o4755 })).toThrow();
   expect(() => fixture('x', { source: 'build/handspike' })).toThrow();

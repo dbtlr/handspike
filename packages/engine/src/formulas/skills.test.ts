@@ -339,7 +339,7 @@ test('skills.cli-skill is a user formula named for the skill', () => {
   const op = add('foo', ['claude-code']);
   expect(op.id).toBe('skills.cli-skill:foo');
   expect(drop('foo').id).toBe('skills.cli-skill:foo');
-  expect([skillsCliSkill.privilege, skillsCliSkill.version]).toEqual(['user', 1]);
+  expect([skillsCliSkill.privilege, skillsCliSkill.version]).toEqual(['user', 2]);
   expect(skillsCliSkill.describe(op.inputs as never)).toBe(
     'skills add owner/repo --skill foo -g -a claude-code',
   );
@@ -968,7 +968,7 @@ test('absent: a skill the CLI does not list, with no folder of its own, already 
 
 test('skills.latest is a user formula with the subject global', () => {
   expect(latest('foo', 'bar').id).toBe('skills.latest:global');
-  expect([skillsLatest.privilege, skillsLatest.version]).toEqual(['user', 1]);
+  expect([skillsLatest.privilege, skillsLatest.version]).toEqual(['user', 2]);
   expect(skillsLatest.describe(latest('bar', 'foo').inputs as never)).toBe(
     'skills update bar foo -g',
   );
@@ -1278,4 +1278,13 @@ test('absent: a name the CLI lists only for a folder of another name is an unkno
   expect(result?.detail).toContain('skills.cli-skill does not know this shape');
   expect(skillCalls(executor.calls).filter((c) => c.startsWith('remove'))).toEqual([]);
   expect(existsSync(join(dir, '.agents/skills/bar/SKILL.md'))).toBe(true);
+});
+
+test('present: a skill the CLI lists from the full path of a ~/ source holds, and is not added again', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', `${dir}/src/skills`, ['claude-code']);
+  const { executor, results } = run(dir, skills, [add('foo', ['claude-code'], '~/src/skills')]);
+  expect((await results)[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
+  expect(skillCalls(executor.calls).filter((c) => c.startsWith('add'))).toEqual([]);
 });

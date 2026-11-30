@@ -112,6 +112,7 @@ export const addWorkspace: ActionHandler<typeof addCommand> = async (context) =>
   const changes = await workspacesPlanner.plan(
     { ...composed, data: { ...composed.data, workspaces: { root, repos: planned } } },
     observations,
+    host.home,
   );
   const ops = planRun(
     changes.filter((c) => c.item === shown || c.item.startsWith(`${shown} (`)),

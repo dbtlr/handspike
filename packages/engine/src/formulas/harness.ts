@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { homeRelative, isTable } from '../capture/home.js';
 import { redacted, redactValue, secretForms } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
@@ -7,7 +8,7 @@ import { harnessNames } from '../fleet/schema.js';
 import type { Formula, FormulaContext } from '../formula/formula.js';
 import type { CliArgs, CliSection, EntryStore, HarnessAdapter } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
-import { isObject, readSettingsFile, sameValue, valueAt } from './settings.js';
+import { readSettingsFile, sameValue, valueAt } from './settings.js';
 
 type Json = Record<string, unknown>;
 
@@ -48,7 +49,7 @@ function adapterOf(name: EntryInputs['harness']): HarnessAdapter {
  * hq's shared-file rule, which ADR-0013 replaces (see docs/decisions/README.md).
  */
 export function leaves(value: unknown, prefix: string[] = []): [string[], unknown][] {
-  if (isObject(value) && Object.keys(value).length > 0) {
+  if (isTable(value) && Object.keys(value).length > 0) {
     return Object.entries(value).flatMap(([k, v]) => leaves(v, [...prefix, k]));
   }
   return prefix.length === 0 ? [] : [[prefix, value]];
@@ -56,12 +57,12 @@ export function leaves(value: unknown, prefix: string[] = []): [string[], unknow
 
 /** True when every declared leaf holds its declared value; keys the harness adds itself are ignored. */
 export function declaredMatches(declared: unknown, current: unknown): boolean {
-  if (!isObject(declared)) {
+  if (!isTable(declared)) {
     return sameValue(declared, current);
   }
   // A leaf the entry lacks reads as null, as a declared null does.
   return leaves(declared).every(([path, value]) => {
-    const live = isObject(current) ? valueAt(current, path) : { present: false as const };
+    const live = isTable(current) ? valueAt(current, path) : { present: false as const };
     return sameValue(live.present ? live.value : null, value);
   });
 }
@@ -97,7 +98,7 @@ async function readStores(
     const table = valueAt(read.data, store.at);
     if (!table.present) {
       sections.set(section, { ok: true, entries: {} });
-    } else if (!isObject(table.value)) {
+    } else if (!isTable(table.value)) {
       sections.set(section, {
         ok: false,
         reason: `${store.file} holds ${store.at.join('.') || 'its entries'}, which is not a table of ${labels[section]}s`,
@@ -173,12 +174,12 @@ function optionShaped(inputs: EntryInputs): string | undefined {
     return `the name ${inputs.key}`;
   }
   const names = (value: unknown): string[] =>
-    isObject(value) ? Object.entries(value).flatMap(([k, v]) => [k, ...names(v)]) : [];
+    isTable(value) ? Object.entries(value).flatMap(([k, v]) => [k, ...names(v)]) : [];
   const name = names(inputs.declared).find(dashed);
   if (name !== undefined) {
     return `the name ${name}`;
   }
-  const field = isObject(inputs.declared)
+  const field = isTable(inputs.declared)
     ? Object.entries(inputs.declared).find(
         ([k, v]) => k !== 'command' && typeof v === 'string' && dashed(v),
       )
@@ -222,7 +223,7 @@ function secretsOf(value: unknown): string[] {
       found.push(...secretForms(live));
     } else if (live !== null && typeof live === 'object') {
       for (const [k, v] of Object.entries(live)) {
-        walk(v, isObject(shown) || Array.isArray(shown) ? (shown as Json)[k] : undefined);
+        walk(v, isTable(shown) || Array.isArray(shown) ? (shown as Json)[k] : undefined);
       }
     }
   };
@@ -234,7 +235,7 @@ function secretsOf(value: unknown): string[] {
  * One marketplace, plugin, or MCP server of a harness, added with the harness's own CLI (ADR-0017,
  * ADR-0018). The probe reads the entry from the file the CLI keeps it in, live and unredacted, so a
  * secret that already holds is seen to hold. It holds when the entry is there and every declared
- * leaf matches as written. Apply runs the harness CLI with the arguments the operation carries,
+ * leaf matches, both compared in the captured `~/` form (ADR-0039). Apply runs the harness CLI with the arguments the operation carries,
  * which the planner built from the declaration through the adapter's own `cli` (`entryInputsFor`);
  * nothing in them is rewritten, so what the CLI stores for a value is the CLI's to decide. An
  * entry that differs is removed, then added, when the operation carries the arguments that remove
@@ -245,7 +246,7 @@ function secretsOf(value: unknown): string[] {
  */
 export const harnessEntry: Formula<EntryInputs, EntryFound> = {
   name: 'harness.entry',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: entryInputs,
   subject: (inputs) => `${inputs.harness}/${inputs.section}/${inputs.key}`,
@@ -278,7 +279,11 @@ export const harnessEntry: Formula<EntryInputs, EntryFound> = {
       ? { known: true, found: { present: true, value: section.entries[inputs.key] } }
       : { known: true, found: { present: false } };
   },
-  check: (inputs, found) => found.present && declaredMatches(inputs.declared, found.value),
+  // Both sides are compared in the captured `~/` form (ADR-0039), so a `~/` declaration the tool
+  // stores in full holds.
+  check: (inputs, found, home) =>
+    found.present &&
+    declaredMatches(homeRelative(inputs.declared, home), homeRelative(found.value, home)),
   async apply(ctx, inputs, found) {
     const adapter = adapterOf(inputs.harness);
     if (found.present && inputs.remove === undefined) {

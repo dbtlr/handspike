@@ -12,7 +12,7 @@ const host = { name: 'box', os: 'debian' };
 const write = {
   id: 'files.file:~/.zshrc',
   formula: 'files.file',
-  formulaVersion: 1,
+  formulaVersion: 2,
   inputs: { path: '~/.zshrc', content: 'new\n', replaces: null },
   requires: [],
 };
