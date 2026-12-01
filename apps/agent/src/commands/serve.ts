@@ -1,6 +1,7 @@
 import { Command } from '@loomcli/core';
 
-import { defaultListen, serveAgent } from '../actions/serve.js';
+import { serveAgent } from '../actions/serve.js';
+import { defaultListen } from '../serve-rules.js';
 
 export const serveCommand = new Command('serve', {
   description: 'Run the Agent service on this Node: its HTTP API and its local state-shift log.',

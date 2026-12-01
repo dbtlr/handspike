@@ -4,12 +4,12 @@ import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
 import { mockProcess } from '@loomcli/testing';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
-import { makeScratchDirectory } from '../database/scratch-directory.js';
 import { defaultDatabasePath } from './serve.js';
 
 let home = '';
@@ -34,10 +34,10 @@ test('the default database is hub.db in the Hub state folder', () => {
   );
 });
 
-test('with neither variable usable, the default database fails naming both', () => {
+test('with neither variable usable, the default database fails naming both and --database', () => {
   expect(() => defaultDatabasePath({})).toThrow(NoStateFolderError);
   expect(() => defaultDatabasePath({ HOME: 'home', XDG_STATE_HOME: '' })).toThrow(
-    /XDG_STATE_HOME and HOME/,
+    /XDG_STATE_HOME and HOME.*pass --database/,
   );
 });
 

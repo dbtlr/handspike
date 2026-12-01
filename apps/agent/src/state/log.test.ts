@@ -17,13 +17,13 @@ import {
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import type { AgentStatePaths } from './folder.js';
 import { prepareStateFolder } from './folder.js';
 import { isCorruption, openLocalLog } from './log.js';
 import type { LocalLog } from './log.js';
-import { migrations } from './migrations.js';
+import { latestMigration, migrations } from './migrations.js';
 
 const uid = process.getuid?.() ?? 0;
 const platform = process.platform;
@@ -482,4 +482,125 @@ test('the credential store and the update record are never moved', () => {
   expect(existsSync(paths.credentials)).toBe(true);
   expect(existsSync(paths.update)).toBe(true);
   expect(readdirSync(join(paths.movedAside, movedName))).toEqual(['agent.db']);
+});
+
+// The settings that make an append survive a power loss, as `useLogSettings` sets them.
+const durableSettings = [
+  'PRAGMA journal_mode = WAL',
+  'PRAGMA synchronous = FULL',
+  'PRAGMA fullfsync = ON',
+  'PRAGMA checkpoint_fullfsync = ON',
+];
+
+// Opens the log while recording each `run` call by connection, and gives the settings each
+// connection that wrote the log set, in order.
+function settingsByConnection(): string[][] {
+  const run = vi.spyOn(Database.prototype, 'run');
+  try {
+    open();
+    const byConnection = new Map<unknown, string[]>();
+    run.mock.calls.forEach(([sql], index) => {
+      const connection = run.mock.contexts[index];
+      if (typeof sql === 'string' && durableSettings.includes(sql)) {
+        byConnection.set(connection, [...(byConnection.get(connection) ?? []), sql]);
+      }
+    });
+    return [...byConnection.values()];
+  } finally {
+    run.mockRestore();
+  }
+}
+
+test('the connection that builds a new log and the one that opens it both make every write durable', () => {
+  expect(settingsByConnection()).toEqual([durableSettings, durableSettings]);
+});
+
+test('the connection that reopens a log makes every write durable', () => {
+  open();
+  closeAll();
+  expect(settingsByConnection()).toEqual([durableSettings]);
+});
+
+test('a log exactly one migration newer than this version knows is moved aside', () => {
+  writeLog(paths.logFolder, 1);
+  const database = connect(paths.log);
+  database.run(`PRAGMA user_version = ${latestMigration + 1}`);
+  database.close();
+  expect(open().identity.origin).toEqual({
+    found: latestMigration + 1,
+    kind: 'moved-aside-newer',
+    movedAside: movedName,
+  });
+});
+
+test('a corrupt marker whose text is not a SQLite code moves the log aside as SQLITE_CORRUPT', () => {
+  writeLog(paths.logFolder, 1);
+  writeFileSync(join(paths.logFolder, 'corrupt'), 'not a code\n');
+  expect(open().identity.origin).toEqual({
+    cause: 'SQLITE_CORRUPT',
+    kind: 'moved-aside-unreadable',
+    movedAside: movedName,
+  });
+});
+
+test('a moved-aside folder the live log names is kept at the next start, even when it is empty', () => {
+  // An empty log/ moves aside as an empty folder, which the new log names.
+  mkdirSync(paths.logFolder);
+  expect(open().identity.origin).toMatchObject({ movedAside: movedName });
+  closeAll();
+  open('2026-12-01T00:00:00.000Z');
+  expect(movedFolders()).toEqual([movedName]);
+});
+
+test('an empty moved-aside folder no log names is still removed', () => {
+  mkdirSync(paths.logFolder);
+  open();
+  closeAll();
+  mkdirSync(join(paths.movedAside, 'left-by-a-crash'));
+  open('2026-12-01T00:00:00.000Z');
+  expect(movedFolders()).toEqual([movedName]);
+});
+
+test('a log it has just built and cannot keep makes it give up, building no second one', () => {
+  // Every log it builds fails its check.
+  // oxlint-disable-next-line typescript/unbound-method -- called with its own `this` below.
+  const { query } = Database.prototype;
+  const spy = vi.spyOn(Database.prototype, 'query');
+  spy.mockImplementation(function failingQuickCheck(this: Database, sql: string) {
+    if (sql === 'PRAGMA quick_check') {
+      return { all: () => [{ quick_check: 'page 2 is never used' }] } as never;
+    }
+    return query.call(this, sql);
+  });
+  try {
+    expect(() => open()).toThrow(/built a new state-shift log .* and could not open it/);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(movedFolders()).toEqual([]);
+});
+
+test('a later log another connection holds open is checkpointed, so its database alone holds every entry', () => {
+  writeCrashedLog((writer) => {
+    writer.run('CREATE TABLE later (x)');
+    writer.run('INSERT INTO later VALUES (42)');
+    writer.run('PRAGMA user_version = 99');
+  });
+  // A reader that stays open keeps the move's own close from checkpointing the write-ahead log.
+  const holder = connect(paths.log);
+  holder.query('SELECT 1 FROM sqlite_schema').get();
+  try {
+    open();
+    const alone = join(scratch, 'alone');
+    mkdirSync(alone);
+    copyFileSync(join(paths.movedAside, movedName, 'agent.db'), join(alone, 'agent.db'));
+    const copy = connect(join(alone, 'agent.db'));
+    try {
+      expect(copy.query('SELECT x FROM later').get()).toEqual({ x: 42 });
+    } finally {
+      copy.close();
+    }
+  } finally {
+    holder.close();
+  }
 });

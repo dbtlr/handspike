@@ -1,5 +1,4 @@
 import { healthAnswerSchema } from '@handspike/api/health.js';
-import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { versionHeader, versionUnsupportedSchema } from '@handspike/api/version.js';
 import { expect, test } from 'vite-plus/test';
 
@@ -8,8 +7,7 @@ import type { Readiness } from './app.js';
 
 const ready: Readiness = () => undefined;
 
-const app = (readiness: Readiness = ready) =>
-  agentApp({ instance: newInstanceIdentity(), readiness, version: '0.5.2' });
+const app = (readiness: Readiness = ready) => agentApp({ readiness, version: '0.5.2' });
 
 const ask = (path: string, header?: string, method = 'GET') =>
   app().request(path, {

@@ -9,8 +9,8 @@ import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
-import { defaultListen } from './actions/serve.js';
 import { readPlist } from './launch-daemon/plist.js';
+import { defaultListen } from './serve-rules.js';
 
 // The Agent as a service of the platform, through Loom's service plugin: a systemd user unit on
 // Linux, where lingering keeps it running after the account logs out, and on macOS a launchd agent
@@ -24,25 +24,27 @@ import { readPlist } from './launch-daemon/plist.js';
 export const serviceLabel = 'dev.handspike.agent';
 
 /**
- * The file a Loom unit writes the Agent's console output to, relative to the account's home. It
- * sits beside the Agent's application folder `.local/state/handspike-agent/`, never inside the
- * state folder: Loom makes the output's folder with the default mode, and the state folder must be
- * the Agent's own, made at mode 0700. It is a file, so it never meets a folder Loom names for the
- * Agent (see `./state/folder.ts`).
+ * The file a Loom unit writes the Agent's console output to, relative to the account's home, so
+ * always under `<home>/.local/state`, whatever `XDG_STATE_HOME` says. With `XDG_STATE_HOME` unset
+ * it sits beside the Agent's application folder `.local/state/handspike-agent/`; with it set, the
+ * application folder and the state folder are under `XDG_STATE_HOME` and the file is not beside
+ * them. Either way it is never inside the state folder: Loom makes the output's folder with the
+ * default mode, and the state folder must be the Agent's own, made at mode 0700. It is a file, so
+ * it never meets a folder Loom names for the Agent (see `./state/folder.ts`).
  */
 export const serviceOutput = '.local/state/handspike-agent.log';
 
 /**
  * The state folder the Agent keeps its state in when none is named: `state` inside the Agent's
- * application folder, `defaultStateFolder(env, 'handspike-agent')` of
- * `@handspike/service/state-folder.js`, so `<XDG_STATE_HOME>/handspike-agent/state`, else
+ * application folder, `defaultStateFolder` of `@handspike/service/state-folder.js` for
+ * `handspike-agent`, so `<XDG_STATE_HOME>/handspike-agent/state`, else
  * `<HOME>/.local/state/handspike-agent/state`. It is a folder of its own, never the application
  * folder itself, because on Linux Loom keeps its install record in that folder and makes it with
- * the default mode (see `./state/folder.ts`). Throws `NoStateFolderError` when neither variable is
- * usable.
+ * the default mode (see `./state/folder.ts`). Throws `NoStateFolderError`, naming `--state`, when
+ * neither variable is usable.
  */
 export function defaultAgentStateFolder(env: Readonly<Record<string, string | undefined>>): string {
-  return join(defaultStateFolder(env, 'handspike-agent'), 'state');
+  return join(defaultStateFolder(env, { folder: 'handspike-agent', option: '--state' }), 'state');
 }
 
 /**

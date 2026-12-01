@@ -1,4 +1,3 @@
-import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { apiPrefix, healthPath, updatePath } from '@handspike/api/paths.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import type { VersionVariables } from '@handspike/api/version-middleware.js';
@@ -15,8 +14,6 @@ export type Readiness = () => string | undefined;
 export type AgentAppSettings = {
   /** The Agent's own handspike version. */
   readonly version: string;
-  /** This process's instance identity, which the update call's answer names. */
-  readonly instance: InstanceIdentity;
   readonly readiness: Readiness;
 };
 
@@ -24,7 +21,7 @@ export type AgentAppSettings = {
  * The Agent's HTTP application, in the Hub's shape (`apps/hub/src/http/app.ts`):
  *
  * - Health answers first, outside the version check, with the shared health schema as program
- *   `agent`: 200 when the state-shift log is open and at the latest migration, 503 with the cause
+ *   `agent`: 200 when the state-shift log is ready (see `LocalLog.readiness`), 503 with the cause
  *   otherwise.
  * - The update call, at `updatePath`, is registered next with its own check,
  *   `versionCheck(agentUpdatePolicy(version))`, which accepts the Hub at any version. It is

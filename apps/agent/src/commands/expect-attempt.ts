@@ -5,7 +5,7 @@ import { expectAttempt } from '../actions/expect-attempt.js';
 
 export const expectAttemptCommand = new Command('expect-attempt', {
   description:
-    'Record the attempt the next start completes. The Hub runs it while reinstalling the Agent.',
+    'Record the attempt the next start is to complete. The Hub runs it while reinstalling the Agent.',
   hidden: true,
 })
   .argument('attempt', {

@@ -163,6 +163,14 @@ test('the lock refuses a second holder in the process, and is taken again once r
   again.release();
 });
 
+test('a lock file left open to other accounts is closed to mode 0600', () => {
+  const paths = prepareStateFolder(join(scratch, 'state'), uid, platform, warn);
+  writeFileSync(paths.lock, '', { mode: 0o644 });
+  chmodSync(paths.lock, 0o644);
+  lockStateFolder(paths).release();
+  expect(modeOf(paths.lock)).toBe(0o600);
+});
+
 // Runs a second process that tries to take the lock, and gives what it printed.
 async function lockFromAnotherProcess(lockFolder: string): Promise<string> {
   const script = join(scratch, 'take-lock.ts');

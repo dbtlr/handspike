@@ -3,7 +3,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import type { Host, Middleware } from '@loomcli/core';
 import type { ServiceDetail } from '@loomcli/plugins/service';
 
-import { RunsAsRootError } from '../actions/serve.js';
+import { RunsAsRootError } from '../serve-rules.js';
 import {
   agentService,
   ensureLingering,

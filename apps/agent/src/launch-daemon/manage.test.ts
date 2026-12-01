@@ -42,8 +42,8 @@ const label = 'dev.handspike.agent';
 // The account the daemon runs as is the test's own, so the install can give it the log file
 // without root.
 const accountIds = { gid: process.getgid?.() ?? 0, uid: process.getuid?.() ?? 0 };
-const accountRecord = `NFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`;
-const dsclCall = 'dscl . -read /Users/user UniqueID PrimaryGroupID NFSHomeDirectory';
+const accountRecord = `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`;
+const dsclCall = 'dscl . -read /Users/user RecordName UniqueID PrimaryGroupID NFSHomeDirectory';
 const scratchRoot = join(import.meta.dirname, '..', '..', '.scratch');
 
 // A scratch layout standing in for /Library: its folders and owner are the test's own.
@@ -74,6 +74,10 @@ type World = {
   gui?: number;
   /** The dscl answer; `accountRecord` when omitted. */
   dscl?: ProgramAnswer;
+  /** The dscl answers for other names, by name, before `dscl`. */
+  others?: Readonly<Record<string, ProgramAnswer>>;
+  /** What `launchctl print system/<label>` prints for a loaded job; `printed` when omitted. */
+  printed?: string;
   /** The exit code of every bootstrap. */
   bootstrap?: number;
   /** The exit code of `launchctl print system/<label>` when it is neither 0 nor 113. */
@@ -86,7 +90,8 @@ function fakeSystem(world: World) {
   return (call: string): ProgramAnswer => {
     const [program, verb] = call.split(' ');
     if (program === 'dscl') {
-      return world.dscl ?? { stdout: accountRecord };
+      const name = /\/Users\/(\S+)/u.exec(call)?.[1] ?? '';
+      return world.others?.[name] ?? world.dscl ?? { stdout: accountRecord };
     }
     if (verb === 'print' && call.includes('gui/')) {
       return { code: world.gui ?? 113 };
@@ -97,9 +102,9 @@ function fakeSystem(world: World) {
       }
       if ((world.pending ?? 0) > 0) {
         world.pending = (world.pending ?? 0) - 1;
-        return { stdout: printed };
+        return { stdout: world.printed ?? printed };
       }
-      return world.loaded ? { stdout: printed } : { code: 113 };
+      return world.loaded ? { stdout: world.printed ?? printed } : { code: 113 };
     }
     if (verb === 'bootout') {
       const answer = world.loaded ? {} : { code: 113 };
@@ -163,7 +168,10 @@ const installedJob = (account: string, state: string, listen: string) =>
 describe('lookUpAccount', () => {
   test('reads the account’s user ID, primary group, and home from its directory record', async () => {
     const { calls, run } = await daemonRun({
-      dscl: { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501\n' },
+      dscl: {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501\n',
+      },
       loaded: false,
     });
     expect(await lookUpAccount(run, 'user')).toEqual({
@@ -177,7 +185,10 @@ describe('lookUpAccount', () => {
 
   test('reads a home whose path holds a space, which dscl writes on its own line', async () => {
     const { run } = await daemonRun({
-      dscl: { stdout: 'NFSHomeDirectory:\n /Users/some user\nPrimaryGroupID: 20\nUniqueID: 502\n' },
+      dscl: {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory:\n /Users/some user\nPrimaryGroupID: 20\nUniqueID: 502\n',
+      },
       loaded: false,
     });
     expect(await lookUpAccount(run, 'user')).toEqual({
@@ -190,27 +201,98 @@ describe('lookUpAccount', () => {
 
   test.each([
     ['no record', { code: 56 }],
-    ['no home', { stdout: 'PrimaryGroupID: 20\nUniqueID: 501\n' }],
-    ['a relative home', { stdout: 'NFSHomeDirectory: user\nPrimaryGroupID: 20\nUniqueID: 501\n' }],
-    ['two homes', { stdout: 'NFSHomeDirectory: /a /b\nPrimaryGroupID: 20\nUniqueID: 501\n' }],
-    ['no user ID', { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\n' }],
+    [
+      'no record name',
+      { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501\n' },
+    ],
+    ['no home', { stdout: 'RecordName: user\nPrimaryGroupID: 20\nUniqueID: 501\n' }],
+    [
+      'a relative home',
+      { stdout: 'RecordName: user\nNFSHomeDirectory: user\nPrimaryGroupID: 20\nUniqueID: 501\n' },
+    ],
+    [
+      'two homes',
+      { stdout: 'RecordName: user\nNFSHomeDirectory: /a /b\nPrimaryGroupID: 20\nUniqueID: 501\n' },
+    ],
+    [
+      'no user ID',
+      { stdout: 'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\n' },
+    ],
     [
       'a user ID that is not a number',
-      { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: x\n' },
+      {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: x\n',
+      },
     ],
-    ['no primary group', { stdout: 'NFSHomeDirectory: /Users/user\nUniqueID: 501\n' }],
+    [
+      'two user IDs',
+      {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501 502\n',
+      },
+    ],
+    [
+      'a user ID given on two lines',
+      {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501\nUniqueID: 0\n',
+      },
+    ],
+    [
+      'no primary group',
+      { stdout: 'RecordName: user\nNFSHomeDirectory: /Users/user\nUniqueID: 501\n' },
+    ],
     [
       'a primary group that is not a number',
-      { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: staff\nUniqueID: 501\n' },
+      {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: staff\nUniqueID: 501\n',
+      },
+    ],
+    [
+      'two primary groups',
+      {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20 80\nUniqueID: 501\n',
+      },
+    ],
+    [
+      'a primary group given on two lines',
+      {
+        stdout:
+          'RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nPrimaryGroupID: 0\nUniqueID: 501\n',
+      },
     ],
   ])('refuses an account with %s', async (_name, dscl) => {
     const { run } = await daemonRun({ dscl, loaded: false });
     await expect(lookUpAccount(run, 'user')).rejects.toThrow(UnknownAccountError);
   });
 
+  test('names the account by its record’s canonical name, the first, when asked by an alias', async () => {
+    const { calls, run } = await daemonRun({
+      dscl: {
+        stdout:
+          'RecordName: user alias\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501\n',
+      },
+      loaded: false,
+    });
+    expect(await lookUpAccount(run, 'alias')).toEqual({
+      gid: 20,
+      home: '/Users/user',
+      name: 'user',
+      uid: 501,
+    });
+    expect(calls).toEqual([
+      'dscl . -read /Users/alias RecordName UniqueID PrimaryGroupID NFSHomeDirectory',
+    ]);
+  });
+
   test('refuses root, user ID 0, which the daemon never runs as', async () => {
     const { run } = await daemonRun({
-      dscl: { stdout: 'NFSHomeDirectory: /var/root\nPrimaryGroupID: 0\nUniqueID: 0\n' },
+      dscl: {
+        stdout: 'RecordName: root\nNFSHomeDirectory: /var/root\nPrimaryGroupID: 0\nUniqueID: 0\n',
+      },
       loaded: false,
     });
     await expect(lookUpAccount(run, 'root')).rejects.toThrow(DaemonAccountMissingError);
@@ -297,8 +379,39 @@ describe('resolveDaemonValues', () => {
     });
   });
 
+  test('runs the job as the account’s canonical name when --account gives an alias', async () => {
+    const { run } = await daemonRun({
+      dscl: {
+        stdout: `RecordName: user alias\n${accountRecord.replace('RecordName: user\n', '')}`,
+      },
+      loaded: false,
+    });
+    expect(await resolveDaemonValues(run, { ...request, account: 'alias' })).toEqual(userValues());
+  });
+
+  test('keeps the state folder of an installed job that names the same account by another spelling', async () => {
+    const { layout, run } = await daemonRun({
+      loaded: false,
+      others: {
+        alias: { stdout: accountRecord.replace('RecordName: user', 'RecordName: user alias') },
+      },
+    });
+    await writeFile(jobFile(layout), installedJob('alias', '/srv/old', '127.0.0.1:7500'));
+    const values = await resolveDaemonValues(run, request);
+    expect(Object.fromEntries(values.environment)).toMatchObject({
+      HANDSPIKE_AGENT_STATE: '/srv/old',
+    });
+  });
+
   test('never carries another account’s state folder to this one', async () => {
-    const { layout, run } = await daemonRun({ loaded: false });
+    const { layout, run } = await daemonRun({
+      loaded: false,
+      others: {
+        other: {
+          stdout: `RecordName: other\nNFSHomeDirectory: /Users/other\nPrimaryGroupID: 20\nUniqueID: ${String(accountIds.uid + 1)}\n`,
+        },
+      },
+    });
     await writeFile(jobFile(layout), installedJob('other', '/Users/other/state', '127.0.0.1:7500'));
     const values = await resolveDaemonValues(run, request);
     expect(Object.fromEntries(values.environment)).toMatchObject({
@@ -367,6 +480,18 @@ describe('installDaemon', () => {
       `launchctl bootstrap system ${jobFile(layout)}`,
     ]);
     expect(await readdir(layout.daemonsFolder)).toEqual([`${label}.plist`]);
+  });
+
+  test('gives the log folder 0755 and the job file 0644 under a umask of 077 too', async () => {
+    const { layout, run } = await daemonRun({ loaded: false });
+    const umask = process.umask(0o077);
+    try {
+      await installDaemon(run, userValues());
+    } finally {
+      process.umask(umask);
+    }
+    expect((await stat(layout.logFolder)).mode & 0o777).toBe(0o755);
+    expect((await stat(jobFile(layout))).mode & 0o777).toBe(0o644);
   });
 
   test.each([
@@ -503,6 +628,15 @@ describe('installDaemon’s log file', () => {
     expect({ gid: file.gid, uid: file.uid }).toEqual(accountIds);
   });
 
+  test('names the log file by the account’s canonical name, not the alias the install was given', async () => {
+    const { layout, run } = await daemonRun({
+      dscl: { stdout: accountRecord.replace('RecordName: user', 'RecordName: user alias') },
+      loaded: false,
+    });
+    await installDaemon(run, { ...userValues(), account: 'alias' });
+    expect(await readdir(layout.logFolder)).toEqual(['user.log']);
+  });
+
   test('keeps a log file the account already owns, as it is', async () => {
     const { layout, run } = await daemonRun({ loaded: false });
     await mkdir(layout.logFolder, { mode: 0o755 });
@@ -562,7 +696,7 @@ describe('installDaemon’s log file', () => {
     const other = { gid: accountIds.gid, uid: accountIds.uid + 1 };
     const { calls, layout, run } = await daemonRun({
       dscl: {
-        stdout: `NFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(other.gid)}\nUniqueID: ${String(other.uid)}\n`,
+        stdout: `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(other.gid)}\nUniqueID: ${String(other.uid)}\n`,
       },
       loaded: false,
     });
@@ -681,6 +815,16 @@ describe('readDaemon', () => {
       running: false,
       state: 'not installed',
     });
+  });
+
+  test('reads the job’s own pid, the first, not one a later section prints', async () => {
+    const { layout, run } = await daemonRun(
+      { loaded: true, printed: '\tstate = running\n\tpid = 42\n\tpid = 7\n' },
+      501,
+      '/Users/user',
+    );
+    await writeFile(jobFile(layout), daemonPlist(userValues()));
+    expect(await readDaemon(run, label)).toMatchObject({ pid: 42 });
   });
 
   test('reads the state as unknown when launchctl cannot say', async () => {

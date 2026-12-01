@@ -39,3 +39,14 @@ test('a value JSON cannot carry exactly is a TypeError that names where it is', 
   }
   expect(() => canonicalJson({ a: [Number.NaN] }, 'state')).toThrow(/state\.a\[0\]/);
 });
+
+test('keys built out of order are written sorted, at every depth', () => {
+  expect(canonicalJson({ a: { c: 3, d: 2 }, b: 1 })).toBe('{"a":{"c":3,"d":2},"b":1}');
+});
+
+test('an object with no prototype is written as JSON, like a plain one', () => {
+  const bare: Record<string, number> = Object.create(null);
+  bare.b = 1;
+  bare.a = 2;
+  expect(canonicalJson({ bare })).toBe('{"bare":{"a":2,"b":1}}');
+});

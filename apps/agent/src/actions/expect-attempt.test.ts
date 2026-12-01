@@ -38,13 +38,21 @@ const run = async (argv: string[], fields: Partial<MockFields> = {}) => {
   return { code: await agent.run({ process: mock }), mock };
 };
 
-test('it records the attempt as expected, with the binary own version', async () => {
+test('it records the attempt as expected, with the binary own version, and releases the lock', async () => {
   const { code } = await run([attempt, '--state', state]);
   expect(code).toBe(0);
   expect(readUpdateRecord(agentStatePaths(state).update)).toEqual({
     completed: [],
     expected: { attempt, version: Package.version },
   });
+  lockStateFolder(agentStatePaths(state)).release();
+});
+
+test('it says the next start discards the attempt, since the CLI version cannot be read yet', async () => {
+  const { mock } = await run([attempt, '--state', state]);
+  expect(mock.stderr.text).toContain(`Recorded attempt ${attempt}`);
+  expect(mock.stderr.text).toContain('discards it');
+  expect(mock.stderr.text).not.toContain('completes attempt');
 });
 
 test('it refuses root and touches nothing', async () => {

@@ -4,6 +4,7 @@ import { canonicalJson } from '@handspike/api/json.js';
 import { EX_CONFIG, FatalError } from '@loomcli/core';
 
 import { writeFileDurably } from './durable.js';
+import { errorCode } from './file-system.js';
 
 // The form of the Agent's add-only files: the credential store, and the statuses the Agent has not
 // yet delivered once runs are built. Every version of the Agent reads them, and none ever moves
@@ -53,11 +54,6 @@ export class AddOnlyFileUnreadableError extends FatalError {
   }
 }
 
-// The code of a Node.js system error, such as `ENOENT`, or `undefined` for any other value.
-function errorCode(error: unknown): unknown {
-  return error instanceof Error && 'code' in error ? error.code : undefined;
-}
-
 function isPlainObject(value: object): value is Record<string, unknown> {
   const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
@@ -70,7 +66,7 @@ function checkAddOnly(value: unknown, at: string): AddOnlyValue {
     return value;
   }
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
+    if (!Number.isFinite(value) || Object.is(value, -0)) {
       throw new TypeError(`${at} is ${String(value)}, which JSON cannot carry exactly.`);
     }
     return value;

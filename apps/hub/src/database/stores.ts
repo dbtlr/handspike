@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 
 import type { JsonValue } from '@handspike/api/json.js';
 import { canonicalJson } from '@handspike/api/json.js';
+import { assertInstant } from '@handspike/service/migrations.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
 // The Hub's stores over its database (ADR-0003). Reports, which fill them, are later work; these
@@ -103,19 +104,6 @@ export class StateShiftConflictError extends FatalError {
       `${node} sent a different entry for sequence ${sequence} of log ${log}, which the Hub already holds.`,
     );
     this.name = 'StateShiftConflictError';
-  }
-}
-
-const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-// Refuses a time that is not in `toISOString` form with years 0000 to 9999, the form the tables'
-// CHECKs hold, so a mistake surfaces here as a sentence, not as a constraint failure.
-function assertInstant(name: string, value: string): void {
-  const time = Date.parse(value);
-  if (!instantForm.test(value) || Number.isNaN(time) || new Date(time).toISOString() !== value) {
-    throw new RangeError(
-      `${name} must be an ISO 8601 instant in UTC with milliseconds, such as 2026-11-30T23:55:34.434Z, not ${JSON.stringify(value)}.`,
-    );
   }
 }
 

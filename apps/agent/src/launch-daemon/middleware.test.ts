@@ -1,17 +1,76 @@
+import type { existsSync, lstatSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import type { access, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { Application, EX_CONFIG, EX_NOPERM, EX_USAGE } from '@loomcli/core';
 import { service } from '@loomcli/plugins/service';
 import { mockProcess } from '@loomcli/testing';
 import type { ProgramAnswer, ProgramCall } from '@loomcli/testing';
-import { describe, expect, test } from 'vite-plus/test';
+import { describe, expect, test, vi } from 'vite-plus/test';
 
 import { serveCommand } from '../commands/serve.js';
 import { agentService, installedUnitVariables } from '../service.js';
 import type { DaemonLayout } from './manage.js';
 import { daemonPlist } from './plist.js';
 import { launchDaemon } from './plugin.js';
+
+// Every path the run reads or opens, so a test can check that root touches nothing under a home.
+const touched = vi.hoisted(() => {
+  const paths: string[] = [];
+  const record =
+    <A extends unknown[], R>(call: (...args: A) => R) =>
+    (...args: A): R => {
+      paths.push(String(args[0]));
+      return call(...args);
+    };
+  return { paths, record };
+});
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<{
+    readonly existsSync: typeof existsSync;
+    readonly lstatSync: typeof lstatSync;
+    readonly openSync: typeof openSync;
+    readonly readdirSync: typeof readdirSync;
+    readonly readFileSync: typeof readFileSync;
+    readonly statSync: typeof statSync;
+  }>();
+  const { record } = touched;
+  return {
+    ...fs,
+    existsSync: record(fs.existsSync),
+    lstatSync: record(fs.lstatSync),
+    openSync: record(fs.openSync),
+    readFileSync: record(fs.readFileSync),
+    readdirSync: record(fs.readdirSync),
+    statSync: record(fs.statSync),
+  };
+});
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<{
+    readonly access: typeof access;
+    readonly lstat: typeof lstat;
+    readonly open: typeof open;
+    readonly readdir: typeof readdir;
+    readonly readFile: typeof readFile;
+    readonly stat: typeof stat;
+  }>();
+  const { record } = touched;
+  return {
+    ...fs,
+    access: record(fs.access),
+    lstat: record(fs.lstat),
+    open: record(fs.open),
+    readFile: record(fs.readFile),
+    readdir: record(fs.readdir),
+    stat: record(fs.stat),
+  };
+});
+
+const underHome = (home: string): string[] =>
+  touched.paths.filter((path) => path === home || path.startsWith(`${home}/`));
 
 const label = 'dev.handspike.agent';
 const binary = '/usr/local/bin/handspike-agent';
@@ -73,7 +132,7 @@ function programs(world: World, calls: string[]) {
     };
   return {
     dscl: record(() => ({
-      stdout: `NFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`,
+      stdout: `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`,
     })),
     launchctl: record((call) => {
       if (call === `launchctl print ${guiTarget}`) {
@@ -128,6 +187,7 @@ async function runAgent({
     release: { build },
     uid,
   });
+  touched.paths.length = 0;
   const code = await agentWith(layout).run({ process: mock });
   return { calls, code, stderr: mock.stderr.text, stdout: mock.stdout.text };
 }
@@ -198,14 +258,15 @@ describe('on macOS', () => {
       `<string>${binary}</string>\n    <string>serve</string>`,
     );
     expect(calls).toEqual([
-      'dscl . -read /Users/user UniqueID PrimaryGroupID NFSHomeDirectory',
-      'dscl . -read /Users/user UniqueID PrimaryGroupID NFSHomeDirectory',
+      'dscl . -read /Users/user RecordName UniqueID PrimaryGroupID NFSHomeDirectory',
+      'dscl . -read /Users/user RecordName UniqueID PrimaryGroupID NFSHomeDirectory',
       `launchctl print ${guiTarget}`,
       `launchctl print system/${label}`,
       `launchctl enable system/${label}`,
       `launchctl bootstrap system ${jobFile(layout)}`,
     ]);
     expect(world.loaded).toBe(true);
+    expect(underHome(home)).toEqual([]);
   });
 
   test('install as root without --account is refused before anything is touched', async () => {
@@ -271,6 +332,7 @@ describe('on macOS', () => {
     expect(stderr).toContain('login-session agent');
     expect(stdout).toBe('');
     expect(calls).toEqual([]);
+    expect(underHome(home)).toEqual([]);
   });
 
   test('install as root refuses a development build before anything is touched', async () => {
@@ -283,7 +345,7 @@ describe('on macOS', () => {
       platform: 'darwin',
       uid: 0,
     });
-    expect(code).not.toBe(0);
+    expect(code).toBe(EX_USAGE);
     expect(stderr).toContain(
       'handspike-agent is a development build, so it cannot install a service that would outlive it. Build it with loom build, then run the built handspike-agent service install.',
     );

@@ -4,7 +4,13 @@ import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { DatabaseNewerError, migrate, publishBackup, userVersion } from './migrations.js';
+import {
+  assertInstant,
+  DatabaseNewerError,
+  migrate,
+  publishBackup,
+  userVersion,
+} from './migrations.js';
 import type { Migration } from './migrations.js';
 import { makeScratchDirectory } from './scratch-directory.js';
 
@@ -191,4 +197,18 @@ test('a failing migration changes nothing', () => {
   expect(userVersion(database)).toBe(0);
   expect(database.query("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([]);
   expect(existsSync(path)).toBe(true);
+});
+
+test('assertInstant takes the toISOString form and refuses any other, an impossible date included', () => {
+  expect(() => assertInstant('at', '2026-11-30T23:55:34.434Z')).not.toThrow();
+  for (const value of [
+    '2026-02-31T00:00:00.000Z',
+    '2026-11-30T23:55:34Z',
+    '2026-11-30T23:55:34.434+00:00',
+    '2026-11-30',
+    'yesterday',
+  ]) {
+    expect(() => assertInstant('at', value), value).toThrow(RangeError);
+  }
+  expect(() => assertInstant('observedAt', 'x')).toThrow(/^observedAt must be an ISO 8601 instant/);
 });

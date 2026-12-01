@@ -140,8 +140,10 @@ export const versionQueryTimeoutMs = 10_000;
 
 /**
  * The versions `settleAtStart` compares. The Agent is at a version only when both `running` and
- * `installedAgent` are; the CLI is at it when `cli` is (ADR-0041). The installed binaries are asked
- * for their version with a time limit of `versionQueryTimeoutMs`.
+ * `installedAgent` are; the CLI is at it when `cli` is (ADR-0041). `serve` asks no installed binary
+ * yet: until the Agent can find the installed CLI (HSPK-67) it gives `cli` and `installedAgent` as
+ * `undefined`, so every expected attempt is discarded. `queryVersion` is how the binaries will be
+ * asked, each within `versionQueryTimeoutMs`.
  */
 export type InstalledVersions = {
   /** The running Agent's own version. */

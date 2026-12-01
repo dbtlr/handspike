@@ -19,7 +19,7 @@ export const defaultListen = '127.0.0.1:7420';
  * `handspike-hub` under `XDG_STATE_HOME`, else under `HOME/.local/state`.
  */
 export function defaultDatabasePath(env: Readonly<Record<string, string | undefined>>): string {
-  return join(defaultStateFolder(env, 'handspike-hub'), 'hub.db');
+  return join(defaultStateFolder(env, { folder: 'handspike-hub', option: '--database' }), 'hub.db');
 }
 
 // Resolves when the run is told to stop.

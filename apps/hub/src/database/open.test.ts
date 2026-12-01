@@ -3,11 +3,11 @@ import { chmodSync, existsSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path';
 
 import { DatabaseNewerError, userVersion } from '@handspike/service/migrations.js';
+import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { latestMigration } from './migrations.js';
 import { databaseReadiness, openDatabase } from './open.js';
-import { makeScratchDirectory } from './scratch-directory.js';
 
 let directory = '';
 

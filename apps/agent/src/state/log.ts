@@ -18,9 +18,10 @@ import { logIdentitySchema, newLogIdentity } from '@handspike/api/identity.js';
 import type { LogIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { JsonValue } from '@handspike/api/json.js';
-import { migrate, userVersion } from '@handspike/service/migrations.js';
+import { assertInstant, migrate, userVersion } from '@handspike/service/migrations.js';
 
 import { syncFolder } from './durable.js';
+import { errorCode, occupied } from './file-system.js';
 import type { AgentStatePaths } from './folder.js';
 import { latestMigration, migrations } from './migrations.js';
 
@@ -106,8 +107,8 @@ export type LocalLog = {
    */
   readonly readSince: (sequence: number, limit: number) => readonly LogEntry[];
   /**
-   * Why the log cannot serve, in one sentence, or `undefined` when it is open, at the latest
-   * migration, and not marked corrupt. Health answers 503 with the sentence.
+   * Why the log cannot serve, in one sentence, or `undefined` when it is open and not marked
+   * corrupt. It is at the latest migration from the open on. Health answers 503 with the sentence.
    */
   readonly readiness: () => string | undefined;
   readonly close: () => void;
@@ -148,37 +149,6 @@ export type OpenLocalLogOptions = {
 
 /** How long, in milliseconds, a statement waits for another connection's lock. */
 const busyTimeout = 5000;
-
-const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
-
-// Refuses a time that is not in `toISOString` form, the form the log's CHECKs hold, so a mistake
-// surfaces as a sentence, not as a constraint failure.
-function assertInstant(name: string, value: string): void {
-  const time = Date.parse(value);
-  if (!instantForm.test(value) || Number.isNaN(time) || new Date(time).toISOString() !== value) {
-    throw new RangeError(
-      `${name} must be an ISO 8601 instant in UTC with milliseconds, such as 2026-11-30T23:55:34.434Z, not ${JSON.stringify(value)}.`,
-    );
-  }
-}
-
-// The code of a Node.js system error, such as `ENOENT`, or `undefined` for any other value.
-function errorCode(error: unknown): unknown {
-  return error instanceof Error && 'code' in error ? error.code : undefined;
-}
-
-// Whether anything, a dangling link included, sits at `path`.
-function occupied(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') {
-      return false;
-    }
-    throw error;
-  }
-}
 
 // Opens an existing database file without creating it. The write-ahead log is not kept once the
 // last connection closes, which macOS's SQLite does by default, so a closed log is one file.
@@ -372,16 +342,42 @@ function recover(paths: AgentStatePaths, platform: NodeJS.Platform): void {
     }
     syncFolder(paths.folder, platform);
   }
-  let removed = false;
-  for (const name of readdirSync(paths.movedAside)) {
+  const empty = readdirSync(paths.movedAside).filter((name) => {
     const path = join(paths.movedAside, name);
-    if (lstatSync(path).isDirectory() && readdirSync(path).length === 0) {
-      rmdirSync(path);
-      removed = true;
-    }
+    return lstatSync(path).isDirectory() && readdirSync(path).length === 0;
+  });
+  if (empty.length === 0) {
+    return;
   }
-  if (removed) {
+  // An empty `log/` moves aside as an empty folder, which the live log then names.
+  const named = movedAsideNamedBy(paths.log);
+  const unnamed = empty.filter((name) => name !== named);
+  for (const name of unnamed) {
+    rmdirSync(join(paths.movedAside, name));
+  }
+  if (unnamed.length > 0) {
     syncFolder(paths.movedAside, platform);
+  }
+}
+
+// The folder under `moved-aside/` the log at `path` names as its origin, or `undefined` when it
+// names none or cannot be read.
+function movedAsideNamedBy(path: string): string | undefined {
+  try {
+    const database = connect(path);
+    try {
+      if (!holdsIdentity(database)) {
+        return undefined;
+      }
+      const row = database
+        .query<{ moved_aside: string | null }, []>('SELECT moved_aside FROM log_identity')
+        .get();
+      return row?.moved_aside ?? undefined;
+    } finally {
+      database.close();
+    }
+  } catch {
+    return undefined;
   }
 }
 
@@ -547,17 +543,11 @@ function openedLog(
       if (closed) {
         return 'The state-shift log is closed.';
       }
-      if (corruption !== undefined) {
-        return `The state-shift log is damaged (${corruption}); the Agent moves it aside at its next start.`;
-      }
-      try {
-        const found = userVersion(database);
-        return found === latestMigration
-          ? undefined
-          : `The state-shift log is at migration ${found}, not the latest, ${latestMigration}.`;
-      } catch {
-        return 'The state-shift log cannot be read.';
-      }
+      // No check of the migration: `openLocalLog` migrated the log under the state folder's lock,
+      // so no other version changes it while it is open.
+      return corruption === undefined
+        ? undefined
+        : `The state-shift log is damaged (${corruption}); the Agent moves it aside at its next start.`;
     },
   };
 }
@@ -568,9 +558,10 @@ function readJson(text: string): JsonValue {
   return value;
 }
 
-// How many times `openLocalLog` builds a new log before it gives up: a log it has just built that
-// it then cannot keep means something other than the log is wrong.
-const replacementsAllowed = 2;
+// How many new logs `openLocalLog` builds before it gives up. One is all any path needs: a missing
+// log, or one moved aside, is replaced once, and the log just built is kept. A log it has just built
+// that it then cannot keep means something other than the log is wrong.
+const replacementsAllowed = 1;
 
 /**
  * Opens the state-shift log, under the state folder's lock, and returns it ready to append. A log
@@ -586,7 +577,9 @@ const replacementsAllowed = 2;
  * - `log/` missing and `log.next/` there: if `log.next/agent.db` holds its `log_identity` row, the
  *   swap stopped after the old log moved; rename `log.next/` to `log/`. Otherwise it was never
  *   finished; remove it.
- * - Empty folders under `moved-aside/`, made for a swap that never moved anything, are removed.
+ * - Empty folders under `moved-aside/`, made for a swap that never moved anything, are removed,
+ *   except one the live log's identity names as its origin: an empty `log/` moves aside as an
+ *   empty folder.
  *
  * Then the live log:
  *

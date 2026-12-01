@@ -3,12 +3,13 @@ import { join } from 'node:path';
 
 import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { parseListen } from '@handspike/service/listen.js';
-import { EX_NOPERM, FatalError } from '@loomcli/core';
+import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
 import type { serveCommand } from '../commands/serve.js';
 import { agentApp } from '../http/app.js';
+import { RunsAsRootError } from '../serve-rules.js';
 import { readCredentials } from '../state/credentials.js';
 import {
   lockStateFolder,
@@ -19,31 +20,8 @@ import {
 import type { AgentStatePaths, StateLock } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
-import { queryVersion, readUpdateRecord, settleAtStart } from '../state/update-record.js';
+import { settleAtStart } from '../state/update-record.js';
 import type { InstalledVersions } from '../state/update-record.js';
-
-/**
- * The address the Agent listens on when neither `--listen` nor `HANDSPIKE_AGENT_LISTEN` is given:
- * the loopback, one port above the Hub's default, so a Hub and an Agent on one Node do not collide.
- * Serving at the Node's identity (ADR-0033) waits for the Agent to check the Hub's credential.
- */
-export const defaultListen = '127.0.0.1:7421';
-
-/**
- * `serve`, or `service install` on Linux, was started as root. The Agent runs as the account it
- * manages, never as root (ADR-0033).
- */
-export class RunsAsRootError extends FatalError {
-  static override readonly code = 'runs-as-root';
-  static override readonly exitCode = EX_NOPERM;
-
-  constructor() {
-    super(
-      'The Agent never runs as root. Run handspike-agent as the account it manages, which also installs its service to run as that account.',
-    );
-    this.name = 'RunsAsRootError';
-  }
-}
 
 /**
  * Serves the Agent until the run's signal aborts, in the Hub's shape (`apps/hub/src/actions/serve.ts`),
@@ -63,11 +41,11 @@ export class RunsAsRootError extends FatalError {
  * 6. Removes leftover temporary files with `removeLeftovers`.
  * 7. Reads the credential store, so an unreadable store stops the start before the log is opened or
  *    anything is moved aside.
- * 8. Asks the installed Agent binary and the installed CLI for their versions, each within
- *    `versionQueryTimeoutMs`, killing one that passes it, and settles the update record with
- *    `settleAtStart`, which gives the
- *    completed attempts every report names. When it completed one now, the Agent reports promptly
- *    (ADR-0041).
+ * 8. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
+ *    gives the completed attempts every report names. It asks no installed binary its version yet:
+ *    where the Agent finds the installed CLI is settled with the update call (HSPK-67), and until
+ *    then the CLI states no version, so every expected attempt is discarded, never completed.
+ *    Asking the Agent binary could not change that, so it is not asked either.
  * 9. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
  *    and start a new one with a new log identity.
  * 10. Picks a new instance identity for this process.
@@ -97,11 +75,13 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   let log: LocalLog | undefined;
   try {
     readCredentials(paths.credentials);
-    settleAtStart(paths, await installedVersions(host, paths), platform);
+    // Its result, the completed attempts and whether one completed now, is for the reports, which
+    // are not built yet (HSPK-37).
+    settleAtStart(paths, installedVersions, platform);
     const now = new Date().toISOString();
     log = openLocalLog({ now, paths, platform });
     const instance = newInstanceIdentity();
-    const app = agentApp({ instance, readiness: log.readiness, version: Package.version });
+    const app = agentApp({ readiness: log.readiness, version: Package.version });
     const server = Bun.serve({
       fetch: app.fetch,
       hostname,
@@ -186,17 +166,11 @@ export async function takeStateFolder({
   return { lock, paths };
 }
 
-// The versions `settleAtStart` compares. The installed binaries are asked only when an attempt is
-// expected, since only then are their versions read. Where the Agent finds its installed CLI is
-// settled with the update call's implementation (ADR-0041), so until then the CLI states no
-// version and an expected attempt is discarded.
-async function installedVersions(host: Host, paths: AgentStatePaths): Promise<InstalledVersions> {
-  const running = Package.version;
-  if (readUpdateRecord(paths.update).expected === undefined) {
-    return { cli: undefined, installedAgent: undefined, running };
-  }
-  const [program, ...words] = host.program;
-  const installedAgent =
-    program === undefined ? undefined : await queryVersion(host, [program, ...words]);
-  return { cli: undefined, installedAgent, running };
-}
+// The versions `settleAtStart` compares. Where the Agent finds its installed CLI is settled with
+// the update call (HSPK-67); until then the CLI states no version, so every expected attempt is
+// discarded, and the installed Agent binary is not asked either, since its answer changes nothing.
+const installedVersions: InstalledVersions = {
+  cli: undefined,
+  installedAgent: undefined,
+  running: Package.version,
+};

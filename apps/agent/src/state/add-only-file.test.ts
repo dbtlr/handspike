@@ -10,10 +10,26 @@ import {
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import { AddOnlyFileUnreadableError, readAddOnlyFile, writeAddOnlyFile } from './add-only-file.js';
 import type { AddOnlyObject } from './add-only-file.js';
+
+// A path whose `chmod` answers EPERM, as for a file another account owns, which a test cannot make.
+const refusedChmod = vi.hoisted(() => ({ path: '' }));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<{ readonly chmodSync: typeof chmodSync }>();
+  return {
+    ...fs,
+    chmodSync: (...args: Parameters<typeof fs.chmodSync>) => {
+      if (args[0] === refusedChmod.path) {
+        throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+      }
+      fs.chmodSync(...args);
+    },
+  };
+});
 
 const remedy = 'Restore it.';
 let scratch = '';
@@ -25,6 +41,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  refusedChmod.path = '';
   chmodSync(scratch, 0o700);
   rmSync(scratch, { recursive: true });
 });
@@ -56,6 +73,8 @@ test.each([
   ['not JSON', '{"a":'],
   ['an empty file', ''],
   ['an array', '[1]'],
+  ['an empty array', '[]'],
+  ['negative zero', '{"a":-0}'],
   ['null', 'null'],
   ['a key outside the grammar', '{"Upper":1}'],
   ['a nested key outside the grammar', '{"a":{"b-c":1}}'],
@@ -86,6 +105,14 @@ test('reading sets the file to mode 0600', () => {
   chmodSync(path, 0o644);
   readAddOnlyFile(path, remedy);
   expect(statSync(path).mode & 0o777).toBe(0o600);
+});
+
+test('a file another account owns keeps its mode and is read when the Agent may read it', () => {
+  writeFileSync(path, '{"a":1}', { mode: 0o644 });
+  chmodSync(path, 0o644);
+  refusedChmod.path = path;
+  expect(readAddOnlyFile(path, remedy)).toEqual({ a: 1 });
+  expect(statSync(path).mode & 0o777).toBe(0o644);
 });
 
 test('a write with a key outside the grammar throws TypeError and writes nothing', () => {

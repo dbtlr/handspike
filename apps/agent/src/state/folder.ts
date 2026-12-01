@@ -25,6 +25,7 @@ import {
 } from '../service.js';
 import type { UnitKind } from '../service.js';
 import { syncFolder, temporarySuffix } from './durable.js';
+import { errorCode, occupied } from './file-system.js';
 
 // The Agent's state folder and the files in it. It holds two kinds of state that age differently
 // (ADR-0040):
@@ -49,15 +50,22 @@ import { syncFolder, temporarySuffix } from './durable.js';
 //
 // The folder when `--state` is not given is `defaultAgentStateFolder(env)` of `../service.js`, which
 // throws `NoStateFolderError` of `@handspike/service/state-folder.js` when neither `XDG_STATE_HOME`
-// nor `HOME` is usable. An installed unit always names its folder in `HANDSPIKE_AGENT_STATE`; each
-// installer pins the same `state/` folder by default (the LaunchDaemon from the account's home), so
-// the layout below holds for an installed Agent too:
+// nor `HOME` is usable. An installed unit always names its folder in `HANDSPIKE_AGENT_STATE`. A Loom
+// unit pins `defaultAgentStateFolder` of the installer's environment by default, so the layout below
+// holds for it too. The LaunchDaemon's default ignores `XDG_STATE_HOME`, since root's environment
+// is not the account's: it pins `<home>/.local/state/handspike-agent/state`, from the home in the
+// account's record, which differs from the account's own default when the account sets
+// `XDG_STATE_HOME`.
 //
 //   <state home>/                   XDG_STATE_HOME, else <home>/.local/state
 //     handspike-agent/              the Agent's application folder, shared with Loom
 //       installation/service.json   Loom's install record, on Linux only
 //       state/                      the state folder, the Agent's own, mode 0700
-//     handspike-agent.log           a Loom unit's console output (`serviceOutput`)
+//
+//   <home>/.local/state/
+//     handspike-agent.log           a Loom unit's console output (`serviceOutput`), always here,
+//                                   so beside the application folder only when XDG_STATE_HOME
+//                                   is unset
 //
 // The state folder is a folder of its own below the application folder, never the application
 // folder itself. On Linux, Loom resolves its install record to
@@ -227,24 +235,6 @@ export function judgeAncestor(
     return writable ? 'close' : 'pass';
   }
   return 'refuse';
-}
-
-// The code of a Node.js system error, such as `EEXIST`, or `undefined` for any other value.
-function errorCode(error: unknown): unknown {
-  return error instanceof Error && 'code' in error ? error.code : undefined;
-}
-
-// Whether anything, a dangling link included, sits at `path`.
-function occupied(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') {
-      return false;
-    }
-    throw error;
-  }
 }
 
 // Makes `path` at mode 0700, unless something is already there. Gives whether it made it.

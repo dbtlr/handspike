@@ -1,4 +1,4 @@
-import { expect, test } from 'vite-plus/test';
+import { expect, test, vi } from 'vite-plus/test';
 
 import { probeHealth } from './health-probe.js';
 
@@ -44,6 +44,19 @@ test('an unavailable program is reported with its cause', async () => {
   ).toBe('unavailable, hub 0.5.2: The database is behind.');
 });
 
+test('control characters in the version and the cause are escaped, so no answer adds a line', async () => {
+  expect(
+    await answerFrom(
+      { cause: 'Bad.\r\n  health   ok', program: 'agent', status: 'unavailable', version: '1\n2' },
+      'agent',
+      503,
+    ),
+  ).toBe(String.raw`unavailable, agent 1\u000a2: Bad.\u000d\u000a  health   ok`);
+  expect(await answerFrom({ program: 'agent', status: 'ok', version: '1\r2' }, 'agent')).toBe(
+    String.raw`ok, agent 1\u000d2`,
+  );
+});
+
 test('another program at the address is named, not taken for the expected one', async () => {
   expect(await answerFrom({ program: 'agent', status: 'ok', version: '0.5.2' }, 'hub')).toBe(
     'not the Hub: an agent answered at that address',
@@ -87,4 +100,40 @@ test('a wildcard address is asked at its loopback, and a bad address is no answe
     signal: new AbortController().signal,
   });
   expect(bad?.value).toMatch(/^no answer: .*not host:port/);
+});
+
+test('a program that does not answer within 3 seconds is no answer', async () => {
+  const server = Bun.serve({
+    fetch: async () => Promise.withResolvers<Response>().promise,
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  try {
+    const started = Date.now();
+    const [row] = await probeHealth({
+      listen: `127.0.0.1:${server.port}`,
+      program: 'hub',
+      signal: new AbortController().signal,
+    });
+    expect(row?.value).toMatch(/^no answer: /);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
+  } finally {
+    await server.stop(true);
+  }
+}, 10_000);
+
+test('each wildcard address is asked at its own loopback', async () => {
+  const asked = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('refused'));
+  try {
+    await Promise.all(
+      ['0.0.0.0:7421', '[::]:7421'].map(async (listen) =>
+        probeHealth({ listen, program: 'agent', signal: new AbortController().signal }),
+      ),
+    );
+    expect(
+      asked.mock.calls.map(([url]) => (typeof url === 'string' ? url : 'not a string')),
+    ).toEqual(['http://127.0.0.1:7421/api/v1/health', 'http://[::1]:7421/api/v1/health']);
+  } finally {
+    asked.mockRestore();
+  }
 });

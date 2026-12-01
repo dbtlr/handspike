@@ -3,10 +3,10 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { migrate, userVersion } from '@handspike/service/migrations.js';
+import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { migrations } from './migrations.js';
-import { makeScratchDirectory } from './scratch-directory.js';
 
 let directory = '';
 let database: Database;

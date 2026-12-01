@@ -1,6 +1,7 @@
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import type { HealthAnswer } from '@handspike/api/health.js';
 import { healthPath } from '@handspike/api/paths.js';
+import { escapeControlCharacters } from '@loomcli/core';
 import type { ServiceDetail } from '@loomcli/plugins/service';
 
 import { parseListen } from './listen.js';
@@ -20,6 +21,8 @@ const displayName = (program: HealthAnswer['program']): string =>
 /**
  * Asks the program at `listen` for its health, and reports the answer as a `health` row. It says
  * so when a program other than `program` answers there, and gives the reason when nothing does.
+ * The answer's `version` and `cause` are escaped with `escapeControlCharacters`, so whatever
+ * answers there cannot add a line to the status it is shown in.
  */
 export async function probeHealth({
   listen,
@@ -46,13 +49,14 @@ export async function probeHealth({
         },
       ];
     }
+    const version = escapeControlCharacters(answer.version);
     return [
       {
         name,
         value:
           answer.status === 'ok'
-            ? `ok, ${program} ${answer.version}`
-            : `unavailable, ${program} ${answer.version}: ${answer.cause}`,
+            ? `ok, ${program} ${version}`
+            : `unavailable, ${program} ${version}: ${escapeControlCharacters(answer.cause)}`,
       },
     ];
   } catch (error) {

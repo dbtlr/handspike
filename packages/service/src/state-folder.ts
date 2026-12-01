@@ -2,14 +2,17 @@ import { isAbsolute, join } from 'node:path';
 
 import { EX_CONFIG, FatalError } from '@loomcli/core';
 
-/** Neither `XDG_STATE_HOME` nor `HOME` names a folder to keep a program's state in. */
+/**
+ * Neither `XDG_STATE_HOME` nor `HOME` names a folder to keep a program's state in. The message
+ * names `option`, the command-line option that names the state's place instead, such as `--state`.
+ */
 export class NoStateFolderError extends FatalError {
   static override readonly code = 'no-state-folder';
   static override readonly exitCode = EX_CONFIG;
 
-  constructor() {
+  constructor(option: string) {
     super(
-      'No folder to keep state in: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them, or name the state location on the command line.',
+      `No folder to keep state in: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them, or pass ${option}.`,
     );
     this.name = 'NoStateFolderError';
   }
@@ -19,20 +22,28 @@ const usable = (value: string | undefined): value is string =>
   value !== undefined && value !== '' && isAbsolute(value);
 
 /**
- * The folder a program keeps its state in when none is given: `folderName` under `XDG_STATE_HOME`,
+ * The folder a program keeps its state in when none is given: `folder` under `XDG_STATE_HOME`,
  * else under `HOME/.local/state`. A variable that is unset, empty, or not an absolute path is
- * skipped. Throws `NoStateFolderError` when neither is usable.
+ * skipped. Throws `NoStateFolderError`, naming `option`, when neither is usable.
  */
 export function defaultStateFolder(
   env: Readonly<Record<string, string | undefined>>,
-  folderName: string,
+  {
+    folder,
+    option,
+  }: {
+    /** The program's folder name, such as `handspike-hub`. */
+    readonly folder: string;
+    /** The option that names the state's place instead, for the error, such as `--database`. */
+    readonly option: string;
+  },
 ): string {
   const { HOME: home, XDG_STATE_HOME: state } = env;
   if (usable(state)) {
-    return join(state, folderName);
+    return join(state, folder);
   }
   if (usable(home)) {
-    return join(home, '.local', 'state', folderName);
+    return join(home, '.local', 'state', folder);
   }
-  throw new NoStateFolderError();
+  throw new NoStateFolderError(option);
 }

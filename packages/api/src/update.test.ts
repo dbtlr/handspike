@@ -156,7 +156,15 @@ describe('the answer', () => {
       'an accepted answer staging an unknown binary',
       { attempt, instance, outcome: 'accepted', staged: ['hub'], version: '0.6.0' },
     ],
+    [
+      'an accepted answer whose version is not semantic',
+      { attempt, instance, outcome: 'accepted', staged: ['agent'], version: '0.6' },
+    ],
     ['an answer without its instance', { attempt, outcome: 'current', version: '0.6.0' }],
+    [
+      'a refusal whose instance is not an instance identity',
+      { detail: 'x', instance: 'x', outcome: 'refused', reason: 'malformed' },
+    ],
     ['an unknown outcome', { attempt, instance, outcome: 'queued', version: '0.6.0' }],
     ['a refusal without a reason', { detail: 'x', instance, outcome: 'refused' }],
   ])('refuses %s', (_name, value) => {

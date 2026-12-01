@@ -14,7 +14,7 @@ import {
 import type { ChildExit, Host } from '@loomcli/core';
 import type { ServiceDetail } from '@loomcli/plugins/service';
 
-import { defaultListen } from '../actions/serve.js';
+import { defaultListen } from '../serve-rules.js';
 import {
   defaultAgentStateFolder,
   installedUnitVariables,
@@ -25,6 +25,7 @@ import {
   serviceLabel,
 } from '../service.js';
 import type { UnitVariable } from '../service.js';
+import { errorCode } from '../state/file-system.js';
 import {
   daemonLogFolder,
   daemonPlist,
@@ -209,11 +210,14 @@ export class RootWithoutDaemonError extends FatalError {
 
 /**
  * `service install` ran from a build that is not distributed, so the job it installs would outlive
- * the build. The wording is Loom's own `serviceFromBuild`, which Loom's service install gives
- * (`requireDistributed` in `@loomcli/plugins`' service plugin).
+ * the build. The message copies the wording of Loom's own `serviceFromBuild`, which Loom's service
+ * install gives (`requireDistributed` in `@loomcli/plugins`' service plugin), because Loom does not
+ * export that message or its check. The copy goes once Loom's service plugin offers a LaunchDaemon
+ * backend, which the Agent has asked Loom for.
  */
 export class DaemonFromBuildError extends FatalError {
   static override readonly code = 'daemon-from-build';
+  static override readonly exitCode = EX_USAGE;
 
   constructor(name: string, build: string) {
     const shown = escapeControlCharacters(name);
@@ -264,15 +268,26 @@ export class UnitStateNotAbsoluteError extends FatalError {
 }
 
 /**
- * The account's record: its user ID, primary group, and home from `dscl . -read /Users/<name>
- * UniqueID PrimaryGroupID NFSHomeDirectory`. Throws `UnknownAccountError` when it has none, or one
- * of them is missing, given twice, or malformed, and `DaemonAccountMissingError` for root, user ID 0.
+ * The account's record: its canonical name, user ID, primary group, and home from `dscl . -read
+ * /Users/<name> RecordName UniqueID PrimaryGroupID NFSHomeDirectory`. `name` may be any of the
+ * record's names, such as an alias; the canonical name is the first value of `RecordName`, and the
+ * account is named by it from then on. Throws `UnknownAccountError` when it has no record, no
+ * `RecordName`, or a user ID, primary group, or home that is missing, given twice, or malformed,
+ * and `DaemonAccountMissingError` for root, user ID 0.
  */
 export async function lookUpAccount(run: DaemonRun, name: string): Promise<Account> {
   if (!accountName.test(name)) {
     throw new UnknownAccountError(name);
   }
-  const args = ['.', '-read', `/Users/${name}`, 'UniqueID', 'PrimaryGroupID', 'NFSHomeDirectory'];
+  const args = [
+    '.',
+    '-read',
+    `/Users/${name}`,
+    'RecordName',
+    'UniqueID',
+    'PrimaryGroupID',
+    'NFSHomeDirectory',
+  ];
   const exit = await call(run, 'dscl', args);
   if (exit.kind !== 'exited') {
     throw new DaemonCallError(['dscl', ...args].join(' '), exit);
@@ -281,10 +296,12 @@ export async function lookUpAccount(run: DaemonRun, name: string): Promise<Accou
     throw new UnknownAccountError(name);
   }
   const record = dsclRecord(exit.stdout.text);
+  const [canonical] = record.get('RecordName') ?? [];
   const uid = idOf(record.get('UniqueID'));
   const gid = idOf(record.get('PrimaryGroupID'));
   const [home, ...moreHomes] = record.get('NFSHomeDirectory') ?? [];
   if (
+    canonical === undefined ||
     uid === undefined ||
     gid === undefined ||
     home === undefined ||
@@ -296,7 +313,7 @@ export async function lookUpAccount(run: DaemonRun, name: string): Promise<Accou
   if (uid === 0) {
     throw new DaemonAccountMissingError();
   }
-  return { gid, home, name, uid };
+  return { gid, home, name: canonical, uid };
 }
 
 // The one numeric ID an attribute holds, or `undefined` when it holds none, several, or another value.
@@ -309,7 +326,8 @@ function idOf(values: readonly string[] | undefined): number | undefined {
 const accountName = /^[A-Za-z_][\w.-]*$/u;
 
 // The attributes `dscl . -read` prints: `Name: value value`, or `Name:` with each value on its own
-// line after it, indented by a space, when a value holds a space.
+// line after it, indented by a space, when a value holds a space. An attribute printed twice keeps
+// the values of both, so a repeated ID reads as two values, not as the last one.
 function dsclRecord(text: string): Map<string, string[]> {
   const record = new Map<string, string[]>();
   let values: string[] | undefined;
@@ -323,7 +341,8 @@ function dsclRecord(text: string): Map<string, string[]> {
       values = undefined;
       continue;
     }
-    values = attribute.inline === undefined ? [] : attribute.inline.split(' ');
+    values = record.get(attribute.name) ?? [];
+    values.push(...(attribute.inline === undefined ? [] : attribute.inline.split(' ')));
     record.set(attribute.name, values);
   }
   return record;
@@ -437,14 +456,16 @@ export type DaemonInstallRequest = {
  * Resolves the job's values, checking everything before anything is touched, so a bad flag leaves
  * the working job as it was:
  *
- * 1. `--account`, through `lookUpAccount`.
+ * 1. `--account`, through `lookUpAccount`. The job's `UserName`, `USER`, and `LOGNAME`, and its
+ *    log file, are named by the canonical name it gives, even when `--account` is an alias.
  * 2. `--unit-listen`, through `parseUnitListen`, which throws for a bad address or port 0;
  *    `--unit-state` must be absolute, else `UnitStateNotAbsoluteError`.
  * 3. The installed job's file, when there is one, through `installedUnitVariables` and its
  *    `UserName`; a file it cannot read throws `InstalledUnitUnreadableError`, naming the file.
  *
  * `HANDSPIKE_AGENT_STATE` is `--unit-state`; else the installed job's, but only when that job runs
- * as the same account, since another account's folder is not this one's; else
+ * as the same account, by user ID, whatever name its `UserName` spells it with, since another
+ * account's folder is not this one's; else
  * `defaultAgentStateFolder` of `../service.js` for the home in the account's record,
  * `<home>/.local/state/handspike-agent/state`. `HANDSPIKE_AGENT_LISTEN` is
  * `--unit-listen`; else the installed job's; else `defaultListen`, and the chosen value is checked
@@ -466,7 +487,8 @@ export async function resolveDaemonValues(
     throw new UnitStateNotAbsoluteError(request.unitState);
   }
   const installed = await installedJob(run, request.label);
-  const sameAccount = installed?.account === account.name;
+  const sameAccount =
+    installed !== undefined && (await sameAccountAs(run, account, installed.account));
   const state =
     request.unitState ??
     (sameAccount ? installed.variables.HANDSPIKE_AGENT_STATE : undefined) ??
@@ -488,6 +510,22 @@ export async function resolveDaemonValues(
   };
 }
 
+// Whether `name`, which may be another spelling, such as an alias, is `account`, by user ID. A name
+// with no record, or root's, is not.
+async function sameAccountAs(run: DaemonRun, account: Account, name: string): Promise<boolean> {
+  if (name === account.name) {
+    return true;
+  }
+  try {
+    return (await lookUpAccount(run, name)).uid === account.uid;
+  } catch (error) {
+    if (error instanceof UnknownAccountError || error instanceof DaemonAccountMissingError) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 /** What the installed job's file pins, and the account it runs as. */
 type InstalledJob = {
   readonly variables: Readonly<Record<UnitVariable, string>>;
@@ -502,7 +540,7 @@ async function installedJob(run: DaemonRun, label: string): Promise<InstalledJob
   try {
     text = await readFile(path, 'utf8');
   } catch (error) {
-    if (isMissing(error)) {
+    if (errorCode(error) === 'ENOENT') {
       return undefined;
     }
     throw new InstalledUnitUnreadableError(path);
@@ -519,10 +557,6 @@ function userNameOf(text: string): string | undefined {
   const plist = readPlist(text);
   const name = plist instanceof Map ? plist.get('UserName') : undefined;
   return typeof name === 'string' ? name : undefined;
-}
-
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
 /**
@@ -577,7 +611,7 @@ async function prepareLogFolder({ logFolder, owner }: DaemonLayout): Promise<voi
   try {
     await mkdir(logFolder, { mode: 0o755 });
   } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+    if (errorCode(error) !== 'EEXIST') {
       throw error;
     }
   }
@@ -585,7 +619,7 @@ async function prepareLogFolder({ logFolder, owner }: DaemonLayout): Promise<voi
     logFolder,
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
   ).catch((error: unknown) => {
-    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    const code = errorCode(error);
     throw code === 'ELOOP' || code === 'ENOTDIR' ? new DaemonLogFolderError(logFolder) : error;
   });
   try {
@@ -612,7 +646,7 @@ async function prepareLogFile(path: string, account: Account): Promise<void> {
       0o600,
     );
   } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+    if (errorCode(error) !== 'EEXIST') {
       throw error;
     }
     const stats = await lstat(path);

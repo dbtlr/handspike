@@ -2,14 +2,14 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 
 import { healthAnswerSchema } from '@handspike/api/health.js';
-import { apiPrefix, healthPath } from '@handspike/api/paths.js';
+import { apiPrefix, healthPath, updatePath } from '@handspike/api/paths.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { agent } from '../application.js';
-import { agentStatePaths } from '../state/folder.js';
+import { agentStatePaths, lockStateFolder } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
 import { readUpdateRecord } from '../state/update-record.js';
 
@@ -152,7 +152,7 @@ test('an unreadable credential store stops the start before the log is opened', 
   expect(existsSync(join(state, 'log'))).toBe(false);
 });
 
-test('serve settles the update record and clears staged binaries at start', async () => {
+test('serve discards an expected attempt and clears staged binaries at start, asking no binary its version', async () => {
   const paths = agentStatePaths(state);
   mkdirSync(join(paths.staged, 'attempt'), { mode: 0o700, recursive: true });
   writeFileSync(join(paths.staged, 'attempt', 'agent'), 'binary');
@@ -169,15 +169,31 @@ test('serve settles the update record and clears staged binaries at start', asyn
     programs: {
       '/opt/handspike-agent': ({ args }) => {
         asked.push([...args]);
-        return { stdout: 'handspike-agent v0.0.0\n' };
+        return { stdout: 'handspike-agent v99.0.0\n' };
       },
     },
   });
-  expect(asked).toEqual([['--version']]);
+  // The installed CLI's version cannot be read yet, so asking the Agent binary buys nothing.
+  expect(asked).toEqual([]);
   expect(readdirSync(paths.staged)).toEqual([]);
   expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
   mock.signals.raise('SIGTERM');
   await running;
+});
+
+test('serve closes the log when it stops, so no write-ahead log file is left', async () => {
+  const { mock, running } = await startServe();
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  expect(readdirSync(agentStatePaths(state).logFolder)).toEqual(['agent.db']);
+});
+
+test('serve releases the lock when it cannot remove a leftover temporary file', async () => {
+  const paths = agentStatePaths(state);
+  mkdirSync(join(paths.folder, 'credentials.json.tmp-0123'), { mode: 0o700, recursive: true });
+  const mock = serveProcess();
+  expect(await agent.run({ process: mock })).not.toBe(0);
+  lockStateFolder(paths).release();
 });
 
 test('serve says where an old log it moved aside went', async () => {
@@ -188,4 +204,60 @@ test('serve says where an old log it moved aside went', async () => {
   expect(mock.stderr.text).toContain(paths.movedAside);
   mock.signals.raise('SIGTERM');
   await running;
+});
+
+// Opens a connection to the port and writes `text` on it, as raw HTTP. Gives the first line of the
+// answer, once one comes, and when the connection closes.
+async function rawConnection(port: number, text: string) {
+  let answer = '';
+  const { promise: firstLine, resolve: answered } = Promise.withResolvers<string>();
+  const { promise: closed, resolve: close } = Promise.withResolvers<'closed'>();
+  await Bun.connect({
+    hostname: '127.0.0.1',
+    port,
+    socket: {
+      close: () => {
+        answered(answer.split('\r\n')[0] ?? '');
+        close('closed');
+      },
+      data: (_socket, data) => {
+        answer += data.toString();
+        if (answer.includes('\r\n')) {
+          answered(answer.split('\r\n')[0] ?? '');
+        }
+      },
+      open: (socket) => {
+        socket.write(text);
+      },
+    },
+  });
+  return { closed, firstLine };
+}
+
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | 'timed out'> {
+  const timeout = async () => {
+    await Bun.sleep(ms);
+    return 'timed out' as const;
+  };
+  return Promise.race([promise, timeout()]);
+}
+
+test('serve takes a body larger than Bun’s default limit, which the update call bounds itself', async () => {
+  const { mock, port, running } = await startServe();
+  const { firstLine } = await rawConnection(
+    port,
+    `POST ${updatePath} HTTP/1.1\r\nHost: agent\r\nContent-Length: 200000000\r\n\r\n`,
+  );
+  expect(await firstLine).toBe('HTTP/1.1 426 Upgrade Required');
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test('stopping closes a connection with a request still arriving, rather than wait for it', async () => {
+  const { mock, port, running } = await startServe();
+  const { closed } = await rawConnection(port, `GET ${healthPath} HTTP/1.1\r\nHost: agent\r\n`);
+  await Bun.sleep(50);
+  mock.signals.raise('SIGTERM');
+  expect(await within(running, 1000)).toBe(143);
+  expect(await within(closed, 1000)).toBe('closed');
 });

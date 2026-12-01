@@ -43,6 +43,10 @@ afterEach(() => {
   rmSync(scratch, { recursive: true });
 });
 
+test('the record keeps the 8 most recent completed attempts, as ADR-0041 fixes', () => {
+  expect(completedAttemptsKept).toBe(8);
+});
+
 test('a missing record reads as no expected attempt and none completed', () => {
   expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
 });

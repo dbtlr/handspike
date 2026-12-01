@@ -1,4 +1,3 @@
-import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { InvalidListenError } from '@handspike/service/listen.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import type { ServiceState } from '@loomcli/plugins/service';
@@ -159,6 +158,15 @@ describe('installedUnitVariables', () => {
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7500',
       HANDSPIKE_AGENT_STATE: '/srv/a "b"\\c%d\ne\tf',
     });
+  });
+
+  test('takes a later Environment line for a name over an earlier one, as systemd does', () => {
+    const text = systemdUnit([
+      'Environment="HANDSPIKE_AGENT_LISTEN=127.0.0.1:7500"',
+      'Environment="HANDSPIKE_AGENT_STATE=/srv/early"',
+      'Environment="HANDSPIKE_AGENT_STATE=/srv/late"',
+    ]);
+    expect(installedUnitVariables(text, 'systemd')?.HANDSPIKE_AGENT_STATE).toBe('/srv/late');
   });
 
   test('reads both variables from a launchd property list, Loom’s and the daemon’s', () => {
@@ -340,11 +348,7 @@ describe('serviceEnvironment', () => {
 describe('probeService', () => {
   test('asks the Agent’s health at the address the installed unit sets, not the caller’s', async () => {
     const server = Bun.serve({
-      fetch: agentApp({
-        instance: newInstanceIdentity(),
-        readiness: () => undefined,
-        version: '0.5.2',
-      }).fetch,
+      fetch: agentApp({ readiness: () => undefined, version: '0.5.2' }).fetch,
       hostname: '127.0.0.1',
       port: 0,
     });

@@ -4,8 +4,8 @@ import { join } from 'node:path';
 const scratchRoot = join(import.meta.dirname, '..', '.scratch');
 
 /**
- * Makes a new folder under the package's own gitignored `.scratch/` for a test's databases.
- * The test removes it when it ends.
+ * For tests only: makes a new folder for a test's files under `packages/service/.scratch/`, which
+ * is gitignored, whichever package's test calls it. The test removes it when it ends.
  */
 export function makeScratchDirectory(): string {
   mkdirSync(scratchRoot, { recursive: true });
