@@ -28,7 +28,11 @@ export type Party = {
  * `parseParty` reads, so no program can send a header its peers refuse as malformed.
  */
 export function formatParty(party: Party): string {
-  throw new Error(`not implemented: ${party.program}`);
+  const value = `${party.program}/${party.version}`;
+  if (parseParty(value) === undefined) {
+    throw new Error(`Not a version header value: ${JSON.stringify(value)}.`);
+  }
+  return value;
 }
 
 /**
@@ -37,7 +41,30 @@ export function formatParty(party: Party): string {
  * else, the empty string included.
  */
 export function parseParty(value: string): Party | undefined {
-  throw new Error(`not implemented: ${value}`);
+  const slash = value.indexOf('/');
+  if (slash === -1) {
+    return undefined;
+  }
+  const program = value.slice(0, slash);
+  const version = value.slice(slash + 1);
+  if (!isProgram(program) || !isSemanticVersion(version)) {
+    return undefined;
+  }
+  return { program, version };
+}
+
+// Semantic versioning's grammar, build metadata excluded: no leading zeros in a number or in a
+// numeric prerelease identifier. `$` without the `m` flag matches only the end of the text, so a
+// trailing newline does not pass.
+const semanticVersion =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/;
+
+function isSemanticVersion(text: string): boolean {
+  return semanticVersion.test(text);
+}
+
+function isProgram(text: string): text is Program {
+  return (programs as readonly string[]).includes(text);
 }
 
 /** The versions a receiver accepts, both ends included, by semantic versioning's order. */
@@ -53,12 +80,25 @@ export type AcceptedRange = {
  * Hub's version, prerelease included, is always accepted.
  */
 export function hubWindow(hubVersion: string): AcceptedRange {
-  throw new Error(`not implemented: ${hubVersion}`);
+  const match = semanticVersion.exec(hubVersion);
+  if (match === null) {
+    throw new Error(
+      `Not a semantic version without build metadata: ${JSON.stringify(hubVersion)}.`,
+    );
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const floor = `${major}.${Math.max(minor - 2, 0)}.0`;
+  return { from: Bun.semver.order(floor, hubVersion) > 0 ? hubVersion : floor, to: hubVersion };
 }
 
 /** Whether a version falls inside a range, prerelease order included. */
 export function isAccepted(range: AcceptedRange, version: string): boolean {
-  throw new Error(`not implemented: ${range.from} ${version}`);
+  return (
+    isSemanticVersion(version) &&
+    Bun.semver.order(range.from, version) <= 0 &&
+    Bun.semver.order(version, range.to) <= 0
+  );
 }
 
 /**
@@ -100,7 +140,11 @@ export type VersionPolicy = {
 
 /** The Hub's policy for every path but health: the CLI and the Agent, inside `hubWindow`. */
 export function hubPolicy(hubVersion: string): VersionPolicy {
-  throw new Error(`not implemented: ${hubVersion}`);
+  return {
+    accepted: hubWindow(hubVersion),
+    callers: ['cli', 'agent'],
+    receiver: { program: 'hub', version: hubVersion },
+  };
 }
 
 export type VersionDecision =
@@ -122,5 +166,59 @@ export type VersionDecision =
  * process is newer than the Hub while the CLI installed on the Node is not.
  */
 export function decideVersion(header: string | undefined, policy: VersionPolicy): VersionDecision {
-  throw new Error(`not implemented: ${header} ${policy.receiver.program}`);
+  const refuse = (remedy: string): VersionDecision => ({
+    accepted: false,
+    answer: {
+      accepted: policy.accepted === 'any' ? { from: '*', to: '*' } : policy.accepted,
+      code: 'version_unsupported',
+      receiver: formatParty(policy.receiver),
+      remedy,
+      sender: header ?? null,
+    },
+  });
+
+  const sender = header === undefined ? undefined : parseParty(header);
+  if (sender === undefined) {
+    return refuse(
+      'Send the Handspike-Version header with the value <program>/<version>, such as cli/0.6.0.',
+    );
+  }
+  if (!policy.callers.includes(sender.program)) {
+    return refuse(
+      endSentence(
+        sender,
+        `The ${policy.receiver.program} serves only ${joinWords(policy.callers)}, so send the header as one of their versions`,
+      ),
+    );
+  }
+  if (policy.accepted === 'any' || isAccepted(policy.accepted, sender.version)) {
+    return { accepted: true, sender };
+  }
+  return refuse(outsideRemedy(sender, policy, policy.accepted));
+}
+
+function joinWords(words: readonly string[]): string {
+  return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
+}
+
+// The one sentence for a caller outside the range.
+function outsideRemedy(sender: Party, policy: VersionPolicy, range: AcceptedRange): string {
+  const receiver = policy.receiver;
+  const tooOld = Bun.semver.order(sender.version, range.from) < 0;
+  return endSentence(
+    sender,
+    tooOld
+      ? `Bring the ${sender.program} to version ${receiver.version}, the ${receiver.program}'s version`
+      : `Update the ${receiver.program} to version ${sender.version} or later, or bring the ${sender.program} to version ${receiver.version}, the ${receiver.program}'s version`,
+  );
+}
+
+// Ends a remedy. The restart clause is for the CLI alone: a process of the CLI that runs on can
+// send a version other than the one installed.
+function endSentence(sender: Party, clause: string): string {
+  const restart =
+    sender.program === 'cli'
+      ? ', and start again any process of the CLI started before its binary was replaced, such as one serving MCP, since it keeps sending its old version'
+      : '';
+  return `${clause}${restart}.`;
 }
