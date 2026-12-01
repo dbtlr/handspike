@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { once } from 'node:events';
-import { rmSync, existsSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 
@@ -81,6 +81,17 @@ test('serve puts the database under HOME, listens, and stops when told to', asyn
   expect(health.status).toBe(200);
   expect((await fetch(`http://127.0.0.1:${port}/api/v1/other`)).status).toBe(426);
 
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+});
+
+test('serve makes its default folder its own alone, even when service install made it first', async () => {
+  const folder = join(home, '.local', 'state', 'handspike-hub');
+  mkdirSync(folder, { mode: 0o755, recursive: true });
+  const mock = mockProcess({ argv: ['serve', '--listen', '127.0.0.1:0'], env: { HOME: home } });
+  const running = hub.run({ process: mock });
+  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  expect(statSync(folder).mode & 0o777).toBe(0o700);
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
 });

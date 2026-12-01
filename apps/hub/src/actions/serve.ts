@@ -1,5 +1,6 @@
 import { once } from 'node:events';
-import { isAbsolute, join, resolve } from 'node:path';
+import { chmod } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
@@ -93,6 +94,11 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       ? defaultDatabasePath(host.env)
       : resolve(host.cwd, options.database);
   const database = openDatabase(databasePath);
+  if (options.database === undefined) {
+    // The default folder is the Hub's own, but `service install` creates it first, for its log,
+    // under the umask, so the Hub closes it to other accounts here.
+    await chmod(dirname(databasePath), 0o700);
+  }
   try {
     const app = hubApp({
       readiness: () => databaseReadiness(database),
