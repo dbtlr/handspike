@@ -1,5 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
+import { EX_DATAERR, FatalError } from '@loomcli/core';
+
 // The Hub's stores over its database (ADR-0003). Reports, which fill them, are later work; these
 // are the reads and writes that work builds on. Every time is an ISO 8601 instant in UTC with
 // milliseconds, the form `Date.prototype.toISOString` writes; a store refuses any other.
@@ -35,7 +37,8 @@ export type NodeStateStore = {
   /**
    * Records a Node's state when it was observed after the state recorded for it, or none is
    * recorded. A state observed at the recorded instant changes nothing: it is `already-recorded`
-   * when it equals the recorded state, as a retried report does, and `stale` otherwise, since
+   * when it equals the recorded state as a JSON value, whatever the order of an object's keys, as
+   * a retried report does, and `stale` otherwise, since
    * nothing says which of two states observed in one millisecond is newer. A state observed
    * earlier is `stale` and changes nothing.
    *
@@ -81,11 +84,38 @@ export type StateShiftLog = {
   append: (shift: StateShift, recordedAt: string) => AppendOutcome;
   /**
    * A Node's entries in the order the Hub first heard of each log, then by sequence within a log,
-   * so a replay that arrives out of order still lists in the order the Agent recorded it. Logs
-   * first heard in the same millisecond are ordered by their identity.
+   * so a replay that arrives out of order still lists in the order the Agent recorded it. The
+   * order the Hub heard things in is an arrival number the store assigns, not a time, so a Hub
+   * clock that steps back cannot change it.
    */
   list: (node: string) => readonly RecordedStateShift[];
 };
+
+/** A state observed later than the Hub's clock allows; see `allowedClockSkew`. */
+export class ObservedInFutureError extends FatalError {
+  static override readonly code = 'observed-in-future';
+  static override readonly exitCode = EX_DATAERR;
+
+  constructor(node: string, observedAt: string, recordedAt: string) {
+    super(
+      `${node} reported a state observed at ${observedAt}, more than five minutes after the Hub's time ${recordedAt}. Correct the clock of the Node or the Hub.`,
+    );
+    this.name = 'ObservedInFutureError';
+  }
+}
+
+/** A different entry under a key the state-shift log already holds. */
+export class StateShiftConflictError extends FatalError {
+  static override readonly code = 'state-shift-conflict';
+  static override readonly exitCode = EX_DATAERR;
+
+  constructor(node: string, log: string, sequence: number) {
+    super(
+      `${node} sent a different entry for sequence ${sequence} of log ${log}, which the Hub already holds.`,
+    );
+    this.name = 'StateShiftConflictError';
+  }
+}
 
 export function nodeStateStore(database: Database): NodeStateStore {
   throw new Error(`not implemented: ${database.filename}`);

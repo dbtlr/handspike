@@ -116,9 +116,9 @@ export type VersionDecision =
  * `<program>/<version>`. For a program the policy does not name it names the programs the
  * receiver serves. For a caller older than the range it says to bring the caller to the
  * receiver's version. For a caller newer than the range it gives both ways out: update the
- * receiver, or bring the caller to the receiver's version. Every refusal of a CLI adds that a
- * process started before its binary was replaced, such as one serving MCP, keeps sending its old
- * version until it is started again, since after the Hub is put back such a process is newer
+ * receiver, or bring the caller to the receiver's version. Every refusal of a header naming the
+ * CLI adds that a process started before its binary was replaced, such as one serving MCP, keeps
+ * sending its old version until it is started again, since after the Hub is put back such a process is newer
  * than the Hub while the CLI installed on the Node is not.
  */
 export function decideVersion(header: string | undefined, policy: VersionPolicy): VersionDecision {
