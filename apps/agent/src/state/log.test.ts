@@ -461,6 +461,18 @@ test('a crash after the old log moved finishes the swap with the log already bui
   expect(existsSync(paths.nextLogFolder)).toBe(false);
 });
 
+test('a built log.next that cannot be read for now is kept, and the swap finishes once it can be', () => {
+  const built = moveNewerAside();
+  renameSync(paths.logFolder, paths.nextLogFolder);
+  const database = join(paths.nextLogFolder, 'agent.db');
+  chmodSync(database, 0o000);
+  expect(() => open('2026-12-01T00:00:00.000Z')).toThrow();
+  expect(existsSync(database)).toBe(true);
+
+  chmodSync(database, 0o600);
+  expect(open('2026-12-01T00:00:00.000Z').identity.identity).toBe(built);
+});
+
 test('a log.next with no identity and no log beside it was never finished, and is removed', () => {
   mkdirSync(paths.nextLogFolder);
   writeFileSync(join(paths.nextLogFolder, 'agent.db'), '');

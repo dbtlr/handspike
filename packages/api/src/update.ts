@@ -25,8 +25,9 @@ import { semanticVersionSchema } from './version.js';
 // buffers the whole body, so the Agent parses the multipart stream itself and writes each binary
 // to disk as its bytes come. The body is bounded by the manifest: at most `manifestPartLimit` for
 // the manifest, each binary's declared `size` for its part, and `framingAllowance` for the
-// boundaries and part headers together. A binary part longer than its `size` is `hash_mismatch`; a
-// manifest or framing past its limit is `malformed`. A `size` is at most `binarySizeLimit`, so the
+// boundaries and part headers together. A binary part longer than its `size` is `hash_mismatch` when
+// the binary would be staged and `malformed` under `current`; a manifest or framing past its limit
+// is `malformed`. A `size` is at most `binarySizeLimit`, so the
 // body is at most 8 GiB and 128 KiB, inside the transport's cap: the Agent's `Bun.serve` sets
 // `maxRequestBodySize` to `Number.MAX_SAFE_INTEGER` bytes, above Bun's default of 128 MiB, and
 // every path that reads a body enforces its own bound. A binary within the limit is staged while
@@ -143,7 +144,7 @@ export type UpdateManifest = z.infer<typeof updateManifestSchema>;
  *   within the step's bound; the refusal does not fail the step.
  * - `wrong_platform`: the manifest's `target` is not the Agent's own build target, or the Agent was
  *   not built for a release target.
- * - `hash_mismatch`: a binary's bytes do not match its size or SHA-256.
+ * - `hash_mismatch`: a binary that would be staged does not match its size or SHA-256.
  * - `not_at_version`: the manifest omits a binary whose program is not at `version`. The Hub makes
  *   one more call within the same step, carrying every binary.
  * - `staging_failed`: the Agent could not write a binary where it stages it, such as on a full disk.

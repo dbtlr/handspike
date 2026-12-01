@@ -137,3 +137,30 @@ test('each wildcard address is asked at its own loopback', async () => {
     asked.mockRestore();
   }
 });
+
+test('an answer longer than 64 KiB is no answer, read no further', async () => {
+  const server = Bun.serve({
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            // An endless body: the probe must stop reading it.
+            controller.enqueue(new Uint8Array(65_536).fill(32));
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      ),
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  try {
+    const [row] = await probeHealth({
+      listen: `127.0.0.1:${server.port}`,
+      program: 'agent',
+      signal: new AbortController().signal,
+    });
+    expect(row?.value).toMatch(/^no answer: .*64 KiB/u);
+  } finally {
+    await server.stop(true);
+  }
+});

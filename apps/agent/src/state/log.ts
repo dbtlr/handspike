@@ -2,6 +2,7 @@ import { constants as sqliteConstants, Database, SQLiteError } from 'bun:sqlite'
 import {
   chmodSync,
   closeSync,
+  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -178,8 +179,13 @@ function holdsIdentity(database: Database): boolean {
   return table !== null && database.query('SELECT 1 FROM log_identity').get() !== null;
 }
 
-// Whether the database file at `path` opens and holds its log identity row.
+// Whether the database file at `path` opens and holds its log identity row. A missing or corrupt
+// file holds none; any other failure, such as a file the Agent cannot open for now, throws, so a
+// finished replacement is never discarded for a fault that passes.
 function fileHoldsIdentity(path: string): boolean {
+  if (!existsSync(path)) {
+    return false;
+  }
   try {
     const database = connect(path);
     try {
@@ -187,8 +193,11 @@ function fileHoldsIdentity(path: string): boolean {
     } finally {
       database.close();
     }
-  } catch {
-    return false;
+  } catch (error) {
+    if (isCorruption(error)) {
+      return false;
+    }
+    throw error;
   }
 }
 
