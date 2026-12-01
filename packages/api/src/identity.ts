@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
-// The random identities the Hub and the Agent exchange. None of them names the Node: the Node's
-// identity is the stable name the Hub addresses it by (ADR-0001). Each is a UUID written in lower
-// case, such as `0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d`, the form `crypto.randomUUID` writes, so two
-// writings of one identity never compare unequal.
+// The identities the Hub and the Agent exchange: the Node's, the stable name the Hub addresses it
+// by (ADR-0001), and the random ones, none of which names the Node. Each random one is a UUID
+// written in lower case, such as `0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d`, the form
+// `crypto.randomUUID` writes, so two writings of one identity never compare unequal.
 
 const lowercaseUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
@@ -36,6 +36,18 @@ export type LogIdentity = z.infer<typeof logIdentitySchema>;
 export const attemptIdentitySchema = z.string().regex(lowercaseUuid).brand<'AttemptIdentity'>();
 
 export type AttemptIdentity = z.infer<typeof attemptIdentitySchema>;
+
+/**
+ * A Node identity: the stable name the Hub addresses a Node by (ADR-0001), written as one DNS label
+ * in lower case, such as `node-a`: letters, digits, and inner hyphens, at most 63 characters. One
+ * writing per name, so two writings of one Node never compare unequal.
+ */
+export const nodeIdentitySchema = z
+  .string()
+  .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u)
+  .brand<'NodeIdentity'>();
+
+export type NodeIdentity = z.infer<typeof nodeIdentitySchema>;
 
 /** A new instance identity, random for each Agent process. */
 export function newInstanceIdentity(): InstanceIdentity {

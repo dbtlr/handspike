@@ -7,6 +7,7 @@ import {
   newAttemptIdentity,
   newInstanceIdentity,
   newLogIdentity,
+  nodeIdentitySchema,
 } from './identity.js';
 
 const schemas = [
@@ -41,5 +42,16 @@ test.each(schemas)(
     ]) {
       expect(schema.safeParse(value).success).toBe(false);
     }
+  },
+);
+
+test.each(['node-a', 'a', '0', 'web-01', 'a'.repeat(63)])('%j is a Node identity', (text) => {
+  expect(nodeIdentitySchema.parse(text)).toBe(text);
+});
+
+test.each(['', 'Node-a', '-a', 'a-', 'a.b', 'a_b', 'a b', 'a'.repeat(64), 'node-a\n'])(
+  '%j is not a Node identity',
+  (text) => {
+    expect(nodeIdentitySchema.safeParse(text).success).toBe(false);
   },
 );
