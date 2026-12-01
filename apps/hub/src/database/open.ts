@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { mkdirSync, readdirSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 
 import { EX_CONFIG, FatalError } from '@loomcli/core';
@@ -43,7 +43,12 @@ function newestBackup(path: string): string | undefined {
  * migrated it past what this one knows.
  */
 export function openDatabase(path: string): Database {
-  mkdirSync(dirname(path), { recursive: true });
+  // The database holds what every Node reported, so only the Hub's own account may read it.
+  // SQLite gives the write-ahead log files the database file's mode. A folder made here is the
+  // owner's alone; a folder that already exists, such as one an operator named, keeps its mode.
+  mkdirSync(dirname(path), { mode: 0o700, recursive: true });
+  closeSync(openSync(path, 'a', 0o600));
+  chmodSync(path, 0o600);
   const database = new Database(path, { create: true, strict: true });
   try {
     database.run('PRAGMA journal_mode = WAL');

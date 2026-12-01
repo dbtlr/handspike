@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -9,6 +9,11 @@ import { DatabaseNewerError, databaseReadiness, openDatabase } from './open.js';
 import { makeScratchDirectory } from './scratch-directory.js';
 
 let directory = '';
+
+// A file's permission bits.
+function mode(file: string): number {
+  return statSync(file).mode & 0o777;
+}
 const open: Database[] = [];
 
 function opened(path: string): Database {
@@ -33,6 +38,31 @@ test('creates the parent folder and migrates a new database to the latest versio
   const database = opened(path);
   expect(existsSync(path)).toBe(true);
   expect(userVersion(database)).toBe(latestMigration);
+});
+
+test('the database, its log files, its folder, and its backups are readable by their owner alone', () => {
+  const folder = join(directory, 'handspike-hub');
+  const path = join(folder, 'hub.db');
+  const database = opened(path);
+  database.run('INSERT INTO node_state VALUES (?, ?, ?, ?)', [
+    'node-a',
+    '{}',
+    '2026-11-30T23:55:34.434Z',
+    '2026-11-30T23:55:34.434Z',
+  ]);
+  expect(mode(folder)).toBe(0o700);
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+    expect(mode(file)).toBe(0o600);
+  }
+
+  database.run('PRAGMA user_version = 0');
+  database.run('DROP TABLE node_state');
+  database.run('DROP TABLE state_shift');
+  database.run('CREATE TABLE kept (value TEXT)');
+  database.run("INSERT INTO kept VALUES ('a')");
+  database.close();
+  opened(path);
+  expect(mode(`${path}.pre-1`)).toBe(0o600);
 });
 
 test('opens in write-ahead log mode with a busy timeout', () => {

@@ -11,7 +11,7 @@
 // change to the schema is a new migration with the next number.
 
 import { Database } from 'bun:sqlite';
-import { renameSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 
 export type Migration = {
   /** What the migration does, in a few words. */
@@ -129,13 +129,14 @@ export function publishBackup(
     unlinkSync(copyPath);
     return;
   }
+  chmodSync(copyPath, 0o600);
   renameSync(copyPath, `${databasePath}.pre-${held + 1}`);
 }
 
 // Backs the database up when a later migration exists and it holds anything. `VACUUM INTO` cannot
 // run in a transaction, so this runs before the one that applies the migrations. The copy is
-// written to a file named for this run alone, so two Hubs never share one, and published by a rename once it is whole, so a
-// reader of `hub.db.pre-*` never sees half a copy.
+// written to a file named for this run alone, so two Hubs never share one, and published by a
+// rename once it is whole, so a reader of `hub.db.pre-*` never sees half a copy.
 function backUp(database: Database, list: readonly Migration[]): void {
   const databasePath = database.filename;
   if (databasePath === '' || databasePath === ':memory:' || !hasContent(database)) {
