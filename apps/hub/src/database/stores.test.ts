@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { migrate } from './migrations.js';
 import {
-  allowedClockSkew,
   nodeStateStore,
   ObservedInFutureError,
   stateShiftLog,
@@ -52,9 +51,8 @@ test('a newer observation replaces the state', () => {
 test('the same state at the same instant, keys in another order, is already recorded', () => {
   const store = nodeStateStore(database);
   store.put(state(t(0), { a: 1, b: { c: [1, 2], d: null } }), t(10));
-  expect(store.put(state(t(0), { a: 1, b: { c: [1, 2], d: null } }), t(99))).toBe(
-    'already-recorded',
-  );
+  const reordered = JSON.parse('{"b":{"d":null,"c":[1,2]},"a":1}') as Record<string, JsonValue>;
+  expect(store.put(state(t(0), reordered), t(99))).toBe('already-recorded');
   expect(store.get('node-a')?.recordedAt).toBe(t(10));
 });
 
@@ -78,15 +76,18 @@ test('a different state at the same instant is stale and changes nothing', () =>
   expect(store.get('node-a')?.state).toEqual({ a: 1 });
 });
 
+// The allowed clock skew is five minutes.
+const fiveMinutes = 300_000;
+
 test('an observation beyond the allowed skew throws and changes nothing', () => {
   const store = nodeStateStore(database);
-  expect(() => store.put(state(t(allowedClockSkew + 1)), t(0))).toThrow(ObservedInFutureError);
+  expect(() => store.put(state(t(fiveMinutes + 1)), t(0))).toThrow(ObservedInFutureError);
   expect(store.get('node-a')).toBeUndefined();
 });
 
 test('an observation exactly the skew ahead is accepted', () => {
   const store = nodeStateStore(database);
-  expect(store.put(state(t(allowedClockSkew)), t(0))).toBe('recorded');
+  expect(store.put(state(t(fiveMinutes)), t(0))).toBe('recorded');
 });
 
 test('a time not in toISOString form is refused', () => {
@@ -103,6 +104,24 @@ test('a time not in toISOString form is refused', () => {
     expect(() => store.put(state(t(0)), bad), bad).toThrow();
   }
   expect(store.get('node-a')).toBeUndefined();
+});
+
+// Inserts a Node state row with raw SQL, past the store's own checks.
+const insertNodeState = (value: string, observedAt: string) =>
+  database.run('INSERT INTO node_state VALUES (?, ?, ?, ?)', ['node-a', value, observedAt, t(0)]);
+
+test('the time columns refuse at the SQL level any text but the toISOString form', () => {
+  for (const bad of ['garbage', '2026-02-31T12:00:00.000Z', '2026-11-30T12:00:00Z']) {
+    expect(() => insertNodeState('{}', bad), bad).toThrow('CHECK');
+  }
+  insertNodeState('{}', t(0));
+});
+
+test('node state at the SQL level must be a JSON object', () => {
+  for (const bad of ['[1]', '"a"', '1', 'null', 'not json']) {
+    expect(() => insertNodeState(bad, t(0)), bad).toThrow('CHECK');
+  }
+  insertNodeState('{}', t(0));
 });
 
 test('a value JSON cannot carry exactly is a TypeError', () => {
@@ -147,7 +166,9 @@ test('append records an entry, and list returns it with its recorded time', () =
 test('a replay with reordered payload keys is already recorded and keeps the first recorded time', () => {
   const log = stateShiftLog(database);
   log.append(shift(), t(10));
-  expect(log.append(shift({ payload: { a: 1, b: 2 } }), t(99))).toBe('already-recorded');
+  expect(log.append(shift({ payload: JSON.parse('{"b":2,"a":1}') as JsonValue }), t(99))).toBe(
+    'already-recorded',
+  );
   expect(log.list('node-a')).toHaveLength(1);
   expect(log.list('node-a')[0]?.recordedAt).toBe(t(10));
 });
