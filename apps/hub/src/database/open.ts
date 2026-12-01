@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from 'bun:sqlite';
-import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { latestMigration, migrate, userVersion } from './migrations.js';
@@ -14,7 +14,8 @@ const busyTimeout = 5000;
 // lock for the switch, as it does for a statement under `busy_timeout`, so a second Hub opening
 // the same new database at the same moment retries it for as long as a statement would wait.
 function useWriteAheadLog(database: Database): void {
-  const deadline = Date.now() + busyTimeout;
+  // A monotonic clock, so a correction of the wall clock cannot stretch or cut the wait.
+  const deadline = performance.now() + busyTimeout;
   for (;;) {
     try {
       database.run('PRAGMA journal_mode = WAL');
@@ -22,7 +23,7 @@ function useWriteAheadLog(database: Database): void {
     } catch (error) {
       if (
         !(error instanceof SQLiteError && error.code === 'SQLITE_BUSY') ||
-        Date.now() > deadline
+        performance.now() > deadline
       ) {
         throw error;
       }
@@ -38,11 +39,18 @@ function useWriteAheadLog(database: Database): void {
  */
 export function openDatabase(path: string): Database {
   // The database holds what every Node reported, so only the Hub's own account may read it.
-  // SQLite gives the write-ahead log files the database file's mode. A folder made here is the
-  // owner's alone; a folder that already exists, such as one an operator named, keeps its mode.
+  // SQLite gives the log files it creates the database file's mode, but reuses ones a crash left
+  // behind as they are, so those are closed too before the Hub writes to them. A folder made here
+  // is the owner's alone; a folder that already exists, such as one an operator named, keeps its
+  // mode.
   mkdirSync(dirname(path), { mode: 0o700, recursive: true });
   closeSync(openSync(path, 'a', 0o600));
   chmodSync(path, 0o600);
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    if (existsSync(`${path}${suffix}`)) {
+      chmodSync(`${path}${suffix}`, 0o600);
+    }
+  }
   const database = new Database(path, { create: true, strict: true });
   try {
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);

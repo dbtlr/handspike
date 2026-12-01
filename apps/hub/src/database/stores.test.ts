@@ -111,7 +111,12 @@ const insertNodeState = (value: string, observedAt: string) =>
   database.run('INSERT INTO node_state VALUES (?, ?, ?, ?)', ['node-a', value, observedAt, t(0)]);
 
 test('the time columns refuse at the SQL level any text but the toISOString form', () => {
-  for (const bad of ['garbage', '2026-02-31T12:00:00.000Z', '2026-11-30T12:00:00Z']) {
+  for (const bad of [
+    'garbage',
+    '2026-02-31T12:00:00.000Z',
+    '2000-01-01T24:00:00.000Z',
+    '2026-11-30T12:00:00Z',
+  ]) {
     expect(() => insertNodeState('{}', bad), bad).toThrow('CHECK');
   }
   insertNodeState('{}', t(0));

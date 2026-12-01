@@ -73,6 +73,22 @@ test('a database file another account could read becomes readable by its owner a
   expect(mode(path)).toBe(0o600);
 });
 
+test("log files a crash left readable by another account become its owner's alone before use", () => {
+  const path = join(directory, 'hub.db');
+  opened(path).close();
+  open.length = 0;
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    writeFileSync(`${path}${suffix}`, '');
+    chmodSync(`${path}${suffix}`, 0o644);
+  }
+  opened(path);
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    if (existsSync(`${path}${suffix}`)) {
+      expect(mode(`${path}${suffix}`), suffix).toBe(0o600);
+    }
+  }
+});
+
 test('two Hubs that open one new database at the same moment both succeed', async () => {
   const module = join(import.meta.dirname, 'open.ts');
   const start = (path: string) =>
