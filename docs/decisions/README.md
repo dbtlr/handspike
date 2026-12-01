@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0040 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0041 extend the design and bind the same way as 0001 to 0016.
 
 | Status | How it binds |
 |---|---|
@@ -59,13 +59,14 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) | Skills and rules target Nodes and harnesses with one block, and a harness's instructions file is owned whole | proposed |
 | [0039](0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md) | A native tool gets the declared value as written, and a path compares in one form | proposed |
 | [0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) | The Hub brings every Agent and CLI to its own version, and serves them two minor versions back | proposed |
+| [0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-from-the-agent-it-started.md) | The update call answers at once, and a step succeeds on a report from the Agent it started | proposed |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0040) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0041) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 
@@ -121,4 +122,5 @@ The copied code still behaves as `hq` did in these places. Each record below is 
 | [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) | Targets accept `roles` and `hosts`, and skills CLI names for harnesses, and have no `nodes` key. When no rule applies to a harness any more, the compiled instructions file is left in place. An outside skill is limited only by a `harnesses` list, and is declared at a layer. |
 | [0039](0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md) | A plan for a Node other than the one that runs the CLI compares each declaration with the stored capture as written, not in the `~/` form, because a stored capture does not record its Node's home folder. A declaration written in full under that Node's home folder is then planned as a change on every run. |
 | [0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) | Every package is at version `0.0.0`. The Hub refuses a request without a valid `Handspike-Version` header, or from a caller outside its window, with 426, and answers health without the header; the CLI and the Agent do not yet send the header, and no update call exists. Handspike's own binary is installed on every run, from the build at `cli/dist/handspike` in the checkout `apply` reads, by the `handspike.binary` formula. The desired state an Agent keeps, and a formula bundle, are not built yet. |
+| [0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-from-the-agent-it-started.md) | The Agent serves no update call, and its reports carry no instance identity. The update call's path and its request and answer schemas exist in `packages/api`, unused. |
 | No record (`hq`'s 0008) | A Node's file still carries `access` and `lifecycle`. Nothing acts on them. |

@@ -108,6 +108,18 @@ A difference between a Node's observed state and its desired state.
 **Behind**:
 Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
 
+**State-shift log**:
+The append-only record of every change to a Node's state. Each Agent keeps its own log and replays it to the Hub, which keeps the log of every Node.
+_Avoid_: Event log, journal, history
+
+**Log identity**:
+The random name an Agent gives its state-shift log each time it starts one from nothing, which tells one count of the log's entries from the next.
+_Avoid_: Log ID, epoch, generation
+
+**Instance identity**:
+The random name an Agent process holds from its start to its exit, which tells one start of the Agent from another.
+_Avoid_: Process ID, session, boot ID
+
 **Report**:
 An Agent's message to the Hub stating what it observed and where its Node has drifted. What an operation changed is reported in its status.
 
@@ -119,6 +131,10 @@ The Hub sending an Agent the operations of a run that the Agent carries out.
 **Pull**:
 An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind.
 _Avoid_: Sync, poll
+
+**Update call**:
+The Agent's call through which the Hub brings the Agent and the Node's CLI to the Hub's version of handspike.
+_Avoid_: Upgrade, self-update, deploy
 
 **Run**:
 The operations the Hub has carried out on one Node or Satellite together, each with its prerequisites.

@@ -147,6 +147,22 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The Agent's state, service, and LaunchDaemon code moves and writes its state files and
+        // unit files, and its serve action resolves paths, with the platform's fs and path modules.
+        files: [
+          'apps/agent/src/state/**',
+          'apps/agent/src/actions/serve.ts',
+          'apps/agent/src/service.ts',
+          'apps/agent/src/launch-daemon/**',
+        ],
+        rules: { 'import/no-nodejs-modules': 'off' },
+      },
+      {
+        // The Agent's state code is synchronous by nature, since `bun:sqlite` is.
+        files: ['apps/agent/src/state/**'],
+        rules: { 'node/no-sync': 'off' },
+      },
+      {
         files: TEST_FILES,
         rules: {
           // Tests force loose types on purpose to drive error paths.

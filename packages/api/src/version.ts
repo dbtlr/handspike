@@ -61,7 +61,8 @@ export function parseParty(value: string): Party | undefined {
 const semanticVersion =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/;
 
-function isSemanticVersion(text: string): boolean {
+/** Whether text is a semantic version without build metadata, each number a safe integer. */
+export function isSemanticVersion(text: string): boolean {
   const match = semanticVersion.exec(text);
   return (
     match !== null && match.slice(1, 4).every((part) => Number(part) <= Number.MAX_SAFE_INTEGER)
@@ -149,6 +150,32 @@ export function hubPolicy(hubVersion: string): VersionPolicy {
     accepted: hubWindow(hubVersion),
     callers: ['cli', 'agent'],
     receiver: { program: 'hub', version: hubVersion },
+  };
+}
+
+/**
+ * The Agent's policy for every path but health and the update call: the Hub alone, at exactly the
+ * Agent's own version, prerelease included. The Hub calls an Agent at another version only through
+ * the update call (ADR-0040), so any other call from a Hub at another version is refused.
+ */
+export function agentPolicy(agentVersion: string): VersionPolicy {
+  return {
+    accepted: { from: agentVersion, to: agentVersion },
+    callers: ['hub'],
+    receiver: { program: 'agent', version: agentVersion },
+  };
+}
+
+/**
+ * The Agent's policy for the update call: the Hub alone, at any version, so a Hub can bring an
+ * Agent at any version to its own (ADR-0040, ADR-0041). The header must still be present and well
+ * formed, and must name the Hub.
+ */
+export function agentUpdatePolicy(agentVersion: string): VersionPolicy {
+  return {
+    accepted: 'any',
+    callers: ['hub'],
+    receiver: { program: 'agent', version: agentVersion },
   };
 }
 

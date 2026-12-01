@@ -98,3 +98,7 @@ A fleet's formula bundle names the handspike version that built it. When the Hub
 - Putting the Hub back further than its Agents' local state can be read leaves a gap in those Nodes' history, which the Hub records.
 - Every Node takes a new version as soon as the Hub can reach it, so a build that breaks the Agent reaches the whole fleet. Until updates roll out in stages, putting the Hub back, and step 2, are the way back.
 - How the Hub itself is updated, and whether a fleet can pin the Hub's version ([ADR-0037](0037-a-pinned-version-moves-only-through-a-released-change.md)), is decided when the Hub's command line is built.
+
+## Changelog
+
+- 2026-11-30: The update call's shape, when the Agent answers, how the Hub tells the Agent a step started from the one before it, and where the bound on each step lives are settled in [ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-from-the-agent-it-started.md). How an Agent keeps accepting an earlier Hub's credential form, and how the Hub confirms the Agent accepts its credential after a step, remain with the authentication record.
