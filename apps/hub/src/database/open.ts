@@ -1,8 +1,6 @@
-import { Database } from 'bun:sqlite';
-import { chmodSync, closeSync, mkdirSync, openSync, readdirSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
-
-import { EX_CONFIG, FatalError } from '@loomcli/core';
+import { Database, SQLiteError } from 'bun:sqlite';
+import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 import { latestMigration, migrate, userVersion } from './migrations.js';
 
@@ -12,29 +10,25 @@ import { latestMigration, migrate, userVersion } from './migrations.js';
 /** How long, in milliseconds, a statement waits for another connection's lock. */
 const busyTimeout = 5000;
 
-/** The database holds a later version than this Hub knows, so an older Hub has been put back. */
-export class DatabaseNewerError extends FatalError {
-  static override readonly code = 'database-newer';
-  static override readonly exitCode = EX_CONFIG;
-
-  constructor(path: string, found: number, known: number, backup: string | undefined) {
-    const way = backup
-      ? `Run the version of the Hub that wrote it, or restore the backup ${backup}, which holds the database as the last Hub that migrated it found it.`
-      : 'Run the version of the Hub that wrote it.';
-    super(
-      `The database ${path} is at version ${found}, newer than version ${known}, the newest this Hub knows. ${way}`,
-    );
-    this.name = 'DatabaseNewerError';
+// Switches the database to the write-ahead log. SQLite does not wait out another connection's
+// lock for the switch, as it does for a statement under `busy_timeout`, so a second Hub opening
+// the same new database at the same moment retries it for as long as a statement would wait.
+function useWriteAheadLog(database: Database): void {
+  const deadline = Date.now() + busyTimeout;
+  for (;;) {
+    try {
+      database.run('PRAGMA journal_mode = WAL');
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof SQLiteError && error.code === 'SQLITE_BUSY') ||
+        Date.now() > deadline
+      ) {
+        throw error;
+      }
+      Bun.sleepSync(10);
+    }
   }
-}
-
-// The newest `<database>.pre-<n>` file beside the database, by its number.
-function newestBackup(path: string): string | undefined {
-  const prefix = `${basename(path)}.pre-`;
-  const numbers = readdirSync(dirname(path))
-    .filter((name) => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))
-    .map((name) => Number(name.slice(prefix.length)));
-  return numbers.length === 0 ? undefined : `${path}.pre-${Math.max(...numbers)}`;
 }
 
 /**
@@ -51,12 +45,8 @@ export function openDatabase(path: string): Database {
   chmodSync(path, 0o600);
   const database = new Database(path, { create: true, strict: true });
   try {
-    database.run('PRAGMA journal_mode = WAL');
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
-    const found = userVersion(database);
-    if (found > latestMigration) {
-      throw new DatabaseNewerError(path, found, latestMigration, newestBackup(path));
-    }
+    useWriteAheadLog(database);
     migrate(database);
     return database;
   } catch (error) {
@@ -69,10 +59,7 @@ export function openDatabase(path: string): Database {
  * Why the database cannot serve, in one sentence, or `undefined` when it is open and at the
  * latest migration. Health answers 503 with the sentence.
  */
-export function databaseReadiness(database: Database | undefined): string | undefined {
-  if (database === undefined) {
-    return 'The Hub has no database open.';
-  }
+export function databaseReadiness(database: Database): string | undefined {
   try {
     const found = userVersion(database);
     return found === latestMigration
