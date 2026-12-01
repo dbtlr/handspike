@@ -129,6 +129,15 @@ export default defineConfig({
         },
       },
       {
+        files: ['apps/hub/**'],
+        rules: {
+          // The Hub's database code is synchronous by nature, since `bun:sqlite` is, and it moves
+          // backup files with the platform's fs and path modules.
+          'import/no-nodejs-modules': 'off',
+          'node/no-sync': 'off',
+        },
+      },
+      {
         files: TEST_FILES,
         rules: {
           // Tests force loose types on purpose to drive error paths.

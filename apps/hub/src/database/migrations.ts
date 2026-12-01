@@ -10,6 +10,9 @@
 // twice, and applying them again changes nothing. A migration is never edited once released: a
 // change to the schema is a new migration with the next number.
 
+import { Database } from 'bun:sqlite';
+import { renameSync, rmSync, unlinkSync } from 'node:fs';
+
 export type Migration = {
   /** What the migration does, in a few words. */
   readonly name: string;
@@ -91,3 +94,85 @@ export const migrations: readonly Migration[] = [
     `,
   },
 ];
+
+/** SQLite's `user_version`: the number of the last migration applied, 0 for a new database. */
+export function userVersion(database: Database): number {
+  const row = database.query<{ user_version: number }, []>('PRAGMA user_version').get();
+  return row?.user_version ?? 0;
+}
+
+/** The number of the newest migration of the Hub's own list. */
+export const latestMigration = migrations.length;
+
+function hasContent(database: Database): boolean {
+  return database.query('SELECT 1 FROM sqlite_schema LIMIT 1').get() !== null;
+}
+
+/**
+ * Names a finished copy of the database for the first migration the copy lacks, in the folder of
+ * `databasePath`, replacing any file of that name. A copy that lacks none is deleted. The copy's
+ * own `user_version` decides, not the one the runner read before the copy was made.
+ */
+export function publishBackup(
+  databasePath: string,
+  copyPath: string,
+  list: readonly Migration[],
+): void {
+  const copy = new Database(copyPath, { strict: true });
+  let held: number;
+  try {
+    held = userVersion(copy);
+  } finally {
+    copy.close();
+  }
+  if (held >= list.length) {
+    unlinkSync(copyPath);
+    return;
+  }
+  renameSync(copyPath, `${databasePath}.pre-${held + 1}`);
+}
+
+// Backs the database up when a later migration exists and it holds anything. `VACUUM INTO` cannot
+// run in a transaction, so this runs before the one that applies the migrations. The copy is
+// written to a file named for this run alone, so two Hubs never share one, and published by a rename once it is whole, so a
+// reader of `hub.db.pre-*` never sees half a copy.
+function backUp(database: Database, list: readonly Migration[]): void {
+  const databasePath = database.filename;
+  if (databasePath === '' || databasePath === ':memory:' || !hasContent(database)) {
+    return;
+  }
+  const partial = `${databasePath}.partial-${Bun.randomUUIDv7()}`;
+  rmSync(partial, { force: true });
+  try {
+    database.run('VACUUM INTO ?', [partial]);
+    publishBackup(databasePath, partial, list);
+  } finally {
+    rmSync(partial, { force: true });
+  }
+}
+
+/**
+ * Applies every migration of `list` the database lacks, after a backup, and returns the numbers
+ * it applied. Applying nothing writes nothing.
+ */
+export function migrate(database: Database, list: readonly Migration[] = migrations): number[] {
+  if (userVersion(database) >= list.length) {
+    return [];
+  }
+  backUp(database, list);
+  database.run('BEGIN IMMEDIATE');
+  try {
+    const applied: number[] = [];
+    for (const migration of list.slice(userVersion(database))) {
+      database.run(migration.sql);
+      // `PRAGMA` takes no bound parameter; the number is the migration's own integer.
+      database.run(`PRAGMA user_version = ${migration.number}`);
+      applied.push(migration.number);
+    }
+    database.run('COMMIT');
+    return applied;
+  } catch (error) {
+    database.run('ROLLBACK');
+    throw error;
+  }
+}
