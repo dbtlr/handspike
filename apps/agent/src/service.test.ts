@@ -1,5 +1,6 @@
 import { InvalidListenError } from '@handspike/service/listen.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { NoStateFolderError } from '@handspike/service/state-folder.js';
 import type { ServiceState } from '@loomcli/plugins/service';
 import { describe, expect, test } from 'vite-plus/test';
 
@@ -309,6 +310,13 @@ describe('serviceEnvironment', () => {
       HANDSPIKE_AGENT_STATE: '/srv/old',
       HOME: darwin.home,
     });
+  });
+
+  test('names HANDSPIKE_AGENT_STATE, not --state, when no state folder can be found', async () => {
+    const { host } = await installer('linux', { HOME: '' });
+    expect(() => serviceEnvironment(host)).toThrow(NoStateFolderError);
+    expect(() => serviceEnvironment(host)).toThrow(/pass HANDSPIKE_AGENT_STATE\./u);
+    expect(() => serviceEnvironment(host)).not.toThrow(/--state/u);
   });
 
   test('refuses an installed unit it cannot read, naming the file, rather than reset the state', async () => {

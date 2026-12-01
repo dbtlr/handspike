@@ -272,8 +272,8 @@ export class UnitStateNotAbsoluteError extends FatalError {
  * /Users/<name> RecordName UniqueID PrimaryGroupID NFSHomeDirectory`. `name` may be any of the
  * record's names, such as an alias; the canonical name is the first value of `RecordName`, and the
  * account is named by it from then on. Throws `UnknownAccountError` when it has no record, no
- * `RecordName`, or a user ID, primary group, or home that is missing, given twice, or malformed,
- * and `DaemonAccountMissingError` for root, user ID 0.
+ * `RecordName`, a canonical name that fails the pattern the given name must meet, or a user ID,
+ * primary group, or home that is missing, given twice, or malformed, and `DaemonAccountMissingError` for root, user ID 0.
  */
 export async function lookUpAccount(run: DaemonRun, name: string): Promise<Account> {
   if (!accountName.test(name)) {
@@ -302,6 +302,7 @@ export async function lookUpAccount(run: DaemonRun, name: string): Promise<Accou
   const [home, ...moreHomes] = record.get('NFSHomeDirectory') ?? [];
   if (
     canonical === undefined ||
+    !accountName.test(canonical) ||
     uid === undefined ||
     gid === undefined ||
     home === undefined ||

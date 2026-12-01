@@ -298,6 +298,19 @@ describe('lookUpAccount', () => {
     await expect(lookUpAccount(run, 'root')).rejects.toThrow(DaemonAccountMissingError);
   });
 
+  test.each(['../root', 'a/b', '.hidden', '-dash'])(
+    'refuses an account whose canonical record name is %j',
+    async (canonical) => {
+      const { run } = await daemonRun({
+        dscl: {
+          stdout: `RecordName: ${canonical}\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501\n`,
+        },
+        loaded: false,
+      });
+      await expect(lookUpAccount(run, 'user')).rejects.toThrow(UnknownAccountError);
+    },
+  );
+
   test.each(['../root', 'a/b', '', '.hidden', 'user name'])(
     'refuses the name %j without asking the directory',
     async (name) => {

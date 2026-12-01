@@ -41,7 +41,9 @@ test('a value JSON cannot carry exactly is a TypeError that names where it is', 
 });
 
 test('keys built out of order are written sorted, at every depth', () => {
-  expect(canonicalJson({ a: { c: 3, d: 2 }, b: 1 })).toBe('{"a":{"c":3,"d":2},"b":1}');
+  // The keys are inserted in reverse order on purpose.
+  // oxlint-disable-next-line eslint/sort-keys
+  expect(canonicalJson({ b: 1, a: { d: 2, c: 3 } })).toBe('{"a":{"c":3,"d":2},"b":1}');
 });
 
 test('an object with no prototype is written as JSON, like a plain one', () => {

@@ -415,15 +415,16 @@ function moveNewerAside(): string {
   return identity;
 }
 
-test('a crash after naming the destination leaves an empty folder, which is removed', () => {
+test('a crash after naming the destination leaves an empty folder, which is kept and not reused', () => {
   writeLog(paths.logFolder, 1);
   const database = connect(paths.log);
   database.run('PRAGMA user_version = 99');
   database.close();
   mkdirSync(join(paths.movedAside, movedName));
   open();
-  expect(movedFolders()).toEqual([movedName]);
-  expect(readdirSync(join(paths.movedAside, movedName))).toEqual(['agent.db']);
+  expect(movedFolders()).toEqual([movedName, `${movedName}-2`]);
+  expect(readdirSync(join(paths.movedAside, movedName))).toEqual([]);
+  expect(readdirSync(join(paths.movedAside, `${movedName}-2`))).toEqual(['agent.db']);
 });
 
 test('a crash after building log.next, before the old log moved, keeps the old log and starts the move again', () => {
@@ -438,9 +439,10 @@ test('a crash after building log.next, before the old log moved, keeps the old l
   expect(log.identity.origin).toEqual({
     found: 99,
     kind: 'moved-aside-newer',
-    movedAside: movedName,
+    movedAside: `${movedName}-2`,
   });
-  expect(movedFolders()).toEqual([movedName]);
+  // The empty folder the crash left is kept, so its name is not reused.
+  expect(movedFolders()).toEqual([movedName, `${movedName}-2`]);
   expect(existsSync(paths.nextLogFolder)).toBe(false);
 });
 
@@ -552,13 +554,26 @@ test('a moved-aside folder the live log names is kept at the next start, even wh
   expect(movedFolders()).toEqual([movedName]);
 });
 
-test('an empty moved-aside folder no log names is still removed', () => {
+test('an empty moved-aside folder no log names is kept', () => {
   mkdirSync(paths.logFolder);
   open();
   closeAll();
   mkdirSync(join(paths.movedAside, 'left-by-a-crash'));
   open('2026-12-01T00:00:00.000Z');
-  expect(movedFolders()).toEqual([movedName]);
+  expect(movedFolders()).toEqual([movedName, 'left-by-a-crash']);
+});
+
+test('an empty moved-aside folder survives a restart whose live log is unreadable', () => {
+  mkdirSync(paths.logFolder);
+  open();
+  closeAll();
+  chmodSync(paths.log, 0o000);
+  try {
+    expect(() => open('2026-12-01T00:00:00.000Z')).toThrow();
+    expect(movedFolders()).toEqual([movedName]);
+  } finally {
+    chmodSync(paths.log, 0o600);
+  }
 });
 
 test('a log it has just built and cannot keep makes it give up, building no second one', () => {

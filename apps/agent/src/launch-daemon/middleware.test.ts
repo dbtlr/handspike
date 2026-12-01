@@ -267,6 +267,8 @@ describe('on macOS', () => {
     ]);
     expect(world.loaded).toBe(true);
     expect(underHome(home)).toEqual([]);
+    // Neither does root touch the managed account's own home, which the dscl record names.
+    expect(underHome('/Users/user')).toEqual([]);
   });
 
   test('install as root without --account is refused before anything is touched', async () => {

@@ -203,11 +203,11 @@ test('recovery that removes an unfinished log.next flushes the state folder afte
   expect(events().slice(0, 2)).toEqual(['rm log.next', 'fsync .']);
 });
 
-test('recovery that removes an empty moved-aside folder flushes moved-aside after it', () => {
+test('recovery leaves an empty moved-aside folder alone and flushes nothing', () => {
   open();
   closeAll();
   mkdirSync(join(paths.movedAside, 'left-by-a-crash'));
   events();
   open();
-  expect(events()).toEqual([`rmdir moved-aside/left-by-a-crash`, 'fsync moved-aside']);
+  expect(events()).toEqual([]);
 });

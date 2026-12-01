@@ -2,13 +2,10 @@ import { constants as sqliteConstants, Database, SQLiteError } from 'bun:sqlite'
 import {
   chmodSync,
   closeSync,
-  lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   renameSync,
-  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -332,7 +329,8 @@ function inspect(paths: AgentStatePaths): Inspection {
   }
 }
 
-// Finishes or removes what a crash in the middle of a move left; see `openLocalLog`.
+// Finishes or removes what a crash in the middle of a move left; see `openLocalLog`. It never
+// deletes anything under `moved-aside/`.
 function recover(paths: AgentStatePaths, platform: NodeJS.Platform): void {
   if (occupied(paths.nextLogFolder)) {
     if (!occupied(paths.logFolder) && fileHoldsIdentity(join(paths.nextLogFolder, 'agent.db'))) {
@@ -341,43 +339,6 @@ function recover(paths: AgentStatePaths, platform: NodeJS.Platform): void {
       rmSync(paths.nextLogFolder, { recursive: true });
     }
     syncFolder(paths.folder, platform);
-  }
-  const empty = readdirSync(paths.movedAside).filter((name) => {
-    const path = join(paths.movedAside, name);
-    return lstatSync(path).isDirectory() && readdirSync(path).length === 0;
-  });
-  if (empty.length === 0) {
-    return;
-  }
-  // An empty `log/` moves aside as an empty folder, which the live log then names.
-  const named = movedAsideNamedBy(paths.log);
-  const unnamed = empty.filter((name) => name !== named);
-  for (const name of unnamed) {
-    rmdirSync(join(paths.movedAside, name));
-  }
-  if (unnamed.length > 0) {
-    syncFolder(paths.movedAside, platform);
-  }
-}
-
-// The folder under `moved-aside/` the log at `path` names as its origin, or `undefined` when it
-// names none or cannot be read.
-function movedAsideNamedBy(path: string): string | undefined {
-  try {
-    const database = connect(path);
-    try {
-      if (!holdsIdentity(database)) {
-        return undefined;
-      }
-      const row = database
-        .query<{ moved_aside: string | null }, []>('SELECT moved_aside FROM log_identity')
-        .get();
-      return row?.moved_aside ?? undefined;
-    } finally {
-      database.close();
-    }
-  } catch {
-    return undefined;
   }
 }
 
@@ -577,9 +538,9 @@ const replacementsAllowed = 1;
  * - `log/` missing and `log.next/` there: if `log.next/agent.db` holds its `log_identity` row, the
  *   swap stopped after the old log moved; rename `log.next/` to `log/`. Otherwise it was never
  *   finished; remove it.
- * - Empty folders under `moved-aside/`, made for a swap that never moved anything, are removed,
- *   except one the live log's identity names as its origin: an empty `log/` moves aside as an
- *   empty folder.
+ * - Nothing under `moved-aside/` is ever removed. An empty folder there, left by a crash between
+ *   making a destination and the rename, is harmless, and keeping every name means a name is
+ *   never reused: any log, live or older, may name it as its origin.
  *
  * Then the live log:
  *
