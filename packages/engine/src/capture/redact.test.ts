@@ -71,6 +71,17 @@ test.each(['agent', 'hub', 'cli'])(
   },
 );
 
+test.each([
+  ['after an escaped line break', (credential: string) => `{"motd":"paired\\n${credential}"}`],
+  ['after a percent-encoded space', (credential: string) => `Bearer%20${credential}`],
+  ['after a word', (credential: string) => `HUB_TOKEN_${credential}`],
+  ['before a suffix', (credential: string) => `${credential}-old`],
+  ['before an underscore', (credential: string) => `${credential}_backup`],
+])('a handspike credential is redacted %s', (_where, write) => {
+  const credential = 'hs_cli_abcdefghijABCDEFGHIJ0123456789-_abcdefghijk';
+  expect(redactString(write(credential))).not.toContain(credential);
+});
+
 test('text that only starts like a handspike credential stays readable', () => {
   expect(redactString('hs_agent_short')).toBe('hs_agent_short');
   expect(redactString('hs_node_abcdefghijABCDEFGHIJ0123456789-_abcdefghijk')).toBe(
