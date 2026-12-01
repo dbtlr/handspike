@@ -40,8 +40,8 @@ export const serviceOutput = '.local/state/handspike-agent.log';
  * `handspike-agent`, so `<XDG_STATE_HOME>/handspike-agent/state`, else
  * `<HOME>/.local/state/handspike-agent/state`. It is a folder of its own, never the application
  * folder itself, because on Linux Loom keeps its install record in that folder and makes it with
- * the default mode (see `./state/folder.ts`). Throws `NoStateFolderError`, naming `option`, the way to name the
- * folder instead, `--state` by default, when neither variable is usable.
+ * the default mode (see `./state/folder.ts`). Throws `NoStateFolderError`, naming `option`, the way
+ * to name the folder instead, `--state` by default, when neither variable is usable.
  */
 export function defaultAgentStateFolder(
   env: Readonly<Record<string, string | undefined>>,

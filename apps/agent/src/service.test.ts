@@ -315,7 +315,9 @@ describe('serviceEnvironment', () => {
   test('names HANDSPIKE_AGENT_STATE, not --state, when no state folder can be found', async () => {
     const { host } = await installer('linux', { HOME: '' });
     expect(() => serviceEnvironment(host)).toThrow(NoStateFolderError);
-    expect(() => serviceEnvironment(host)).toThrow(/pass HANDSPIKE_AGENT_STATE\./u);
+    expect(() => serviceEnvironment(host)).toThrow(
+      /set HANDSPIKE_AGENT_STATE to the state folder\./u,
+    );
     expect(() => serviceEnvironment(host)).not.toThrow(/--state/u);
   });
 

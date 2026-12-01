@@ -12,7 +12,7 @@ export class NoStateFolderError extends FatalError {
 
   constructor(option: string) {
     super(
-      `No folder to keep state in: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them, or pass ${option}.`,
+      `No folder to keep state in: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them, or ${option.startsWith('-') ? `pass ${option}` : `set ${option} to the state folder`}.`,
     );
     this.name = 'NoStateFolderError';
   }
