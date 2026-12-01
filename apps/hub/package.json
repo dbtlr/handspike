@@ -11,8 +11,10 @@
     "test": "bun --bun vp test"
   },
   "dependencies": {
+    "@handspike/api": "workspace:*",
     "@loomcli/core": "0.20.0",
-    "@loomcli/plugins": "0.20.0"
+    "@loomcli/plugins": "0.20.0",
+    "hono": "^4.13.23"
   },
   "devDependencies": {
     "@loomcli/loom": "0.20.0",

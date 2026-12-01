@@ -55,8 +55,10 @@
         "handspike-hub": "dist/handspike-hub",
       },
       "dependencies": {
+        "@handspike/api": "workspace:*",
         "@loomcli/core": "0.20.0",
         "@loomcli/plugins": "0.20.0",
+        "hono": "^4.13.23",
       },
       "devDependencies": {
         "@loomcli/loom": "0.20.0",
@@ -67,6 +69,10 @@
     "packages/api": {
       "name": "@handspike/api",
       "version": "0.0.0",
+      "dependencies": {
+        "hono": "^4.13.23",
+        "zod": "^4.6.7",
+      },
       "devDependencies": {
         "vite-plus": "catalog:",
       },
@@ -391,6 +397,8 @@
     "fsevents": ["fsevents@2.3.3", "", { "os": "darwin", "hasInstallScript": true }, "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw=="],
 
     "handspike": ["handspike@workspace:apps/handspike"],
+
+    "hono": ["hono@4.13.23", "", {}, "sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg=="],
 
     "js-tokens": ["js-tokens@4.0.0", "", {}, "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ=="],
 

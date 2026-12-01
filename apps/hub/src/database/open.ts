@@ -1,0 +1,84 @@
+import { Database, SQLiteError } from 'bun:sqlite';
+import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+import { latestMigration, migrate, userVersion } from './migrations.js';
+
+// Opening the Hub's database: the folder, the connection's settings, the backup, and the
+// migrations, in that order.
+
+/** How long, in milliseconds, a statement waits for another connection's lock. */
+const busyTimeout = 5000;
+
+// Switches the database to the write-ahead log. SQLite does not wait out another connection's
+// lock for the switch, as it does for a statement under `busy_timeout`, so a second Hub opening
+// the same new database at the same moment retries it for as long as a statement would wait.
+function useWriteAheadLog(database: Database): void {
+  // A monotonic clock, so a correction of the wall clock cannot stretch or cut the wait.
+  const deadline = performance.now() + busyTimeout;
+  for (;;) {
+    try {
+      database.run('PRAGMA journal_mode = WAL');
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof SQLiteError && error.code === 'SQLITE_BUSY') ||
+        performance.now() > deadline
+      ) {
+        throw error;
+      }
+      Bun.sleepSync(10);
+    }
+  }
+}
+
+/**
+ * Opens the Hub's database at `path`, making its folder, and brings it to the latest migration,
+ * backing it up first when it must change. Throws `DatabaseNewerError` when a later Hub has
+ * migrated it past what this one knows.
+ */
+export function openDatabase(path: string): Database {
+  // The database holds what every Node reported, so only the Hub's own account may read it.
+  // SQLite gives the log files it creates the database file's mode, but reuses ones a crash left
+  // behind as they are, so those are closed too before the Hub writes to them. A folder made here
+  // is the owner's alone; a folder that already exists, such as one an operator named, keeps its
+  // mode.
+  mkdirSync(dirname(path), { mode: 0o700, recursive: true });
+  closeSync(openSync(path, 'a', 0o600));
+  chmodSync(path, 0o600);
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    try {
+      chmodSync(`${path}${suffix}`, 0o600);
+    } catch (error) {
+      // Absent, or removed by another Hub closing the database just now: nothing to close.
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+        throw error;
+      }
+    }
+  }
+  const database = new Database(path, { create: true, strict: true });
+  try {
+    database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
+    useWriteAheadLog(database);
+    migrate(database);
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+/**
+ * Why the database cannot serve, in one sentence, or `undefined` when it is open and at the
+ * latest migration. Health answers 503 with the sentence.
+ */
+export function databaseReadiness(database: Database): string | undefined {
+  try {
+    const found = userVersion(database);
+    return found === latestMigration
+      ? undefined
+      : `The database is at migration ${found}, not the latest, ${latestMigration}.`;
+  } catch {
+    return 'The database is not open or cannot be read.';
+  }
+}

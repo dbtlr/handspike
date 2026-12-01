@@ -129,6 +129,24 @@ export default defineConfig({
         },
       },
       {
+        // The Hub's database code moves database and backup files, and the Hub's serve action and
+        // service settings resolve paths and wait on its signal, with the platform's fs, path, and
+        // events modules.
+        files: [
+          'apps/hub/src/database/**',
+          'apps/hub/src/actions/serve.ts',
+          'apps/hub/src/actions/serve.test.ts',
+          'apps/hub/src/service.ts',
+        ],
+        rules: { 'import/no-nodejs-modules': 'off' },
+      },
+      {
+        // The Hub's database code is synchronous by nature, since `bun:sqlite` is, and so are the
+        // tests that set up its files.
+        files: ['apps/hub/src/database/**', 'apps/hub/src/actions/serve.test.ts'],
+        rules: { 'node/no-sync': 'off' },
+      },
+      {
         files: TEST_FILES,
         rules: {
           // Tests force loose types on purpose to drive error paths.
