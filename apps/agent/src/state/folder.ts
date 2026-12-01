@@ -7,12 +7,15 @@ import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 //
 // - The state-shift log, in its own folder `log/`, which a version may migrate and which a version
 //   that cannot read it moves aside, whole, into `moved-aside/`.
-// - The add-only files every version reads and none moves aside: the credential store
-//   `credentials.json` and the update record `update.json`. The statuses the Agent has not yet
-//   delivered join them when runs are built.
+// - The files every version reads and none moves aside: the credential store `credentials.json`,
+//   which only grows by adding keys, and the update record `update.json`, whose shape is closed and
+//   never changes (see `./update-record.ts`). The statuses the Agent has not yet delivered join
+//   them when runs are built.
 //
-// Beside them sit the lock file `agent.lock`, held for the life of the process, and `staged/`, the
-// binaries an accepted update call staged.
+// Beside them sit the lock file `agent.lock`, held for the life of the process; `incoming/`, where
+// an update call writes its binaries as the body is read; and `staged/`, the set an accepted call
+// staged. A call writes only into `incoming/`, so a retry of the same attempt never touches the set
+// already staged, which it must leave alone when it is refused.
 //
 // Only the Agent's account may enter the folder, and no other account may replace it or any folder
 // above it. The folder is mode 0700 and each file in it mode 0600. The Agent makes its own folder
@@ -80,8 +83,13 @@ export type AgentStatePaths = {
   readonly movedAside: string;
   /** The credential store. */
   readonly credentials: string;
-  /** The update record: the attempt staged or expected, and the last attempt completed. */
+  /** The update record: the attempt expected, and the attempts completed most recently. */
   readonly update: string;
+  /**
+   * Where an update call writes the binaries it carries while its body is read. They move to
+   * `staged` only when the call is accepted.
+   */
+  readonly incoming: string;
   /** The binaries an accepted update call staged, in a folder named for the attempt. */
   readonly staged: string;
 };
@@ -92,6 +100,7 @@ export function agentStatePaths(folder: string): AgentStatePaths {
   return {
     credentials: join(folder, 'credentials.json'),
     folder,
+    incoming: join(folder, 'incoming'),
     lock: join(folder, 'agent.lock'),
     log: join(logFolder, 'agent.db'),
     logFolder,
@@ -116,20 +125,30 @@ export function defaultStateFolder(_env: Readonly<Record<string, string | undefi
 }
 
 /**
- * Makes and checks the state folder, throwing `UnsafeStateFolderError` at the first check that fails:
+ * Makes and checks the state folder at `folder`, and returns its paths, built from the folder's
+ * resolved path, so no later open goes through a link or a folder these checks did not see. Throws
+ * `UnsafeStateFolderError` at the first check that fails:
  *
- * 1. The folders above it. Resolves the deepest one that exists with `realpath`, and checks it and
- *    every folder above it up to `/`: each must be owned by root or by `uid`, and writable by no
- *    group or others, unless it is owned by root and has the sticky bit, as `/tmp` does. Otherwise
- *    another account could rename the state folder away and put its own in its place, out from
- *    under the lock. These checks change nothing.
- * 2. Makes the missing folders down to the state folder, each with mode 0700.
- * 3. The state folder, by `lstat`: it must be a folder, not a link to one, owned by `uid`, and
- *    writable by no group or others. A folder that passes is set to mode 0700, so one another tool
- *    made at 0755 is closed to other accounts.
- * 4. Makes `moved-aside/` and `staged/` inside it, mode 0700, and checks each as in step 3.
+ * 1. Makes the missing folders down to `folder`, each with mode 0700, and after making each one
+ *    flushes the folder above it with `syncFolder`, so the new entry survives a power loss.
+ * 2. Resolves `folder` with `realpath`, and checks every folder above the resolved path up to `/`.
+ *    One owned by root passes when it is writable by no group or others, or has the sticky bit, as
+ *    `/tmp` does. One owned by `uid` passes, with its group and other write bits cleared, so a
+ *    folder made under umask 002 is closed. Any other is refused: another account could rename the
+ *    state folder away and put its own in its place, out from under the lock.
+ * 3. The resolved state folder must be owned by `uid` and writable by no group or others. A folder
+ *    that passes is set to mode 0700, so one another tool made at 0755 is closed to other accounts.
+ * 4. Makes `moved-aside/`, `incoming/`, and `staged/` inside it, mode 0700, flushing the state
+ *    folder after making any, and checks each as in step 3.
+ *
+ * The checks read only the mode bits, so a macOS access control list on the folder, such as one a
+ * restore from a backup carried, is not inspected.
  */
-export function prepareStateFolder(_paths: AgentStatePaths, _uid: number): void {
+export function prepareStateFolder(
+  _folder: string,
+  _uid: number,
+  _platform: NodeJS.Platform,
+): AgentStatePaths {
   throw new Error('not implemented');
 }
 

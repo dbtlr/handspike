@@ -29,8 +29,9 @@ export type LogIdentity = z.infer<typeof logIdentitySchema>;
 /**
  * An attempt identity: the random name the Hub gives one attempt at a step that brings a Node to
  * its version (ADR-0040, ADR-0041). The update call carries it, a reinstall over SSH writes it into
- * the Agent's state, and once the Agent has completed the attempt every report names it. A step
- * succeeds only on a report naming its attempt.
+ * the Agent's state, and once the Agent has completed the attempt every report names it, for as long
+ * as it stays among the completed attempts the update record keeps. A step succeeds only on a report
+ * naming its attempt.
  */
 export const attemptIdentitySchema = z.string().regex(lowercaseUuid).brand<'AttemptIdentity'>();
 

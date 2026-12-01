@@ -13,8 +13,12 @@ export const fullFsyncCommand = 51;
 
 /**
  * Flushes the open file or folder `fd` to the media. On darwin it calls `fcntl(fd, F_FULLFSYNC)`,
- * and when that fails, as on a file system that does not support it, falls back to `fsync`, as
- * SQLite's `full_fsync` does. Elsewhere it calls `fsync`. Throws when the last call it makes fails.
+ * and falls back to `fsync` only when that fails with `ENOTSUP`, because the file system does not
+ * support it, as SQLite's `full_fsync` falls back; any other failure throws. Elsewhere it calls
+ * `fsync`. Throws when the last call it makes fails.
+ *
+ * On a file system without `F_FULLFSYNC`, a write is only as durable as `fsync` makes it, as
+ * SQLite's are there.
  */
 export function syncDescriptor(_fd: number, _platform: NodeJS.Platform): void {
   throw new Error('not implemented');

@@ -121,7 +121,7 @@ The random name an Agent process holds from its start to its exit, which tells o
 _Avoid_: Process ID, session, boot ID
 
 **Attempt identity**:
-The random name the Hub gives one attempt to bring a Node to its version of handspike, which the Agent names in its reports once it has completed that attempt.
+The random name the Hub gives one attempt to bring a Node to its version of handspike, which the Agent names in its reports from when it completes that attempt until later completed attempts push it out of its record.
 _Avoid_: Update ID, job ID, request ID
 
 **Report**:

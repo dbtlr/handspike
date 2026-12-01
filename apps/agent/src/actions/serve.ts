@@ -37,14 +37,15 @@ export class RunsAsRootError extends FatalError {
  * 3. Resolves the state folder: `--state` against the run's working folder, else
  *    `defaultStateFolder(host.env)`.
  * 4. Makes and checks it with `prepareStateFolder`: refused when another account could replace it
- *    or a folder above it, or when it is not the Agent's own, and set to mode 0700.
+ *    or a folder above it, or when it is not the Agent's own, and set to mode 0700. Every later step
+ *    uses the paths it returns, built from the folder's resolved path.
  * 5. Takes the folder's lock with `lockStateFolder`, so a second Agent fails here and touches
  *    nothing. The lock is held until the process ends.
  * 6. Removes leftover temporary files with `removeLeftovers`.
  * 7. Reads the credential store, so an unreadable store stops the start before the log is opened or
  *    anything is moved aside.
  * 8. Asks the installed Agent binary and the installed CLI for their versions, each within
- *    `versionQueryTimeoutMs`, and settles the update record with `settleAtStart`, which gives the
+ *    `versionQueryTimeoutMs`, killing one that passes it, and settles the update record with `settleAtStart`, which gives the
  *    completed attempts every report names. When it completed one now, the Agent reports promptly
  *    (ADR-0041).
  * 9. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside

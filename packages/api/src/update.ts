@@ -12,7 +12,8 @@ import { semanticVersionSchema } from './version.js';
 // The request is `POST` with a `multipart/form-data` body:
 //
 // 1. A part named `manifest`, first: a text part with no filename, holding the manifest as JSON in
-//    UTF-8. A receiver also accepts the manifest as a file part; a sender always sends text.
+//    UTF-8. A receiver also accepts the manifest as a file part, and ignores its `Content-Type` and
+//    any charset that names; a sender always sends text.
 // 2. One part per binary the manifest lists, named for the program (`agent` or `cli`), each with a
 //    filename, holding the binary's bytes. A receiver ignores a binary part's `Content-Type`.
 //
@@ -22,13 +23,14 @@ import { semanticVersionSchema } from './version.js';
 //
 // The receiver reads the body as it arrives and never holds it whole: Bun's `Request.formData()`
 // buffers the whole body, so the Agent parses the multipart stream itself and writes each binary
-// to disk as its bytes come. The body is bounded by the manifest, not by a fixed cap: at most
-// `manifestPartLimit` for the manifest, each binary's declared `size` for its part, and
-// `framingAllowance` for the boundaries and part headers together. A binary part longer than its
-// `size` is `hash_mismatch`; a manifest or framing past its limit is `malformed`. A binary of any
-// size is staged while the disk has room, and `staging_failed` answers when it has none. The
-// Agent's `Bun.serve` therefore sets `maxRequestBodySize` to `Number.MAX_SAFE_INTEGER`, above
-// Bun's default of 128 MiB, and every path that reads a body enforces its own bound.
+// to disk as its bytes come. The body is bounded by the manifest: at most `manifestPartLimit` for
+// the manifest, each binary's declared `size` for its part, and `framingAllowance` for the
+// boundaries and part headers together. A binary part longer than its `size` is `hash_mismatch`; a
+// manifest or framing past its limit is `malformed`. A `size` is at most `binarySizeLimit`, so the
+// body is at most 8 GiB and 128 KiB, inside the transport's cap: the Agent's `Bun.serve` sets
+// `maxRequestBodySize` to `Number.MAX_SAFE_INTEGER` bytes, above Bun's default of 128 MiB, and
+// every path that reads a body enforces its own bound. A binary within the limit is staged while
+// the disk has room, and `staging_failed` answers when it has none.
 
 /** The binaries the update call carries, each named for its program. */
 export const binaryNames = ['agent', 'cli'] as const;
@@ -58,6 +60,13 @@ export const manifestPartLimit = 64 * 1024;
 export const framingAllowance = 64 * 1024;
 
 /**
+ * The largest `size` a manifest may declare for one binary, 4 GiB: many times any build of the Agent
+ * or the CLI, and small enough that the declared sizes and the limits above stay far inside the
+ * transport's cap. A manifest declaring more does not parse, so the call is `malformed`.
+ */
+export const binarySizeLimit = 4 * 1024 ** 3;
+
+/**
  * The build targets handspike builds the Agent and the CLI for, named as Loom's compile targets are
  * without their `bun-` prefix: the `<platform>` part of a release asset `<name>-<platform>`, such as
  * `handspike-agent-linux-x64-musl`. The manifest's `target` is any string, so a target added later
@@ -77,8 +86,11 @@ export const buildTargets = [
 export const updateBinarySchema = z.strictObject({
   /** The SHA-256 of the binary's bytes, 64 hexadecimal digits in lower case. */
   sha256: z.string().regex(/^[0-9a-f]{64}$/u),
-  /** The binary's size in bytes, which also bounds how much of its part the Agent reads. */
-  size: z.int().positive(),
+  /**
+   * The binary's size in bytes, at most `binarySizeLimit`, which also bounds how much of its part the
+   * Agent reads.
+   */
+  size: z.int().positive().max(binarySizeLimit),
 });
 
 export type UpdateBinary = z.infer<typeof updateBinarySchema>;
@@ -89,9 +101,11 @@ export type UpdateBinary = z.infer<typeof updateBinarySchema>;
  *
  * Whether a program is at `version` is decided by version, never by bytes. The Agent is at it only
  * when both the running Agent and its installed binary are; the CLI is at it when the installed CLI
- * is. A listed binary whose program is at `version` is checked and not staged. An `agent` binary is
- * staged whenever the Agent is not at `version`. A binary the manifest omits is one the Hub holds
- * to be at `version` already; the Agent refuses with `not_at_version` when its program is not.
+ * is. When both are, the call is `current` whatever its `target` and binaries: the Agent reads and
+ * discards the binary parts, up to the manifest's bound, without checking or writing them. Otherwise
+ * a listed binary whose program is at `version` is checked and not staged, and one whose program is
+ * not is staged. A binary the manifest omits is one the Hub holds to be at `version` already; the
+ * Agent refuses with `not_at_version` when its program is not.
  */
 export const updateManifestSchema = z.strictObject({
   /** The attempt this call belongs to. A retry of the call within one attempt repeats it. */
@@ -114,8 +128,9 @@ export type UpdateManifest = z.infer<typeof updateManifestSchema>;
 /**
  * Why an Agent refused the update call, in the order the Agent checks (ADR-0041). The
  * `Handspike-Version` header and the credential are checked before all of these, and answered
- * outside this shape. A reader takes any string as the reason, so these are the reasons an Agent
- * at this version gives, not a closed list.
+ * outside this shape. The `current` answer is decided after `update_under_way`, so a Node already at
+ * the version is never refused for its target or its binaries. A reader takes any string as the
+ * reason, so these are the reasons an Agent at this version gives, not a closed list.
  *
  * - `malformed`: the body's first part is not a manifest that parses within `manifestPartLimit`.
  *   Also, found while the body is read: another part name, a missing or repeated part, a binary
@@ -164,10 +179,11 @@ export const updateAcceptedSchema = z.object({
 });
 
 /**
- * Nothing differs, answered with HTTP 200: the Agent and the CLI are both at `version`. The Agent
- * discarded any set staged earlier, recorded the attempt as completed, and reports promptly; the
- * step succeeds on that report (ADR-0041). `attempt` and `version` equal the request's; the Hub
- * reads any other as no answer.
+ * Nothing differs, answered with HTTP 200: the Agent and the CLI are both at `version`, whatever the
+ * call's `target` and binaries. The Agent discarded any set staged earlier, recorded the attempt as
+ * completed, and reports promptly. The step succeeds on that report once the Hub has confirmed the
+ * Agent accepts its credential, and fails at its bound otherwise (ADR-0041). `attempt` and `version`
+ * equal the request's; the Hub reads any other as no answer.
  */
 export const updateCurrentSchema = z.object({
   attempt: attemptIdentitySchema,
@@ -194,18 +210,19 @@ export const updateRefusedSchema = z.object({
 /**
  * The HTTP statuses that carry an answer. The Hub reads `outcome` only from a body with one of
  * these, and decides by `outcome`, not by which of them came. Any other status, a 5xx included, is
- * no answer, whatever its body holds.
+ * no answer, whatever its body holds, except the two refusals `updateAnswerSchema` names, which fail
+ * the step.
  */
 export const updateAnswerStatuses = [200, 202, 422] as const;
 
 /**
  * The answer to the update call, read only from a response whose status is in
  * `updateAnswerStatuses`. A reader ignores a field it does not know, so these schemas strip unknown
- * keys. Anything else, such as a lost connection, a timeout, a 5xx, the 404 of an Agent built
- * before the call existed, or a body that does not parse as this shape, is no answer: the Hub may
- * call again within the step's bound with the same attempt (ADR-0041). A refusal of the
- * `Handspike-Version` header is the 426 answer of ADR-0040, and a refusal of the credential is the
- * authentication answer, neither of them this shape.
+ * keys. Two refusals come outside this shape and fail step 1 at once, as ADR-0040 says: the 426
+ * answer of ADR-0040 to the `Handspike-Version` header, and the authentication record's refusal of
+ * the credential. Anything else, such as a lost connection, a timeout, a 5xx, the 404 of an Agent
+ * built before the call existed, or a body that does not parse as this shape, is no answer: the Hub
+ * may call again within the step's bound with the same attempt (ADR-0041).
  */
 export const updateAnswerSchema = z.discriminatedUnion('outcome', [
   updateAcceptedSchema,

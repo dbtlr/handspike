@@ -10,7 +10,10 @@ import type { launchDaemon } from './plugin.js';
  * - macOS: routes by `routeServiceChild`. For `daemon` it carries the child out with `./manage.ts`
  *   and does not continue the chain; for `status` it sends the same result Loom's status sends, with
  *   the daemon's file as the unit and `daemonDetails` as the rows. For `loom-fallback` it warns,
- *   then continues. For `needs-root` and `root-without-daemon` it throws.
+ *   naming the state folder `serviceEnvironment` pins, then continues. For a non-root `uninstall`
+ *   it reads the login-session agent's pinned state folder with `installedUnitVariables` before
+ *   continuing, and names it after Loom's child succeeds (see `routeServiceChild`). For
+ *   `needs-root` and `root-without-daemon` it throws.
  * - Linux: `install` as root, user ID 0, throws `RunsAsRootError`, the error `serve` gives, before
  *   Loom acts, since the unit would run the Agent as root. Otherwise it continues the chain, and
  *   after Loom's `install` succeeds runs `ensureLingering`.

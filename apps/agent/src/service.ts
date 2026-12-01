@@ -1,4 +1,4 @@
-import { EX_CONFIG, FatalError } from '@loomcli/core';
+import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
@@ -48,6 +48,31 @@ export class InstalledUnitUnreadableError extends FatalError {
 }
 
 /**
+ * An installed unit's listen address names port 0, which picks a free port at random, so neither the
+ * Hub nor `service status` could find the Agent.
+ */
+export class UnitListenPortError extends FatalError {
+  static override readonly code = 'unit-listen-port';
+  static override readonly exitCode = EX_USAGE;
+
+  constructor(value: string) {
+    super(
+      `An installed Agent listens on a fixed port from 1 to 65535, and ${JSON.stringify(value)} names port 0.`,
+    );
+    this.name = 'UnitListenPortError';
+  }
+}
+
+/**
+ * The listen address an installed unit writes: `parseListen`'s address, which throws
+ * `InvalidListenError` for one that is not host:port, with a port from 1 to 65535, else
+ * `UnitListenPortError`. The LaunchDaemon's `--unit-listen` is checked the same way.
+ */
+export function parseUnitListen(_value: string): { hostname: string; port: number } {
+  throw new Error('not implemented');
+}
+
+/**
  * The values of `unitVariables` an installed unit file sets, read from its text: the `Environment=`
  * lines Loom writes in a systemd unit, unquoted as Loom quotes them, or the `EnvironmentVariables`
  * dictionary of a launchd property list. Gives `undefined` for text it cannot read or that does not
@@ -81,8 +106,8 @@ export function loomUnitPath(_host: Pick<Host, 'env' | 'home' | 'platform'>): st
  *   absolute from its working folder; else the value the installed unit already holds; else
  *   `defaultStateFolder(host.env)`. The installer is the managed account, so its environment names
  *   that account's folders, and the installed unit is that account's own.
- * - `HANDSPIKE_AGENT_LISTEN`: always set. The installer's value, checked with `parseListen`, which
- *   throws for a bad address; else the installed unit's; else `defaultListen`. Writing the default
+ * - `HANDSPIKE_AGENT_LISTEN`: always set. The installer's value, checked with `parseUnitListen`,
+ *   which throws for a bad address or port 0; else the installed unit's; else `defaultListen`. Writing the default
  *   keeps the systemd manager's environment from deciding, and lets status ask where `serve` listens.
  * - On macOS, `HOME` from the installer's home, since launchd's agent may start without it. On
  *   Linux, none: the systemd user manager sets `HOME`, `USER`, and `LOGNAME` from the account's

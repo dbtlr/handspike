@@ -145,8 +145,8 @@ export type DaemonInstallRequest = {
  * the working job as it was:
  *
  * 1. `--account`, through `lookUpAccount`.
- * 2. `--unit-listen`, through `parseListen`, which throws for a bad address; `--unit-state` must be
- *    absolute, else `UnitStateNotAbsoluteError`.
+ * 2. `--unit-listen`, through `parseUnitListen`, which throws for a bad address or port 0;
+ *    `--unit-state` must be absolute, else `UnitStateNotAbsoluteError`.
  * 3. The installed job's file, when there is one, through `installedUnitVariables` and its
  *    `UserName`; a file it cannot read throws `InstalledUnitUnreadableError`, naming the file.
  *
@@ -175,11 +175,10 @@ export function resolveDaemonValues(
  *    file named by `daemonTemporaryPrefix` and a random suffix, opened with `O_CREAT | O_EXCL`, and
  *    a rename. The temporary name does not end in `.plist`, so launchd never loads it at boot. A
  *    file already holding the same text is not rewritten.
- * 5. Starts the job by its state:
- *    - loaded, file unchanged: `launchctl kickstart -k system/<label>` alone;
- *    - loaded, file changed: `launchctl bootout system/<label>`, waiting until launchd no longer
- *      lists it, then `launchctl bootstrap system <file>`;
- *    - not loaded: `launchctl bootstrap system <file>`.
+ * 5. Starts the job: when it is loaded, `launchctl bootout system/<label>`, waiting until launchd
+ *    no longer lists it, then `launchctl bootstrap system <file>`; when it is not, the bootstrap
+ *    alone. A loaded job is always booted out, even when its file is unchanged, since an install
+ *    interrupted after writing the file leaves a loaded job that still runs the old one.
  *
  * The state folder named in `values.environment` is only a path here: the Agent makes it.
  */

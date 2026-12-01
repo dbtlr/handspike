@@ -149,10 +149,11 @@ export type OpenLocalLogOptions = {
  * - `user_version` above `latestMigration`: run `PRAGMA wal_checkpoint(TRUNCATE)` on it, so the
  *   moved copy is one file, close it, and move it aside with origin `moved-aside-newer`. A
  *   checkpoint that fails leaves the `-wal` file to move with the database, in the same folder.
- * - `user_version` 0, or no `log_identity` row: move it aside with origin `moved-aside-unreadable`
- *   and cause `no-log-identity`. A log this Agent builds gets its identity in the transaction that
- *   applies its first migration, so a log without one, such as an empty or missing `agent.db` in
- *   `log/`, was never finished.
+ * - `user_version` 0, no `log_identity` table, or no row in it: move it aside with origin
+ *   `moved-aside-unreadable` and cause `no-log-identity`. The table is looked up in
+ *   `sqlite_schema` before its row is read, so a missing table never throws. A log this Agent
+ *   builds gets its identity in the transaction that applies its first migration, so a log without
+ *   one, such as an empty or missing `agent.db` in `log/`, was never finished.
  * - Otherwise run `PRAGMA quick_check`, read the identity row, and migrate. A `quick_check` that
  *   answers anything but `ok` moves the log aside with cause `SQLITE_CORRUPT`. Reading the identity
  *   alone misses damage in the entries' pages, which `quick_check` finds; its cost grows with the

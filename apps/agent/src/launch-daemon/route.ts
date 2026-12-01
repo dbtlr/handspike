@@ -35,7 +35,8 @@ export type RouteFacts = {
  * - `loom`: Loom's own child runs unchanged.
  * - `loom-fallback`: Loom's child runs after a warning that the Agent is installed in the account's
  *   login session, so it starts at login and stops at logout, and that `sudo handspike-agent service
- *   install --account <account>` installs it to start at boot.
+ *   install --account <account> --unit-state <folder>` installs it to start at boot, `<folder>`
+ *   being the state folder the login-session agent pins, so a move to the daemon keeps the state.
  * - `daemon`: the Agent's plugin carries the child out on the LaunchDaemon, and Loom's never runs.
  * - `needs-root`: refused with `DaemonNeedsRootError`.
  * - `root-without-daemon`: refused, since Loom's child as root would act on root's own login
@@ -60,7 +61,10 @@ export type Route = 'daemon' | 'loom' | 'loom-fallback' | 'needs-root' | 'root-w
  * | any other | no | no | any | `loom` |
  *
  * So a non-root `uninstall` removes the account's login-session agent even when the daemon is
- * installed, which is how an operator settles the two being installed at once.
+ * installed, which is how an operator settles the two being installed at once. On macOS a non-root
+ * `uninstall` that removes the login-session agent says afterwards that `sudo handspike-agent
+ * service install --account <account> --unit-state <folder>` moves the Agent to the daemon with
+ * the state folder the removed agent pinned.
  */
 export function routeServiceChild(_facts: RouteFacts): Route {
   throw new Error('not implemented');
