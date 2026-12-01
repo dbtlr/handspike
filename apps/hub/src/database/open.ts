@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from 'bun:sqlite';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { latestMigration, migrate, userVersion } from './migrations.js';
@@ -47,8 +47,13 @@ export function openDatabase(path: string): Database {
   closeSync(openSync(path, 'a', 0o600));
   chmodSync(path, 0o600);
   for (const suffix of ['-wal', '-shm', '-journal']) {
-    if (existsSync(`${path}${suffix}`)) {
+    try {
       chmodSync(`${path}${suffix}`, 0o600);
+    } catch (error) {
+      // Absent, or removed by another Hub closing the database just now: nothing to close.
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+        throw error;
+      }
     }
   }
   const database = new Database(path, { create: true, strict: true });
