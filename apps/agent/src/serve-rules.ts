@@ -7,7 +7,8 @@ import { EX_CONFIG, EX_NOPERM, FatalError } from '@loomcli/core';
 /**
  * The address the Agent listens on when neither `--listen` nor `HANDSPIKE_AGENT_LISTEN` is given:
  * the loopback, one port above the Hub's default, so a Hub and an Agent on one Node do not collide.
- * Serving at the Node's identity (ADR-0033) waits for the Agent to check the Hub's credential.
+ * The Agent checks the Hub's credential (ADR-0042), but serving at the Node's identity (ADR-0033)
+ * is not built yet.
  */
 export const defaultListen = '127.0.0.1:7421';
 
