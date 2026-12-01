@@ -4,7 +4,7 @@ title: "ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itsel
 description: "When the Hub installs an Agent over SSH it writes the credentials that the Agent, the Hub, and the Node's CLI use with each other. The Hub alone manages SSH trust: its own key, pinned host keys, and the keys of people and devices."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-12-01
 ---
 # ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itself
 
@@ -42,3 +42,7 @@ The side that checks a credential stores only what it needs to check it, never t
 - Pairing needs the Hub to reach the machine over SSH first, with whatever credential it starts with.
 - Each Node holds the Agent's and the CLI's credentials, and the Hub holds one credential per Agent.
 - What a paired Node may ask of the Hub is set by grants ([ADR-0015](0015-grants-set-what-a-node-may-ask.md)).
+
+## Changelog
+
+- 2026-12-01: [ADR-0042](0042-every-call-carries-a-bearer-credential-and-the-hub-pairs-and-revokes-a-node.md) settles what the three credentials are, how each side checks them, how pairing hands them over in a bundle through standard input, and what revocation ends. Revocation ends the three credentials and leaves SSH trust in place, so the Hub can still reach a revoked Node.

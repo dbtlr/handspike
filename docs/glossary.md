@@ -55,6 +55,14 @@ _Avoid_: Hostname, address
 The exchange that gives an Agent, the Hub, and the Node's CLI their credentials for each other.
 _Avoid_: Enrollment, registration
 
+**Credential**:
+The bearer token one of a Node's programs presents on every call: the Agent's to the Hub, the Hub's to that Agent, or the CLI's to the Hub. Pairing makes all three, and the side that checks one keeps only its hash.
+_Avoid_: Key, password, secret
+
+**Revocation**:
+Ending a Node's three credentials on the Hub, so its Agent and CLI are refused and the Hub no longer calls its Agent. It leaves the Hub's SSH access to the Node in place.
+_Avoid_: Unpairing, deregistration
+
 **Tag**:
 A label a Node declares. Tags are the only way to group Nodes.
 _Avoid_: Role, group
