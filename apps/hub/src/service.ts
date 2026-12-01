@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { healthPath } from '@handspike/api/paths.js';
 import type { Host } from '@loomcli/core';
-import type { ProbeContext, ServiceDetail } from '@loomcli/plugins/service';
+import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
 import { defaultListen, parseListen } from './actions/serve.js';
 
@@ -11,10 +11,10 @@ import { defaultListen, parseListen } from './actions/serve.js';
 // host, and how `service status` asks the running Hub for its health.
 
 /** The unit's reverse-DNS name. */
-export const serviceLabel = 'dev.handspike.hub';
+const serviceLabel = 'dev.handspike.hub';
 
 /** The file the unit writes the Hub's console output to, relative to the home it runs from. */
-export const serviceOutput = '.local/state/handspike-hub/hub.log';
+const serviceOutput = '.local/state/handspike-hub/hub.log';
 
 /** The variables the unit passes to `serve`, each only when the installing host sets it. */
 const passedVariables = [
@@ -81,3 +81,15 @@ export async function probeHealth({
     return [{ name, value: `no answer: ${reason}` }];
   }
 }
+
+/** What the Hub tells Loom's service plugin. */
+export const hubService: ServiceSettings = {
+  environment: serviceEnvironment,
+  label: serviceLabel,
+  // launchd discards a unit's console output, so without a file a start that `serve` refuses,
+  // such as for a newer database or a port in use, would leave no trace on macOS. The path is
+  // relative to the home the unit runs from; `service install` makes its folder.
+  output: serviceOutput,
+  probe: probeHealth,
+  run: ['serve'],
+};

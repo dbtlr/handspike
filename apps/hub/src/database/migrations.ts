@@ -4,7 +4,8 @@
 // backed up. The backup copies the database into a new folder beside it that only its owner can
 // enter, named for this run alone, reads the copy's `user_version`, and renames the copy out to
 // `hub.db.pre-<n>`, where `n` is the first migration the copy lacks, replacing any file of that
-// name; a copy that lacks none is deleted, and the folder is always removed. A copy is published
+// name; a copy that lacks none is deleted, and the folder is removed, unless the Hub is killed
+// during the copy, which leaves it, still private. A copy is published
 // only once it is whole, and is always named for what it holds, even when another Hub migrated
 // between the two reads. The runner then applies every later migration inside one
 // `BEGIN IMMEDIATE` transaction that reads `user_version` again and sets it to each one's number,

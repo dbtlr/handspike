@@ -95,8 +95,9 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       : resolve(host.cwd, options.database);
   const database = openDatabase(databasePath);
   if (options.database === undefined) {
-    // The default folder is the Hub's own, but `service install` creates it first, for its log,
-    // under the umask, so the Hub closes it to other accounts here.
+    // The default folder is the Hub's own, but when it is the folder of the service's log,
+    // `service install` creates it first under the umask, so the Hub closes it to other accounts
+    // here. With XDG_STATE_HOME set, the log's folder under the home stays as the install made it.
     await chmod(dirname(databasePath), 0o700);
   }
   try {

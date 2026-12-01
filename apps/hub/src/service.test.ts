@@ -1,12 +1,20 @@
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
+import { defaultListen } from './actions/serve.js';
 import { hub } from './application.js';
 import { hubApp } from './http/app.js';
-import { serviceEnvironment, probeHealth } from './service.js';
+import { hubService, serviceEnvironment, probeHealth } from './service.js';
 
 const probe = (env: Record<string, string>) =>
   probeHealth({ host: { env } as never, signal: new AbortController().signal });
+
+test('the unit runs serve, keeps its console output in a file, and listens on loopback by default', () => {
+  expect(hubService.run).toEqual(['serve']);
+  expect(hubService.label).toBe('dev.handspike.hub');
+  expect(hubService.output).toBe('.local/state/handspike-hub/hub.log');
+  expect(defaultListen).toBe('127.0.0.1:7420');
+});
 
 test('the unit passes the Hub variables the installing host sets', () => {
   expect(
