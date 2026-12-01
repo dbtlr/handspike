@@ -17,7 +17,8 @@ export const healthyAnswerSchema = z.object({
 
 /**
  * Answered with HTTP 503: the process is up but cannot serve its API, such as when its database
- * failed to open or is not at the latest migration.
+ * is not at the latest migration or can no longer be read. A database that fails to open stops
+ * the service from starting, so health never answers then.
  */
 export const unavailableAnswerSchema = z.object({
   /** One sentence naming what is wrong. */
