@@ -215,10 +215,15 @@ export function migrate(database: Database, list: readonly Migration[] = migrati
     database.run('COMMIT');
     return applied;
   } catch (error) {
-    // SQLite rolls a transaction back by itself after some errors, such as a full disk, and a
-    // second ROLLBACK would then replace the error that caused it.
+    // SQLite rolls a transaction back by itself after some errors, such as a full disk, so the
+    // runner rolls back only an open one. The migration's error is the one reported, even when
+    // the rollback fails too.
     if (database.inTransaction) {
-      database.run('ROLLBACK');
+      try {
+        database.run('ROLLBACK');
+      } catch {
+        // The transaction ends with the connection; the migration's error says why it failed.
+      }
     }
     throw error;
   }
