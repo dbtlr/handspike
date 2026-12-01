@@ -36,9 +36,9 @@ import { latestMigration, migrations } from './migrations.js';
 // `journal_mode = WAL`. So an entry `append` returned has reached the disk and survives a power
 // loss, and so does every checkpoint, the one a close runs included. The two `fullfsync` settings
 // make SQLite flush the drive's cache on macOS, where a plain `fsync` does not, and do nothing
-// elsewhere. None of the three changes the file, so they are safe on a log this version cannot read. Every time is an ISO 8601 instant in UTC with
-// milliseconds, the form `Date.prototype.toISOString` writes, and the store refuses any other, as
-// the Hub's stores do.
+// elsewhere. None of the three changes the file, so they are safe on a log this version cannot
+// read. Every time is an ISO 8601 instant in UTC with milliseconds, the form
+// `Date.prototype.toISOString` writes, and the store refuses any other, as the Hub's stores do.
 
 /** One change to the Node's state, as the Agent records it. */
 export type LogEntryInput = {
@@ -568,8 +568,9 @@ const replacementsAllowed = 1;
  *   `openDatabase` does, open `agent.db` without creating it, and read `user_version`. A missing
  *   `agent.db` counts as `user_version` 0.
  * - `user_version` above `latestMigration`: run `PRAGMA wal_checkpoint(TRUNCATE)` on it, with the
- *   syncs `connect` sets, so the moved copy is one file, close it, and move it aside with origin `moved-aside-newer`. A
- *   checkpoint that fails leaves the `-wal` file to move with the database, in the same folder.
+ *   syncs `connect` sets, so the moved copy is one file, close it, and move it aside with origin
+ *   `moved-aside-newer`. A checkpoint that fails leaves the `-wal` file to move with the database,
+ *   in the same folder.
  * - `user_version` below 0, which no version writes, so its header is damaged: move it aside with
  *   origin `moved-aside-unreadable` and cause `SQLITE_CORRUPT`.
  * - `user_version` 0, no `log_identity` table, or no row in it: move it aside with origin

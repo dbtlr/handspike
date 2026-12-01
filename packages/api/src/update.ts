@@ -27,8 +27,8 @@ import { semanticVersionSchema } from './version.js';
 // the manifest, each binary's declared `size` for its part, and `framingAllowance` for the
 // boundaries and part headers together. A binary part longer than its `size` is `hash_mismatch` on
 // a call that is not `current` and `malformed` under `current`; a manifest or framing past its limit
-// is `malformed`. A `size` is at most `binarySizeLimit`, so the
-// body is at most 8 GiB and 128 KiB, inside the transport's cap: the Agent's `Bun.serve` sets
+// is `malformed`. A `size` is at most `binarySizeLimit`, so the body is at most 8 GiB and 128 KiB,
+// inside the transport's cap: the Agent's `Bun.serve` sets
 // `maxRequestBodySize` to `Number.MAX_SAFE_INTEGER` bytes, above Bun's default of 128 MiB, and
 // every path that reads a body enforces its own bound. A binary within the limit is staged while
 // the disk has room, and `staging_failed` answers when it has none.

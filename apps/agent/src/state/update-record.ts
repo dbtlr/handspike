@@ -1,4 +1,13 @@
-import { accessSync, constants, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { attemptIdentitySchema } from '@handspike/api/identity.js';
@@ -67,10 +76,20 @@ export type UpdateRecord = {
 export function readUpdateRecord(path: string): UpdateRecord {
   let bytes: Buffer;
   try {
-    if (!lstatSync(path).isFile()) {
-      return { completed: [] };
+    // Opened without following a link and without blocking, and checked on the descriptor it reads
+    // from, so a FIFO or other non-file there, even one swapped in after a check, reads as absent.
+    const descriptor = openSync(
+      path,
+      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+    );
+    try {
+      if (!fstatSync(descriptor).isFile()) {
+        return { completed: [] };
+      }
+      bytes = readFileSync(descriptor);
+    } finally {
+      closeSync(descriptor);
     }
-    bytes = readFileSync(path);
   } catch {
     // A file that is missing, or that cannot be read for itself, is absent; a state folder that
     // cannot be read is not.
