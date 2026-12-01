@@ -30,6 +30,15 @@ test('a malformed header is answered 426 and echoed as the sender', async () => 
   expect(versionUnsupportedSchema.parse(await response.json()).sender).toBe('cli/0.6');
 });
 
+test('a version number too large to compare is answered 426 as malformed', async () => {
+  const sent = 'cli/0.0.99999999999999999999';
+  const response = await ask({ [versionHeader]: sent });
+  expect(response.status).toBe(426);
+  const body = versionUnsupportedSchema.parse(await response.json());
+  expect(body.sender).toBe(sent);
+  expect(body.remedy).toContain('<program>/<version>');
+});
+
 test.each(['cli/0.6.0', 'agent/0.2.9'])(
   '%s is outside the window and answered 426',
   async (sent) => {

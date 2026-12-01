@@ -38,7 +38,9 @@ export function formatParty(party: Party): string {
 /**
  * Reads a header value. The grammar is exact: a program in lower case, one `/`, and a semantic
  * version without build metadata, with nothing before or after. Returns `undefined` for anything
- * else, the empty string included.
+ * else, the empty string included, and for a major, minor, or patch number above
+ * `Number.MAX_SAFE_INTEGER`, which no version of handspike reaches and `Bun.semver` cannot always
+ * compare.
  */
 export function parseParty(value: string): Party | undefined {
   const slash = value.indexOf('/');
@@ -60,7 +62,10 @@ const semanticVersion =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/;
 
 function isSemanticVersion(text: string): boolean {
-  return semanticVersion.test(text);
+  const match = semanticVersion.exec(text);
+  return (
+    match !== null && match.slice(1, 4).every((part) => Number(part) <= Number.MAX_SAFE_INTEGER)
+  );
 }
 
 function isProgram(text: string): text is Program {

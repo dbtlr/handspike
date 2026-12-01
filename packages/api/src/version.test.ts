@@ -211,6 +211,12 @@ describe('deciding one request', () => {
     expect(refusal('agent/0.6.0').remedy).toContain('Update the hub');
   });
 
+  test('a Hub or an Agent the policy does not serve is refused without the restart note', () => {
+    const cliOnly: VersionPolicy = { ...policy, callers: ['cli'] };
+    expect(refusal('hub/0.5.2').remedy).not.toContain(restartNote);
+    expect(refusal('agent/0.5.2', cliOnly).remedy).not.toContain(restartNote);
+  });
+
   test('a CLI the policy does not serve is refused with the restart note too', () => {
     const agentsOnly: VersionPolicy = { ...policy, callers: ['agent'] };
     expect(refusal('cli/0.5.2', agentsOnly).remedy).toContain(restartNote);
