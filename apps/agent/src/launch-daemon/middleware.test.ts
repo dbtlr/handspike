@@ -15,6 +15,10 @@ import { launchDaemon } from './plugin.js';
 
 const label = 'dev.handspike.agent';
 const binary = '/usr/local/bin/handspike-agent';
+// The account the daemon runs as is the test's own, so the install can give it the log file
+// without root.
+const accountIds = { gid: process.getgid?.() ?? 0, uid: process.getuid?.() ?? 0 };
+const guiTarget = `gui/${String(accountIds.uid)}/${label}`;
 const scratchRoot = join(import.meta.dirname, '..', '..', '.scratch');
 
 async function scratchFolder(prefix: string): Promise<string> {
@@ -68,9 +72,11 @@ function programs(world: World, calls: string[]) {
       return answer(call);
     };
   return {
-    dscl: record(() => ({ stdout: 'NFSHomeDirectory: /Users/user\nUniqueID: 501\n' })),
+    dscl: record(() => ({
+      stdout: `NFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`,
+    })),
     launchctl: record((call) => {
-      if (call === `launchctl print gui/501/${label}`) {
+      if (call === `launchctl print ${guiTarget}`) {
         return { code: world.gui ?? 113 };
       }
       if (call === `launchctl print system/${label}`) {
@@ -186,15 +192,15 @@ describe('on macOS', () => {
     const variables = installedUnitVariables(await readFile(jobFile(layout), 'utf8'), 'launchd');
     expect(variables).toEqual({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7500',
-      HANDSPIKE_AGENT_STATE: '/Users/user/.local/state/handspike-agent',
+      HANDSPIKE_AGENT_STATE: '/Users/user/.local/state/handspike-agent/state',
     });
     expect(await readFile(jobFile(layout), 'utf8')).toContain(
       `<string>${binary}</string>\n    <string>serve</string>`,
     );
     expect(calls).toEqual([
-      'dscl . -read /Users/user UniqueID NFSHomeDirectory',
-      'dscl . -read /Users/user UniqueID NFSHomeDirectory',
-      `launchctl print gui/501/${label}`,
+      'dscl . -read /Users/user UniqueID PrimaryGroupID NFSHomeDirectory',
+      'dscl . -read /Users/user UniqueID PrimaryGroupID NFSHomeDirectory',
+      `launchctl print ${guiTarget}`,
       `launchctl print system/${label}`,
       `launchctl enable system/${label}`,
       `launchctl bootstrap system ${jobFile(layout)}`,
@@ -330,12 +336,12 @@ describe('on macOS', () => {
     expect(code).toBe(0);
     expect(stderr).toContain('starts at login and stops at logout');
     expect(stderr).toContain(
-      `sudo handspike-agent service install --account user --unit-state ${home}/.local/state/handspike-agent`,
+      `sudo handspike-agent service install --account user --unit-state ${home}/.local/state/handspike-agent/state`,
     );
     expect(calls).toContain(`launchctl bootstrap gui/501 ${guiAgentFile(home)}`);
     expect(installedUnitVariables(await readFile(guiAgentFile(home), 'utf8'), 'launchd')).toEqual({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
-      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent`,
+      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
     });
   });
 

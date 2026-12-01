@@ -11,6 +11,7 @@ import {
 import { dirname, join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { applicationDirectory } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import {
@@ -20,6 +21,7 @@ import {
   prepareStateFolder,
   removeLeftovers,
   StateFolderLockedError,
+  stateFolderFrom,
   UnsafeStateFolderError,
 } from './folder.js';
 
@@ -92,6 +94,24 @@ test('a folder above it that its own account owns has its group and other write 
   expect(modeOf(above)).toBe(0o755);
   expect(warnings).toHaveLength(1);
   expect(warnings[0]).toContain(above);
+});
+
+test('the default state folder sits below the folder Loom records its install in, so the 0775 folder Loom made is closed, not refused', () => {
+  const home = join(scratch, 'home');
+  const host = { cwd: scratch, env: { HOME: home }, home, platform: 'linux' } as const;
+  const record = applicationDirectory('installation', 'handspike-agent', host);
+  if (!('path' in record)) {
+    throw new Error('Loom resolved no install record folder.');
+  }
+  // Loom makes its record folder before the Agent first runs; under umask 0002 it comes out 0775.
+  const application = dirname(record.path);
+  mkdirSync(record.path, { recursive: true });
+  chmodSync(application, 0o775);
+  const folder = stateFolderFrom(host, undefined, 'default');
+  expect(folder).toBe(join(home, '.local', 'state', 'handspike-agent', 'state'));
+  prepareStateFolder(folder, uid, platform, warn);
+  expect(modeOf(application)).toBe(0o755);
+  expect(modeOf(folder)).toBe(0o700);
 });
 
 test('a folder above it that another account owns is refused', () => {

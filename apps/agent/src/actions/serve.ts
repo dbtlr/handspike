@@ -54,7 +54,7 @@ export class RunsAsRootError extends FatalError {
  * 2. Parses `--listen` with `parseListen` of `@handspike/service/listen.js`, so a
  *    bad address fails before anything is touched.
  * 3. Resolves the state folder: `--state` against the run's working folder, else
- *    `defaultStateFolder(host.env, 'handspike-agent')` of `@handspike/service/state-folder.js`.
+ *    `defaultAgentStateFolder(host.env)` of `../service.js`.
  * 4. Makes and checks it with `prepareStateFolder`: refused when another account could replace it
  *    or a folder above it, or when it is not the Agent's own, and set to mode 0700. Every later step
  *    uses the paths it returns, built from the folder's resolved path.

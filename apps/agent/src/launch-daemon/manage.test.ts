@@ -20,6 +20,7 @@ import {
   controlDaemon,
   DaemonAccountMissingError,
   daemonDetails,
+  DaemonLogFileError,
   DaemonLogFolderError,
   DaemonNeedsRootError,
   guiAgentLoaded,
@@ -38,6 +39,11 @@ import { daemonPlist, daemonTemporaryPrefix } from './plist.js';
 import type { DaemonValues } from './plist.js';
 
 const label = 'dev.handspike.agent';
+// The account the daemon runs as is the test's own, so the install can give it the log file
+// without root.
+const accountIds = { gid: process.getgid?.() ?? 0, uid: process.getuid?.() ?? 0 };
+const accountRecord = `NFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`;
+const dsclCall = 'dscl . -read /Users/user UniqueID PrimaryGroupID NFSHomeDirectory';
 const scratchRoot = join(import.meta.dirname, '..', '..', '.scratch');
 
 // A scratch layout standing in for /Library: its folders and owner are the test's own.
@@ -66,7 +72,7 @@ type World = {
   pending?: number;
   /** The exit of `launchctl print gui/<uid>/<label>`. */
   gui?: number;
-  /** The dscl answer; user 501 at /Users/user when omitted. */
+  /** The dscl answer; `accountRecord` when omitted. */
   dscl?: ProgramAnswer;
   /** The exit code of every bootstrap. */
   bootstrap?: number;
@@ -80,7 +86,7 @@ function fakeSystem(world: World) {
   return (call: string): ProgramAnswer => {
     const [program, verb] = call.split(' ');
     if (program === 'dscl') {
-      return world.dscl ?? { stdout: 'NFSHomeDirectory: /Users/user\nUniqueID: 501\n' };
+      return world.dscl ?? { stdout: accountRecord };
     }
     if (verb === 'print' && call.includes('gui/')) {
       return { code: world.gui ?? 113 };
@@ -128,7 +134,7 @@ const request = {
   words: ['/usr/local/bin/handspike-agent', 'serve'],
 } as const;
 
-const userValues = (state = '/Users/user/.local/state/handspike-agent'): DaemonValues => ({
+const userValues = (state = '/Users/user/.local/state/handspike-agent/state'): DaemonValues => ({
   account: 'user',
   environment: [
     ['HANDSPIKE_AGENT_LISTEN', '127.0.0.1:7421'],
@@ -155,22 +161,27 @@ const installedJob = (account: string, state: string, listen: string) =>
   });
 
 describe('lookUpAccount', () => {
-  test('reads the account’s user ID and home from its directory record', async () => {
-    const { calls, run } = await daemonRun({ loaded: false });
+  test('reads the account’s user ID, primary group, and home from its directory record', async () => {
+    const { calls, run } = await daemonRun({
+      dscl: { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: 501\n' },
+      loaded: false,
+    });
     expect(await lookUpAccount(run, 'user')).toEqual({
+      gid: 20,
       home: '/Users/user',
       name: 'user',
       uid: 501,
     });
-    expect(calls).toEqual(['dscl . -read /Users/user UniqueID NFSHomeDirectory']);
+    expect(calls).toEqual([dsclCall]);
   });
 
   test('reads a home whose path holds a space, which dscl writes on its own line', async () => {
     const { run } = await daemonRun({
-      dscl: { stdout: 'NFSHomeDirectory:\n /Users/some user\nUniqueID: 502\n' },
+      dscl: { stdout: 'NFSHomeDirectory:\n /Users/some user\nPrimaryGroupID: 20\nUniqueID: 502\n' },
       loaded: false,
     });
     expect(await lookUpAccount(run, 'user')).toEqual({
+      gid: 20,
       home: '/Users/some user',
       name: 'user',
       uid: 502,
@@ -179,11 +190,19 @@ describe('lookUpAccount', () => {
 
   test.each([
     ['no record', { code: 56 }],
-    ['no home', { stdout: 'UniqueID: 501\n' }],
-    ['a relative home', { stdout: 'NFSHomeDirectory: user\nUniqueID: 501\n' }],
-    ['two homes', { stdout: 'NFSHomeDirectory: /a /b\nUniqueID: 501\n' }],
-    ['no user ID', { stdout: 'NFSHomeDirectory: /Users/user\n' }],
-    ['a user ID that is not a number', { stdout: 'NFSHomeDirectory: /Users/user\nUniqueID: x\n' }],
+    ['no home', { stdout: 'PrimaryGroupID: 20\nUniqueID: 501\n' }],
+    ['a relative home', { stdout: 'NFSHomeDirectory: user\nPrimaryGroupID: 20\nUniqueID: 501\n' }],
+    ['two homes', { stdout: 'NFSHomeDirectory: /a /b\nPrimaryGroupID: 20\nUniqueID: 501\n' }],
+    ['no user ID', { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\n' }],
+    [
+      'a user ID that is not a number',
+      { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: 20\nUniqueID: x\n' },
+    ],
+    ['no primary group', { stdout: 'NFSHomeDirectory: /Users/user\nUniqueID: 501\n' }],
+    [
+      'a primary group that is not a number',
+      { stdout: 'NFSHomeDirectory: /Users/user\nPrimaryGroupID: staff\nUniqueID: 501\n' },
+    ],
   ])('refuses an account with %s', async (_name, dscl) => {
     const { run } = await daemonRun({ dscl, loaded: false });
     await expect(lookUpAccount(run, 'user')).rejects.toThrow(UnknownAccountError);
@@ -191,7 +210,7 @@ describe('lookUpAccount', () => {
 
   test('refuses root, user ID 0, which the daemon never runs as', async () => {
     const { run } = await daemonRun({
-      dscl: { stdout: 'NFSHomeDirectory: /var/root\nUniqueID: 0\n' },
+      dscl: { stdout: 'NFSHomeDirectory: /var/root\nPrimaryGroupID: 0\nUniqueID: 0\n' },
       loaded: false,
     });
     await expect(lookUpAccount(run, 'root')).rejects.toThrow(DaemonAccountMissingError);
@@ -208,12 +227,13 @@ describe('lookUpAccount', () => {
 });
 
 describe('guiAgentLoaded', () => {
-  const account = { home: '/Users/user', name: 'user', uid: 501 };
+  const account = { gid: 20, home: '/Users/user', name: 'user', uid: 501 };
 
   test.each([
     [0, true],
     [113, false],
     [112, false],
+    [125, false],
   ])('reads launchctl print exit %i as loaded %s', async (gui, loaded) => {
     const { calls, run } = await daemonRun({ gui, loaded: false });
     expect(await guiAgentLoaded(run, account, label)).toBe(loaded);
@@ -283,7 +303,7 @@ describe('resolveDaemonValues', () => {
     const values = await resolveDaemonValues(run, request);
     expect(Object.fromEntries(values.environment)).toMatchObject({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7500',
-      HANDSPIKE_AGENT_STATE: '/Users/user/.local/state/handspike-agent',
+      HANDSPIKE_AGENT_STATE: '/Users/user/.local/state/handspike-agent/state',
     });
   });
 
@@ -326,10 +346,7 @@ describe('installDaemon', () => {
   test('refuses while the account’s login-session agent is loaded, touching nothing', async () => {
     const { calls, layout, run } = await daemonRun({ gui: 0, loaded: false });
     await expect(installDaemon(run, userValues())).rejects.toThrow(GuiAgentInstalledError);
-    expect(calls).toEqual([
-      'dscl . -read /Users/user UniqueID NFSHomeDirectory',
-      `launchctl print gui/501/${label}`,
-    ]);
+    expect(calls).toEqual([dsclCall, `launchctl print gui/${String(accountIds.uid)}/${label}`]);
     expect(await readdir(layout.daemonsFolder)).toEqual([]);
   });
 
@@ -472,6 +489,89 @@ describe('installDaemon', () => {
       expect(world.loaded).toBe(true);
     },
   );
+});
+
+const logFile = (layout: DaemonLayout) => join(layout.logFolder, 'user.log');
+
+describe('installDaemon’s log file', () => {
+  test('makes the account’s log file itself, owned by the account and its primary group, mode 0600', async () => {
+    const { layout, run } = await daemonRun({ loaded: false });
+    await installDaemon(run, userValues());
+    const file = await lstat(logFile(layout));
+    expect(file.isFile()).toBe(true);
+    expect(file.mode & 0o7777).toBe(0o600);
+    expect({ gid: file.gid, uid: file.uid }).toEqual(accountIds);
+  });
+
+  test('keeps a log file the account already owns, as it is', async () => {
+    const { layout, run } = await daemonRun({ loaded: false });
+    await mkdir(layout.logFolder, { mode: 0o755 });
+    await writeFile(logFile(layout), 'earlier output\n', { mode: 0o600 });
+    const before = await lstat(logFile(layout));
+    await installDaemon(run, userValues());
+    expect((await lstat(logFile(layout))).ino).toBe(before.ino);
+    expect(await readFile(logFile(layout), 'utf8')).toBe('earlier output\n');
+  });
+
+  test.each([
+    [
+      'a link',
+      async (path: string) => {
+        await writeFile(`${path}-target`, 'not the log', { mode: 0o644 });
+        await symlink(`${path}-target`, path);
+      },
+    ],
+    [
+      'a link to nothing',
+      async (path: string) => {
+        await symlink(`${path}-missing`, path);
+      },
+    ],
+    [
+      'a folder',
+      async (path: string) => {
+        await mkdir(path);
+      },
+    ],
+  ])('refuses a log file that is %s, before the job is touched', async (_name, plant) => {
+    const world = { loaded: true };
+    const { calls, layout, run } = await daemonRun(world);
+    await mkdir(layout.logFolder, { mode: 0o755 });
+    await plant(logFile(layout));
+    const refusal = installDaemon(run, userValues());
+    await expect(refusal).rejects.toThrow(DaemonLogFileError);
+    await expect(refusal).rejects.toThrow(logFile(layout));
+    expect(launchctlCalls(calls)).toEqual([]);
+    expect(await readdir(layout.daemonsFolder)).toEqual([]);
+    expect(world.loaded).toBe(true);
+  });
+
+  test('never writes through a link to a file elsewhere', async () => {
+    const { layout, run } = await daemonRun({ loaded: false });
+    await mkdir(layout.logFolder, { mode: 0o755 });
+    const target = `${logFile(layout)}-target`;
+    await writeFile(target, 'not the log', { mode: 0o644 });
+    await symlink(target, logFile(layout));
+    await expect(installDaemon(run, userValues())).rejects.toThrow(DaemonLogFileError);
+    const kept = await lstat(target);
+    expect(kept.mode & 0o7777).toBe(0o644);
+    expect(await readFile(target, 'utf8')).toBe('not the log');
+  });
+
+  test('refuses a log file another account owns', async () => {
+    const other = { gid: accountIds.gid, uid: accountIds.uid + 1 };
+    const { calls, layout, run } = await daemonRun({
+      dscl: {
+        stdout: `NFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(other.gid)}\nUniqueID: ${String(other.uid)}\n`,
+      },
+      loaded: false,
+    });
+    await mkdir(layout.logFolder, { mode: 0o755 });
+    await writeFile(logFile(layout), '', { mode: 0o600 });
+    await expect(installDaemon(run, userValues())).rejects.toThrow(DaemonLogFileError);
+    expect(launchctlCalls(calls)).toEqual([]);
+    expect(await readdir(layout.daemonsFolder)).toEqual([]);
+  });
 });
 
 describe('uninstallDaemon', () => {
@@ -634,8 +734,8 @@ describe('daemonDetails', () => {
     const quiet = await daemonDetails(unloaded.run, state);
     expect(quiet.map((row) => row.name)).toEqual(['domain', 'account', 'health']);
     expect(unloaded.calls).toEqual([
-      'dscl . -read /Users/user UniqueID NFSHomeDirectory',
-      `launchctl print gui/501/${label}`,
+      dsclCall,
+      `launchctl print gui/${String(accountIds.uid)}/${label}`,
     ]);
     const loaded = await daemonRun({ gui: 0, loaded: true }, 0, home);
     await writeFile(jobFile(loaded.layout), installedJob('user', '/srv/agent', '127.0.0.1:1'));

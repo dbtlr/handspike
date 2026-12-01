@@ -9,18 +9,21 @@ import { EX_USAGE, FatalError } from '@loomcli/core';
 // macOS backend, so the Agent writes and drives this job itself. Once proven, it is offered to Loom
 // as a feature of its service plugin.
 //
-// Root writes the job's file and the log folder below, both outside the account's home, and never
-// creates, opens, changes the owner or mode of, or follows a link in anything under that home. The
-// Agent makes its own state folder at its first start, as the account.
+// Root writes the job's file, the log folder below, and the account's log file in it, all outside
+// the account's home, and never creates, opens, changes the owner or mode of, or follows a link in
+// anything under that home. The Agent makes its own state folder at its first start, as the
+// account.
 
 /** The folder launchd reads system daemons from. Only root may write to it. */
 export const launchDaemonsFolder = '/Library/LaunchDaemons';
 
 /**
- * The folder the daemon's console output goes to, one file per account. launchd opens
- * `StandardOutPath` itself and creates a missing file owned by `UserName` (launchd.plist(5)), so a
- * path in the account's home would let the account point root at any file through a link. Under
- * this folder, which root owns and only root may write, the account can plant nothing.
+ * The folder the daemon's console output goes to, one file per account, `daemonLogPath(account)`.
+ * Root owns the folder and only root may write it, so the account can plant nothing in it, such as
+ * a link to a file root would then write. launchd opens `StandardOutPath` as the job's `UserName`,
+ * not as root, so that account cannot create its file here: the install makes it beforehand, as
+ * root, owned by the account at mode 0600 (`installDaemon` in `./manage.ts`). Without the file, the
+ * job fails to start, and launchd reports exit 78.
  */
 export const daemonLogFolder = '/Library/Logs/handspike-agent';
 
@@ -68,8 +71,8 @@ export type DaemonValues = {
  *   `ThrottleInterval` 10, and `EnvironmentVariables`, as Loom writes them.
  * - `UserName` (the account) and `InitGroups` true, so the job runs as the account with its groups.
  * - `StandardOutPath` and `StandardErrorPath`: `daemonLogPath(account)`.
- * - `Umask` 63 (octal 077), so the log file launchd creates, and every file the Agent makes, is the
- *   account's alone.
+ * - `Umask` 63 (octal 077), so every file the Agent makes is the account's alone. The log file is
+ *   not launchd's to make: the install makes it at mode 0600.
  *
  * Every string is escaped for XML. Throws for a value that holds a control character, as Loom
  * refuses one in a unit, and for an environment name given twice.

@@ -16,6 +16,7 @@ import type { ServiceDetail } from '@loomcli/plugins/service';
 
 import { defaultListen } from '../actions/serve.js';
 import {
+  defaultAgentStateFolder,
   installedUnitVariables,
   InstalledUnitUnreadableError,
   loomUnitPath,
@@ -69,10 +70,17 @@ export function daemonFile(run: DaemonRun, label: string): string {
   return join(layoutOf(run).daemonsFolder, `${label}.plist`);
 }
 
+/** The account's log file in the run's layout: `daemonLogPath(account)` in the real one. */
+export function daemonLogFile(run: DaemonRun, account: string): string {
+  return join(layoutOf(run).logFolder, `${account}.log`);
+}
+
 /** An account the daemon may run as, from its directory record. */
 export type Account = {
   readonly name: string;
   readonly uid: number;
+  /** The account's primary group. */
+  readonly gid: number;
   readonly home: string;
 };
 
@@ -165,6 +173,22 @@ export class DaemonLogFolderError extends FatalError {
 }
 
 /**
+ * The account's log file in `daemonLogFolder` is already there and is not a regular file the
+ * account owns: a link, a folder, another kind of file, or a file another account owns.
+ */
+export class DaemonLogFileError extends FatalError {
+  static override readonly code = 'daemon-log-file';
+  static override readonly exitCode = EX_CONFIG;
+
+  constructor(path: string, account: string) {
+    super(
+      `${path} must be a regular file that ${account} owns, and it is not. Remove it, then install again.`,
+    );
+    this.name = 'DaemonLogFileError';
+  }
+}
+
+/**
  * Root ran a `service` child other than `install` where the daemon is not installed. Loom's child
  * would act on root's own login session, or, for `status`, read the managed account's unit file in
  * its home, which root never does.
@@ -240,15 +264,15 @@ export class UnitStateNotAbsoluteError extends FatalError {
 }
 
 /**
- * The account's record: its user ID and home from `dscl . -read /Users/<name> UniqueID
- * NFSHomeDirectory`. Throws `UnknownAccountError` when it has none, and `DaemonAccountMissingError`
- * for root, user ID 0.
+ * The account's record: its user ID, primary group, and home from `dscl . -read /Users/<name>
+ * UniqueID PrimaryGroupID NFSHomeDirectory`. Throws `UnknownAccountError` when it has none, or one
+ * of them is missing, given twice, or malformed, and `DaemonAccountMissingError` for root, user ID 0.
  */
 export async function lookUpAccount(run: DaemonRun, name: string): Promise<Account> {
   if (!accountName.test(name)) {
     throw new UnknownAccountError(name);
   }
-  const args = ['.', '-read', `/Users/${name}`, 'UniqueID', 'NFSHomeDirectory'];
+  const args = ['.', '-read', `/Users/${name}`, 'UniqueID', 'PrimaryGroupID', 'NFSHomeDirectory'];
   const exit = await call(run, 'dscl', args);
   if (exit.kind !== 'exited') {
     throw new DaemonCallError(['dscl', ...args].join(' '), exit);
@@ -257,23 +281,28 @@ export async function lookUpAccount(run: DaemonRun, name: string): Promise<Accou
     throw new UnknownAccountError(name);
   }
   const record = dsclRecord(exit.stdout.text);
-  const [uidText, ...moreIds] = record.get('UniqueID') ?? [];
+  const uid = idOf(record.get('UniqueID'));
+  const gid = idOf(record.get('PrimaryGroupID'));
   const [home, ...moreHomes] = record.get('NFSHomeDirectory') ?? [];
   if (
-    uidText === undefined ||
-    !/^\d+$/u.test(uidText) ||
+    uid === undefined ||
+    gid === undefined ||
     home === undefined ||
     !isAbsolute(home) ||
-    moreIds.length > 0 ||
     moreHomes.length > 0
   ) {
     throw new UnknownAccountError(name);
   }
-  const uid = Number(uidText);
   if (uid === 0) {
     throw new DaemonAccountMissingError();
   }
-  return { home, name, uid };
+  return { gid, home, name, uid };
+}
+
+// The one numeric ID an attribute holds, or `undefined` when it holds none, several, or another value.
+function idOf(values: readonly string[] | undefined): number | undefined {
+  const [text, ...more] = values ?? [];
+  return text !== undefined && more.length === 0 && /^\d+$/u.test(text) ? Number(text) : undefined;
 }
 
 // A name the directory could hold: no path separator, no leading dot, no space or control.
@@ -318,12 +347,14 @@ async function launchctl(
   return exit.code;
 }
 
-// launchctl's exits: success, no such process, operation in progress, no such domain, no such job.
+// launchctl's exits: success, no such process, operation in progress, no such domain, no such job,
+// and the domain does not support the action.
 const succeeded = 0;
 const noSuchProcess = 3;
 const inProgress = 36;
 const noSuchDomain = 112;
 const notLoaded = 113;
+const unsupported = 125;
 
 /** How long to wait between asking whether a booted-out job is gone. */
 const pollMs = 250;
@@ -369,8 +400,10 @@ function requireRoot(run: DaemonRun, child: string): void {
 
 /**
  * Whether the account's login-session agent is loaded, from `launchctl print gui/<uid>/<label>`:
- * exit 0 is loaded; exit 113, no such job, and exit 112, no such domain because the account is not
- * logged in, are not; any other exit throws. Root makes no file-system call under the account's
+ * exit 0 is loaded; exit 113, no such job, is not, and neither is the exit for an account with no
+ * login session, so no `gui/<uid>` domain: 125, "Domain does not support specified action", as
+ * macOS 15 gives for an account that exists, or 112, no such domain, as it gives for a user ID with
+ * no account. Any other exit throws. Root makes no file-system call under the account's
  * home, so it follows no link the account controls.
  *
  * `launchctl print` lists only loaded jobs, so a login-session agent that is installed but not
@@ -386,7 +419,7 @@ export async function guiAgentLoaded(
   const code = await launchctl(
     run,
     ['print', `gui/${String(account.uid)}/${label}`],
-    [succeeded, noSuchDomain, notLoaded],
+    [succeeded, noSuchDomain, notLoaded, unsupported],
   );
   return code === succeeded;
 }
@@ -412,7 +445,8 @@ export type DaemonInstallRequest = {
  *
  * `HANDSPIKE_AGENT_STATE` is `--unit-state`; else the installed job's, but only when that job runs
  * as the same account, since another account's folder is not this one's; else
- * `<home>/.local/state/handspike-agent` from the account's record. `HANDSPIKE_AGENT_LISTEN` is
+ * `defaultAgentStateFolder` of `../service.js` for the home in the account's record,
+ * `<home>/.local/state/handspike-agent/state`. `HANDSPIKE_AGENT_LISTEN` is
  * `--unit-listen`; else the installed job's; else `defaultListen`, and the chosen value is checked
  * with `parseUnitListen` before anything is touched, so a pinned port 0 is refused too. Both are
  * always set.
@@ -436,7 +470,7 @@ export async function resolveDaemonValues(
   const state =
     request.unitState ??
     (sameAccount ? installed.variables.HANDSPIKE_AGENT_STATE : undefined) ??
-    join(account.home, '.local', 'state', 'handspike-agent');
+    defaultAgentStateFolder({ HOME: account.home });
   const listen = request.unitListen ?? installed?.variables.HANDSPIKE_AGENT_LISTEN ?? defaultListen;
   parseUnitListen(listen);
   return {
@@ -498,6 +532,13 @@ function isMissing(error: unknown): boolean {
  *    `guiAgentLoaded` says the account's login-session agent is loaded.
  * 2. Makes `daemonLogFolder` owned by root and group `wheel`, mode 0755, refusing a folder already
  *    there that is a link, is owned by another account, or may be written by the group or others.
+ *    Then makes the account's log file in it, `daemonLogPath(account)`, since launchd opens
+ *    `StandardOutPath` as the job's `UserName`, which cannot create a file in a folder only root
+ *    may write: the job would fail to start. The file is opened with `O_CREAT | O_EXCL |
+ *    O_NOFOLLOW`, so it is never opened through a link, and given to the account and its primary
+ *    group from its directory record at mode 0600. A file already there is kept as it is when it is
+ *    a regular file the account owns; anything else, a link included, throws `DaemonLogFileError`.
+ *    The account cannot replace the file with a link, because only root may write the folder.
  * 3. Removes the temporary files an earlier install left in `launchDaemonsFolder`, named by
  *    `daemonTemporaryPrefix`.
  * 4. Writes the job's file, owned by root and `wheel`, mode 0644 as launchd requires, through a new
@@ -521,6 +562,7 @@ export async function installDaemon(run: DaemonRun, values: DaemonValues): Promi
   const text = daemonPlist(values);
   const layout = layoutOf(run);
   await prepareLogFolder(layout);
+  await prepareLogFile(daemonLogFile(run, account.name), account);
   await removeLeftovers(layout, values.label);
   await writeJob(layout, daemonFile(run, values.label), values.label, text);
   if (await isLoaded(run, values.label)) {
@@ -553,6 +595,35 @@ async function prepareLogFolder({ logFolder, owner }: DaemonLayout): Promise<voi
     }
     await handle.chown(owner.uid, owner.gid);
     await handle.chmod(0o755);
+  } finally {
+    await handle.close();
+  }
+}
+
+// Makes the account's log file, given to the account at mode 0600, or checks the one there. A new
+// file is made with `O_EXCL | O_NOFOLLOW`, so it is never opened through a link; one already there
+// is only read with `lstat`, never opened, so nothing follows a link or opens another kind of file.
+async function prepareLogFile(path: string, account: Account): Promise<void> {
+  let handle;
+  try {
+    handle = await open(
+      path,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+      throw error;
+    }
+    const stats = await lstat(path);
+    if (!stats.isFile() || stats.uid !== account.uid) {
+      throw new DaemonLogFileError(path, account.name);
+    }
+    return;
+  }
+  try {
+    await handle.chown(account.uid, account.gid);
+    await handle.chmod(0o600);
   } finally {
     await handle.close();
   }

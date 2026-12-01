@@ -25,10 +25,25 @@ export const serviceLabel = 'dev.handspike.agent';
 
 /**
  * The file a Loom unit writes the Agent's console output to, relative to the account's home. It
- * sits beside the default state folder, never inside it: Loom makes the output's folder with the
- * default mode, and the state folder must be the Agent's own, made at mode 0700.
+ * sits beside the Agent's application folder `.local/state/handspike-agent/`, never inside the
+ * state folder: Loom makes the output's folder with the default mode, and the state folder must be
+ * the Agent's own, made at mode 0700. It is a file, so it never meets a folder Loom names for the
+ * Agent (see `./state/folder.ts`).
  */
 export const serviceOutput = '.local/state/handspike-agent.log';
+
+/**
+ * The state folder the Agent keeps its state in when none is named: `state` inside the Agent's
+ * application folder, `defaultStateFolder(env, 'handspike-agent')` of
+ * `@handspike/service/state-folder.js`, so `<XDG_STATE_HOME>/handspike-agent/state`, else
+ * `<HOME>/.local/state/handspike-agent/state`. It is a folder of its own, never the application
+ * folder itself, because on Linux Loom keeps its install record in that folder and makes it with
+ * the default mode (see `./state/folder.ts`). Throws `NoStateFolderError` when neither variable is
+ * usable.
+ */
+export function defaultAgentStateFolder(env: Readonly<Record<string, string | undefined>>): string {
+  return join(defaultStateFolder(env, 'handspike-agent'), 'state');
+}
 
 /**
  * The variables an installed unit pins for `serve`, both always written. No other variable passes
@@ -208,8 +223,8 @@ function installedLoomUnit(host: Host): Readonly<Record<UnitVariable, string>> |
  *   cannot read throws `InstalledUnitUnreadableError`, naming the file.
  * - `HANDSPIKE_AGENT_STATE`: always set, as an absolute path. The installer's own value, made
  *   absolute from its working folder; else the value the installed unit already holds; else
- *   `defaultStateFolder(host.env, 'handspike-agent')` of `@handspike/service/state-folder.js`. The installer is the managed account, so its environment names
- *   that account's folders, and the installed unit is that account's own.
+ *   `defaultAgentStateFolder(host.env)`. The installer is the managed account, so its environment
+ *   names that account's folders, and the installed unit is that account's own.
  * - `HANDSPIKE_AGENT_LISTEN`: always set. The installer's value; else the installed unit's; else
  *   `defaultListen`. The chosen value is checked with `parseUnitListen`, which throws for a bad
  *   address or port 0, so a pinned port 0 is refused too. Writing the default keeps the systemd
@@ -230,7 +245,7 @@ export function serviceEnvironment(host: Host): Record<string, string> {
     HANDSPIKE_AGENT_LISTEN: listen,
     HANDSPIKE_AGENT_STATE:
       state === undefined
-        ? (installed?.HANDSPIKE_AGENT_STATE ?? defaultStateFolder(host.env, 'handspike-agent'))
+        ? (installed?.HANDSPIKE_AGENT_STATE ?? defaultAgentStateFolder(host.env))
         : resolve(host.cwd, state),
     ...(host.platform === 'darwin' ? { HOME: host.home } : {}),
   };

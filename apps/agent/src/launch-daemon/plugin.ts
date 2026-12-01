@@ -25,7 +25,7 @@ const options = {
   },
   'unit-state': {
     description:
-      'The state folder the installed LaunchDaemon uses, an absolute path, for service install as root on macOS. Defaults to the folder the installed daemon names when it runs as the same account, else handspike-agent under the account .local/state.',
+      'The state folder the installed LaunchDaemon uses, an absolute path, for service install as root on macOS. Defaults to the folder the installed daemon names when it runs as the same account, else handspike-agent/state under the account .local/state.',
     type: 'string',
   },
 } satisfies PluginOptions;

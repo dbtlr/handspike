@@ -100,6 +100,6 @@ test('with no --state and an installed unit it cannot read, it fails naming the 
 
 test('with no --state and no installed unit it uses the default state folder', async () => {
   expect((await run([attempt])).code).toBe(0);
-  const folder = join(home, '.local', 'state', 'handspike-agent');
+  const folder = join(home, '.local', 'state', 'handspike-agent', 'state');
   expect(readUpdateRecord(agentStatePaths(folder).update).expected?.attempt).toBe(attempt);
 });

@@ -12,12 +12,12 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
-import { defaultStateFolder } from '@handspike/service/state-folder.js';
 import { EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
 import { daemonPath } from '../launch-daemon/plist.js';
 import {
+  defaultAgentStateFolder,
   installedUnitVariables,
   InstalledUnitUnreadableError,
   loomUnitPath,
@@ -47,10 +47,29 @@ import { syncFolder, temporarySuffix } from './durable.js';
 // at start, as its own account; no installer, root least of all, creates anything in it, and no
 // service writes its console output into it.
 //
-// The folder when `--state` is not given comes from `defaultStateFolder(env, 'handspike-agent')` of
-// `@handspike/service/state-folder.js`, which throws that module's `NoStateFolderError` when neither
-// `XDG_STATE_HOME` nor `HOME` is usable. An installed unit always names its folder in
-// `HANDSPIKE_AGENT_STATE`, so the default applies to an Agent run by hand.
+// The folder when `--state` is not given is `defaultAgentStateFolder(env)` of `../service.js`, which
+// throws `NoStateFolderError` of `@handspike/service/state-folder.js` when neither `XDG_STATE_HOME`
+// nor `HOME` is usable. An installed unit always names its folder in `HANDSPIKE_AGENT_STATE`; each
+// installer pins the same `state/` folder by default (the LaunchDaemon from the account's home), so
+// the layout below holds for an installed Agent too:
+//
+//   <state home>/                   XDG_STATE_HOME, else <home>/.local/state
+//     handspike-agent/              the Agent's application folder, shared with Loom
+//       installation/service.json   Loom's install record, on Linux only
+//       state/                      the state folder, the Agent's own, mode 0700
+//     handspike-agent.log           a Loom unit's console output (`serviceOutput`)
+//
+// The state folder is a folder of its own below the application folder, never the application
+// folder itself. On Linux, Loom resolves its install record to
+// `applicationDirectory('installation', 'handspike-agent')`, which is
+// `<state home>/handspike-agent/installation`, and makes it before the Agent first runs, with the
+// default mode: 0775 under a umask of 0002, as on Debian. Were the application folder the state
+// folder, `prepareStateFolder` step 3 would refuse it as group-writable, and the service would
+// restart forever. As a folder above the state folder, owned by the account, it is instead closed to
+// writes by its group and others (step 2). On macOS Loom keeps its folders
+// under `<home>/Library` (`Application Support/`, `Logs/`, `Caches/`), and Loom's cache folder on
+// Linux is `<home>/.cache/handspike-agent`, so neither reaches this layout. The Agent's LaunchDaemon
+// writes its console output under `/Library/Logs/handspike-agent/` instead (`../launch-daemon/plist.ts`).
 
 /**
  * The state folder, a folder above it, or a file the Agent keeps in it fails `prepareStateFolder`'s
@@ -123,7 +142,7 @@ export function installedStateFolder(
 /**
  * The state folder a command runs with: `given`, the `--state` value, made absolute from the run's
  * working folder; else, for `installed-unit`, the folder the installed unit names
- * (`installedStateFolder`); else `defaultStateFolder(host.env, 'handspike-agent')`.
+ * (`installedStateFolder`); else `defaultAgentStateFolder(host.env)` of `../service.js`.
  */
 export function stateFolderFrom(
   host: Pick<Host, 'cwd' | 'env' | 'home' | 'platform'>,
@@ -134,7 +153,7 @@ export function stateFolderFrom(
     return resolve(host.cwd, given);
   }
   const installed = fallback === 'installed-unit' ? installedStateFolder(host) : undefined;
-  return installed ?? defaultStateFolder(host.env, 'handspike-agent');
+  return installed ?? defaultAgentStateFolder(host.env);
 }
 
 /** The files and folders of one state folder, every path absolute. */

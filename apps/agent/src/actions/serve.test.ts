@@ -136,9 +136,9 @@ test('serve resolves a relative state folder against the working folder', async 
 test('serve with no state folder given keeps its state under HOME', async () => {
   const home = join(scratch, 'home');
   const { mock, running } = await startServe({ argv: ['serve', '--listen', '127.0.0.1:0'] });
-  expect(existsSync(join(home, '.local', 'state', 'handspike-agent', 'log', 'agent.db'))).toBe(
-    true,
-  );
+  expect(
+    existsSync(join(home, '.local', 'state', 'handspike-agent', 'state', 'log', 'agent.db')),
+  ).toBe(true);
   mock.signals.raise('SIGTERM');
   await running;
 });

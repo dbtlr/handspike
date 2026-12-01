@@ -13,7 +13,7 @@ export const serveCommand = new Command('serve', {
   })
   .option('state', {
     description:
-      'The folder for the Agent state. Defaults to handspike-agent under $XDG_STATE_HOME, or under $HOME/.local/state.',
+      'The folder for the Agent state. Defaults to handspike-agent/state under $XDG_STATE_HOME, or under $HOME/.local/state.',
     env: 'HANDSPIKE_AGENT_STATE',
     type: 'string',
   })

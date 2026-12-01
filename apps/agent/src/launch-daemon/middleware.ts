@@ -1,5 +1,4 @@
 import { lstat, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
 import type { Host, Middleware } from '@loomcli/core';
 import type { ServiceDetail } from '@loomcli/plugins/service';
@@ -17,6 +16,7 @@ import {
   controlDaemon,
   daemonDetails,
   daemonFile,
+  daemonLogFile,
   DaemonNeedsRootError,
   installDaemon,
   readDaemon,
@@ -204,9 +204,7 @@ async function statusText(
   details: readonly ServiceDetail[],
 ): Promise<string> {
   const output =
-    state.account === undefined
-      ? []
-      : [await outputRow(join((run.layout ?? systemLayout).logFolder, `${state.account}.log`))];
+    state.account === undefined ? [] : [await outputRow(daemonLogFile(run, state.account))];
   const rows = [{ name: 'unit', value: daemonFile(run, serviceLabel) }, ...output, ...details];
   const column = Math.max(...rows.map(({ name }) => name.length)) + 2;
   const summary = state.running

@@ -245,7 +245,7 @@ describe('serviceEnvironment', () => {
     const { home, host } = await installer('linux');
     expect(serviceEnvironment(host)).toEqual({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
-      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent`,
+      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
     });
   });
 
@@ -253,7 +253,7 @@ describe('serviceEnvironment', () => {
     const { home, host } = await installer('darwin');
     expect(serviceEnvironment(host)).toEqual({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
-      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent`,
+      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
       HOME: home,
     });
   });
@@ -262,7 +262,7 @@ describe('serviceEnvironment', () => {
     const { host } = await installer('linux', { XDG_STATE_HOME: '/state' });
     expect(serviceEnvironment(host)).toEqual({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
-      HANDSPIKE_AGENT_STATE: '/state/handspike-agent',
+      HANDSPIKE_AGENT_STATE: '/state/handspike-agent/state',
     });
   });
 
