@@ -77,11 +77,11 @@ The Agent's own build target is fixed when it is built, as the platform part of 
 - `version_mismatch`, when the manifest's version is not the version the `Handspike-Version` header names;
 - `update_under_way`, as above;
 - `wrong_platform`, when the target is not the Agent's own, whether or not the Agent knows the target's name, or when the Agent was not built for a release target;
-- `hash_mismatch`, when a binary that would be staged does not match its size or hash;
+- `hash_mismatch`, when a listed binary does not match its size or hash, on any call that is not `current`, whether or not that binary would be staged;
 - `not_at_version`, as below;
 - `staging_failed`, when it cannot stage a binary, such as on a full disk.
 
-**The manifest bounds the body.** The Agent reads the body as it arrives and writes each binary to disk as its bytes come, never holding the body whole. It reads at most 64 KiB for the manifest, each binary's declared size for its part, and 64 KiB for the framing, the boundaries and every part's headers together. A binary's declared size is at most 4 GiB, so the body is at most 8 GiB and 128 KiB, inside the transport's cap, which the Agent sets to the largest safe integer of bytes. A binary part longer than its size is `hash_mismatch` when the binary would be staged and `malformed` under `current`; a manifest or framing past its limit is `malformed`. A binary within the limit is staged while the disk has room.
+**The manifest bounds the body.** The Agent reads the body as it arrives and writes each binary to disk as its bytes come, never holding the body whole. It reads at most 64 KiB for the manifest, each binary's declared size for its part, and 64 KiB for the framing, the boundaries and every part's headers together. A binary's declared size is at most 4 GiB, so the body is at most 8 GiB and 128 KiB, inside the transport's cap, which the Agent sets to the largest safe integer of bytes. A binary part longer than its size is `hash_mismatch` on a call that is not `current` and `malformed` under `current`; a manifest or framing past its limit is `malformed`. A binary within the limit is staged while the disk has room.
 
 The caller's credential travels in a header, not in the body, so the authentication record can settle its form, and how an Agent keeps accepting the form an earlier Hub presents, without touching this shape.
 

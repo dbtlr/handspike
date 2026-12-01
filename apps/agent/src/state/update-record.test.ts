@@ -159,7 +159,8 @@ test('a write writes the two keys alone', () => {
   });
 });
 
-test('a state folder the Agent cannot read throws', () => {
+// Root reads a folder at mode 000 anyway, so this test skips there.
+test.skipIf(process.getuid?.() === 0)('a state folder the Agent cannot read throws', () => {
   writeFileSync(paths.update, '{}');
   chmodSync(paths.folder, 0o000);
   expect(() => readUpdateRecord(paths.update)).toThrow();

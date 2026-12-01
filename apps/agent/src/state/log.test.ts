@@ -26,6 +26,8 @@ import type { LocalLog } from './log.js';
 import { latestMigration, migrations } from './migrations.js';
 
 const uid = process.getuid?.() ?? 0;
+// Root opens a file at mode 000 anyway, so the tests that make a file unreadable by mode skip there.
+const modeBlocks = uid !== 0;
 const platform = process.platform;
 const now = '2026-11-30T23:55:34.434Z';
 const movedName = '2026-11-30T23-55-34.434Z';
@@ -284,7 +286,7 @@ test('a log whose entry pages are damaged fails quick_check and is moved aside a
   });
 });
 
-test('a log the Agent may not open throws and moves nothing', () => {
+test.skipIf(!modeBlocks)('a log the Agent may not open throws and moves nothing', () => {
   const identity = writeLog(paths.logFolder, 1);
   chmodSync(paths.log, 0o000);
   try {
@@ -461,17 +463,20 @@ test('a crash after the old log moved finishes the swap with the log already bui
   expect(existsSync(paths.nextLogFolder)).toBe(false);
 });
 
-test('a built log.next that cannot be read for now is kept, and the swap finishes once it can be', () => {
-  const built = moveNewerAside();
-  renameSync(paths.logFolder, paths.nextLogFolder);
-  const database = join(paths.nextLogFolder, 'agent.db');
-  chmodSync(database, 0o000);
-  expect(() => open('2026-12-01T00:00:00.000Z')).toThrow();
-  expect(existsSync(database)).toBe(true);
+test.skipIf(!modeBlocks)(
+  'a built log.next that cannot be read for now is kept, and the swap finishes once it can be',
+  () => {
+    const built = moveNewerAside();
+    renameSync(paths.logFolder, paths.nextLogFolder);
+    const database = join(paths.nextLogFolder, 'agent.db');
+    chmodSync(database, 0o000);
+    expect(() => open('2026-12-01T00:00:00.000Z')).toThrow();
+    expect(existsSync(database)).toBe(true);
 
-  chmodSync(database, 0o600);
-  expect(open('2026-12-01T00:00:00.000Z').identity.identity).toBe(built);
-});
+    chmodSync(database, 0o600);
+    expect(open('2026-12-01T00:00:00.000Z').identity.identity).toBe(built);
+  },
+);
 
 test('a log.next with no identity and no log beside it was never finished, and is removed', () => {
   mkdirSync(paths.nextLogFolder);
@@ -677,18 +682,21 @@ test('an empty moved-aside folder no log names is kept', () => {
   expect(movedFolders()).toEqual([movedName, 'left-by-a-crash']);
 });
 
-test('an empty moved-aside folder survives a restart whose live log is unreadable', () => {
-  mkdirSync(paths.logFolder);
-  open();
-  closeAll();
-  chmodSync(paths.log, 0o000);
-  try {
-    expect(() => open('2026-12-01T00:00:00.000Z')).toThrow();
-    expect(movedFolders()).toEqual([movedName]);
-  } finally {
-    chmodSync(paths.log, 0o600);
-  }
-});
+test.skipIf(!modeBlocks)(
+  'an empty moved-aside folder survives a restart whose live log is unreadable',
+  () => {
+    mkdirSync(paths.logFolder);
+    open();
+    closeAll();
+    chmodSync(paths.log, 0o000);
+    try {
+      expect(() => open('2026-12-01T00:00:00.000Z')).toThrow();
+      expect(movedFolders()).toEqual([movedName]);
+    } finally {
+      chmodSync(paths.log, 0o600);
+    }
+  },
+);
 
 test('a log it has just built and cannot keep makes it give up, building no second one', () => {
   // Every log it builds fails its check.
