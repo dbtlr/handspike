@@ -4,7 +4,11 @@ import type { Database } from 'bun:sqlite';
 // are the reads and writes that work builds on. Every time is an ISO 8601 instant in UTC with
 // milliseconds, the form `Date.prototype.toISOString` writes; a store refuses any other.
 
-/** A value JSON can carry exactly: no `undefined`, functions, `NaN`, or class instances. */
+/**
+ * A value JSON can carry exactly. The type cannot exclude `NaN` or the infinities, so a store
+ * throws `TypeError` on a non-finite number rather than writing it as null, and refuses
+ * `undefined`, functions, and class instances the same way.
+ */
 export type JsonValue =
   | null
   | boolean
@@ -21,14 +25,23 @@ export type NodeState = {
   readonly observedAt: string;
 };
 
-export type PutOutcome = 'recorded' | 'stale';
+export type PutOutcome = 'recorded' | 'already-recorded' | 'stale';
+
+/** How far ahead of the Hub's clock, in milliseconds, an Agent's observed time may be. */
+export const allowedClockSkew = 5 * 60 * 1000;
 
 /** The current observed state of each Node, one record per Node. */
 export type NodeStateStore = {
   /**
-   * Records a Node's state unless the state recorded for it was observed later, in which case it
-   * is `stale` and changes nothing. A state observed at the same instant replaces the old one, so
-   * a retried report is recorded again rather than refused.
+   * Records a Node's state when it was observed after the state recorded for it, or none is
+   * recorded. A state observed at the recorded instant changes nothing: it is `already-recorded`
+   * when it equals the recorded state, as a retried report does, and `stale` otherwise, since
+   * nothing says which of two states observed in one millisecond is newer. A state observed
+   * earlier is `stale` and changes nothing.
+   *
+   * A state observed more than `allowedClockSkew` milliseconds after `recordedAt` throws
+   * `ObservedInFutureError` and changes nothing, so an Agent whose clock runs ahead cannot record
+   * a time that would leave every later report `stale`.
    */
   put: (state: NodeState, recordedAt: string) => PutOutcome;
   get: (node: string) => (NodeState & { readonly recordedAt: string }) | undefined;
@@ -68,7 +81,8 @@ export type StateShiftLog = {
   append: (shift: StateShift, recordedAt: string) => AppendOutcome;
   /**
    * A Node's entries in the order the Hub first heard of each log, then by sequence within a log,
-   * so a replay that arrives out of order still lists in the order the Agent recorded it.
+   * so a replay that arrives out of order still lists in the order the Agent recorded it. Logs
+   * first heard in the same millisecond are ordered by their identity.
    */
   list: (node: string) => readonly RecordedStateShift[];
 };

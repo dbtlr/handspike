@@ -68,9 +68,10 @@ export function isAccepted(range: AcceptedRange, version: string): boolean {
  */
 export const versionUnsupportedSchema = z.object({
   /**
-   * The versions the receiver accepts from its callers on this path. `*` at both ends means the
-   * path accepts every version, so the refusal was for a missing or malformed header, or for a
-   * program the receiver does not serve.
+   * The range of versions the receiver accepts from its callers on this path. `*` at both ends,
+   * which is not a version, means the path accepts every version, so the refusal was for a
+   * missing or malformed header, or for a program the receiver does not serve. A reader prints
+   * both ends as they are and never parses them.
    */
   accepted: z.object({ from: z.string(), to: z.string() }),
   code: z.literal('version_unsupported'),
@@ -111,8 +112,10 @@ export type VersionDecision =
  * or malformed header, a program the policy does not name, and a version outside the policy's
  * range are all refused.
  *
- * The remedy is one sentence. For a caller older than the range it says to bring the caller to
- * the receiver's version. For a caller newer than the range it gives both ways out: update the
+ * The remedy is one sentence. For a missing or malformed header it says to send the header as
+ * `<program>/<version>`. For a program the policy does not name it names the programs the
+ * receiver serves. For a caller older than the range it says to bring the caller to the
+ * receiver's version. For a caller newer than the range it gives both ways out: update the
  * receiver, or bring the caller to the receiver's version. Every refusal of a CLI adds that a
  * process started before its binary was replaced, such as one serving MCP, keeps sending its old
  * version until it is started again, since after the Hub is put back such a process is newer

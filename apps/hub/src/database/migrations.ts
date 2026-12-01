@@ -1,5 +1,7 @@
-// The Hub database's migrations, in order. The runner reads SQLite's `user_version` and applies
-// every later migration inside one `BEGIN IMMEDIATE` transaction that also sets `user_version` to
+// The Hub database's migrations, in order. The runner reads SQLite's `user_version`, and when a
+// later migration exists it first copies the database to `hub.db.pre-<n>` with `VACUUM INTO`,
+// which cannot run inside a transaction, keeping a copy already there. It then applies every later
+// migration inside one `BEGIN IMMEDIATE` transaction that reads `user_version` again and sets it to
 // each one's number, so a second Hub starting at the same moment waits rather than applying them
 // twice, and applying them again changes nothing. A migration is never edited once released: a
 // change to the schema is a new migration with the next number.
@@ -14,9 +16,10 @@ export type Migration = {
 
 // A time column holds an ISO 8601 instant in UTC with milliseconds, such as
 // 2026-11-30T23:55:34.434Z, the form `Date.prototype.toISOString` writes. One form makes text
-// order time order, and the CHECK refuses any other.
+// order time order, and the CHECK refuses any other. It compares with IS, not =, because strftime
+// gives NULL for text it cannot read, and a CHECK that is NULL passes.
 const instant = (column: string): string =>
-  `${column} TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) = ${column})`;
+  `${column} TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) IS ${column})`;
 
 export const migrations: readonly Migration[] = [
   {
@@ -26,6 +29,9 @@ export const migrations: readonly Migration[] = [
     // is a JSON object in the form capture records. `observed_at` is when the Agent observed it,
     // so a report that arrives late never replaces a newer one.
     //
+    // Text order is time order only for years 0000 to 9999, the years strftime reads, so the
+    // CHECK refuses the six-digit years toISOString writes outside them.
+    //
     // The state-shift log (ADR-0003): an append-only record of every change to each Node's state.
     // The Agent keeps its own log and replays it to the Hub, so the same entry can arrive more
     // than once. An entry is identified by the Node, the identity of the Agent's log, and the
@@ -33,7 +39,9 @@ export const migrations: readonly Migration[] = [
     // sequence numbers start again, such as after moving aside local state it cannot read
     // (ADR-0040). Triggers refuse every update, every delete, and every insert under a key
     // already held, the last because `INSERT OR REPLACE` would otherwise delete the old row
-    // without firing the delete trigger.
+    // without firing the delete trigger. The table has no rowid, so no replace can reach a row
+    // through one under another key. The held-key trigger also aborts `INSERT OR IGNORE` and
+    // `ON CONFLICT DO NOTHING` on a held key, so a writer reads the key before it inserts.
     sql: `
       CREATE TABLE node_state (
         node TEXT PRIMARY KEY,
@@ -51,7 +59,7 @@ export const migrations: readonly Migration[] = [
         kind TEXT NOT NULL,
         payload TEXT NOT NULL CHECK (json_valid(payload)),
         PRIMARY KEY (node, log, sequence)
-      ) STRICT;
+      ) STRICT, WITHOUT ROWID;
 
       CREATE TRIGGER state_shift_refuses_a_held_key BEFORE INSERT ON state_shift
       WHEN EXISTS (
