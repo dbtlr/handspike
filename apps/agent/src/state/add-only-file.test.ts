@@ -107,11 +107,11 @@ test('reading sets the file to mode 0600', () => {
   expect(statSync(path).mode & 0o777).toBe(0o600);
 });
 
-test('a file another account owns keeps its mode and is read when the Agent may read it', () => {
+test('a file the Agent cannot set to 0600, such as one another account owns, is refused', () => {
   writeFileSync(path, '{"a":1}', { mode: 0o644 });
   chmodSync(path, 0o644);
   refusedChmod.path = path;
-  expect(readAddOnlyFile(path, remedy)).toEqual({ a: 1 });
+  expect(() => readAddOnlyFile(path, remedy)).toThrow(/belongs to another account/u);
   expect(statSync(path).mode & 0o777).toBe(0o644);
 });
 
