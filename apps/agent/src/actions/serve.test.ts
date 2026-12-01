@@ -15,11 +15,13 @@ import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 import Package from '../../package.json' with { type: 'json' };
 import { agent } from '../application.js';
 import { daemonPath } from '../launch-daemon/plist.js';
+import { NoUserIdsError, RunsAsRootError } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
 import { writeCredentials } from '../state/credentials.js';
 import { agentStatePaths, lockStateFolder, prepareStateFolder } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
 import { readUpdateRecord } from '../state/update-record.js';
+import { runningAccount } from './serve.js';
 
 // Whether the Agent's LaunchDaemon file reads as installed, which a test cannot make for real, since
 // it sits in /Library/LaunchDaemons.
@@ -339,4 +341,11 @@ test('stopping closes a connection with a request still arriving, rather than wa
   mock.signals.raise('SIGTERM');
   expect(await within(running, 1000)).toBe(143);
   expect(await within(closed, 1000)).toBe('closed');
+});
+
+test('runningAccount refuses a system without user IDs, and root, each with its own code', () => {
+  expect(() => runningAccount({ uid: undefined })).toThrow(NoUserIdsError);
+  expect(() => runningAccount({ uid: 0 })).toThrow(RunsAsRootError);
+  expect(NoUserIdsError.code).toBe('no-user-ids');
+  expect(runningAccount({ uid: 501 })).toBe(501);
 });
