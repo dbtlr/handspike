@@ -17,6 +17,7 @@ const secretValue = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, // Slack
   /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key ids
   /\bops_[A-Za-z0-9_-]{20,}/g, // 1Password service account tokens
+  /\bhs_(?:agent|hub|cli)_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, // handspike credentials (ADR-0042)
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWTs
 ];
 
