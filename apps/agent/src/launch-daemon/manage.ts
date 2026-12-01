@@ -673,7 +673,9 @@ async function prepareLogFile(path: string, account: Account): Promise<void> {
     await handle.chown(account.uid, account.gid);
     await handle.chmod(0o600);
   } catch (error) {
-    await handle.close();
+    // The file is removed even when closing it fails too, and the setup error is the one thrown,
+    // so a root-owned file never blocks the next install.
+    await handle.close().catch(() => undefined);
     await rm(path, { force: true }).catch(() => undefined);
     throw error;
   }

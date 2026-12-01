@@ -41,6 +41,8 @@ import type { DaemonValues } from './plist.js';
 
 // The paths whose handles were flushed with `sync`, in order, so a test can see a folder flushed.
 const synced = vi.hoisted((): { paths: string[] } => ({ paths: [] }));
+// A path whose file handle's `close` rejects, standing in for a close that fails.
+const closeFails = vi.hoisted((): { path: string | undefined } => ({ path: undefined }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<{ readonly open: typeof open }>();
@@ -53,6 +55,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         synced.paths.push(String(args[0]));
         await sync();
       };
+      if (String(args[0]) === closeFails.path) {
+        const close = handle.close.bind(handle);
+        handle.close = async () => {
+          await close();
+          throw Object.assign(new Error('EIO: close failed'), { code: 'EIO' });
+        };
+      }
       return handle;
     },
   };
@@ -74,6 +83,7 @@ vi.mock('../state/durable.js', async (importOriginal) => {
 
 beforeEach(() => {
   synced.paths = [];
+  closeFails.path = undefined;
 });
 
 const label = 'dev.handspike.agent';
@@ -804,6 +814,22 @@ describe('installDaemon’s log file', () => {
       await expect(installDaemon(run, userValues())).rejects.toThrow(/EPERM/u);
       expect(await readdir(layout.logFolder)).toEqual([]);
       expect(launchctlCalls(calls)).toEqual([]);
+    },
+  );
+
+  test.skipIf(accountIds.uid === 0)(
+    'removes that log file and keeps the setup error even when closing it fails too',
+    async () => {
+      const other = { gid: accountIds.gid, uid: accountIds.uid + 1 };
+      const { layout, run } = await daemonRun({
+        dscl: {
+          stdout: `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(other.gid)}\nUniqueID: ${String(other.uid)}\n`,
+        },
+        loaded: false,
+      });
+      closeFails.path = join(layout.logFolder, 'user.log');
+      await expect(installDaemon(run, userValues())).rejects.toThrow(/EPERM/u);
+      expect(await readdir(layout.logFolder)).toEqual([]);
     },
   );
 });
