@@ -1,8 +1,20 @@
-import { Command, FatalError } from '@loomcli/core';
+import { Command } from '@loomcli/core';
 
-// A placeholder until the Hub service is built: it names the command the service will run under.
+import { serveHub } from '../actions/serve.js';
+
 export const serveCommand = new Command('serve', {
-  description: 'Run the Hub service.',
-}).action(() => {
-  throw new FatalError('The Hub service is not built yet.');
-});
+  description: 'Run the Hub service: its HTTP API over its database.',
+})
+  .option('listen', {
+    default: '127.0.0.1:7420',
+    description: 'The address to listen on, as host:port.',
+    env: 'HANDSPIKE_HUB_LISTEN',
+    type: 'string',
+  })
+  .option('database', {
+    description:
+      'The database file. Defaults to handspike-hub/hub.db under $XDG_STATE_HOME, or under $HOME/.local/state.',
+    env: 'HANDSPIKE_HUB_DATABASE',
+    type: 'string',
+  })
+  .action(serveHub);

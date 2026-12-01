@@ -1,0 +1,69 @@
+import { mockProcess } from '@loomcli/testing';
+import { expect, test } from 'vite-plus/test';
+
+import { hub } from './application.js';
+import { hubApp } from './http/app.js';
+import { serviceEnvironment, probeHealth } from './service.js';
+
+const probe = (env: Record<string, string>) =>
+  probeHealth({ host: { env } as never, signal: new AbortController().signal });
+
+test('the unit passes the Hub variables the installing host sets', () => {
+  expect(
+    serviceEnvironment({
+      env: {
+        HANDSPIKE_HUB_LISTEN: '0.0.0.0:7420',
+        HOME: '/home/user',
+        PATH: '/bin',
+        XDG_STATE_HOME: '',
+      },
+    }),
+  ).toEqual({ HANDSPIKE_HUB_LISTEN: '0.0.0.0:7420', HOME: '/home/user' });
+  expect(serviceEnvironment({ env: {} })).toEqual({});
+});
+
+test('the probe reports a ready Hub as an ok health row', async () => {
+  const server = Bun.serve({
+    fetch: hubApp({ readiness: () => undefined, version: '0.5.2' }).fetch,
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  try {
+    expect(await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` })).toEqual([
+      { name: 'health', value: 'ok, hub 0.5.2' },
+    ]);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('the probe reports an unavailable Hub with its cause', async () => {
+  const server = Bun.serve({
+    fetch: hubApp({ readiness: () => 'The database is behind.', version: '0.5.2' }).fetch,
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  try {
+    expect(await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` })).toEqual([
+      { name: 'health', value: 'unavailable, hub 0.5.2: The database is behind.' },
+    ]);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('the probe reports a Hub that does not answer', async () => {
+  const server = Bun.serve({ fetch: () => new Response(), hostname: '127.0.0.1', port: 0 });
+  const port = server.port;
+  await server.stop(true);
+  const [row] = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${port}` });
+  expect(row?.name).toBe('health');
+  expect(row?.value).toMatch(/^no answer: /);
+});
+
+test('the application carries the service group, running serve', async () => {
+  const mock = mockProcess({ argv: ['service', '--help'] });
+  expect(await hub.run({ process: mock })).toBe(0);
+  expect(mock.stdout.text).toContain('install');
+  expect(mock.stdout.text).toContain('status');
+});
