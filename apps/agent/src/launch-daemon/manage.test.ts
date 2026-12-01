@@ -58,6 +58,20 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
+// The durable helpers flush the job file and its folder; record the folders they flush too.
+vi.mock('../state/durable.js', async (importOriginal) => {
+  const durable = await importOriginal<{
+    readonly syncFolder: (path: string, platform: NodeJS.Platform) => void;
+  }>();
+  return {
+    ...durable,
+    syncFolder: (path: string, platform: NodeJS.Platform) => {
+      synced.paths.push(path);
+      durable.syncFolder(path, platform);
+    },
+  };
+});
+
 beforeEach(() => {
   synced.paths = [];
 });
@@ -775,19 +789,23 @@ describe('installDaemon’s log file', () => {
     expect(await readFile(logFile(layout), 'utf8')).toBe('earlier output\n');
   });
 
-  test('removes a log file it made when giving it to the account fails, keeping that error', async () => {
-    // Giving a file to another account needs root, which the test is not, so the chown fails.
-    const other = { gid: accountIds.gid, uid: accountIds.uid + 1 };
-    const { calls, layout, run } = await daemonRun({
-      dscl: {
-        stdout: `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(other.gid)}\nUniqueID: ${String(other.uid)}\n`,
-      },
-      loaded: false,
-    });
-    await expect(installDaemon(run, userValues())).rejects.toThrow(/EPERM/u);
-    expect(await readdir(layout.logFolder)).toEqual([]);
-    expect(launchctlCalls(calls)).toEqual([]);
-  });
+  // Root may give a file to another account, so the chown this test relies on failing succeeds there.
+  test.skipIf(accountIds.uid === 0)(
+    'removes a log file it made when giving it to the account fails, keeping that error',
+    async () => {
+      // Giving a file to another account needs root, which the test is not, so the chown fails.
+      const other = { gid: accountIds.gid, uid: accountIds.uid + 1 };
+      const { calls, layout, run } = await daemonRun({
+        dscl: {
+          stdout: `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(other.gid)}\nUniqueID: ${String(other.uid)}\n`,
+        },
+        loaded: false,
+      });
+      await expect(installDaemon(run, userValues())).rejects.toThrow(/EPERM/u);
+      expect(await readdir(layout.logFolder)).toEqual([]);
+      expect(launchctlCalls(calls)).toEqual([]);
+    },
+  );
 });
 
 describe('uninstallDaemon', () => {

@@ -25,6 +25,7 @@ import {
   serviceLabel,
 } from '../service.js';
 import type { UnitVariable } from '../service.js';
+import { syncDescriptor, syncFolder } from '../state/durable.js';
 import { errorCode } from '../state/file-system.js';
 import {
   daemonLogFolder,
@@ -608,7 +609,8 @@ export async function installDaemon(run: DaemonRun, values: DaemonValues): Promi
   await prepareLogFolder(layout);
   await prepareLogFile(daemonLogFile(run, account.name), account);
   await removeLeftovers(layout, values.label);
-  await writeJob(layout, daemonFile(run, values.label), values.label, text);
+  const platform = run.host.platform === 'darwin' ? 'darwin' : 'linux';
+  await writeJob(layout, daemonFile(run, values.label), values.label, text, platform);
   if (await isLoaded(run, values.label)) {
     await bootOut(run, values.label);
   }
@@ -693,16 +695,13 @@ async function writeJob(
   path: string,
   label: string,
   text: string,
+  platform: NodeJS.Platform,
 ): Promise<void> {
   if (!(await holdsJob(path, layout.owner, text))) {
-    await replaceJob(layout, path, label, text);
+    await replaceJob(layout, path, label, text, platform);
   }
-  const folder = await open(layout.daemonsFolder, constants.O_RDONLY);
-  try {
-    await folder.sync();
-  } finally {
-    await folder.close();
-  }
+  // A full flush on macOS (`F_FULLFSYNC`), where a plain fsync leaves the rename in the drive's cache.
+  syncFolder(layout.daemonsFolder, platform);
 }
 
 // Whether the file at `path` is a regular file holding `text`, owned by `owner` at mode 0644.
@@ -728,6 +727,7 @@ async function replaceJob(
   path: string,
   label: string,
   text: string,
+  platform: NodeJS.Platform,
 ): Promise<void> {
   const temporary = join(daemonsFolder, `${daemonTemporaryPrefix(label)}${crypto.randomUUID()}`);
   const handle = await open(
@@ -739,7 +739,7 @@ async function replaceJob(
     await handle.writeFile(text);
     await handle.chown(owner.uid, owner.gid);
     await handle.chmod(0o644);
-    await handle.sync();
+    syncDescriptor(handle.fd, platform);
   } catch (error) {
     await handle.close();
     await rm(temporary, { force: true });
