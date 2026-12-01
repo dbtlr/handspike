@@ -61,6 +61,8 @@ export function openDatabase(path: string): Database {
   const database = new Database(path, { create: true, strict: true });
   try {
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
+    // SQLite checks a `REFERENCES` clause only on a connection that turns the check on.
+    database.run('PRAGMA foreign_keys = ON');
     useWriteAheadLog(database);
     migrate(database, migrations);
     return database;

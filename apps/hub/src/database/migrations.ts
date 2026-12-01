@@ -3,7 +3,7 @@
 // transaction. A migration is never edited once released: a change to the schema is a new
 // migration with the next number.
 
-import { instant } from '@handspike/service/migrations.js';
+import { instant, optionalInstant } from '@handspike/service/migrations.js';
 import type { Migration } from '@handspike/service/migrations.js';
 
 export const migrations: readonly Migration[] = [
@@ -68,6 +68,41 @@ export const migrations: readonly Migration[] = [
       BEGIN
         SELECT RAISE(ABORT, 'the state-shift log is append-only');
       END;
+    `,
+  },
+  {
+    name: 'Paired Nodes and their credentials',
+    number: 2,
+    // The Nodes the Hub has paired and their credentials (ADR-0042). `node` records each Node the
+    // Hub has paired, under its identity, once: pairing it again sets `paired_at` anew and clears
+    // `revoked_at`, and revoking it sets `revoked_at` and keeps the row, so the Node's state and
+    // history stay its own.
+    //
+    // `credential` holds the SHA-256 of each Node's Agent and CLI credentials, never a credential,
+    // one of each kind per Node, so a presented credential is found by its hash. `hub_credential`
+    // holds the Hub's own credential for each Agent, which the Hub presents and so keeps whole, in
+    // plain form until the encrypted store of ADR-0009 takes it over (see `./hub-credentials.ts`).
+    // Revoking a Node deletes its rows in both.
+    sql: `
+      CREATE TABLE node (
+        identity TEXT PRIMARY KEY,
+        ${instant('paired_at')},
+        ${optionalInstant('revoked_at')}
+      ) STRICT;
+
+      CREATE TABLE credential (
+        hash TEXT PRIMARY KEY CHECK (length(hash) = 64 AND hash NOT GLOB '*[^0-9a-f]*'),
+        node TEXT NOT NULL REFERENCES node (identity),
+        kind TEXT NOT NULL CHECK (kind IN ('agent', 'cli')),
+        ${instant('issued_at')},
+        UNIQUE (node, kind)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE hub_credential (
+        node TEXT PRIMARY KEY REFERENCES node (identity),
+        credential TEXT NOT NULL,
+        ${instant('issued_at')}
+      ) STRICT;
     `,
   },
 ];

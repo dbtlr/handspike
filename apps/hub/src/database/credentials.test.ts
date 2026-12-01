@@ -1,0 +1,161 @@
+import type { Database } from 'bun:sqlite';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { credentialHash, parseCredential } from '@handspike/api/credential.js';
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+
+import { credentialStore, UnknownNodeError } from './credentials.js';
+import { hubCredentials } from './hub-credentials.js';
+import { openDatabase } from './open.js';
+import { nodeStateStore } from './stores.js';
+
+let directory = '';
+let database: Database;
+
+beforeEach(() => {
+  directory = makeScratchDirectory();
+  database = openDatabase(join(directory, 'hub.db'));
+});
+
+afterEach(() => {
+  database.close();
+  rmSync(directory, { recursive: true });
+});
+
+const nodeA = nodeIdentitySchema.parse('node-a');
+const nodeB = nodeIdentitySchema.parse('node-b');
+const t = (offsetMs: number): string =>
+  new Date(Date.UTC(2026, 11, 1, 12) + offsetMs).toISOString();
+
+test('pairing issues an Agent and a CLI credential, and keeps only the Hub credential whole', () => {
+  const store = credentialStore(database);
+  const issued = store.pair(nodeA, t(0));
+  expect(parseCredential(issued.agentCredential)).toBe('agent');
+  expect(parseCredential(issued.cliCredential)).toBe('cli');
+
+  const hubCredential = hubCredentials(database).get(nodeA);
+  expect(hubCredential === undefined ? undefined : parseCredential(hubCredential)).toBe('hub');
+  expect(issued.hubCredentialSha256).toBe(credentialHash(hubCredential ?? ''));
+  expect(JSON.stringify(issued)).not.toContain(hubCredential);
+
+  expect(store.callerFor(credentialHash(issued.agentCredential))).toEqual({
+    kind: 'agent',
+    node: 'node-a',
+  });
+  expect(store.callerFor(credentialHash(issued.cliCredential))).toEqual({
+    kind: 'cli',
+    node: 'node-a',
+  });
+  expect(store.node(nodeA)).toEqual({ node: 'node-a', pairedAt: t(0), revokedAt: undefined });
+});
+
+test('the Hub credential is no credential a caller of the Hub presents', () => {
+  const store = credentialStore(database);
+  const issued = store.pair(nodeA, t(0));
+  expect(store.callerFor(issued.hubCredentialSha256)).toBeUndefined();
+});
+
+test('an unknown hash has no caller', () => {
+  const store = credentialStore(database);
+  store.pair(nodeA, t(0));
+  expect(store.callerFor(credentialHash('anything'))).toBeUndefined();
+});
+
+test('pairing again replaces all three credentials', () => {
+  const store = credentialStore(database);
+  const first = store.pair(nodeA, t(0));
+  const firstHub = hubCredentials(database).get(nodeA);
+  const second = store.pair(nodeA, t(10));
+
+  expect(store.callerFor(credentialHash(first.agentCredential))).toBeUndefined();
+  expect(store.callerFor(credentialHash(first.cliCredential))).toBeUndefined();
+  expect(store.callerFor(credentialHash(second.agentCredential))?.node).toBe('node-a');
+  expect(store.callerFor(credentialHash(second.cliCredential))?.node).toBe('node-a');
+  expect(hubCredentials(database).get(nodeA)).not.toBe(firstHub);
+  expect(second.hubCredentialSha256).not.toBe(first.hubCredentialSha256);
+  expect(store.node(nodeA)?.pairedAt).toBe(t(10));
+});
+
+test('pairing one Node leaves another Node’s credentials alone', () => {
+  const store = credentialStore(database);
+  const a = store.pair(nodeA, t(0));
+  store.pair(nodeB, t(1));
+  expect(store.callerFor(credentialHash(a.agentCredential))?.node).toBe('node-a');
+  expect(hubCredentials(database).get(nodeA)).toBeDefined();
+});
+
+test('revoking ends all three credentials and keeps the Node’s recorded state', () => {
+  const store = credentialStore(database);
+  nodeStateStore(database).put({ node: 'node-a', observedAt: t(0), state: { a: 1 } }, t(0));
+  const issued = store.pair(nodeA, t(0));
+  const other = store.pair(nodeB, t(0));
+
+  expect(store.revoke(nodeA, t(20))).toBe('revoked');
+  expect(store.callerFor(credentialHash(issued.agentCredential))).toBeUndefined();
+  expect(store.callerFor(credentialHash(issued.cliCredential))).toBeUndefined();
+  expect(hubCredentials(database).get(nodeA)).toBeUndefined();
+  expect(store.node(nodeA)).toEqual({ node: 'node-a', pairedAt: t(0), revokedAt: t(20) });
+  expect(nodeStateStore(database).get('node-a')?.state).toEqual({ a: 1 });
+
+  expect(store.callerFor(credentialHash(other.agentCredential))?.node).toBe('node-b');
+});
+
+test('revoking a revoked Node changes nothing', () => {
+  const store = credentialStore(database);
+  store.pair(nodeA, t(0));
+  store.revoke(nodeA, t(20));
+  expect(store.revoke(nodeA, t(30))).toBe('already-revoked');
+  expect(store.node(nodeA)?.revokedAt).toBe(t(20));
+});
+
+test('revoking a Node the Hub never paired throws and records nothing', () => {
+  const store = credentialStore(database);
+  expect(() => store.revoke(nodeA, t(0))).toThrow(UnknownNodeError);
+  expect(store.node(nodeA)).toBeUndefined();
+});
+
+test('pairing a revoked Node pairs it again', () => {
+  const store = credentialStore(database);
+  store.pair(nodeA, t(0));
+  store.revoke(nodeA, t(10));
+  const issued = store.pair(nodeA, t(20));
+  expect(store.node(nodeA)).toEqual({ node: 'node-a', pairedAt: t(20), revokedAt: undefined });
+  expect(store.callerFor(credentialHash(issued.agentCredential))?.kind).toBe('agent');
+  expect(hubCredentials(database).get(nodeA)).toBeDefined();
+});
+
+test('a time not in toISOString form is refused', () => {
+  const store = credentialStore(database);
+  expect(() => store.pair(nodeA, '2026-12-01T12:00:00Z')).toThrow(RangeError);
+  expect(store.node(nodeA)).toBeUndefined();
+});
+
+test('the credential table refuses a malformed hash, another kind, or a second of one kind', () => {
+  const store = credentialStore(database);
+  store.pair(nodeA, t(0));
+  const insert = (hash: string, kind: string) =>
+    database.run('INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)', [
+      hash,
+      'node-a',
+      kind,
+      t(0),
+    ]);
+  expect(() => insert('A'.repeat(64), 'agent')).toThrow('CHECK');
+  expect(() => insert('a'.repeat(63), 'agent')).toThrow('CHECK');
+  expect(() => insert('a'.repeat(64), 'hub')).toThrow('CHECK');
+  expect(() => insert('a'.repeat(64), 'agent')).toThrow('UNIQUE');
+});
+
+test('a credential names a Node the Hub has recorded', () => {
+  expect(() =>
+    database.run('INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)', [
+      'a'.repeat(64),
+      'node-z',
+      'agent',
+      t(0),
+    ]),
+  ).toThrow('FOREIGN KEY');
+});

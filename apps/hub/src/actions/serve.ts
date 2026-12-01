@@ -8,6 +8,7 @@ import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
 import type { serveCommand } from '../commands/serve.js';
+import { authenticateWith, credentialStore } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { hubApp } from '../http/app.js';
 
@@ -20,6 +21,17 @@ export const defaultListen = '127.0.0.1:7420';
  */
 export function defaultDatabasePath(env: Readonly<Record<string, string | undefined>>): string {
   return join(defaultStateFolder(env, { folder: 'handspike-hub', option: '--database' }), 'hub.db');
+}
+
+/**
+ * The database a command opens: `given`, the `--database` value, read from the run's working
+ * folder when relative, else `defaultDatabasePath(host.env)`.
+ */
+export function databasePathFrom(
+  host: Readonly<{ cwd: string; env: Readonly<Record<string, string | undefined>> }>,
+  given: string | undefined,
+): string {
+  return given === undefined ? defaultDatabasePath(host.env) : resolve(host.cwd, given);
 }
 
 // Resolves when the run is told to stop.
@@ -42,10 +54,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   signal,
 }) => {
   const { hostname, port } = parseListen(options.listen);
-  const databasePath =
-    options.database === undefined
-      ? defaultDatabasePath(host.env)
-      : resolve(host.cwd, options.database);
+  const databasePath = databasePathFrom(host, options.database);
   const database = openDatabase(databasePath);
   try {
     if (options.database === undefined) {
@@ -55,6 +64,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       await chmod(dirname(databasePath), 0o700);
     }
     const app = hubApp({
+      authenticate: authenticateWith(credentialStore(database)),
       readiness: () => databaseReadiness(database),
       version: Package.version,
     });

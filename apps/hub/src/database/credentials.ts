@@ -1,0 +1,159 @@
+import type { Database } from 'bun:sqlite';
+
+import type { Authenticate } from '@handspike/api/credential-middleware.js';
+import { credentialHash, newCredential } from '@handspike/api/credential.js';
+import type { CredentialHash } from '@handspike/api/credential.js';
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import { assertInstant } from '@handspike/service/migrations.js';
+import { EX_DATAERR, FatalError } from '@loomcli/core';
+
+import { hubCredentials } from './hub-credentials.js';
+
+// The Hub's record of the Nodes it has paired and their credentials (ADR-0042). Pairing makes a
+// Node's three credentials in one transaction; revoking ends them; and a presented Agent or CLI
+// credential is found by its hash. The Hub keeps the hashes of the Agent and CLI credentials, never
+// the credentials, and its own credential for each Agent through `./hub-credentials.ts`.
+
+/** Who presented an accepted credential: the Node it belongs to, and its kind. */
+export type HubCaller = {
+  readonly node: NodeIdentity;
+  readonly kind: 'agent' | 'cli';
+};
+
+/**
+ * What pairing hands the Node, through the pairing bundle: its Agent and CLI credentials, and the
+ * hash of the Hub's credential for its Agent. The Hub credential itself never leaves the Hub.
+ */
+export type IssuedCredentials = {
+  readonly agentCredential: string;
+  readonly cliCredential: string;
+  readonly hubCredentialSha256: CredentialHash;
+};
+
+/** A Node the Hub has paired, revoked or not. */
+export type PairedNode = {
+  readonly node: NodeIdentity;
+  /** When the Hub last paired it. */
+  readonly pairedAt: string;
+  /** When the Hub revoked it, or `undefined` while it is paired. */
+  readonly revokedAt: string | undefined;
+};
+
+export type RevokeOutcome = 'revoked' | 'already-revoked';
+
+export type CredentialStore = {
+  /**
+   * Pairs `node` at `now`, in one transaction: records it, or pairs again one already paired or
+   * revoked, and replaces all three of its credentials, so the earlier ones stop working at once.
+   */
+  pair: (node: NodeIdentity, now: string) => IssuedCredentials;
+  /**
+   * Revokes `node` at `now`: deletes its Agent and CLI credential hashes and its Hub credential,
+   * and records when, keeping the Node's state and history. A Node already revoked is
+   * `already-revoked` and changes nothing. Throws `UnknownNodeError` for a Node the Hub never paired.
+   */
+  revoke: (node: NodeIdentity, now: string) => RevokeOutcome;
+  /** Who presented the credential whose SHA-256 is `hash`, or `undefined` for none the Hub holds. */
+  callerFor: (hash: CredentialHash) => HubCaller | undefined;
+  /** The Node as the Hub recorded it, or `undefined` for one it never paired. */
+  node: (node: NodeIdentity) => PairedNode | undefined;
+};
+
+/** Revoking a Node the Hub has never paired. */
+export class UnknownNodeError extends FatalError {
+  static override readonly code = 'unknown-node';
+  static override readonly exitCode = EX_DATAERR;
+
+  constructor(node: NodeIdentity) {
+    super(`The Hub has never paired ${node}, so it has nothing to revoke. Check the Node's name.`);
+    this.name = 'UnknownNodeError';
+  }
+}
+
+type NodeRow = { identity: string; paired_at: string; revoked_at: string | null };
+
+export function credentialStore(database: Database): CredentialStore {
+  const hub = hubCredentials(database);
+  const findNode = database.query<NodeRow, [string]>('SELECT * FROM node WHERE identity = ?');
+  const recordNode = database.query(
+    `INSERT INTO node (identity, paired_at, revoked_at) VALUES (?, ?, NULL)
+     ON CONFLICT (identity) DO UPDATE SET paired_at = excluded.paired_at, revoked_at = NULL`,
+  );
+  const markRevoked = database.query('UPDATE node SET revoked_at = ? WHERE identity = ?');
+  const deleteHashes = database.query('DELETE FROM credential WHERE node = ?');
+  const insertHash = database.query(
+    'INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)',
+  );
+  const findCaller = database.query<{ node: string; kind: string }, [string]>(
+    'SELECT node, kind FROM credential WHERE hash = ?',
+  );
+
+  const pair = database.transaction((node: NodeIdentity, now: string): IssuedCredentials => {
+    const agentCredential = newCredential('agent');
+    const cliCredential = newCredential('cli');
+    const hubCredential = newCredential('hub');
+    recordNode.run(node, now);
+    deleteHashes.run(node);
+    insertHash.run(credentialHash(agentCredential), node, 'agent', now);
+    insertHash.run(credentialHash(cliCredential), node, 'cli', now);
+    hub.put(node, hubCredential, now);
+    return { agentCredential, cliCredential, hubCredentialSha256: credentialHash(hubCredential) };
+  });
+
+  const revoke = database.transaction((node: NodeIdentity, now: string): RevokeOutcome => {
+    const row = findNode.get(node);
+    if (row === null) {
+      throw new UnknownNodeError(node);
+    }
+    if (row.revoked_at !== null) {
+      return 'already-revoked';
+    }
+    deleteHashes.run(node);
+    hub.remove(node);
+    markRevoked.run(now, node);
+    return 'revoked';
+  });
+
+  return {
+    callerFor: (hash) => {
+      const row = findCaller.get(hash);
+      if (row === null || (row.kind !== 'agent' && row.kind !== 'cli')) {
+        return undefined;
+      }
+      return { kind: row.kind, node: nodeIdentitySchema.parse(row.node) };
+    },
+    node: (node) => {
+      const row = findNode.get(node);
+      return row === null
+        ? undefined
+        : {
+            node: nodeIdentitySchema.parse(row.identity),
+            pairedAt: row.paired_at,
+            revokedAt: row.revoked_at ?? undefined,
+          };
+    },
+    pair: (node, now) => {
+      assertInstant('now', now);
+      return pair.immediate(node, now);
+    },
+    revoke: (node, now) => {
+      assertInstant('now', now);
+      return revoke.immediate(node, now);
+    },
+  };
+}
+
+/**
+ * The Hub's credential check over its store: the caller whose credential's hash the store holds,
+ * when its kind is the one the caller's program presents. The store is read on every request, so a
+ * revocation or a new pairing takes effect at once, without a restart.
+ */
+export function authenticateWith(
+  store: Pick<CredentialStore, 'callerFor'>,
+): Authenticate<HubCaller> {
+  return (credential, kind) => {
+    const caller = store.callerFor(credentialHash(credential));
+    return caller?.kind === kind ? caller : undefined;
+  };
+}

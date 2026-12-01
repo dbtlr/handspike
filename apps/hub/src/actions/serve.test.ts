@@ -4,12 +4,18 @@ import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 
+import { authorizationHeader } from '@handspike/api/credential.js';
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { versionHeader } from '@handspike/api/version.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
 import { mockProcess } from '@loomcli/testing';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
+import { credentialStore } from '../database/credentials.js';
+import { openDatabase } from '../database/open.js';
 import { defaultDatabasePath } from './serve.js';
 
 let home = '';
@@ -141,4 +147,40 @@ test('serve stops with a half-sent request open, and closes the database', async
   } finally {
     after.close();
   }
+});
+
+test('serve accepts a paired credential, and refuses it once revoked, without a restart', async () => {
+  const database = join(home, 'hub.db');
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+
+  const operator = openDatabase(database);
+  const nodeA = nodeIdentitySchema.parse('node-a');
+  try {
+    const { cliCredential } = credentialStore(operator).pair(nodeA, new Date().toISOString());
+    const status = () =>
+      fetch(`http://127.0.0.1:${port}/api/v1/status`, {
+        headers: {
+          Authorization: authorizationHeader(cliCredential),
+          [versionHeader]: `cli/${Package.version}`,
+        },
+      });
+    const accepted = await status();
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({ caller: { kind: 'cli', node: 'node-a' } });
+
+    credentialStore(operator).revoke(nodeA, new Date().toISOString());
+    const refused = await status();
+    expect(refused.status).toBe(401);
+    expect(mock.stderr.text).not.toContain(cliCredential);
+  } finally {
+    operator.close();
+  }
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
 });

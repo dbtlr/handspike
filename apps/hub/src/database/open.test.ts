@@ -59,6 +59,9 @@ test('the database, its log files, its folder, and its backups are readable by t
   database.run('PRAGMA user_version = 0');
   database.run('DROP TABLE node_state');
   database.run('DROP TABLE state_shift');
+  database.run('DROP TABLE credential');
+  database.run('DROP TABLE hub_credential');
+  database.run('DROP TABLE node');
   database.run('CREATE TABLE kept (value TEXT)');
   database.run("INSERT INTO kept VALUES ('a')");
   database.close();

@@ -28,10 +28,16 @@ test('each migration number equals its position', () => {
 });
 
 test('a fresh database migrates to the latest version', () => {
-  expect(migrate(database, migrations)).toEqual([1]);
+  expect(migrate(database, migrations)).toEqual([1, 2]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
     .all();
-  expect(tables).toEqual([{ name: 'node_state' }, { name: 'state_shift' }]);
+  expect(tables).toEqual([
+    { name: 'credential' },
+    { name: 'hub_credential' },
+    { name: 'node' },
+    { name: 'node_state' },
+    { name: 'state_shift' },
+  ]);
 });
