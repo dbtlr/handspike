@@ -258,11 +258,12 @@ describe('serviceEnvironment', () => {
     });
   });
 
-  test('pins HOME too on macOS, from the installer’s home', async () => {
+  test('pins HOME and the login-session marker too on macOS, HOME from the installer’s home', async () => {
     const { home, host } = await installer('darwin');
     expect(serviceEnvironment(host)).toEqual({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
       HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
+      HANDSPIKE_AGENT_UNIT: 'login-session',
       HOME: home,
     });
   });
@@ -308,6 +309,7 @@ describe('serviceEnvironment', () => {
     expect(serviceEnvironment(darwin.host)).toEqual({
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7500',
       HANDSPIKE_AGENT_STATE: '/srv/old',
+      HANDSPIKE_AGENT_UNIT: 'login-session',
       HOME: darwin.home,
     });
   });

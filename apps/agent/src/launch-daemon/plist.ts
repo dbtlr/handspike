@@ -74,8 +74,9 @@ export type DaemonValues = {
  * - `Umask` 63 (octal 077), so every file the Agent makes is the account's alone. The log file is
  *   not launchd's to make: the install makes it at mode 0600.
  *
- * Every string is escaped for XML. Throws for a value that holds a control character, as Loom
- * refuses one in a unit, and for an environment name given twice.
+ * Every string is escaped for XML. Throws `UnitValueControlError` for a value that holds a control
+ * character, as Loom refuses one in a unit, or any other character outside XML 1.0's `Char`
+ * production, such as U+FFFF or a lone surrogate; and throws for an environment name given twice.
  */
 export function daemonPlist({ account, environment, home, label, words }: DaemonValues): string {
   const names = environment.map(([name]) => name);
@@ -83,7 +84,11 @@ export function daemonPlist({ account, environment, home, label, words }: Daemon
   if (repeated !== undefined) {
     throw new Error(`The LaunchDaemon's environment names ${repeated} twice.`);
   }
-  if ([label, account, home, ...words, ...environment.flat()].some((text) => control.test(text))) {
+  if (
+    [label, account, home, ...words, ...environment.flat()].some(
+      (text) => control.test(text) || notXmlCharacter.test(text),
+    )
+  ) {
     throw new UnitValueControlError();
   }
   const log = string(daemonLogPath(account));
@@ -161,20 +166,27 @@ export function readPlist(text: string): PlistValue | undefined {
   }
 }
 
-/** A value of the job's file holds a control character, which neither launchd nor XML can carry. */
+/**
+ * A value of the job's file holds a control character, which neither launchd nor XML can carry, or
+ * another character XML 1.0 cannot represent.
+ */
 export class UnitValueControlError extends FatalError {
   static override readonly code = 'unit-value-control';
   static override readonly exitCode = EX_USAGE;
 
   constructor() {
     super(
-      "The Agent's LaunchDaemon cannot be written because a path, the account, or an environment variable holds a control character. Remove the character, then install again.",
+      "The Agent's LaunchDaemon cannot be written because a path, the account, or an environment variable holds a control character or another character XML cannot carry. Remove the character, then install again.",
     );
     this.name = 'UnitValueControlError';
   }
 }
 
 const control = /\p{Cc}/u;
+
+// A character outside XML 1.0's `Char` production: U+FFFE, U+FFFF, or a lone surrogate. The
+// controls it also leaves out, and the tab, line feed, and carriage return it allows, are `control`'s.
+const notXmlCharacter = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/u;
 
 const entities: Readonly<Record<string, string>> = {
   '"': '&quot;',

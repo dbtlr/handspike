@@ -101,30 +101,25 @@ function checkObject(value: Record<string, unknown>, at: string): AddOnlyObject 
 /**
  * Reads the file at `path`. A missing file reads as `{}` and is not created. Throws
  * `AddOnlyFileUnreadableError`, with `remedy`, for any other file it cannot read as an add-only
- * object. The file's mode is set to 0600 first; a file the Agent cannot set to 0600, such as one
- * another account owns, is refused rather than read, since it holds secrets others could read.
+ * object. The file's mode is set to 0600 first; a file the Agent cannot set to 0600 is refused
+ * rather than read, since it holds secrets others could read.
  */
 export function readAddOnlyFile(path: string, remedy: string): AddOnlyObject {
   let bytes: Buffer;
+  let modeSet = false;
   try {
-    try {
-      chmodSync(path, 0o600);
-    } catch (error) {
-      if (errorCode(error) === 'EPERM') {
-        throw new AddOnlyFileUnreadableError(
-          path,
-          'it belongs to another account, so the Agent cannot keep it at mode 0600',
-          remedy,
-        );
-      }
-      throw error;
-    }
+    chmodSync(path, 0o600);
+    modeSet = true;
     bytes = readFileSync(path);
   } catch (error) {
     if (errorCode(error) === 'ENOENT') {
       return {};
     }
-    throw new AddOnlyFileUnreadableError(path, String(error), remedy);
+    const cause =
+      !modeSet && errorCode(error) === 'EPERM'
+        ? 'the Agent cannot set it to mode 0600'
+        : String(error);
+    throw new AddOnlyFileUnreadableError(path, cause, remedy);
   }
   let parsed: unknown;
   try {

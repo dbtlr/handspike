@@ -6,6 +6,7 @@ import {
   daemonPlist,
   daemonTemporaryPrefix,
   readPlist,
+  UnitValueControlError,
 } from './plist.js';
 import type { DaemonValues } from './plist.js';
 
@@ -101,6 +102,23 @@ test('a value holding a control character is refused', () => {
   ]) {
     expect(() => daemonPlist(changed)).toThrow(/control character/u);
   }
+});
+
+test('a value holding a character XML 1.0 cannot represent is refused', () => {
+  for (const changed of [
+    { ...values, home: '/Users/user\uFFFF' },
+    { ...values, words: ['/bin/agent\uFFFE', 'serve'] as const },
+    { ...values, environment: [['HANDSPIKE_AGENT_STATE', '/tmp/a\uD800b']] as const },
+    { ...values, account: 'us\uDC00er' },
+  ]) {
+    expect(() => daemonPlist(changed)).toThrow(UnitValueControlError);
+  }
+});
+
+test('a value holding a character outside the Basic Multilingual Plane is written', () => {
+  expect(daemonPlist({ ...values, home: '/Users/\u{1F600}' })).toContain(
+    '<string>/Users/\u{1F600}</string>',
+  );
 });
 
 test('an environment name given twice is refused', () => {

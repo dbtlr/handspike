@@ -1,3 +1,4 @@
+import type { open } from 'node:fs/promises';
 import {
   chmod,
   lstat,
@@ -13,7 +14,7 @@ import { join } from 'node:path';
 
 import { InvalidListenError } from '@handspike/service/listen.js';
 import type { ProgramAnswer } from '@loomcli/testing';
-import { describe, expect, test } from 'vite-plus/test';
+import { beforeEach, describe, expect, test, vi } from 'vite-plus/test';
 
 import { InstalledUnitUnreadableError, UnitListenPortError } from '../service.js';
 import {
@@ -37,6 +38,29 @@ import type { DaemonLayout, DaemonRun } from './manage.js';
 import { mockHost } from './mock-host.js';
 import { daemonPlist, daemonTemporaryPrefix } from './plist.js';
 import type { DaemonValues } from './plist.js';
+
+// The paths whose handles were flushed with `sync`, in order, so a test can see a folder flushed.
+const synced = vi.hoisted((): { paths: string[] } => ({ paths: [] }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<{ readonly open: typeof open }>();
+  return {
+    ...fs,
+    open: async (...args: Parameters<typeof open>) => {
+      const handle = await fs.open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        synced.paths.push(String(args[0]));
+        await sync();
+      };
+      return handle;
+    },
+  };
+});
+
+beforeEach(() => {
+  synced.paths = [];
+});
 
 const label = 'dev.handspike.agent';
 // The account the daemon runs as is the test's own, so the install can give it the log file
@@ -541,13 +565,43 @@ describe('installDaemon', () => {
     ]);
   });
 
-  test('does not rewrite a file that already holds the same text', async () => {
+  test('does not rewrite a file that already holds the same text at its owner and mode', async () => {
     const { layout, run } = await daemonRun({ loaded: false });
     await writeFile(jobFile(layout), daemonPlist(userValues()));
+    await chmod(jobFile(layout), 0o644);
     const before = await stat(jobFile(layout));
     await installDaemon(run, userValues());
     expect((await stat(jobFile(layout))).ino).toBe(before.ino);
   });
+
+  test('rewrites a file that holds the same text at another mode, at mode 0644', async () => {
+    const { layout, run } = await daemonRun({ loaded: false });
+    await writeFile(jobFile(layout), daemonPlist(userValues()));
+    await chmod(jobFile(layout), 0o664);
+    const before = await stat(jobFile(layout));
+    await installDaemon(run, userValues());
+    const after = await stat(jobFile(layout));
+    expect(after.ino).not.toBe(before.ino);
+    expect(after.mode & 0o777).toBe(0o644);
+    expect(await readFile(jobFile(layout), 'utf8')).toBe(daemonPlist(userValues()));
+  });
+
+  test.each([
+    ['unchanged', true],
+    ['changed', false],
+  ])(
+    'flushes the daemons folder when the job file is %s, so a retry never skips the flush',
+    async (_name, unchanged) => {
+      const { layout, run } = await daemonRun({ loaded: false });
+      await writeFile(
+        jobFile(layout),
+        daemonPlist(unchanged ? userValues() : userValues('/srv/old')),
+      );
+      await chmod(jobFile(layout), 0o644);
+      await installDaemon(run, userValues());
+      expect(synced.paths).toContain(layout.daemonsFolder);
+    },
+  );
 
   test('waits until launchd no longer lists the job before it bootstraps it again', async () => {
     const { calls, layout, run } = await daemonRun({ lingerPrints: 1, loaded: true });
@@ -714,10 +768,25 @@ describe('installDaemon’s log file', () => {
       loaded: false,
     });
     await mkdir(layout.logFolder, { mode: 0o755 });
-    await writeFile(logFile(layout), '', { mode: 0o600 });
+    await writeFile(logFile(layout), 'earlier output\n', { mode: 0o600 });
     await expect(installDaemon(run, userValues())).rejects.toThrow(DaemonLogFileError);
     expect(launchctlCalls(calls)).toEqual([]);
     expect(await readdir(layout.daemonsFolder)).toEqual([]);
+    expect(await readFile(logFile(layout), 'utf8')).toBe('earlier output\n');
+  });
+
+  test('removes a log file it made when giving it to the account fails, keeping that error', async () => {
+    // Giving a file to another account needs root, which the test is not, so the chown fails.
+    const other = { gid: accountIds.gid, uid: accountIds.uid + 1 };
+    const { calls, layout, run } = await daemonRun({
+      dscl: {
+        stdout: `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(other.gid)}\nUniqueID: ${String(other.uid)}\n`,
+      },
+      loaded: false,
+    });
+    await expect(installDaemon(run, userValues())).rejects.toThrow(/EPERM/u);
+    expect(await readdir(layout.logFolder)).toEqual([]);
+    expect(launchctlCalls(calls)).toEqual([]);
   });
 });
 

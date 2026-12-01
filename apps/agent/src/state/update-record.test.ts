@@ -1,6 +1,7 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -108,6 +109,24 @@ test.each([
   expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
   const done = attempt();
   completeAttempt(paths.update, done, platform);
+  expect(readUpdateRecord(paths.update)).toEqual({ completed: [done] });
+});
+
+test('a record that is a FIFO reads as absent at once, and the next write replaces it', () => {
+  expect(Bun.spawnSync(['mkfifo', paths.update]).exitCode).toBe(0);
+  // Should the read block on the FIFO, this opens and closes its other end after 3 seconds, so the
+  // test fails on the time it took rather than hanging.
+  const unblocker = Bun.spawn(['sh', '-c', 'sleep 3; exec 3<>"$0"', paths.update]);
+  try {
+    const started = performance.now();
+    expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
+    expect(performance.now() - started).toBeLessThan(1000);
+  } finally {
+    unblocker.kill();
+  }
+  const done = attempt();
+  completeAttempt(paths.update, done, platform);
+  expect(lstatSync(paths.update).isFile()).toBe(true);
   expect(readUpdateRecord(paths.update)).toEqual({ completed: [done] });
 });
 

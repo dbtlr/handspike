@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { newInstanceIdentity } from '@handspike/api/identity.js';
@@ -9,7 +10,14 @@ import type { ActionHandler, Host } from '@loomcli/core';
 import Package from '../../package.json' with { type: 'json' };
 import type { serveCommand } from '../commands/serve.js';
 import { agentApp } from '../http/app.js';
-import { RunsAsRootError } from '../serve-rules.js';
+import { daemonPath } from '../launch-daemon/plist.js';
+import {
+  LoginSessionBesideDaemonError,
+  loginSessionUnit,
+  RunsAsRootError,
+  unitMarkerVariable,
+} from '../serve-rules.js';
+import { serviceLabel } from '../service.js';
 import { readCredentials } from '../state/credentials.js';
 import {
   lockStateFolder,
@@ -29,31 +37,35 @@ import type { InstalledVersions } from '../state/update-record.js';
  * locked:
  *
  * 1. Refuses to run as root, user ID 0, with `RunsAsRootError`.
- * 2. Parses `--listen` with `parseListen` of `@handspike/service/listen.js`, so a
+ * 2. Refuses with `LoginSessionBesideDaemonError` when the login-session agent started it, its
+ *    environment setting `HANDSPIKE_AGENT_UNIT=login-session`, and the LaunchDaemon's file,
+ *    `daemonPath(serviceLabel)`, exists. That file is root's and readable by every account, outside
+ *    the account's home.
+ * 3. Parses `--listen` with `parseListen` of `@handspike/service/listen.js`, so a
  *    bad address fails before anything is touched.
- * 3. Resolves the state folder: `--state` against the run's working folder, else
+ * 4. Resolves the state folder: `--state` against the run's working folder, else
  *    `defaultAgentStateFolder(host.env)` of `../service.js`.
- * 4. Makes and checks it with `prepareStateFolder`: refused when another account could replace it
+ * 5. Makes and checks it with `prepareStateFolder`: refused when another account could replace it
  *    or a folder above it, or when it is not the Agent's own, and set to mode 0700. Every later step
  *    uses the paths it returns, built from the folder's resolved path.
- * 5. Takes the folder's lock with `lockStateFolder`, so a second Agent fails here and touches
+ * 6. Takes the folder's lock with `lockStateFolder`, so a second Agent fails here and touches
  *    nothing. The lock is held until the process ends.
- * 6. Removes leftover temporary files with `removeLeftovers`.
- * 7. Reads the credential store, so an unreadable store stops the start before the log is opened or
+ * 7. Removes leftover temporary files with `removeLeftovers`.
+ * 8. Reads the credential store, so an unreadable store stops the start before the log is opened or
  *    anything is moved aside.
- * 8. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
+ * 9. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
  *    gives the completed attempts every report names. It asks no installed binary its version yet:
  *    where the Agent finds the installed CLI is settled with the update call (HSPK-67), and until
  *    then the CLI states no version, so every expected attempt is discarded, never completed.
  *    Asking the Agent binary could not change that, so it is not asked either.
- * 9. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
- *    and start a new one with a new log identity.
- * 10. Picks a new instance identity for this process.
- * 11. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
+ * 10. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
+ *     and start a new one with a new log identity.
+ * 11. Picks a new instance identity for this process.
+ * 12. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
  *     the update call bounds its body by its manifest (`@handspike/api/update.js`) and every other
  *     path that reads a body bounds its own. It says on one line the address, the state folder, the
  *     instance identity, and the log identity, adding where an old log was moved when it was.
- * 12. On abort, stops the server, closing every open connection at once, then closes the log and
+ * 13. On abort, stops the server, closing every open connection at once, then closes the log and
  *     releases the lock.
  */
 export const serveAgent: ActionHandler<typeof serveCommand> = async ({
@@ -63,6 +75,9 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   signal,
 }) => {
   const uid = runningAccount(host);
+  if (host.env[unitMarkerVariable] === loginSessionUnit && (await daemonInstalled())) {
+    throw new LoginSessionBesideDaemonError();
+  }
   const { hostname, port } = parseListen(options.listen);
   const folder = stateFolderFrom(host, options.state, 'default');
   const platform = statePlatform(host.platform);
@@ -107,6 +122,16 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   }
 };
 
+// Whether the LaunchDaemon's file exists. It is root's and outside the account's home.
+async function daemonInstalled(): Promise<boolean> {
+  try {
+    await access(daemonPath(serviceLabel));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Resolves when the run is told to stop.
 async function untilAborted(signal: AbortSignal): Promise<void> {
   if (!signal.aborted) {
@@ -139,7 +164,7 @@ export function statePlatform(platform: string): NodeJS.Platform {
 
 /**
  * Makes, checks, and locks the state folder, then removes the temporary files a crash left: steps
- * 4 to 6 of `serveAgent`, which `expect-attempt` takes too. Logs a warning for each folder above it
+ * 5 to 7 of `serveAgent`, which `expect-attempt` takes too. Logs a warning for each folder above it
  * the check closed. The caller releases the lock.
  */
 export async function takeStateFolder({

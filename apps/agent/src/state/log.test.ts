@@ -498,12 +498,13 @@ test('the credential store and the update record are never moved', () => {
   expect(readdirSync(join(paths.movedAside, movedName))).toEqual(['agent.db']);
 });
 
-// The settings that make an append survive a power loss, as `useLogSettings` sets them.
+// The settings that make an append survive a power loss, as `connect` and `useLogSettings` set
+// them.
 const durableSettings = [
-  'PRAGMA journal_mode = WAL',
   'PRAGMA synchronous = FULL',
   'PRAGMA fullfsync = ON',
   'PRAGMA checkpoint_fullfsync = ON',
+  'PRAGMA journal_mode = WAL',
 ];
 
 // Opens the log while recording each `run` call by connection, and gives the settings each
@@ -533,6 +534,107 @@ test('the connection that reopens a log makes every write durable', () => {
   open();
   closeAll();
   expect(settingsByConnection()).toEqual([durableSettings]);
+});
+
+// Opens the log while recording, by connection, each `run` call and each close, and gives every
+// connection's events in order: the SQL it ran, or `close`.
+function eventsByConnection(): string[][] {
+  const run = vi.spyOn(Database.prototype, 'run');
+  const close = vi.spyOn(Database.prototype, 'close');
+  try {
+    const recorded: {
+      readonly connection: unknown;
+      readonly event: string;
+      readonly order: number;
+    }[] = [];
+    open();
+    run.mock.calls.forEach(([sql], index) => {
+      recorded.push({
+        connection: run.mock.contexts[index],
+        event: sql,
+        order: run.mock.invocationCallOrder[index] ?? 0,
+      });
+    });
+    close.mock.contexts.forEach((connection, index) => {
+      recorded.push({
+        connection,
+        event: 'close',
+        order: close.mock.invocationCallOrder[index] ?? 0,
+      });
+    });
+    const byConnection = new Map<unknown, string[]>();
+    for (const { connection, event } of recorded.toSorted((a, b) => a.order - b.order)) {
+      byConnection.set(connection, [...(byConnection.get(connection) ?? []), event]);
+    }
+    return [...byConnection.values()];
+  } finally {
+    run.mockRestore();
+    close.mockRestore();
+  }
+}
+
+// The events of a connection up to its first checkpoint or close, either of which can checkpoint.
+const beforeFirstCheckpoint = (events: readonly string[]): readonly string[] => {
+  const first = events.findIndex(
+    (event) => event === 'close' || event.startsWith('PRAGMA wal_checkpoint'),
+  );
+  return first === -1 ? events : events.slice(0, first);
+};
+
+test.each([
+  [
+    "a later version's log, checkpointed before it moves",
+    () => {
+      writeCrashedLog((writer) => {
+        writer.run('CREATE TABLE later (x)');
+        writer.run('PRAGMA user_version = 99');
+      });
+    },
+  ],
+  [
+    'a log with no log identity',
+    () => {
+      mkdirSync(paths.logFolder);
+      const database = connect(paths.log, true);
+      database.run('PRAGMA user_version = 1');
+      database.close();
+    },
+  ],
+  [
+    'a log that fails quick_check',
+    () => {
+      writeLog(paths.logFolder, 200);
+      damagePage(paths.log, pageCount(paths.log));
+    },
+  ],
+  [
+    'a finished log.next a crash left',
+    () => {
+      moveNewerAside();
+      renameSync(paths.logFolder, paths.nextLogFolder);
+    },
+  ],
+])('opening %s flushes the drive on every connection before it can checkpoint', (_name, make) => {
+  make();
+  const connections = eventsByConnection();
+  expect(connections.length).toBeGreaterThan(1);
+  for (const events of connections) {
+    expect(beforeFirstCheckpoint(events)).toEqual(
+      expect.arrayContaining(['PRAGMA fullfsync = ON', 'PRAGMA checkpoint_fullfsync = ON']),
+    );
+  }
+});
+
+test('a log whose user_version is negative, a damaged header, is moved aside as SQLITE_CORRUPT', () => {
+  writeLog(paths.logFolder, 1);
+  const database = connect(paths.log);
+  database.run('PRAGMA user_version = -1');
+  database.close();
+  expect(open().identity.origin).toEqual({
+    cause: 'SQLITE_CORRUPT',
+    kind: 'moved-aside-unreadable',
+    movedAside: movedName,
+  });
 });
 
 test('a log exactly one migration newer than this version knows is moved aside', () => {

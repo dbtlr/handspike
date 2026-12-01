@@ -15,7 +15,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 import { AddOnlyFileUnreadableError, readAddOnlyFile, writeAddOnlyFile } from './add-only-file.js';
 import type { AddOnlyObject } from './add-only-file.js';
 
-// A path whose `chmod` answers EPERM, as for a file another account owns, which a test cannot make.
+// A path whose `chmod` answers EPERM, as for a file another account owns or an immutable one, which
+// a test cannot make.
 const refusedChmod = vi.hoisted(() => ({ path: '' }));
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -107,11 +108,13 @@ test('reading sets the file to mode 0600', () => {
   expect(statSync(path).mode & 0o777).toBe(0o600);
 });
 
-test('a file the Agent cannot set to 0600, such as one another account owns, is refused', () => {
+test('a file the Agent cannot set to 0600 is refused, without guessing why', () => {
   writeFileSync(path, '{"a":1}', { mode: 0o644 });
   chmodSync(path, 0o644);
   refusedChmod.path = path;
-  expect(() => readAddOnlyFile(path, remedy)).toThrow(/belongs to another account/u);
+  expect(() => readAddOnlyFile(path, remedy)).toThrow(
+    `The Agent cannot read ${path}: the Agent cannot set it to mode 0600. ${remedy}`,
+  );
   expect(statSync(path).mode & 0o777).toBe(0o644);
 });
 

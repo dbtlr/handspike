@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import type { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { healthAnswerSchema } from '@handspike/api/health.js';
@@ -6,12 +7,30 @@ import { apiPrefix, healthPath, updatePath } from '@handspike/api/paths.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import { agent } from '../application.js';
+import { daemonPath } from '../launch-daemon/plist.js';
+import { serviceLabel } from '../service.js';
 import { agentStatePaths, lockStateFolder } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
 import { readUpdateRecord } from '../state/update-record.js';
+
+// Whether the Agent's LaunchDaemon file reads as installed, which a test cannot make for real, since
+// it sits in /Library/LaunchDaemons.
+const daemon = vi.hoisted(() => ({ installed: false }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<{ readonly access: typeof access }>();
+  return {
+    ...fs,
+    access: async (...args: Parameters<typeof access>) => {
+      if (!daemon.installed || args[0] !== daemonPath(serviceLabel)) {
+        await fs.access(...args);
+      }
+    },
+  };
+});
 
 const uid = process.getuid?.() ?? 0;
 let scratch = '';
@@ -23,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  daemon.installed = false;
   rmSync(scratch, { recursive: true });
 });
 
@@ -115,6 +135,24 @@ test('serve refuses to run as root and touches nothing', async () => {
   expect(await agent.run({ process: mock })).toBe(77);
   expect(mock.stderr.text).toContain('The Agent never runs as root.');
   expect(existsSync(state)).toBe(false);
+});
+
+test('the login-session agent refuses to run while the LaunchDaemon is installed, touching nothing', async () => {
+  daemon.installed = true;
+  const mock = serveProcess({
+    env: { HANDSPIKE_AGENT_UNIT: 'login-session', HOME: join(scratch, 'home') },
+  });
+  expect(await agent.run({ process: mock })).toBe(78);
+  expect(mock.stderr.text).toContain('LaunchDaemon');
+  expect(mock.stderr.text).toContain('handspike-agent service uninstall');
+  expect(existsSync(state)).toBe(false);
+});
+
+test('the LaunchDaemon itself, with no login-session marker, serves', async () => {
+  daemon.installed = true;
+  const { mock, running } = await startServe();
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
 });
 
 test('a bad listen address fails before the state folder is touched', async () => {

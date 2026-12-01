@@ -31,10 +31,12 @@ import { latestMigration, migrations } from './migrations.js';
 // `-journal` files beside it. The folder is the unit that moves, so the database and its sidecars
 // always move together.
 //
-// Every connection sets `journal_mode = WAL`, `synchronous = FULL`, `fullfsync = ON`, and
-// `checkpoint_fullfsync = ON`, so an entry `append` returned has reached the disk and survives a
-// power loss; the two `fullfsync` settings make SQLite flush the drive's cache on macOS, where a
-// plain `fsync` does not, and do nothing elsewhere. Every time is an ISO 8601 instant in UTC with
+// Every connection sets `synchronous = FULL`, `fullfsync = ON`, and `checkpoint_fullfsync = ON` as
+// it opens, before it can checkpoint or close, and every connection that writes the log also sets
+// `journal_mode = WAL`. So an entry `append` returned has reached the disk and survives a power
+// loss, and so does every checkpoint, the one a close runs included. The two `fullfsync` settings
+// make SQLite flush the drive's cache on macOS, where a plain `fsync` does not, and do nothing
+// elsewhere. None of the three changes the file, so they are safe on a log this version cannot read. Every time is an ISO 8601 instant in UTC with
 // milliseconds, the form `Date.prototype.toISOString` writes, and the store refuses any other, as
 // the Hub's stores do.
 
@@ -148,13 +150,17 @@ export type OpenLocalLogOptions = {
 /** How long, in milliseconds, a statement waits for another connection's lock. */
 const busyTimeout = 5000;
 
-// Opens an existing database file without creating it. The write-ahead log is not kept once the
-// last connection closes, which macOS's SQLite does by default, so a closed log is one file.
+// Opens an existing database file without creating it, its syncs set as the module comment says
+// before anything can checkpoint. The write-ahead log is not kept once the last connection closes,
+// which macOS's SQLite does by default, so a closed log is one file.
 function connect(path: string): Database {
   const database = new Database(path, { create: false, readwrite: true, strict: true });
   try {
     database.fileControl(sqliteConstants.SQLITE_FCNTL_PERSIST_WAL, 0);
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
+    database.run('PRAGMA synchronous = FULL');
+    database.run('PRAGMA fullfsync = ON');
+    database.run('PRAGMA checkpoint_fullfsync = ON');
   } catch (error) {
     database.close();
     throw error;
@@ -162,12 +168,10 @@ function connect(path: string): Database {
   return database;
 }
 
-// The settings every connection that writes the log uses; see the module comment.
+// The journal mode of every connection that writes the log; `connect` sets the syncs. See the
+// module comment.
 function useLogSettings(database: Database): void {
   database.run('PRAGMA journal_mode = WAL');
-  database.run('PRAGMA synchronous = FULL');
-  database.run('PRAGMA fullfsync = ON');
-  database.run('PRAGMA checkpoint_fullfsync = ON');
 }
 
 // Whether the database holds its log identity row, looking the table up first so a missing table
@@ -314,6 +318,10 @@ function inspect(paths: AgentStatePaths): Inspection {
       }
       database.close();
       return { kind: 'move', reason: { found, kind: 'moved-aside-newer' } };
+    }
+    if (found < 0) {
+      database.close();
+      return unreadable('SQLITE_CORRUPT');
     }
     if (found === 0 || !holdsIdentity(database)) {
       database.close();
@@ -559,9 +567,11 @@ const replacementsAllowed = 1;
  * - Otherwise set the `-wal`, `-shm`, and `-journal` files that exist to mode 0600, as the Hub's
  *   `openDatabase` does, open `agent.db` without creating it, and read `user_version`. A missing
  *   `agent.db` counts as `user_version` 0.
- * - `user_version` above `latestMigration`: run `PRAGMA wal_checkpoint(TRUNCATE)` on it, so the
- *   moved copy is one file, close it, and move it aside with origin `moved-aside-newer`. A
+ * - `user_version` above `latestMigration`: run `PRAGMA wal_checkpoint(TRUNCATE)` on it, with the
+ *   syncs `connect` sets, so the moved copy is one file, close it, and move it aside with origin `moved-aside-newer`. A
  *   checkpoint that fails leaves the `-wal` file to move with the database, in the same folder.
+ * - `user_version` below 0, which no version writes, so its header is damaged: move it aside with
+ *   origin `moved-aside-unreadable` and cause `SQLITE_CORRUPT`.
  * - `user_version` 0, no `log_identity` table, or no row in it: move it aside with origin
  *   `moved-aside-unreadable` and cause `no-log-identity`. The table is looked up in
  *   `sqlite_schema` before its row is read, so a missing table never throws. A log this Agent

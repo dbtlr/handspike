@@ -1,4 +1,4 @@
-import { accessSync, constants, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { attemptIdentitySchema } from '@handspike/api/identity.js';
@@ -32,7 +32,8 @@ import type { AgentStatePaths } from './folder.js';
 //
 // A reader that cannot read `expected` takes it as absent, and one that cannot read `completed`
 // takes it as an empty list. A file it cannot read at all, such as one that is not JSON or not an
-// object, is taken as absent and written afresh at the next write. An unreadable record never stops
+// object, or anything at the path that is not a regular file, such as a FIFO a read would block on,
+// is taken as absent and replaced at the next write. An unreadable record never stops
 // the Agent: the worst it costs is a step that fails at its bound and is tried again.
 //
 // Every write goes through `writeFileDurably`, under the state folder's lock.
@@ -59,13 +60,16 @@ export type UpdateRecord = {
 };
 
 /**
- * Reads the record. Never throws for the file's content: a missing or unreadable file reads as
- * `{ completed: [] }`, and each key it cannot read as described above. Throws only when the state
- * folder itself cannot be read.
+ * Reads the record. Never throws for the file's content: a missing or unreadable file, or anything
+ * at `path` that is not a regular file, reads as `{ completed: [] }` without being opened, and each
+ * key it cannot read as described above. Throws only when the state folder itself cannot be read.
  */
 export function readUpdateRecord(path: string): UpdateRecord {
   let bytes: Buffer;
   try {
+    if (!lstatSync(path).isFile()) {
+      return { completed: [] };
+    }
     bytes = readFileSync(path);
   } catch {
     // A file that is missing, or that cannot be read for itself, is absent; a state folder that

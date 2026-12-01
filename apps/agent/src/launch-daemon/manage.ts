@@ -430,9 +430,13 @@ function requireRoot(run: DaemonRun, child: string): void {
  * home, so it follows no link the account controls.
  *
  * `launchctl print` lists only loaded jobs, so a login-session agent that is installed but not
- * loaded, because the account is logged out or stopped it, goes unseen. Such an agent runs nothing
- * now; when it loads at the account's next login, the Agent it starts fails at once on the state
- * folder's lock or the listen address, and `service status`, run as the account, names both.
+ * loaded, because the account is logged out or stopped it, goes unseen, and root cannot look for its
+ * file in the account's home. Such an agent runs nothing now. When it loads at the account's next
+ * login, the state folder's lock and the listen address would stop the Agent it starts only when
+ * both match the daemon's, so `serve` stops it instead: the login-session agent's unit sets
+ * `HANDSPIKE_AGENT_UNIT=login-session`, and `serve` started with it refuses to run while the
+ * daemon's file exists (`serveAgent` in `../actions/serve.ts`). `service uninstall`, run as the
+ * account, removes it.
  */
 export async function guiAgentLoaded(
   run: DaemonRun,
@@ -574,15 +578,17 @@ function userNameOf(text: string): string | undefined {
  *    `StandardOutPath` as the job's `UserName`, which cannot create a file in a folder only root
  *    may write: the job would fail to start. The file is opened with `O_CREAT | O_EXCL |
  *    O_NOFOLLOW`, so it is never opened through a link, and given to the account and its primary
- *    group from its directory record at mode 0600. A file already there is kept as it is when it is
- *    a regular file the account owns; anything else, a link included, throws `DaemonLogFileError`.
+ *    group from its directory record at mode 0600; when that fails, the file it made is removed and
+ *    the failure thrown. A file already there is kept as it is when it is a regular file the account
+ *    owns; anything else, a link included, throws `DaemonLogFileError`.
  *    The account cannot replace the file with a link, because only root may write the folder.
  * 3. Removes the temporary files an earlier install left in `launchDaemonsFolder`, named by
  *    `daemonTemporaryPrefix`.
  * 4. Writes the job's file, owned by root and `wheel`, mode 0644 as launchd requires, through a new
  *    file named by `daemonTemporaryPrefix` and a random suffix, opened with `O_CREAT | O_EXCL`, and
  *    a rename. The temporary name does not end in `.plist`, so launchd never loads it at boot. A
- *    file already holding the same text is not rewritten.
+ *    regular file already holding the same text, owned by root and `wheel` at mode 0644, is not
+ *    rewritten; any other is. Either way `launchDaemonsFolder` is then flushed.
  * 5. Starts the job: when it is loaded, `launchctl bootout system/<label>`, waiting until launchd
  *    no longer lists it, then `launchctl bootstrap system <file>`; when it is not, the bootstrap
  *    alone. Each bootstrap follows `launchctl enable system/<label>`, so a job someone disabled is
@@ -641,6 +647,8 @@ async function prepareLogFolder({ logFolder, owner }: DaemonLayout): Promise<voi
 // Makes the account's log file, given to the account at mode 0600, or checks the one there. A new
 // file is made with `O_EXCL | O_NOFOLLOW`, so it is never opened through a link; one already there
 // is only read with `lstat`, never opened, so nothing follows a link or opens another kind of file.
+// When giving the new file to the account fails, the file is removed and that failure thrown, so no
+// root-owned file is left for every later install to refuse; a file already there is never removed.
 async function prepareLogFile(path: string, account: Account): Promise<void> {
   let handle;
   try {
@@ -662,9 +670,12 @@ async function prepareLogFile(path: string, account: Account): Promise<void> {
   try {
     await handle.chown(account.uid, account.gid);
     await handle.chmod(0o600);
-  } finally {
+  } catch (error) {
     await handle.close();
+    await rm(path, { force: true }).catch(() => undefined);
+    throw error;
   }
+  await handle.close();
 }
 
 async function removeLeftovers({ daemonsFolder }: DaemonLayout, label: string): Promise<void> {
@@ -673,17 +684,51 @@ async function removeLeftovers({ daemonsFolder }: DaemonLayout, label: string): 
   await Promise.all(leftovers.map((name) => rm(join(daemonsFolder, name), { force: true })));
 }
 
-// Writes the job's file through a new temporary file and a rename, unless it already holds `text`.
+// Writes the job's file through a new temporary file and a rename, unless it is already a regular
+// file holding `text`, owned by the layout's owner at mode 0644. Either way it then flushes the
+// folder, so an install retried after a flush that failed does not report a rename that may not
+// survive a power loss.
 async function writeJob(
+  layout: DaemonLayout,
+  path: string,
+  label: string,
+  text: string,
+): Promise<void> {
+  if (!(await holdsJob(path, layout.owner, text))) {
+    await replaceJob(layout, path, label, text);
+  }
+  const folder = await open(layout.daemonsFolder, constants.O_RDONLY);
+  try {
+    await folder.sync();
+  } finally {
+    await folder.close();
+  }
+}
+
+// Whether the file at `path` is a regular file holding `text`, owned by `owner` at mode 0644.
+async function holdsJob(
+  path: string,
+  owner: DaemonLayout['owner'],
+  text: string,
+): Promise<boolean> {
+  const current = await lstat(path).catch(() => undefined);
+  return (
+    current?.isFile() === true &&
+    current.uid === owner.uid &&
+    current.gid === owner.gid &&
+    (current.mode & 0o7777) === 0o644 &&
+    (await readFile(path, 'utf8')) === text
+  );
+}
+
+// Puts `text` at `path` through a new temporary file, owned by the layout's owner at mode 0644, and a
+// rename.
+async function replaceJob(
   { daemonsFolder, owner }: DaemonLayout,
   path: string,
   label: string,
   text: string,
 ): Promise<void> {
-  const current = await lstat(path).catch(() => undefined);
-  if (current?.isFile() === true && (await readFile(path, 'utf8')) === text) {
-    return;
-  }
   const temporary = join(daemonsFolder, `${daemonTemporaryPrefix(label)}${crypto.randomUUID()}`);
   const handle = await open(
     temporary,
@@ -702,12 +747,6 @@ async function writeJob(
   }
   await handle.close();
   await rename(temporary, path);
-  const folder = await open(daemonsFolder, constants.O_RDONLY);
-  try {
-    await folder.sync();
-  } finally {
-    await folder.close();
-  }
 }
 
 /** Boots the job out of the `system` domain, waits until launchd no longer lists it, and removes its file. Root only. */

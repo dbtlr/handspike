@@ -10,7 +10,7 @@ import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
 import { readPlist } from './launch-daemon/plist.js';
-import { defaultListen } from './serve-rules.js';
+import { defaultListen, loginSessionUnit, unitMarkerVariable } from './serve-rules.js';
 
 // The Agent as a service of the platform, through Loom's service plugin: a systemd user unit on
 // Linux, where lingering keeps it running after the account logs out, and on macOS a launchd agent
@@ -236,9 +236,11 @@ function installedLoomUnit(host: Host): Readonly<Record<UnitVariable, string>> |
  *   `defaultListen`. The chosen value is checked with `parseUnitListen`, which throws for a bad
  *   address or port 0, so a pinned port 0 is refused too. Writing the default keeps the systemd
  *   manager's environment from deciding, and lets status ask where `serve` listens.
- * - On macOS, `HOME` from the installer's home, since launchd's agent may start without it. On
- *   Linux, none: the systemd user manager sets `HOME`, `USER`, and `LOGNAME` from the account's
- *   record for every user unit.
+ * - On macOS, `HOME` from the installer's home, since launchd's agent may start without it, and
+ *   `HANDSPIKE_AGENT_UNIT=login-session` (`unitMarkerVariable` and `loginSessionUnit` of
+ *   `./serve-rules.ts`), with which `serve` refuses to run while the LaunchDaemon is installed. On
+ *   Linux, neither: the systemd user manager sets `HOME`, `USER`, and `LOGNAME` from the account's
+ *   record for every user unit, and Linux has no LaunchDaemon.
  *
  * `XDG_STATE_HOME` is never passed: the state folder is pinned instead.
  */
@@ -255,7 +257,9 @@ export function serviceEnvironment(host: Host): Record<string, string> {
         ? (installed?.HANDSPIKE_AGENT_STATE ??
           defaultAgentStateFolder(host.env, 'HANDSPIKE_AGENT_STATE'))
         : resolve(host.cwd, state),
-    ...(host.platform === 'darwin' ? { HOME: host.home } : {}),
+    ...(host.platform === 'darwin'
+      ? { HOME: host.home, [unitMarkerVariable]: loginSessionUnit }
+      : {}),
   };
 }
 
