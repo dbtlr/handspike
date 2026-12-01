@@ -1,11 +1,10 @@
 import { resolve } from 'node:path';
 
-import { healthAnswerSchema } from '@handspike/api/health.js';
-import { healthPath } from '@handspike/api/paths.js';
+import { probeHealth } from '@handspike/service/health-probe.js';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
-import { defaultListen, parseListen } from './actions/serve.js';
+import { defaultListen } from './actions/serve.js';
 
 // The Hub as a per-user service of the platform: what its unit carries from the installing
 // host, and how `service status` asks the running Hub for its health.
@@ -43,46 +42,19 @@ export function serviceEnvironment(host: Pick<Host, 'cwd' | 'env'>): Record<stri
   return environment;
 }
 
-// A wildcard address cannot be called; its loopback is the same Hub.
-function healthUrl(listen: string): string {
-  const { hostname, port } = parseListen(listen);
-  const loopbacks: Record<string, string> = { '0.0.0.0': '127.0.0.1', '::': '::1' };
-  const callable = loopbacks[hostname] ?? hostname;
-  const authority = callable.includes(':') ? `[${callable}]` : callable;
-  return `http://${authority}:${port}${healthPath}`;
-}
-
 /**
  * Asks the running Hub for its health, at the address the status host's environment names, and
  * reports the answer as a `health` row.
  */
-export async function probeHealth({
+export function probeHub({
   host,
   signal,
 }: Pick<ProbeContext, 'host' | 'signal'>): Promise<readonly ServiceDetail[]> {
-  const name = 'health';
-  try {
-    const url = healthUrl(host.env.HANDSPIKE_HUB_LISTEN || defaultListen);
-    const response = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-    });
-    const answer = healthAnswerSchema.parse(await response.json());
-    if (answer.program !== 'hub') {
-      return [{ name, value: `not the Hub: an ${answer.program} answered at that address` }];
-    }
-    return [
-      {
-        name,
-        value:
-          answer.status === 'ok'
-            ? `ok, hub ${answer.version}`
-            : `unavailable, hub ${answer.version}: ${answer.cause}`,
-      },
-    ];
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return [{ name, value: `no answer: ${reason}` }];
-  }
+  return probeHealth({
+    listen: host.env.HANDSPIKE_HUB_LISTEN || defaultListen,
+    program: 'hub',
+    signal,
+  });
 }
 
 /** What the Hub tells Loom's service plugin. */
@@ -93,6 +65,6 @@ export const hubService: ServiceSettings = {
   // such as for a newer database or a port in use, would leave no trace on macOS. The path is
   // relative to the home the unit runs from; `service install` makes its folder.
   output: serviceOutput,
-  probe: probeHealth,
+  probe: probeHub,
   run: ['serve'],
 };

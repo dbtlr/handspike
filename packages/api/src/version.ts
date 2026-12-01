@@ -61,12 +61,18 @@ export function parseParty(value: string): Party | undefined {
 const semanticVersion =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/;
 
-function isSemanticVersion(text: string): boolean {
+/** Whether text is a semantic version without build metadata, each number a safe integer. */
+export function isSemanticVersion(text: string): boolean {
   const match = semanticVersion.exec(text);
   return (
     match !== null && match.slice(1, 4).every((part) => Number(part) <= Number.MAX_SAFE_INTEGER)
   );
 }
+
+/** A semantic version without build metadata, as `isSemanticVersion` accepts one. */
+export const semanticVersionSchema = z
+  .string()
+  .refine(isSemanticVersion, 'Not a semantic version without build metadata.');
 
 function isProgram(text: string): text is Program {
   return (programs as readonly string[]).includes(text);
@@ -141,6 +147,11 @@ export type VersionPolicy = {
   readonly receiver: Party;
   readonly callers: readonly Program[];
   readonly accepted: AcceptedRange | 'any';
+  /**
+   * The one sentence for a caller the policy names but whose version falls outside its range, when
+   * the receiver's own way out differs from the general one `decideVersion` gives.
+   */
+  readonly outsideRemedy?: (sender: Party) => string;
 };
 
 /** The Hub's policy for every path but health: the CLI and the Agent, inside `hubWindow`. */
@@ -149,6 +160,34 @@ export function hubPolicy(hubVersion: string): VersionPolicy {
     accepted: hubWindow(hubVersion),
     callers: ['cli', 'agent'],
     receiver: { program: 'hub', version: hubVersion },
+  };
+}
+
+/**
+ * The Agent's policy for every path but health and the update call: the Hub alone, at exactly the
+ * Agent's own version, prerelease included. The Hub calls an Agent at another version only through
+ * the update call (ADR-0040), so any other call from a Hub at another version is refused.
+ */
+export function agentPolicy(agentVersion: string): VersionPolicy {
+  return {
+    accepted: { from: agentVersion, to: agentVersion },
+    callers: ['hub'],
+    outsideRemedy: (sender) =>
+      `This Agent is at version ${agentVersion} and takes every call but the update call only from a Hub at that version, so bring it to version ${sender.version} through the update call first.`,
+    receiver: { program: 'agent', version: agentVersion },
+  };
+}
+
+/**
+ * The Agent's policy for the update call: the Hub alone, at any version, so a Hub can bring an
+ * Agent at any version to its own (ADR-0040, ADR-0041). The header must still be present and well
+ * formed, and must name the Hub.
+ */
+export function agentUpdatePolicy(agentVersion: string): VersionPolicy {
+  return {
+    accepted: 'any',
+    callers: ['hub'],
+    receiver: { program: 'agent', version: agentVersion },
   };
 }
 
@@ -161,7 +200,8 @@ export type VersionDecision =
  * or malformed header, a program the policy does not name, and a version outside the policy's
  * range are all refused.
  *
- * The remedy is one sentence. For a missing or malformed header it says to send the header as
+ * The remedy is one sentence. A policy's own `outsideRemedy` gives it for a caller outside its
+ * range. Otherwise, for a missing or malformed header it says to send the header as
  * `<program>/<version>`. For a program the policy does not name it names the programs the
  * receiver serves. For a caller older than the range it says to bring the caller to the
  * receiver's version. For a caller newer than the range it gives both ways out: update the
@@ -199,7 +239,7 @@ export function decideVersion(header: string | undefined, policy: VersionPolicy)
   if (policy.accepted === 'any' || isAccepted(policy.accepted, sender.version)) {
     return { accepted: true, sender };
   }
-  return refuse(outsideRemedy(sender, policy, policy.accepted));
+  return refuse(policy.outsideRemedy?.(sender) ?? outsideRemedy(sender, policy, policy.accepted));
 }
 
 function joinWords(words: readonly string[]): string {

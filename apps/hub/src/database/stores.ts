@@ -1,23 +1,13 @@
 import type { Database } from 'bun:sqlite';
 
+import type { JsonValue } from '@handspike/api/json.js';
+import { canonicalJson } from '@handspike/api/json.js';
+import { assertInstant } from '@handspike/service/migrations.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
 // The Hub's stores over its database (ADR-0003). Reports, which fill them, are later work; these
 // are the reads and writes that work builds on. Every time is an ISO 8601 instant in UTC with
 // milliseconds, the form `Date.prototype.toISOString` writes; a store refuses any other.
-
-/**
- * A value JSON can carry exactly. The type cannot exclude `NaN` or the infinities, so a store
- * throws `TypeError` on a non-finite number rather than writing it as null, and refuses
- * `undefined`, functions, and class instances the same way.
- */
-export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly JsonValue[]
-  | { readonly [key: string]: JsonValue };
 
 /** The state a Node reported, as capture records it. */
 export type NodeState = {
@@ -115,63 +105,6 @@ export class StateShiftConflictError extends FatalError {
     );
     this.name = 'StateShiftConflictError';
   }
-}
-
-const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-// Refuses a time that is not in `toISOString` form with years 0000 to 9999, the form the tables'
-// CHECKs hold, so a mistake surfaces here as a sentence, not as a constraint failure.
-function assertInstant(name: string, value: string): void {
-  const time = Date.parse(value);
-  if (!instantForm.test(value) || Number.isNaN(time) || new Date(time).toISOString() !== value) {
-    throw new RangeError(
-      `${name} must be an ISO 8601 instant in UTC with milliseconds, such as 2026-11-30T23:55:34.434Z, not ${JSON.stringify(value)}.`,
-    );
-  }
-}
-
-function isPlainObject(value: object): value is Record<string, unknown> {
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-// Writes a value as JSON with every object's keys sorted, so two values that are equal as JSON
-// write the same text whatever order their keys were built in. Throws `TypeError` on what JSON
-// cannot carry exactly, which `JSON.stringify` would drop, change, or turn into null.
-function canonicalJson(value: unknown, path = 'value'): string {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
-    return JSON.stringify(value);
-  }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || Object.is(value, -0)) {
-      throw new TypeError(`${path} is ${String(value)}, which JSON cannot carry exactly.`);
-    }
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    const items: string[] = [];
-    for (let index = 0; index < value.length; index += 1) {
-      if (!(index in value)) {
-        throw new TypeError(`${path}[${index}] is a hole, which JSON cannot carry exactly.`);
-      }
-      items.push(canonicalJson(value[index], `${path}[${index}]`));
-    }
-    return `[${items.join(',')}]`;
-  }
-  if (typeof value === 'object' && isPlainObject(value)) {
-    const members = Object.keys(value)
-      .toSorted()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key], `${path}.${key}`)}`);
-    return `{${members.join(',')}}`;
-  }
-  throw new TypeError(`${path} is ${describeKind(value)}, which JSON cannot carry exactly.`);
-}
-
-function describeKind(value: unknown): string {
-  if (typeof value === 'object' && value !== null) {
-    return `an instance of ${value.constructor.name}`;
-  }
-  return typeof value === 'undefined' ? 'undefined' : `a ${typeof value}`;
 }
 
 // Reads text this module wrote, which is JSON it checked, so the result is a `JsonValue`.

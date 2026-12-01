@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vite-plus/test';
 
 import {
+  agentPolicy,
   decideVersion,
   formatParty,
   hubPolicy,
@@ -249,5 +250,22 @@ describe('deciding one request', () => {
         expect(answer.receiver).toBe('agent/0.5.2');
       }
     });
+  });
+});
+
+describe('the Agent policy', () => {
+  test('a Hub at another version is told the update call brings the Agent to it', () => {
+    const decision = decideVersion('hub/0.6.0', agentPolicy('0.5.2'));
+    expect(decision.accepted).toBe(false);
+    if (!decision.accepted) {
+      expect(decision.answer.accepted).toEqual({ from: '0.5.2', to: '0.5.2' });
+      expect(decision.answer.remedy).toContain('through the update call');
+      expect(decision.answer.remedy).not.toContain('Update the agent');
+    }
+  });
+
+  test('only the Hub at exactly the Agent version is accepted', () => {
+    expect(decideVersion('hub/0.5.2', agentPolicy('0.5.2')).accepted).toBe(true);
+    expect(decideVersion('cli/0.5.2', agentPolicy('0.5.2')).accepted).toBe(false);
   });
 });

@@ -19,8 +19,12 @@
         "handspike-agent": "dist/handspike-agent",
       },
       "dependencies": {
+        "@handspike/api": "workspace:*",
+        "@handspike/service": "workspace:*",
         "@loomcli/core": "0.20.0",
         "@loomcli/plugins": "0.20.0",
+        "hono": "^4.13.23",
+        "zod": "^4.6.7",
       },
       "devDependencies": {
         "@loomcli/loom": "0.20.0",
@@ -56,6 +60,7 @@
       },
       "dependencies": {
         "@handspike/api": "workspace:*",
+        "@handspike/service": "workspace:*",
         "@loomcli/core": "0.20.0",
         "@loomcli/plugins": "0.20.0",
         "hono": "^4.13.23",
@@ -85,6 +90,18 @@
         "smol-toml": "^1.9.1",
         "yaml": "^2.9.1",
         "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "vite-plus": "catalog:",
+      },
+    },
+    "packages/service": {
+      "name": "@handspike/service",
+      "version": "0.0.0",
+      "dependencies": {
+        "@handspike/api": "workspace:*",
+        "@loomcli/core": "0.20.0",
+        "@loomcli/plugins": "0.20.0",
       },
       "devDependencies": {
         "vite-plus": "catalog:",
@@ -121,6 +138,8 @@
     "@handspike/engine": ["@handspike/engine@workspace:packages/engine"],
 
     "@handspike/hub": ["@handspike/hub@workspace:apps/hub"],
+
+    "@handspike/service": ["@handspike/service@workspace:packages/service"],
 
     "@handspike/test-rig": ["@handspike/test-rig@workspace:packages/test-rig"],
 

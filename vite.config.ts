@@ -147,6 +147,38 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The Agent's state, service, and LaunchDaemon code moves and writes its state files and
+        // unit files, and its serve action resolves paths, with the platform's fs and path modules.
+        files: [
+          'apps/agent/src/state/**',
+          'apps/agent/src/actions/serve.ts',
+          'apps/agent/src/service.ts',
+          'apps/agent/src/launch-daemon/**',
+        ],
+        rules: { 'import/no-nodejs-modules': 'off' },
+      },
+      {
+        // The Agent's state code is synchronous by nature, since `bun:sqlite` is.
+        files: ['apps/agent/src/state/**'],
+        rules: { 'node/no-sync': 'off' },
+      },
+      {
+        // The tests of the Agent's serve and expect-attempt actions set up and read a state folder
+        // with the platform's fs and path modules, as the Hub's serve test does.
+        files: [
+          'apps/agent/src/actions/serve.test.ts',
+          'apps/agent/src/actions/expect-attempt.test.ts',
+        ],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
+        // The service package resolves state folders and moves database backup files with the
+        // platform's fs and path modules, and its migration runner is synchronous by nature, since
+        // `bun:sqlite` is.
+        files: ['packages/service/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         files: TEST_FILES,
         rules: {
           // Tests force loose types on purpose to drive error paths.

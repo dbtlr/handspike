@@ -4,17 +4,13 @@ import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { NoStateFolderError } from '@handspike/service/state-folder.js';
 import { mockProcess } from '@loomcli/testing';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
-import { makeScratchDirectory } from '../database/scratch-directory.js';
-import {
-  defaultDatabasePath,
-  InvalidListenError,
-  NoStateFolderError,
-  parseListen,
-} from './serve.js';
+import { defaultDatabasePath } from './serve.js';
 
 let home = '';
 
@@ -32,32 +28,17 @@ test('the default database is under XDG_STATE_HOME when it is set', () => {
   );
 });
 
-test('the default database falls back to HOME/.local/state', () => {
+test('the default database is hub.db in the Hub state folder', () => {
   expect(defaultDatabasePath({ HOME: '/home/user' })).toBe(
     '/home/user/.local/state/handspike-hub/hub.db',
   );
-  expect(defaultDatabasePath({ HOME: '/home/user', XDG_STATE_HOME: '' })).toBe(
-    '/home/user/.local/state/handspike-hub/hub.db',
-  );
-  expect(defaultDatabasePath({ HOME: '/home/user', XDG_STATE_HOME: 'relative/state' })).toBe(
-    '/home/user/.local/state/handspike-hub/hub.db',
-  );
 });
 
-test('with neither variable usable, the default database fails naming both', () => {
+test('with neither variable usable, the default database fails naming both and --database', () => {
   expect(() => defaultDatabasePath({})).toThrow(NoStateFolderError);
   expect(() => defaultDatabasePath({ HOME: 'home', XDG_STATE_HOME: '' })).toThrow(
-    /XDG_STATE_HOME and HOME/,
+    /XDG_STATE_HOME and HOME.*pass --database/,
   );
-});
-
-test('parseListen reads host:port and bracketed IPv6', () => {
-  expect(parseListen('127.0.0.1:7420')).toEqual({ hostname: '127.0.0.1', port: 7420 });
-  expect(parseListen('[::1]:80')).toEqual({ hostname: '::1', port: 80 });
-  expect(parseListen('localhost:0')).toEqual({ hostname: 'localhost', port: 0 });
-  for (const bad of ['7420', 'host', 'host:', ':80', 'host:65536', 'host:port', '::1:80']) {
-    expect(() => parseListen(bad), bad).toThrow(InvalidListenError);
-  }
 });
 
 test('serve with neither XDG_STATE_HOME nor HOME fails with the sentence naming both', async () => {

@@ -2,7 +2,9 @@ import { Database, SQLiteError } from 'bun:sqlite';
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-import { latestMigration, migrate, userVersion } from './migrations.js';
+import { migrate, userVersion } from '@handspike/service/migrations.js';
+
+import { latestMigration, migrations } from './migrations.js';
 
 // Opening the Hub's database: the folder, the connection's settings, the backup, and the
 // migrations, in that order.
@@ -60,7 +62,7 @@ export function openDatabase(path: string): Database {
   try {
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
     useWriteAheadLog(database);
-    migrate(database);
+    migrate(database, migrations);
     return database;
   } catch (error) {
     database.close();

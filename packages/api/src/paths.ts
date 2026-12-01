@@ -8,3 +8,9 @@ export const apiPrefix = '/api/v1';
 
 /** The health endpoint's path, outside the version check. */
 export const healthPath = `${apiPrefix}/health`;
+
+/**
+ * The Agent's update call (ADR-0040, ADR-0041). Its path, request, and answer never change in
+ * shape, since a Hub at any version calls an Agent at any version through it.
+ */
+export const updatePath = `${apiPrefix}/update`;

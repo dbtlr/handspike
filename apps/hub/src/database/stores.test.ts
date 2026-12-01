@@ -1,21 +1,23 @@
 import { Database } from 'bun:sqlite';
 
+import type { JsonValue } from '@handspike/api/json.js';
+import { migrate } from '@handspike/service/migrations.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { migrate } from './migrations.js';
+import { migrations } from './migrations.js';
 import {
   nodeStateStore,
   ObservedInFutureError,
   stateShiftLog,
   StateShiftConflictError,
 } from './stores.js';
-import type { JsonValue, NodeState, StateShift } from './stores.js';
+import type { NodeState, StateShift } from './stores.js';
 
 let database: Database;
 
 beforeEach(() => {
   database = new Database(':memory:', { strict: true });
-  migrate(database);
+  migrate(database, migrations);
 });
 
 afterEach(() => {
