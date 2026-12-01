@@ -163,6 +163,13 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The service package resolves state folders and moves database backup files with the
+        // platform's fs and path modules, and its migration runner is synchronous by nature, since
+        // `bun:sqlite` is.
+        files: ['packages/service/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         files: TEST_FILES,
         rules: {
           // Tests force loose types on purpose to drive error paths.

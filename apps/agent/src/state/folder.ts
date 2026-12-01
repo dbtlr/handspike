@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
+import { EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 
 // The Agent's state folder and the files in it. It holds two kinds of state that age differently
 // (ADR-0040):
@@ -22,19 +22,11 @@ import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 // above it. The folder is mode 0700 and each file in it mode 0600. The Agent makes its own folder
 // at start, as its own account; no installer, root least of all, creates anything in it, and no
 // service writes its console output into it.
-
-/** Neither `XDG_STATE_HOME` nor `HOME` names a folder to keep the Agent's state in. */
-export class NoStateFolderError extends FatalError {
-  static override readonly code = 'no-state-folder';
-  static override readonly exitCode = EX_CONFIG;
-
-  constructor() {
-    super(
-      'The Agent cannot find a folder for its state: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them, or pass --state with the folder.',
-    );
-    this.name = 'NoStateFolderError';
-  }
-}
+//
+// The folder when `--state` is not given comes from `defaultStateFolder(env, 'handspike-agent')` of
+// `@handspike/service/state-folder.js`, which throws that module's `NoStateFolderError` when neither
+// `XDG_STATE_HOME` nor `HOME` is usable. An installed unit always names its folder in
+// `HANDSPIKE_AGENT_STATE`, so the default applies to an Agent run by hand.
 
 /**
  * The state folder, a folder above it, or a file the Agent keeps in it fails `prepareStateFolder`'s
@@ -111,19 +103,6 @@ export function agentStatePaths(folder: string): AgentStatePaths {
     staged: join(folder, 'staged'),
     update: join(folder, 'update.json'),
   };
-}
-
-/**
- * The state folder when `--state` is not given: `handspike-agent` under `XDG_STATE_HOME`, else under
- * `HOME/.local/state`. A variable that is unset, empty, or not an absolute path is skipped. Throws
- * `NoStateFolderError` when neither is usable. An installed unit always names its folder in
- * `HANDSPIKE_AGENT_STATE`, so this applies to an Agent run by hand.
- *
- * This resolution is the Hub's `defaultDatabasePath` with another folder name. Both move to the
- * shared service package, as one function over the program's folder name.
- */
-export function defaultStateFolder(_env: Readonly<Record<string, string | undefined>>): string {
-  throw new Error('not implemented');
 }
 
 /**

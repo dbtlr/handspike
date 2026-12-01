@@ -64,7 +64,7 @@ export class UnitListenPortError extends FatalError {
 }
 
 /**
- * The listen address an installed unit writes: `parseListen`'s address, which throws
+ * The listen address an installed unit writes: `parseListen`'s address (`@handspike/service/listen.js`), which throws
  * `InvalidListenError` for one that is not host:port, with a port from 1 to 65535, else
  * `UnitListenPortError`. The LaunchDaemon's `--unit-listen` is checked the same way.
  */
@@ -104,7 +104,7 @@ export function loomUnitPath(_host: Pick<Host, 'env' | 'home' | 'platform'>): st
  *   cannot read throws `InstalledUnitUnreadableError`, naming the file.
  * - `HANDSPIKE_AGENT_STATE`: always set, as an absolute path. The installer's own value, made
  *   absolute from its working folder; else the value the installed unit already holds; else
- *   `defaultStateFolder(host.env)`. The installer is the managed account, so its environment names
+ *   `defaultStateFolder(host.env, 'handspike-agent')` of `@handspike/service/state-folder.js`. The installer is the managed account, so its environment names
  *   that account's folders, and the installed unit is that account's own.
  * - `HANDSPIKE_AGENT_LISTEN`: always set. The installer's value; else the installed unit's; else
  *   `defaultListen`. The chosen value is checked with `parseUnitListen`, which throws for a bad
@@ -126,8 +126,8 @@ export function serviceEnvironment(_host: Host): Record<string, string> {
  * - `health`: the running Agent's health, asked at the `HANDSPIKE_AGENT_LISTEN` the installed unit
  *   at `state.unit` sets, never at the status caller's environment, and `unknown` with the reason
  *   when the unit cannot be read. It says
- *   so when a program other than the Agent answers there. The Hub's `probeHealth` moves to the
- *   shared service package, taking the program it expects and the address to ask.
+ *   so when a program other than the Agent answers there. It asks with `probeHealth` of
+ *   `@handspike/service/health-probe.js`, naming the program it expects and the address to ask.
  * - `lingering`: on Linux, `on` or `off` from `loginctl show-user <uid> --property=Linger`, or
  *   `unknown` when it does not answer.
  */

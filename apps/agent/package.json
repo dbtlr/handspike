@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@handspike/api": "workspace:*",
+    "@handspike/service": "workspace:*",
     "@loomcli/core": "0.20.0",
     "@loomcli/plugins": "0.20.0",
     "hono": "^4.13.23",

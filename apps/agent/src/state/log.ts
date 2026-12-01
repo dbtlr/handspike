@@ -1,4 +1,5 @@
 import type { LogIdentity } from '@handspike/api/identity.js';
+import type { JsonValue } from '@handspike/api/json.js';
 
 import type { AgentStatePaths } from './folder.js';
 
@@ -16,18 +17,6 @@ import type { AgentStatePaths } from './folder.js';
 // plain `fsync` does not, and do nothing elsewhere. Every time is an ISO 8601 instant in UTC with
 // milliseconds, the form `Date.prototype.toISOString` writes, and the store refuses any other, as
 // the Hub's stores do.
-
-/**
- * A value JSON can carry exactly. The Hub's stores define the same type; it moves to
- * `@handspike/api` with the canonical JSON writer, beside the report schemas that carry entries.
- */
-export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly JsonValue[]
-  | { readonly [key: string]: JsonValue };
 
 /** One change to the Node's state, as the Agent records it. */
 export type LogEntryInput = {

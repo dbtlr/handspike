@@ -1,8 +1,8 @@
 // The migrations of the Agent's state-shift log, `log/agent.db`, in order. They run through the same
-// runner as the Hub's database, which reads SQLite's `user_version`, backs the database up before
-// it changes, and applies every later migration in one `BEGIN IMMEDIATE` transaction. The runner
-// and the `instant` column helper below move from `apps/hub/src/database/` to the shared service
-// package, so both programs keep one copy.
+// runner as the Hub's database, `migrate` of `@handspike/service/migrations.js`, which reads
+// SQLite's `user_version`, backs the database up before it changes, and applies every later
+// migration in one `BEGIN IMMEDIATE` transaction. The `Migration` type and the `instant` column
+// helper come from the same module, so both programs keep one copy.
 //
 // The Agent differs from the Hub in one case: a log at a later version than `latestMigration` is
 // not refused but moved aside, and the Agent starts a new log (ADR-0040). The caller checks
@@ -11,19 +11,8 @@
 // A migration is never edited once released: a change to the schema is a new migration with the
 // next number.
 
-/** One migration of the state-shift log. The shape is the Hub's `Migration`, shared once moved. */
-export type Migration = {
-  /** What the migration does, in a few words. */
-  readonly name: string;
-  /** Its position in `migrations`, counting from 1. A test holds the two together. */
-  readonly number: number;
-  readonly sql: string;
-};
-
-// A time column holds an ISO 8601 instant in UTC with milliseconds, the form
-// `Date.prototype.toISOString` writes, and the CHECK refuses any other, as the Hub's columns do.
-const instant = (column: string): string =>
-  `${column} TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') IS ${column})`;
+import { instant } from '@handspike/service/migrations.js';
+import type { Migration } from '@handspike/service/migrations.js';
 
 // A lowercase UUID, as `crypto.randomUUID` writes one: 36 characters in GLOB's classes.
 const hex = (count: number): string => '[0-9a-f]'.repeat(count);
