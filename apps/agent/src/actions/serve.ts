@@ -1,4 +1,4 @@
-import { FatalError } from '@loomcli/core';
+import { EX_NOPERM, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
 import type { serveCommand } from '../commands/serve.js';
@@ -10,21 +10,44 @@ import type { serveCommand } from '../commands/serve.js';
  */
 export const defaultListen = '127.0.0.1:7421';
 
+/** `serve` was started as root. The Agent runs as the account it manages, never as root (ADR-0033). */
+export class RunsAsRootError extends FatalError {
+  static override readonly code = 'runs-as-root';
+  static override readonly exitCode = EX_NOPERM;
+
+  constructor() {
+    super(
+      'The Agent never runs as root. Run handspike-agent serve as the account it manages, or install its service, which runs it as that account.',
+    );
+    this.name = 'RunsAsRootError';
+  }
+}
+
 /**
- * Serves the Agent until the run's signal aborts, in the Hub's shape (`apps/hub/src/actions/serve.ts`):
+ * Serves the Agent until the run's signal aborts, in the Hub's shape (`apps/hub/src/actions/serve.ts`),
+ * in this order, so nothing in the state folder is read or changed before the folder is checked and
+ * locked:
  *
- * 1. Parses `--listen` with the Hub's `parseListen`, which moves to the shared service package, so
- *    a bad address fails before anything is opened.
- * 2. Resolves the state folder: `--state` against the run's working folder, else
- *    `defaultStateFolder(host.env)`. A default folder is set to mode 0700, as the Hub's is.
- * 3. Reads the credential store with `ensureCredentials`, before the log, so an unreadable store
- *    stops the start before any local state is moved aside.
- * 4. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
+ * 1. Refuses to run as root, user ID 0, with `RunsAsRootError`.
+ * 2. Parses `--listen` with the Hub's `parseListen`, which moves to the shared service package, so a
+ *    bad address fails before anything is touched.
+ * 3. Resolves the state folder: `--state` against the run's working folder, else
+ *    `defaultStateFolder(host.env)`.
+ * 4. Makes and checks it with `prepareStateFolder`: mode 0700 when made, refused when another account
+ *    owns it or the group or others may write to it.
+ * 5. Takes the folder's lock with `lockStateFolder`, so a second Agent fails here and touches
+ *    nothing. The lock is held until the process ends.
+ * 6. Removes leftover temporary files with `removeLeftovers`.
+ * 7. Reads the credential store, so an unreadable store stops the start before the log is opened or
+ *    anything is moved aside.
+ * 8. Settles the update record with `settleAtStart`, which gives the attempt every report names.
+ * 9. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
  *    and start a new one with a new log identity.
- * 5. Picks a new instance identity for this process.
- * 6. Serves `agentApp` with `Bun.serve`, and says on one line the address, the state folder, the
- *    instance identity, and the log identity, adding where an old log was moved when it was.
- * 7. On abort, stops the server, closing every open connection at once, then closes the log.
+ * 10. Picks a new instance identity for this process.
+ * 11. Serves `agentApp` with `Bun.serve`, and says on one line the address, the state folder, the
+ *     instance identity, and the log identity, adding where an old log was moved when it was.
+ * 12. On abort, stops the server, closing every open connection at once, then closes the log and
+ *     releases the lock.
  */
 export const serveAgent: ActionHandler<typeof serveCommand> = () => {
   throw new FatalError('The Agent service is not built yet.');

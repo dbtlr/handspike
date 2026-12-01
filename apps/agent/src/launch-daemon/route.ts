@@ -22,15 +22,17 @@ export type RouteFacts = {
   readonly root: boolean;
   /** Whether the LaunchDaemon's file is in `/Library/LaunchDaemons`. */
   readonly daemonInstalled: boolean;
+  /** Whether the running account's login-session agent from Loom's plugin is installed. */
+  readonly guiAgentInstalled: boolean;
 };
 
 /**
  * Where a child goes:
  *
  * - `loom`: Loom's own child runs unchanged.
- * - `loom-fallback`: Loom's child runs after a warning that the Agent is installed in the console
- *   user's login session, so it starts at login and stops at logout, and that `sudo handspike-agent
- *   service install --account <account>` installs it to start at boot.
+ * - `loom-fallback`: Loom's child runs after a warning that the Agent is installed in the account's
+ *   login session, so it starts at login and stops at logout, and that `sudo handspike-agent service
+ *   install --account <account>` installs it to start at boot.
  * - `daemon`: the Agent's plugin carries the child out on the LaunchDaemon, and Loom's never runs.
  * - `needs-root`: refused with `DaemonNeedsRootError`.
  * - `root-without-daemon`: refused, since Loom's child as root would act on root's own login
@@ -39,19 +41,23 @@ export type RouteFacts = {
 export type Route = 'daemon' | 'loom' | 'loom-fallback' | 'needs-root' | 'root-without-daemon';
 
 /**
- * The route of one child. On every platform but macOS it is `loom`. On macOS:
+ * The route of one child. On every platform but macOS it is `loom`. On macOS, first match wins:
  *
- * | Child | Daemon installed | Root | Route |
- * |---|---|---|---|
- * | `install` | any | yes | `daemon` |
- * | `install` | yes | no | `needs-root` |
- * | `install` | no | no | `loom-fallback` |
- * | `status` | yes | any | `daemon` |
- * | `status` | no | any | `loom` |
- * | any other | yes | yes | `daemon` |
- * | any other | yes | no | `needs-root` |
- * | any other | no | yes | `root-without-daemon` |
- * | any other | no | no | `loom` |
+ * | Child | Root | Daemon installed | Login agent installed | Route |
+ * |---|---|---|---|---|
+ * | `status` | any | yes | any | `daemon` |
+ * | `status` | any | no | any | `loom` |
+ * | `install` | yes | any | any | `daemon` |
+ * | `install` | no | yes | any | `needs-root` |
+ * | `install` | no | no | any | `loom-fallback` |
+ * | `uninstall` | no | any | yes | `loom` |
+ * | any other | yes | yes | any | `daemon` |
+ * | any other | no | yes | any | `needs-root` |
+ * | any other | yes | no | any | `root-without-daemon` |
+ * | any other | no | no | any | `loom` |
+ *
+ * So a non-root `uninstall` removes the account's login-session agent even when the daemon is
+ * installed, which is how an operator settles the two being installed at once.
  */
 export function routeServiceChild(_facts: RouteFacts): Route {
   throw new Error('not implemented');

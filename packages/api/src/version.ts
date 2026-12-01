@@ -142,6 +142,11 @@ export type VersionPolicy = {
   readonly receiver: Party;
   readonly callers: readonly Program[];
   readonly accepted: AcceptedRange | 'any';
+  /**
+   * The one sentence for a caller the policy names but whose version falls outside its range, when
+   * the receiver's own way out differs from the general one `decideVersion` gives.
+   */
+  readonly outsideRemedy?: (sender: Party) => string;
 };
 
 /** The Hub's policy for every path but health: the CLI and the Agent, inside `hubWindow`. */
@@ -162,6 +167,8 @@ export function agentPolicy(agentVersion: string): VersionPolicy {
   return {
     accepted: { from: agentVersion, to: agentVersion },
     callers: ['hub'],
+    outsideRemedy: (sender) =>
+      `This Agent is at version ${agentVersion} and takes every call but the update call only from a Hub at that version, so bring it to version ${sender.version} through the update call first.`,
     receiver: { program: 'agent', version: agentVersion },
   };
 }
@@ -188,7 +195,8 @@ export type VersionDecision =
  * or malformed header, a program the policy does not name, and a version outside the policy's
  * range are all refused.
  *
- * The remedy is one sentence. For a missing or malformed header it says to send the header as
+ * The remedy is one sentence. A policy's own `outsideRemedy` gives it for a caller outside its
+ * range. Otherwise, for a missing or malformed header it says to send the header as
  * `<program>/<version>`. For a program the policy does not name it names the programs the
  * receiver serves. For a caller older than the range it says to bring the caller to the
  * receiver's version. For a caller newer than the range it gives both ways out: update the
@@ -226,7 +234,7 @@ export function decideVersion(header: string | undefined, policy: VersionPolicy)
   if (policy.accepted === 'any' || isAccepted(policy.accepted, sender.version)) {
     return { accepted: true, sender };
   }
-  return refuse(outsideRemedy(sender, policy, policy.accepted));
+  return refuse(policy.outsideRemedy?.(sender) ?? outsideRemedy(sender, policy, policy.accepted));
 }
 
 function joinWords(words: readonly string[]): string {
