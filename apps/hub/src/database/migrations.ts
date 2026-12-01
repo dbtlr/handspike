@@ -1,17 +1,23 @@
 // The Hub database's migrations, in order. The runner reads SQLite's `user_version`, and when a
 // later migration exists it first backs the database up, outside any transaction since
-// `VACUUM INTO` cannot run in one: it copies the database to a partial file named for its own
-// process, reads the copy's `user_version`, and renames the copy to `hub.db.pre-<n>`, where `n` is
-// the first migration the copy lacks, replacing any file of that name; a copy that lacks none is
-// deleted. A copy is published only once it is whole, and is always named for what it holds, even
-// when another Hub migrated between the two reads. The runner then applies every later
-// migration inside one `BEGIN IMMEDIATE` transaction that reads `user_version` again and sets it to
-// each one's number, so a second Hub starting at the same moment waits rather than applying them
-// twice, and applying them again changes nothing. A migration is never edited once released: a
-// change to the schema is a new migration with the next number.
+// `VACUUM INTO` cannot run in one. A database that holds nothing yet, such as a new one, is not
+// backed up. The backup copies the database into a new folder beside it that only its owner can
+// enter, named for this run alone, reads the copy's `user_version`, and renames the copy out to
+// `hub.db.pre-<n>`, where `n` is the first migration the copy lacks, replacing any file of that
+// name; a copy that lacks none is deleted, and the folder is always removed. A copy is published
+// only once it is whole, and is always named for what it holds, even when another Hub migrated
+// between the two reads. The runner then applies every later migration inside one
+// `BEGIN IMMEDIATE` transaction that reads `user_version` again and sets it to each one's number,
+// so a second Hub starting at the same moment waits rather than applying them twice, and
+// applying them again changes nothing. A database at a later version than the newest migration,
+// at either read, is refused. A migration is never edited once released: a change to the schema
+// is a new migration with the next number.
 
 import { Database } from 'bun:sqlite';
-import { chmodSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+
+import { EX_CONFIG, FatalError } from '@loomcli/core';
 
 export type Migration = {
   /** What the migration does, in a few words. */
@@ -50,9 +56,10 @@ export const migrations: readonly Migration[] = [
     // already held, the last because `INSERT OR REPLACE` would otherwise delete the old row
     // without firing the delete trigger. `arrival` counts entries in the order the Hub recorded
     // them, one more than the largest before, so the order of arrival never depends on a clock.
-    // The table has no rowid, so no replace can reach a row
-    // through one under another key. The held-key trigger also aborts `INSERT OR IGNORE` and
-    // `ON CONFLICT DO NOTHING` on a held key, so a writer reads the key before it inserts.
+    // `arrival` is a second key, so the held-key trigger refuses a held arrival as well. The
+    // table has no rowid, so no replace can reach a row through any other key. The held-key
+    // trigger also aborts `INSERT OR IGNORE` and `ON CONFLICT DO NOTHING` on a held key, so a
+    // writer reads the key before it inserts.
     sql: `
       CREATE TABLE node_state (
         node TEXT PRIMARY KEY,
@@ -77,7 +84,7 @@ export const migrations: readonly Migration[] = [
       WHEN EXISTS (
         SELECT 1 FROM state_shift
         WHERE node = NEW.node AND log = NEW.log AND sequence = NEW.sequence
-      )
+      ) OR EXISTS (SELECT 1 FROM state_shift WHERE arrival = NEW.arrival)
       BEGIN
         SELECT RAISE(ABORT, 'the state-shift log is append-only');
       END;
@@ -103,6 +110,34 @@ export function userVersion(database: Database): number {
 
 /** The number of the newest migration of the Hub's own list. */
 export const latestMigration = migrations.length;
+
+/**
+ * The database holds a later version than this Hub knows, so an older Hub has been put back. The
+ * message names the backup `<database>.pre-<known + 1>`, which holds the database at the version
+ * this Hub knows, when that file exists.
+ */
+export class DatabaseNewerError extends FatalError {
+  static override readonly code = 'database-newer';
+  static override readonly exitCode = EX_CONFIG;
+
+  constructor(path: string, found: number, known: number) {
+    const backup = `${path}.pre-${known + 1}`;
+    const way = existsSync(backup)
+      ? `Run the version of the Hub that wrote it, or restore the backup ${backup}, which holds the database at version ${known}.`
+      : 'Run the version of the Hub that wrote it.';
+    super(
+      `The database ${path} is at version ${found}, newer than version ${known}, the newest this Hub knows. ${way}`,
+    );
+    this.name = 'DatabaseNewerError';
+  }
+}
+
+// Throws `DatabaseNewerError` when the database is at a later version than `list` holds.
+function refuseNewer(database: Database, found: number, list: readonly Migration[]): void {
+  if (found > list.length) {
+    throw new DatabaseNewerError(database.filename, found, list.length);
+  }
+}
 
 function hasContent(database: Database): boolean {
   return database.query('SELECT 1 FROM sqlite_schema LIMIT 1').get() !== null;
@@ -133,38 +168,44 @@ export function publishBackup(
   renameSync(copyPath, `${databasePath}.pre-${held + 1}`);
 }
 
-// Backs the database up when a later migration exists and it holds anything. `VACUUM INTO` cannot
-// run in a transaction, so this runs before the one that applies the migrations. The copy is
-// written to a file named for this run alone, so two Hubs never share one, and published by a
-// rename once it is whole, so a reader of `hub.db.pre-*` never sees half a copy.
+// Backs the database up when it holds anything. `VACUUM INTO` cannot run in a transaction, so
+// this runs before the one that applies the migrations. The copy is written into a new folder
+// that only its owner can enter, so two Hubs never share one and no other account reads the copy
+// or its journal even when a run dies midway, and published by a rename once it is whole, so a
+// reader of `hub.db.pre-*` never sees half a copy.
 function backUp(database: Database, list: readonly Migration[]): void {
-  const databasePath = database.filename;
-  if (databasePath === '' || databasePath === ':memory:' || !hasContent(database)) {
+  if (!hasContent(database)) {
     return;
   }
-  const partial = `${databasePath}.partial-${Bun.randomUUIDv7()}`;
-  rmSync(partial, { force: true });
+  const databasePath = database.filename;
+  const folder = mkdtempSync(join(dirname(databasePath), `${basename(databasePath)}.backup-`));
   try {
-    database.run('VACUUM INTO ?', [partial]);
-    publishBackup(databasePath, partial, list);
+    const copy = join(folder, 'copy');
+    database.run('VACUUM INTO ?', [copy]);
+    publishBackup(databasePath, copy, list);
   } finally {
-    rmSync(partial, { force: true });
+    rmSync(folder, { force: true, recursive: true });
   }
 }
 
 /**
  * Applies every migration of `list` the database lacks, after a backup, and returns the numbers
- * it applied. Applying nothing writes nothing.
+ * it applied. Applying nothing writes nothing. Throws `DatabaseNewerError` when the database is
+ * at a later version than `list` holds.
  */
 export function migrate(database: Database, list: readonly Migration[] = migrations): number[] {
-  if (userVersion(database) >= list.length) {
+  const found = userVersion(database);
+  refuseNewer(database, found, list);
+  if (found === list.length) {
     return [];
   }
   backUp(database, list);
   database.run('BEGIN IMMEDIATE');
   try {
+    const held = userVersion(database);
+    refuseNewer(database, held, list);
     const applied: number[] = [];
-    for (const migration of list.slice(userVersion(database))) {
+    for (const migration of list.slice(held)) {
       database.run(migration.sql);
       // `PRAGMA` takes no bound parameter; the number is the migration's own integer.
       database.run(`PRAGMA user_version = ${migration.number}`);

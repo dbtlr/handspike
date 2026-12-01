@@ -218,3 +218,15 @@ test('the log refuses REPLACE, UPDATE, and DELETE at the SQL level', () => {
   expect(() => database.run('DELETE FROM state_shift')).toThrow('append-only');
   expect(log.list('node-a')).toEqual([{ ...shift(), recordedAt: t(10) }]);
 });
+
+test('the log refuses a REPLACE under a new key with an arrival already held', () => {
+  const log = stateShiftLog(database);
+  log.append(shift(), t(10));
+  expect(() =>
+    database.run(
+      'INSERT OR REPLACE INTO state_shift (node, log, sequence, occurred_at, recorded_at, kind, payload, arrival) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ['node-a', 'log-1', 2, t(0), t(10), 'changed', '{}', 1],
+    ),
+  ).toThrow('append-only');
+  expect(log.list('node-a')).toEqual([{ ...shift(), recordedAt: t(10) }]);
+});

@@ -1,10 +1,16 @@
 import { Database } from 'bun:sqlite';
-import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { migrate, migrations, publishBackup, userVersion } from './migrations.js';
+import {
+  DatabaseNewerError,
+  migrate,
+  migrations,
+  publishBackup,
+  userVersion,
+} from './migrations.js';
 import type { Migration } from './migrations.js';
 import { makeScratchDirectory } from './scratch-directory.js';
 
@@ -131,6 +137,50 @@ test('no partial file is left behind', () => {
   database.run('CREATE TABLE precious (x INTEGER);');
   migrate(database);
   expect(files().every((name) => name === 'hub.db' || /^hub\.db\.pre-\d+$/.test(name))).toBe(true);
+});
+
+test('the copy is written inside a folder beside the database that only its owner can enter', () => {
+  const database = connect();
+  database.run('CREATE TABLE precious (x INTEGER);');
+  const folders: { folder: string; mode: number }[] = [];
+  const run = database.run.bind(database);
+  // Records the folder of the copy while `VACUUM INTO` writes it.
+  database.run = ((sql: string, ...rest: unknown[]) => {
+    if (sql.startsWith('VACUUM INTO')) {
+      const folder = dirname((rest[0] as string[])[0] as string);
+      folders.push({ folder, mode: statSync(folder).mode & 0o777 });
+    }
+    return (run as (...args: unknown[]) => unknown)(sql, ...rest);
+  }) as typeof database.run;
+
+  migrate(database);
+  expect(folders).toHaveLength(1);
+  expect(dirname(folders[0]?.folder ?? '')).toBe(directory);
+  expect(folders[0]?.mode).toBe(0o700);
+  expect(files()).toEqual(['hub.db', 'hub.db.pre-1']);
+});
+
+test('a database newer than the list refuses', () => {
+  const database = connect();
+  database.run('PRAGMA user_version = 3');
+  expect(() => migrate(database, twoMigrations)).toThrow(DatabaseNewerError);
+  expect(userVersion(database)).toBe(3);
+});
+
+test('a database another Hub made newer before the transaction refuses', () => {
+  const database = connect();
+  const other = connect();
+  const run = database.run.bind(database);
+  // Another Hub migrates past this one's list between the first read and the transaction.
+  database.run = ((sql: string, ...rest: unknown[]) => {
+    if (sql === 'BEGIN IMMEDIATE') {
+      other.run('PRAGMA user_version = 3');
+    }
+    return (run as (...args: unknown[]) => unknown)(sql, ...rest);
+  }) as typeof database.run;
+
+  expect(() => migrate(database, twoMigrations)).toThrow(DatabaseNewerError);
+  expect(userVersion(other)).toBe(3);
 });
 
 test('a second Hub that starts after the first migrated applies nothing', () => {
