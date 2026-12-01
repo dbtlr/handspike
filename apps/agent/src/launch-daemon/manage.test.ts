@@ -67,16 +67,22 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-// The durable helpers flush the job file and its folder; record the folders they flush too.
+// The durable helpers flush the job file and its folder; record the folders they flush too. The
+// scripted host says darwin on every platform, so the flushes run for the platform the test runs
+// on: a full flush through macOS's libSystem cannot load on Linux.
 vi.mock('../state/durable.js', async (importOriginal) => {
   const durable = await importOriginal<{
+    readonly syncDescriptor: (fd: number, platform: NodeJS.Platform) => void;
     readonly syncFolder: (path: string, platform: NodeJS.Platform) => void;
   }>();
   return {
     ...durable,
-    syncFolder: (path: string, platform: NodeJS.Platform) => {
+    syncDescriptor: (fd: number) => {
+      durable.syncDescriptor(fd, process.platform);
+    },
+    syncFolder: (path: string) => {
       synced.paths.push(path);
-      durable.syncFolder(path, platform);
+      durable.syncFolder(path, process.platform);
     },
   };
 });
