@@ -67,6 +67,9 @@ export async function probeHealth({
       signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
     });
     const answer = healthAnswerSchema.parse(await response.json());
+    if (answer.program !== 'hub') {
+      return [{ name, value: `not the Hub: an ${answer.program} answered at that address` }];
+    }
     return [
       {
         name,

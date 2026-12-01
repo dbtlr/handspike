@@ -104,12 +104,13 @@ test('two Hubs that open one new database at the same moment both succeed', asyn
     const path = join(directory, `race-${index}.db`);
     return [start(path), start(path)];
   }).flat();
-  const failures = await Promise.all(
-    runs.map(async (run) =>
-      (await run.exited) === 0 ? '' : await new Response(run.stderr).text(),
-    ),
+  const results = await Promise.all(
+    runs.map(async (run) => ({
+      code: await run.exited,
+      stderr: await new Response(run.stderr).text(),
+    })),
   );
-  expect(failures.filter((failure) => failure !== '')).toEqual([]);
+  expect(results.filter((result) => result.code !== 0)).toEqual([]);
 });
 
 test('opens in write-ahead log mode with a busy timeout', () => {
