@@ -123,4 +123,4 @@ The caller's credential travels in a header, not in the body, so the authenticat
 
 ## Changelog
 
-- 2026-12-01: The credential refusal of the update call is the 401 answer of [ADR-0042](0042-every-call-carries-a-bearer-credential-and-the-hub-pairs-and-revokes-a-node.md), and the Hub confirms that the Agent accepts its credential by a 200 from the Agent's status call, from the same record.
+- 2026-12-01: The credential refusal of the update call is the 401 answer of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md), and the Hub confirms that the Agent accepts its credential by a 200 from the Agent's status call, from the same record.

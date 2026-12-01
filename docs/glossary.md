@@ -56,11 +56,11 @@ The exchange that gives an Agent, the Hub, and the Node's CLI their credentials 
 _Avoid_: Enrollment, registration
 
 **Credential**:
-The bearer token one of a Node's programs presents on every call: the Agent's to the Hub, the Hub's to that Agent, or the CLI's to the Hub. Pairing makes all three, and the side that checks one keeps only its hash.
-_Avoid_: Key, password, secret
+What a program presents to show which Node it acts for. Pairing makes three for each Node, each a bearer token: the Agent's, which it presents to the Hub; the Hub's, which the Hub presents to that Agent; and the CLI's, which the Node's CLI presents to the Hub. The side that checks one keeps only its hash. The bootstrap credential the Hub uses for its first SSH login to a machine is a secret, not one of these.
+_Avoid_: Key, password
 
 **Revocation**:
-Ending a Node's three credentials on the Hub, so its Agent and CLI are refused and the Hub no longer calls its Agent. It leaves the Hub's SSH access to the Node in place.
+Ending a Node's three credentials on the Hub, so its Agent and CLI are refused, the Hub no longer calls its Agent, and the Hub leaves the Node out of its work until it is paired again. It leaves the Hub's SSH access to the Node in place.
 _Avoid_: Unpairing, deregistration
 
 **Tag**:
@@ -143,6 +143,10 @@ The Hub sending an Agent the operations of a run that the Agent carries out.
 **Pull**:
 An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind.
 _Avoid_: Sync, poll
+
+**Status call**:
+The call the Hub and each Agent serve that answers who the receiver is, and for the Hub who the caller is. A 200 answer from an Agent's status call confirms that it accepts the Hub's credential. It is not an operation status.
+_Avoid_: Health, ping, whoami
 
 **Update call**:
 The Agent's call through which the Hub brings the Agent and the Node's CLI to the Hub's version of handspike.

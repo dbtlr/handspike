@@ -4,7 +4,7 @@ title: "ADR-0031 - The Hub plans each change and pushes it to the Agent as a run
 description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent, or the Hub over SSH, works the run as a queue and reports each operation's status, with redacted detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-01
 ---
 # ADR-0031 - The Hub plans each change and pushes it to the Agent as a run of operations
 
@@ -65,3 +65,4 @@ Every status can carry detail. Today that is the output of the programs the form
 
 - 2026-11-30: Planning also reads the Hub's cache of outside sources, from [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).
 - 2026-11-30: An Agent not at the Hub's version receives no run until it is brought to it, an operation names its formula's version, and an Agent that starts at a new version ends the runs it held, from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
+- 2026-12-01: The Hub plans and pushes no run to a revoked Node until it is paired again ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)).
