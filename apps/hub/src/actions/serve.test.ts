@@ -14,7 +14,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
-import { credentialStore } from '../database/credentials.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
 import { defaultDatabasePath } from './serve.js';
 
@@ -162,7 +162,7 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
   const operator = openDatabase(database);
   const nodeA = nodeIdentitySchema.parse('node-a');
   try {
-    const { cliCredential } = credentialStore(operator).pair(nodeA, new Date().toISOString());
+    const { cliCredential } = nodeCredentials(operator).pair(nodeA, new Date().toISOString());
     const status = () =>
       fetch(`http://127.0.0.1:${port}/api/v1/status`, {
         headers: {
@@ -174,7 +174,7 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toMatchObject({ caller: { kind: 'cli', node: 'node-a' } });
 
-    credentialStore(operator).revoke(nodeA, new Date().toISOString());
+    nodeCredentials(operator).revoke(nodeA, new Date().toISOString());
     const refused = await status();
     expect(refused.status).toBe(401);
     expect(mock.stderr.text).not.toContain(cliCredential);

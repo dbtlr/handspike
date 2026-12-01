@@ -23,7 +23,7 @@ afterEach(() => {
 
 const file = {
   credential: newCredential('cli'),
-  hub: 'http://hub.example.com:7420',
+  hub_origin: 'http://hub.example.com:7420',
   node: 'node-a',
 };
 
@@ -54,8 +54,11 @@ test.each([
     'a hash for the credential',
     JSON.stringify({ ...file, credential: credentialHash(file.credential) }),
   ],
-  ['a Hub that is not an origin', JSON.stringify({ ...file, hub: 'http://hub.example.com/api' })],
-  ['no Node', JSON.stringify({ credential: file.credential, hub: file.hub })],
+  [
+    'a Hub that is not an origin',
+    JSON.stringify({ ...file, hub_origin: 'http://hub.example.com/api' }),
+  ],
+  ['no Node', JSON.stringify({ credential: file.credential, hub_origin: file.hub_origin })],
 ])('a file holding %s reads as no credential', (_why, text) => {
   writeFileSync(path, text);
   expect(readCliCredentialFile(path)).toBeUndefined();

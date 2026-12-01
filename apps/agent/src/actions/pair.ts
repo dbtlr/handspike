@@ -68,19 +68,19 @@ export const pairAgent: ActionHandler<typeof pairCommand> = async ({
     const store = withPairing(readCredentials(paths.credentials), {
       agentCredential: bundle.agentCredential,
       hubCredentialSha256: bundle.hubCredentialSha256,
-      hubOrigin: bundle.hub,
+      hubOrigin: bundle.hubOrigin,
       node: bundle.node,
     });
     writeCredentials(paths.credentials, store, platform);
     writeCliCredentialFile(
       cliCredentialPath,
-      { credential: bundle.cliCredential, hub: bundle.hub, node: bundle.node },
+      { credential: bundle.cliCredential, hub_origin: bundle.hubOrigin, node: bundle.node },
       platform,
     );
   } finally {
     lock.release();
   }
   await out.info(
-    `Paired this Node as ${bundle.node} with the Hub at ${bundle.hub}. The Agent takes the pairing when it next starts.`,
+    `Paired this Node as ${bundle.node} with the Hub at ${bundle.hubOrigin}. The Agent takes the pairing when it next starts.`,
   );
 };

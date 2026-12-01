@@ -23,9 +23,6 @@ import {
   UnitListenPortError,
 } from './service.js';
 
-// A unit as Loom's systemd backend writes it: each `Environment=` assignment in double quotes, with
-// `\` and `"` escaped by a backslash, `%` doubled, and a newline, return, and tab written as `\n`,
-// `\r`, and `\t`.
 // The scratch folders a test made, removed when it ends.
 const made: string[] = [];
 
@@ -41,6 +38,9 @@ afterEach(() => {
   }
 });
 
+// A unit as Loom's systemd backend writes it: each `Environment=` assignment in double quotes, with
+// `\` and `"` escaped by a backslash, `%` doubled, and a newline, return, and tab written as `\n`,
+// `\r`, and `\t`.
 const systemdUnit = (lines: readonly string[]) =>
   [
     '[Unit]',

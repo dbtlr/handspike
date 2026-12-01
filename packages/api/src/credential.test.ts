@@ -82,6 +82,8 @@ test.each<[string | undefined, string]>([
   ['Basic abc', 'another scheme'],
   ['Bearerabc', 'no space'],
   ['Bearer\tabc', 'a tab'],
+  ['Basic bearer abc', 'bearer as the second word'],
+  ['xBearer abc', 'a scheme that only ends in Bearer'],
 ])('bearerToken refuses %j: %s', (header) => {
   expect(bearerToken(header)).toBeUndefined();
 });

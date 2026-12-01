@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash } from '@handspike/api/credential.js';
@@ -10,16 +10,22 @@ import type { MockFields } from '@loomcli/testing';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
-import { credentialStore } from '../database/credentials.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 
 let scratch = '';
 let database = '';
 
+// The Hub's database as `serve` leaves it: the node commands open an existing one only.
+function makeDatabase(path: string): void {
+  openDatabase(path).close();
+}
+
 beforeEach(() => {
   scratch = makeScratchDirectory();
   database = join(scratch, 'hub.db');
+  makeDatabase(database);
 });
 
 afterEach(() => {
@@ -40,11 +46,11 @@ const run = async (argv: string[], fields: Partial<MockFields> = {}) => {
 
 // Reads the Hub's database in a connection of the test's own.
 function withDatabase<T>(
-  read: (store: ReturnType<typeof credentialStore>, hubCredential: string | undefined) => T,
+  read: (store: ReturnType<typeof nodeCredentials>, hubCredential: string | undefined) => T,
 ): T {
   const opened = openDatabase(database);
   try {
-    return read(credentialStore(opened), hubCredentials(opened).get(nodeA));
+    return read(nodeCredentials(opened), hubCredentials(opened).get(nodeA));
   } finally {
     opened.close();
   }
@@ -55,7 +61,7 @@ test('node pair writes the pairing bundle alone to stdout, as JSON', async () =>
   expect(code).toBe(0);
   const bundle = pairingBundleSchema.parse(JSON.parse(mock.stdout.text));
   expect(bundle.node).toBe('node-a');
-  expect(bundle.hub).toBe(origin);
+  expect(bundle.hub_origin).toBe(origin);
   withDatabase((store, hubCredential) => {
     expect(store.callerFor(credentialHash(bundle.agent_credential))).toEqual({
       kind: 'agent',
@@ -79,12 +85,13 @@ test('node pair says which Node it paired on stderr, and never a credential', as
 
 test('node pair takes the database and the Hub origin from its options', async () => {
   const other = join(scratch, 'other.db');
+  makeDatabase(other);
   const { code, mock } = await run(
     ['node', 'pair', 'node-a', '--database', other, '--hub-url', 'https://hub.example.com'],
     { env: {} },
   );
   expect(code).toBe(0);
-  expect(pairingBundleSchema.parse(JSON.parse(mock.stdout.text)).hub).toBe(
+  expect(pairingBundleSchema.parse(JSON.parse(mock.stdout.text)).hub_origin).toBe(
     'https://hub.example.com',
   );
   database = other;
@@ -107,6 +114,46 @@ test('node pair needs the Hub origin, and refuses one that is not an origin', as
   expect(code).toBe(2);
   expect(mock.stdout.text).toBe('');
 });
+
+test.each([
+  ['a trailing slash', 'http://hub.example.com:7420/'],
+  ['an upper-case host', 'http://Hub.Example.com:7420'],
+])('node pair writes the Hub URL as its origin when it has %s', async (_what, url) => {
+  const { code, mock } = await run(['node', 'pair', 'node-a', '--hub-url', url]);
+  expect(code).toBe(0);
+  expect(pairingBundleSchema.parse(JSON.parse(mock.stdout.text)).hub_origin).toBe(origin);
+});
+
+test('node pair writes a default port the URL names as the bare origin', async () => {
+  const { mock } = await run(['node', 'pair', 'node-a', '--hub-url', 'http://hub.example.com:80']);
+  expect(pairingBundleSchema.parse(JSON.parse(mock.stdout.text)).hub_origin).toBe(
+    'http://hub.example.com',
+  );
+});
+
+test.each([
+  ['a path', 'http://hub.example.com:7420/api'],
+  ['a query', 'http://hub.example.com:7420/?a=b'],
+  ['a user', 'http://user@hub.example.com:7420'],
+  ['another scheme', 'ftp://hub.example.com'],
+])('node pair refuses a Hub URL with %s, saying what it takes', async (_what, url) => {
+  const { code, mock } = await run(['node', 'pair', 'node-a', '--hub-url', url]);
+  expect(code).toBe(2);
+  expect(mock.stdout.text).toBe('');
+  expect(mock.stderr.text).toContain('scheme, host, and port only');
+});
+
+test.each([['pair'], ['revoke']])(
+  'node %s refuses a database that does not exist, and creates none',
+  async (command) => {
+    const missing = join(scratch, 'missing.db');
+    const { code, mock } = await run(['node', command, 'node-a', '--database', missing]);
+    expect(code).toBe(66);
+    expect(mock.stdout.text).toBe('');
+    expect(mock.stderr.text).toContain(missing);
+    expect(existsSync(missing)).toBe(false);
+  },
+);
 
 test('node pair refuses a Node name that is not a lower-case DNS label', async () => {
   const { code, mock } = await run(['node', 'pair', 'Node_A']);

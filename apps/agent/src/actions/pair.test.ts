@@ -31,8 +31,8 @@ afterEach(() => {
 const bundle = {
   agent_credential: newCredential('agent'),
   cli_credential: newCredential('cli'),
-  hub: 'http://hub.example.com:7420',
   hub_credential_sha256: credentialHash(newCredential('hub')),
+  hub_origin: 'http://hub.example.com:7420',
   node: 'node-a',
 };
 
@@ -58,12 +58,12 @@ test('pair writes the credential store and the CLI credential file from the bund
   expect(readCredentials(agentStatePaths(state).credentials)).toEqual({
     agent_credential: bundle.agent_credential,
     hub_credential_sha256: bundle.hub_credential_sha256,
-    hub_origin: bundle.hub,
+    hub_origin: bundle.hub_origin,
     node: 'node-a',
   });
   expect(JSON.parse(readFileSync(cliFile, 'utf8'))).toEqual({
     credential: bundle.cli_credential,
-    hub: bundle.hub,
+    hub_origin: bundle.hub_origin,
     node: 'node-a',
   });
   expect(mode(cliFile)).toBe(0o600);
@@ -75,7 +75,7 @@ test('pair writes the credential store and the CLI credential file from the bund
 test('pair names the Node and the Hub, and never a credential or its hash', async () => {
   const { mock } = await run(JSON.stringify(bundle));
   expect(mock.stderr.text).toContain('node-a');
-  expect(mock.stderr.text).toContain(bundle.hub);
+  expect(mock.stderr.text).toContain(bundle.hub_origin);
   expect(mock.stdout.text).toBe('');
   for (const secret of secrets) {
     expect(mock.stderr.text).not.toContain(secret);
@@ -111,7 +111,7 @@ test('pair under XDG_STATE_HOME writes the CLI credential file there', async () 
 
 test.each([
   ['node', 'Node A'],
-  ['hub', 'hub.example.com'],
+  ['hub_origin', 'hub.example.com'],
   ['agent_credential', bundle.cli_credential],
   ['cli_credential', bundle.agent_credential],
   ['hub_credential_sha256', newCredential('hub')],

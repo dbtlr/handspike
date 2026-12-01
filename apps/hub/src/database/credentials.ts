@@ -42,7 +42,7 @@ export type PairedNode = {
 
 export type RevokeOutcome = 'revoked' | 'already-revoked';
 
-export type CredentialStore = {
+export type NodeCredentials = {
   /**
    * Pairs `node` at `now`, in one transaction: records it, or pairs again one already paired or
    * revoked, and replaces all three of its credentials, so the earlier ones stop working at once.
@@ -73,7 +73,7 @@ export class UnknownNodeError extends FatalError {
 
 type NodeRow = { identity: string; paired_at: string; revoked_at: string | null };
 
-export function credentialStore(database: Database): CredentialStore {
+export function nodeCredentials(database: Database): NodeCredentials {
   const hub = hubCredentials(database);
   const findNode = database.query<NodeRow, [string]>('SELECT * FROM node WHERE identity = ?');
   const recordNode = database.query(
@@ -150,10 +150,13 @@ export function credentialStore(database: Database): CredentialStore {
  * revocation or a new pairing takes effect at once, without a restart.
  */
 export function authenticateWith(
-  store: Pick<CredentialStore, 'callerFor'>,
+  store: Pick<NodeCredentials, 'callerFor'>,
 ): Authenticate<HubCaller> {
   return (credential, kind) => {
     const caller = store.callerFor(credentialHash(credential));
+    // The stored kind always matches the credential's prefix, which `credentialCheck` has matched
+    // to the sender's program, so this holds; it stays as a second guard on which program a
+    // credential may speak for.
     return caller?.kind === kind ? caller : undefined;
   };
 }

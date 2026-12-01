@@ -223,10 +223,10 @@ export const updateAnswerStatuses = [200, 202, 422] as const;
  * The answer to the update call, read only from a response whose status is in
  * `updateAnswerStatuses`. A reader ignores a field it does not know, so these schemas strip unknown
  * keys. Two refusals come outside this shape and fail step 1 at once, as ADR-0040 says: the 426
- * answer of ADR-0040 to the `Handspike-Version` header, and the 401 answer of
- * ADR-0042 to the credential. Anything else, such as a lost connection, a timeout, a 5xx, the 404 of an Agent
- * built before the call existed, or a body that does not parse as this shape, is no answer: the Hub
- * may call again within the step's bound with the same attempt (ADR-0041).
+ * answer of ADR-0040 to the `Handspike-Version` header, and the 401 answer of ADR-0042 to the
+ * credential. Anything else, such as a lost connection, a timeout, a 5xx, the 404 of an Agent built
+ * before the call existed, or a body that does not parse as this shape, is no answer: the Hub may
+ * call again within the step's bound with the same attempt (ADR-0041).
  */
 export const updateAnswerSchema = z.discriminatedUnion('outcome', [
   updateAcceptedSchema,

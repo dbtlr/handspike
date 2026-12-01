@@ -6,8 +6,8 @@ import { readPairingBundle } from './pairing.js';
 const bundle = {
   agent_credential: newCredential('agent'),
   cli_credential: newCredential('cli'),
-  hub: 'http://hub.example.com:7420',
   hub_credential_sha256: credentialHash(newCredential('hub')),
+  hub_origin: 'http://hub.example.com:7420',
   node: 'node-a',
 };
 
@@ -16,8 +16,8 @@ test('a bundle reads as its fields, ignoring a field it does not know', () => {
     bundle: {
       agentCredential: bundle.agent_credential,
       cliCredential: bundle.cli_credential,
-      hub: bundle.hub,
       hubCredentialSha256: bundle.hub_credential_sha256,
+      hubOrigin: bundle.hub_origin,
       node: 'node-a',
     },
   });
@@ -35,7 +35,7 @@ test.each([
 
 test.each([
   ['node', 'Node-A'],
-  ['hub', 'http://hub.example.com/api'],
+  ['hub_origin', 'http://hub.example.com/api'],
   ['agent_credential', bundle.cli_credential],
   ['cli_credential', bundle.agent_credential],
   ['hub_credential_sha256', newCredential('hub')],

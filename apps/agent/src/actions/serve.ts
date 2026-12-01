@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { parseListen } from '@handspike/service/listen.js';
-import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
@@ -13,6 +12,7 @@ import { agentApp } from '../http/app.js';
 import { daemonPath } from '../launch-daemon/plist.js';
 import {
   LoginSessionBesideDaemonError,
+  NoUserIdsError,
   loginSessionUnit,
   RunsAsRootError,
   unitMarkerVariable,
@@ -152,12 +152,12 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 
 /**
  * The user ID the Agent runs as, from the run's host. Throws `RunsAsRootError` for root, user ID 0,
- * and a `FatalError` on a system without user IDs, where the Agent cannot check its state folder's
+ * and `NoUserIdsError` on a system without user IDs, where the Agent cannot check its state folder's
  * owner.
  */
 export function runningAccount(host: Pick<Host, 'uid'>): number {
   if (host.uid === undefined) {
-    throw new FatalError('The Agent runs only on a system with user IDs, such as Linux or macOS.');
+    throw new NoUserIdsError();
   }
   if (host.uid === 0) {
     throw new RunsAsRootError();

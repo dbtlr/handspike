@@ -1,4 +1,4 @@
-import { hubOriginSchema } from '@handspike/api/credential.js';
+import { hubUrlSchema } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { PairingBundleJson } from '@handspike/api/pairing.js';
 import { Command } from '@loomcli/core';
@@ -22,7 +22,7 @@ export const nodePairCommand = new Command('pair', {
     env: 'HANDSPIKE_HUB_URL',
     required: true,
     type: 'string',
-    validate: hubOriginSchema,
+    validate: hubUrlSchema,
   })
   .options(databaseOption)
   .result<PairingBundleJson>({ views: { json: json() } })

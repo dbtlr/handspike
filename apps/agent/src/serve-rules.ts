@@ -13,6 +13,19 @@ import { EX_CONFIG, EX_NOPERM, FatalError } from '@loomcli/core';
 export const defaultListen = '127.0.0.1:7421';
 
 /**
+ * The Agent was started on a system without user IDs, where it cannot check that its state folder
+ * is its own account's.
+ */
+export class NoUserIdsError extends FatalError {
+  static override readonly code = 'no-user-ids';
+
+  constructor() {
+    super('The Agent runs only on a system with user IDs, such as Linux or macOS.');
+    this.name = 'NoUserIdsError';
+  }
+}
+
+/**
  * `serve`, or `service install` on Linux, was started as root. The Agent runs as the account it
  * manages, never as root (ADR-0033).
  */

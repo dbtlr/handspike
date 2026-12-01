@@ -1,8 +1,9 @@
 import { Database, SQLiteError } from 'bun:sqlite';
-import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { migrate, userVersion } from '@handspike/service/migrations.js';
+import { EX_NOINPUT, FatalError, escapeControlCharacters } from '@loomcli/core';
 
 import { latestMigration, migrations } from './migrations.js';
 
@@ -85,4 +86,31 @@ export function databaseReadiness(database: Database): string | undefined {
   } catch {
     return 'The database is not open or cannot be read.';
   }
+}
+
+/**
+ * The node commands found no database where they looked. `serve` makes the database; pairing or
+ * revoking into a new one would issue credentials the running Hub never sees.
+ */
+export class NoHubDatabaseError extends FatalError {
+  static override readonly code = 'no-hub-database';
+  static override readonly exitCode = EX_NOINPUT;
+
+  constructor(path: string) {
+    super(
+      `No Hub database at ${escapeControlCharacters(path)}. Start the Hub once to make it, or pass the Hub's database with --database.`,
+    );
+    this.name = 'NoHubDatabaseError';
+  }
+}
+
+/**
+ * Opens the Hub's database at `path` as `openDatabase` does, but only when it exists: a node command
+ * never makes one. Throws `NoHubDatabaseError` otherwise.
+ */
+export function openExistingDatabase(path: string): Database {
+  if (!existsSync(path)) {
+    throw new NoHubDatabaseError(path);
+  }
+  return openDatabase(path);
 }

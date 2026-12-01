@@ -15,10 +15,10 @@ export const pairingBundleSchema = z.object({
   agent_credential: credentialSchema('agent'),
   /** The CLI's credential, which the CLI on the Node presents to the Hub. */
   cli_credential: credentialSchema('cli'),
-  /** The Hub's origin, the only place the Agent and the CLI send their credentials. */
-  hub: hubOriginSchema,
   /** The SHA-256 of the Hub's credential for this Agent, which the Agent checks it against. */
   hub_credential_sha256: credentialHashSchema,
+  /** The Hub's origin, the only place the Agent and the CLI send their credentials. */
+  hub_origin: hubOriginSchema,
   /** The Node's identity. */
   node: nodeIdentitySchema,
 });
@@ -28,7 +28,7 @@ export type PairingBundleJson = z.input<typeof pairingBundleSchema>;
 /** The bundle as a program holds it. */
 export type PairingBundle = {
   readonly node: z.infer<typeof nodeIdentitySchema>;
-  readonly hub: string;
+  readonly hubOrigin: string;
   readonly agentCredential: string;
   readonly cliCredential: string;
   readonly hubCredentialSha256: z.infer<typeof credentialHashSchema>;
@@ -39,8 +39,8 @@ export function writePairingBundle(bundle: PairingBundle): PairingBundleJson {
   return {
     agent_credential: bundle.agentCredential,
     cli_credential: bundle.cliCredential,
-    hub: bundle.hub,
     hub_credential_sha256: bundle.hubCredentialSha256,
+    hub_origin: bundle.hubOrigin,
     node: bundle.node,
   };
 }
@@ -72,8 +72,8 @@ export function readPairingBundle(
     bundle: {
       agentCredential: data.agent_credential,
       cliCredential: data.cli_credential,
-      hub: data.hub,
       hubCredentialSha256: data.hub_credential_sha256,
+      hubOrigin: data.hub_origin,
       node: data.node,
     },
   };

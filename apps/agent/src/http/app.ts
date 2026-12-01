@@ -35,6 +35,9 @@ export type AgentAppSettings = {
  * the pairing holds, compared in constant time. An unpaired Agent accepts none.
  */
 export function hubCredentialCheck(pairing: Pairing | undefined): Authenticate<AgentCaller> {
+  // `credentialCheck` already refuses a kind other than the sender's, and the Agent's policies admit
+  // only the Hub, so `kind === 'hub'` holds here; it stays as a second guard on the one credential
+  // that can call an Agent.
   return (credential, kind) =>
     pairing !== undefined &&
     kind === 'hub' &&
@@ -82,17 +85,17 @@ export function agentApp({
   app.all(updatePath, notFound);
 
   app.use(`${apiPrefix}/*`, versionCheck(agentPolicy(version)), credentials);
-  app.get(statusPath, (context) =>
-    // The credential check passed, so the Agent is paired.
-    pairing === undefined
-      ? notFound(context)
-      : context.json({
-          instance,
-          node: pairing.node,
-          program: 'agent',
-          version,
-        } satisfies AgentStatus),
-  );
+  // An unpaired Agent refuses every call at the credential check, so only a paired one serves it.
+  if (pairing !== undefined) {
+    app.get(statusPath, (context) =>
+      context.json({
+        instance,
+        node: pairing.node,
+        program: 'agent',
+        version,
+      } satisfies AgentStatus),
+    );
+  }
   app.all(`${apiPrefix}/*`, notFound);
 
   return app;

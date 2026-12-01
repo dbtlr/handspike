@@ -17,7 +17,7 @@ export const cliCredentialFileSchema = z.object({
   /** The CLI credential, which the CLI presents to the Hub, and to no other origin. */
   credential: credentialSchema('cli'),
   /** The Hub's origin, the only place the CLI sends its credential. */
-  hub: hubOriginSchema,
+  hub_origin: hubOriginSchema,
   /** The Node the credential belongs to. */
   node: nodeIdentitySchema,
 });

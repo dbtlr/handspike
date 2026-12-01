@@ -8,7 +8,7 @@ import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
 import type { serveCommand } from '../commands/serve.js';
-import { authenticateWith, credentialStore } from '../database/credentials.js';
+import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { hubApp } from '../http/app.js';
 
@@ -64,7 +64,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       await chmod(dirname(databasePath), 0o700);
     }
     const app = hubApp({
-      authenticate: authenticateWith(credentialStore(database)),
+      authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
       version: Package.version,
     });

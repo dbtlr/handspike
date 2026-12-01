@@ -123,3 +123,32 @@ function isOrigin(text: string): boolean {
  * goes only to the origin its pairing bundle named (ADR-0042).
  */
 export const hubOriginSchema = z.string().refine(isOrigin, 'Not an http or https origin.');
+
+/**
+ * The origin an operator's Hub URL names, such as `http://hub.example.com:7420` for
+ * `http://Hub.example.com:7420/`, or `undefined` when the URL is not http or https, or names a user,
+ * a path, a query, or a fragment as well. `URL` writes the host in lower case and drops a default
+ * port.
+ */
+export function hubOriginOf(text: string): string | undefined {
+  if (!URL.canParse(text)) {
+    return undefined;
+  }
+  const url = new URL(text);
+  const originOnly =
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    url.username === '' &&
+    url.password === '' &&
+    url.pathname === '/' &&
+    !text.includes('?') &&
+    !text.includes('#');
+  return originOnly ? url.origin : undefined;
+}
+
+/** A Hub URL an operator gives, which `hubOriginOf` turns into the Hub's origin. */
+export const hubUrlSchema = z
+  .string()
+  .refine(
+    (text) => hubOriginOf(text) !== undefined,
+    'Give the Hub URL as its scheme, host, and port only, such as http://hub.example.com:7420.',
+  );

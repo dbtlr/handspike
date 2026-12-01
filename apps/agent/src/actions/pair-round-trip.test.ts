@@ -5,11 +5,11 @@ import { authorizationHeader } from '@handspike/api/credential.js';
 import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { agentStatusSchema, hubStatusSchema } from '@handspike/api/status.js';
 import { versionHeader } from '@handspike/api/version.js';
-import { hub } from '@handspike/hub/src/application.ts';
-import { authenticateWith, credentialStore } from '@handspike/hub/src/database/credentials.ts';
-import { hubCredentials } from '@handspike/hub/src/database/hub-credentials.ts';
-import { openDatabase } from '@handspike/hub/src/database/open.ts';
-import { hubApp } from '@handspike/hub/src/http/app.ts';
+import { hub } from '@handspike/hub/src/application.js';
+import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
+import { hubCredentials } from '@handspike/hub/src/database/hub-credentials.js';
+import { openDatabase } from '@handspike/hub/src/database/open.js';
+import { hubApp } from '@handspike/hub/src/http/app.js';
 import {
   defaultCliCredentialPath,
   readCliCredentialFile,
@@ -39,6 +39,8 @@ afterEach(() => {
 
 test('a bundle the Hub writes pairs an Agent that accepts the Hub, and a CLI the Hub accepts', async () => {
   const database = join(scratch, 'hub.db');
+  // The database as the Hub's serve leaves it; the node commands never make one.
+  openDatabase(database).close();
   const home = join(scratch, 'home');
   const state = join(scratch, 'state');
   const version = '0.5.2';
@@ -82,9 +84,9 @@ test('a bundle the Hub writes pairs an Agent that accepts the Hub, and a CLI the
     expect(agentStatusSchema.parse(await agentAnswer.json()).node).toBe('node-a');
 
     const cli = readCliCredentialFile(defaultCliCredentialPath({ HOME: home }));
-    expect(cli).toMatchObject({ hub: 'http://hub.example.com:7420', node: 'node-a' });
+    expect(cli).toMatchObject({ hub_origin: 'http://hub.example.com:7420', node: 'node-a' });
     const hubSide = hubApp({
-      authenticate: authenticateWith(credentialStore(opened)),
+      authenticate: authenticateWith(nodeCredentials(opened)),
       readiness: () => undefined,
       version,
     });

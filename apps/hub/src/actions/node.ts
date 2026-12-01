@@ -1,10 +1,11 @@
+import { hubOriginOf } from '@handspike/api/credential.js';
 import { writePairingBundle } from '@handspike/api/pairing.js';
 import type { ActionHandler } from '@loomcli/core';
 
 import type { nodePairCommand } from '../commands/node-pair.js';
 import type { nodeRevokeCommand } from '../commands/node-revoke.js';
-import { credentialStore } from '../database/credentials.js';
-import { openDatabase } from '../database/open.js';
+import { nodeCredentials } from '../database/credentials.js';
+import { openExistingDatabase } from '../database/open.js';
 import { databasePathFrom } from './serve.js';
 
 /**
@@ -20,15 +21,17 @@ export const pairNode: ActionHandler<typeof nodePairCommand> = async ({
   options,
   out,
 }) => {
-  const database = openDatabase(databasePathFrom(host, options.database));
+  const database = openExistingDatabase(databasePathFrom(host, options.database));
+  // The option's validator accepted it, so it names an origin.
+  const hub = hubOriginOf(options['hub-url']) ?? options['hub-url'];
   try {
-    const issued = credentialStore(database).pair(args.node, new Date().toISOString());
-    await out.results(writePairingBundle({ ...issued, hub: options['hub-url'], node: args.node }));
+    const issued = nodeCredentials(database).pair(args.node, new Date().toISOString());
+    await out.results(writePairingBundle({ ...issued, hubOrigin: hub, node: args.node }));
   } finally {
     database.close();
   }
   await out.info(
-    `Paired ${args.node} with the Hub at ${options['hub-url']}. Pipe the bundle to the Agent's pair command on the Node while the Agent is stopped.`,
+    `Paired ${args.node} with the Hub at ${hub}. Pipe the bundle to the Agent's pair command on the Node while the Agent is stopped.`,
   );
 };
 
@@ -42,10 +45,10 @@ export const revokeNode: ActionHandler<typeof nodeRevokeCommand> = async ({
   options,
   out,
 }) => {
-  const database = openDatabase(databasePathFrom(host, options.database));
+  const database = openExistingDatabase(databasePathFrom(host, options.database));
   let outcome: 'revoked' | 'already-revoked';
   try {
-    outcome = credentialStore(database).revoke(args.node, new Date().toISOString());
+    outcome = nodeCredentials(database).revoke(args.node, new Date().toISOString());
   } finally {
     database.close();
   }
