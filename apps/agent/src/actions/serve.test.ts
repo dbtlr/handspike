@@ -2,17 +2,22 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import type { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { apiPrefix, healthPath, updatePath } from '@handspike/api/paths.js';
+import { agentStatusSchema } from '@handspike/api/status.js';
+import { versionHeader } from '@handspike/api/version.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
+import Package from '../../package.json' with { type: 'json' };
 import { agent } from '../application.js';
 import { daemonPath } from '../launch-daemon/plist.js';
 import { serviceLabel } from '../service.js';
-import { agentStatePaths, lockStateFolder } from '../state/folder.js';
+import { writeCredentials } from '../state/credentials.js';
+import { agentStatePaths, lockStateFolder, prepareStateFolder } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
 import { readUpdateRecord } from '../state/update-record.js';
 
@@ -88,8 +93,44 @@ test('serve says the address, the state folder, the instance, and the log identi
   expect(line).toContain(`state folder ${state}`);
   expect(line).toMatch(/instance [0-9a-f-]{36}/u);
   expect(logIdentityOf(line)).toBeDefined();
+  expect(line).toContain('not paired');
   mock.signals.raise('SIGTERM');
   await running;
+});
+
+test('a paired serve accepts the Hub credential on status, and names no credential in its line', async () => {
+  const hubCredential = newCredential('hub');
+  const agentCredential = newCredential('agent');
+  prepareStateFolder(state, uid, process.platform, () => {});
+  writeCredentials(
+    agentStatePaths(state).credentials,
+    {
+      agent_credential: agentCredential,
+      hub_credential_sha256: credentialHash(hubCredential),
+      hub_origin: 'http://hub.example.com:7420',
+      node: 'node-a',
+    },
+    process.platform,
+  );
+  const { mock, port, running } = await startServe();
+  const line = mock.stderr.text.split('\n').find((each) => listening.test(each)) ?? '';
+  expect(line).toContain('Node node-a');
+  for (const secret of [hubCredential, agentCredential, 'hs_']) {
+    expect(mock.stderr.text).not.toContain(secret);
+  }
+  const status = (credential: string) =>
+    fetch(`http://127.0.0.1:${port}/api/v1/status`, {
+      headers: {
+        Authorization: authorizationHeader(credential),
+        [versionHeader]: `hub/${Package.version}`,
+      },
+    });
+  const accepted = await status(hubCredential);
+  expect(accepted.status).toBe(200);
+  expect(agentStatusSchema.parse(await accepted.json())).toMatchObject({ node: 'node-a' });
+  expect((await status(newCredential('hub'))).status).toBe(401);
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
 });
 
 test('a second serve on the same state folder fails at once with the lock error', async () => {

@@ -1,3 +1,4 @@
+import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { InvalidListenError } from '@handspike/service/listen.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
@@ -360,7 +361,12 @@ describe('serviceEnvironment', () => {
 describe('probeService', () => {
   test('asks the Agent’s health at the address the installed unit sets, not the caller’s', async () => {
     const server = Bun.serve({
-      fetch: agentApp({ readiness: () => undefined, version: '0.5.2' }).fetch,
+      fetch: agentApp({
+        instance: newInstanceIdentity(),
+        pairing: undefined,
+        readiness: () => undefined,
+        version: '0.5.2',
+      }).fetch,
       hostname: '127.0.0.1',
       port: 0,
     });
