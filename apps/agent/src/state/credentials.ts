@@ -42,7 +42,7 @@ const storedPairingSchema = z.object({
 
 /** What an unreadable credential store tells the operator to do. */
 export const credentialRemedy =
-  'Restore the file from a backup, or have the Hub pair this Node again.';
+  'Restore the file from a backup, or move it out of the state folder and have the Hub pair this Node again.';
 
 /**
  * Reads the store at `path`. A missing file reads as `{}`. Throws `AddOnlyFileUnreadableError` for a
