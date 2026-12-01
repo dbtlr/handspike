@@ -1,12 +1,12 @@
 import { Command } from '@loomcli/core';
 
-import { serveHub } from '../actions/serve.js';
+import { defaultListen, serveHub } from '../actions/serve.js';
 
 export const serveCommand = new Command('serve', {
   description: 'Run the Hub service: its HTTP API over its database.',
 })
   .option('listen', {
-    default: '127.0.0.1:7420',
+    default: defaultListen,
     description: 'The address to listen on, as host:port.',
     env: 'HANDSPIKE_HUB_LISTEN',
     type: 'string',

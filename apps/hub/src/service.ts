@@ -1,9 +1,11 @@
+import { resolve } from 'node:path';
+
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { healthPath } from '@handspike/api/paths.js';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail } from '@loomcli/plugins/service';
 
-import { parseListen } from './actions/serve.js';
+import { defaultListen, parseListen } from './actions/serve.js';
 
 // The Hub as a per-user service of the platform: what its unit carries from the installing
 // host, and how `service status` asks the running Hub for its health.
@@ -11,8 +13,8 @@ import { parseListen } from './actions/serve.js';
 /** The unit's reverse-DNS name. */
 export const serviceLabel = 'dev.handspike.hub';
 
-/** The address the Hub listens on when `HANDSPIKE_HUB_LISTEN` is not set, as `serve` declares. */
-const defaultListen = '127.0.0.1:7420';
+/** The file the unit writes the Hub's console output to, relative to the home it runs from. */
+export const serviceOutput = '.local/state/handspike-hub/hub.log';
 
 /** The variables the unit passes to `serve`, each only when the installing host sets it. */
 const passedVariables = [
@@ -22,14 +24,21 @@ const passedVariables = [
   'HOME',
 ];
 
-/** The unit's environment: the installing host's value of each variable `serve` reads, when set. */
-export function serviceEnvironment(host: Pick<Host, 'env'>): Record<string, string> {
+/**
+ * The unit's environment: the installing host's value of each variable `serve` reads, when set. A
+ * relative `HANDSPIKE_HUB_DATABASE` is made absolute from the installing host's working folder,
+ * since the unit runs from another.
+ */
+export function serviceEnvironment(host: Pick<Host, 'cwd' | 'env'>): Record<string, string> {
   const environment: Record<string, string> = {};
   for (const name of passedVariables) {
     const value = host.env[name];
     if (value !== undefined && value !== '') {
       environment[name] = value;
     }
+  }
+  if (environment.HANDSPIKE_HUB_DATABASE !== undefined) {
+    environment.HANDSPIKE_HUB_DATABASE = resolve(host.cwd, environment.HANDSPIKE_HUB_DATABASE);
   }
   return environment;
 }

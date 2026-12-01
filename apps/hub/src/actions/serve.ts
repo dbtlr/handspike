@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
@@ -34,6 +34,9 @@ export class InvalidListenError extends FatalError {
     this.name = 'InvalidListenError';
   }
 }
+
+/** The address the Hub listens on when neither `--listen` nor `HANDSPIKE_HUB_LISTEN` is given. */
+export const defaultListen = '127.0.0.1:7420';
 
 const usable = (value: string | undefined): value is string =>
   value !== undefined && value !== '' && isAbsolute(value);
@@ -74,7 +77,9 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 
 /**
  * Opens the database, which migrates it, serves the Hub's HTTP API over it, and stops both when
- * the run's signal aborts.
+ * the run's signal aborts. A relative `--database` is read from the run's working folder. Stopping
+ * closes every open connection at once, so a request that never finishes arriving cannot hold the
+ * Hub past its shutdown budget.
  */
 export const serveHub: ActionHandler<typeof serveCommand> = async ({
   host,
@@ -83,7 +88,10 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   signal,
 }) => {
   const { hostname, port } = parseListen(options.listen);
-  const databasePath = options.database ?? defaultDatabasePath(host.env);
+  const databasePath =
+    options.database === undefined
+      ? defaultDatabasePath(host.env)
+      : resolve(host.cwd, options.database);
   const database = openDatabase(databasePath);
   try {
     const app = hubApp({
@@ -95,7 +103,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       await out.info(`Listening on ${server.hostname}:${server.port}, database ${databasePath}.`);
       await untilAborted(signal);
     } finally {
-      await server.stop();
+      await server.stop(true);
     }
   } finally {
     database.close();

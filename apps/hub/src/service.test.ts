@@ -11,6 +11,7 @@ const probe = (env: Record<string, string>) =>
 test('the unit passes the Hub variables the installing host sets', () => {
   expect(
     serviceEnvironment({
+      cwd: '/work',
       env: {
         HANDSPIKE_HUB_LISTEN: '0.0.0.0:7420',
         HOME: '/home/user',
@@ -19,7 +20,16 @@ test('the unit passes the Hub variables the installing host sets', () => {
       },
     }),
   ).toEqual({ HANDSPIKE_HUB_LISTEN: '0.0.0.0:7420', HOME: '/home/user' });
-  expect(serviceEnvironment({ env: {} })).toEqual({});
+  expect(serviceEnvironment({ cwd: '/work', env: {} })).toEqual({});
+});
+
+test('the unit carries a relative database as an absolute path from the installing folder', () => {
+  expect(
+    serviceEnvironment({ cwd: '/work', env: { HANDSPIKE_HUB_DATABASE: 'data/hub.db' } }),
+  ).toEqual({ HANDSPIKE_HUB_DATABASE: '/work/data/hub.db' });
+  expect(
+    serviceEnvironment({ cwd: '/work', env: { HANDSPIKE_HUB_DATABASE: '/srv/hub.db' } }),
+  ).toEqual({ HANDSPIKE_HUB_DATABASE: '/srv/hub.db' });
 });
 
 test('the probe reports a ready Hub as an ok health row', async () => {

@@ -1,4 +1,7 @@
+import { Database } from 'bun:sqlite';
+import { once } from 'node:events';
 import { rmSync, existsSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 
 import { mockProcess } from '@loomcli/testing';
@@ -93,4 +96,57 @@ test('serve takes the database and the address from the environment', async () =
   expect(existsSync(database)).toBe(true);
   mock.signals.raise('SIGTERM');
   await running;
+});
+
+// Runs serve from `home` as the working folder until it listens, then stops it.
+async function serveFromHome(argv: string[], env: Record<string, string>): Promise<string> {
+  const mock = mockProcess({
+    argv: [...argv, '--listen', '127.0.0.1:0'],
+    cwd: home,
+    env: { HOME: join(home, 'home'), ...env },
+  });
+  const running = hub.run({ process: mock });
+  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  return mock.stderr.text;
+}
+
+test('serve resolves a relative database against the working folder', async () => {
+  expect(await serveFromHome(['serve', '--database', 'flag/hub.db'], {})).toContain(
+    `database ${join(home, 'flag', 'hub.db')}.`,
+  );
+  expect(await serveFromHome(['serve'], { HANDSPIKE_HUB_DATABASE: 'variable/hub.db' })).toContain(
+    `database ${join(home, 'variable', 'hub.db')}.`,
+  );
+  expect(existsSync(join(home, 'flag', 'hub.db'))).toBe(true);
+  expect(existsSync(join(home, 'variable', 'hub.db'))).toBe(true);
+});
+
+test('serve stops with a half-sent request open, and closes the database', async () => {
+  const database = join(home, 'hub.db');
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  const port = Number(/Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1]);
+  const socket = connect(port, '127.0.0.1');
+  await once(socket, 'connect');
+  socket.write('GET /api/v1/health HTTP/1.1\r\nHost: node-a\r\n');
+  await Bun.sleep(50);
+
+  const started = Date.now();
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  expect(Date.now() - started).toBeLessThan(1000);
+  socket.destroy();
+  // A write-ahead-log database leaves it only while no other connection is open.
+  const after = new Database(database, { strict: true });
+  try {
+    expect(after.query('PRAGMA journal_mode = DELETE').get()).toEqual({ journal_mode: 'delete' });
+  } finally {
+    after.close();
+  }
 });
