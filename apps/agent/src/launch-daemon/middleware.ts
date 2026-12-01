@@ -12,7 +12,8 @@ import type { launchDaemon } from './plugin.js';
  *   the daemon's file as the unit and `daemonDetails` as the rows. For `loom-fallback` it warns,
  *   naming the state folder `serviceEnvironment` pins, then continues. For a non-root `uninstall`
  *   it reads the login-session agent's pinned state folder with `installedUnitVariables` before
- *   continuing, and names it after Loom's child succeeds (see `routeServiceChild`). For
+ *   continuing, and names it after Loom's child succeeds (see `routeServiceChild`); when that file is
+ *   missing or cannot be read, it says it found no pinned folder and names none. For
  *   `needs-root` and `root-without-daemon` it throws.
  * - Linux: `install` as root, user ID 0, throws `RunsAsRootError`, the error `serve` gives, before
  *   Loom acts, since the unit would run the Agent as root. Otherwise it continues the chain, and

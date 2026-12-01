@@ -106,9 +106,10 @@ export function loomUnitPath(_host: Pick<Host, 'env' | 'home' | 'platform'>): st
  *   absolute from its working folder; else the value the installed unit already holds; else
  *   `defaultStateFolder(host.env)`. The installer is the managed account, so its environment names
  *   that account's folders, and the installed unit is that account's own.
- * - `HANDSPIKE_AGENT_LISTEN`: always set. The installer's value, checked with `parseUnitListen`,
- *   which throws for a bad address or port 0; else the installed unit's; else `defaultListen`. Writing the default
- *   keeps the systemd manager's environment from deciding, and lets status ask where `serve` listens.
+ * - `HANDSPIKE_AGENT_LISTEN`: always set. The installer's value; else the installed unit's; else
+ *   `defaultListen`. The chosen value is checked with `parseUnitListen`, which throws for a bad
+ *   address or port 0, so a pinned port 0 is refused too. Writing the default keeps the systemd
+ *   manager's environment from deciding, and lets status ask where `serve` listens.
  * - On macOS, `HOME` from the installer's home, since launchd's agent may start without it. On
  *   Linux, none: the systemd user manager sets `HOME`, `USER`, and `LOGNAME` from the account's
  *   record for every user unit.

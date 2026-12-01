@@ -106,7 +106,8 @@ export type InstalledVersions = {
 /**
  * At start, under the lock: when `expected` names a version that the Agent and the CLI are both at,
  * records it completed; otherwise discards it, since a crash left its set unplaced. Either way
- * removes the contents of `paths.incoming` and `paths.staged`. Returns the completed attempts every report names, and whether
+ * removes the contents of `paths.incoming` and `paths.staged`. Returns the completed attempts every
+ * report names, and whether
  * it completed one now, in which case the Agent reports promptly (ADR-0041).
  */
 export function settleAtStart(

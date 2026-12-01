@@ -13,9 +13,10 @@ import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 //   them when runs are built.
 //
 // Beside them sit the lock file `agent.lock`, held for the life of the process; `incoming/`, where
-// an update call writes its binaries as the body is read; and `staged/`, the set an accepted call
-// staged. A call writes only into `incoming/`, so a retry of the same attempt never touches the set
-// already staged, which it must leave alone when it is refused.
+// each update call writes its binaries, into a subfolder of its own, as the body is read; and
+// `staged/`, the set an accepted call staged. A call writes only into its own subfolder of
+// `incoming/`, so neither a retry of the same attempt nor a call read at the same time touches
+// another call's binaries or the set already staged, which a refused call must leave alone.
 //
 // Only the Agent's account may enter the folder, and no other account may replace it or any folder
 // above it. The folder is mode 0700 and each file in it mode 0600. The Agent makes its own folder
@@ -37,7 +38,8 @@ export class NoStateFolderError extends FatalError {
 
 /**
  * The state folder, a folder above it, or a file the Agent keeps in it fails `prepareStateFolder`'s
- * checks. The Agent changes nothing and does not start.
+ * checks. The Agent changes nothing more and does not start; write bits it already cleared on
+ * folders its own account owns stay cleared.
  */
 export class UnsafeStateFolderError extends FatalError {
   static override readonly code = 'unsafe-state-folder';
@@ -86,8 +88,8 @@ export type AgentStatePaths = {
   /** The update record: the attempt expected, and the attempts completed most recently. */
   readonly update: string;
   /**
-   * Where an update call writes the binaries it carries while its body is read. They move to
-   * `staged` only when the call is accepted.
+   * Where each update call writes the binaries it carries while its body is read, in a subfolder
+   * of its own named for a random identity. They move to `staged` only when the call is accepted.
    */
   readonly incoming: string;
   /** The binaries an accepted update call staged, in a folder named for the attempt. */
@@ -134,12 +136,15 @@ export function defaultStateFolder(_env: Readonly<Record<string, string | undefi
  * 2. Resolves `folder` with `realpath`, and checks every folder above the resolved path up to `/`.
  *    One owned by root passes when it is writable by no group or others, or has the sticky bit, as
  *    `/tmp` does. One owned by `uid` passes, with its group and other write bits cleared, so a
- *    folder made under umask 002 is closed. Any other is refused: another account could rename the
+ *    folder made under umask 002 is closed; the Agent logs a warning naming each folder it changed.
+ *    Any other is refused: another account could rename the
  *    state folder away and put its own in its place, out from under the lock.
  * 3. The resolved state folder must be owned by `uid` and writable by no group or others. A folder
  *    that passes is set to mode 0700, so one another tool made at 0755 is closed to other accounts.
  * 4. Makes `moved-aside/`, `incoming/`, and `staged/` inside it, mode 0700, flushing the state
- *    folder after making any, and checks each as in step 3.
+ *    folder after making any, and checks each with `lstat`: it must be a folder, not a link, owned
+ *    by `uid` and writable by no group or others, so clearing `incoming/` or `staged/` at start
+ *    never reaches outside the state folder.
  *
  * The checks read only the mode bits, so a macOS access control list on the folder, such as one a
  * restore from a backup carried, is not inspected.

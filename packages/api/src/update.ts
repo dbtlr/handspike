@@ -102,7 +102,9 @@ export type UpdateBinary = z.infer<typeof updateBinarySchema>;
  * Whether a program is at `version` is decided by version, never by bytes. The Agent is at it only
  * when both the running Agent and its installed binary are; the CLI is at it when the installed CLI
  * is. When both are, the call is `current` whatever its `target` and binaries: the Agent reads and
- * discards the binary parts, up to the manifest's bound, without checking or writing them. Otherwise
+ * discards the binary parts, up to the manifest's bound, without checking their hash or writing them
+ * (a part longer than its declared size is still `malformed`, since the body cannot be read past
+ * it). Otherwise
  * a listed binary whose program is at `version` is checked and not staged, and one whose program is
  * not is staged. A binary the manifest omits is one the Hub holds to be at `version` already; the
  * Agent refuses with `not_at_version` when its program is not.

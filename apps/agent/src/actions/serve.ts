@@ -45,7 +45,8 @@ export class RunsAsRootError extends FatalError {
  * 7. Reads the credential store, so an unreadable store stops the start before the log is opened or
  *    anything is moved aside.
  * 8. Asks the installed Agent binary and the installed CLI for their versions, each within
- *    `versionQueryTimeoutMs`, killing one that passes it, and settles the update record with `settleAtStart`, which gives the
+ *    `versionQueryTimeoutMs`, killing one that passes it, and settles the update record with
+ *    `settleAtStart`, which gives the
  *    completed attempts every report names. When it completed one now, the Agent reports promptly
  *    (ADR-0041).
  * 9. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside

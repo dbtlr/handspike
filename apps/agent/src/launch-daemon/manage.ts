@@ -153,7 +153,9 @@ export type DaemonInstallRequest = {
  * `HANDSPIKE_AGENT_STATE` is `--unit-state`; else the installed job's, but only when that job runs
  * as the same account, since another account's folder is not this one's; else
  * `<home>/.local/state/handspike-agent` from the account's record. `HANDSPIKE_AGENT_LISTEN` is
- * `--unit-listen`; else the installed job's; else `defaultListen`. Both are always set.
+ * `--unit-listen`; else the installed job's; else `defaultListen`, and the chosen value is checked
+ * with `parseUnitListen` before anything is touched, so a pinned port 0 is refused too. Both are
+ * always set.
  */
 export function resolveDaemonValues(
   _run: DaemonRun,
