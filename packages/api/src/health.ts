@@ -1,15 +1,16 @@
 import { z } from 'zod';
 
-import { programs } from './version.js';
-
 // The health endpoint, served by the Hub and later by the Agent. A supervisor, the test rig, and
 // an operator with curl call it, and none of them sends the `Handspike-Version` header, so it sits
 // outside the version check, and outside the credential check once one exists. It reveals the
 // program and its version and nothing more: the 426 answer of ADR-0040 already reveals both.
 
+/** The programs that run as a service and answer health. */
+const services = z.enum(['hub', 'agent']);
+
 /** Answered with HTTP 200: the service is ready to serve its API. */
 export const healthyAnswerSchema = z.object({
-  program: z.enum(programs),
+  program: services,
   status: z.literal('ok'),
   version: z.string(),
 });
@@ -21,7 +22,7 @@ export const healthyAnswerSchema = z.object({
 export const unavailableAnswerSchema = z.object({
   /** One sentence naming what is wrong. */
   cause: z.string(),
-  program: z.enum(programs),
+  program: services,
   status: z.literal('unavailable'),
   version: z.string(),
 });

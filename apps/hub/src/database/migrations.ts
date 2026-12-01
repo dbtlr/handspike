@@ -1,48 +1,66 @@
-// The Hub database's migrations, in order. Each is applied once, in a transaction that also sets
-// SQLite's `user_version` to its number, so the database records the last migration applied and
-// applying them again changes nothing. A migration is never edited once released: a change to the
-// schema is a new migration with the next number.
+// The Hub database's migrations, in order. The runner reads SQLite's `user_version` and applies
+// every later migration inside one `BEGIN IMMEDIATE` transaction that also sets `user_version` to
+// each one's number, so a second Hub starting at the same moment waits rather than applying them
+// twice, and applying them again changes nothing. A migration is never edited once released: a
+// change to the schema is a new migration with the next number.
 
 export type Migration = {
-  /** One more than the migration before it, starting at 1. */
-  readonly number: number;
   /** What the migration does, in a few words. */
   readonly name: string;
+  /** Its position in `migrations`, counting from 1. A test holds the two together. */
+  readonly number: number;
   readonly sql: string;
 };
+
+// A time column holds an ISO 8601 instant in UTC with milliseconds, such as
+// 2026-11-30T23:55:34.434Z, the form `Date.prototype.toISOString` writes. One form makes text
+// order time order, and the CHECK refuses any other.
+const instant = (column: string): string =>
+  `${column} TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) = ${column})`;
 
 export const migrations: readonly Migration[] = [
   {
     name: 'Node state and the state-shift log',
     number: 1,
-    // Node state (ADR-0003): the current observed state of each Node, one row per Node, written
-    // over by each report. `state` is a JSON document in the form capture records.
+    // Node state (ADR-0003): the current observed state of each Node, one row per Node. `state`
+    // is a JSON object in the form capture records. `observed_at` is when the Agent observed it,
+    // so a report that arrives late never replaces a newer one.
     //
     // The state-shift log (ADR-0003): an append-only record of every change to each Node's state.
     // The Agent keeps its own log and replays it to the Hub, so the same entry can arrive more
     // than once. An entry is identified by the Node, the identity of the Agent's log, and the
-    // entry's sequence number in that log. The log's identity is fresh whenever an Agent starts a
-    // new log, such as after moving aside local state it cannot read (ADR-0040), because its
-    // sequence numbers then start again. Triggers refuse every update and delete.
-    //
-    // Times are ISO 8601 instants in UTC, such as 2026-11-30T23:55:34.434Z.
+    // entry's sequence number in that log. An Agent starts a new log identity whenever its
+    // sequence numbers start again, such as after moving aside local state it cannot read
+    // (ADR-0040). Triggers refuse every update, every delete, and every insert under a key
+    // already held, the last because `INSERT OR REPLACE` would otherwise delete the old row
+    // without firing the delete trigger.
     sql: `
       CREATE TABLE node_state (
         node TEXT PRIMARY KEY,
-        state TEXT NOT NULL CHECK (json_valid(state)),
-        reported_at TEXT NOT NULL
+        state TEXT NOT NULL CHECK (json_valid(state) AND json_type(state) = 'object'),
+        ${instant('observed_at')},
+        ${instant('recorded_at')}
       ) STRICT;
 
       CREATE TABLE state_shift (
         node TEXT NOT NULL,
         log TEXT NOT NULL,
-        sequence INTEGER NOT NULL CHECK (sequence >= 1),
-        occurred_at TEXT NOT NULL,
-        recorded_at TEXT NOT NULL,
+        sequence INTEGER NOT NULL CHECK (sequence BETWEEN 1 AND 9007199254740991),
+        ${instant('occurred_at')},
+        ${instant('recorded_at')},
         kind TEXT NOT NULL,
         payload TEXT NOT NULL CHECK (json_valid(payload)),
         PRIMARY KEY (node, log, sequence)
       ) STRICT;
+
+      CREATE TRIGGER state_shift_refuses_a_held_key BEFORE INSERT ON state_shift
+      WHEN EXISTS (
+        SELECT 1 FROM state_shift
+        WHERE node = NEW.node AND log = NEW.log AND sequence = NEW.sequence
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'the state-shift log is append-only');
+      END;
 
       CREATE TRIGGER state_shift_refuses_update BEFORE UPDATE ON state_shift
       BEGIN
