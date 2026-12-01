@@ -8,6 +8,7 @@ import {
   assertInstant,
   DatabaseNewerError,
   migrate,
+  optionalInstant,
   publishBackup,
   userVersion,
 } from './migrations.js';
@@ -211,4 +212,18 @@ test('assertInstant takes the toISOString form and refuses any other, an impossi
     expect(() => assertInstant('at', value), value).toThrow(RangeError);
   }
   expect(() => assertInstant('observedAt', 'x')).toThrow(/^observedAt must be an ISO 8601 instant/);
+});
+
+test('an optional instant column holds null or an instant, and refuses any other text', () => {
+  const database = new Database(':memory:', { strict: true });
+  try {
+    database.run(`CREATE TABLE t (${optionalInstant('at')}) STRICT`);
+    database.run('INSERT INTO t VALUES (NULL)');
+    database.run("INSERT INTO t VALUES ('2026-11-30T12:00:00.000Z')");
+    for (const bad of ['garbage', '2026-02-31T12:00:00.000Z', '2026-11-30T12:00:00Z', '']) {
+      expect(() => database.run('INSERT INTO t VALUES (?)', [bad]), bad).toThrow('CHECK');
+    }
+  } finally {
+    database.close();
+  }
 });

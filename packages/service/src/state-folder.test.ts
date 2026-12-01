@@ -31,3 +31,9 @@ test('with neither variable usable, it fails naming both and the option that nam
     /XDG_STATE_HOME and HOME.*Set one of them, or pass --state\./,
   );
 });
+
+test('with no option to name a folder instead, the failure asks only for one of the variables', () => {
+  expect(() => defaultStateFolder({}, { folder: 'handspike' })).toThrow(
+    /XDG_STATE_HOME and HOME are both unset or not absolute paths\. Set one of them\.$/,
+  );
+});

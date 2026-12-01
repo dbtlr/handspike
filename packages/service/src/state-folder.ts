@@ -4,15 +4,20 @@ import { EX_CONFIG, FatalError } from '@loomcli/core';
 
 /**
  * Neither `XDG_STATE_HOME` nor `HOME` names a folder to keep a program's state in. The message
- * names `option`, the command-line option that names the state's place instead, such as `--state`.
+ * names `option`, when there is one, the command-line option that names the state's place instead,
+ * such as `--state`.
  */
 export class NoStateFolderError extends FatalError {
   static override readonly code = 'no-state-folder';
   static override readonly exitCode = EX_CONFIG;
 
-  constructor(option: string) {
+  constructor(option: string | undefined) {
+    const instead =
+      option === undefined
+        ? ''
+        : `, or ${option.startsWith('-') ? `pass ${option}` : `set ${option} to the state folder`}`;
     super(
-      `No folder to keep state in: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them, or ${option.startsWith('-') ? `pass ${option}` : `set ${option} to the state folder`}.`,
+      `No folder to keep state in: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them${instead}.`,
     );
     this.name = 'NoStateFolderError';
   }
@@ -24,7 +29,7 @@ const usable = (value: string | undefined): value is string =>
 /**
  * The folder a program keeps its state in when none is given: `folder` under `XDG_STATE_HOME`,
  * else under `HOME/.local/state`. A variable that is unset, empty, or not an absolute path is
- * skipped. Throws `NoStateFolderError`, naming `option`, when neither is usable.
+ * skipped. Throws `NoStateFolderError`, naming `option` when given, when neither is usable.
  */
 export function defaultStateFolder(
   env: Readonly<Record<string, string | undefined>>,
@@ -34,8 +39,11 @@ export function defaultStateFolder(
   }: {
     /** The program's folder name, such as `handspike-hub`. */
     readonly folder: string;
-    /** The option that names the state's place instead, for the error, such as `--database`. */
-    readonly option: string;
+    /**
+     * The option that names the state's place instead, for the error, such as `--database`, or
+     * none when the place has no other name.
+     */
+    readonly option?: string;
   },
 ): string {
   const { HOME: home, XDG_STATE_HOME: state } = env;

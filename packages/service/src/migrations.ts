@@ -37,6 +37,10 @@ export type Migration = {
 export const instant = (column: string): string =>
   `${column} TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') IS ${column})`;
 
+/** A time column as `instant` makes it, that may also hold NULL, for a time not yet reached. */
+export const optionalInstant = (column: string): string =>
+  `${column} TEXT CHECK (${column} IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') IS ${column})`;
+
 /** The form an `instant` column holds, before the date itself is checked. */
 export const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 

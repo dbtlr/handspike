@@ -2,7 +2,7 @@
   "name": "@handspike/service",
   "version": "0.0.0",
   "private": true,
-  "description": "What the Hub and the Agent share as services: the listen address, the state folder, the health probe, and the database migration runner.",
+  "description": "What the Hub and the Agent share as services: the listen address, the state folder, the CLI's credential file, the health probe, and the database migration runner.",
   "type": "module",
   "exports": {
     "./*.js": "./src/*.ts"
@@ -13,7 +13,8 @@
   "dependencies": {
     "@handspike/api": "workspace:*",
     "@loomcli/core": "0.20.0",
-    "@loomcli/plugins": "0.20.0"
+    "@loomcli/plugins": "0.20.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "vite-plus": "catalog:"
