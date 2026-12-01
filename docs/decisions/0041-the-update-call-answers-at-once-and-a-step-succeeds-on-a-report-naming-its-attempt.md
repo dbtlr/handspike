@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0041 - The update call answers at once, and a step succeeds on a report naming its attempt"
-description: "The Agent's update call checks the version, the build target, the binaries, and the credential, stages what differs, and answers at once: accepted, already current, or refused with a reason. The Hub gives each attempt at a step a random attempt identity, which the call carries or a reinstall writes into the Agent's state. Once the Agent has completed the attempt, every report names it, and a step succeeds only on a report inside the Hub's bound that names its attempt and both programs at the Hub's version."
+description: "The Agent's update call checks the credential, the version, the build target, and the binaries, stages what differs, and answers at once: accepted, already current, or refused with a reason. The Hub gives each attempt at a step a random attempt identity, which the call carries or a reinstall writes into the Agent's state. Once the Agent has completed the attempt, every report names it, and a step succeeds only on a report inside the Hub's bound that names its attempt and both programs at the Hub's version, once the Hub has confirmed the Agent accepts its credential."
 status: proposed
 created: 2026-11-30
 modified: 2026-11-30
@@ -17,14 +17,20 @@ The call is the one contract every version of the Hub and the Agent shares, so i
 
 ## Decision
 
-**Each attempt at a step has an attempt identity.** The Hub picks a random attempt identity each time it starts an attempt at step 1 or step 2 of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md), and holds it until the attempt ends. The Agent keeps the attempt it is to complete, and the last attempt it completed, in its update record: a file in its state folder that every version reads, that no version moves aside, and whose form changes only by adding, like its credentials ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
+**Each attempt at a step has an attempt identity.** The Hub picks a random attempt identity each time it starts an attempt at step 1 or step 2 of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md), and holds it until the attempt ends. The Agent keeps them in its update record, a file in its state folder that every version reads and none moves aside. The record's shape is closed and never changes: `expected`, the attempt the Agent is to complete with its version, and `completed`, the identities of the eight attempts it completed most recently, newest first. Completing an attempt puts it first, and an attempt leaves the list only when later ones push it past the eighth place. A reader takes an `expected` it cannot read as absent, a `completed` it cannot read as an empty list, and a record it cannot read at all as absent, and writes it afresh; an unreadable record never stops the Agent. The record is written whole, as the credential store is, so a power loss leaves the old record or the new one.
 
-- In step 1, the update call carries the attempt identity, and the Agent records it with the set it stages.
-- In step 2, after placing the binaries and before starting the service, the Hub runs the newly installed Agent binary, as the managed account, to record the attempt identity. That command is at the Hub's own version, so it is not part of the frozen shape.
-- When an Agent starts, or puts a CLI alone in place, and finds an attempt recorded whose version it and the installed CLI are both at, it records that attempt as completed. An attempt whose version they are not at is discarded with its staged set, since a crash left it unplaced.
-- Every report names the last attempt the Agent completed.
+- In step 1, the update call carries the attempt identity, and the Agent records it as `expected` with the set it stages.
+- In step 2, after placing the binaries and before starting the service, the Hub runs the newly installed Agent binary, as the managed account, to record the attempt identity as `expected`. That command is at the Hub's own version, so it is not part of the frozen shape.
+- When an Agent starts, or puts a CLI alone in place, and finds an expected attempt whose version the Agent and the CLI are both at, it records that attempt as completed. An attempt whose version they are not at is discarded with its staged set, since a crash left it unplaced.
+- Once the Agent records an attempt as completed, it reports promptly, without waiting for its schedule. Every report names the whole `completed` list. The report flow is settled with the report protocol.
 
-**A step succeeds on a report naming its attempt.** The step succeeds when, inside its bound, the Hub receives a report naming the step's attempt identity and both the Agent and the CLI at the Hub's version. Every other report, whether late, naming another attempt or none, or naming another version, is recorded as the Node's state like any other report and does not make the step succeed.
+**What is at a version.** The Agent is at a version only when both the running Agent and its installed binary are; the CLI is at a version when the installed CLI is. Whether a program differs is decided by version, never by comparing bytes.
+
+**A step succeeds on a report naming its attempt, once the Hub's credential is accepted.** Step 1 or step 2 succeeds when, inside its bound, the Hub has a report whose completed attempts include the step's attempt identity and that names both the Agent and the CLI at the Hub's version, and the Hub has confirmed that the Agent accepts its credential on its calls, as [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) requires. A report shows the Agent reaches the Hub, not that the Agent accepts the Hub; how the Hub confirms that is settled with the authentication record. Every other report, whether late, naming other attempts or none, or naming another version, is recorded as the Node's state like any other report and does not make the step succeed.
+
+The report names a list rather than the last attempt alone because two attempts can complete out of order: a retry of step 1's call that arrives late, after step 2 has completed, completes too, and must not hide step 2's attempt.
+
+**Step 3 ends when an operator asks the Hub to try again.** Step 3 has no attempt, so no report names one. Once an operator has recovered the Node, they ask the Hub to try again, and the Hub runs step 1 with a new attempt. A Node the operator already brought to the version answers `current`, so the step succeeds on the next report, as any step 1 does.
 
 Every Agent process also picks a random instance identity at start and sends it with every report and every answer to the update call. It tells two processes apart for diagnostics, but no success rests on it. It does not order reports: a report delayed from the process that ran before a restart carries an identity that differs from the one that took the call, just as a report from the started process does. It cannot show that a CLI placed without a restart is in place, since the same process reports before and after. And a reinstall over SSH has no call, so no instance to compare against. An attempt identity is recorded only once the attempt has completed, so a report naming it was made after the step took effect.
 
@@ -32,21 +38,28 @@ Every Agent process also picks a random instance identity at start and sends it 
 
 | Outcome | HTTP status | Means |
 |---|---|---|
-| `accepted` | 202 | Every binary checked out, and those whose program is not at the version are staged. The answer repeats the attempt and the version and lists the staged binaries: at least one, each once. The Agent restarts exactly when the Agent's own binary is staged. |
-| `current` | 200 | The running Agent, the installed Agent binary, and the installed CLI are all at the version, and no other set is staged. The Agent records the attempt as completed at once, and the answer repeats the attempt and the version. |
-| `refused` | 422 | The call changed nothing. The answer gives a reason code and one sentence. |
+| `accepted` | 202 | Every binary checked out, and those whose program is not at the version are staged, superseding any set staged earlier and its attempt. The answer repeats the attempt and the version and lists the staged binaries: at least one, each once. The Agent restarts exactly when the Agent's own binary is staged. |
+| `current` | 200 | The Agent and the CLI are both at the version. The Agent discards any set staged earlier, records the attempt as completed at once, and reports promptly. The answer repeats the attempt and the version. |
+| `refused` | 422 | The call staged nothing. The answer gives a reason code and one sentence. |
 
-The Hub decides by the outcome, never by the HTTP status. An `accepted` or `current` answer whose attempt or version differs from the request's is no answer. Every answer names the instance that gave it. A missing or malformed `Handspike-Version` header is still answered 426 ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)), and a refused credential with the answer of the authentication record, neither in this shape.
+Only these three statuses carry an answer. The Hub reads the outcome from their body and decides by it, not by which of the three came. Any other status, a 5xx included, is no answer, whatever its body holds. An `accepted` or `current` answer whose attempt or version differs from the request's is no answer. Every answer names the instance that gave it. A missing or malformed `Handspike-Version` header is still answered 426 ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)), and a refused credential with the answer of the authentication record, neither in this shape.
 
-A `current` answer does not end the step. The step still succeeds only on the next report naming its attempt, which also shows the Agent accepts the Hub's credential on its calls, as [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) requires.
+After answering `accepted`, the Agent carries out the rest as [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) says: it lets the operation it is working on finish, ends the runs it holds, puts the staged binaries in place, and restarts; when only the CLI is staged, it puts the CLI in place, records the attempt completed, reports promptly, and neither restarts nor ends its runs.
 
-After answering `accepted`, the Agent carries out the rest as [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) says: it lets the operation it is working on finish, ends the runs it holds, puts the staged binaries in place, and restarts; when only the CLI is staged, it puts the CLI in place, records the attempt completed, and neither restarts nor ends its runs.
+**The Agent checks a call in a fixed order,** and the first check that fails gives the answer:
 
-**A new call replaces a staged set.** A call that arrives while a set is staged and not yet being placed discards that set, and its attempt identity supersedes the earlier one; the Agent then answers it as if nothing were staged. So `current` is never answered while a different set waits to be placed, and no set the Hub has stopped asking for is ever placed. A call that arrives while the Agent is putting a set in place or restarting is refused with `update_under_way`. The Hub calls again within the step's bound; that refusal does not fail the step.
+1. The `Handspike-Version` header, answered 426.
+2. The credential, answered as the authentication record says.
+3. The manifest, the body's first part: `malformed` when it is not there or does not parse.
+4. `version_mismatch`, when the manifest's version is not the version the header names.
+5. `update_under_way`, when the Agent is putting a set in place or restarting. The Hub calls again within the step's bound; that refusal does not fail the step.
+6. A set staged for a different version is now discarded with its attempt, because the Hub has moved on. This is the only change a call makes before it is accepted.
+7. `wrong_platform`, when the target is not the Agent's own.
+8. The binaries, as the body is read: `malformed` for a part out of place, `hash_mismatch`, `not_at_version`, and `staging_failed`.
 
-**What differs is decided by version.** A binary differs when its program is not at the call's version, never by comparing bytes. A listed binary whose program is already at the version is checked and not staged.
+A refused call stages nothing. The binaries it carries are written apart from any staged set, and become the staged set only when the call is accepted. A set staged earlier for the same version is never discarded by a refused call, and its attempt stays valid. A same-version call answered `accepted` or `current` supersedes it.
 
-**The request is a manifest and the binaries.** The call is `POST`, with a `multipart/form-data` body. The first part is named `manifest`: a text part with no filename, holding JSON in UTF-8. A receiver also accepts the manifest as a file part; a sender always sends text. Then comes one part per binary the manifest lists, named `agent` or `cli` for its program, with a filename. The manifest holds:
+**The request is a manifest and the binaries.** The call is `POST`, with a `multipart/form-data` body. The first part is named `manifest`: a text part with no filename, holding JSON in UTF-8. A receiver also accepts the manifest as a file part; a sender always sends text. Then comes one part per binary the manifest lists, named `agent` or `cli` for its program, with a filename. A receiver ignores a binary part's `Content-Type`. The manifest holds:
 
 | Field | Holds |
 |---|---|
@@ -57,23 +70,25 @@ After answering `accepted`, the Agent carries out the rest as [ADR-0040](0040-th
 
 The Agent's own build target is fixed when it is built, as the platform part of its release asset's name. The Agent refuses the call with:
 
-- `malformed`, for a part with another name, a missing or repeated part, a binary part the manifest does not list or a listed binary with no part, a manifest that does not parse, or an unknown manifest field;
+- `malformed`, when the first part is not the manifest, for a part with another name, a missing or repeated part, a binary part without a filename, a binary part the manifest does not list or a listed binary with no part, a manifest that does not parse, an unknown manifest field, or a manifest or framing past its limit;
 - `version_mismatch`, when the manifest's version is not the version the `Handspike-Version` header names;
+- `update_under_way`, as above;
 - `wrong_platform`, when the target is not the Agent's own, whether or not the Agent knows the target's name, or when the Agent was not built for a release target;
 - `hash_mismatch`, when a binary does not match its size or hash;
 - `not_at_version`, as below;
-- `staging_failed`, when it cannot stage a binary;
-- `update_under_way`, as above.
+- `staging_failed`, when it cannot stage a binary, such as on a full disk.
+
+**The manifest bounds the body.** The Agent reads the body as it arrives and writes each binary to disk as its bytes come, never holding the body whole. It reads at most 64 KiB for the manifest, each binary's declared size for its part, and 64 KiB for the framing, the boundaries and every part's headers together. So the body is at most the declared sizes and 128 KiB. A binary part longer than its size is `hash_mismatch`; a manifest or framing past its limit is `malformed`. The Agent sets no other cap, so a binary of any size is staged while the disk has room.
 
 The caller's credential travels in a header, not in the body, so the authentication record can settle its form, and how an Agent keeps accepting the form an earlier Hub presents, without touching this shape.
 
-**A binary already at the version may be left out.** The manifest may omit the Agent or the CLI when the Hub holds it to be at the version already. The Agent then checks that its installed copy is at that version, and refuses the call with `not_at_version` when it is not. The Hub then makes one more call within the same step and bound, with the same attempt identity, carrying every binary.
+**A binary already at the version may be left out.** The manifest may omit the Agent or the CLI when the Hub holds it to be at the version already. A carried Agent binary is staged whenever the Agent is not at the version, and an omitted one is refused with `not_at_version` whenever the Agent is not at the version; the same holds for the CLI. A listed binary whose program is already at the version is checked and not staged. After `not_at_version`, the Hub makes one more call within the same step and bound, with the same attempt identity, carrying every binary.
 
-**Anything else is no answer.** A lost connection, a timeout, a 5xx, a 404 from an Agent built before the call existed, and a body that does not parse as an answer are all no answer. The Hub may call again within the bound with the same attempt identity, and a report naming that attempt still makes the step succeed. When the bound passes without one, the step fails.
+**Anything else is no answer.** A lost connection, a timeout, a status other than 200, 202, or 422, a 404 from an Agent built before the call existed, and a body that does not parse as an answer are all no answer. The Hub may call again within the bound with the same attempt identity, and a report naming that attempt still makes the step succeed. When the bound passes without one, the step fails.
 
-**The bound lives on the Hub.** Each of the first two steps has a bound: a duration in the Hub's settings, with a default, measured on the Hub's monotonic clock from the moment the Hub starts the attempt. The bound covers the whole step: the calls, the operation the Agent lets finish, placing and restarting, and the first report after. The Agent never learns the bound and never acts on it. When the bound passes without a report naming the attempt, the step has failed, and the Hub moves to the next step.
+**The bound lives on the Hub.** Each of the first two steps has a bound: a duration in the Hub's settings, with a default, measured on the Hub's monotonic clock from the moment the Hub starts the attempt. The bound covers the whole step: the calls, the operation the Agent lets finish, placing and restarting, and the prompt report the Agent makes once it records the attempt as completed. The Agent never learns the bound and never acts on it. When the bound passes without a report naming the attempt, the step has failed, and the Hub moves to the next step.
 
-**The shape never changes.** The method, the path, the encoding, the part names, the manifest's fields, and the three answers are fixed from the first version that serves the call. No field is ever added to the request, so the Agent rejects any key it does not know. A reader of an answer ignores a field it does not know and takes any string as a refusal's reason, so an Agent may give a new reason code without changing the shape.
+**The shape never changes.** The method, the path, the encoding, the part names, the manifest's fields, the limits on the manifest and the framing, the statuses that carry an answer, and the three answers are fixed from the first version that serves the call, and so is the update record's shape. No field is ever added to the request, so the Agent rejects any key it does not know. A reader of an answer ignores a field it does not know and takes any string as a refusal's reason, so an Agent may give a new reason code without changing the shape.
 
 ## Considered options
 
@@ -81,18 +96,23 @@ The caller's credential travels in a header, not in the body, so the authenticat
 - **Answering after the restart.** The process that received the call does not survive it, so the answer would have to come from a process that never saw the request, over a connection held open across a restart.
 - **The Hub polling health for the new version.** Health sits outside the credential check, so a health answer cannot show that the Agent accepts the Hub's credential, and a stale process could answer between placing and restarting.
 - **Telling processes apart by a start time or a process ID.** A clock can step back, and a process ID is reused.
-- **Ending the step on a `current` answer.** It is quicker, but it would succeed without a report, so without showing that the Agent accepts the Hub's credential on its calls.
+- **Ending the step on a `current` answer.** It is quicker, but it would succeed without a report that the Agent reaches the Hub, and without the Hub confirming that the Agent accepts its credential.
 - **Telling the Agent the bound.** The Agent could give up on its own, but the Hub moves to the next step on its own clock anyway, and two clocks deciding one step can disagree.
 - **Naming the platform by operating system and architecture.** Two fields cannot name a musl or a baseline build, and a frozen manifest cannot gain a third.
 - **A JSON body with the binaries in base64.** Each binary grows by a third, and the whole body must be read before the manifest can be checked.
 - **A manifest naming where the Agent fetches the binaries from the Hub.** The Agent would call the Hub inside the call, and the fetch path would be a second shape that never changes.
+- **Naming only the last attempt completed in a report.** A late retry of step 1 that completes after step 2 would replace step 2's attempt, and step 2 would fail at its bound although it took effect.
+- **An update record that grows by adding keys, like the credential store.** A record whose entries are replaced whole, and whose values a later version could extend, would leave an earlier Agent unable to read what a later one wrote. A closed shape, read leniently, cannot wedge an Agent; losing it costs a step that is tried again.
+- **A fixed cap on the body.** Any cap below the binaries' size fails every step 1 for an Agent in the field once the binaries outgrow it, and the Agent's shape can never change to raise it.
 - **Requiring both binaries on every call.** A call to bring only the CLI back would carry the Agent's binary for nothing, and a Hub that already knows the Agent is at its version has no reason to send it.
 
 ## Consequences
 
-- Every report names the last attempt the Agent completed and the instance that sent it. The report's schema is settled with the report protocol.
-- The Hub holds the attempt identity of each step under way, and the Agent holds the attempt it is to complete in a file every version reads.
-- The Agent needs room to stage both binaries beside the installed ones while an update is under way.
+- Every report names the attempts the Agent completed most recently and the instance that sent it, and the Agent reports promptly once it completes an attempt. The report's schema and flow are settled with the report protocol.
+- The Hub holds the attempt identity of each step under way, and the Agent holds the attempt it is to complete in a file every version reads, whose shape never changes.
+- How the Hub confirms after a step that the Agent accepts its credential is settled with the authentication record, and a step cannot succeed until it is.
+- The Agent needs room to stage both binaries beside the installed ones while an update is under way, and room for a second set while a same-version call is read beside a set already staged.
+- Bun's `Request.formData()` holds the whole body in memory, so the Agent parses the multipart body as a stream itself.
 - A Hub whose records say a binary is current, when it is not, learns so from `not_at_version` and sends it within the same step.
 - A step's bound must outlast the longest operation an Agent lets finish, or step 2 stops that operation; the default is chosen with the Hub's steps.
 - Where the Agent finds its installed CLI, and how it reads that CLI's version, is settled with the update call's implementation.

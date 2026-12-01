@@ -69,6 +69,11 @@ export function isSemanticVersion(text: string): boolean {
   );
 }
 
+/** A semantic version without build metadata, as `isSemanticVersion` accepts one. */
+export const semanticVersionSchema = z
+  .string()
+  .refine(isSemanticVersion, 'Not a semantic version without build metadata.');
+
 function isProgram(text: string): text is Program {
   return (programs as readonly string[]).includes(text);
 }

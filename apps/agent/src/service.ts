@@ -1,3 +1,4 @@
+import { EX_CONFIG, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
@@ -12,10 +13,17 @@ import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plug
 /** The unit's reverse-DNS name, on both platforms and for the LaunchDaemon. */
 export const serviceLabel = 'dev.handspike.agent';
 
-/** The file a Loom unit writes the Agent's console output to, relative to the account's home. */
-export const serviceOutput = '.local/state/handspike-agent/agent.log';
+/**
+ * The file a Loom unit writes the Agent's console output to, relative to the account's home. It
+ * sits beside the default state folder, never inside it: Loom makes the output's folder with the
+ * default mode, and the state folder must be the Agent's own, made at mode 0700.
+ */
+export const serviceOutput = '.local/state/handspike-agent.log';
 
-/** The variables an installed unit pins for `serve`. No other variable passes from the installer. */
+/**
+ * The variables an installed unit pins for `serve`, both always written. No other variable passes
+ * from the installer.
+ */
 export const unitVariables = ['HANDSPIKE_AGENT_STATE', 'HANDSPIKE_AGENT_LISTEN'] as const;
 
 export type UnitVariable = (typeof unitVariables)[number];
@@ -24,15 +32,31 @@ export type UnitVariable = (typeof unitVariables)[number];
 export type UnitKind = 'launchd' | 'systemd';
 
 /**
+ * A unit file is installed but cannot be read, or does not set both `unitVariables`, so the values
+ * it pins are unknown. The install changes nothing, rather than reset the pinned state folder.
+ */
+export class InstalledUnitUnreadableError extends FatalError {
+  static override readonly code = 'installed-unit-unreadable';
+  static override readonly exitCode = EX_CONFIG;
+
+  constructor(path: string) {
+    super(
+      `The Agent's installed unit ${path} cannot be read, or does not set HANDSPIKE_AGENT_STATE and HANDSPIKE_AGENT_LISTEN. Fix or remove the file, then install again; pass the state folder explicitly if the Agent already keeps state.`,
+    );
+    this.name = 'InstalledUnitUnreadableError';
+  }
+}
+
+/**
  * The values of `unitVariables` an installed unit file sets, read from its text: the `Environment=`
  * lines Loom writes in a systemd unit, unquoted as Loom quotes them, or the `EnvironmentVariables`
- * dictionary of a launchd property list. A variable the unit does not set is absent. Text this
- * function cannot read gives no values, never an error.
+ * dictionary of a launchd property list. Gives `undefined` for text it cannot read or that does not
+ * set both; a caller installing over the file then throws `InstalledUnitUnreadableError`.
  */
 export function installedUnitVariables(
   _text: string,
   _kind: UnitKind,
-): Partial<Record<UnitVariable, string>> {
+): Readonly<Record<UnitVariable, string>> | undefined {
   throw new Error('not implemented');
 }
 
@@ -47,14 +71,19 @@ export function loomUnitPath(_host: Pick<Host, 'env' | 'home' | 'platform'>): st
 }
 
 /**
- * The unit's environment, each key once, pinned so a reinstall never leaves the state behind:
+ * The unit's environment, each key once, pinned so a reinstall never leaves the state behind. Loom
+ * calls it while it renders the unit, before it writes or loads anything, so every throw below
+ * leaves the installed unit as it was.
  *
+ * - The installed unit, when its file exists, is read with `installedUnitVariables`; a file it
+ *   cannot read throws `InstalledUnitUnreadableError`, naming the file.
  * - `HANDSPIKE_AGENT_STATE`: always set, as an absolute path. The installer's own value, made
  *   absolute from its working folder; else the value the installed unit already holds; else
  *   `defaultStateFolder(host.env)`. The installer is the managed account, so its environment names
- *   that account's folders.
- * - `HANDSPIKE_AGENT_LISTEN`: the installer's value; else the installed unit's; else unset, so
- *   `serve` uses its default.
+ *   that account's folders, and the installed unit is that account's own.
+ * - `HANDSPIKE_AGENT_LISTEN`: always set. The installer's value, checked with `parseListen`, which
+ *   throws for a bad address; else the installed unit's; else `defaultListen`. Writing the default
+ *   keeps the systemd manager's environment from deciding, and lets status ask where `serve` listens.
  * - On macOS, `HOME` from the installer's home, since launchd's agent may start without it. On
  *   Linux, none: the systemd user manager sets `HOME`, `USER`, and `LOGNAME` from the account's
  *   record for every user unit.
@@ -69,7 +98,8 @@ export function serviceEnvironment(_host: Host): Record<string, string> {
  * The rows `service status` adds under a Loom unit:
  *
  * - `health`: the running Agent's health, asked at the `HANDSPIKE_AGENT_LISTEN` the installed unit
- *   at `state.unit` sets, else at `defaultListen`, never at the status caller's environment. It says
+ *   at `state.unit` sets, never at the status caller's environment, and `unknown` with the reason
+ *   when the unit cannot be read. It says
  *   so when a program other than the Agent answers there. The Hub's `probeHealth` moves to the
  *   shared service package, taking the program it expects and the address to ask.
  * - `lingering`: on Linux, `on` or `off` from `loginctl show-user <uid> --property=Linger`, or

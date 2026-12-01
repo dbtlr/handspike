@@ -18,12 +18,12 @@ const options = {
   },
   'unit-listen': {
     description:
-      'The address the installed LaunchDaemon listens on, for service install as root on macOS. Defaults to the address the installed daemon names, else the Agent default.',
+      'The address the installed LaunchDaemon listens on, as host:port, for service install as root on macOS. Defaults to the address the installed daemon names, else the Agent default.',
     type: 'string',
   },
   'unit-state': {
     description:
-      'The state folder the installed LaunchDaemon uses, for service install as root on macOS. Defaults to the folder the installed daemon names, else handspike-agent under the account .local/state.',
+      'The state folder the installed LaunchDaemon uses, an absolute path, for service install as root on macOS. Defaults to the folder the installed daemon names when it runs as the same account, else handspike-agent under the account .local/state.',
     type: 'string',
   },
 } satisfies PluginOptions;
@@ -34,9 +34,8 @@ const options = {
  * Linux it runs `ensureLingering` after Loom's `install` succeeds.
  *
  * On macOS the daemon's pinned values resolve as Loom's units' do (see `serviceEnvironment`), from
- * the flags instead of the installer's environment: `HANDSPIKE_AGENT_STATE` is `--unit-state`,
- * else the installed daemon's value, else `<home>/.local/state/handspike-agent` from the account's
- * record; `HANDSPIKE_AGENT_LISTEN` is `--unit-listen`, else the installed daemon's, else unset.
+ * the flags instead of the installer's environment, and are checked before the job is touched (see
+ * `resolveDaemonValues`).
  */
 export function launchDaemon(): Plugin<typeof options> {
   return plugin('@handspike/agent/launch-daemon', {

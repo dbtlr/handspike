@@ -59,10 +59,14 @@ export type LogOrigin =
       readonly found: number;
     }
   | {
-      /** SQLite found the log is not a database, or is corrupt. */
+      /** The log is not a database, is corrupt, or holds no log identity. */
       readonly kind: 'moved-aside-unreadable';
       readonly movedAside: string;
-      /** SQLite's error code, such as `SQLITE_NOTADB` or `SQLITE_CORRUPT_INDEX`. */
+      /**
+       * Why: SQLite's primary result code, `SQLITE_NOTADB` or `SQLITE_CORRUPT`, or `no-log-identity`
+       * for a log with no identity row. Bun gives only the primary code, never an extended one such
+       * as `SQLITE_CORRUPT_INDEX`.
+       */
       readonly cause: string;
     };
 
@@ -100,10 +104,10 @@ export type LocalLog = {
 };
 
 /**
- * Whether a SQLite error is corruption: its primary result code, the low eight bits of its extended
- * code (`errno & 0xff` on Bun's `SQLiteError`), is `SQLITE_CORRUPT` (11) or `SQLITE_NOTADB` (26), so
- * every extended form, such as `SQLITE_CORRUPT_INDEX`, counts. Any other error is not, and moves
- * nothing.
+ * Whether a SQLite error is corruption: its primary result code, the low eight bits of `errno` on
+ * Bun's `SQLiteError`, is `SQLITE_CORRUPT` (11) or `SQLITE_NOTADB` (26). Bun reports the primary
+ * code alone, but masking keeps an extended code, should one arrive, in its class. Any other error
+ * is not, and moves nothing.
  */
 export function isCorruption(_error: unknown): boolean {
   throw new Error('not implemented');
@@ -114,6 +118,8 @@ export type OpenLocalLogOptions = {
   readonly paths: AgentStatePaths;
   /** The instant of the open, in `toISOString` form, for a new log's `createdAt`. */
   readonly now: string;
+  /** The platform, which picks how `syncFolder` flushes. */
+  readonly platform: NodeJS.Platform;
 };
 
 /**
@@ -121,6 +127,8 @@ export type OpenLocalLogOptions = {
  * this version cannot read is moved aside and a new one created, with a new random log identity,
  * crash-safely: at every instant, either the old `log/` is whole and in place, or the moved copy is
  * whole in `moved-aside/` and a complete new log naming it waits in `log.next/` or is in place.
+ * Every `fsync` below is `syncFolder` from `./durable.ts`, so on macOS each flushes the drive's
+ * cache.
  *
  * Recovery first, from what a crash may have left:
  *
@@ -133,33 +141,52 @@ export type OpenLocalLogOptions = {
  * Then the live log:
  *
  * - No `log/`: build a new log with origin `first-start`, as below.
- * - `log/` holds a `corrupt` marker (see below), or opening or reading its `user_version` fails with
- *   an error `isCorruption` accepts: move it aside with origin `moved-aside-unreadable`, its `cause`
- *   the marker's or the error's code.
+ * - `log/` holds a `corrupt` marker (see below): move it aside with origin
+ *   `moved-aside-unreadable`, its `cause` the marker's code.
+ * - Otherwise set the `-wal`, `-shm`, and `-journal` files that exist to mode 0600, as the Hub's
+ *   `openDatabase` does, open `agent.db` without creating it, and read `user_version`. A missing
+ *   `agent.db` counts as `user_version` 0.
  * - `user_version` above `latestMigration`: run `PRAGMA wal_checkpoint(TRUNCATE)` on it, so the
  *   moved copy is one file, close it, and move it aside with origin `moved-aside-newer`. A
  *   checkpoint that fails leaves the `-wal` file to move with the database, in the same folder.
- * - Any other failure, such as a permission refused, a lock held past the busy timeout, or a full
- *   disk, throws and moves nothing, since the log may be whole.
- * - Otherwise: set the `-wal`, `-shm`, and `-journal` files that exist to mode 0600, as the Hub's
- *   `openDatabase` does, migrate, and open.
+ * - `user_version` 0, or no `log_identity` row: move it aside with origin `moved-aside-unreadable`
+ *   and cause `no-log-identity`. A log this Agent builds gets its identity in the transaction that
+ *   applies its first migration, so a log without one, such as an empty or missing `agent.db` in
+ *   `log/`, was never finished.
+ * - Otherwise run `PRAGMA quick_check`, read the identity row, and migrate. A `quick_check` that
+ *   answers anything but `ok` moves the log aside with cause `SQLITE_CORRUPT`. Reading the identity
+ *   alone misses damage in the entries' pages, which `quick_check` finds; its cost grows with the
+ *   log, which the report protocol keeps short by pruning what the Hub has recorded.
+ *
+ * An error `isCorruption` accepts, at any point from opening `log/agent.db` until this function
+ * returns, moves the log aside with origin `moved-aside-unreadable`, its `cause` the error's code.
+ * Any other failure, such as a permission refused, a lock held past the busy timeout, or a full
+ * disk, throws and moves nothing, since the log may be whole.
  *
  * Moving aside and building a new log, in this order, each rename followed by an `fsync` of the
  * folder it changed:
  *
- * 1. Name the destination by an exclusive `mkdir` of `moved-aside/<instant>` with mode 0700, the
- *    instant in `toISOString` form with `:` replaced by `-`, adding `-2`, `-3`, and on while the name
- *    is taken. The clock only names the folder; nothing relies on it moving forward.
+ * 1. Close every connection to the old log. Name the destination by an exclusive `mkdir` of
+ *    `moved-aside/<instant>` with mode 0700, the instant in `toISOString` form with `:` replaced by
+ *    `-`, adding `-2`, `-3`, and on while the name is taken, and `fsync` `moved-aside/`. The clock
+ *    only names the folder; nothing relies on it moving forward.
  * 2. Build the new log in `log.next/` (mode 0700): create `agent.db`, apply every migration, and
- *    insert its `log_identity` row with the origin naming that folder, all committed before step 3.
+ *    insert its `log_identity` row with the origin naming that folder, in one transaction. Close
+ *    that connection, so its `-wal` and `-shm` files are checkpointed and gone and none follows a
+ *    rename. Then `fsync` `log.next/` and the state folder, so the new log and its folder's name
+ *    are on the disk before the old log moves.
  * 3. Rename `log/` onto the empty destination folder, moving the database and every sidecar at once.
- * 4. Rename `log.next/` to `log/`.
+ *    The rename changes two folders, so `fsync` both `moved-aside/` and the state folder.
+ * 4. Rename `log.next/` to `log/` and `fsync` the state folder.
+ * 5. Open the log afresh at `log/agent.db`.
  *
- * A first start runs steps 2 and 4 alone. The credential store and the update record are never
+ * A first start runs steps 2, 4, and 5 alone. The credential store and the update record are never
  * moved: only `log/` is.
  *
- * After open, corruption found by `append` or `readSince` writes a `corrupt` marker file into
- * `log/`, holding the error's code, and makes `readiness` answer; the next start moves the log aside.
+ * After open, corruption found by `append` or `readSince` marks the log corrupt in memory, so
+ * `readiness` answers, and writes a `corrupt` marker file into `log/` holding the error's code. The
+ * marker is a fast path for the next start; the guarantee is the start's own check above, which
+ * finds the same damage when the marker could not be written.
  */
 export function openLocalLog(_options: OpenLocalLogOptions): LocalLog {
   throw new Error('not implemented');

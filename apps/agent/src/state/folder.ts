@@ -14,10 +14,10 @@ import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 // Beside them sit the lock file `agent.lock`, held for the life of the process, and `staged/`, the
 // binaries an accepted update call staged.
 //
-// Only the Agent's account may enter the folder. A folder the Agent makes is mode 0700 and each
-// file in it mode 0600, and the Agent refuses a folder another account owns or that the group or
-// others may write to. The Agent makes its own folder at start, as its own account; no installer,
-// root least of all, creates anything in it.
+// Only the Agent's account may enter the folder, and no other account may replace it or any folder
+// above it. The folder is mode 0700 and each file in it mode 0600. The Agent makes its own folder
+// at start, as its own account; no installer, root least of all, creates anything in it, and no
+// service writes its console output into it.
 
 /** Neither `XDG_STATE_HOME` nor `HOME` names a folder to keep the Agent's state in. */
 export class NoStateFolderError extends FatalError {
@@ -33,8 +33,8 @@ export class NoStateFolderError extends FatalError {
 }
 
 /**
- * The state folder, or a file the Agent keeps in it, is owned by another account, is not a folder,
- * or may be written by the group or others. The Agent changes nothing and does not start.
+ * The state folder, a folder above it, or a file the Agent keeps in it fails `prepareStateFolder`'s
+ * checks. The Agent changes nothing and does not start.
  */
 export class UnsafeStateFolderError extends FatalError {
   static override readonly code = 'unsafe-state-folder';
@@ -116,10 +116,18 @@ export function defaultStateFolder(_env: Readonly<Record<string, string | undefi
 }
 
 /**
- * Makes the state folder with mode 0700 when it is missing, its parents included, and checks it:
- * throws `UnsafeStateFolderError`, changing nothing, when it is not a folder (a link to one
- * included, checked with `lstat`), is owned by another account than `uid`, or may be written by the
- * group or others. Makes `moved-aside/` and `staged/` inside it the same way.
+ * Makes and checks the state folder, throwing `UnsafeStateFolderError` at the first check that fails:
+ *
+ * 1. The folders above it. Resolves the deepest one that exists with `realpath`, and checks it and
+ *    every folder above it up to `/`: each must be owned by root or by `uid`, and writable by no
+ *    group or others, unless it is owned by root and has the sticky bit, as `/tmp` does. Otherwise
+ *    another account could rename the state folder away and put its own in its place, out from
+ *    under the lock. These checks change nothing.
+ * 2. Makes the missing folders down to the state folder, each with mode 0700.
+ * 3. The state folder, by `lstat`: it must be a folder, not a link to one, owned by `uid`, and
+ *    writable by no group or others. A folder that passes is set to mode 0700, so one another tool
+ *    made at 0755 is closed to other accounts.
+ * 4. Makes `moved-aside/` and `staged/` inside it, mode 0700, and checks each as in step 3.
  */
 export function prepareStateFolder(_paths: AgentStatePaths, _uid: number): void {
   throw new Error('not implemented');
@@ -133,19 +141,25 @@ export type StateLock = { readonly release: () => void };
  * when another process holds it. The Agent takes it after `prepareStateFolder` and before it reads
  * any other file in the folder, and holds it for the life of the process.
  *
- * The lock is SQLite's: `agent.lock` is a SQLite database opened with `PRAGMA locking_mode =
- * EXCLUSIVE` and `busy_timeout = 0`, and one write takes the exclusive lock, which SQLite then holds
- * until the connection closes. SQLite's locks are the operating system's advisory file locks, so
- * the kernel releases one when its process dies, however it dies. Nothing else in the process opens
- * the file. Bun has no `flock`, and this needs no foreign-function call.
+ * The lock is SQLite's: `agent.lock` is a SQLite database opened with `PRAGMA busy_timeout = 0` and
+ * `PRAGMA locking_mode = EXCLUSIVE`, then `BEGIN EXCLUSIVE; COMMIT`, which takes the exclusive lock
+ * whether the file is new or already a database, and SQLite holds it until the connection closes.
+ * A write that changes nothing, such as `BEGIN; COMMIT`, takes no lock. SQLite's locks are the
+ * operating system's advisory file locks, so the kernel releases one when its process dies,
+ * however it dies. Nothing else in the process opens the file. Bun has no `flock`.
+ *
+ * The connection stays reachable for the life of the process: the module keeps it in a
+ * module-level reference until `release`, so garbage collection never closes it and drops the
+ * lock. Its test takes the lock on a lock file a previous run left, and checks that a second
+ * process is refused.
  */
 export function lockStateFolder(_paths: AgentStatePaths): StateLock {
   throw new Error('not implemented');
 }
 
 /**
- * Removes the temporary files a crash may leave beside the add-only files, `<name>.tmp-<random>`,
- * under the lock and before either file is read. A leftover `log.next/` is not this function's:
+ * Removes the temporary files a crash may leave beside the credential store and the update record,
+ * `<name>.tmp-<random>`, under the lock and before either file is read. A leftover `log.next/` is not this function's:
  * `openLocalLog` either finishes the swap it belongs to or removes it.
  */
 export function removeLeftovers(_paths: AgentStatePaths): void {

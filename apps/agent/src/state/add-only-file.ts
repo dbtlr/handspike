@@ -1,8 +1,8 @@
 import { EX_CONFIG, FatalError } from '@loomcli/core';
 
-// The form of the Agent's add-only files: the credential store and the update record. Every version
-// of the Agent reads them, and none ever moves them aside (ADR-0040), so their form changes only by
-// adding:
+// The form of the Agent's add-only files: the credential store, and the statuses the Agent has not
+// yet delivered once runs are built. Every version of the Agent reads them, and none ever moves
+// them aside (ADR-0040), so their form changes only by adding:
 //
 // - A file is one JSON object, written as UTF-8. An empty file's content is `{}`.
 // - Every key, at every depth, matches `keyGrammar`. A key outside it makes the file unreadable; it
@@ -13,7 +13,10 @@ import { EX_CONFIG, FatalError } from '@loomcli/core';
 //   read it. So an Agent put back to an earlier version, which rewrites the file, still hands a
 //   later version's keys back when the Hub brings the Agent forward again.
 //
-// A write is crash-safe: a power loss leaves the old file or the new one, never half of one.
+// A write goes through `writeFileDurably` (`./durable.ts`), so a power loss leaves the old file or
+// the new one, never half of one, on macOS too.
+//
+// The update record is not an add-only file: its shape is closed and frozen (`./update-record.ts`).
 
 /** The grammar of every key in an add-only file. */
 export const keyGrammar = /^[a-z][a-z0-9_]*$/u;
@@ -55,19 +58,14 @@ export function readAddOnlyFile(_path: string, _remedy: string): AddOnlyObject {
 }
 
 /**
- * Writes `value` to `path` whole:
- *
- * 1. Opens a new temporary file beside it, `<name>.tmp-<random>`, with `O_CREAT | O_EXCL` and mode
- *    0600, so it never opens a file or link already there.
- * 2. Writes the JSON and `fsync`s the file.
- * 3. Renames it over `path`.
- * 4. `fsync`s the folder, so the rename itself survives a power loss.
- *
- * Throws `TypeError` for a key outside `keyGrammar` or a value JSON cannot carry exactly, writing
- * nothing. A caller changes a file by reading it, changing the keys it owns, and writing the result.
- * The writes are synchronous, so two writes in one process never interleave; the state folder's
- * lock keeps every other process out.
+ * Writes `value` to `path` whole with `writeFileDurably`. Throws `TypeError` for a key outside
+ * `keyGrammar` or a value JSON cannot carry exactly, writing nothing. A caller changes a file by
+ * reading it, changing the keys it owns, and writing the result.
  */
-export function writeAddOnlyFile(_path: string, _value: AddOnlyObject): void {
+export function writeAddOnlyFile(
+  _path: string,
+  _value: AddOnlyObject,
+  _platform: NodeJS.Platform,
+): void {
   throw new Error('not implemented');
 }

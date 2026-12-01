@@ -22,7 +22,10 @@ export type RouteFacts = {
   readonly root: boolean;
   /** Whether the LaunchDaemon's file is in `/Library/LaunchDaemons`. */
   readonly daemonInstalled: boolean;
-  /** Whether the running account's login-session agent from Loom's plugin is installed. */
+  /**
+   * Whether the running account's login-session agent from Loom's plugin is installed: its file in
+   * the caller's own home. Read only for a caller other than root; root reads nothing in a home.
+   */
   readonly guiAgentInstalled: boolean;
 };
 

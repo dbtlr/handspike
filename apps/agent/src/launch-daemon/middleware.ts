@@ -11,7 +11,9 @@ import type { launchDaemon } from './plugin.js';
  *   and does not continue the chain; for `status` it sends the same result Loom's status sends, with
  *   the daemon's file as the unit and `daemonDetails` as the rows. For `loom-fallback` it warns,
  *   then continues. For `needs-root` and `root-without-daemon` it throws.
- * - Linux: continues the chain, and after Loom's `install` succeeds runs `ensureLingering`.
+ * - Linux: `install` as root, user ID 0, throws `RunsAsRootError`, the error `serve` gives, before
+ *   Loom acts, since the unit would run the Agent as root. Otherwise it continues the chain, and
+ *   after Loom's `install` succeeds runs `ensureLingering`.
  */
 const middleware: Middleware<typeof launchDaemon> = async ({
   command,
@@ -19,7 +21,11 @@ const middleware: Middleware<typeof launchDaemon> = async ({
   next: continueChain,
   request,
 }) => {
-  if (request !== null && command.path[0] === 'service' && host.platform === 'darwin') {
+  if (
+    request !== null &&
+    command.path[0] === 'service' &&
+    (host.platform === 'darwin' || host.platform === 'linux')
+  ) {
     throw new Error('not implemented');
   }
   await continueChain();

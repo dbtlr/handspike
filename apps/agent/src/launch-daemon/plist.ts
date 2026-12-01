@@ -27,6 +27,14 @@ export function daemonPath(label: string): string {
   return join(launchDaemonsFolder, `${label}.plist`);
 }
 
+/**
+ * The start of the name of a temporary file the install writes the job's file through, in
+ * `launchDaemonsFolder`. It does not end in `.plist`, so launchd never loads a leftover.
+ */
+export function daemonTemporaryPrefix(label: string): string {
+  return `${label}.plist.tmp-`;
+}
+
 /** The daemon's console output file for one account. */
 export function daemonLogPath(account: string): string {
   return join(daemonLogFolder, `${account}.log`);
@@ -44,7 +52,7 @@ export type DaemonValues = {
   readonly home: string;
   /**
    * The variables the job sets, each name once: `HOME`, `USER`, and `LOGNAME` from the account's
-   * record, `HANDSPIKE_AGENT_STATE` as an absolute path, and `HANDSPIKE_AGENT_LISTEN` when pinned.
+   * record, `HANDSPIKE_AGENT_STATE` as an absolute path, and `HANDSPIKE_AGENT_LISTEN`, both always.
    * They never hold a secret, since the file is readable by every account.
    */
   readonly environment: readonly (readonly [name: string, value: string])[];

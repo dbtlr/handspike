@@ -36,11 +36,12 @@ export const migrations: readonly Migration[] = [
     // `log_identity` holds exactly one row: the log's random identity, when the log was created,
     // and why it was created from scratch. `origin` is `first-start` when no log was there,
     // `moved-aside-newer` when a later version had written the one there, and
-    // `moved-aside-unreadable` when SQLite could not read it. `moved_aside` names the folder, under
-    // `moved-aside/`, that the old log went to; `found` is the old log's `user_version` for
-    // `moved-aside-newer`; `cause` is SQLite's error code for `moved-aside-unreadable`. The CHECK
-    // ties each to its origin and refuses NULL where the origin needs a value. The row is written
-    // once, in the transaction that creates the log, and triggers refuse a second row (an
+    // `moved-aside-unreadable` when the one there could not be read or had no identity.
+    // `moved_aside` names the folder, under `moved-aside/`, that the old log went to; `found` is the
+    // old log's `user_version` for `moved-aside-newer`; `cause` says why for
+    // `moved-aside-unreadable`, as SQLite's primary result code or `no-log-identity`. The CHECK ties
+    // each to its origin and refuses NULL where the origin needs a value. The row is written once,
+    // in the transaction that creates the log, and triggers refuse a second row (an
     // `INSERT OR REPLACE` included, since the BEFORE INSERT trigger fires before the conflict is
     // resolved), every update, and every delete.
     //

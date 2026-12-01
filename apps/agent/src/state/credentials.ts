@@ -21,6 +21,10 @@ export function readCredentials(path: string): CredentialStore {
 }
 
 /** Writes the store at `path` whole, keeping every key the caller passes; see `writeAddOnlyFile`. */
-export function writeCredentials(path: string, store: CredentialStore): void {
-  writeAddOnlyFile(path, store);
+export function writeCredentials(
+  path: string,
+  store: CredentialStore,
+  platform: NodeJS.Platform,
+): void {
+  writeAddOnlyFile(path, store, platform);
 }

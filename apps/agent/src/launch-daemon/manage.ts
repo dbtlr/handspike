@@ -77,8 +77,8 @@ export class UnknownAccountError extends FatalError {
 }
 
 /**
- * The account's login-session agent from Loom's plugin is installed, so the daemon would run a
- * second Agent on the same state folder and address.
+ * The account's login-session agent from Loom's plugin is loaded, so the daemon would run a second
+ * Agent on the same state folder and address.
  */
 export class GuiAgentInstalledError extends FatalError {
   static override readonly code = 'gui-agent-installed';
@@ -92,6 +92,17 @@ export class GuiAgentInstalledError extends FatalError {
   }
 }
 
+/** `--unit-state` is not an absolute path. Root has no working folder of the account to resolve it from. */
+export class UnitStateNotAbsoluteError extends FatalError {
+  static override readonly code = 'unit-state-not-absolute';
+  static override readonly exitCode = EX_USAGE;
+
+  constructor(value: string) {
+    super(`--unit-state must be an absolute path, and ${JSON.stringify(value)} is not.`);
+    this.name = 'UnitStateNotAbsoluteError';
+  }
+}
+
 /**
  * The account's record: its user ID and home from `dscl . -read /Users/<name> UniqueID
  * NFSHomeDirectory`. Throws `UnknownAccountError` when it has none, and `DaemonAccountMissingError`
@@ -102,26 +113,73 @@ export function lookUpAccount(_run: DaemonRun, _name: string): Promise<Account> 
 }
 
 /**
- * Whether the account's login-session agent file is in its `Library/LaunchAgents`, by `lstat`
- * alone: root opens nothing in the home and follows no link there.
+ * Whether the account's login-session agent is loaded, from `launchctl print gui/<uid>/<label>`:
+ * exit 0 is loaded; exit 113, no such job, and exit 112, no such domain because the account is not
+ * logged in, are not; any other exit throws. Root makes no file-system call under the account's
+ * home, so it follows no link the account controls.
+ *
+ * `launchctl print` lists only loaded jobs, so a login-session agent that is installed but not
+ * loaded, because the account is logged out or stopped it, goes unseen. Such an agent runs nothing
+ * now; when it loads at the account's next login, the Agent it starts fails at once on the state
+ * folder's lock or the listen address, and `service status`, run as the account, names both.
  */
-export function guiAgentInstalled(_account: Account, _label: string): boolean {
+export function guiAgentLoaded(
+  _run: DaemonRun,
+  _account: Account,
+  _label: string,
+): Promise<boolean> {
+  throw new Error('not implemented');
+}
+
+/** What `service install` as root was given: the command's words and the plugin's flags. */
+export type DaemonInstallRequest = {
+  readonly label: string;
+  readonly words: readonly [string, ...string[]];
+  readonly account: string | undefined;
+  readonly unitListen: string | undefined;
+  readonly unitState: string | undefined;
+};
+
+/**
+ * Resolves the job's values, checking everything before anything is touched, so a bad flag leaves
+ * the working job as it was:
+ *
+ * 1. `--account`, through `lookUpAccount`.
+ * 2. `--unit-listen`, through `parseListen`, which throws for a bad address; `--unit-state` must be
+ *    absolute, else `UnitStateNotAbsoluteError`.
+ * 3. The installed job's file, when there is one, through `installedUnitVariables` and its
+ *    `UserName`; a file it cannot read throws `InstalledUnitUnreadableError`, naming the file.
+ *
+ * `HANDSPIKE_AGENT_STATE` is `--unit-state`; else the installed job's, but only when that job runs
+ * as the same account, since another account's folder is not this one's; else
+ * `<home>/.local/state/handspike-agent` from the account's record. `HANDSPIKE_AGENT_LISTEN` is
+ * `--unit-listen`; else the installed job's; else `defaultListen`. Both are always set.
+ */
+export function resolveDaemonValues(
+  _run: DaemonRun,
+  _request: DaemonInstallRequest,
+): Promise<DaemonValues> {
   throw new Error('not implemented');
 }
 
 /**
- * Installs or reinstalls the job, root only:
+ * Installs or reinstalls the job, root only, with values `resolveDaemonValues` checked:
  *
  * 1. Throws `DaemonNeedsRootError` when the process is not root, and `GuiAgentInstalledError` when
- *    `guiAgentInstalled` says the account's login-session agent is installed.
+ *    `guiAgentLoaded` says the account's login-session agent is loaded.
  * 2. Makes `daemonLogFolder` owned by root and group `wheel`, mode 0755, refusing a folder already
  *    there that is a link, is owned by another account, or may be written by the group or others.
- * 3. Writes the job's file, owned by root and `wheel`, mode 0644 as launchd requires, through a new
- *    file opened with `O_CREAT | O_EXCL` and a rename. A file already holding the same text is not
- *    rewritten.
- * 4. When the job is loaded: `launchctl bootout system/<label>`, waiting until launchd no longer
- *    lists it, when the file changed, or `kickstart -k` when it did not. Then `launchctl bootstrap
- *    system <file>`, which starts it.
+ * 3. Removes the temporary files an earlier install left in `launchDaemonsFolder`, named by
+ *    `daemonTemporaryPrefix`.
+ * 4. Writes the job's file, owned by root and `wheel`, mode 0644 as launchd requires, through a new
+ *    file named by `daemonTemporaryPrefix` and a random suffix, opened with `O_CREAT | O_EXCL`, and
+ *    a rename. The temporary name does not end in `.plist`, so launchd never loads it at boot. A
+ *    file already holding the same text is not rewritten.
+ * 5. Starts the job by its state:
+ *    - loaded, file unchanged: `launchctl kickstart -k system/<label>` alone;
+ *    - loaded, file changed: `launchctl bootout system/<label>`, waiting until launchd no longer
+ *      lists it, then `launchctl bootstrap system <file>`;
+ *    - not loaded: `launchctl bootstrap system <file>`.
  *
  * The state folder named in `values.environment` is only a path here: the Agent makes it.
  */
@@ -160,7 +218,9 @@ export function readDaemon(_run: DaemonRun, _label: string): Promise<DaemonState
  * Agent's health asked at the `HANDSPIKE_AGENT_LISTEN` the installed job sets (see
  * `installedUnitVariables`), and, when the account's login-session agent is installed too, a
  * `conflict` row saying both are installed and that `handspike-agent service uninstall`, run as the
- * account, removes the login-session one.
+ * account, removes the login-session one. Run as the account, status finds the login-session agent
+ * by its file in the account's own home; run as root, by `guiAgentLoaded`, so it sees a loaded one
+ * only.
  */
 export function daemonDetails(
   _run: DaemonRun,
