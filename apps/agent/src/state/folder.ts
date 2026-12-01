@@ -1,6 +1,30 @@
-import { join } from 'node:path';
+import { Database, SQLiteError } from 'bun:sqlite';
+import {
+  chmodSync,
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
+import { defaultStateFolder } from '@handspike/service/state-folder.js';
 import { EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
+import type { Host } from '@loomcli/core';
+
+import { daemonPath } from '../launch-daemon/plist.js';
+import {
+  installedUnitVariables,
+  InstalledUnitUnreadableError,
+  loomUnitPath,
+  serviceLabel,
+} from '../service.js';
+import type { UnitKind } from '../service.js';
+import { syncFolder, temporarySuffix } from './durable.js';
 
 // The Agent's state folder and the files in it. It holds two kinds of state that age differently
 // (ADR-0040):
@@ -58,6 +82,61 @@ export class StateFolderLockedError extends FatalError {
   }
 }
 
+// The unit files that may name the state folder, in the order they are read: on macOS the
+// LaunchDaemon, then the login-session agent of Loom's plugin; on Linux the systemd user unit.
+function unitFiles(host: Pick<Host, 'env' | 'home' | 'platform'>): readonly [string, UnitKind][] {
+  return host.platform === 'darwin'
+    ? [
+        [daemonPath(serviceLabel), 'launchd'],
+        [loomUnitPath(host), 'launchd'],
+      ]
+    : [[loomUnitPath(host), 'systemd']];
+}
+
+/**
+ * The state folder the installed unit names in `HANDSPIKE_AGENT_STATE`, from the first unit file
+ * that exists, or `undefined` when none does. Throws `InstalledUnitUnreadableError`, naming the
+ * file, for a unit file it cannot read.
+ */
+export function installedStateFolder(
+  host: Pick<Host, 'env' | 'home' | 'platform'>,
+): string | undefined {
+  for (const [path, kind] of unitFiles(host)) {
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') {
+        continue;
+      }
+      throw new InstalledUnitUnreadableError(path);
+    }
+    const variables = installedUnitVariables(text, kind);
+    if (variables === undefined) {
+      throw new InstalledUnitUnreadableError(path);
+    }
+    return variables.HANDSPIKE_AGENT_STATE;
+  }
+  return undefined;
+}
+
+/**
+ * The state folder a command runs with: `given`, the `--state` value, made absolute from the run's
+ * working folder; else, for `installed-unit`, the folder the installed unit names
+ * (`installedStateFolder`); else `defaultStateFolder(host.env, 'handspike-agent')`.
+ */
+export function stateFolderFrom(
+  host: Pick<Host, 'cwd' | 'env' | 'home' | 'platform'>,
+  given: string | undefined,
+  fallback: 'default' | 'installed-unit',
+): string {
+  if (given !== undefined) {
+    return resolve(host.cwd, given);
+  }
+  const installed = fallback === 'installed-unit' ? installedStateFolder(host) : undefined;
+  return installed ?? defaultStateFolder(host.env, 'handspike-agent');
+}
+
 /** The files and folders of one state folder, every path absolute. */
 export type AgentStatePaths = {
   /** The state folder itself. */
@@ -105,6 +184,89 @@ export function agentStatePaths(folder: string): AgentStatePaths {
   };
 }
 
+/** What `prepareStateFolder` does with a folder above the state folder. */
+export type AncestorVerdict = 'pass' | 'close' | 'refuse';
+
+const groupOrOtherWrite = 0o022;
+const stickyBit = 0o1000;
+
+/**
+ * Judges a folder above the state folder from its owner and mode, for the running account `uid`:
+ * one owned by root passes when no group or other can write it, or when it has the sticky bit; one
+ * owned by `uid` passes, or is to be closed when its group or others can write it; any other is
+ * refused.
+ */
+export function judgeAncestor(
+  stats: { readonly mode: number; readonly uid: number },
+  uid: number,
+): AncestorVerdict {
+  const writable = (stats.mode & groupOrOtherWrite) !== 0;
+  if (stats.uid === 0 && uid !== 0) {
+    return writable && (stats.mode & stickyBit) === 0 ? 'refuse' : 'pass';
+  }
+  if (stats.uid === uid) {
+    return writable ? 'close' : 'pass';
+  }
+  return 'refuse';
+}
+
+// The code of a Node.js system error, such as `EEXIST`, or `undefined` for any other value.
+function errorCode(error: unknown): unknown {
+  return error instanceof Error && 'code' in error ? error.code : undefined;
+}
+
+// Whether anything, a dangling link included, sits at `path`.
+function occupied(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+}
+
+// Makes `path` at mode 0700, unless something is already there. Gives whether it made it.
+function makeFolder(path: string): boolean {
+  try {
+    mkdirSync(path, { mode: 0o700 });
+    return true;
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') {
+      return false;
+    }
+    throw error;
+  }
+}
+
+// The folders above `path`, from `/` down.
+function foldersAbove(path: string): string[] {
+  const above: string[] = [];
+  for (let current = dirname(path); ; current = dirname(current)) {
+    above.unshift(current);
+    if (dirname(current) === current) {
+      return above;
+    }
+  }
+}
+
+// Refuses a folder in the state folder that is a link, not a folder, another account's, or
+// writable by its group or others.
+function checkOwnFolder(path: string, uid: number): void {
+  const stats = lstatSync(path);
+  if (!stats.isDirectory()) {
+    throw new UnsafeStateFolderError(path, 'it is not a folder');
+  }
+  if (stats.uid !== uid) {
+    throw new UnsafeStateFolderError(path, `it is owned by user ID ${stats.uid}, not ${uid}`);
+  }
+  if ((stats.mode & groupOrOtherWrite) !== 0) {
+    throw new UnsafeStateFolderError(path, 'its group or other accounts can write it');
+  }
+}
+
 /**
  * Makes and checks the state folder at `folder`, and returns its paths, built from the folder's
  * resolved path, so no later open goes through a link or a folder these checks did not see. Throws
@@ -115,7 +277,8 @@ export function agentStatePaths(folder: string): AgentStatePaths {
  * 2. Resolves `folder` with `realpath`, and checks every folder above the resolved path up to `/`.
  *    One owned by root passes when it is writable by no group or others, or has the sticky bit, as
  *    `/tmp` does. One owned by `uid` passes, with its group and other write bits cleared, so a
- *    folder made under umask 002 is closed; the Agent logs a warning naming each folder it changed.
+ *    folder made under umask 002 is closed; `warn` is given a warning naming each folder it changed,
+ *    for the Agent to log.
  *    Any other is refused: another account could rename the
  *    state folder away and put its own in its place, out from under the lock.
  * 3. The resolved state folder must be owned by `uid` and writable by no group or others. A folder
@@ -129,11 +292,59 @@ export function agentStatePaths(folder: string): AgentStatePaths {
  * restore from a backup carried, is not inspected.
  */
 export function prepareStateFolder(
-  _folder: string,
-  _uid: number,
-  _platform: NodeJS.Platform,
+  folder: string,
+  uid: number,
+  platform: NodeJS.Platform,
+  warn: (message: string) => void,
 ): AgentStatePaths {
-  throw new Error('not implemented');
+  if (!isAbsolute(folder)) {
+    throw new TypeError(
+      `The state folder must be an absolute path, not ${JSON.stringify(folder)}.`,
+    );
+  }
+  const missing: string[] = [];
+  for (let current = folder; !occupied(current); current = dirname(current)) {
+    missing.unshift(current);
+  }
+  for (const path of missing) {
+    if (makeFolder(path)) {
+      syncFolder(dirname(path), platform);
+    }
+  }
+
+  const resolved = realpathSync(folder);
+  for (const above of foldersAbove(resolved)) {
+    const stats = lstatSync(above);
+    const verdict = judgeAncestor(stats, uid);
+    if (verdict === 'refuse') {
+      throw new UnsafeStateFolderError(
+        resolved,
+        `the folder above it, ${above}, is owned or can be written by an account other than root and user ID ${uid}, which could put another folder in its place`,
+      );
+    }
+    if (verdict === 'close') {
+      chmodSync(above, stats.mode & 0o7777 & ~groupOrOtherWrite);
+      warn(
+        `The Agent closed ${above}, a folder above its state folder, to writes by its group and other accounts.`,
+      );
+    }
+  }
+
+  checkOwnFolder(resolved, uid);
+  chmodSync(resolved, 0o700);
+
+  const paths = agentStatePaths(resolved);
+  let made = false;
+  for (const path of [paths.movedAside, paths.incoming, paths.staged]) {
+    made = makeFolder(path) || made;
+  }
+  if (made) {
+    syncFolder(resolved, platform);
+  }
+  for (const path of [paths.movedAside, paths.incoming, paths.staged]) {
+    checkOwnFolder(path, uid);
+  }
+  return paths;
 }
 
 /** The state folder's lock, held until `release` or the process's end. */
@@ -156,15 +367,48 @@ export type StateLock = { readonly release: () => void };
  * lock. Its test takes the lock on a lock file a previous run left, and checks that a second
  * process is refused.
  */
-export function lockStateFolder(_paths: AgentStatePaths): StateLock {
-  throw new Error('not implemented');
+export function lockStateFolder(paths: AgentStatePaths): StateLock {
+  closeSync(openSync(paths.lock, 'a', 0o600));
+  chmodSync(paths.lock, 0o600);
+  const connection = new Database(paths.lock, { create: true });
+  try {
+    connection.run('PRAGMA busy_timeout = 0');
+    connection.run('PRAGMA locking_mode = EXCLUSIVE');
+    connection.run('BEGIN EXCLUSIVE');
+    connection.run('COMMIT');
+  } catch (error) {
+    connection.close();
+    if (error instanceof SQLiteError && error.code === 'SQLITE_BUSY') {
+      throw new StateFolderLockedError(paths.folder);
+    }
+    throw error;
+  }
+  heldLocks.add(connection);
+  return {
+    release: () => {
+      if (heldLocks.delete(connection)) {
+        connection.close();
+      }
+    },
+  };
 }
+
+// The connections that hold a state folder's lock, kept reachable until released so garbage
+// collection never closes one and drops its lock.
+const heldLocks = new Set<Database>();
 
 /**
  * Removes the temporary files a crash may leave beside the credential store and the update record,
  * `<name>.tmp-<random>`, under the lock and before either file is read. A leftover `log.next/` is not this function's:
  * `openLocalLog` either finishes the swap it belongs to or removes it.
  */
-export function removeLeftovers(_paths: AgentStatePaths): void {
-  throw new Error('not implemented');
+export function removeLeftovers(paths: AgentStatePaths): void {
+  const prefixes = [paths.credentials, paths.update].map(
+    (path) => `${basename(path)}${temporarySuffix}`,
+  );
+  for (const name of readdirSync(paths.folder)) {
+    if (prefixes.some((prefix) => name.startsWith(prefix))) {
+      unlinkSync(join(paths.folder, name));
+    }
+  }
 }

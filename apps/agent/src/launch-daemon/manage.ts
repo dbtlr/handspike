@@ -1,7 +1,36 @@
-import { EX_CONFIG, EX_NOPERM, EX_NOUSER, EX_USAGE, FatalError } from '@loomcli/core';
-import type { Host } from '@loomcli/core';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+import {
+  escapeControlCharacters,
+  EX_CONFIG,
+  EX_NOPERM,
+  EX_NOUSER,
+  EX_USAGE,
+  FatalError,
+} from '@loomcli/core';
+import type { ChildExit, Host } from '@loomcli/core';
 import type { ServiceDetail } from '@loomcli/plugins/service';
 
+import { defaultListen } from '../actions/serve.js';
+import {
+  installedUnitVariables,
+  InstalledUnitUnreadableError,
+  loomUnitPath,
+  parseUnitListen,
+  probeUnitHealth,
+  serviceLabel,
+} from '../service.js';
+import type { UnitVariable } from '../service.js';
+import {
+  daemonLogFolder,
+  daemonPlist,
+  daemonTemporaryPrefix,
+  launchDaemonsFolder,
+  readPlist,
+} from './plist.js';
 import type { DaemonValues } from './plist.js';
 
 // Installing, controlling, and reading the Agent's LaunchDaemon with `launchctl` in the `system`
@@ -12,7 +41,33 @@ import type { DaemonValues } from './plist.js';
 export type DaemonRun = {
   readonly host: Host;
   readonly signal: AbortSignal;
+  /** Where the job's file and its log folder go, and who owns them: `systemLayout` when omitted. */
+  readonly layout?: DaemonLayout;
 };
+
+/**
+ * The folders the daemon's files go in and the owner they are given. Only a test states another,
+ * so that it writes inside its checkout as its own account.
+ */
+export type DaemonLayout = {
+  readonly daemonsFolder: string;
+  readonly logFolder: string;
+  readonly owner: { readonly uid: number; readonly gid: number };
+};
+
+/** The real layout: `launchDaemonsFolder` and `daemonLogFolder`, owned by root and group `wheel`. */
+export const systemLayout: DaemonLayout = {
+  daemonsFolder: launchDaemonsFolder,
+  logFolder: daemonLogFolder,
+  owner: { gid: 0, uid: 0 },
+};
+
+const layoutOf = (run: DaemonRun): DaemonLayout => run.layout ?? systemLayout;
+
+/** The job's file in the run's layout: `daemonPath(label)` in the real one. */
+export function daemonFile(run: DaemonRun, label: string): string {
+  return join(layoutOf(run).daemonsFolder, `${label}.plist`);
+}
 
 /** An account the daemon may run as, from its directory record. */
 export type Account = {
@@ -92,6 +147,87 @@ export class GuiAgentInstalledError extends FatalError {
   }
 }
 
+/**
+ * `daemonLogFolder` is already there and is a link, not a folder, owned by an account other than
+ * root, or writable by the group or others, so the account could plant a link where launchd opens
+ * the daemon's log.
+ */
+export class DaemonLogFolderError extends FatalError {
+  static override readonly code = 'daemon-log-folder';
+  static override readonly exitCode = EX_CONFIG;
+
+  constructor(path: string) {
+    super(
+      `${path} must be a folder that root owns and only root may write, and it is not. Remove it, then install again.`,
+    );
+    this.name = 'DaemonLogFolderError';
+  }
+}
+
+/**
+ * Root ran a `service` child other than `install` where the daemon is not installed. Loom's child
+ * would act on root's own login session, or, for `status`, read the managed account's unit file in
+ * its home, which root never does.
+ */
+export class RootWithoutDaemonError extends FatalError {
+  static override readonly code = 'root-without-daemon';
+  static override readonly exitCode = EX_USAGE;
+
+  constructor(child: string) {
+    super(
+      child === 'status'
+        ? "No LaunchDaemon is installed for the Agent. Root reads nothing in an account's home, so run handspike-agent service status without sudo, as the account the Agent manages, to see its login-session agent."
+        : `The Agent's LaunchDaemon is not installed, so as root handspike-agent service ${child} would act on root's own login session. Run it without sudo, as the account the Agent manages.`,
+    );
+    this.name = 'RootWithoutDaemonError';
+  }
+}
+
+/**
+ * `service install` ran from a build that is not distributed, so the job it installs would outlive
+ * the build. The wording is Loom's own `serviceFromBuild`, which Loom's service install gives
+ * (`requireDistributed` in `@loomcli/plugins`' service plugin).
+ */
+export class DaemonFromBuildError extends FatalError {
+  static override readonly code = 'daemon-from-build';
+
+  constructor(name: string, build: string) {
+    const shown = escapeControlCharacters(name);
+    super(
+      `${shown} is ${build === 'development' ? 'a development build' : 'a source build'}, so it cannot install a service that would outlive it. Build it with loom build, then run the built ${shown} service install.`,
+    );
+    this.name = 'DaemonFromBuildError';
+  }
+}
+
+/** Throws `DaemonFromBuildError` unless the run is a distributed build, as Loom's install does. */
+export function requireDistributed(name: string, host: Host): void {
+  const { build } = host.release;
+  if (build !== 'distributed') {
+    throw new DaemonFromBuildError(name, build);
+  }
+}
+
+/** `launchctl` or `dscl` could not start, or answered with an exit it does not give for success. */
+export class DaemonCallError extends FatalError {
+  static override readonly code = 'daemon-call';
+  static override readonly exitCode = EX_CONFIG;
+
+  constructor(command: string, exit: ChildExit) {
+    const outcome =
+      exit.kind === 'exited'
+        ? `exited with ${String(exit.code)}${firstLine(exit.stderr.text)}`
+        : 'could not run';
+    super(`${command} ${outcome}.`);
+    this.name = 'DaemonCallError';
+  }
+}
+
+function firstLine(text: string): string {
+  const line = text.trim().split('\n')[0];
+  return line === undefined || line === '' ? '' : `: ${line}`;
+}
+
 /** `--unit-state` is not an absolute path. Root has no working folder of the account to resolve it from. */
 export class UnitStateNotAbsoluteError extends FatalError {
   static override readonly code = 'unit-state-not-absolute';
@@ -108,8 +244,127 @@ export class UnitStateNotAbsoluteError extends FatalError {
  * NFSHomeDirectory`. Throws `UnknownAccountError` when it has none, and `DaemonAccountMissingError`
  * for root, user ID 0.
  */
-export function lookUpAccount(_run: DaemonRun, _name: string): Promise<Account> {
-  throw new Error('not implemented');
+export async function lookUpAccount(run: DaemonRun, name: string): Promise<Account> {
+  if (!accountName.test(name)) {
+    throw new UnknownAccountError(name);
+  }
+  const args = ['.', '-read', `/Users/${name}`, 'UniqueID', 'NFSHomeDirectory'];
+  const exit = await call(run, 'dscl', args);
+  if (exit.kind !== 'exited') {
+    throw new DaemonCallError(['dscl', ...args].join(' '), exit);
+  }
+  if (exit.code !== 0) {
+    throw new UnknownAccountError(name);
+  }
+  const record = dsclRecord(exit.stdout.text);
+  const [uidText, ...moreIds] = record.get('UniqueID') ?? [];
+  const [home, ...moreHomes] = record.get('NFSHomeDirectory') ?? [];
+  if (
+    uidText === undefined ||
+    !/^\d+$/u.test(uidText) ||
+    home === undefined ||
+    !isAbsolute(home) ||
+    moreIds.length > 0 ||
+    moreHomes.length > 0
+  ) {
+    throw new UnknownAccountError(name);
+  }
+  const uid = Number(uidText);
+  if (uid === 0) {
+    throw new DaemonAccountMissingError();
+  }
+  return { home, name, uid };
+}
+
+// A name the directory could hold: no path separator, no leading dot, no space or control.
+const accountName = /^[A-Za-z_][\w.-]*$/u;
+
+// The attributes `dscl . -read` prints: `Name: value value`, or `Name:` with each value on its own
+// line after it, indented by a space, when a value holds a space.
+function dsclRecord(text: string): Map<string, string[]> {
+  const record = new Map<string, string[]>();
+  let values: string[] | undefined;
+  for (const line of text.split('\n')) {
+    if (line.startsWith(' ')) {
+      values?.push(line.slice(1));
+      continue;
+    }
+    const attribute = /^(?<name>\S+?):(?: (?<inline>.*))?$/u.exec(line)?.groups;
+    if (attribute?.name === undefined) {
+      values = undefined;
+      continue;
+    }
+    values = attribute.inline === undefined ? [] : attribute.inline.split(' ');
+    record.set(attribute.name, values);
+  }
+  return record;
+}
+
+// Starts a program through the run's host and waits for it, its stderr captured for the error.
+function call(run: DaemonRun, program: string, args: readonly string[]): Promise<ChildExit> {
+  return run.host.spawn(program, args, { signal: run.signal }).exited;
+}
+
+// A `launchctl` call whose exit must be one of `accepted`; any other throws.
+async function launchctl(
+  run: DaemonRun,
+  args: readonly string[],
+  accepted: readonly number[] = [succeeded],
+): Promise<number> {
+  const exit = await call(run, 'launchctl', args);
+  if (exit.kind !== 'exited' || !accepted.includes(exit.code)) {
+    throw new DaemonCallError(['launchctl', ...args].join(' '), exit);
+  }
+  return exit.code;
+}
+
+// launchctl's exits: success, no such process, operation in progress, no such domain, no such job.
+const succeeded = 0;
+const noSuchProcess = 3;
+const inProgress = 36;
+const noSuchDomain = 112;
+const notLoaded = 113;
+
+/** How long to wait between asking whether a booted-out job is gone. */
+const pollMs = 250;
+
+const systemTarget = (label: string) => `system/${label}`;
+
+async function isLoaded(run: DaemonRun, label: string): Promise<boolean> {
+  return (
+    (await launchctl(run, ['print', systemTarget(label)], [succeeded, notLoaded])) === succeeded
+  );
+}
+
+// Boots the job out of the `system` domain and waits until launchd no longer lists it.
+async function bootOut(run: DaemonRun, label: string): Promise<void> {
+  await launchctl(
+    run,
+    ['bootout', systemTarget(label)],
+    [succeeded, noSuchProcess, inProgress, notLoaded],
+  );
+  await waitUntilGone(run, label);
+}
+
+async function waitUntilGone(run: DaemonRun, label: string): Promise<void> {
+  if (!(await isLoaded(run, label))) {
+    return;
+  }
+  await sleep(pollMs, undefined, { signal: run.signal });
+  await waitUntilGone(run, label);
+}
+
+// Enables the job, then bootstraps it, as Loom's macOS install does for the gui domain, so a job
+// someone disabled starts again instead of being refused.
+async function bootstrap(run: DaemonRun, label: string): Promise<void> {
+  await launchctl(run, ['enable', systemTarget(label)]);
+  await launchctl(run, ['bootstrap', 'system', daemonFile(run, label)]);
+}
+
+function requireRoot(run: DaemonRun, child: string): void {
+  if (run.host.uid !== 0) {
+    throw new DaemonNeedsRootError(child);
+  }
 }
 
 /**
@@ -123,12 +378,17 @@ export function lookUpAccount(_run: DaemonRun, _name: string): Promise<Account> 
  * now; when it loads at the account's next login, the Agent it starts fails at once on the state
  * folder's lock or the listen address, and `service status`, run as the account, names both.
  */
-export function guiAgentLoaded(
-  _run: DaemonRun,
-  _account: Account,
-  _label: string,
+export async function guiAgentLoaded(
+  run: DaemonRun,
+  account: Account,
+  label: string,
 ): Promise<boolean> {
-  throw new Error('not implemented');
+  const code = await launchctl(
+    run,
+    ['print', `gui/${String(account.uid)}/${label}`],
+    [succeeded, noSuchDomain, notLoaded],
+  );
+  return code === succeeded;
 }
 
 /** What `service install` as root was given: the command's words and the plugin's flags. */
@@ -157,11 +417,78 @@ export type DaemonInstallRequest = {
  * with `parseUnitListen` before anything is touched, so a pinned port 0 is refused too. Both are
  * always set.
  */
-export function resolveDaemonValues(
-  _run: DaemonRun,
-  _request: DaemonInstallRequest,
+export async function resolveDaemonValues(
+  run: DaemonRun,
+  request: DaemonInstallRequest,
 ): Promise<DaemonValues> {
-  throw new Error('not implemented');
+  if (request.account === undefined) {
+    throw new DaemonAccountMissingError();
+  }
+  const account = await lookUpAccount(run, request.account);
+  if (request.unitListen !== undefined) {
+    parseUnitListen(request.unitListen);
+  }
+  if (request.unitState !== undefined && !isAbsolute(request.unitState)) {
+    throw new UnitStateNotAbsoluteError(request.unitState);
+  }
+  const installed = await installedJob(run, request.label);
+  const sameAccount = installed?.account === account.name;
+  const state =
+    request.unitState ??
+    (sameAccount ? installed.variables.HANDSPIKE_AGENT_STATE : undefined) ??
+    join(account.home, '.local', 'state', 'handspike-agent');
+  const listen = request.unitListen ?? installed?.variables.HANDSPIKE_AGENT_LISTEN ?? defaultListen;
+  parseUnitListen(listen);
+  return {
+    account: account.name,
+    environment: [
+      ['HANDSPIKE_AGENT_LISTEN', listen],
+      ['HANDSPIKE_AGENT_STATE', state],
+      ['HOME', account.home],
+      ['LOGNAME', account.name],
+      ['USER', account.name],
+    ],
+    home: account.home,
+    label: request.label,
+    words: request.words,
+  };
+}
+
+/** What the installed job's file pins, and the account it runs as. */
+type InstalledJob = {
+  readonly variables: Readonly<Record<UnitVariable, string>>;
+  readonly account: string;
+};
+
+// The installed job's pinned values, or `undefined` when no file is there; a file that cannot be
+// read, or that does not set both variables and `UserName`, throws.
+async function installedJob(run: DaemonRun, label: string): Promise<InstalledJob | undefined> {
+  const path = daemonFile(run, label);
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (isMissing(error)) {
+      return undefined;
+    }
+    throw new InstalledUnitUnreadableError(path);
+  }
+  const variables = installedUnitVariables(text, 'launchd');
+  const account = userNameOf(text);
+  if (variables === undefined || account === undefined) {
+    throw new InstalledUnitUnreadableError(path);
+  }
+  return { account, variables };
+}
+
+function userNameOf(text: string): string | undefined {
+  const plist = readPlist(text);
+  const name = plist instanceof Map ? plist.get('UserName') : undefined;
+  return typeof name === 'string' ? name : undefined;
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
 /**
@@ -179,39 +506,174 @@ export function resolveDaemonValues(
  *    file already holding the same text is not rewritten.
  * 5. Starts the job: when it is loaded, `launchctl bootout system/<label>`, waiting until launchd
  *    no longer lists it, then `launchctl bootstrap system <file>`; when it is not, the bootstrap
- *    alone. A loaded job is always booted out, even when its file is unchanged, since an install
+ *    alone. Each bootstrap follows `launchctl enable system/<label>`, so a job someone disabled is
+ *    enabled again, not refused. A loaded job is always booted out, even when its file is unchanged, since an install
  *    interrupted after writing the file leaves a loaded job that still runs the old one.
  *
  * The state folder named in `values.environment` is only a path here: the Agent makes it.
  */
-export function installDaemon(_run: DaemonRun, _values: DaemonValues): Promise<void> {
-  throw new Error('not implemented');
+export async function installDaemon(run: DaemonRun, values: DaemonValues): Promise<void> {
+  requireRoot(run, 'install');
+  const account = await lookUpAccount(run, values.account);
+  if (await guiAgentLoaded(run, account, values.label)) {
+    throw new GuiAgentInstalledError(values.account);
+  }
+  const text = daemonPlist(values);
+  const layout = layoutOf(run);
+  await prepareLogFolder(layout);
+  await removeLeftovers(layout, values.label);
+  await writeJob(layout, daemonFile(run, values.label), values.label, text);
+  if (await isLoaded(run, values.label)) {
+    await bootOut(run, values.label);
+  }
+  await bootstrap(run, values.label);
+}
+
+// Makes the log folder, or checks the one there, through a handle opened without following a
+// link, and gives it to the layout's owner at mode 0755.
+async function prepareLogFolder({ logFolder, owner }: DaemonLayout): Promise<void> {
+  try {
+    await mkdir(logFolder, { mode: 0o755 });
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+      throw error;
+    }
+  }
+  const handle = await open(
+    logFolder,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  ).catch((error: unknown) => {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    throw code === 'ELOOP' || code === 'ENOTDIR' ? new DaemonLogFolderError(logFolder) : error;
+  });
+  try {
+    const stats = await handle.stat();
+    if (!stats.isDirectory() || stats.uid !== owner.uid || (stats.mode & 0o022) !== 0) {
+      throw new DaemonLogFolderError(logFolder);
+    }
+    await handle.chown(owner.uid, owner.gid);
+    await handle.chmod(0o755);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function removeLeftovers({ daemonsFolder }: DaemonLayout, label: string): Promise<void> {
+  const prefix = daemonTemporaryPrefix(label);
+  const leftovers = (await readdir(daemonsFolder)).filter((name) => name.startsWith(prefix));
+  await Promise.all(leftovers.map((name) => rm(join(daemonsFolder, name), { force: true })));
+}
+
+// Writes the job's file through a new temporary file and a rename, unless it already holds `text`.
+async function writeJob(
+  { daemonsFolder, owner }: DaemonLayout,
+  path: string,
+  label: string,
+  text: string,
+): Promise<void> {
+  const current = await lstat(path).catch(() => undefined);
+  if (current?.isFile() === true && (await readFile(path, 'utf8')) === text) {
+    return;
+  }
+  const temporary = join(daemonsFolder, `${daemonTemporaryPrefix(label)}${crypto.randomUUID()}`);
+  const handle = await open(
+    temporary,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o644,
+  );
+  try {
+    await handle.writeFile(text);
+    await handle.chown(owner.uid, owner.gid);
+    await handle.chmod(0o644);
+    await handle.sync();
+  } catch (error) {
+    await handle.close();
+    await rm(temporary, { force: true });
+    throw error;
+  }
+  await handle.close();
+  await rename(temporary, path);
+  const folder = await open(daemonsFolder, constants.O_RDONLY);
+  try {
+    await folder.sync();
+  } finally {
+    await folder.close();
+  }
 }
 
 /** Boots the job out of the `system` domain, waits until launchd no longer lists it, and removes its file. Root only. */
-export function uninstallDaemon(_run: DaemonRun, _label: string): Promise<void> {
-  throw new Error('not implemented');
+export async function uninstallDaemon(run: DaemonRun, label: string): Promise<void> {
+  requireRoot(run, 'uninstall');
+  await bootOut(run, label);
+  await rm(daemonFile(run, label), { force: true });
 }
 
 /**
  * `start`, `stop`, and `restart` for an installed job, root only, as Loom's macOS backend does for
  * its agent: `stop` boots the job out (`launchctl bootout system/<label>`, waiting until launchd no
  * longer lists it), so `KeepAlive` cannot start it again during a reinstall, and the file stays;
- * `start` bootstraps it again (`launchctl bootstrap system <file>`), or kickstarts it when it is
+ * `start` bootstraps it again (`launchctl enable system/<label>`, then `launchctl bootstrap system
+ * <file>`), or kickstarts it when it is
  * still loaded; `restart` runs `kickstart -k system/<label>` on a loaded job and `start` on one that
  * is not. A stopped job also starts again at the next boot, since its file stays in place.
  */
-export function controlDaemon(
-  _run: DaemonRun,
-  _label: string,
-  _verb: 'restart' | 'start' | 'stop',
+export async function controlDaemon(
+  run: DaemonRun,
+  label: string,
+  verb: 'restart' | 'start' | 'stop',
 ): Promise<void> {
-  throw new Error('not implemented');
+  requireRoot(run, verb);
+  if (verb === 'stop') {
+    await bootOut(run, label);
+    return;
+  }
+  if (!(await isLoaded(run, label))) {
+    await bootstrap(run, label);
+    return;
+  }
+  const flags = verb === 'restart' ? ['-k'] : [];
+  await launchctl(run, ['kickstart', ...flags, systemTarget(label)]);
 }
 
 /** Reads the job's state with `launchctl print system/<label>` and its file, neither of which needs root. */
-export function readDaemon(_run: DaemonRun, _label: string): Promise<DaemonState> {
-  throw new Error('not implemented');
+export async function readDaemon(run: DaemonRun, label: string): Promise<DaemonState> {
+  const path = daemonFile(run, label);
+  const installed = (await lstat(path).catch(() => undefined)) !== undefined;
+  const text = installed ? await readFile(path, 'utf8').catch(() => undefined) : undefined;
+  const account = text === undefined ? undefined : userNameOf(text);
+  const exit = await call(run, 'launchctl', ['print', systemTarget(label)]);
+  const reading = readingOf(exit, installed);
+  return {
+    ...(account === undefined ? {} : { account }),
+    installed,
+    ...reading,
+  };
+}
+
+type Reading = Omit<DaemonState, 'account' | 'installed'>;
+
+function readingOf(exit: ChildExit, installed: boolean): Reading {
+  if (exit.kind === 'exited' && exit.code === notLoaded) {
+    return { loaded: false, running: false, state: installed ? 'not loaded' : 'not installed' };
+  }
+  if (exit.kind !== 'exited' || exit.code !== succeeded) {
+    return { loaded: false, running: false, state: 'unknown' };
+  }
+  // The job's own members are the lines indented by one tab, such as `\tstate = running`.
+  const members = new Map<string, string>();
+  for (const line of exit.stdout.text.split('\n')) {
+    const member = /^\t(?<name>[^\t=]+?) = (?<value>.*)$/u.exec(line)?.groups;
+    if (member?.name !== undefined && member.value !== undefined && !members.has(member.name)) {
+      members.set(member.name, member.value.trim());
+    }
+  }
+  const state = members.get('state') ?? 'unknown';
+  const digits = members.get('pid');
+  const pid = digits !== undefined && /^\d+$/u.test(digits) ? Number(digits) : undefined;
+  const running = state === 'running' || pid !== undefined;
+  return pid === undefined
+    ? { loaded: true, running, state }
+    : { loaded: true, pid, running, state };
 }
 
 /**
@@ -223,9 +685,48 @@ export function readDaemon(_run: DaemonRun, _label: string): Promise<DaemonState
  * by its file in the account's own home; run as root, by `guiAgentLoaded`, so it sees a loaded one
  * only.
  */
-export function daemonDetails(
-  _run: DaemonRun,
-  _state: DaemonState,
+export async function daemonDetails(
+  run: DaemonRun,
+  state: DaemonState,
 ): Promise<readonly ServiceDetail[]> {
-  throw new Error('not implemented');
+  const health = await probeUnitHealth({
+    kind: 'launchd',
+    signal: run.signal,
+    unit: daemonFile(run, serviceLabel),
+  });
+  const rows: ServiceDetail[] = [
+    { name: 'domain', value: 'system' },
+    { name: 'account', value: state.account ?? 'unknown' },
+    ...health,
+  ];
+  const conflict = await guiConflict(run, state);
+  return conflict === undefined ? rows : [...rows, { name: 'conflict', value: conflict }];
+}
+
+// The `conflict` row's text when the login-session agent is installed beside the daemon, or
+// `undefined` when it is not. Root asks launchd, and reads nothing in the account's home.
+async function guiConflict(run: DaemonRun, state: DaemonState): Promise<string | undefined> {
+  const { host } = run;
+  let account: string;
+  if (host.uid === 0) {
+    if (state.account === undefined) {
+      return undefined;
+    }
+    account = state.account;
+    try {
+      const record = await lookUpAccount(run, account);
+      if (!(await guiAgentLoaded(run, record, serviceLabel))) {
+        return undefined;
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return `unknown: whether ${account}'s login-session agent is loaded could not be read: ${reason}`;
+    }
+  } else {
+    account = host.env.USER ?? state.account ?? 'the account';
+    if ((await lstat(loomUnitPath(host)).catch(() => undefined)) === undefined) {
+      return undefined;
+    }
+  }
+  return `both the LaunchDaemon and ${account}'s login-session agent are installed. Run handspike-agent service uninstall as ${account}, without sudo, to remove the login-session one.`;
 }

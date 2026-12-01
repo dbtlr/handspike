@@ -1,6 +1,10 @@
 import type { ActionHandler } from '@loomcli/core';
 
+import Package from '../../package.json' with { type: 'json' };
 import type { expectAttemptCommand } from '../commands/expect-attempt.js';
+import { stateFolderFrom } from '../state/folder.js';
+import { expectAttempt as recordExpectedAttempt } from '../state/update-record.js';
+import { runningAccount, statePlatform, takeStateFolder } from './serve.js';
 
 /**
  * Records the attempt the next start is to complete, for the reinstall of ADR-0040 step 2. The Hub
@@ -14,6 +18,31 @@ import type { expectAttemptCommand } from '../commands/expect-attempt.js';
  * update record with the binary's own version. The started Agent then completes the attempt in
  * `settleAtStart` when the Agent and the installed CLI are at that version, and reports promptly.
  */
-export const expectAttempt: ActionHandler<typeof expectAttemptCommand> = () => {
-  throw new Error('not implemented');
+export const expectAttempt: ActionHandler<typeof expectAttemptCommand> = async ({
+  args,
+  host,
+  options,
+  out,
+}) => {
+  const uid = runningAccount(host);
+  const folder = stateFolderFrom(host, options.state, 'installed-unit');
+  const platform = statePlatform(host.platform);
+  const { lock, paths } = await takeStateFolder({
+    folder,
+    platform,
+    uid,
+    warn: (message) => out.warn(message),
+  });
+  try {
+    recordExpectedAttempt(
+      paths.update,
+      { attempt: args.attempt, version: Package.version },
+      platform,
+    );
+  } finally {
+    lock.release();
+  }
+  await out.info(
+    `The next start of the Agent in ${paths.folder} completes attempt ${args.attempt} when the Agent and the CLI are at ${Package.version}.`,
+  );
 };

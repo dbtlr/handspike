@@ -1,6 +1,13 @@
 import type { InstanceIdentity } from '@handspike/api/identity.js';
+import { apiPrefix, healthPath, updatePath } from '@handspike/api/paths.js';
+import { versionCheck } from '@handspike/api/version-middleware.js';
 import type { VersionVariables } from '@handspike/api/version-middleware.js';
-import type { Hono } from 'hono';
+import { agentPolicy, agentUpdatePolicy } from '@handspike/api/version.js';
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+
+// The answer to an API path that serves nothing yet, once its version check has passed.
+const notFound = (context: Context) => context.json({ code: 'not_found' }, 404);
 
 /** Why the Agent cannot serve its API, in one sentence, or `undefined` when it can. */
 export type Readiness = () => string | undefined;
@@ -30,6 +37,24 @@ export type AgentAppSettings = {
  *
  * The credential check, once built, runs after the version check on every path but health.
  */
-export function agentApp(_settings: AgentAppSettings): Hono<{ Variables: VersionVariables }> {
-  throw new Error('not implemented');
+export function agentApp({
+  readiness,
+  version,
+}: AgentAppSettings): Hono<{ Variables: VersionVariables }> {
+  const app = new Hono<{ Variables: VersionVariables }>();
+
+  app.get(healthPath, (context) => {
+    const cause = readiness();
+    return cause === undefined
+      ? context.json({ program: 'agent', status: 'ok', version } as const)
+      : context.json({ cause, program: 'agent', status: 'unavailable', version } as const, 503);
+  });
+
+  app.use(updatePath, versionCheck(agentUpdatePolicy(version)));
+  app.all(updatePath, notFound);
+
+  app.use(`${apiPrefix}/*`, versionCheck(agentPolicy(version)));
+  app.all(`${apiPrefix}/*`, notFound);
+
+  return app;
 }

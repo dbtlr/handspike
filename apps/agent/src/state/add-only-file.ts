@@ -1,4 +1,9 @@
+import { chmodSync, readFileSync } from 'node:fs';
+
+import { canonicalJson } from '@handspike/api/json.js';
 import { EX_CONFIG, FatalError } from '@loomcli/core';
+
+import { writeFileDurably } from './durable.js';
 
 // The form of the Agent's add-only files: the credential store, and the statuses the Agent has not
 // yet delivered once runs are built. Every version of the Agent reads them, and none ever moves
@@ -48,13 +53,93 @@ export class AddOnlyFileUnreadableError extends FatalError {
   }
 }
 
+// The code of a Node.js system error, such as `ENOENT`, or `undefined` for any other value.
+function errorCode(error: unknown): unknown {
+  return error instanceof Error && 'code' in error ? error.code : undefined;
+}
+
+function isPlainObject(value: object): value is Record<string, unknown> {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+// Checks that `value` is JSON an add-only file holds, every object key in `keyGrammar`, and returns
+// it as that type. Throws `TypeError` naming where the first fault sits, `at` being the path so far.
+function checkAddOnly(value: unknown, at: string): AddOnlyValue {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError(`${at} is ${String(value)}, which JSON cannot carry exactly.`);
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item: unknown, index) => checkAddOnly(item, `${at}[${index}]`));
+  }
+  if (typeof value === 'object' && isPlainObject(value)) {
+    return checkObject(value, at);
+  }
+  throw new TypeError(`${at} is not a value JSON carries.`);
+}
+
+function checkObject(value: Record<string, unknown>, at: string): AddOnlyObject {
+  const checked: Record<string, AddOnlyValue> = {};
+  for (const key of Object.keys(value)) {
+    if (!keyGrammar.test(key)) {
+      throw new TypeError(
+        `${at} holds the key ${JSON.stringify(key)}, outside ${String(keyGrammar)}.`,
+      );
+    }
+    Object.defineProperty(checked, key, {
+      configurable: true,
+      enumerable: true,
+      value: checkAddOnly(value[key], `${at}.${key}`),
+      writable: true,
+    });
+  }
+  return checked;
+}
+
 /**
  * Reads the file at `path`. A missing file reads as `{}` and is not created. Throws
  * `AddOnlyFileUnreadableError`, with `remedy`, for any other file it cannot read as an add-only
  * object. The file's mode is set to 0600 first when it is the Agent's.
  */
-export function readAddOnlyFile(_path: string, _remedy: string): AddOnlyObject {
-  throw new Error('not implemented');
+export function readAddOnlyFile(path: string, remedy: string): AddOnlyObject {
+  let bytes: Buffer;
+  try {
+    try {
+      chmodSync(path, 0o600);
+    } catch (error) {
+      // Another account's file keeps its mode; reading it says whether the Agent can.
+      if (errorCode(error) !== 'EPERM') {
+        throw error;
+      }
+    }
+    bytes = readFileSync(path);
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      return {};
+    }
+    throw new AddOnlyFileUnreadableError(path, String(error), remedy);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    throw new AddOnlyFileUnreadableError(path, 'it is not JSON written as UTF-8', remedy);
+  }
+  if (typeof parsed !== 'object' || parsed === null || !isPlainObject(parsed)) {
+    throw new AddOnlyFileUnreadableError(path, 'it is not a JSON object', remedy);
+  }
+  try {
+    return checkObject(parsed, 'the file');
+  } catch (error) {
+    const why = error instanceof Error ? error.message.replace(/\.$/u, '') : String(error);
+    throw new AddOnlyFileUnreadableError(path, why, remedy);
+  }
 }
 
 /**
@@ -63,9 +148,10 @@ export function readAddOnlyFile(_path: string, _remedy: string): AddOnlyObject {
  * reading it, changing the keys it owns, and writing the result.
  */
 export function writeAddOnlyFile(
-  _path: string,
-  _value: AddOnlyObject,
-  _platform: NodeJS.Platform,
+  path: string,
+  value: AddOnlyObject,
+  platform: NodeJS.Platform,
 ): void {
-  throw new Error('not implemented');
+  const text = canonicalJson(checkAddOnly(value, 'value'));
+  writeFileDurably(path, text, platform);
 }

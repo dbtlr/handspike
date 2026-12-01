@@ -40,7 +40,10 @@ export type RouteFacts = {
  * - `daemon`: the Agent's plugin carries the child out on the LaunchDaemon, and Loom's never runs.
  * - `needs-root`: refused with `DaemonNeedsRootError`.
  * - `root-without-daemon`: refused, since Loom's child as root would act on root's own login
- *   session; the message says to run it as the account the Agent manages.
+ *   session, or, for `status`, would read the unit file in the managed account's home, which root
+ *   never touches. The message says to run it as the account the Agent manages; for `status` it says
+ *   no LaunchDaemon is installed and that the account runs `service status` itself to see a
+ *   login-session agent.
  */
 export type Route = 'daemon' | 'loom' | 'loom-fallback' | 'needs-root' | 'root-without-daemon';
 
@@ -50,7 +53,8 @@ export type Route = 'daemon' | 'loom' | 'loom-fallback' | 'needs-root' | 'root-w
  * | Child | Root | Daemon installed | Login agent installed | Route |
  * |---|---|---|---|---|
  * | `status` | any | yes | any | `daemon` |
- * | `status` | any | no | any | `loom` |
+ * | `status` | yes | no | any | `root-without-daemon` |
+ * | `status` | no | no | any | `loom` |
  * | `install` | yes | any | any | `daemon` |
  * | `install` | no | yes | any | `needs-root` |
  * | `install` | no | no | any | `loom-fallback` |
@@ -66,6 +70,34 @@ export type Route = 'daemon' | 'loom' | 'loom-fallback' | 'needs-root' | 'root-w
  * service install --account <account> --unit-state <folder>` moves the Agent to the daemon with
  * the state folder the removed agent pinned.
  */
-export function routeServiceChild(_facts: RouteFacts): Route {
-  throw new Error('not implemented');
+export function routeServiceChild({
+  child,
+  daemonInstalled,
+  guiAgentInstalled,
+  platform,
+  root,
+}: RouteFacts): Route {
+  if (platform !== 'darwin') {
+    return 'loom';
+  }
+  if (child === 'status') {
+    if (daemonInstalled) {
+      return 'daemon';
+    }
+    // Loom's status reads the account's unit file in its home, and root reads nothing there.
+    return root ? 'root-without-daemon' : 'loom';
+  }
+  if (child === 'install') {
+    if (root) {
+      return 'daemon';
+    }
+    return daemonInstalled ? 'needs-root' : 'loom-fallback';
+  }
+  if (child === 'uninstall' && !root && guiAgentInstalled) {
+    return 'loom';
+  }
+  if (daemonInstalled) {
+    return root ? 'daemon' : 'needs-root';
+  }
+  return root ? 'root-without-daemon' : 'loom';
 }

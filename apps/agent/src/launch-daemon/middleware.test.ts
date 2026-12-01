@@ -1,0 +1,489 @@
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { Application, EX_CONFIG, EX_NOPERM, EX_USAGE } from '@loomcli/core';
+import { service } from '@loomcli/plugins/service';
+import { mockProcess } from '@loomcli/testing';
+import type { ProgramAnswer, ProgramCall } from '@loomcli/testing';
+import { describe, expect, test } from 'vite-plus/test';
+
+import { serveCommand } from '../commands/serve.js';
+import { agentService, installedUnitVariables } from '../service.js';
+import type { DaemonLayout } from './manage.js';
+import { daemonPlist } from './plist.js';
+import { launchDaemon } from './plugin.js';
+
+const label = 'dev.handspike.agent';
+const binary = '/usr/local/bin/handspike-agent';
+const scratchRoot = join(import.meta.dirname, '..', '..', '.scratch');
+
+async function scratchFolder(prefix: string): Promise<string> {
+  await mkdir(scratchRoot, { recursive: true });
+  return mkdtemp(join(scratchRoot, prefix));
+}
+
+async function scratchLayout(): Promise<DaemonLayout> {
+  const root = await scratchFolder('daemon-');
+  await mkdir(join(root, 'LaunchDaemons'));
+  await mkdir(join(root, 'Logs'));
+  const { gid, uid } = await stat(root);
+  return {
+    daemonsFolder: join(root, 'LaunchDaemons'),
+    logFolder: join(root, 'Logs', 'handspike-agent'),
+    owner: { gid, uid },
+  };
+}
+
+// The exit code Loom gives a run whose input it cannot parse or validate.
+const inputFault = 2;
+
+const jobFile = (layout: DaemonLayout) => join(layout.daemonsFolder, `${label}.plist`);
+
+/** The Agent's service wiring, as `application.ts` installs it, with the daemon's files in `layout`. */
+const agentWith = (layout: DaemonLayout) =>
+  new Application('handspike-agent', {
+    description: 'Run the handspike Agent, which acts on this Node for the Hub.',
+    plugins: [service(agentService), launchDaemon({ layout })],
+    version: '0.5.2',
+  }).command(serveCommand);
+
+type Answer = (call: string) => ProgramAnswer;
+
+/** launchd, the directory, systemd, and logind as a test states them; every call is recorded. */
+type World = {
+  /** Whether the daemon's job is loaded. */
+  loaded?: boolean;
+  /** The exit of `launchctl print gui/<uid>/<label>`. */
+  gui?: number;
+  /** What loginctl answers. */
+  loginctl?: Answer;
+};
+
+function programs(world: World, calls: string[]) {
+  const record =
+    (answer: Answer) =>
+    ({ args, command }: ProgramCall): ProgramAnswer => {
+      const call = [command, ...args].join(' ');
+      calls.push(call);
+      return answer(call);
+    };
+  return {
+    dscl: record(() => ({ stdout: 'NFSHomeDirectory: /Users/user\nUniqueID: 501\n' })),
+    launchctl: record((call) => {
+      if (call === `launchctl print gui/501/${label}`) {
+        return { code: world.gui ?? 113 };
+      }
+      if (call === `launchctl print system/${label}`) {
+        return world.loaded === true
+          ? { stdout: '\tstate = running\n\tpid = 42\n' }
+          : { code: 113 };
+      }
+      if (call.startsWith('launchctl bootout system/')) {
+        world.loaded = false;
+      }
+      if (call.startsWith('launchctl bootstrap system ')) {
+        world.loaded = true;
+      }
+      return call.startsWith('launchctl print gui/') ? { code: 113 } : {};
+    }),
+    loginctl: record(world.loginctl ?? (() => ({ stdout: 'Linger=yes\n' }))),
+    systemctl: record(() => ({})),
+  };
+}
+
+type Run = {
+  readonly argv: readonly string[];
+  readonly platform: 'darwin' | 'linux';
+  readonly uid: number;
+  readonly home: string;
+  readonly layout: DaemonLayout;
+  readonly world?: World;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly build?: 'development' | 'distributed';
+};
+
+async function runAgent({
+  argv,
+  build = 'distributed',
+  env = {},
+  home,
+  layout,
+  platform,
+  uid,
+  world = {},
+}: Run) {
+  const calls: string[] = [];
+  const mock = mockProcess({
+    argv: [...argv],
+    env: { HOME: home, USER: uid === 0 ? 'root' : 'user', ...env },
+    platform,
+    program: [binary],
+    programs: programs(world, calls),
+    release: { build },
+    uid,
+  });
+  const code = await agentWith(layout).run({ process: mock });
+  return { calls, code, stderr: mock.stderr.text, stdout: mock.stdout.text };
+}
+
+const installedJob = (account: string) =>
+  daemonPlist({
+    account,
+    environment: [
+      ['HANDSPIKE_AGENT_LISTEN', '127.0.0.1:1'],
+      ['HANDSPIKE_AGENT_STATE', `/Users/${account}/.local/state/handspike-agent`],
+      ['HOME', `/Users/${account}`],
+    ],
+    home: `/Users/${account}`,
+    label,
+    words: [binary, 'serve'],
+  });
+
+const guiAgentFile = (home: string) => join(home, 'Library', 'LaunchAgents', `${label}.plist`);
+
+describe('on macOS', () => {
+  test('status reports the installed daemon as Loom’s status would, asking nothing as root', async () => {
+    const layout = await scratchLayout();
+    await writeFile(jobFile(layout), installedJob('user'));
+    const home = await scratchFolder('home-');
+    const { calls, code, stdout } = await runAgent({
+      argv: ['service', 'status'],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 501,
+      world: { loaded: true },
+    });
+    expect(code).toBe(0);
+    const lines = stdout.trimEnd().split('\n');
+    expect(lines[0]).toBe(`${label}: running (pid 42)`);
+    expect(lines.slice(1, 5)).toEqual([
+      `  unit     ${jobFile(layout)}`,
+      `  output   ${join(layout.logFolder, 'user.log')} (file missing)`,
+      '  domain   system',
+      '  account  user',
+    ]);
+    expect(lines[5]).toMatch(/^ {2}health {3}no answer: /u);
+    expect(calls).toEqual([`launchctl print system/${label}`]);
+  });
+
+  test('install as root writes and starts the daemon, never reading the account’s home', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    await mkdir(join(home, 'Library', 'LaunchAgents'), { recursive: true });
+    await writeFile(guiAgentFile(home), 'a login-session agent root must not read');
+    const world: World = { gui: 113, loaded: false };
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install', '--account', 'user', '--unit-listen', '127.0.0.1:7500'],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 0,
+      world,
+    });
+    expect({ code, stderr }).toMatchObject({ code: 0 });
+    expect(stderr).toContain(`Started ${label} as a LaunchDaemon that runs as user.`);
+    const variables = installedUnitVariables(await readFile(jobFile(layout), 'utf8'), 'launchd');
+    expect(variables).toEqual({
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7500',
+      HANDSPIKE_AGENT_STATE: '/Users/user/.local/state/handspike-agent',
+    });
+    expect(await readFile(jobFile(layout), 'utf8')).toContain(
+      `<string>${binary}</string>\n    <string>serve</string>`,
+    );
+    expect(calls).toEqual([
+      'dscl . -read /Users/user UniqueID NFSHomeDirectory',
+      'dscl . -read /Users/user UniqueID NFSHomeDirectory',
+      `launchctl print gui/501/${label}`,
+      `launchctl print system/${label}`,
+      `launchctl enable system/${label}`,
+      `launchctl bootstrap system ${jobFile(layout)}`,
+    ]);
+    expect(world.loaded).toBe(true);
+  });
+
+  test('install as root without --account is refused before anything is touched', async () => {
+    const layout = await scratchLayout();
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install'],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+    });
+    expect(code).toBe(EX_USAGE);
+    expect(stderr).toContain('--account');
+    expect(calls).toEqual([]);
+    expect(await readdir(layout.daemonsFolder)).toEqual([]);
+  });
+
+  test.each(['install', 'stop'] as const)('%s on the daemon needs root', async (child) => {
+    const layout = await scratchLayout();
+    await writeFile(jobFile(layout), installedJob('user'));
+    const home = await scratchFolder('home-');
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', child],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 501,
+    });
+    expect(code).toBe(EX_NOPERM);
+    expect(stderr).toContain(`Run handspike-agent service ${child} with sudo.`);
+    expect(calls).toEqual([]);
+  });
+
+  test('root’s start without the daemon is refused, since it would act on root’s own session', async () => {
+    const layout = await scratchLayout();
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'start'],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+    });
+    expect(code).toBe(EX_USAGE);
+    expect(stderr).toContain('as the account the Agent manages');
+    expect(calls).toEqual([]);
+  });
+
+  test('root’s status without the daemon is refused, touching nothing under any home', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    await mkdir(join(home, 'Library', 'LaunchAgents'), { recursive: true });
+    await writeFile(guiAgentFile(home), 'a login-session agent root must not read');
+    const { calls, code, stderr, stdout } = await runAgent({
+      argv: ['service', 'status'],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 0,
+    });
+    expect(code).toBe(EX_USAGE);
+    expect(stderr).toContain('No LaunchDaemon is installed');
+    expect(stderr).toContain('service status');
+    expect(stderr).toContain('login-session agent');
+    expect(stdout).toBe('');
+    expect(calls).toEqual([]);
+  });
+
+  test('install as root refuses a development build before anything is touched', async () => {
+    const layout = await scratchLayout();
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install', '--account', 'user'],
+      build: 'development',
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain(
+      'handspike-agent is a development build, so it cannot install a service that would outlive it. Build it with loom build, then run the built handspike-agent service install.',
+    );
+    expect(calls).toEqual([]);
+    expect(await readdir(layout.daemonsFolder)).toEqual([]);
+  });
+
+  test('root’s uninstall and restart act on the daemon', async () => {
+    const layout = await scratchLayout();
+    await writeFile(jobFile(layout), installedJob('user'));
+    const restart = await runAgent({
+      argv: ['service', 'restart'],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+      world: { loaded: true },
+    });
+    expect(restart.code).toBe(0);
+    expect(restart.calls).toEqual([
+      `launchctl print system/${label}`,
+      `launchctl kickstart -k system/${label}`,
+    ]);
+    const uninstall = await runAgent({
+      argv: ['service', 'uninstall'],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+      world: { loaded: true },
+    });
+    expect(uninstall.code).toBe(0);
+    expect(uninstall.calls).toEqual([
+      `launchctl bootout system/${label}`,
+      `launchctl print system/${label}`,
+    ]);
+    expect(await readdir(layout.daemonsFolder)).toEqual([]);
+  });
+
+  test('install without root falls back to the login session, saying how to move to the daemon', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install'],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 501,
+    });
+    expect(code).toBe(0);
+    expect(stderr).toContain('starts at login and stops at logout');
+    expect(stderr).toContain(
+      `sudo handspike-agent service install --account user --unit-state ${home}/.local/state/handspike-agent`,
+    );
+    expect(calls).toContain(`launchctl bootstrap gui/501 ${guiAgentFile(home)}`);
+    expect(installedUnitVariables(await readFile(guiAgentFile(home), 'utf8'), 'launchd')).toEqual({
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
+      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent`,
+    });
+  });
+
+  test('a non-root uninstall removes the login-session agent beside the daemon, naming its state folder', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    const env = { HANDSPIKE_AGENT_STATE: '/srv/agent state' };
+    const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
+    expect((await runAgent({ ...facts, argv: ['service', 'install'], env })).code).toBe(0);
+    await writeFile(jobFile(layout), installedJob('user'));
+    const { code, stderr } = await runAgent({ ...facts, argv: ['service', 'uninstall'] });
+    expect(code).toBe(0);
+    expect(stderr).toContain(
+      "sudo handspike-agent service install --account user --unit-state '/srv/agent state'",
+    );
+    expect(await stat(guiAgentFile(home)).catch(() => 'gone')).toBe('gone');
+  });
+
+  test('a non-root uninstall names no state folder when the login-session agent’s file cannot be read', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
+    expect((await runAgent({ ...facts, argv: ['service', 'install'] })).code).toBe(0);
+    await writeFile(guiAgentFile(home), 'changed by hand');
+    const { code, stderr } = await runAgent({ ...facts, argv: ['service', 'uninstall'] });
+    expect(code).toBe(0);
+    expect(stderr).toContain('No pinned state folder was found');
+    expect(stderr).toContain('sudo handspike-agent service install --account user.');
+    expect(stderr).not.toContain('--unit-state');
+  });
+
+  test('a child with an input fault goes on to Loom, which reports the usage error', async () => {
+    const layout = await scratchLayout();
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install', '--bogus'],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+    });
+    expect(code).toBe(inputFault);
+    expect(stderr).toContain('--bogus');
+    expect(calls).toEqual([]);
+    expect(await readdir(layout.daemonsFolder)).toEqual([]);
+  });
+
+  test('an unreadable installed job stops the install, naming the file', async () => {
+    const layout = await scratchLayout();
+    await writeFile(jobFile(layout), 'not a property list');
+    const { code, stderr } = await runAgent({
+      argv: ['service', 'install', '--account', 'user'],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+    });
+    expect(code).toBe(EX_CONFIG);
+    expect(stderr).toContain(jobFile(layout));
+    expect(await readFile(jobFile(layout), 'utf8')).toBe('not a property list');
+  });
+});
+
+describe('on Linux', () => {
+  test('install as root is refused with serve’s error before Loom acts', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install'],
+      home,
+      layout,
+      platform: 'linux',
+      uid: 0,
+    });
+    expect(code).toBe(EX_NOPERM);
+    expect(stderr).toContain('The Agent never runs as root.');
+    expect(calls).toEqual([]);
+    expect(await readdir(home)).toEqual([]);
+  });
+
+  test('install pins the state folder and address in Loom’s unit, and a reinstall keeps them', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    const facts = { home, layout, platform: 'linux', uid: 1000 } as const;
+    const env = { HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7500', HANDSPIKE_AGENT_STATE: 'agent-state' };
+    const first = await runAgent({ ...facts, argv: ['service', 'install'], env });
+    expect(first.code).toBe(0);
+    const unit = join(home, '.config', 'systemd', 'user', `${label}.service`);
+    const pinned = {
+      HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7500',
+      HANDSPIKE_AGENT_STATE: '/loom-test/agent-state',
+    };
+    expect(installedUnitVariables(await readFile(unit, 'utf8'), 'systemd')).toEqual(pinned);
+    const second = await runAgent({ ...facts, argv: ['service', 'install'] });
+    expect(second.code).toBe(0);
+    expect(installedUnitVariables(await readFile(unit, 'utf8'), 'systemd')).toEqual(pinned);
+  });
+
+  test('install turns lingering on after Loom installs the unit, and warns when it cannot', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install'],
+      home,
+      layout,
+      platform: 'linux',
+      uid: 1000,
+      world: {
+        loginctl: (call) => (call.includes('show-user') ? { stdout: 'Linger=no\n' } : { code: 1 }),
+      },
+    });
+    expect(code).toBe(0);
+    const systemd = calls.filter((call) => call.startsWith('systemctl'));
+    expect(systemd.at(-1)).toBe(`systemctl --user restart ${label}.service`);
+    expect(calls.filter((call) => call.startsWith('loginctl'))).toEqual([
+      'loginctl show-user 1000 --property=Linger',
+      'loginctl enable-linger 1000',
+    ]);
+    expect(calls.indexOf('loginctl show-user 1000 --property=Linger')).toBeGreaterThan(
+      calls.indexOf(`systemctl --user restart ${label}.service`),
+    );
+    expect(stderr).toContain('sudo loginctl enable-linger 1000');
+  });
+
+  test('a failed install does not touch lingering', async () => {
+    const layout = await scratchLayout();
+    const home = await scratchFolder('home-');
+    const { calls, code } = await runAgent({
+      argv: ['service', 'install'],
+      env: { HANDSPIKE_AGENT_LISTEN: '127.0.0.1:0' },
+      home,
+      layout,
+      platform: 'linux',
+      uid: 1000,
+    });
+    expect(code).toBe(EX_USAGE);
+    expect(calls).toEqual([]);
+  });
+
+  test('a child with an input fault goes on to Loom, even as root', async () => {
+    const layout = await scratchLayout();
+    const { code, stderr } = await runAgent({
+      argv: ['service', 'install', '--bogus'],
+      home: '/root',
+      layout,
+      platform: 'linux',
+      uid: 0,
+    });
+    expect(code).toBe(inputFault);
+    expect(stderr).not.toContain('never runs as root');
+  });
+});

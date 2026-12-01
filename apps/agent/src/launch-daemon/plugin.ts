@@ -1,6 +1,8 @@
 import { plugin } from '@loomcli/core';
 import type { Plugin, PluginOptions } from '@loomcli/core';
 
+import type { DaemonLayout } from './manage.js';
+
 // The plugin that gives the Agent its LaunchDaemon on macOS beside Loom's service plugin, and
 // checks lingering after Loom installs the Agent's unit on Linux. It adds three global options and
 // one middleware; it adds no command, so the `service` group stays Loom's.
@@ -37,9 +39,21 @@ const options = {
  * the flags instead of the installer's environment, and are checked before the job is touched (see
  * `resolveDaemonValues`).
  */
-export function launchDaemon(): Plugin<typeof options> {
+export function launchDaemon(
+  settings: {
+    /** Where the daemon's files go: `systemLayout` when omitted. Only a test states another. */
+    readonly layout?: DaemonLayout;
+  } = {},
+): Plugin<typeof options> {
+  const { layout } = settings;
   return plugin('@handspike/agent/launch-daemon', {
-    middleware: { activate: 'always', load: () => import('./middleware.js') },
+    middleware: {
+      activate: 'always',
+      load: async () => {
+        const loaded = await import('./middleware.js');
+        return layout === undefined ? loaded : { default: loaded.daemonMiddleware(layout) };
+      },
+    },
     options,
   });
 }

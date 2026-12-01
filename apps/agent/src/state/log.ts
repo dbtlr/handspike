@@ -1,7 +1,28 @@
-import type { LogIdentity } from '@handspike/api/identity.js';
-import type { JsonValue } from '@handspike/api/json.js';
+import { constants as sqliteConstants, Database, SQLiteError } from 'bun:sqlite';
+import {
+  chmodSync,
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
+import { logIdentitySchema, newLogIdentity } from '@handspike/api/identity.js';
+import type { LogIdentity } from '@handspike/api/identity.js';
+import { canonicalJson } from '@handspike/api/json.js';
+import type { JsonValue } from '@handspike/api/json.js';
+import { migrate, userVersion } from '@handspike/service/migrations.js';
+
+import { syncFolder } from './durable.js';
 import type { AgentStatePaths } from './folder.js';
+import { latestMigration, migrations } from './migrations.js';
 
 // The Agent's local state-shift log (ADR-0003): an append-only record of every change to its
 // Node's state, which the Agent replays to the Hub when it reports. Reporting it, and pruning what
@@ -98,8 +119,22 @@ export type LocalLog = {
  * code alone, but masking keeps an extended code, should one arrive, in its class. Any other error
  * is not, and moves nothing.
  */
-export function isCorruption(_error: unknown): boolean {
-  throw new Error('not implemented');
+export function isCorruption(error: unknown): boolean {
+  return primaryCorruptionCode(error) !== undefined;
+}
+
+// The primary result codes `isCorruption` accepts, by number.
+const corruptionCodes: ReadonlyMap<number, string> = new Map([
+  [11, 'SQLITE_CORRUPT'],
+  [26, 'SQLITE_NOTADB'],
+]);
+
+// The name of the primary corruption code of a SQLite error, or `undefined` when it is not one.
+function primaryCorruptionCode(error: unknown): string | undefined {
+  if (!(error instanceof SQLiteError) || typeof error.errno !== 'number') {
+    return undefined;
+  }
+  return corruptionCodes.get(error.errno % 256);
 }
 
 /** What `openLocalLog` needs. */
@@ -110,6 +145,432 @@ export type OpenLocalLogOptions = {
   /** The platform, which picks how `syncFolder` flushes. */
   readonly platform: NodeJS.Platform;
 };
+
+/** How long, in milliseconds, a statement waits for another connection's lock. */
+const busyTimeout = 5000;
+
+const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
+// Refuses a time that is not in `toISOString` form, the form the log's CHECKs hold, so a mistake
+// surfaces as a sentence, not as a constraint failure.
+function assertInstant(name: string, value: string): void {
+  const time = Date.parse(value);
+  if (!instantForm.test(value) || Number.isNaN(time) || new Date(time).toISOString() !== value) {
+    throw new RangeError(
+      `${name} must be an ISO 8601 instant in UTC with milliseconds, such as 2026-11-30T23:55:34.434Z, not ${JSON.stringify(value)}.`,
+    );
+  }
+}
+
+// The code of a Node.js system error, such as `ENOENT`, or `undefined` for any other value.
+function errorCode(error: unknown): unknown {
+  return error instanceof Error && 'code' in error ? error.code : undefined;
+}
+
+// Whether anything, a dangling link included, sits at `path`.
+function occupied(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+}
+
+// Opens an existing database file without creating it. The write-ahead log is not kept once the
+// last connection closes, which macOS's SQLite does by default, so a closed log is one file.
+function connect(path: string): Database {
+  const database = new Database(path, { create: false, readwrite: true, strict: true });
+  try {
+    database.fileControl(sqliteConstants.SQLITE_FCNTL_PERSIST_WAL, 0);
+    database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+  return database;
+}
+
+// The settings every connection that writes the log uses; see the module comment.
+function useLogSettings(database: Database): void {
+  database.run('PRAGMA journal_mode = WAL');
+  database.run('PRAGMA synchronous = FULL');
+  database.run('PRAGMA fullfsync = ON');
+  database.run('PRAGMA checkpoint_fullfsync = ON');
+}
+
+// Whether the database holds its log identity row, looking the table up first so a missing table
+// never throws.
+function holdsIdentity(database: Database): boolean {
+  const table = database
+    .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'log_identity'")
+    .get();
+  return table !== null && database.query('SELECT 1 FROM log_identity').get() !== null;
+}
+
+// Whether the database file at `path` opens and holds its log identity row.
+function fileHoldsIdentity(path: string): boolean {
+  try {
+    const database = connect(path);
+    try {
+      return holdsIdentity(database);
+    } finally {
+      database.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+type IdentityRow = {
+  identity: string;
+  created_at: string;
+  origin: string;
+  moved_aside: string | null;
+  found: number | null;
+  cause: string | null;
+};
+
+function readOrigin(row: IdentityRow): LogOrigin {
+  if (row.origin === 'first-start') {
+    return { kind: 'first-start' };
+  }
+  if (row.origin === 'moved-aside-newer' && row.moved_aside !== null && row.found !== null) {
+    return { found: row.found, kind: 'moved-aside-newer', movedAside: row.moved_aside };
+  }
+  if (row.origin === 'moved-aside-unreadable' && row.moved_aside !== null && row.cause !== null) {
+    return { cause: row.cause, kind: 'moved-aside-unreadable', movedAside: row.moved_aside };
+  }
+  throw new TypeError(
+    `The log identity's origin ${JSON.stringify(row.origin)} is not one this Agent knows.`,
+  );
+}
+
+function readIdentity(database: Database): LogIdentityRecord {
+  const row = database
+    .query<IdentityRow, []>(
+      'SELECT identity, created_at, origin, moved_aside, found, cause FROM log_identity',
+    )
+    .get();
+  if (row === null) {
+    throw new TypeError('The state-shift log holds no log identity.');
+  }
+  return {
+    createdAt: row.created_at,
+    identity: logIdentitySchema.parse(row.identity),
+    origin: readOrigin(row),
+  };
+}
+
+/** Why a log is to be moved aside: a `LogOrigin` before the folder it moves to is named. */
+type MoveReason =
+  | { readonly kind: 'moved-aside-newer'; readonly found: number }
+  | { readonly kind: 'moved-aside-unreadable'; readonly cause: string };
+
+/** What `inspect` found in `log/`. */
+type Inspection =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'move'; readonly reason: MoveReason }
+  | { readonly kind: 'keep'; readonly database: Database; readonly identity: LogIdentityRecord };
+
+const unreadable = (cause: string): Inspection => ({
+  kind: 'move',
+  reason: { cause, kind: 'moved-aside-unreadable' },
+});
+
+// The marker a corruption found after open left in `log/`, as the code it holds.
+function readMarker(paths: AgentStatePaths): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(join(paths.logFolder, corruptMarker), 'utf8').trim();
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
+  return /^SQLITE_[A-Z_]+$/u.test(text) ? text : 'SQLITE_CORRUPT';
+}
+
+/** The file corruption found after open leaves in `log/`, holding the error's code. */
+const corruptMarker = 'corrupt';
+
+// Closes SQLite's files beside the log to other accounts, as the Hub's `openDatabase` does, since
+// SQLite reuses one a crash left as it is.
+function closeSidecars(path: string): void {
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    try {
+      chmodSync(`${path}${suffix}`, 0o600);
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+}
+
+// Reads the live log and says whether it is kept, moved aside, or absent. A kept log comes back
+// open, checked, and migrated; every other connection is closed.
+function inspect(paths: AgentStatePaths): Inspection {
+  if (!occupied(paths.logFolder)) {
+    return { kind: 'absent' };
+  }
+  const marker = readMarker(paths);
+  if (marker !== undefined) {
+    return unreadable(marker);
+  }
+  closeSidecars(paths.log);
+  if (!occupied(paths.log)) {
+    return unreadable('no-log-identity');
+  }
+  let database: Database | undefined;
+  try {
+    database = connect(paths.log);
+    const found = userVersion(database);
+    if (found > latestMigration) {
+      try {
+        database.run('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch {
+        // The `-wal` file then moves with the database, in the same folder.
+      }
+      database.close();
+      return { kind: 'move', reason: { found, kind: 'moved-aside-newer' } };
+    }
+    if (found === 0 || !holdsIdentity(database)) {
+      database.close();
+      return unreadable('no-log-identity');
+    }
+    const check = database.query<{ quick_check: string }, []>('PRAGMA quick_check').all();
+    if (check.length !== 1 || check[0]?.quick_check !== 'ok') {
+      database.close();
+      return unreadable('SQLITE_CORRUPT');
+    }
+    useLogSettings(database);
+    const identity = readIdentity(database);
+    migrate(database, migrations);
+    return { database, identity, kind: 'keep' };
+  } catch (error) {
+    database?.close();
+    const code = primaryCorruptionCode(error);
+    if (code !== undefined) {
+      return unreadable(code);
+    }
+    throw error;
+  }
+}
+
+// Finishes or removes what a crash in the middle of a move left; see `openLocalLog`.
+function recover(paths: AgentStatePaths, platform: NodeJS.Platform): void {
+  if (occupied(paths.nextLogFolder)) {
+    if (!occupied(paths.logFolder) && fileHoldsIdentity(join(paths.nextLogFolder, 'agent.db'))) {
+      renameSync(paths.nextLogFolder, paths.logFolder);
+    } else {
+      rmSync(paths.nextLogFolder, { recursive: true });
+    }
+    syncFolder(paths.folder, platform);
+  }
+  let removed = false;
+  for (const name of readdirSync(paths.movedAside)) {
+    const path = join(paths.movedAside, name);
+    if (lstatSync(path).isDirectory() && readdirSync(path).length === 0) {
+      rmdirSync(path);
+      removed = true;
+    }
+  }
+  if (removed) {
+    syncFolder(paths.movedAside, platform);
+  }
+}
+
+// Step 1 of a move: makes the folder the old log moves into, named for `now`, and gives its name.
+function makeDestination(paths: AgentStatePaths, now: string, platform: NodeJS.Platform): string {
+  const base = now.replaceAll(':', '-');
+  for (let count = 1; ; count += 1) {
+    const name = count === 1 ? base : `${base}-${count}`;
+    try {
+      mkdirSync(join(paths.movedAside, name), { mode: 0o700 });
+    } catch (error) {
+      if (errorCode(error) === 'EEXIST') {
+        continue;
+      }
+      throw error;
+    }
+    syncFolder(paths.movedAside, platform);
+    return name;
+  }
+}
+
+// Step 2: builds a new log in `log.next/`, its migrations and its identity in one transaction, and
+// puts it on the disk with no connection open.
+function buildNext(
+  paths: AgentStatePaths,
+  now: string,
+  origin: LogOrigin,
+  platform: NodeJS.Platform,
+): void {
+  mkdirSync(paths.nextLogFolder, { mode: 0o700 });
+  const path = join(paths.nextLogFolder, 'agent.db');
+  closeSync(openSync(path, 'wx', 0o600));
+  const database = connect(path);
+  try {
+    useLogSettings(database);
+    database.run('BEGIN IMMEDIATE');
+    for (const migration of migrations) {
+      database.run(migration.sql);
+      // `PRAGMA` takes no bound parameter; the number is the migration's own integer.
+      database.run(`PRAGMA user_version = ${migration.number}`);
+    }
+    database
+      .query(
+        'INSERT INTO log_identity (singleton, identity, created_at, origin, moved_aside, found, cause) VALUES (1, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        newLogIdentity(),
+        now,
+        origin.kind,
+        origin.kind === 'first-start' ? null : origin.movedAside,
+        origin.kind === 'moved-aside-newer' ? origin.found : null,
+        origin.kind === 'moved-aside-unreadable' ? origin.cause : null,
+      );
+    database.run('COMMIT');
+  } catch (error) {
+    if (database.inTransaction) {
+      database.run('ROLLBACK');
+    }
+    throw error;
+  } finally {
+    database.close();
+  }
+  syncFolder(paths.nextLogFolder, platform);
+  syncFolder(paths.folder, platform);
+}
+
+// Moves the live log aside for `reason`, or starts the first one, and puts a new log in its place.
+function replaceLog(
+  paths: AgentStatePaths,
+  now: string,
+  reason: MoveReason | undefined,
+  platform: NodeJS.Platform,
+): void {
+  if (reason === undefined) {
+    buildNext(paths, now, { kind: 'first-start' }, platform);
+  } else {
+    const movedAside = makeDestination(paths, now, platform);
+    buildNext(paths, now, { ...reason, movedAside }, platform);
+    renameSync(paths.logFolder, join(paths.movedAside, movedAside));
+    syncFolder(paths.movedAside, platform);
+    syncFolder(paths.folder, platform);
+  }
+  renameSync(paths.nextLogFolder, paths.logFolder);
+  syncFolder(paths.folder, platform);
+}
+
+// The open log over a connection `inspect` kept.
+function openedLog(
+  paths: AgentStatePaths,
+  database: Database,
+  identity: LogIdentityRecord,
+): LocalLog {
+  let corruption: string | undefined;
+  let closed = false;
+
+  // Marks the log corrupt when `error` is corruption, then rethrows it.
+  const fail = (error: unknown): never => {
+    const code = primaryCorruptionCode(error);
+    if (code !== undefined) {
+      corruption = code;
+      try {
+        writeFileSync(join(paths.logFolder, corruptMarker), code, { mode: 0o600 });
+      } catch {
+        // The marker is a fast path; the next start's own check finds the same damage.
+      }
+    }
+    throw error;
+  };
+
+  const insert = database.query<{ sequence: number }, [string, string, string]>(
+    'INSERT INTO log_entry (sequence, occurred_at, kind, payload) VALUES ((SELECT COALESCE(MAX(sequence), 0) + 1 FROM log_entry), ?, ?, ?) RETURNING sequence',
+  );
+  const select = database.query<
+    { sequence: number; occurred_at: string; kind: string; payload: string },
+    [number, number]
+  >(
+    'SELECT sequence, occurred_at, kind, payload FROM log_entry WHERE sequence > ? ORDER BY sequence LIMIT ?',
+  );
+
+  return {
+    append: (input) => {
+      assertInstant('occurredAt', input.occurredAt);
+      const payload = canonicalJson(input.payload, 'payload');
+      let row: { sequence: number } | null;
+      try {
+        row = insert.get(input.occurredAt, input.kind, payload);
+      } catch (error) {
+        return fail(error);
+      }
+      if (row === null) {
+        throw new Error('The state-shift log gave no sequence for an appended entry.');
+      }
+      return { ...input, sequence: row.sequence };
+    },
+    close: () => {
+      if (!closed) {
+        closed = true;
+        insert.finalize();
+        select.finalize();
+        database.close();
+      }
+    },
+    identity,
+    readSince: (sequence, limit) => {
+      if (!Number.isSafeInteger(sequence) || sequence < 0) {
+        throw new RangeError(`sequence must be a safe integer from 0, not ${sequence}.`);
+      }
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        throw new RangeError(`limit must be a safe integer from 1, not ${limit}.`);
+      }
+      try {
+        return select.all(sequence, limit).map((row) => ({
+          kind: row.kind,
+          occurredAt: row.occurred_at,
+          payload: readJson(row.payload),
+          sequence: row.sequence,
+        }));
+      } catch (error) {
+        return fail(error);
+      }
+    },
+    readiness: () => {
+      if (closed) {
+        return 'The state-shift log is closed.';
+      }
+      if (corruption !== undefined) {
+        return `The state-shift log is damaged (${corruption}); the Agent moves it aside at its next start.`;
+      }
+      try {
+        const found = userVersion(database);
+        return found === latestMigration
+          ? undefined
+          : `The state-shift log is at migration ${found}, not the latest, ${latestMigration}.`;
+      } catch {
+        return 'The state-shift log cannot be read.';
+      }
+    },
+  };
+}
+
+// Reads a payload the log wrote, which is JSON it checked, so the result is a `JsonValue`.
+function readJson(text: string): JsonValue {
+  const value: JsonValue = JSON.parse(text);
+  return value;
+}
+
+// How many times `openLocalLog` builds a new log before it gives up: a log it has just built that
+// it then cannot keep means something other than the log is wrong.
+const replacementsAllowed = 2;
 
 /**
  * Opens the state-shift log, under the state folder's lock, and returns it ready to append. A log
@@ -178,6 +639,19 @@ export type OpenLocalLogOptions = {
  * marker is a fast path for the next start; the guarantee is the start's own check above, which
  * finds the same damage when the marker could not be written.
  */
-export function openLocalLog(_options: OpenLocalLogOptions): LocalLog {
-  throw new Error('not implemented');
+export function openLocalLog({ now, paths, platform }: OpenLocalLogOptions): LocalLog {
+  assertInstant('now', now);
+  recover(paths, platform);
+  for (let replaced = 0; ; replaced += 1) {
+    const found = inspect(paths);
+    if (found.kind === 'keep') {
+      return openedLog(paths, found.database, found.identity);
+    }
+    if (replaced === replacementsAllowed) {
+      throw new Error(
+        `The Agent built a new state-shift log in ${paths.logFolder} and could not open it.`,
+      );
+    }
+    replaceLog(paths, now, found.kind === 'move' ? found.reason : undefined, platform);
+  }
 }

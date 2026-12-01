@@ -10,6 +10,7 @@ export const expectAttemptCommand = new Command('expect-attempt', {
 })
   .argument('attempt', {
     description: 'The attempt identity, a UUID in lower case.',
+    required: true,
     validate: attemptIdentitySchema,
   })
   .option('state', {

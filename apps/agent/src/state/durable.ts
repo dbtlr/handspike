@@ -1,3 +1,8 @@
+import { dlopen, FFIType, read } from 'bun:ffi';
+import { randomBytes } from 'node:crypto';
+import { closeSync, constants, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 // Writes that survive a power loss, for every file and folder the Agent keeps in its state folder:
 // the credential store, the update record, and the folders the state-shift log moves through.
 //
@@ -11,6 +16,52 @@
 /** `F_FULLFSYNC` from macOS's `<sys/fcntl.h>`. */
 export const fullFsyncCommand = 51;
 
+// `ENOTSUP` and `EINVAL` from macOS's `<sys/errno.h>`: the answers of a file system that does not
+// support `F_FULLFSYNC`.
+const unsupportedErrnos: ReadonlySet<number> = new Set([45, 22]);
+
+// Calls `fcntl(fd, F_FULLFSYNC)` from `libSystem` and gives 0, or `errno` when it fails. Loaded on
+// the first full flush, so no other platform opens `libSystem`. `fcntl` is variadic, and
+// `F_FULLFSYNC` takes no third argument, so a two-argument signature calls it correctly.
+let fullFsync: ((fd: number) => number) | undefined;
+
+function loadFullFsync(): (fd: number) => number {
+  if (fullFsync === undefined) {
+    const libSystem = dlopen('/usr/lib/libSystem.B.dylib', {
+      __error: { args: [], returns: FFIType.ptr },
+      fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    });
+    fullFsync = (fd) => {
+      if (libSystem.symbols.fcntl(fd, fullFsyncCommand) === 0) {
+        return 0;
+      }
+      const location = libSystem.symbols.__error();
+      return location === null ? -1 : read.i32(location, 0);
+    };
+  }
+  return fullFsync;
+}
+
+/**
+ * The darwin rule of `syncDescriptor`, given the full flush, which answers 0 or `errno`, and the
+ * `fsync` to fall back to: falls back on `ENOTSUP` or `EINVAL`, and throws on any other failure.
+ */
+export function syncFullyWith(
+  fd: number,
+  flushFully: (fd: number) => number,
+  fsync: (fd: number) => void,
+): void {
+  const errno = flushFully(fd);
+  if (errno === 0) {
+    return;
+  }
+  if (unsupportedErrnos.has(errno)) {
+    fsync(fd);
+    return;
+  }
+  throw Object.assign(new Error(`fcntl(F_FULLFSYNC) failed with errno ${errno}.`), { errno });
+}
+
 /**
  * Flushes the open file or folder `fd` to the media. On darwin it calls `fcntl(fd, F_FULLFSYNC)`,
  * and falls back to `fsync` when that fails with `ENOTSUP` or `EINVAL`, the answers of a file system
@@ -21,13 +72,22 @@ export const fullFsyncCommand = 51;
  * On a file system without `F_FULLFSYNC`, a write is only as durable as `fsync` makes it, as
  * SQLite's are there.
  */
-export function syncDescriptor(_fd: number, _platform: NodeJS.Platform): void {
-  throw new Error('not implemented');
+export function syncDescriptor(fd: number, platform: NodeJS.Platform): void {
+  if (platform === 'darwin') {
+    syncFullyWith(fd, loadFullFsync(), fsyncSync);
+    return;
+  }
+  fsyncSync(fd);
 }
 
 /** Opens the folder at `path` read-only, flushes it with `syncDescriptor`, and closes it. */
-export function syncFolder(_path: string, _platform: NodeJS.Platform): void {
-  throw new Error('not implemented');
+export function syncFolder(path: string, platform: NodeJS.Platform): void {
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    syncDescriptor(fd, platform);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -43,6 +103,27 @@ export function syncFolder(_path: string, _platform: NodeJS.Platform): void {
  * The writes are synchronous, so two writes in one process never interleave; the state folder's
  * lock keeps every other process out. `removeLeftovers` removes a temporary file a crash left.
  */
-export function writeFileDurably(_path: string, _text: string, _platform: NodeJS.Platform): void {
-  throw new Error('not implemented');
+export function writeFileDurably(path: string, text: string, platform: NodeJS.Platform): void {
+  const temporary = `${path}${temporarySuffix}${randomBytes(8).toString('hex')}`;
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    try {
+      const bytes = Buffer.from(text, 'utf8');
+      let written = 0;
+      while (written < bytes.length) {
+        written += writeSync(fd, bytes, written);
+      }
+      syncDescriptor(fd, platform);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+  syncFolder(dirname(path), platform);
 }
+
+/** What `writeFileDurably` puts between a file's name and the random part of its temporary file. */
+export const temporarySuffix = '.tmp-';
