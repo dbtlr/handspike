@@ -2,7 +2,9 @@ import { once } from 'node:events';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
+import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { parseListen } from '@handspike/service/listen.js';
 import type { ActionHandler, Host } from '@loomcli/core';
 
@@ -10,6 +12,10 @@ import Package from '../../package.json' with { type: 'json' };
 import type { serveCommand } from '../commands/serve.js';
 import { agentApp } from '../http/app.js';
 import { daemonPath } from '../launch-daemon/plist.js';
+import { captureNode } from '../report/capture.js';
+import { realTimers, startCheckIns } from '../report/check-in.js';
+import type { CheckInLoop } from '../report/check-in.js';
+import { sendReport } from '../report/hub-client.js';
 import {
   LoginSessionBesideDaemonError,
   NoUserIdsError,
@@ -19,6 +25,7 @@ import {
 } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
 import { pairingOf, readCredentials } from '../state/credentials.js';
+import type { Pairing } from '../state/credentials.js';
 import {
   lockStateFolder,
   prepareStateFolder,
@@ -26,9 +33,9 @@ import {
   stateFolderFrom,
 } from '../state/folder.js';
 import type { AgentStatePaths, StateLock } from '../state/folder.js';
-import { openLocalLog } from '../state/log.js';
+import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
-import { settleAtStart } from '../state/update-record.js';
+import { readUpdateRecord, settleAtStart } from '../state/update-record.js';
 import type { InstalledVersions } from '../state/update-record.js';
 
 /**
@@ -55,7 +62,7 @@ import type { InstalledVersions } from '../state/update-record.js';
  *    anything is moved aside. The pairing it holds, or none, decides which Hub credential the
  *    Agent accepts until it stops: pairing again takes effect at the next start (ADR-0042).
  * 9. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
- *    gives the completed attempts every report names. It asks no installed binary its version yet:
+ *    says whether an attempt completed now. It asks no installed binary its version yet:
  *    where the Agent finds the installed CLI is settled with the update call (HSPK-67), and until
  *    then the CLI states no version, so every expected attempt is discarded, never completed.
  *    Asking the Agent binary could not change that, so it is not asked either.
@@ -67,7 +74,12 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     path that reads a body bounds its own. It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
- * 13. On abort, stops the server, closing every open connection at once, then closes the log and
+ * 13. When paired, starts the check-in loop of `../report/check-in.ts` at `--check-in-interval`,
+ *     which checks in at once, and reports promptly too when step 9 completed an attempt now
+ *     (ADR-0041). An unpaired Agent never checks in. Each report that fails or is refused is one
+ *     warning line naming why, never a credential.
+ * 14. On abort, stops the check-in loop and waits for what it runs, then stops the server, closing
+ *     every open connection at once, then closes the log, which a conflict may have replaced, and
  *     releases the lock.
  */
 export const serveAgent: ActionHandler<typeof serveCommand> = async ({
@@ -76,6 +88,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   out,
   signal,
 }) => {
+  const intervalSeconds = options['check-in-interval'];
   const uid = runningAccount(host);
   if (host.env[unitMarkerVariable] === loginSessionUnit && (await daemonInstalled())) {
     throw new LoginSessionBesideDaemonError();
@@ -90,18 +103,19 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
     warn: (message) => out.warn(message),
   });
   let log: LocalLog | undefined;
+  let checkIns: CheckInLoop | undefined;
+  const openLog = (): LocalLog | undefined => checkIns?.log() ?? log;
   try {
     const pairing = pairingOf(readCredentials(paths.credentials));
-    // Its result, the completed attempts and whether one completed now, is for the reports, which
-    // are not built yet (HSPK-37).
-    settleAtStart(paths, installedVersions, platform);
+    const { completedNow } = settleAtStart(paths, installedVersions, platform);
     const now = new Date().toISOString();
-    log = openLocalLog({ now, paths, platform });
+    const opened = openLocalLog({ now, paths, platform });
+    log = opened;
     const instance = newInstanceIdentity();
     const app = agentApp({
       instance,
       pairing,
-      readiness: log.readiness,
+      readiness: () => (checkIns?.log() ?? opened).readiness(),
       version: Package.version,
     });
     const server = Bun.serve({
@@ -111,7 +125,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       port,
     });
     try {
-      const { identity } = log;
+      const { identity } = opened;
       const moved =
         identity.createdAt === now && identity.origin.kind !== 'first-start'
           ? `, the old log moved to ${join(paths.movedAside, identity.origin.movedAside)}`
@@ -123,15 +137,58 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       await out.info(
         `Listening on ${server.hostname}:${server.port}, state folder ${paths.folder}, ${paired}, instance ${instance}, log ${identity.identity}${moved}.`,
       );
+      if (pairing !== undefined) {
+        checkIns = startCheckIns({
+          capture: async (stop) => captureNode({ host, name: pairing.node, signal: stop }),
+          clock: () => new Date(),
+          completedAttempts: () => readUpdateRecord(paths.update).completed,
+          facts: reportFacts(instance),
+          intervalSeconds,
+          log: opened,
+          moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
+          random: Math.random,
+          send: async (report, stop) => sendReport({ ...hubOf(pairing), report, signal: stop }),
+          signal,
+          timers: realTimers,
+          warn: (message) => {
+            void out.warn(message);
+          },
+        });
+        if (completedNow) {
+          checkIns.reportNow();
+        }
+      }
       await untilAborted(signal);
+      await checkIns?.idle();
     } finally {
       await server.stop(true);
     }
   } finally {
-    log?.close();
+    openLog()?.close();
     lock.release();
   }
 };
+
+// The facts each report names that hold while this process runs: its instance identity, the
+// Agent's version, and every built-in formula at its version. The CLI's version is left out until
+// the Agent can read it, with the update call (HSPK-67).
+function reportFacts(instance: InstanceIdentity) {
+  return {
+    formulas: [...builtInFormulas.values()].map(({ name, version }) => ({ name, version })),
+    instance,
+    versions: { agent: Package.version },
+  };
+}
+
+// Where and as whom the Agent reports: the pairing's Hub origin and Agent credential.
+function hubOf(pairing: Pairing) {
+  return {
+    credential: pairing.agentCredential,
+    fetch: async (url: string, init: RequestInit) => fetch(url, init),
+    hubOrigin: pairing.hubOrigin,
+    version: Package.version,
+  };
+}
 
 // Whether the LaunchDaemon's file exists. It is root's and outside the account's home.
 async function daemonInstalled(): Promise<boolean> {

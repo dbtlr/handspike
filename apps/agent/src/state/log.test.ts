@@ -16,13 +16,14 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+import { verifyChain } from '@handspike/api/report.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import type { AgentStatePaths } from './folder.js';
 import { prepareStateFolder } from './folder.js';
-import { isCorruption, openLocalLog } from './log.js';
-import type { LocalLog } from './log.js';
+import { isCorruption, moveAsideForConflict, openLocalLog } from './log.js';
+import type { LocalLog, LogEntry } from './log.js';
 import { latestMigration, migrations } from './migrations.js';
 
 const uid = process.getuid?.() ?? 0;
@@ -62,11 +63,14 @@ const closeAll = (): void => {
   }
 };
 
-const entry = (kind: string, payload: Record<string, number> = {}) => ({
-  kind,
+const entry = (label: string, payload: Record<string, number> = {}) => ({
+  kind: 'observed' as const,
   occurredAt: at,
-  payload,
+  payload: { label, ...payload },
 });
+
+const labels = (entries: readonly LogEntry[]): unknown[] =>
+  entries.map((read) => (read.payload as { label?: unknown }).label);
 
 const movedFolders = (): string[] => readdirSync(paths.movedAside).toSorted();
 
@@ -92,7 +96,7 @@ function writeLog(folder: string, count: number, identity = crypto.randomUUID())
   for (let sequence = 1; sequence <= count; sequence += 1) {
     database
       .query('INSERT INTO log_entry VALUES (?, ?, ?, ?)')
-      .run(sequence, at, 'k', JSON.stringify({ pad: 'x'.repeat(200) }));
+      .run(sequence, at, 'observed', JSON.stringify({ pad: 'x'.repeat(200) }));
   }
   database.run('COMMIT');
   database.close();
@@ -135,18 +139,15 @@ test('two first starts give two identities', () => {
 
 test('entries take the sequences from 1 and read back in order, after any sequence', () => {
   const log = open();
-  expect(log.append(entry('first', { a: 1 }))).toEqual({
+  expect(log.append(entry('first', { a: 1 }))).toMatchObject({
     ...entry('first', { a: 1 }),
     sequence: 1,
   });
   log.append(entry('second'));
   log.append(entry('third'));
-  expect(log.readSince(0, 10).map((read) => [read.sequence, read.kind])).toEqual([
-    [1, 'first'],
-    [2, 'second'],
-    [3, 'third'],
-  ]);
-  expect(log.readSince(0, 10)[0]?.payload).toEqual({ a: 1 });
+  expect(log.readSince(0, 10).map((read) => read.sequence)).toEqual([1, 2, 3]);
+  expect(labels(log.readSince(0, 10))).toEqual(['first', 'second', 'third']);
+  expect(log.readSince(0, 10)[0]?.payload).toEqual({ a: 1, label: 'first' });
   expect(log.readSince(1, 1).map((read) => read.sequence)).toEqual([2]);
   expect(log.readSince(3, 10)).toEqual([]);
 });
@@ -167,7 +168,7 @@ test('a restart reads the same identity and every entry back', () => {
   const again = open('2026-12-01T00:00:00.000Z');
   expect(again.identity.identity).toBe(identity);
   expect(again.identity.createdAt).toBe(now);
-  expect(again.readSince(0, 10).map((read) => read.kind)).toEqual(['kept']);
+  expect(labels(again.readSince(0, 10))).toEqual(['kept']);
   expect(again.append(entry('next')).sequence).toBe(2);
   expect(movedFolders()).toEqual([]);
 });
@@ -319,12 +320,14 @@ function writeCrashedLog(change: (writer: Database) => void): void {
 
 test('a write-ahead log a crash left is closed to mode 0600 before the log opens', () => {
   writeCrashedLog((writer) => {
-    writer.query('INSERT INTO log_entry VALUES (2, ?, ?, ?)').run(at, 'from-the-wal', '{}');
+    writer
+      .query('INSERT INTO log_entry VALUES (2, ?, ?, ?)')
+      .run(at, 'observed', '{"label":"from-the-wal"}');
   });
   chmodSync(`${paths.log}-wal`, 0o644);
   const log = open();
   expect(statSync(`${paths.log}-wal`).mode & 0o777).toBe(0o600);
-  expect(log.readSince(1, 10).map((read) => read.kind)).toEqual(['from-the-wal']);
+  expect(labels(log.readSince(1, 10))).toEqual(['from-the-wal']);
 });
 
 test('a log with a corrupt marker is moved aside with the marker code', () => {
@@ -340,6 +343,9 @@ test('a log with a corrupt marker is moved aside with the marker code', () => {
 
 test('corruption found by readSince marks the log, which is not ready and moves aside at the next start', () => {
   writeLog(paths.logFolder, 200);
+  // The first open gives the entries their digests; closing it checkpoints them into the database.
+  open();
+  closeAll();
   const log = open();
   // Another connection's commit makes the log's connection drop its cached pages.
   const other = new Database(paths.log, { readwrite: true, strict: true });
@@ -740,4 +746,90 @@ test('a later log another connection holds open is checkpointed, so its database
   } finally {
     holder.close();
   }
+});
+
+test('every entry carries a digest chained from the one before it, which a reopen keeps', () => {
+  const log = open();
+  for (const label of ['a', 'b', 'c']) {
+    log.append(entry(label));
+  }
+  const entries = log.readSince(0, 10);
+  expect(entries.map((read) => read.digest)).toEqual([
+    expect.stringMatching(/^[0-9a-f]{64}$/u),
+    expect.stringMatching(/^[0-9a-f]{64}$/u),
+    expect.stringMatching(/^[0-9a-f]{64}$/u),
+  ]);
+  expect(verifyChain(undefined, entries)).toBeUndefined();
+  closeAll();
+  const again = open();
+  expect(again.readSince(0, 10)).toEqual(entries);
+  again.append(entry('d'));
+  expect(verifyChain(undefined, again.readSince(0, 10))).toBeUndefined();
+});
+
+test('two entries with the same content at different places carry different digests', () => {
+  const log = open();
+  const first = log.append(entry('same'));
+  const second = log.append(entry('same'));
+  expect(second.digest).not.toBe(first.digest);
+});
+
+test('entries a log held before it had digests take them in sequence order when it opens', () => {
+  writeLog(paths.logFolder, 3);
+  const log = open();
+  const entries = log.readSince(0, 10);
+  expect(entries.map((read) => read.sequence)).toEqual([1, 2, 3]);
+  expect(verifyChain(undefined, entries)).toBeUndefined();
+  log.append(entry('next'));
+  expect(verifyChain(undefined, log.readSince(0, 10))).toBeUndefined();
+});
+
+test('entryAt reads one entry with its digest, and lastSequence the last one held', () => {
+  const log = open();
+  expect(log.lastSequence()).toBe(0);
+  expect(log.entryAt(1)).toBeUndefined();
+  const first = log.append(entry('a'));
+  log.append(entry('b'));
+  expect(log.lastSequence()).toBe(2);
+  expect(log.entryAt(1)).toEqual(first);
+  expect(log.entryAt(3)).toBeUndefined();
+});
+
+test('latestObserved reads the newest observed entry of each provider', () => {
+  const log = open();
+  const observed = (provider: string, version: number) =>
+    log.append({
+      kind: 'observed',
+      occurredAt: at,
+      payload: { provider, status: 'captured', version },
+    });
+  observed('brew', 1);
+  observed('git', 1);
+  const brew = observed('brew', 2);
+  const latest = log.latestObserved();
+  expect([...latest.keys()].toSorted()).toEqual(['brew', 'git']);
+  expect(latest.get('brew')).toEqual(brew);
+  expect(latest.get('git')?.payload).toEqual({ provider: 'git', status: 'captured', version: 1 });
+});
+
+test('a conflict moves the log aside and starts a new log identity whose origin names the folder', () => {
+  const log = open();
+  const { identity } = log.identity;
+  log.append(entry('before'));
+  opened.splice(0);
+  const later = '2026-12-01T10:00:00.000Z';
+  const fresh = moveAsideForConflict(log, { now: later, paths, platform });
+  opened.push(fresh);
+  expect(log.readiness()).toMatch(/closed/u);
+  expect(fresh.identity.identity).not.toBe(identity);
+  expect(fresh.identity.createdAt).toBe(later);
+  expect(fresh.identity.origin).toEqual({
+    kind: 'moved-aside-conflict',
+    movedAside: '2026-12-01T10-00-00.000Z',
+  });
+  expect(fresh.readSince(0, 10)).toEqual([]);
+  expect(readdirSync(join(paths.movedAside, '2026-12-01T10-00-00.000Z'))).toEqual(['agent.db']);
+  closeAll();
+  const reopened = open();
+  expect(reopened.identity).toEqual(fresh.identity);
 });

@@ -4,7 +4,9 @@ import { join } from 'node:path';
 
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
-import { apiPrefix, healthPath, updatePath } from '@handspike/api/paths.js';
+import { apiPrefix, healthPath, reportPath, updatePath } from '@handspike/api/paths.js';
+import { reportSchema } from '@handspike/api/report.js';
+import type { Report } from '@handspike/api/report.js';
 import { agentStatusSchema } from '@handspike/api/status.js';
 import { versionHeader } from '@handspike/api/version.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
@@ -43,15 +45,80 @@ const uid = process.getuid?.() ?? 0;
 let scratch = '';
 let state = '';
 
+// A stand-in for the Hub's report route: it keeps each report it is sent, with its headers, and
+// answers that it holds the last entry sent, unless a test sets `answer`.
+type FakeHub = {
+  origin: string;
+  received: { report: Report; authorization: string | null; version: string | null }[];
+  answer: ((report: Report) => Response) | undefined;
+  stop: () => Promise<void>;
+};
+let hub: FakeHub;
+
+function startFakeHub(): FakeHub {
+  const fake: FakeHub = {
+    answer: undefined,
+    origin: '',
+    received: [],
+    stop: async () => {},
+  };
+  const server = Bun.serve({
+    fetch: async (request) => {
+      if (new URL(request.url).pathname !== reportPath) {
+        return new Response(null, { status: 404 });
+      }
+      const report = reportSchema.parse(await request.json());
+      fake.received.push({
+        authorization: request.headers.get('Authorization'),
+        report,
+        version: request.headers.get(versionHeader),
+      });
+      if (fake.answer !== undefined) {
+        return fake.answer(report);
+      }
+      const last = report.entries.at(-1);
+      return Response.json({
+        ...(last === undefined ? {} : { last: { digest: last.digest, sequence: last.sequence } }),
+        log: report.log.identity,
+        outcome: 'recorded',
+      });
+    },
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  fake.origin = `http://127.0.0.1:${server.port}`;
+  fake.stop = async () => server.stop(true);
+  return fake;
+}
+
 beforeEach(() => {
   scratch = makeScratchDirectory();
   state = join(scratch, 'state');
+  hub = startFakeHub();
 });
 
-afterEach(() => {
+afterEach(async () => {
   daemon.installed = false;
+  await hub.stop();
   rmSync(scratch, { recursive: true });
 });
+
+// Pairs the state folder with the fake Hub as `node-a`, and gives the Agent's credential.
+function pairWithFakeHub(): string {
+  const agentCredential = newCredential('agent');
+  prepareStateFolder(state, uid, process.platform, () => {});
+  writeCredentials(
+    agentStatePaths(state).credentials,
+    {
+      agent_credential: agentCredential,
+      hub_credential_sha256: credentialHash(newCredential('hub')),
+      hub_origin: hub.origin,
+      node: 'node-a',
+    },
+    process.platform,
+  );
+  return agentCredential;
+}
 
 const serveProcess = (fields: Partial<MockFields> = {}) =>
   mockProcess({
@@ -101,6 +168,7 @@ test('serve says the address, the state folder, the instance, and the log identi
 });
 
 test('a paired serve accepts the Hub credential on status, and names no credential in its line', async () => {
+  hub.answer = () => Response.json({ code: 'unauthenticated' }, { status: 401 });
   const hubCredential = newCredential('hub');
   const agentCredential = newCredential('agent');
   prepareStateFolder(state, uid, process.platform, () => {});
@@ -109,12 +177,16 @@ test('a paired serve accepts the Hub credential on status, and names no credenti
     {
       agent_credential: agentCredential,
       hub_credential_sha256: credentialHash(hubCredential),
-      hub_origin: 'http://hub.example.com:7420',
+      hub_origin: hub.origin,
       node: 'node-a',
     },
     process.platform,
   );
   const { mock, port, running } = await startServe();
+  // The Hub refuses the report, and the warning names no credential either.
+  await expect
+    .poll(() => mock.stderr.text)
+    .toMatch(/report to the Hub got no answer: the Hub answered HTTP 401/u);
   const line = mock.stderr.text.split('\n').find((each) => listening.test(each)) ?? '';
   expect(line).toContain('Node node-a');
   for (const secret of [hubCredential, agentCredential, 'hs_']) {
@@ -170,6 +242,70 @@ test('entries appended in one run are read back after a restart, under the same 
     expect(again.readSince(0, 10).map((entry) => entry.payload)).toEqual([{ a: 1 }]);
   } finally {
     again.close();
+  }
+});
+
+test('a paired serve checks in with its Hub at once: an empty report, then what it captured', async () => {
+  const agentCredential = pairWithFakeHub();
+  const { mock, running } = await startServe();
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  const [first, second] = hub.received;
+  expect(first?.authorization).toBe(authorizationHeader(agentCredential));
+  expect(first?.version).toBe(`agent/${Package.version}`);
+  expect(first?.report.after).toBeUndefined();
+  expect(first?.report.entries).toEqual([]);
+  expect(first?.report).toMatchObject({
+    completedAttempts: [],
+    intervalSeconds: 900,
+    log: { identity: logIdentityOf(mock.stderr.text) },
+    versions: { agent: Package.version },
+  });
+  expect(first?.report.formulas.length).toBeGreaterThan(0);
+  expect(second?.report.entries.length).toBeGreaterThan(0);
+  expect(second?.report.entries.every((entry) => entry.kind === 'observed')).toBe(true);
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  expect(readdirSync(agentStatePaths(state).logFolder)).toEqual(['agent.db']);
+});
+
+test('serve takes the check-in interval it reports from --check-in-interval', async () => {
+  pairWithFakeHub();
+  const { mock, running } = await startServe({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--state', state, '--check-in-interval', '60'],
+  });
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  expect(hub.received[0]?.report.intervalSeconds).toBe(60);
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test.each(['0', '-5', '1.5', 'soon'])(
+  'serve refuses a check-in interval of %s before it touches anything',
+  async (value) => {
+    const mock = serveProcess({
+      argv: ['serve', '--listen', '127.0.0.1:0', '--state', state, '--check-in-interval', value],
+    });
+    expect(await agent.run({ process: mock })).toBe(2);
+    expect(mock.stderr.text).toContain('--check-in-interval');
+    expect(existsSync(state)).toBe(false);
+  },
+);
+
+test('an unpaired serve never checks in: it captures nothing and reports nothing', async () => {
+  const { mock, running } = await startServe();
+  await Bun.sleep(200);
+  mock.signals.raise('SIGTERM');
+  await running;
+  expect(hub.received).toEqual([]);
+  const log = openLocalLog({
+    now: new Date().toISOString(),
+    paths: agentStatePaths(state),
+    platform: process.platform,
+  });
+  try {
+    expect(log.lastSequence()).toBe(0);
+  } finally {
+    log.close();
   }
 });
 

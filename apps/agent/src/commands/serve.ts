@@ -1,7 +1,15 @@
 import { Command } from '@loomcli/core';
+import { z } from 'zod';
 
 import { serveAgent } from '../actions/serve.js';
-import { defaultListen } from '../serve-rules.js';
+import { defaultCheckInSeconds, defaultListen } from '../serve-rules.js';
+
+// A whole number of seconds from 1, written in plain digits.
+const secondsSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/u, 'Give a whole number of seconds from 1.')
+  .transform(Number)
+  .refine(Number.isSafeInteger, 'Give a whole number of seconds from 1.');
 
 export const serveCommand = new Command('serve', {
   description: 'Run the Agent service on this Node: its HTTP API and its local state-shift log.',
@@ -11,6 +19,13 @@ export const serveCommand = new Command('serve', {
     description: 'The address to listen on, as host:port.',
     env: 'HANDSPIKE_AGENT_LISTEN',
     type: 'string',
+  })
+  .option('check-in-interval', {
+    default: String(defaultCheckInSeconds),
+    description:
+      'Seconds between check-ins, when the Agent captures this Node and reports it to the Hub. Each wait varies by up to a tenth.',
+    type: 'string',
+    validate: secondsSchema,
   })
   .option('state', {
     description:
