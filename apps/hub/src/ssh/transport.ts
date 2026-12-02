@@ -318,14 +318,24 @@ export async function openSshTransport(
     login: keyLogin,
     machine,
     master,
+    signal: options.signal,
   });
+  // The signal may have fired before the transport listened to it, or fire while it reads.
+  const cancelled = (): boolean => options.signal?.aborted === true;
+  let failure: unknown;
   try {
-    await transport.readTarget(options);
+    if (!cancelled()) {
+      await transport.readTarget(options);
+    }
   } catch (error) {
-    await transport.close();
-    throw error;
+    failure = error;
   }
-  options.signal?.addEventListener('abort', () => void transport.close(), { once: true });
+  if (cancelled() || failure !== undefined) {
+    await transport.close();
+    throw cancelled()
+      ? new SshConnectionError(`The connection to ${machine.identity} was cancelled.`)
+      : failure;
+  }
   return transport.handle();
 }
 
@@ -337,6 +347,8 @@ type TransportParts = {
   login: SshLogin;
   machine: SshMachine;
   master: SshProcess;
+  /** Cancels the transport, as `close` does, until it closes. */
+  signal: AbortSignal | undefined;
 };
 
 /** One open transport: the master, the sessions over it, and what it learned of the machine. */
@@ -352,8 +364,13 @@ class Transport {
   /** Session starts run one at a time, so two never install at once. */
   #queue: Promise<undefined> = Promise.resolve(undefined);
 
+  readonly #onAbort = (): void => {
+    void this.close();
+  };
+
   constructor(parts: TransportParts) {
     this.#parts = parts;
+    parts.signal?.addEventListener('abort', this.#onAbort, { once: true });
     void this.#watchMaster();
   }
 
@@ -407,7 +424,8 @@ class Transport {
   }
 
   async #close(): Promise<void> {
-    const { master, folder } = this.#parts;
+    const { master, folder, signal } = this.#parts;
+    signal?.removeEventListener('abort', this.#onAbort);
     await this.#queue;
     for (const session of this.#sessions) {
       session.end();

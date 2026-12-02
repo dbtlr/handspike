@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Channel } from '@handspike/engine/executor/remote/channel.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
-import { beforeEach, describe, expect, test } from 'vite-plus/test';
+import { beforeEach, describe, expect, test, vi } from 'vite-plus/test';
 
 import type { SshLogin, SshMachine } from './connection.js';
 import {
@@ -368,6 +368,52 @@ describe('a key login', () => {
     } finally {
       await transport.close();
     }
+  });
+});
+
+/** Opens a transport with a signal, calling `reading` as it reads the machine's build. */
+function openWith(
+  signal: AbortSignal,
+  reading: () => void = () => undefined,
+): Promise<SshTransport> {
+  return openSshTransport(
+    host(standIns.bin),
+    machine(),
+    passwordLogin,
+    {
+      build: () => {
+        reading();
+        return build;
+      },
+      folder: join(scratch, 'connection'),
+      knownHostsFile: join(scratch, 'known_hosts'),
+      signal,
+      version: '1.2.3',
+    },
+    layout,
+  );
+}
+
+describe('cancelling', () => {
+  beforeEach(() => {
+    setUp();
+  });
+
+  test('while the build target is read rejects, ends the master, and removes the folder', async () => {
+    const controller = new AbortController();
+    const opened = openWith(controller.signal, () => {
+      controller.abort();
+    });
+    await expect(opened).rejects.toThrow(/cancelled/u);
+    expect(existsSync(join(scratch, 'connection'))).toBe(false);
+  });
+
+  test('stops listening to the signal once the transport closes', async () => {
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const transport = await openWith(controller.signal);
+    await transport.close();
+    expect(removed).toHaveBeenCalledWith('abort', expect.any(Function));
   });
 });
 
