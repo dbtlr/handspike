@@ -26,9 +26,11 @@ export const systemLayout: InstallLayout = {
 /**
  * The shell functions the checks share. `entry_safe` holds when the entry is not writable by its
  * group or by others, is owned by root, and has no access control list that could let another
- * account write it: on Linux, no list at all, which `ls` marks with `+`; on macOS, no entry that
- * allows anything, read with `ls -e`, since `ls` marks a list there with `@` instead of `+` when the
- * entry also has an extended attribute. On a test's machine it may instead be owned by the layout's
+ * account write it. On Linux, a POSIX list's mask caps every named user and group entry, and `ls`
+ * shows the mask as the group bits, so the group-write check already refuses a list that could
+ * let another account write, and a list whose mask grants no write, as `/home` carries on some
+ * systems, is accepted. On macOS, no entry may allow anything, read with `ls -e`, since `ls` marks
+ * a list there with `@` instead of `+` when the entry also has an extended attribute. On a test's machine it may instead be owned by the layout's
  * `$owner`; `$owner` is root everywhere else. `chain_safe` walks a folder's absolute path as
  * written, from `/` down, and holds when each part is a folder, not a symbolic link, and
  * `entry_safe`; it names on standard error the first part that is not, with its `ls -ldn` line.
@@ -48,8 +50,6 @@ entry_safe() {
   if [ "$system" = Darwin ]; then
     acl=$(ls -lden -- "$e" 2>/dev/null) || return 1
     case $(printf '%s\n' "$acl" | sed 1d) in *allow*) return 1 ;; esac
-  else
-    case $1 in ??????????+*) return 1 ;; esac
   fi
   return 0
 }

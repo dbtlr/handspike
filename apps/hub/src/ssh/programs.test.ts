@@ -135,6 +135,15 @@ describe('the check of the installed copy', () => {
       expect(await check(folder)).toBe('unsafe');
     },
   );
+
+  test.runIf(system === 'linux' && succeeds(['sh', '-c', 'command -v setfacl']))(
+    'takes a folder whose access control list has a mask that grants no write',
+    async () => {
+      const folder = folderWithCopy(join(scratch, 'libexec', 'handspike'));
+      expect(succeeds(['setfacl', '-m', 'u:nobody:rwx,m::rx', folder])).toBe(true);
+      expect(await check(folder)).toBe(buildSha256);
+    },
+  );
 });
 
 describe('the install', () => {
