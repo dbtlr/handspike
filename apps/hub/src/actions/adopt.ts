@@ -1,0 +1,193 @@
+import { chmod, mkdir, readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
+import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
+import type { ActionHandler } from '@loomcli/core';
+
+import Package from '../../package.json' with { type: 'json' };
+import { adopt } from '../adoption/adopt.js';
+import { readDeclaration } from '../adoption/declaration.js';
+import { adoptionFormulas } from '../adoption/formulas.js';
+import { hubKey } from '../adoption/hub-key.js';
+import type { nodeAdoptCommand } from '../commands/node-adopt.js';
+import { hubRunStore } from '../database/hub-runs.js';
+import type { HubRunRecord } from '../database/hub-runs.js';
+import { openExistingDatabase } from '../database/open.js';
+import { lastReports } from '../database/stores.js';
+import { sshConnect } from '../ssh/connect.js';
+import { databasePathFrom } from './serve.js';
+
+// `handspike-hub node adopt` (ADR-0033's changelog of 2026-12-02): reads the declaration, holds the
+// machine's lock, ends a run of the Node's that a stopped adoption left, carries out the adoption
+// run, and waits for the Agent's first report. The Hub's SSH material lives in the folder beside
+// its database: its key pair, its known-hosts file, and a folder for each open connection.
+
+/** What `node adopt` writes to stdout: the run as the Hub recorded it, and the first report. */
+export type AdoptionResult = {
+  readonly node: NodeIdentity;
+  readonly run: string;
+  readonly operations: readonly {
+    readonly operation: string;
+    readonly status: string;
+    readonly login: string;
+    readonly account: string;
+    readonly detail: string | null;
+  }[];
+  /** When the Hub heard the Agent's first report after the run, or null when it did not. */
+  readonly reportedAt: string | null;
+};
+
+/** The declaration file could not be read, or does not declare a machine. */
+export class DeclarationError extends FatalError {
+  static override readonly code = 'bad-declaration';
+  static override readonly exitCode = EX_DATAERR;
+
+  constructor(file: string, issues: readonly string[]) {
+    super(`The declaration ${file} does not declare a machine:\n- ${issues.join('\n- ')}`);
+    this.name = 'DeclarationError';
+  }
+}
+
+/** Another adoption of the same Node holds its lock. */
+export class AdoptionUnderWayError extends FatalError {
+  static override readonly code = 'adoption-under-way';
+  static override readonly exitCode = EX_TEMPFAIL;
+
+  constructor(node: NodeIdentity) {
+    super(`Another adoption of ${node} is running. Wait for it to end, then try again.`);
+    this.name = 'AdoptionUnderWayError';
+  }
+}
+
+/** The run did not complete, or the Agent did not report in time. */
+export class AdoptionFailedError extends FatalError {
+  static override readonly code = 'adoption-failed';
+  static override readonly exitCode = EX_UNAVAILABLE;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'AdoptionFailedError';
+  }
+}
+
+export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, options, out }) => {
+  const file = resolve(host.cwd, options.declaration);
+  const declaration = await readDeclarationFile(file);
+  const databasePath = databasePathFrom(host, options.database);
+  const sshFolder = join(dirname(databasePath), 'ssh');
+  const database = openExistingDatabase(databasePath);
+  try {
+    const lockFolder = join(dirname(databasePath), 'adoption');
+    await mkdirOwned(lockFolder);
+    const lock = takeExclusiveLock(join(lockFolder, `${declaration.node}.lock`));
+    if (lock === undefined) {
+      throw new AdoptionUnderWayError(declaration.node);
+    }
+    try {
+      const now = (): string => new Date().toISOString();
+      const ended = hubRunStore(database).endStopped(declaration.node, now());
+      if (ended.length > 0) {
+        await out.info(
+          `Ended ${String(ended.length)} adoption run(s) of ${declaration.node} that the Hub stopped without ending.`,
+        );
+      }
+      const startedAt = now();
+      const record = await adopt(
+        {
+          connect: sshConnect(host),
+          connectionsFolder: join(sshFolder, 'c'),
+          database,
+          formulas: adoptionFormulas,
+          hubKey: await hubKey(host, sshFolder),
+          knownHostsFile: join(sshFolder, 'known_hosts'),
+          now,
+          version: Package.version,
+        },
+        declaration,
+      );
+      const completed = record.operations.every((each) => each.status === 'completed');
+      const reportedAt = completed
+        ? await firstReportSince(database, declaration.node, startedAt, options.wait * 1000)
+        : undefined;
+      await out.results(resultOf(record, reportedAt));
+      if (!completed) {
+        const failed = record.operations.find((each) => each.status === 'failed');
+        throw new AdoptionFailedError(
+          `Adopting ${declaration.node} stopped at ${failed?.operation ?? 'an operation'}: ${failed?.detail ?? 'see the run'}`,
+        );
+      }
+      if (reportedAt === undefined) {
+        throw new AdoptionFailedError(
+          `The Agent on ${declaration.node} did not report within ${String(options.wait)} seconds. Check that the Hub serves at ${declaration.hubOrigin} and that the machine can reach it.`,
+        );
+      }
+      await out.info(`${declaration.node} is a Node: its Agent reported at ${reportedAt}.`);
+    } finally {
+      lock.release();
+    }
+  } finally {
+    database.close();
+  }
+};
+
+async function readDeclarationFile(file: string) {
+  let value: unknown;
+  try {
+    value = JSON.parse(await readFile(file, 'utf8'));
+  } catch (error) {
+    throw new DeclarationError(file, [error instanceof Error ? error.message : String(error)]);
+  }
+  const read = readDeclaration(value);
+  if (!read.ok) {
+    throw new DeclarationError(file, read.issues);
+  }
+  return read.declaration;
+}
+
+async function mkdirOwned(folder: string): Promise<void> {
+  await mkdir(folder, { mode: 0o700, recursive: true });
+  await chmod(folder, 0o700);
+}
+
+/**
+ * When the Hub heard `node`'s Agent report at or after `since`, waiting up to `timeoutMs`; or
+ * undefined when it did not. The Agent reports at its start (ADR-0043), so this is its first one.
+ */
+export async function firstReportSince(
+  database: Parameters<typeof lastReports>[0],
+  node: NodeIdentity,
+  since: string,
+  timeoutMs: number,
+  pollMs = 500,
+): Promise<string | undefined> {
+  const reports = lastReports(database);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const heard = reports.get(node)?.heardAt;
+    if (heard !== undefined && heard >= since) {
+      return heard;
+    }
+    if (Date.now() >= deadline) {
+      return undefined;
+    }
+    // oxlint-disable-next-line eslint/no-await-in-loop -- polling the database until the deadline.
+    await Bun.sleep(pollMs);
+  }
+}
+
+function resultOf(record: HubRunRecord, reportedAt: string | undefined): AdoptionResult {
+  return {
+    node: record.node,
+    operations: record.operations.map((each) => ({
+      account: each.account,
+      detail: each.detail ?? null,
+      login: each.login,
+      operation: each.operation,
+      status: each.status,
+    })),
+    reportedAt: reportedAt ?? null,
+    run: record.run,
+  };
+}

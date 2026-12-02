@@ -135,6 +135,7 @@ export default defineConfig({
         files: [
           'apps/hub/src/database/**',
           'apps/hub/src/actions/serve.ts',
+          'apps/hub/src/actions/adopt.ts',
           'apps/hub/src/actions/serve.test.ts',
           'apps/hub/src/actions/node.test.ts',
           'apps/hub/src/service.ts',

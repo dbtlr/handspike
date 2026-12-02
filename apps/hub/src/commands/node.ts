@@ -1,5 +1,6 @@
 import { Command } from '@loomcli/core';
 
+import { nodeAdoptCommand } from './node-adopt.js';
 import { nodePairCommand } from './node-pair.js';
 import { nodeRevokeCommand } from './node-revoke.js';
 
@@ -8,7 +9,8 @@ import { nodeRevokeCommand } from './node-revoke.js';
  * revocation are commands of the Hub's own command line, run on the Hub's machine.
  */
 export const nodeCommand = new Command('node', {
-  description: 'Pair and revoke the Nodes the Hub trusts.',
+  description: 'Adopt, pair, and revoke the Nodes the Hub trusts.',
 })
+  .command(nodeAdoptCommand)
   .command(nodePairCommand)
   .command(nodeRevokeCommand);

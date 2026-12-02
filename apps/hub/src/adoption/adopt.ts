@@ -10,6 +10,7 @@ import { writePairingBundle } from '@handspike/api/pairing.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
+import { EX_DATAERR, FatalError } from '@loomcli/core';
 import { z } from 'zod';
 
 import { nodeCredentials } from '../database/credentials.js';
@@ -52,7 +53,10 @@ export type AdoptionContext = {
 };
 
 /** Why adoption refused to start, before it recorded a run or opened a connection. */
-export class AdoptionRefusedError extends Error {
+export class AdoptionRefusedError extends FatalError {
+  static override readonly code = 'adoption-refused';
+  static override readonly exitCode = EX_DATAERR;
+
   constructor(message: string) {
     super(message);
     this.name = 'AdoptionRefusedError';
