@@ -5,6 +5,15 @@ import { childPath, executorPath } from '../../executor/path.js';
 import type { Formula, Probed } from '../../formula/formula.js';
 import { accountName, mustRun, ownerOf, systemName, trustedFolder } from './shared.js';
 
+// The folders above `path`, from `/` down to its parent: `/srv/hub` gives `/` and `/srv`.
+function foldersAbove(path: string): string[] {
+  const parts = path
+    .split('/')
+    .filter((part) => part !== '')
+    .slice(0, -1);
+  return ['/', ...parts.map((_, index) => `/${parts.slice(0, index + 1).join('/')}`)];
+}
+
 const accountInputs = z.strictObject({ account: accountName, system: systemName });
 
 export type AccountInputs = z.infer<typeof accountInputs>;
@@ -245,15 +254,14 @@ export const accessAccount: Formula<AccountInputs, AccountFound> = {
     if (info !== null && info.type !== 'directory') {
       return notAFolder(account, home, info);
     }
-    // A parent anyone but root can change could swap the home for another folder after the probe.
-    const checked = executorPath(home);
-    const parent = await trustedFolder(
-      ctx.executor,
-      inputs.system,
-      checked.slice(0, checked.lastIndexOf('/')) || '/',
-    );
-    if (parent !== undefined) {
-      return parent;
+    // A folder above the home that anyone but root can change could swap the home for another
+    // after the probe, so every folder from `/` down to the home's parent must be root's alone.
+    for (const folder of foldersAbove(executorPath(home))) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each folder is checked in turn, from the top.
+      const untrusted = await trustedFolder(ctx.executor, inputs.system, folder);
+      if (untrusted !== undefined) {
+        return untrusted;
+      }
     }
     const folder =
       info === null

@@ -134,7 +134,12 @@ describe('on Linux', () => {
     chmodSync(m.onDisk('/srv/hub'), 0o700);
     m.owners.set('/srv/hub', 'handspike');
     expect((await m.run())[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
-    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat', 'stat']);
+    expect(m.executor.calls.map(([program]) => program)).toEqual([
+      'getent',
+      'stat',
+      'stat',
+      'stat',
+    ]);
   });
 
   test('an existing account’s own home is made mode 0700, and nothing else is touched', async () => {
@@ -160,7 +165,12 @@ describe('on Linux', () => {
     expect(result?.detail).toContain('does not know this shape');
     expect(statSync(m.onDisk('/srv/shared')).mode & 0o777).toBe(0o755);
     expect(m.owners.get('/srv/shared')).toBe('user');
-    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat', 'stat']);
+    expect(m.executor.calls.map(([program]) => program)).toEqual([
+      'getent',
+      'stat',
+      'stat',
+      'stat',
+    ]);
   });
 
   test('an existing account whose home sits in a folder its group can write is an unknown shape, left untouched', async () => {
@@ -183,6 +193,18 @@ describe('on Linux', () => {
     owned.owners.set('/srv', 'handspike');
     owned.owners.set('/srv/hub', 'handspike');
     expect((await owned.run())[0]?.detail).toContain('owned by handspike');
+  });
+
+  test('a root-owned parent under a folder others can write is not enough: every folder above the home is checked', async () => {
+    const m = machine('linux');
+    m.users.set('handspike', { uid: 999, home: '/srv/team/hub', attributes: {} });
+    mkdirSync(m.onDisk('/srv/team/hub'), { recursive: true });
+    chmodSync(m.onDisk('/srv/team'), 0o755);
+    chmodSync(m.onDisk('/srv'), 0o777);
+    m.owners.set('/srv/team/hub', 'handspike');
+    const [result] = await m.run();
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('/srv is owned by');
   });
 
   test('anything already at /home/<account> of a missing account is an unknown shape, and no account is made', async () => {
