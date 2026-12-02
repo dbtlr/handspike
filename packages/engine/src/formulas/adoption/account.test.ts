@@ -27,6 +27,7 @@ function machine(system: SystemName, options: { access?: string[] | null } = {})
     ['root', { uid: 0, home: system === 'linux' ? '/root' : '/var/root', attributes: {} }],
   ]);
   const owners = new Map<string, string>();
+  const acls = new Map<string, string>();
   const access = options.access === undefined ? [] : options.access;
   // Every path the formula names lies outside the scratch root, so each lands under it.
   const onDisk = (path: string): string => join(root, path);
@@ -35,6 +36,11 @@ function machine(system: SystemName, options: { access?: string[] | null } = {})
   const programs: Record<string, ScriptedProgram> = {
     ...fileTools(onDisk),
     stat: (args) => ok(`${owners.get(args.at(-1) ?? '') ?? 'root'}\n`),
+    // `ls -lde` of a folder: its line, then any access control entries the test gives it.
+    ls: (args) =>
+      ok(
+        `drwxr-xr-x  2 root  wheel  64 Jan  1 00:00 ${args.at(-1) ?? ''}\n${acls.get(args.at(-1) ?? '') ?? ''}`,
+      ),
     chown: (args) => {
       owners.set(args[1] ?? '', args[0] ?? '');
       return ok();
@@ -100,7 +106,7 @@ function machine(system: SystemName, options: { access?: string[] | null } = {})
   const scripted = rootedExecutor(root, programs, join(root, 'var/root'));
   const run = (account = 'handspike') =>
     runWith(scripted, [operation(accessAccount, { account, system })], join(root, 'backups'));
-  return { access, executor: scripted, onDisk, owners, root, run, users };
+  return { access, acls, executor: scripted, onDisk, owners, root, run, users };
 }
 
 test('access.account is SSH access, named for the account', () => {
@@ -314,6 +320,18 @@ describe('on macOS', () => {
     mkdirSync(m.onDisk('/Users'), { recursive: true });
     expect((await m.run())[0]?.status).toBe('completed');
     expect(m.executor.calls.map(([program]) => program)).not.toContain('dseditgroup');
+  });
+
+  test('a folder above the home whose access control list allows anything is refused; deny entries are kept', async () => {
+    const m = machine('macos');
+    m.acls.set('/Users', ' 0: group:everyone deny delete\n');
+    expect((await m.run())[0]?.status).toBe('completed');
+    const allowed = machine('macos');
+    allowed.acls.set('/Users', ' 0: user:user allow add_subdirectory,delete_child\n');
+    const [result] = await allowed.run();
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('access control list that allows');
+    expect(allowed.users.has('handspike')).toBe(false);
   });
 
   test('a folder already at the new account’s home is an unknown shape, and no account is made', async () => {

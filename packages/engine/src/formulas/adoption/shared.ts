@@ -60,6 +60,20 @@ export async function trustedFolder(
       findings: { folder, owner, mode: info.mode & 0o777 },
     };
   }
+  // On macOS an access control list can grant what the mode bits do not; one that allows anything
+  // is refused, and one that only denies is kept. On Linux a POSIX list's mask shows in the group
+  // bits, which the check above already reads.
+  if (system === 'macos') {
+    const listed = await mustRun(executor, 'ls', ['-lde', folder]);
+    const allows = listed.stdout.split('\n').filter((line) => /^\s*\d+: .* allow /u.test(line));
+    if (allows.length > 0) {
+      return {
+        known: false,
+        reason: `${folder} has an access control list that allows: ${allows.map((line) => line.trim()).join('; ')}`,
+        findings: { folder, acl: allows.map((line) => line.trim()) },
+      };
+    }
+  }
   return undefined;
 }
 

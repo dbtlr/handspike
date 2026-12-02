@@ -57,6 +57,7 @@ function fixture({
   const owners = { current: owner };
   const executor = rootedExecutor(root, {
     stat: (args) => ok(`${args.at(-1) === `${etc}/sudoers.d` ? folderOwner : owners.current}\n`),
+    ls: (args) => ok(`drwxr-xr-x  2 root  wheel  64 Jan  1 00:00 ${args.at(-1) ?? ''}\n`),
     visudo: (args) => {
       const answer = visudo(executor.onDisk(args.at(-1) ?? ''));
       owners.current = 'root';
