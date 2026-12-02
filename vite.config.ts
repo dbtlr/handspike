@@ -170,12 +170,14 @@ export default defineConfig({
       {
         // The tests of the Agent's serve, expect-attempt, and pair actions set up and read a state
         // folder with the platform's fs and path modules, as the Hub's serve test does, and its
-        // service test removes the folders it writes unit files into.
+        // service test removes the folders it writes unit files into. The report round trip copies
+        // a log folder to restore it as a snapshot would.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
           'apps/agent/src/actions/pair.test.ts',
           'apps/agent/src/actions/pair-round-trip.test.ts',
+          'apps/agent/src/report/report-round-trip.test.ts',
           'apps/agent/src/service.test.ts',
         ],
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
