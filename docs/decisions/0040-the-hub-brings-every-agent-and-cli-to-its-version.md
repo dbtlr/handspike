@@ -89,7 +89,7 @@ A fleet's formula bundle names the handspike version that built it. When the Hub
 ## Consequences
 
 - A new version of handspike keeps serving every request, field, and call that a caller inside its window still uses. A change that breaks a caller inside the window needs a new major.
-- The update call's shape, the `Handspike-Version` header, and the 426 answer are a contract with every past and future version. Changing one needs a new path beside the old, which the old path keeps serving. The form in which an Agent keeps its credentials is read by every version, so it changes only by adding to it. An Agent brought back to an earlier version loses the statuses it had not delivered, and the Hub plans those operations again, except a declared action whose outcome is unknown.
+- The update call's shape, the `Handspike-Version` header, and the 426 answer are a contract with every past and future version. Changing one needs a new path beside the old, which the old path keeps serving. The form in which an Agent keeps its credentials is read by every version, so it changes only by adding to it. An Agent brought back to an earlier version that cannot read its log loses the statuses it had not delivered, and the Hub plans those operations again, except a declared action whose outcome is unknown.
 - Updating the Hub stops the runs its Agents hold, and the Hub plans their unfinished operations again.
 - The Hub holds the Agent's and the CLI's binaries for every operating system and architecture in the fleet, at its own version.
 - Every request and call is answered with the receiver's version before its credential is checked, so whoever can reach an API at its address learns the version.
