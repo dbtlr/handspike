@@ -63,3 +63,15 @@ test('a pairing replaced while it waits ends the wait without a report', async (
   expect(await reportUnderPairing(database, nodeA, 2_000)).toBeUndefined();
   database.close();
 });
+
+test('a pairing replaced at the same instant while it waits ends the wait without a report', async () => {
+  const database = openDatabase(join(makeScratchDirectory('adopt-action-'), 'hub.db'));
+  const credentials = nodeCredentials(database);
+  credentials.pair(nodeA, '2026-12-02T12:00:01.000Z');
+  setTimeout(() => {
+    heard(database, '2026-12-02T12:00:02.000Z');
+    credentials.pair(nodeA, '2026-12-02T12:00:01.000Z');
+  }, 50);
+  expect(await reportUnderPairing(database, nodeA, 2_000)).toBeUndefined();
+  database.close();
+});

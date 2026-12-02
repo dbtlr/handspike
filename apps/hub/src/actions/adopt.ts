@@ -209,13 +209,18 @@ export async function reportUnderPairing(
 ): Promise<string | undefined> {
   const credentials = nodeCredentials(database);
   const paired = credentials.node(node);
-  if (paired === undefined || paired.revokedAt !== undefined) {
+  const hashes = credentials.pairingHashes(node);
+  if (paired === undefined || hashes === undefined) {
     return undefined;
   }
   const heard = await firstReportSince(database, node, paired.pairedAt, timeoutMs);
-  // A `node revoke` or `node pair` while it waited ends the pairing it waited under.
-  const after = credentials.node(node);
-  return after?.revokedAt === undefined && after?.pairedAt === paired.pairedAt ? heard : undefined;
+  // A `node revoke` or `node pair` while it waited ends the pairing it waited under, even one at
+  // the same instant: the pairing is told by its credentials, not by when it was made.
+  const after = credentials.pairingHashes(node);
+  return after?.agentCredentialSha256 === hashes.agentCredentialSha256 &&
+    after.hubCredentialSha256 === hashes.hubCredentialSha256
+    ? heard
+    : undefined;
 }
 
 /**
