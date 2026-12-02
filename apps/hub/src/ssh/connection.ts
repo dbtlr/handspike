@@ -63,6 +63,11 @@ export type SshConnection = {
   /** The machine's build target, read after the host key check. */
   target: BuildTarget;
   /**
+   * The installed copy's path on the machine: root's, checked by SHA-256 before every start. Root
+   * may run it for other work, such as installing the Agent's macOS service (ADR-0033).
+   */
+  installed: string;
+  /**
    * An executor that acts as the account. Each call checks the installed build's SHA-256,
    * installs the build when it is missing or differs and checks its SHA-256 again, and only then
    * starts that account's `executor` command. Each executor meets the Executor contract.

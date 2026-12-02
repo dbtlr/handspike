@@ -45,6 +45,7 @@ export function sshConnection(
       void forgetWhenEnded(sessions, session);
       return session.executor;
     },
+    installed: transport.installed,
     target: transport.target,
   };
 }
