@@ -31,7 +31,8 @@ export const systemLayout: InstallLayout = {
  * entry also has an extended attribute. On a test's machine it may instead be owned by the layout's
  * `$owner`; `$owner` is root everywhere else. `chain_safe` walks a folder's absolute path as
  * written, from `/` down, and holds when each part is a folder, not a symbolic link, and
- * `entry_safe`. Each part is checked only after the folder above it, so no other account can
+ * `entry_safe`; it names on standard error the first part that is not, with its `ls -ldn` line.
+ * Each part is checked only after the folder above it, so no other account can
  * change a part once it passed. Given `make`, it first makes each missing part, below a part that
  * passed, with mode 0755 and given to `$owner:$group`. When another install made the part first,
  * the part is checked as any other part is.
@@ -53,7 +54,9 @@ entry_safe() {
   return 0
 }
 part_safe() {
-  [ ! -L "$1" ] && [ -d "$1" ] && entry_safe "$1"
+  [ ! -L "$1" ] && [ -d "$1" ] && entry_safe "$1" && return 0
+  printf 'refused: %s\n' "$(ls -ldn -- "$1" 2>&1)" >&2
+  return 1
 }
 chain_safe() {
   case $1 in /*) ;; *) return 1 ;; esac

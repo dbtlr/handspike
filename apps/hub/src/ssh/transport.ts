@@ -626,7 +626,7 @@ class Transport {
       if (installed.code !== 0) {
         throw new SshConnectionError(
           installed.stdout.trim() === 'unsafe'
-            ? `The Hub did not install its build on ${machine.identity}: ${layout.folder(system)} or a folder above it is a symbolic link, or is not root's alone.`
+            ? `The Hub did not install its build on ${machine.identity}: ${layout.folder(system)} or a folder above it is a symbolic link, or is not root's alone (${lastLine(installed.stderr)}).`
             : `The Hub could not install its build on ${machine.identity}: ${lastLine(installed.stderr)}`,
         );
       }
