@@ -11,7 +11,7 @@ import type { BuildTarget } from '../ssh/connection.js';
 // the secret store's bootstrap credential until that work lands, so it holds the bootstrap password
 // in plain text. Keys are snake_case, as in the pairing bundle, and an unknown key is refused at
 // every level. The address and the accounts are checked again where the SSH executor takes them
-// (ADR-0045), so a declaration the schema accepts can still be refused there, before any connection.
+// (ADR-0045), so a declaration the schema accepts can still be refused there.
 
 /** The port `ssh` reaches a machine at when the declaration names none. */
 export const defaultSshPort = 22;

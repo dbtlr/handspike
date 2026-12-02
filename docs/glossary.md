@@ -86,7 +86,7 @@ One statement in the Fleet configuration of something a scope, or the Nodes a ta
 _Avoid_: Unit, resource
 
 **Pin**:
-The commit or version a declaration names, which holds what is installed until a released change moves it.
+The commit or version a declaration names, which holds what is installed until a released change moves it. The Hub also pins a machine's SSH host keys: it keeps the keys it checked at first contact, and trusts only them until a separate action changes them.
 _Avoid_: Lock, freeze
 
 **Transaction**:
@@ -173,7 +173,7 @@ One typed change to a Node or a Satellite, stating the desired state of one thin
 _Avoid_: Action, step, task, unit
 
 **Operation status**:
-Where an operation stands in its run: pending, working, completed, failed, or skipped. Any status can carry detail about what happened.
+Where an operation stands in its run: pending, working, completed, failed, or skipped. A status an operation ends in, completed, failed, or skipped, carries detail about what happened.
 _Avoid_: State, result
 
 **Formula**:

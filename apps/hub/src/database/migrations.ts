@@ -349,13 +349,13 @@ export const migrations: readonly Migration[] = [
     // does, without its inputs. `login` is the login its executor goes through: `bootstrap` for the
     // bootstrap credential, `hub` for the Hub's own key. `account` names the account the executor
     // acts as, `root` for root. The Hub decides every status itself, so there is no Agent time and
-    // no `never_ran`. `outcome_unknown` marks an operation that was working when the Hub stopped
-    // carrying out its run.
+    // no `never_ran`. `outcome_unknown` marks a declared action that was working when the Hub
+    // stopped carrying out its run.
     //
     // `ssh_route` records, for each Node the Hub has adopted, the route it reaches the machine by:
     // the address and port `ssh` takes, and the Hub's own account there. The host keys are pinned
     // in the Hub's known-hosts file under that address and port (ADR-0045). Adopting the Node again
-    // replaces the row.
+    // at the same address and port keeps the row; at another, it is refused before any connection.
     sql: `
       CREATE TABLE hub_run (
         identity TEXT PRIMARY KEY,
