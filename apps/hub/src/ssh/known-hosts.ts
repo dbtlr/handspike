@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 
-import { SshSettingError } from './errors.js';
+import { HostKeyRefusedError, SshConnectionError, SshSettingError } from './errors.js';
 
 // The Hub's known-hosts file (ADR-0045): the host keys pinned at first contact. The Hub writes it
 // and nothing else does, so it reads only the plain lines it writes, `<host> <type> <base64>`.
@@ -75,22 +75,85 @@ export async function readKnownHosts(file: string): Promise<string> {
   }
 }
 
+/** How long a pin waits for another Hub process to release the known-hosts file's lock. */
+const lockWaitMs = 30_000;
+
+/** Each known-hosts file's pins in this process, one after another. */
+const pinning = new Map<string, Promise<undefined>>();
+
 /**
- * Pins keys for a machine's name: writes the file again with their lines added, through a new
- * file beside it that replaces it, so a reader never sees half a file.
+ * Pins keys for a machine's name. Pins to one file run one at a time, in this process and across
+ * Hub processes, which hold the lock file `<file>.lock` while they pin. Inside the lock it reads
+ * the file again: when keys were pinned for the name meanwhile, it writes nothing if they are these
+ * keys, and rejects with `HostKeyRefusedError` if they differ. Otherwise it writes the file again
+ * with the new lines added, through a new file beside it that replaces it, so a reader never sees
+ * half a file.
  */
 export async function pinKeys(file: string, name: string, keys: readonly string[]): Promise<void> {
-  const before = await readKnownHosts(file);
-  const separator = before === '' || before.endsWith('\n') ? '' : '\n';
-  const next = `${file}.${randomBytes(6).toString('hex')}.new`;
+  const before = pinning.get(file);
+  const turn = Promise.withResolvers<undefined>();
+  pinning.set(file, turn.promise);
   try {
-    await writeFile(next, `${before}${separator}${knownHostsLines(name, keys)}`, {
-      flag: 'wx',
-      mode: 0o600,
-    });
-    await rename(next, file);
-  } catch (error) {
-    await rm(next, { force: true });
-    throw error;
+    await before;
+    await pinLocked(file, name, keys);
+  } finally {
+    turn.resolve(undefined);
+    if (pinning.get(file) === turn.promise) {
+      pinning.delete(file);
+    }
+  }
+}
+
+async function pinLocked(file: string, name: string, keys: readonly string[]): Promise<void> {
+  const lock = `${file}.lock`;
+  await takeLock(lock);
+  try {
+    const before = await readKnownHosts(file);
+    const pinned = pinnedKeys(before, name);
+    if (pinned.length > 0) {
+      if (sameKeys(pinned, keys)) {
+        return;
+      }
+      throw new HostKeyRefusedError(
+        `Other host keys were pinned for ${name} while the Hub first contacted it. Nothing was pinned; a pin changes only through its own action.`,
+      );
+    }
+    const separator = before === '' || before.endsWith('\n') ? '' : '\n';
+    const next = `${file}.${randomBytes(6).toString('hex')}.new`;
+    try {
+      await writeFile(next, `${before}${separator}${knownHostsLines(name, keys)}`, {
+        flag: 'wx',
+        mode: 0o600,
+      });
+      await rename(next, file);
+    } catch (error) {
+      await rm(next, { force: true });
+      throw error;
+    }
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+/** Makes the lock file, waiting while another process holds it. */
+async function takeLock(lock: string): Promise<void> {
+  const deadline = Date.now() + lockWaitMs;
+  for (;;) {
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- it tries, waits, then tries again.
+      await writeFile(lock, '', { flag: 'wx', mode: 0o600 });
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+        throw error;
+      }
+    }
+    if (Date.now() > deadline) {
+      throw new SshConnectionError(
+        `The Hub could not pin host keys: the lock file ${lock} stayed in place for ${lockWaitMs / 1000} seconds. Remove it if no Hub process is running.`,
+      );
+    }
+    // oxlint-disable-next-line eslint/no-await-in-loop -- it tries, waits, then tries again.
+    await Bun.sleep(20);
   }
 }
