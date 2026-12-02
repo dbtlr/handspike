@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -271,6 +271,20 @@ export class UnitStateNotAbsoluteError extends FatalError {
 }
 
 /**
+ * `--unit-program` is not an absolute path, or names no regular file. Root has no working folder of
+ * the account to resolve a relative path from, and a job whose program is missing never starts.
+ */
+export class UnitProgramError extends FatalError {
+  static override readonly code = 'unit-program';
+  static override readonly exitCode = EX_USAGE;
+
+  constructor(reason: string) {
+    super(`--unit-program ${reason}.`);
+    this.name = 'UnitProgramError';
+  }
+}
+
+/**
  * The account's record: its canonical name, user ID, primary group, and home from `dscl . -read
  * /Users/<name> RecordName UniqueID PrimaryGroupID NFSHomeDirectory`. `name` may be any of the
  * record's names, such as an alias; the canonical name is the first value of `RecordName`, and the
@@ -452,13 +466,21 @@ export async function guiAgentLoaded(
   return code === succeeded;
 }
 
-/** What `service install` as root was given: the command's words and the plugin's flags. */
+/**
+ * What `service install` as root was given: the running program, the command the job runs, and
+ * the plugin's flags. The job runs `program` and then `command`, or `unitProgram` and then
+ * `command` when `--unit-program` names another program.
+ */
 export type DaemonInstallRequest = {
   readonly label: string;
-  readonly words: readonly [string, ...string[]];
+  /** The running program's words, such as the Agent binary's absolute path. */
+  readonly program: readonly [string, ...string[]];
+  /** The words of the command the job runs after the program, such as `serve`. */
+  readonly command: readonly string[];
   readonly account: string | undefined;
   readonly unitListen: string | undefined;
   readonly unitState: string | undefined;
+  readonly unitProgram: string | undefined;
 };
 
 /**
@@ -468,7 +490,8 @@ export type DaemonInstallRequest = {
  * 1. `--account`, through `lookUpAccount`. The job's `UserName`, `USER`, and `LOGNAME`, and its
  *    log file, are named by the canonical name it gives, even when `--account` is an alias.
  * 2. `--unit-listen`, through `parseUnitListen`, which throws for a bad address or port 0;
- *    `--unit-state` must be absolute, else `UnitStateNotAbsoluteError`.
+ *    `--unit-state` must be absolute, else `UnitStateNotAbsoluteError`; `--unit-program` must be
+ *    absolute and name a regular file, following a link, else `UnitProgramError`.
  * 3. The installed job's file, when there is one, through `installedUnitVariables` and its
  *    `UserName`; a file it cannot read throws `InstalledUnitUnreadableError`, naming the file.
  *
@@ -479,7 +502,9 @@ export type DaemonInstallRequest = {
  * `<home>/.local/state/handspike-agent/state`. `HANDSPIKE_AGENT_LISTEN` is
  * `--unit-listen`; else the installed job's; else `defaultListen`, and the chosen value is checked
  * with `parseUnitListen` before anything is touched, so a pinned port 0 is refused too. Both are
- * always set.
+ * always set. The job's words are `--unit-program` and the command's, else the running program's
+ * and the command's, so root can install a job that runs another account's copy of the Agent
+ * without running that copy itself.
  */
 export async function resolveDaemonValues(
   run: DaemonRun,
@@ -494,6 +519,9 @@ export async function resolveDaemonValues(
   }
   if (request.unitState !== undefined && !isAbsolute(request.unitState)) {
     throw new UnitStateNotAbsoluteError(request.unitState);
+  }
+  if (request.unitProgram !== undefined) {
+    await checkUnitProgram(request.unitProgram);
   }
   const installed = await installedJob(run, request.label);
   const sameAccount =
@@ -515,8 +543,32 @@ export async function resolveDaemonValues(
     ],
     home: account.home,
     label: request.label,
-    words: request.words,
+    words:
+      request.unitProgram === undefined
+        ? [...request.program, ...request.command]
+        : [request.unitProgram, ...request.command],
   };
+}
+
+// Throws `UnitProgramError` unless `path` is absolute and names a regular file, following a link.
+async function checkUnitProgram(path: string): Promise<void> {
+  if (!isAbsolute(path)) {
+    throw new UnitProgramError(`must be an absolute path, and ${JSON.stringify(path)} is not`);
+  }
+  let file;
+  try {
+    file = await stat(path);
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT' || errorCode(error) === 'ENOTDIR') {
+      throw new UnitProgramError(
+        `must name an existing file, and nothing is at ${JSON.stringify(path)}`,
+      );
+    }
+    throw error;
+  }
+  if (!file.isFile()) {
+    throw new UnitProgramError(`must name a file, and ${JSON.stringify(path)} is not one`);
+  }
 }
 
 // Whether `name`, which may be another spelling, such as an alias, is `account`, by user ID. A name

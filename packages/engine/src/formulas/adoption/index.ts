@@ -1,0 +1,25 @@
+import type { Formula } from '../../formula/formula.js';
+import { accessAccount } from './account.js';
+import { accessAuthorizedKeys } from './authorized-keys.js';
+import { accessLogin, accessNoPasswordlessSudo } from './checks.js';
+import { agentLingering } from './lingering.js';
+import { agentPairing } from './pairing.js';
+import { agentService } from './service.js';
+import { accessSudo } from './sudo.js';
+
+/**
+ * The formulas the Hub carries out over SSH to make a machine a Node (ADR-0033), by name. They are
+ * not the Agent's own formulas (`builtInFormulas`): the Agent neither holds nor reports them.
+ */
+export const adoptionFormulas: ReadonlyMap<string, Formula> = new Map(
+  [
+    accessAccount,
+    accessAuthorizedKeys,
+    accessSudo,
+    accessLogin,
+    accessNoPasswordlessSudo,
+    agentLingering,
+    agentPairing,
+    agentService,
+  ].map((f): [string, Formula] => [f.name, f as Formula]),
+);
