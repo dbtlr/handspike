@@ -1,0 +1,111 @@
+import { z } from 'zod';
+
+import { runIdentitySchema } from './identity.js';
+import { canonicalJson } from './json.js';
+
+// The payloads of the `run` and `operation` entries of the Agent's state-shift log (ADR-0044), which
+// carry a run's acceptance, its withdrawal, its end, and every change of its operations' statuses.
+// They travel in reports like every entry (ADR-0043). A payload refuses a field it does not know,
+// as the report that carries it does; payloads grow only by adding fields.
+
+/** The identity of an operation within its run: `<formula>:<subject>` (ADR-0032). */
+export const operationIdentitySchema = z.string().min(1);
+
+/** A `run` entry: the run was accepted with these operations, withdrawn, or ended. */
+export const runPayloadSchema = z.discriminatedUnion('event', [
+  z.strictObject({
+    event: z.literal('accepted'),
+    /** The identities of the run's operations, in the order the push gave them. */
+    operations: z.array(operationIdentitySchema).min(1),
+    run: runIdentitySchema,
+  }),
+  z.strictObject({ event: z.literal('withdrawn'), run: runIdentitySchema }),
+  z.strictObject({ event: z.literal('ended'), run: runIdentitySchema }),
+]);
+
+export type RunPayload = z.infer<typeof runPayloadSchema>;
+
+/**
+ * An `operation` entry: the operation started (`working`, with no detail), or ended with its
+ * detail. `interrupted` marks an operation the Agent failed at its start because it stopped while
+ * the operation worked; the Hub records a declared action so failed as unknown.
+ */
+export const operationPayloadSchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    operation: operationIdentitySchema,
+    run: runIdentitySchema,
+    status: z.literal('working'),
+  }),
+  z.strictObject({
+    detail: z.string(),
+    operation: operationIdentitySchema,
+    run: runIdentitySchema,
+    status: z.literal('completed'),
+  }),
+  z.strictObject({
+    detail: z.string(),
+    interrupted: z.literal(true).optional(),
+    operation: operationIdentitySchema,
+    run: runIdentitySchema,
+    status: z.literal('failed'),
+  }),
+  z.strictObject({
+    detail: z.string(),
+    operation: operationIdentitySchema,
+    run: runIdentitySchema,
+    status: z.literal('skipped'),
+  }),
+]);
+
+export type OperationPayload = z.infer<typeof operationPayloadSchema>;
+
+/** The statuses an operation ends in. */
+export type EndedStatus = 'completed' | 'failed' | 'skipped';
+
+/**
+ * The most bytes of an `operation` entry's payload, as canonical JSON. A detail is cut to fit, so
+ * every entry stays well under the bound on one entry (ADR-0043, ADR-0044).
+ */
+export const maxOperationPayloadBytes = 256 * 1024;
+
+type EndedFields = {
+  readonly operation: string;
+  readonly run: string;
+  readonly status: EndedStatus;
+  readonly interrupted?: true;
+};
+
+const bytes = (value: unknown): number => Buffer.byteLength(canonicalJson(value));
+
+/**
+ * The payload of an `operation` entry that ends an operation, with `detail` whole when the payload
+ * fits `maxOperationPayloadBytes` as canonical JSON, and otherwise cut, between characters, to the
+ * longest start that fits with a note of how many characters were cut.
+ */
+export function operationPayload(
+  fields: EndedFields,
+  detail: string,
+): EndedFields & { detail: string } {
+  const whole = { ...fields, detail };
+  if (bytes(whole) <= maxOperationPayloadBytes) {
+    return whole;
+  }
+  // Cut between graphemes, so no character, or character made of several, is split.
+  const characters = Array.from(new Intl.Segmenter().segment(detail), (each) => each.segment);
+  const cut = (kept: number) => ({
+    ...fields,
+    detail: `${characters.slice(0, kept).join('')}… ${characters.length - kept} characters cut`,
+  });
+  // The longest start that fits: a binary search over how many characters are kept.
+  let low = 0;
+  let high = characters.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (bytes(cut(middle)) <= maxOperationPayloadBytes) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return cut(low);
+}

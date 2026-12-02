@@ -35,12 +35,12 @@ export type Operation = {
    * An attended operation (ADR-0004). When it fails, the run stops: every operation not yet
    * started is skipped (ADR-0031). The planner marks it.
    */
-  attended?: boolean;
+  attended?: boolean | undefined;
   /**
    * A barrier (ADR-0031): when it fails, the run stops as for an attended operation. The planner
    * marks it.
    */
-  barrier?: boolean;
+  barrier?: boolean | undefined;
 };
 
 /**

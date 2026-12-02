@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { attemptIdentitySchema, instanceIdentitySchema, logIdentitySchema } from './identity.js';
 import { canonicalJson } from './json.js';
 import type { JsonValue } from './json.js';
+import { operationPayloadSchema, runPayloadSchema } from './run-entry.js';
 import { semanticVersionSchema } from './version.js';
 
 // The report of ADR-0043, which the Agent sends to the Hub at `reportPath`, behind the version
@@ -83,8 +84,11 @@ export const logOriginSchema = z.discriminatedUnion('kind', [
 
 export type LogOrigin = z.infer<typeof logOriginSchema>;
 
-/** The kinds of log entry. Kinds only add; a Hub knows every kind up to its own version. */
-export const entryKinds = ['observed'] as const;
+/**
+ * The kinds of log entry. Kinds only add; a Hub knows every kind up to its own version, and a version
+ * that adds one migrates the Agent's log (ADR-0044). `run` and `operation` carry a run's statuses.
+ */
+export const entryKinds = ['observed', 'run', 'operation'] as const;
 
 export type EntryKind = (typeof entryKinds)[number];
 
@@ -146,6 +150,24 @@ export function verifyChain(
   return undefined;
 }
 
+// What each kind's payload must be, and what a report that breaks it is told.
+const payloadRules: Record<EntryKind, { message: string; schema: z.ZodType }> = {
+  observed: {
+    message: 'An observed entry names its provider, in the form of a provider id, and its status.',
+    schema: observedPayloadSchema,
+  },
+  operation: {
+    message:
+      'An operation entry names its run, its operation, and its status, with detail once it ends.',
+    schema: operationPayloadSchema,
+  },
+  run: {
+    message:
+      'A run entry names its run and its event: accepted, with its operations, withdrawn, or ended.',
+    schema: runPayloadSchema,
+  },
+};
+
 export const reportEntrySchema = z
   .strictObject({
     digest: digestSchema,
@@ -155,13 +177,9 @@ export const reportEntrySchema = z
     sequence: sequenceSchema,
   })
   .superRefine((entry, context) => {
-    if (entry.kind === 'observed' && !observedPayloadSchema.safeParse(entry.payload).success) {
-      context.addIssue({
-        code: 'custom',
-        message:
-          'An observed entry names its provider, in the form of a provider id, and its status.',
-        path: ['payload'],
-      });
+    const { message, schema } = payloadRules[entry.kind];
+    if (!schema.safeParse(entry.payload).success) {
+      context.addIssue({ code: 'custom', message, path: ['payload'] });
     }
   });
 
