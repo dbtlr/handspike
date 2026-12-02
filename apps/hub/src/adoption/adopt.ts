@@ -20,6 +20,7 @@ import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
+import { knownHostsName, pinnedKeys, readKnownHosts } from '../ssh/known-hosts.js';
 import { canonicalIdentity } from '../ssh/options.js';
 import { carryOutHubRun } from './carry-out.js';
 import type { HubRunStep } from './carry-out.js';
@@ -100,8 +101,12 @@ export async function adopt(
   }
 
   const secrets = [declaration.bootstrap.password];
-  const logins = openLogins(context, declaration, address, () => {
-    routes.record(declaration.node, route, context.now());
+  const pinnedAs = knownHostsName(address, declaration.port);
+  const logins = openLogins(context, declaration, address, async () => {
+    const pins = pinnedKeys(await readKnownHosts(context.knownHostsFile), pinnedAs);
+    if (pins.length > 0) {
+      routes.record(declaration.node, route, context.now());
+    }
   });
   const steps = adoptionSteps(context, declaration, address, logins, secrets);
   try {
@@ -122,13 +127,14 @@ export async function adopt(
   }
 }
 
-// The connections of one adoption, each opened when an operation first needs it. A connection's
-// first contact pins the machine's keys, so the route is recorded as soon as one opens.
+// The connections of one adoption, each opened when an operation first needs it. A first contact
+// can pin the machine's keys whether or not the connection then opens, so after every attempt
+// `contacted` records the route when the Hub's known-hosts file holds a pin for the machine.
 function openLogins(
   context: AdoptionContext,
   declaration: Declaration,
   address: string,
-  pinned: () => void,
+  contacted: () => Promise<void>,
 ): Logins {
   const machine = { hostKeys: declaration.hostKeys, identity: address, port: declaration.port };
   const connections = new Map<HubLogin, Promise<SshConnection>>();
@@ -142,19 +148,23 @@ function openLogins(
     const opening = (async () => {
       const folder = join(context.connectionsFolder, randomUUID());
       await mkdir(context.connectionsFolder, { mode: 0o700, recursive: true });
-      const opened = await context.connect(
-        machine,
-        login === 'bootstrap'
-          ? declaration.bootstrap
-          : { account: hubAccount, keyFile: context.hubKey.keyFile },
-        {
-          build: (buildTarget) => declaration.builds[buildTarget],
-          folder,
-          knownHostsFile: context.knownHostsFile,
-          version: context.version,
-        },
-      );
-      pinned();
+      let opened: SshConnection;
+      try {
+        opened = await context.connect(
+          machine,
+          login === 'bootstrap'
+            ? declaration.bootstrap
+            : { account: hubAccount, keyFile: context.hubKey.keyFile },
+          {
+            build: (buildTarget) => declaration.builds[buildTarget],
+            folder,
+            knownHostsFile: context.knownHostsFile,
+            version: context.version,
+          },
+        );
+      } finally {
+        await contacted();
+      }
       const system = opened.target.startsWith('darwin-') ? 'macos' : 'linux';
       if (system !== declaration.system) {
         await opened.close();

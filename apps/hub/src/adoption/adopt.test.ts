@@ -13,6 +13,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshConnect } from '../ssh/connection.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
 import { adopt } from './adopt.js';
@@ -200,4 +201,26 @@ test('pairing again stops the Agent, pairs it, and the service starts it; a conv
   expect(h.world.events).toEqual(['stop', 'pair', 'start']);
   expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
   expect(h.credentials.node(nodeA)).toEqual(paired);
+});
+
+test('the route is recorded once the machine’s keys are pinned, even when the connection then fails', async () => {
+  const pinned = harness({
+    connect: async (machine, _login, options) => {
+      await appendFile(
+        options.knownHostsFile,
+        knownHostsLines(knownHostsName(machine.identity, machine.port), machine.hostKeys),
+      );
+      throw new Error('The login was refused.');
+    },
+  });
+  await adopt(pinned.context, pinned.declaration());
+  expect(sshRoutes(pinned.database).get(nodeA)).toMatchObject({ address: '192.0.2.10', port: 22 });
+
+  const refused = harness({
+    connect: async () => {
+      throw new Error('The host key does not match.');
+    },
+  });
+  await adopt(refused.context, refused.declaration());
+  expect(sshRoutes(refused.database).get(nodeA)).toBeUndefined();
 });
