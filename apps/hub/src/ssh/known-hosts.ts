@@ -159,6 +159,8 @@ async function pinLocked(
   const lock = `${file}.lock`;
   await takeLock(lock, signal);
   try {
+    // A cancel that came while the lock was being taken pins nothing.
+    signal?.throwIfAborted();
     const before = await readKnownHosts(file);
     const pinned = pinnedKeys(before, name);
     if (pinned.length > 0) {
