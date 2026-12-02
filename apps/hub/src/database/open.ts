@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from 'bun:sqlite';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { migrate, userVersion } from '@handspike/service/migrations.js';
@@ -32,6 +32,17 @@ function useWriteAheadLog(database: Database): void {
       }
       Bun.sleepSync(10);
     }
+  }
+}
+
+// Whether nothing is at `path`. A folder that cannot be searched is not a missing file, so only
+// ENOENT counts; `existsSync` would answer false for both.
+function isGone(path: string): boolean {
+  try {
+    statSync(path);
+    return false;
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ENOENT';
   }
 }
 
@@ -83,7 +94,7 @@ export function openDatabase(
       !create &&
       error instanceof SQLiteError &&
       error.code === 'SQLITE_CANTOPEN' &&
-      !existsSync(path)
+      isGone(path)
     ) {
       throw new NoHubDatabaseError(path);
     }
