@@ -43,8 +43,11 @@ test('a declaration that is not valid JSON is refused without quoting its text',
   await expect(refused).rejects.not.toThrow('s3cret');
 });
 
-test('a machine’s lock file is named for its address and port, safe for a file, and never a Node’s', () => {
-  expect(machineLockName('192.0.2.10', 22)).toBe('192.0.2.10@22.lock');
-  expect(machineLockName('2001:db8::1', 2222)).toBe('2001%3Adb8%3A%3A1@2222.lock');
+test('a machine’s lock file is one per address and port, short for any address, and never a Node’s', () => {
+  expect(machineLockName('192.0.2.10', 22)).toMatch(/^machine@[0-9a-f]{64}\.lock$/u);
+  expect(machineLockName('192.0.2.10', 22)).toBe(machineLockName('192.0.2.10', 22));
+  expect(machineLockName('192.0.2.10', 22)).not.toBe(machineLockName('192.0.2.10', 2222));
   expect(machineLockName('node-a', 22)).not.toBe('node-a.lock');
+  const longest = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.');
+  expect(machineLockName(longest, 65_535).length).toBeLessThan(255);
 });

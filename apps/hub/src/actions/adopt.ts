@@ -71,12 +71,13 @@ export class AdoptionUnderWayError extends FatalError {
 }
 
 /**
- * The name of a machine's lock file in the adoption folder, from its canonical address and port.
- * The address is percent-encoded, so the name is safe for a file and one per machine, and the `@`
- * it holds is in no Node identity, so it is never a Node's lock file.
+ * The name of a machine's lock file in the adoption folder: the SHA-256 of its canonical address
+ * and port, so it is one per machine and short for any address, behind a `@` that no Node identity
+ * holds, so it is never a Node's lock file.
  */
 export function machineLockName(address: string, port: number): string {
-  return `${encodeURIComponent(address)}@${String(port)}.lock`;
+  const digest = new Bun.CryptoHasher('sha256').update(`${address}:${String(port)}`).digest('hex');
+  return `machine@${digest}.lock`;
 }
 
 /** The run did not complete, or the Agent did not report in time. */
@@ -104,9 +105,13 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
     if (lock === undefined) {
       throw new AdoptionUnderWayError(declaration.node);
     }
-    const machineLock = takeExclusiveLock(
-      join(lockFolder, machineLockName(address, declaration.port)),
-    );
+    let machineLock: ReturnType<typeof takeExclusiveLock>;
+    try {
+      machineLock = takeExclusiveLock(join(lockFolder, machineLockName(address, declaration.port)));
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
     if (machineLock === undefined) {
       lock.release();
       throw new AdoptionUnderWayError(`the machine at ${address}:${String(declaration.port)}`);

@@ -22,7 +22,13 @@ import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
-import { knownHostsName, pinnedKeys, readKnownHosts } from '../ssh/known-hosts.js';
+import {
+  knownHostsName,
+  normalHostKey,
+  pinnedKeys,
+  readKnownHosts,
+  sameKeys,
+} from '../ssh/known-hosts.js';
 import { canonicalIdentity } from '../ssh/options.js';
 import { carryOutHubRun } from './carry-out.js';
 import type { HubRunStep } from './carry-out.js';
@@ -104,8 +110,9 @@ export async function adopt(
   const secrets = [declaration.bootstrap.password];
   const pinnedAs = knownHostsName(address, declaration.port);
   const logins = openLogins(context, declaration, address, async () => {
+    // Only a pin of the declared keys is this declaration's: a pin of other keys was refused.
     const pins = pinnedKeys(await readKnownHosts(context.knownHostsFile), pinnedAs);
-    if (pins.length > 0) {
+    if (pins.length > 0 && sameKeys(pins, declaration.hostKeys.map(normalHostKey))) {
       routes.record(declaration.node, route, context.now());
     }
   });
@@ -157,7 +164,7 @@ function openLogins(
   const openConnection = async (login: HubLogin): Promise<SshConnection> => {
     const folder = join(context.connectionsFolder, randomUUID());
     await mkdir(context.connectionsFolder, { mode: 0o700, recursive: true });
-    let opened: SshConnection;
+    let opened: SshConnection | undefined;
     try {
       opened = await context.connect(
         machine,
@@ -172,7 +179,14 @@ function openLogins(
         },
       );
     } finally {
-      await contacted();
+      try {
+        await contacted();
+      } catch (error) {
+        // The route could not be recorded: close what opened, so no SSH master outlives the run.
+        await opened?.close();
+        // oxlint-disable-next-line no-unsafe-finally -- the route's error is the run's failure.
+        throw error;
+      }
     }
     const system = opened.target.startsWith('darwin-') ? 'macos' : 'linux';
     if (system !== declaration.system) {
@@ -512,10 +526,7 @@ type PairingPlan =
   | { readonly kind: 'current' | 'unknown'; readonly hashes: PairingHashes }
   | { readonly kind: 'repair'; readonly hashes: PairingHashes; readonly set: CredentialSet };
 
-/**
- * The SHA-256 of the empty text, which no credential has: what `agent.pairing` checks an unknown
- * store against when the Hub holds no pairing for the Node.
- */
+/** The SHA-256 of the empty text, which no credential has: what `agent.pairing` checks an unknown store against. */
 const noCredentialSha256 = credentialHash('');
 
 /** Decides the run's pairing from the Agent's store and what the Hub holds for the Node. */
@@ -527,8 +538,10 @@ function pairingPlan(
 ): PairingPlan {
   const held = credentials.pairingHashes(declaration.node);
   if (store.kind === 'unknown') {
+    // Hashes no store holds, so `agent.pairing` fails even when the store becomes readable before
+    // its probe: a run that planned nothing new never passes on a pairing it did not check.
     return {
-      hashes: held ?? {
+      hashes: {
         agentCredentialSha256: noCredentialSha256,
         hubCredentialSha256: noCredentialSha256,
       },

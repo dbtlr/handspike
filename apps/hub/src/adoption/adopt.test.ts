@@ -171,6 +171,35 @@ test('a credential store it cannot read fails agent.pairing, and the Hub’s cre
   expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toBeDefined();
 });
 
+test('a store unreadable when the run planned fails agent.pairing even if it reads before the probe', async () => {
+  const h = harness();
+  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  h.writeStore('not json');
+  // The run plans while it builds agent.stopped's inputs; the store is mended before the probe.
+  const stopped = h.context.formulas.get('agent.stopped') as Formula;
+  const mending: Formula = {
+    ...stopped,
+    probe: async (ctx, inputs) => {
+      h.writeStore(
+        JSON.stringify({
+          agent_credential: old.agentCredential,
+          hub_credential_sha256: old.hubCredentialSha256,
+          hub_origin: 'http://hub.example.com:7420',
+          node: 'node-a',
+        }),
+      );
+      return stopped.probe(ctx, inputs);
+    },
+  };
+  const context = {
+    ...h.context,
+    formulas: new Map([...h.context.formulas, ['agent.stopped', mending]]),
+  };
+  const record = await adopt(context, h.declaration());
+  expect(statusOf(record, 'agent.pairing')?.status).toBe('failed');
+  expect(h.world.events).toEqual([]);
+});
+
 test('a pair that fails leaves the old credentials accepted', async () => {
   const h = harness();
   const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
@@ -247,6 +276,21 @@ test('the route is recorded once the machine’s keys are pinned, even when the 
   });
   await adopt(refused.context, refused.declaration());
   expect(sshRoutes(refused.database).get(nodeA)).toBeUndefined();
+
+  // A pin of other keys, left without a route, is not this declaration's: it claims no route.
+  const otherKeys = harness({
+    connect: async (machine, _login, options) => {
+      await appendFile(
+        options.knownHostsFile,
+        knownHostsLines(knownHostsName(machine.identity, machine.port), [
+          'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAnotherMachineKey',
+        ]),
+      );
+      throw new Error('The declared keys differ from the pin.');
+    },
+  });
+  await adopt(otherKeys.context, otherKeys.declaration());
+  expect(sshRoutes(otherKeys.database).get(nodeA)).toBeUndefined();
 });
 
 test('a machine another Node is reached at is refused before any run is recorded', async () => {

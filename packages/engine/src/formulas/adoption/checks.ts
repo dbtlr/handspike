@@ -88,7 +88,12 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
     return {
       known: true,
       found: {
-        passwordless: /\bNOPASSWD\b/.test(listing) || /!authenticate\b/.test(listing),
+        // `exempt_group` waives the password for its members without a NOPASSWD tag; any matching
+        // Default that names it stops adoption, member or not, since root's listing cannot tell.
+        passwordless:
+          /\bNOPASSWD\b/.test(listing) ||
+          /!authenticate\b/.test(listing) ||
+          /\bexempt_group\b/.test(listing),
         listing,
       },
     };

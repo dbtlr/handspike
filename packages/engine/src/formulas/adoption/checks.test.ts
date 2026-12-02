@@ -125,6 +125,11 @@ test('the no-rights words inside a rule or a Default do not pass a NOPASSWD rule
   }
 });
 
+test('a Default naming exempt_group, which waives the password for its members, fails', async () => {
+  const { results } = listedAs(ok(listing('env_reset, exempt_group=wheel', ['(ALL : ALL) ALL'])));
+  expect((await results)[0]?.status).toBe('failed');
+});
+
 test('Defaults that skip authentication for the account fail', async () => {
   const { results } = listedAs(ok(listing('env_reset, !authenticate', ['(ALL : ALL) ALL'])));
   expect((await results)[0]?.status).toBe('failed');
