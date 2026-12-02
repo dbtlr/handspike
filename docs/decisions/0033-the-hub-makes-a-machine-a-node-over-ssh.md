@@ -4,7 +4,7 @@ title: "ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has th
 description: "A Satellite becomes a Node when the Agent the Hub installs on it first reports. The Hub reaches the machine with its bootstrap credential, sets up its own access and verifies it, installs the Agent with its credentials, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has declared, limited sudo rules, and a person authorizes anything beyond them."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-02
 ---
 # ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works
 
@@ -57,3 +57,4 @@ Each formula states the privilege it needs, and the planner gives each operation
 
 - 2026-11-30: The install part of step 4, without pairing, also serves as the second way to bring an Agent to the Hub's version, from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
 - 2026-11-30: On macOS, the per-user service of step 4 is a LaunchDaemon that runs as the managed account, so it starts at boot with nobody logged in. Installing, uninstalling, starting, stopping, and restarting it need root, which the Hub uses over its key for those alone; the Agent itself never runs as root. Installed without root, on macOS it falls back to a launchd agent in the account's login session, which starts at login and stops at logout, and the install says so. On Linux it is a systemd user unit of the account, kept running after logout by lingering. Set when the Agent service was built.
+- 2026-12-02: The Hub's SSH executor runs the Agent binary's `executor` command on the machine, as root among other accounts, for steps 2 to 5 ([ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md)). That command is a helper the Hub runs from its own checked build, not the Agent, which still never runs as root. A check that the Hub can still log in opens a new connection with a new login. The bootstrap credential is a password or a private key file; with a key, the bootstrap account gives root only where its sudo asks for no password.

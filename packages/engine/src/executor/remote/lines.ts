@@ -1,0 +1,50 @@
+// Turns a byte stream into the lines of the remote executor protocol (protocol.ts), for the
+// `executor` command's standard input and for a channel over a child program's output.
+
+/** A line of the stream is not valid UTF-8. The error never holds the line. */
+export class UnreadableLineError extends Error {
+  constructor() {
+    super('A line of the stream is not valid UTF-8.');
+    this.name = 'UnreadableLineError';
+  }
+}
+
+/** The byte that ends a message: '\n'. */
+const newline = 10;
+
+/** Decodes one line strictly, so that no byte is replaced by a character that names another. */
+function decodeLine(parts: readonly Uint8Array[]): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(parts));
+  } catch {
+    throw new UnreadableLineError();
+  }
+}
+
+/**
+ * Each line of the stream, without its newline, decoded as UTF-8. Bytes after the last newline
+ * are a last line. A line that is not valid UTF-8 throws `UnreadableLineError`. A line that spans
+ * many chunks is put together once, when its newline arrives.
+ */
+export async function* linesOf(
+  stream: AsyncIterable<Uint8Array | string>,
+): AsyncGenerator<string, void, undefined> {
+  let pending: Uint8Array[] = [];
+  for await (const chunk of stream) {
+    let bytes = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    let end = bytes.indexOf(newline);
+    while (end !== -1) {
+      pending.push(bytes.subarray(0, end));
+      yield decodeLine(pending);
+      pending = [];
+      bytes = bytes.subarray(end + 1);
+      end = bytes.indexOf(newline);
+    }
+    if (bytes.length > 0) {
+      pending.push(bytes);
+    }
+  }
+  if (pending.length > 0) {
+    yield decodeLine(pending);
+  }
+}

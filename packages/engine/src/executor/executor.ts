@@ -6,9 +6,12 @@ import { declaredPath, executorPath } from './path.js';
  * touch a file themselves, so the same formula describes a change wherever it runs, and a test
  * runs a formula on a temporary folder with scripted programs.
  *
- * An executor acts as one account, the one whose state the formula manages, with that account's
- * own permissions. A formula turns a home-relative `~/` path into an absolute one with
- * `resolvePath`, against that account's home.
+ * An executor acts as one account, with that account's own permissions: the account the formula's
+ * stated privilege selects (ADR-0032), which is usually the one whose state the formula manages.
+ * A formula turns a home-relative `~/` path into an absolute one with `resolvePath`, against the
+ * executor's home. A formula that acts as root to manage another account's state, as the Hub's
+ * SSH executor does for SSH access (ADR-0045), is given that account's home as an input and
+ * builds its paths under it, never resolving `~/` against root's home.
  *
  * Every path a file method takes goes through `executorPath` first (ADR-0034), which reads only
  * the path's text: the path must start with `/`, be well-formed Unicode, and hold no NUL; a `..`
@@ -55,6 +58,7 @@ export type Executor = {
    * see, the one `options.env` sets or else the account's, without those that do not start with
    * `/`: such an entry is looked up in the working folder, which can be a workspace nobody has
    * trusted. A home that holds a colon is left off, since `PATH` would read it as two entries.
+   * A variable named `__proto__` never reaches the program: Node.js's process spawning drops it.
    *
    * Resolves `undefined` only when the program is not installed or cannot start. Cancelling the
    * run ends the program, and the run resolves once the program has ended, with the exit code it

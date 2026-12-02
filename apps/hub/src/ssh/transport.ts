@@ -1,0 +1,659 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+
+import type { Channel } from '@handspike/engine/executor/remote/channel.js';
+import type { Host } from '@loomcli/core';
+
+import { servePassword } from './askpass.js';
+import type { PasswordServer } from './askpass.js';
+import type {
+  BuildTarget,
+  SshAccount,
+  SshConnectOptions,
+  SshLogin,
+  SshMachine,
+} from './connection.js';
+import {
+  HostKeyRefusedError,
+  LoginRefusedError,
+  SshConnectionError,
+  SshSettingError,
+  SudoRefusedError,
+  UnsupportedTargetError,
+} from './errors.js';
+import {
+  knownHostsLines,
+  knownHostsName,
+  normalHostKey,
+  pinKeys,
+  pinnedKeys,
+  readKnownHosts,
+  sameKeys,
+} from './known-hosts.js';
+import {
+  checkAccountName,
+  checkIdentity,
+  controlArguments,
+  controlSocket,
+  firstContactKnownHosts,
+  masterArguments,
+  sessionArguments,
+  sshPathValue,
+} from './options.js';
+import {
+  checkScript,
+  hashProgram,
+  installScript,
+  systemLayout,
+  uploadName,
+  uploadScript,
+} from './programs.js';
+import type { InstallLayout } from './programs.js';
+import { shellCommand } from './quote.js';
+import { startSsh } from './spawn.js';
+import type { SshInput, SshProcess } from './spawn.js';
+import { buildTargetOf, parseTargetProbe, targetProbeScript, targetSystem } from './target.js';
+
+// The Hub's SSH transport (ADR-0045): one OpenSSH master connection to a machine, the build checked
+// and installed on it, and sessions over the master with the installed copy's `executor` command,
+// each a Channel. The protocol's client turns a Channel into an Executor (connect.ts).
+
+/** What the transport reads from the run: the environment's `PATH`, its folder, and `mkfifo`. */
+export type SshHost = Pick<Host, 'cwd' | 'env' | 'spawn'>;
+
+/** How one session starts. */
+export type SessionOptions = {
+  /**
+   * The words of the command the session runs as its account, given the installed copy's path.
+   * `<installed copy> executor` when omitted; a test states another.
+   */
+  command?: (installed: string) => readonly string[];
+};
+
+/** An open transport to one machine, with one login. */
+export type SshTransport = {
+  /** The machine's build target. */
+  target: BuildTarget;
+  /** The installed copy's path on the machine. */
+  installed: string;
+  /**
+   * Checks the installed copy's SHA-256, installs the build when it is missing or differs and
+   * checks it again, then starts a session as the account and answers its Channel. Ending the
+   * Channel ends the session's input.
+   */
+  startSession: (as: SshAccount, options?: SessionOptions) => Promise<Channel>;
+  /** Ends every session's input, waits for each to end, ends the master, and removes the folder. */
+  close: () => Promise<void>;
+};
+
+/** How a remote program finished. */
+type Finished = { code: number; stdout: string; stderr: string };
+
+/** How a command reaches an account: the words before it, and whether sudo reads a password line. */
+type Privilege = { prefix: readonly string[]; passwordLine: boolean };
+
+/** How long a master has to log in before the Hub gives up on it. */
+const loginDeadlineMs = 120_000;
+
+/** Checks the machine and the login before anything runs, and answers the declared keys. */
+function checkSettings(machine: SshMachine, login: SshLogin): string[] {
+  checkIdentity(machine.identity);
+  if (!Number.isInteger(machine.port) || machine.port < 1 || machine.port > 65_535) {
+    throw new SshSettingError(`The port ${machine.port} is not a TCP port.`);
+  }
+  checkAccountName(login.account);
+  if ('password' in login && /[\n\r]/u.test(login.password)) {
+    throw new SshSettingError('The password holds a line break, which no prompt can take.');
+  }
+  if (machine.hostKeys.length === 0) {
+    throw new SshSettingError(`No host key is declared for ${machine.identity}.`);
+  }
+  return [...new Set(machine.hostKeys.map(normalHostKey))];
+}
+
+/** The account name an executor acts as. */
+function accountOf(as: SshAccount, login: SshLogin): string {
+  if (as === 'login') {
+    return login.account;
+  }
+  if (as === 'root') {
+    return 'root';
+  }
+  checkAccountName(as.account);
+  return as.account;
+}
+
+/** The SHA-256 of a file on the Hub, in lower-case hexadecimal. */
+async function fileSha256(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of Bun.file(path).stream()) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
+}
+
+/** The lines of a stream, each without its newline; a last line without one is a line too. */
+async function* linesOf(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const decoder = new TextDecoder();
+  let pending = '';
+  for await (const chunk of stream) {
+    pending += decoder.decode(chunk, { stream: true });
+    let end = pending.indexOf('\n');
+    while (end !== -1) {
+      yield pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      end = pending.indexOf('\n');
+    }
+  }
+  pending += decoder.decode();
+  if (pending !== '') {
+    yield pending;
+  }
+}
+
+/** The last line `ssh` wrote to its error stream, which never holds a password. */
+function lastLine(text: string): string {
+  return (
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .findLast((line) => line !== '') ?? 'no message'
+  );
+}
+
+/** The failure a master's error output names. */
+function masterFailure(
+  stderr: string,
+  machine: SshMachine,
+  login: SshLogin,
+  firstContact: boolean,
+): Error {
+  if (
+    /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key .* is known|No .* host key is known/iu.test(
+      stderr,
+    )
+  ) {
+    return new HostKeyRefusedError(
+      firstContact
+        ? `${machine.identity} offered a host key that is not among its declared keys. No credential was sent, and no key was pinned.`
+        : `${machine.identity} offered a host key that is not pinned. No credential was sent.`,
+    );
+  }
+  if (/Permission denied|Too many authentication failures|Authentication failed/iu.test(stderr)) {
+    return new LoginRefusedError(
+      `${machine.identity} refused the login of ${login.account}: ${lastLine(stderr)}`,
+    );
+  }
+  return new SshConnectionError(
+    `ssh could not connect to ${machine.identity}: ${lastLine(stderr)}`,
+  );
+}
+
+/** Waits until the master's control socket exists or the master exits, whichever comes first. */
+async function masterListening(
+  master: SshProcess,
+  socket: string,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  const state = { exited: false };
+  void (async () => {
+    await master.exited;
+    state.exited = true;
+  })();
+  const deadline = Date.now() + loginDeadlineMs;
+  // oxlint-disable-next-line node/no-sync -- a check of the socket between waits.
+  while (!state.exited && !existsSync(socket)) {
+    if (signal?.aborted === true || Date.now() > deadline) {
+      return false;
+    }
+    // oxlint-disable-next-line eslint/no-await-in-loop -- it waits, then looks again.
+    await Bun.sleep(25);
+  }
+  return !state.exited;
+}
+
+/**
+ * Opens a transport with a new login. Rejects with `HostKeyRefusedError` when the declared keys
+ * differ from the pin, before `ssh` runs, or when the machine offers a key that is not trusted,
+ * before a credential is sent; with `LoginRefusedError` when the login is refused; and with
+ * `UnsupportedTargetError` when the Hub has no build for the machine's target.
+ */
+export async function openSshTransport(
+  host: SshHost,
+  machine: SshMachine,
+  login: SshLogin,
+  options: SshConnectOptions,
+  layout: InstallLayout = systemLayout,
+): Promise<SshTransport> {
+  const declared = checkSettings(machine, login);
+  const knownHostsFile = resolve(host.cwd, options.knownHostsFile);
+  const folder = resolve(host.cwd, options.folder);
+  sshPathValue(knownHostsFile);
+  sshPathValue(join(folder, firstContactKnownHosts));
+  const keyLogin: SshLogin =
+    'keyFile' in login
+      ? { account: login.account, keyFile: resolve(host.cwd, login.keyFile) }
+      : login;
+  if ('keyFile' in keyLogin) {
+    sshPathValue(keyLogin.keyFile);
+  }
+
+  const name = knownHostsName(machine.identity, machine.port);
+  const pinned = pinnedKeys(await readKnownHosts(knownHostsFile), name);
+  if (pinned.length > 0 && !sameKeys(pinned, declared)) {
+    throw new HostKeyRefusedError(
+      `The host keys declared for ${machine.identity} differ from the keys pinned for it. Nothing was sent; a pin changes only through its own action.`,
+    );
+  }
+  const firstContact = pinned.length === 0;
+
+  await mkdir(folder, { mode: 0o700, recursive: true });
+  if ((await readdir(folder)).length > 0) {
+    throw new SshSettingError(
+      `The connection's folder ${folder} is not empty; each connection needs a folder of its own.`,
+    );
+  }
+  await chmod(folder, 0o700);
+
+  const env: Record<string, string> = { PATH: host.env.PATH ?? '/usr/bin:/bin' };
+  let trustedKnownHosts = knownHostsFile;
+  let master: SshProcess | undefined;
+  let passwordServer: PasswordServer | undefined;
+  try {
+    if (firstContact) {
+      trustedKnownHosts = join(folder, firstContactKnownHosts);
+      await writeFile(trustedKnownHosts, knownHostsLines(name, declared), {
+        flag: 'wx',
+        mode: 0o600,
+      });
+    }
+    const masterEnv = { ...env };
+    if ('password' in keyLogin) {
+      passwordServer = await servePassword(host, folder, keyLogin.password);
+      masterEnv.SSH_ASKPASS = passwordServer.askpass;
+      masterEnv.SSH_ASKPASS_REQUIRE = 'force';
+    }
+    master = startSsh(masterArguments(machine, keyLogin, trustedKnownHosts), {
+      cwd: folder,
+      env: masterEnv,
+      input: { kind: 'none' },
+    });
+    const listening = await masterListening(master, join(folder, controlSocket), options.signal);
+    await passwordServer?.stop();
+    passwordServer = undefined;
+    if (!listening) {
+      master.kill();
+      await master.exited;
+      if (options.signal?.aborted === true) {
+        throw new SshConnectionError(`The connection to ${machine.identity} was cancelled.`);
+      }
+      throw masterFailure(await master.stderr, machine, keyLogin, firstContact);
+    }
+    if (firstContact) {
+      await pinKeys(knownHostsFile, name, declared);
+      await rm(trustedKnownHosts, { force: true });
+      trustedKnownHosts = knownHostsFile;
+    }
+  } catch (error) {
+    await passwordServer?.stop().catch(() => undefined);
+    master?.kill();
+    await master?.exited;
+    await rm(folder, { force: true, recursive: true });
+    throw error;
+  }
+
+  const transport = new Transport({
+    env,
+    folder,
+    knownHostsFile: trustedKnownHosts,
+    layout,
+    login: keyLogin,
+    machine,
+    master,
+  });
+  try {
+    await transport.readTarget(options);
+  } catch (error) {
+    await transport.close();
+    throw error;
+  }
+  options.signal?.addEventListener('abort', () => void transport.close(), { once: true });
+  return transport.handle();
+}
+
+type TransportParts = {
+  env: Record<string, string>;
+  folder: string;
+  knownHostsFile: string;
+  layout: InstallLayout;
+  login: SshLogin;
+  machine: SshMachine;
+  master: SshProcess;
+};
+
+/** One open transport: the master, the sessions over it, and what it learned of the machine. */
+class Transport {
+  readonly #parts: TransportParts;
+  readonly #sessions = new Set<SshProcess>();
+  readonly #privileges = new Map<string, Promise<Privilege>>();
+  #target: BuildTarget | undefined;
+  #build: string | undefined;
+  #buildSha256: Promise<string> | undefined;
+  #masterExited = false;
+  #closing: Promise<void> | undefined;
+  /** Session starts run one at a time, so two never install at once. */
+  #queue: Promise<undefined> = Promise.resolve(undefined);
+
+  constructor(parts: TransportParts) {
+    this.#parts = parts;
+    void this.#watchMaster();
+  }
+
+  async #watchMaster(): Promise<void> {
+    await this.#parts.master.exited;
+    this.#masterExited = true;
+  }
+
+  handle(): SshTransport {
+    const target = this.#target;
+    if (target === undefined) {
+      throw new SshConnectionError('The transport has no build target.');
+    }
+    return {
+      close: () => this.close(),
+      installed: this.#installed(),
+      startSession: (as, options) => this.#serialized(() => this.#startSession(as, options)),
+      target,
+    };
+  }
+
+  /** Reads the machine's build target, and the Hub's build for it. */
+  async readTarget(options: SshConnectOptions): Promise<void> {
+    const { machine } = this.#parts;
+    const probe = await this.#run(['sh', '-c', targetProbeScript], { kind: 'none' });
+    const read = probe.code === 0 ? parseTargetProbe(probe.stdout) : undefined;
+    if (read === undefined) {
+      throw new SshConnectionError(
+        `The Hub could not read the build target of ${machine.identity}: ${lastLine(probe.stderr)}`,
+      );
+    }
+    const target = buildTargetOf(read);
+    if (target === undefined) {
+      throw new UnsupportedTargetError(
+        `handspike builds no Agent for ${machine.identity}, a ${read.os} ${read.arch} machine${read.musl ? ' with musl' : ''}${read.avx2 ? '' : ' without AVX2'}.`,
+      );
+    }
+    const path = options.build(target);
+    if (path === undefined) {
+      throw new UnsupportedTargetError(
+        `The Hub has no Agent build for ${target}, the build target of ${machine.identity}.`,
+      );
+    }
+    this.#target = target;
+    this.#build = resolve(path);
+  }
+
+  close(): Promise<void> {
+    this.#closing ??= this.#close();
+    return this.#closing;
+  }
+
+  async #close(): Promise<void> {
+    const { master, folder } = this.#parts;
+    await this.#queue;
+    for (const session of this.#sessions) {
+      session.end();
+    }
+    await Promise.all([...this.#sessions].map((session) => session.exited));
+    if (!this.#masterExited) {
+      await this.#control('exit').catch(() => undefined);
+    }
+    master.kill();
+    await master.exited;
+    await rm(folder, { force: true, recursive: true });
+  }
+
+  async #serialized<T>(step: () => Promise<T>): Promise<T> {
+    const before = this.#queue;
+    const turn = Promise.withResolvers<undefined>();
+    this.#queue = turn.promise;
+    try {
+      await before;
+      return await step();
+    } finally {
+      turn.resolve(undefined);
+    }
+  }
+
+  #system(): 'darwin' | 'linux' {
+    if (this.#target === undefined) {
+      throw new SshConnectionError('The transport has no build target.');
+    }
+    return targetSystem(this.#target);
+  }
+
+  #installed(): string {
+    const { layout } = this.#parts;
+    return `${layout.folder(this.#system())}/${layout.name}`;
+  }
+
+  #assertOpen(): void {
+    if (this.#closing !== undefined) {
+      throw new SshConnectionError(`The connection to ${this.#parts.machine.identity} is closed.`);
+    }
+    if (this.#masterExited) {
+      throw new SshConnectionError(`The connection to ${this.#parts.machine.identity} was lost.`);
+    }
+  }
+
+  /** Starts `ssh` with one command over the master. */
+  #start(words: readonly string[], input: SshInput): SshProcess {
+    const { env, folder, knownHostsFile, login, machine } = this.#parts;
+    return startSsh(sessionArguments(machine, login, knownHostsFile, shellCommand(words)), {
+      cwd: folder,
+      env,
+      input,
+    });
+  }
+
+  /** Runs one command over the master to its end. */
+  async #run(words: readonly string[], input: SshInput): Promise<Finished> {
+    this.#assertOpen();
+    const child = this.#start(words, input);
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      child.stderr,
+      child.exited,
+    ]);
+    return { code, stderr, stdout };
+  }
+
+  async #control(request: 'check' | 'exit'): Promise<number> {
+    const { env, folder, knownHostsFile, login, machine } = this.#parts;
+    const child = startSsh(controlArguments(machine, login, knownHostsFile, request), {
+      cwd: folder,
+      env,
+      input: { kind: 'none' },
+    });
+    await new Response(child.stdout).text();
+    return child.exited;
+  }
+
+  /** The words that run a command as the account, found once per account. */
+  #privilege(as: SshAccount): Promise<Privilege> {
+    const { login } = this.#parts;
+    const account = accountOf(as, login);
+    if (account === login.account) {
+      return Promise.resolve({ passwordLine: false, prefix: [] });
+    }
+    let found = this.#privileges.get(account);
+    if (found === undefined) {
+      found = this.#forgottenOnFailure(account);
+      this.#privileges.set(account, found);
+    }
+    return found;
+  }
+
+  /** Finds the account's privilege, and forgets a failed search so the next start tries again. */
+  async #forgottenOnFailure(account: string): Promise<Privilege> {
+    try {
+      return await this.#findPrivilege(account);
+    } catch (error) {
+      this.#privileges.delete(account);
+      throw error;
+    }
+  }
+
+  async #findPrivilege(account: string): Promise<Privilege> {
+    const { login, machine } = this.#parts;
+    const target = account === 'root' ? [] : ['-u', account];
+    if (login.account === 'root') {
+      return { passwordLine: false, prefix: ['sudo', '-n', ...target, '-H', '--'] };
+    }
+    // `-k` ignores a cached sudo credential, so the check holds only where sudo asks for no
+    // password at all, and a password line never reaches the command.
+    const passwordless = await this.#run(['sudo', '-k', '-n', ...target, '-H', '--', 'true'], {
+      kind: 'none',
+    });
+    if (passwordless.code === 0) {
+      return { passwordLine: false, prefix: ['sudo', '-n', ...target, '-H', '--'] };
+    }
+    if (!('password' in login)) {
+      throw new SudoRefusedError(
+        `${login.account} on ${machine.identity} cannot act as ${account}: its sudo asks for a password, and the login is a key.`,
+      );
+    }
+    // `-k` makes sudo read the password line every time, and only that line: the rest of the
+    // input reaches the command as it was sent.
+    const prefix = ['sudo', '-S', '-k', '-p', '', ...target, '-H', '--'];
+    const withPassword = await this.#run([...prefix, 'true'], {
+      bytes: `${login.password}\n`,
+      kind: 'bytes',
+    });
+    if (withPassword.code !== 0) {
+      throw new SudoRefusedError(
+        `${login.account} on ${machine.identity} cannot act as ${account}: sudo refused its password.`,
+      );
+    }
+    return { passwordLine: true, prefix };
+  }
+
+  /** Runs a command as the account, with the password line ahead of its input when sudo needs it. */
+  async #runAs(as: SshAccount, words: readonly string[]): Promise<Finished> {
+    const privilege = await this.#privilege(as);
+    const { login } = this.#parts;
+    return this.#run(
+      [...privilege.prefix, ...words],
+      privilege.passwordLine && 'password' in login
+        ? { bytes: `${login.password}\n`, kind: 'bytes' }
+        : { kind: 'none' },
+    );
+  }
+
+  /** The installed copy's SHA-256, `missing`, or `unsafe`. */
+  async #readInstalled(): Promise<string> {
+    const { layout, machine } = this.#parts;
+    const system = this.#system();
+    const read = await this.#run(
+      [
+        'sh',
+        '-c',
+        checkScript,
+        'sh',
+        layout.folder(system),
+        layout.name,
+        String(layout.owner.uid),
+        ...hashProgram(system),
+      ],
+      { kind: 'none' },
+    );
+    const answer = read.stdout.trim();
+    if (read.code !== 0 || answer === '') {
+      throw new SshConnectionError(
+        `The Hub could not read the installed copy on ${machine.identity}: ${lastLine(read.stderr)}`,
+      );
+    }
+    return answer;
+  }
+
+  /** Makes the installed copy the Hub's build, byte for byte, checked after it is in place. */
+  async #ensureInstalled(): Promise<void> {
+    const { layout, machine } = this.#parts;
+    const build = this.#build;
+    if (build === undefined) {
+      throw new SshConnectionError('The transport has no build.');
+    }
+    this.#buildSha256 ??= fileSha256(build);
+    const want = await this.#buildSha256;
+    if ((await this.#readInstalled()) === want) {
+      return;
+    }
+    const upload = await this.#run(['sh', '-c', uploadScript], {
+      kind: 'file',
+      path: build,
+    });
+    const uploaded = upload.stdout.trim();
+    if (upload.code !== 0 || uploaded === '') {
+      throw new SshConnectionError(
+        `The Hub could not upload its build to ${machine.identity}: ${lastLine(upload.stderr)}`,
+      );
+    }
+    try {
+      const system = this.#system();
+      const installed = await this.#runAs('root', [
+        'sh',
+        '-c',
+        installScript,
+        'sh',
+        `${uploaded}/${uploadName}`,
+        layout.folder(system),
+        layout.name,
+        String(layout.owner.uid),
+        String(layout.owner.gid),
+      ]);
+      if (installed.code !== 0) {
+        throw new SshConnectionError(
+          installed.stdout.trim() === 'unsafe'
+            ? `The Hub did not install its build on ${machine.identity}: ${layout.folder(system)} or a folder above it is not root's alone.`
+            : `The Hub could not install its build on ${machine.identity}: ${lastLine(installed.stderr)}`,
+        );
+      }
+    } finally {
+      await this.#run(['rm', '-r', '--', uploaded], { kind: 'none' }).catch(() => undefined);
+    }
+    const after = await this.#readInstalled();
+    if (after !== want) {
+      throw new SshConnectionError(
+        after === 'unsafe'
+          ? `The installed copy on ${machine.identity} is not root's alone after the install.`
+          : `The installed copy on ${machine.identity} does not have the build's SHA-256 after the install.`,
+      );
+    }
+  }
+
+  async #startSession(as: SshAccount, options: SessionOptions | undefined): Promise<Channel> {
+    this.#assertOpen();
+    const privilege = await this.#privilege(as);
+    await this.#ensureInstalled();
+    this.#assertOpen();
+    const installed = this.#installed();
+    const command = options?.command?.(installed) ?? [installed, 'executor'];
+    const session = this.#start([...privilege.prefix, ...command], { kind: 'stream' });
+    this.#sessions.add(session);
+    const { login } = this.#parts;
+    if (privilege.passwordLine && 'password' in login) {
+      session.write(`${login.password}\n`);
+    }
+    return {
+      end: () => {
+        session.end();
+      },
+      lines: linesOf(session.stdout),
+      send: (line) => {
+        session.write(`${line}\n`);
+      },
+    };
+  }
+}

@@ -5,6 +5,7 @@ import { suggestions } from '@loomcli/plugins/suggestions';
 import { version } from '@loomcli/plugins/version';
 
 import Package from '../package.json' with { type: 'json' };
+import { executorCommand } from './commands/executor.js';
 import { expectAttemptCommand } from './commands/expect-attempt.js';
 import { pairCommand } from './commands/pair.js';
 import { serveCommand } from './commands/serve.js';
@@ -18,4 +19,5 @@ export const agent = new Application('handspike-agent', {
 })
   .command(serveCommand)
   .command(expectAttemptCommand)
-  .command(pairCommand);
+  .command(pairCommand)
+  .command(executorCommand);
