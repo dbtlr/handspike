@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import type { Executor, RunOptions, RunResult } from '../../executor/executor.js';
 import { errorLines } from '../../executor/output.js';
+import type { Probed } from '../../formula/formula.js';
 
 // What the adoption formulas share: their input schemas, and the native programs they read an
 // owner with and run a change through. The Hub carries these formulas out over SSH while it makes a
@@ -31,6 +32,35 @@ export async function ownerOf(
   const args = system === 'linux' ? ['-c', '%U', path] : ['-f', '%Su', path];
   const result = await mustRun(executor, 'stat', args);
   return result.stdout.trim();
+}
+
+/**
+ * An unknown shape unless `folder`, unfollowed, is a folder root owns that neither its group nor
+ * others can write; undefined when it is. A file written into a folder anyone else can change, or
+ * through a link, could be swapped or land elsewhere: the sudoers folder, or a home's parent.
+ */
+export async function trustedFolder(
+  executor: Executor,
+  system: SystemName,
+  folder: string,
+): Promise<Probed<never> | undefined> {
+  const info = await executor.stat(folder);
+  if (info === null || info.type !== 'directory') {
+    return {
+      known: false,
+      reason: `${folder} is ${info === null ? 'missing' : `a ${info.type}`}, not a folder`,
+      findings: { folder, type: info?.type ?? null, linkTarget: info?.linkTarget ?? null },
+    };
+  }
+  const owner = await ownerOf(executor, system, folder);
+  if (owner !== 'root' || (info.mode & 0o022) !== 0) {
+    return {
+      known: false,
+      reason: `${folder} is owned by ${owner} at mode ${(info.mode & 0o777).toString(8)}, not root's alone to write`,
+      findings: { folder, owner, mode: info.mode & 0o777 },
+    };
+  }
+  return undefined;
 }
 
 /**

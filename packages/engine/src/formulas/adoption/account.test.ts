@@ -134,7 +134,7 @@ describe('on Linux', () => {
     chmodSync(m.onDisk('/srv/hub'), 0o700);
     m.owners.set('/srv/hub', 'handspike');
     expect((await m.run())[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
-    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat']);
+    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat', 'stat']);
   });
 
   test('an existing account’s own home is made mode 0700, and nothing else is touched', async () => {
@@ -160,7 +160,29 @@ describe('on Linux', () => {
     expect(result?.detail).toContain('does not know this shape');
     expect(statSync(m.onDisk('/srv/shared')).mode & 0o777).toBe(0o755);
     expect(m.owners.get('/srv/shared')).toBe('user');
-    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat']);
+    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat', 'stat']);
+  });
+
+  test('an existing account whose home sits in a folder its group can write is an unknown shape, left untouched', async () => {
+    const m = machine('linux');
+    m.users.set('handspike', { uid: 999, home: '/srv/hub', attributes: {} });
+    mkdirSync(m.onDisk('/srv/hub'), { recursive: true });
+    chmodSync(m.onDisk('/srv/hub'), 0o755);
+    chmodSync(m.onDisk('/srv'), 0o775);
+    m.owners.set('/srv/hub', 'handspike');
+    const [result] = await m.run();
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('does not know this shape');
+    expect(result?.detail).toContain('/srv');
+    expect(statSync(m.onDisk('/srv/hub')).mode & 0o777).toBe(0o755);
+
+    // A parent the account owns could swap the home out from under the Hub, so it is refused too.
+    const owned = machine('linux');
+    owned.users.set('handspike', { uid: 999, home: '/srv/hub', attributes: {} });
+    mkdirSync(owned.onDisk('/srv/hub'), { recursive: true });
+    owned.owners.set('/srv', 'handspike');
+    owned.owners.set('/srv/hub', 'handspike');
+    expect((await owned.run())[0]?.detail).toContain('owned by handspike');
   });
 
   test('anything already at /home/<account> of a missing account is an unknown shape, and no account is made', async () => {

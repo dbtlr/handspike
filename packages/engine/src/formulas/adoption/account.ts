@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
 import type { Executor, FileInfo, RunResult } from '../../executor/executor.js';
-import { childPath } from '../../executor/path.js';
+import { childPath, executorPath } from '../../executor/path.js';
 import type { Formula, Probed } from '../../formula/formula.js';
-import { accountName, mustRun, ownerOf, systemName } from './shared.js';
+import { accountName, mustRun, ownerOf, systemName, trustedFolder } from './shared.js';
 
 const accountInputs = z.strictObject({ account: accountName, system: systemName });
 
@@ -195,7 +195,8 @@ async function createAccount(executor: Executor, inputs: AccountInputs): Promise
  * members. Carried out as root, so it reads the home from the directory, never from `~`.
  *
  * A home that is a link or anything but a folder is a shape it does not know, and so is one another
- * account owns, which it never takes over, and anything already at the new account's home
+ * account owns, which it never takes over, one in a folder that is a link or that anyone but root
+ * can write, and anything already at the new account's home
  * (`/home/<account>` on Linux, `/Users/<account>` on macOS) when the account does not exist. Apply
  * makes a missing account, with `useradd` and that home on Linux, and on macOS as a hidden `dscl`
  * record with shell `/bin/sh`, no password (`*`), primary group 20, that home, and the lowest free
@@ -243,6 +244,16 @@ export const accessAccount: Formula<AccountInputs, AccountFound> = {
     const info = await ctx.executor.stat(home);
     if (info !== null && info.type !== 'directory') {
       return notAFolder(account, home, info);
+    }
+    // A parent anyone but root can change could swap the home for another folder after the probe.
+    const checked = executorPath(home);
+    const parent = await trustedFolder(
+      ctx.executor,
+      inputs.system,
+      checked.slice(0, checked.lastIndexOf('/')) || '/',
+    );
+    if (parent !== undefined) {
+      return parent;
     }
     const folder =
       info === null

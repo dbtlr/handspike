@@ -1,11 +1,10 @@
 import { z } from 'zod';
 
-import type { Executor } from '../../executor/executor.js';
 import { readText } from '../../executor/executor.js';
 import { errorLines } from '../../executor/output.js';
 import { childPath } from '../../executor/path.js';
-import type { Formula, Probed } from '../../formula/formula.js';
-import { accountName, ownerOf, systemName } from './shared.js';
+import type { Formula } from '../../formula/formula.js';
+import { accountName, ownerOf, systemName, trustedFolder } from './shared.js';
 import type { SystemName } from './shared.js';
 
 const sudoInputs = z.strictObject({ account: accountName, system: systemName });
@@ -35,35 +34,6 @@ function includes(sudoers: string, folder: string): boolean {
   return sudoers
     .split('\n')
     .some((line) => /^\s*[#@]includedir\s+(\S+)\s*$/.exec(line)?.[1] === folder);
-}
-
-/**
- * An unknown shape unless the sudoers folder, unfollowed, is a folder root owns that neither its
- * group nor others can write; undefined when it is. A rule written into a folder anyone else can
- * change, or through a link, could be swapped or land elsewhere.
- */
-async function trustedFolder(
-  executor: Executor,
-  system: SystemName,
-  folder: string,
-): Promise<Probed<never> | undefined> {
-  const info = await executor.stat(folder);
-  if (info === null || info.type !== 'directory') {
-    return {
-      known: false,
-      reason: `${folder} is ${info === null ? 'missing' : `a ${info.type}`}, not a folder`,
-      findings: { folder, type: info?.type ?? null, linkTarget: info?.linkTarget ?? null },
-    };
-  }
-  const owner = await ownerOf(executor, system, folder);
-  if (owner !== 'root' || (info.mode & 0o022) !== 0) {
-    return {
-      known: false,
-      reason: `${folder} is owned by ${owner} at mode ${(info.mode & 0o777).toString(8)}, not root's alone to write`,
-      findings: { folder, owner, mode: info.mode & 0o777 },
-    };
-  }
-  return undefined;
 }
 
 /**
