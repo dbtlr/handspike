@@ -1,4 +1,5 @@
 import type { Formula } from '../../formula/formula.js';
+import { accessAccount } from './account.js';
 import { accessAuthorizedKeys } from './authorized-keys.js';
 import { accessLogin, accessNoPasswordlessSudo } from './checks.js';
 import { agentLingering } from './lingering.js';
@@ -9,7 +10,12 @@ import { accessSudo } from './sudo.js';
  * not the Agent's own formulas (`builtInFormulas`): the Agent neither holds nor reports them.
  */
 export const adoptionFormulas: ReadonlyMap<string, Formula> = new Map(
-  [accessAuthorizedKeys, accessSudo, accessLogin, accessNoPasswordlessSudo, agentLingering].map(
-    (f): [string, Formula] => [f.name, f as Formula],
-  ),
+  [
+    accessAccount,
+    accessAuthorizedKeys,
+    accessSudo,
+    accessLogin,
+    accessNoPasswordlessSudo,
+    agentLingering,
+  ].map((f): [string, Formula] => [f.name, f as Formula]),
 );
