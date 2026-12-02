@@ -3,6 +3,7 @@ import { userInfo } from 'node:os';
 import { join } from 'node:path';
 
 import type { Channel } from '@handspike/engine/executor/remote/channel.js';
+import { UnreadableLineError } from '@handspike/engine/executor/remote/lines.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import { beforeEach, describe, expect, test, vi } from 'vite-plus/test';
@@ -176,6 +177,20 @@ describe('a password login', () => {
     }
   });
 
+  test('a line that is not UTF-8 fails the channel rather than reaching it changed', async () => {
+    const transport = await open();
+    try {
+      const lines = runSession(transport, 'login', [
+        '/bin/sh',
+        '-c',
+        String.raw`printf 'ok\n\377\n'`,
+      ]);
+      await expect(lines).rejects.toBeInstanceOf(UnreadableLineError);
+    } finally {
+      await transport.close();
+    }
+  });
+
   test('a session streams both ways: each line is answered before the next is sent', async () => {
     const transport = await open();
     try {
@@ -320,6 +335,26 @@ describe('the installed copy', () => {
       const channel = await transport.startSession('login');
       channel.end();
       expect(await allLines(channel)).toEqual(['ran executor']);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("a relative build path is read from the run's folder", async () => {
+    const transport = await openSshTransport(
+      host(standIns.bin),
+      machine(),
+      passwordLogin,
+      {
+        build: () => 'build',
+        folder: join(scratch, 'connection'),
+        knownHostsFile: join(scratch, 'known_hosts'),
+        version: '1.2.3',
+      },
+      layout,
+    );
+    try {
+      expect(await runSession(transport, 'login', [installed()])).toEqual(['build one']);
     } finally {
       await transport.close();
     }

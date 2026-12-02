@@ -171,18 +171,17 @@ export function sessionArguments(
   ];
 }
 
-/** A request to the master through its control socket: `check` or `exit`. */
-export function controlArguments(
+/** Asks the master, through its control socket, to exit. */
+export function exitArguments(
   machine: SshMachine,
   login: SshLogin,
   knownHostsFile: string,
-  request: 'check' | 'exit',
 ): string[] {
   return [
     ...common(machine, knownHostsFile, login.account),
     ...option('BatchMode', 'yes'),
     '-O',
-    request,
+    'exit',
     '--',
     machine.identity,
   ];

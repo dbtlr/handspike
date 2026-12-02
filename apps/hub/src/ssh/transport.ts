@@ -4,6 +4,7 @@ import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import type { Channel } from '@handspike/engine/executor/remote/channel.js';
+import { linesOf } from '@handspike/engine/executor/remote/lines.js';
 import type { Host } from '@loomcli/core';
 
 import { servePassword } from './askpass.js';
@@ -35,8 +36,8 @@ import {
 import {
   checkAccountName,
   canonicalIdentity,
-  controlArguments,
   controlSocket,
+  exitArguments,
   firstContactKnownHosts,
   masterArguments,
   sessionArguments,
@@ -138,25 +139,6 @@ async function fileSha256(path: string): Promise<string> {
     hash.update(chunk);
   }
   return hash.digest('hex');
-}
-
-/** The lines of a stream, each without its newline; a last line without one is a line too. */
-async function* linesOf(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-  const decoder = new TextDecoder();
-  let pending = '';
-  for await (const chunk of stream) {
-    pending += decoder.decode(chunk, { stream: true });
-    let end = pending.indexOf('\n');
-    while (end !== -1) {
-      yield pending.slice(0, end);
-      pending = pending.slice(end + 1);
-      end = pending.indexOf('\n');
-    }
-  }
-  pending += decoder.decode();
-  if (pending !== '') {
-    yield pending;
-  }
 }
 
 /** The last line `ssh` wrote to its error stream, which never holds a password. */
@@ -325,7 +307,7 @@ export async function openSshTransport(
   let failure: unknown;
   try {
     if (!cancelled()) {
-      await transport.readTarget(options);
+      await transport.readTarget(options, host.cwd);
     }
   } catch (error) {
     failure = error;
@@ -392,8 +374,8 @@ class Transport {
     };
   }
 
-  /** Reads the machine's build target, and the Hub's build for it. */
-  async readTarget(options: SshConnectOptions): Promise<void> {
+  /** Reads the machine's build target, and the Hub's build for it, a path from `cwd`. */
+  async readTarget(options: SshConnectOptions, cwd: string): Promise<void> {
     const { machine } = this.#parts;
     const probe = await this.#run(['sh', '-c', targetProbeScript], { kind: 'none' });
     const read = probe.code === 0 ? parseTargetProbe(probe.stdout) : undefined;
@@ -415,7 +397,7 @@ class Transport {
       );
     }
     this.#target = target;
-    this.#build = resolve(path);
+    this.#build = resolve(cwd, path);
   }
 
   close(): Promise<void> {
@@ -432,7 +414,7 @@ class Transport {
     }
     await Promise.all([...this.#sessions].map((session) => session.exited));
     if (!this.#masterExited) {
-      await this.#control('exit').catch(() => undefined);
+      await this.#exitMaster().catch(() => undefined);
     }
     master.kill();
     await master.exited;
@@ -494,9 +476,10 @@ class Transport {
     return { code, stderr, stdout };
   }
 
-  async #control(request: 'check' | 'exit'): Promise<number> {
+  /** Asks the master to exit, through its control socket. */
+  async #exitMaster(): Promise<number> {
     const { env, folder, knownHostsFile, login, machine } = this.#parts;
-    const child = startSsh(controlArguments(machine, login, knownHostsFile, request), {
+    const child = startSsh(exitArguments(machine, login, knownHostsFile), {
       cwd: folder,
       env,
       input: { kind: 'none' },
@@ -657,6 +640,12 @@ class Transport {
     }
   }
 
+  /** Drops a session from the open ones once it ends. */
+  async #forgetOnExit(session: SshProcess): Promise<void> {
+    await session.exited;
+    this.#sessions.delete(session);
+  }
+
   async #startSession(as: SshAccount, options: SessionOptions | undefined): Promise<Channel> {
     this.#assertOpen();
     const privilege = await this.#privilege(as);
@@ -666,6 +655,7 @@ class Transport {
     const command = options?.command?.(installed) ?? [installed, 'executor'];
     const session = this.#start([...privilege.prefix, ...command], { kind: 'stream' });
     this.#sessions.add(session);
+    void this.#forgetOnExit(session);
     const { login } = this.#parts;
     if (privilege.passwordLine && 'password' in login) {
       session.write(`${login.password}\n`);

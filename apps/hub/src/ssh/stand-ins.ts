@@ -75,9 +75,6 @@ const unquote = (value) => value.replace(/^"(.*)"$/s, '$1').replaceAll('%%', '%'
 const control = join(process.cwd(), options.get('controlpath'));
 const ending = control + '.exit';
 
-if (request === 'check') {
-  process.exit(existsSync(control) ? 0 : 255);
-}
 if (request === 'exit') {
   writeFileSync(ending, '');
   process.exit(0);
