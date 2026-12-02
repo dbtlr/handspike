@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from 'bun:sqlite';
-import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { migrate, userVersion } from '@handspike/service/migrations.js';
@@ -73,7 +73,22 @@ export function openDatabase(
       }
     }
   }
-  const database = new Database(path, { create, strict: true });
+  let database: Database;
+  try {
+    database = new Database(path, { create, strict: true });
+  } catch (error) {
+    // The file went between the check above and the open. SQLite gives SQLITE_CANTOPEN for other
+    // causes too, so only a file that is gone is the missing database.
+    if (
+      !create &&
+      error instanceof SQLiteError &&
+      error.code === 'SQLITE_CANTOPEN' &&
+      !existsSync(path)
+    ) {
+      throw new NoHubDatabaseError(path);
+    }
+    throw error;
+  }
   try {
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
     // SQLite checks a `REFERENCES` clause only on a connection that turns the check on.

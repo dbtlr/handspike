@@ -156,32 +156,41 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
     env: {},
   });
   const running = hub.run({ process: mock });
-  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
-  const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-
-  const operator = openDatabase(database);
-  const nodeA = nodeIdentitySchema.parse('node-a');
+  let stopped = false;
   try {
-    const { cliCredential } = nodeCredentials(operator).pair(nodeA, new Date().toISOString());
-    const status = () =>
-      fetch(`http://127.0.0.1:${port}/api/v1/status`, {
-        headers: {
-          Authorization: authorizationHeader(cliCredential),
-          [versionHeader]: `cli/${Package.version}`,
-        },
-      });
-    const accepted = await status();
-    expect(accepted.status).toBe(200);
-    expect(await accepted.json()).toMatchObject({ caller: { kind: 'cli', node: 'node-a' } });
+    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
 
-    nodeCredentials(operator).revoke(nodeA, new Date().toISOString());
-    const refused = await status();
-    expect(refused.status).toBe(401);
-    expect(mock.stderr.text).not.toContain(cliCredential);
-  } finally {
-    operator.close();
-    // Stops the Hub even when an assertion above failed.
+    const operator = openDatabase(database);
+    const nodeA = nodeIdentitySchema.parse('node-a');
+    try {
+      const { cliCredential } = nodeCredentials(operator).pair(nodeA, new Date().toISOString());
+      const status = () =>
+        fetch(`http://127.0.0.1:${port}/api/v1/status`, {
+          headers: {
+            Authorization: authorizationHeader(cliCredential),
+            [versionHeader]: `cli/${Package.version}`,
+          },
+        });
+      const accepted = await status();
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toMatchObject({ caller: { kind: 'cli', node: 'node-a' } });
+
+      nodeCredentials(operator).revoke(nodeA, new Date().toISOString());
+      const refused = await status();
+      expect(refused.status).toBe(401);
+      expect(mock.stderr.text).not.toContain(cliCredential);
+    } finally {
+      operator.close();
+    }
     mock.signals.raise('SIGTERM');
+    stopped = true;
+    expect(await running).toBe(143);
+  } finally {
+    // Stops the Hub and waits for it even when startup or an assertion above failed.
+    if (!stopped) {
+      mock.signals.raise('SIGTERM');
+      await running;
+    }
   }
-  expect(await running).toBe(143);
 });
