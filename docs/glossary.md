@@ -113,9 +113,9 @@ _Avoid_: Foreign, unknown
 **Drift**:
 A difference between a Node's observed state and its desired state.
 
-**Offline**:
-Said of a Node the Hub has not heard from for three of its Agent's check-in intervals.
-_Avoid_: Down, dead, unreachable
+**Silent**:
+Said of a Node whose Agent has not reported for three of its check-in intervals. Whether the Hub can reach the Node is a separate question.
+_Avoid_: Offline, down, dead
 
 **Behind**:
 Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
