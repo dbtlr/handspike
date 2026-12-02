@@ -5,6 +5,7 @@ import { suggestions } from '@loomcli/plugins/suggestions';
 import { version } from '@loomcli/plugins/version';
 
 import Package from '../package.json' with { type: 'json' };
+import { nodeCommand } from './commands/node.js';
 import { serveCommand } from './commands/serve.js';
 import { hubService } from './service.js';
 
@@ -12,4 +13,6 @@ export const hub = new Application('handspike-hub', {
   description: 'Run the handspike Hub, which holds the Fleet configuration and drives every Agent.',
   plugins: [help(), suggestions(), version(), service(hubService)],
   version: Package.version,
-}).command(serveCommand);
+})
+  .command(serveCommand)
+  .command(nodeCommand);

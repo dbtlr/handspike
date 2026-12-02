@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { parseListen } from '@handspike/service/listen.js';
-import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
@@ -13,12 +12,13 @@ import { agentApp } from '../http/app.js';
 import { daemonPath } from '../launch-daemon/plist.js';
 import {
   LoginSessionBesideDaemonError,
+  NoUserIdsError,
   loginSessionUnit,
   RunsAsRootError,
   unitMarkerVariable,
 } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
-import { readCredentials } from '../state/credentials.js';
+import { pairingOf, readCredentials } from '../state/credentials.js';
 import {
   lockStateFolder,
   prepareStateFolder,
@@ -52,7 +52,8 @@ import type { InstalledVersions } from '../state/update-record.js';
  *    nothing. The lock is held until the process ends.
  * 7. Removes leftover temporary files with `removeLeftovers`.
  * 8. Reads the credential store, so an unreadable store stops the start before the log is opened or
- *    anything is moved aside.
+ *    anything is moved aside. The pairing it holds, or none, decides which Hub credential the
+ *    Agent accepts until it stops: pairing again takes effect at the next start (ADR-0042).
  * 9. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
  *    gives the completed attempts every report names. It asks no installed binary its version yet:
  *    where the Agent finds the installed CLI is settled with the update call (HSPK-67), and until
@@ -64,7 +65,8 @@ import type { InstalledVersions } from '../state/update-record.js';
  * 12. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
  *     the update call bounds its body by its manifest (`@handspike/api/update.js`) and every other
  *     path that reads a body bounds its own. It says on one line the address, the state folder, the
- *     instance identity, and the log identity, adding where an old log was moved when it was.
+ *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
+ *     adding where an old log was moved when it was. The line names no credential.
  * 13. On abort, stops the server, closing every open connection at once, then closes the log and
  *     releases the lock.
  */
@@ -89,14 +91,19 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   });
   let log: LocalLog | undefined;
   try {
-    readCredentials(paths.credentials);
+    const pairing = pairingOf(readCredentials(paths.credentials));
     // Its result, the completed attempts and whether one completed now, is for the reports, which
     // are not built yet (HSPK-37).
     settleAtStart(paths, installedVersions, platform);
     const now = new Date().toISOString();
     log = openLocalLog({ now, paths, platform });
     const instance = newInstanceIdentity();
-    const app = agentApp({ readiness: log.readiness, version: Package.version });
+    const app = agentApp({
+      instance,
+      pairing,
+      readiness: log.readiness,
+      version: Package.version,
+    });
     const server = Bun.serve({
       fetch: app.fetch,
       hostname,
@@ -109,8 +116,12 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         identity.createdAt === now && identity.origin.kind !== 'first-start'
           ? `, the old log moved to ${join(paths.movedAside, identity.origin.movedAside)}`
           : '';
+      const paired =
+        pairing === undefined
+          ? 'not paired, so it refuses every call but health'
+          : `Node ${pairing.node}`;
       await out.info(
-        `Listening on ${server.hostname}:${server.port}, state folder ${paths.folder}, instance ${instance}, log ${identity.identity}${moved}.`,
+        `Listening on ${server.hostname}:${server.port}, state folder ${paths.folder}, ${paired}, instance ${instance}, log ${identity.identity}${moved}.`,
       );
       await untilAborted(signal);
     } finally {
@@ -141,12 +152,12 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 
 /**
  * The user ID the Agent runs as, from the run's host. Throws `RunsAsRootError` for root, user ID 0,
- * and a `FatalError` on a system without user IDs, where the Agent cannot check its state folder's
+ * and `NoUserIdsError` on a system without user IDs, where the Agent cannot check its state folder's
  * owner.
  */
 export function runningAccount(host: Pick<Host, 'uid'>): number {
   if (host.uid === undefined) {
-    throw new FatalError('The Agent runs only on a system with user IDs, such as Linux or macOS.');
+    throw new NoUserIdsError();
   }
   if (host.uid === 0) {
     throw new RunsAsRootError();

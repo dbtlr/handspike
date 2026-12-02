@@ -1,6 +1,7 @@
 import { Command } from '@loomcli/core';
 
 import { defaultListen, serveHub } from '../actions/serve.js';
+import { databaseOption } from './database-option.js';
 
 export const serveCommand = new Command('serve', {
   description: 'Run the Hub service: its HTTP API over its database.',
@@ -11,10 +12,5 @@ export const serveCommand = new Command('serve', {
     env: 'HANDSPIKE_HUB_LISTEN',
     type: 'string',
   })
-  .option('database', {
-    description:
-      'The database file. Defaults to handspike-hub/hub.db under $XDG_STATE_HOME, or under $HOME/.local/state.',
-    env: 'HANDSPIKE_HUB_DATABASE',
-    type: 'string',
-  })
+  .options(databaseOption)
   .action(serveHub);

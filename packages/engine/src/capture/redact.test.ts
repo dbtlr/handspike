@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { fingerprint, redactText, redactValue, withoutUserInfo } from './redact.js';
+import { fingerprint, redactString, redactText, redactValue, withoutUserInfo } from './redact.js';
 
 const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -55,4 +55,36 @@ test('the user and password of an http URL are removed, and nothing else that ho
   ]) {
     expect(withoutUserInfo(url), url).toBe(url);
   }
+});
+
+test.each(['agent', 'hub', 'cli'])(
+  'a handspike %s credential is redacted wherever it appears',
+  (kind) => {
+    // A credential's shape (ADR-0042): its prefix, then 43 base64url characters.
+    const credential = `hs_${kind}_abcdefghijABCDEFGHIJ0123456789-_abcdefghijk`;
+    expect(redactString(`alias hub='curl -H "Authorization: Bearer ${credential}"'`)).toBe(
+      `alias hub='curl -H "Authorization: Bearer <redacted ${fingerprint(credential)}>"'`,
+    );
+    expect(redactValue({ note: credential })).toEqual({
+      note: `<redacted ${fingerprint(credential)}>`,
+    });
+  },
+);
+
+test.each([
+  ['after an escaped line break', (credential: string) => `{"motd":"paired\\n${credential}"}`],
+  ['after a percent-encoded space', (credential: string) => `Bearer%20${credential}`],
+  ['after a word', (credential: string) => `HUB_TOKEN_${credential}`],
+  ['before a suffix', (credential: string) => `${credential}-old`],
+  ['before an underscore', (credential: string) => `${credential}_backup`],
+])('a handspike credential is redacted %s', (_where, write) => {
+  const credential = 'hs_cli_abcdefghijABCDEFGHIJ0123456789-_abcdefghijk';
+  expect(redactString(write(credential))).not.toContain(credential);
+});
+
+test('text that only starts like a handspike credential stays readable', () => {
+  expect(redactString('hs_agent_short')).toBe('hs_agent_short');
+  expect(redactString('hs_node_abcdefghijABCDEFGHIJ0123456789-_abcdefghijk')).toBe(
+    'hs_node_abcdefghijABCDEFGHIJ0123456789-_abcdefghijk',
+  );
 });

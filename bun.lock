@@ -27,6 +27,7 @@
         "zod": "^4.6.7",
       },
       "devDependencies": {
+        "@handspike/hub": "workspace:*",
         "@loomcli/loom": "0.20.0",
         "@loomcli/testing": "0.20.0",
         "vite-plus": "catalog:",
@@ -102,6 +103,7 @@
         "@handspike/api": "workspace:*",
         "@loomcli/core": "0.20.0",
         "@loomcli/plugins": "0.20.0",
+        "zod": "^4.6.7",
       },
       "devDependencies": {
         "vite-plus": "catalog:",

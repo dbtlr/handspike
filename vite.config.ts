@@ -136,6 +136,7 @@ export default defineConfig({
           'apps/hub/src/database/**',
           'apps/hub/src/actions/serve.ts',
           'apps/hub/src/actions/serve.test.ts',
+          'apps/hub/src/actions/node.test.ts',
           'apps/hub/src/service.ts',
         ],
         rules: { 'import/no-nodejs-modules': 'off' },
@@ -143,7 +144,11 @@ export default defineConfig({
       {
         // The Hub's database code is synchronous by nature, since `bun:sqlite` is, and so are the
         // tests that set up its files.
-        files: ['apps/hub/src/database/**', 'apps/hub/src/actions/serve.test.ts'],
+        files: [
+          'apps/hub/src/database/**',
+          'apps/hub/src/actions/serve.test.ts',
+          'apps/hub/src/actions/node.test.ts',
+        ],
         rules: { 'node/no-sync': 'off' },
       },
       {
@@ -163,11 +168,15 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
-        // The tests of the Agent's serve and expect-attempt actions set up and read a state folder
-        // with the platform's fs and path modules, as the Hub's serve test does.
+        // The tests of the Agent's serve, expect-attempt, and pair actions set up and read a state
+        // folder with the platform's fs and path modules, as the Hub's serve test does, and its
+        // service test removes the folders it writes unit files into.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
+          'apps/agent/src/actions/pair.test.ts',
+          'apps/agent/src/actions/pair-round-trip.test.ts',
+          'apps/agent/src/service.test.ts',
         ],
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },

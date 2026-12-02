@@ -1,44 +1,78 @@
-import { apiPrefix, healthPath, updatePath } from '@handspike/api/paths.js';
+import { credentialCheck } from '@handspike/api/credential-middleware.js';
+import type { Authenticate, CredentialVariables } from '@handspike/api/credential-middleware.js';
+import { credentialHash, sameHash } from '@handspike/api/credential.js';
+import type { InstanceIdentity } from '@handspike/api/identity.js';
+import { apiPrefix, healthPath, statusPath, updatePath } from '@handspike/api/paths.js';
+import type { AgentStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
-import type { VersionVariables } from '@handspike/api/version-middleware.js';
 import { agentPolicy, agentUpdatePolicy } from '@handspike/api/version.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 
-// The answer to an API path that serves nothing yet, once its version check has passed.
+import type { Pairing } from '../state/credentials.js';
+
+// The answer to an API path that serves nothing yet, once both checks have passed.
 const notFound = (context: Context) => context.json({ code: 'not_found' }, 404);
 
 /** Why the Agent cannot serve its API, in one sentence, or `undefined` when it can. */
 export type Readiness = () => string | undefined;
 
+/** The caller an accepted credential names: the Agent accepts only its Hub. */
+export type AgentCaller = { readonly kind: 'hub' };
+
 export type AgentAppSettings = {
   /** The Agent's own handspike version. */
   readonly version: string;
   readonly readiness: Readiness;
+  /** The pairing the credential store held at start, or `undefined` when the Agent is unpaired. */
+  readonly pairing: Pairing | undefined;
+  /** This process's instance identity, which the status call answers. */
+  readonly instance: InstanceIdentity;
 };
+
+/**
+ * The Agent's check of a Hub credential (ADR-0042): accepted only when its SHA-256 equals the hash
+ * the pairing holds, compared in constant time. An unpaired Agent accepts none.
+ */
+export function hubCredentialCheck(pairing: Pairing | undefined): Authenticate<AgentCaller> {
+  // `credentialCheck` already refuses a kind other than the sender's, and the Agent's policies admit
+  // only the Hub, so `kind === 'hub'` holds here; it stays as a second guard on the one credential
+  // that can call an Agent.
+  return (credential, kind) =>
+    pairing !== undefined &&
+    kind === 'hub' &&
+    sameHash(credentialHash(credential), pairing.hubCredentialSha256)
+      ? { kind }
+      : undefined;
+}
 
 /**
  * The Agent's HTTP application, in the Hub's shape (`apps/hub/src/http/app.ts`):
  *
- * - Health answers first, outside the version check, with the shared health schema as program
- *   `agent`: 200 when the state-shift log is ready (see `LocalLog.readiness`), 503 with the cause
- *   otherwise.
- * - The update call, at `updatePath`, is registered next with its own check,
- *   `versionCheck(agentUpdatePolicy(version))`, which accepts the Hub at any version. It is
- *   registered before the general check so that check never sees it: Hono runs handlers in the
- *   order they are added, and the update handler answers without calling the next one. Until the
- *   update call is built, the path answers 404 `not_found` behind the same any-version check.
+ * - Health answers first, outside the version check and the credential check, with the shared
+ *   health schema as program `agent`: 200 when the state-shift log is ready (see
+ *   `LocalLog.readiness`), 503 with the cause otherwise.
+ * - The update call, at `updatePath`, is registered next with its own version check,
+ *   `versionCheck(agentUpdatePolicy(version))`, which accepts the Hub at any version, then the
+ *   credential check. It is registered before the general checks so they never see it: Hono runs
+ *   handlers in the order they are added, and the update handler answers without calling the next
+ *   one. Until the update call is built, the path answers 404 `not_found` behind both checks.
  * - Every other path under the API prefix sits behind `versionCheck(agentPolicy(version))`, which
- *   accepts only the Hub at the Agent's exact version, and answers 404 `not_found` until it serves
- *   something.
+ *   accepts only the Hub at the Agent's exact version, then the credential check. The status call
+ *   answers the Agent's version, its Node, and its instance; any other path answers 404
+ *   `not_found` until it serves something.
  *
- * The credential check, once built, runs after the version check on every path but health.
+ * The credential check (ADR-0042) accepts only the Hub credential whose hash the pairing holds, and
+ * answers every refusal with the same 401, so an unpaired Agent refuses every call but health.
  */
 export function agentApp({
+  instance,
+  pairing,
   readiness,
   version,
-}: AgentAppSettings): Hono<{ Variables: VersionVariables }> {
-  const app = new Hono<{ Variables: VersionVariables }>();
+}: AgentAppSettings): Hono<{ Variables: CredentialVariables<AgentCaller> }> {
+  const app = new Hono<{ Variables: CredentialVariables<AgentCaller> }>();
+  const credentials = credentialCheck(hubCredentialCheck(pairing));
 
   app.get(healthPath, (context) => {
     const cause = readiness();
@@ -47,10 +81,21 @@ export function agentApp({
       : context.json({ cause, program: 'agent', status: 'unavailable', version } as const, 503);
   });
 
-  app.use(updatePath, versionCheck(agentUpdatePolicy(version)));
+  app.use(updatePath, versionCheck(agentUpdatePolicy(version)), credentials);
   app.all(updatePath, notFound);
 
-  app.use(`${apiPrefix}/*`, versionCheck(agentPolicy(version)));
+  app.use(`${apiPrefix}/*`, versionCheck(agentPolicy(version)), credentials);
+  // An unpaired Agent refuses every call at the credential check, so only a paired one serves it.
+  if (pairing !== undefined) {
+    app.get(statusPath, (context) =>
+      context.json({
+        instance,
+        node: pairing.node,
+        program: 'agent',
+        version,
+      } satisfies AgentStatus),
+    );
+  }
   app.all(`${apiPrefix}/*`, notFound);
 
   return app;

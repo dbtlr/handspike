@@ -1,11 +1,19 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { credentialHash, newCredential } from '@handspike/api/credential.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { AddOnlyFileUnreadableError } from './add-only-file.js';
-import { credentialRemedy, readCredentials, writeCredentials } from './credentials.js';
+import {
+  credentialRemedy,
+  pairingOf,
+  readCredentials,
+  withPairing,
+  writeCredentials,
+} from './credentials.js';
+import type { Pairing } from './credentials.js';
 
 let scratch = '';
 let path = '';
@@ -33,4 +41,42 @@ test('an unreadable store stops the Agent with the credential remedy', () => {
   writeFileSync(path, 'not json');
   expect(() => readCredentials(path)).toThrow(AddOnlyFileUnreadableError);
   expect(() => readCredentials(path)).toThrow(credentialRemedy);
+});
+
+const stored = {
+  agent_credential: newCredential('agent'),
+  hub_credential_sha256: credentialHash(newCredential('hub')),
+  hub_origin: 'http://hub.example.com:7420',
+  node: 'node-a',
+};
+
+const { hub_credential_sha256: _hash, ...withoutHash } = stored;
+
+test('a store with the pairing keys reads as paired', () => {
+  expect(pairingOf({ ...stored, later: 1 })).toEqual({
+    agentCredential: stored.agent_credential,
+    hubCredentialSha256: stored.hub_credential_sha256,
+    hubOrigin: stored.hub_origin,
+    node: 'node-a',
+  });
+});
+
+test.each([
+  ['empty', {}],
+  ['without the Hub credential hash', withoutHash],
+  ['with a malformed hash', { ...stored, hub_credential_sha256: 'abc' }],
+  ['with a Hub that is not an origin', { ...stored, hub_origin: 'hub.example.com' }],
+  ['with a CLI credential for the Agent', { ...stored, agent_credential: newCredential('cli') }],
+  ['with a Node that is not a DNS label', { ...stored, node: 'Node A' }],
+  ['with a number for the Node', { ...stored, node: 1 }],
+])('a store %s reads as unpaired', (_why, store) => {
+  expect(pairingOf(store)).toBeUndefined();
+});
+
+test('a pairing sets its keys and keeps every other key, a later version’s included', () => {
+  writeFileSync(path, JSON.stringify({ ...stored, later_key: { a: [1] }, node: 'node-old' }));
+  const pairing = pairingOf({ ...stored, node: 'node-b' });
+  expect(pairing).toBeDefined();
+  writeCredentials(path, withPairing(readCredentials(path), pairing as Pairing), process.platform);
+  expect(readCredentials(path)).toEqual({ ...stored, later_key: { a: [1] }, node: 'node-b' });
 });

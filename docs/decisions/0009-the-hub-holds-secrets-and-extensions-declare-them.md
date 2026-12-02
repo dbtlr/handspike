@@ -4,7 +4,7 @@ title: "ADR-0009 - The Hub holds secrets, and extensions declare the ones they n
 description: "The Hub's own encrypted store is the source of truth for secrets. An extension declares the secrets it needs and never queries the store."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-24
+modified: 2026-12-01
 ---
 # ADR-0009 - The Hub holds secrets, and extensions declare the ones they need
 
@@ -33,3 +33,7 @@ The native store may later become a local projection of an upstream source of tr
 ## Consequences
 
 - The Hub already reaches every Node, so holding the secrets adds no new exposure. The new risk is loss, which the backup and the outside copy of recovery passwords cover.
+
+## Changelog
+
+- 2026-12-01: Until this record's encrypted store exists, the Hub keeps the credential it presents to each Agent in its database in plain form, behind one interface the store will take over ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)). Moving it into the store comes before a fleet relies on the Hub.

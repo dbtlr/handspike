@@ -1,0 +1,1 @@
+- Redact a handspike credential, `hs_agent_`, `hs_hub_`, or `hs_cli_` followed by 43 characters, wherever capture finds one, as it redacts other tokens.

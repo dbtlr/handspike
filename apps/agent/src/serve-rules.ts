@@ -7,9 +7,23 @@ import { EX_CONFIG, EX_NOPERM, FatalError } from '@loomcli/core';
 /**
  * The address the Agent listens on when neither `--listen` nor `HANDSPIKE_AGENT_LISTEN` is given:
  * the loopback, one port above the Hub's default, so a Hub and an Agent on one Node do not collide.
- * Serving at the Node's identity (ADR-0033) waits for the Agent to check the Hub's credential.
+ * The Agent checks the Hub's credential (ADR-0042), but serving at the Node's identity (ADR-0033)
+ * is not built yet.
  */
 export const defaultListen = '127.0.0.1:7421';
+
+/**
+ * The Agent was started on a system without user IDs, where it cannot check that its state folder
+ * is its own account's.
+ */
+export class NoUserIdsError extends FatalError {
+  static override readonly code = 'no-user-ids';
+
+  constructor() {
+    super('The Agent runs only on a system with user IDs, such as Linux or macOS.');
+    this.name = 'NoUserIdsError';
+  }
+}
 
 /**
  * `serve`, or `service install` on Linux, was started as root. The Agent runs as the account it

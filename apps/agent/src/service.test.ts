@@ -1,8 +1,11 @@
+import { rmSync } from 'node:fs';
+
+import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { InvalidListenError } from '@handspike/service/listen.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
 import type { ServiceState } from '@loomcli/plugins/service';
-import { describe, expect, test } from 'vite-plus/test';
+import { afterEach, describe, expect, test } from 'vite-plus/test';
 
 import { agentApp } from './http/app.js';
 import { mockHost } from './launch-daemon/mock-host.js';
@@ -19,6 +22,21 @@ import {
   serviceEnvironment,
   UnitListenPortError,
 } from './service.js';
+
+// The scratch folders a test made, removed when it ends.
+const made: string[] = [];
+
+function scratchDirectory(): string {
+  const folder = makeScratchDirectory();
+  made.push(folder);
+  return folder;
+}
+
+afterEach(() => {
+  for (const folder of made.splice(0)) {
+    rmSync(folder, { recursive: true });
+  }
+});
 
 // A unit as Loom's systemd backend writes it: each `Environment=` assignment in double quotes, with
 // `\` and `"` escaped by a backslash, `%` doubled, and a newline, return, and tab written as `\n`,
@@ -88,7 +106,7 @@ const installer = async (
   env: Record<string, string> = {},
   unit?: string,
 ) => {
-  const home = `${makeScratchDirectory()}/home`;
+  const home = `${scratchDirectory()}/home`;
   const facts = { cwd: '/work', env: { HOME: home, PATH: '/usr/bin', ...env }, platform };
   const { host } = await mockHost(facts);
   if (unit !== undefined) {
@@ -360,12 +378,17 @@ describe('serviceEnvironment', () => {
 describe('probeService', () => {
   test('asks the Agent’s health at the address the installed unit sets, not the caller’s', async () => {
     const server = Bun.serve({
-      fetch: agentApp({ readiness: () => undefined, version: '0.5.2' }).fetch,
+      fetch: agentApp({
+        instance: newInstanceIdentity(),
+        pairing: undefined,
+        readiness: () => undefined,
+        version: '0.5.2',
+      }).fetch,
       hostname: '127.0.0.1',
       port: 0,
     });
     try {
-      const unit = `${makeScratchDirectory()}/agent.plist`;
+      const unit = `${scratchDirectory()}/agent.plist`;
       await Bun.write(unit, launchdAgent('/srv/agent', `127.0.0.1:${server.port}`));
       const { host } = await mockHost({
         env: { HANDSPIKE_AGENT_LISTEN: '127.0.0.1:1', HOME: '/Users/user' },
@@ -389,7 +412,7 @@ describe('probeService', () => {
       port: 0,
     });
     try {
-      const unit = `${makeScratchDirectory()}/agent.plist`;
+      const unit = `${scratchDirectory()}/agent.plist`;
       await Bun.write(unit, launchdAgent('/srv/agent', `127.0.0.1:${server.port}`));
       const { host } = await mockHost({ env: { HOME: '/Users/user' }, platform: 'darwin' });
       const rows = await probeService({
@@ -406,7 +429,7 @@ describe('probeService', () => {
   });
 
   test('reports health unknown, with the reason, when the unit cannot be read', async () => {
-    const unit = `${makeScratchDirectory()}/missing.plist`;
+    const unit = `${scratchDirectory()}/missing.plist`;
     const { host } = await mockHost({ env: { HOME: '/Users/user' }, platform: 'darwin' });
     const [row] = await probeService({
       host,
@@ -424,7 +447,7 @@ describe('probeService', () => {
     [{ code: 1 }, 'unknown'],
     [{ stdout: 'Other=yes\n' }, 'unknown'],
   ] as const)('reports lingering on Linux from loginctl: %j is %s', async (answer, value) => {
-    const unit = `${makeScratchDirectory()}/agent.service`;
+    const unit = `${scratchDirectory()}/agent.service`;
     await Bun.write(
       unit,
       systemdUnit([
@@ -445,7 +468,7 @@ describe('probeService', () => {
   });
 
   test('reports lingering unknown when loginctl cannot start', async () => {
-    const unit = `${makeScratchDirectory()}/agent.service`;
+    const unit = `${scratchDirectory()}/agent.service`;
     const missing = await mockHost(
       { env: { HOME: '/home/user' }, platform: 'linux', uid: 1000 },
       () => {
@@ -461,7 +484,7 @@ describe('probeService', () => {
   });
 
   test('adds no lingering row on macOS, and asks no loginctl', async () => {
-    const unit = `${makeScratchDirectory()}/agent.plist`;
+    const unit = `${scratchDirectory()}/agent.plist`;
     await Bun.write(unit, launchdAgent('/srv/agent', '127.0.0.1:1'));
     const { calls, host } = await mockHost({ env: { HOME: '/Users/user' }, platform: 'darwin' });
     const rows = await probeService({

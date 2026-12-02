@@ -2,7 +2,7 @@
   "name": "@handspike/api",
   "version": "0.0.0",
   "private": true,
-  "description": "The Hub's and the Agent's HTTP APIs: paths, the version check, and request and response schemas.",
+  "description": "The Hub's and the Agent's HTTP APIs: paths, the version and credential checks, and request and response schemas.",
   "type": "module",
   "exports": {
     "./*.js": "./src/*.ts"

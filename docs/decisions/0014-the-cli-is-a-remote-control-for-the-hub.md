@@ -4,7 +4,7 @@ title: "ADR-0014 - The CLI is a remote control for the Hub"
 description: "Handspike is three programs: a Hub service, an Agent service, and a CLI. The CLI is paired to the Hub, sends it requests, and does no work itself."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-01
 ---
 # ADR-0014 - The CLI is a remote control for the Hub
 
@@ -54,3 +54,4 @@ Acting from a Node other than the Hub is a convenience. Fleet-wide work is done 
 ## Changelog
 
 - 2026-11-30: The compatibility rule this record called for is [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
+- 2026-12-01: Pairing and revoking a Node are commands of the Hub's own command line until a request carries them, since they manage whom the Hub service trusts ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)).

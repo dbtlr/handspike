@@ -4,7 +4,7 @@ title: "ADR-0040 - The Hub brings every Agent and CLI to its own version, and se
 description: "The CLI, the Hub, and the Agent share one handspike version. The Hub accepts an Agent or a CLI up to two minor versions older than itself, refuses any other, and brings each Node's Agent and CLI to its own version: through an update call whose shape never changes, then by reinstalling the Agent over SSH, then by an operator. An operation names its formula's version, and the Agent carries it out only with that exact version."
 status: proposed
 created: 2026-11-30
-modified: 2026-11-30
+modified: 2026-12-01
 ---
 
 # ADR-0040 - The Hub brings every Agent and CLI to its own version, and serves them two minor versions back
@@ -107,3 +107,5 @@ A fleet's formula bundle names the handspike version that built it. When the Hub
 - 2026-11-30: "Only a report from the Agent the step started counts" is proved by the step's attempt identity, not by the process, from [ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md): a later process of the same step, such as one started again after a crash, that reports the attempt counts.
 - 2026-11-30: Step 1's "binaries for the Node's operating system and architecture" are narrowed by [ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md) to binaries for one build target, which can also name the C library or the CPU level, such as `linux-x64-musl`, and a binary whose program is already at the Hub's version may be left out.
 - 2026-11-30: Step 3 has no attempt identity, so no report can end it, from [ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md). It ends when an operator asks the Hub to try again or when the Hub's version changes, never on a report alone, since a Node can report the Hub's version while its steps failed on its credential: the Hub then runs step 1 with a new attempt, which a Node already at the version answers as current, and the step succeeds on the next report.
+- 2026-12-01: How an Agent keeps accepting the credential form an earlier Hub presents, and how the Hub confirms that the Agent accepts its credential after a step, are settled in [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md): credential forms only add, the update call keeps accepting every form an earlier version accepted there, and a 200 from the Agent's status call confirms the credential.
+- 2026-12-01: The Hub starts no step for a revoked Node until it is paired again, and pairing brings it to the Hub's version first ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)). Health answers outside the version check, since a supervisor, the test rig, and an operator with curl send no `Handspike-Version` header; it reveals only the program and its version, which the 426 answer already reveals.

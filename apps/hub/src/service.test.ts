@@ -42,7 +42,8 @@ test('the unit carries a relative database as an absolute path from the installi
 
 test('the probe reports a ready Hub as an ok health row', async () => {
   const server = Bun.serve({
-    fetch: hubApp({ readiness: () => undefined, version: '0.5.2' }).fetch,
+    fetch: hubApp({ authenticate: () => undefined, readiness: () => undefined, version: '0.5.2' })
+      .fetch,
     hostname: '127.0.0.1',
     port: 0,
   });
@@ -72,7 +73,11 @@ test('the probe does not take an Agent at the address for the Hub', async () => 
 
 test('the probe reports an unavailable Hub with its cause', async () => {
   const server = Bun.serve({
-    fetch: hubApp({ readiness: () => 'The database is behind.', version: '0.5.2' }).fetch,
+    fetch: hubApp({
+      authenticate: () => undefined,
+      readiness: () => 'The database is behind.',
+      version: '0.5.2',
+    }).fetch,
     hostname: '127.0.0.1',
     port: 0,
   });
