@@ -115,9 +115,10 @@ printf '%s\n' "$1"
  * the owner's user ID, the owner's group ID, the build's SHA-256, then the words of the hash
  * program, which reads a file on its input. It runs with a fixed `PATH`, so no account's own
  * `PATH` chooses a program root runs. Checks the folder and every folder above it, from `/` down,
- * making only the missing ones. Then it writes its input, with mode 0600, to a file of its own run
- * in the folder, which only root can reach, and checks that file's SHA-256: only the build gets
- * mode 0755 and is renamed into place. The build never sits in a file another account could swap,
+ * making only the missing ones. Then it writes its input to a file `mktemp` makes in the folder,
+ * which only root can reach; `mktemp` creates it with mode 0600, so a default access control list
+ * on the folder grants no other account a hold on it. It checks that file's SHA-256: only the build
+ * gets mode 0755 and is renamed into place. The build never sits in a file another account could swap,
  * and nothing it did not write is ever published. A file it leaves part way is removed. Changes no
  * folder that exists. Prints `unsafe` and exits 3 when a folder is a symbolic link or not root's
  * alone, and `mismatch` and exits 4 when what it read is not the build.
@@ -130,10 +131,10 @@ shift 5
 ${safetyFunctions}
 umask 077
 if ! chain_safe "$d" make; then echo unsafe; exit 3; fi
-staged=$d/.$n.$$.new
-trap 'rm -f -- "$staged"' EXIT
+staged=
+trap 'if [ -n "$staged" ]; then rm -f -- "$staged"; fi' EXIT
 trap 'exit 1' HUP INT TERM
-rm -f -- "$staged"
+staged=$(mktemp "$d/.$n.XXXXXXXXXX") || exit 1
 cat > "$staged" || exit 1
 chown -- "$owner:$group" "$staged" || exit 1
 s=$("$@" < "$staged") || exit 1
