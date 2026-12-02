@@ -540,9 +540,12 @@ class Transport {
     }
     // `-k` ignores a cached sudo credential, so the check holds only where sudo asks for no
     // password at all, and a password line never reaches the command.
-    const passwordless = await this.#run(['sudo', '-k', '-n', ...target, '-H', '--', 'true'], {
-      kind: 'none',
-    });
+    const passwordless = await this.#run(
+      ['sudo', '-k', '-n', ...target, '-H', '--', '/usr/bin/true'],
+      {
+        kind: 'none',
+      },
+    );
     if (passwordless.code === 0) {
       return { passwordLine: false, prefix: ['sudo', '-n', ...target, '-H', '--'] };
     }
@@ -554,7 +557,7 @@ class Transport {
     // `-k` makes sudo read the password line every time, and only that line: the rest of the
     // input reaches the command as it was sent.
     const prefix = ['sudo', '-S', '-k', '-p', '', ...target, '-H', '--'];
-    const withPassword = await this.#run([...prefix, 'true'], {
+    const withPassword = await this.#run([...prefix, '/usr/bin/true'], {
       bytes: `${login.password}\n`,
       kind: 'bytes',
     });
@@ -566,7 +569,6 @@ class Transport {
     return { passwordLine: true, prefix };
   }
 
-  /** Runs a command as the account, with the password line ahead of its input when sudo needs it. */
   /**
    * Runs a program as the account through sudo, with the password line first when sudo asks for
    * one, then the file given as input, if any.
@@ -577,12 +579,14 @@ class Transport {
     const passwordLine =
       privilege.passwordLine && 'password' in login ? `${login.password}\n` : undefined;
     if (file !== undefined) {
-      return this.#run(
-        [...privilege.prefix, ...words],
-        passwordLine === undefined
-          ? { kind: 'file', path: file }
-          : { before: passwordLine, kind: 'file', path: file },
-      );
+      if (!(await Bun.file(file).exists())) {
+        throw new SshConnectionError(`The Hub's build ${file} is no longer there.`);
+      }
+      return this.#run([...privilege.prefix, ...words], {
+        before: passwordLine ?? '',
+        kind: 'file',
+        path: file,
+      });
     }
     return this.#run(
       [...privilege.prefix, ...words],

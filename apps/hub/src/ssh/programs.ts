@@ -131,7 +131,8 @@ ${safetyFunctions}
 umask 077
 if ! chain_safe "$d" make; then echo unsafe; exit 3; fi
 staged=$d/.$n.$$.new
-trap 'rm -f -- "$staged"' EXIT HUP INT TERM
+trap 'rm -f -- "$staged"' EXIT
+trap 'exit 1' HUP INT TERM
 rm -f -- "$staged"
 cat > "$staged" || exit 1
 chown -- "$owner:$group" "$staged" || exit 1

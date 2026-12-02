@@ -10,7 +10,7 @@ import { constants } from 'node:os';
 export type SshInput =
   /** A stream the caller writes to as it goes, and ends. */
   | { kind: 'stream' }
-  /** A file's bytes, after `before` when given, then the end of input. */
+  /** A file's bytes, streamed after `before` when given, then the end of input. */
   | { kind: 'file'; path: string; before?: string }
   /** These bytes, then the end of input. */
   | { kind: 'bytes'; bytes: string | Uint8Array }
@@ -104,18 +104,22 @@ const stderrTail = 64 * 1024;
  * long-lived child that keeps writing never grows the Hub's memory past that.
  */
 async function tailOf(stream: ReadableStream<Uint8Array>): Promise<string> {
-  let kept = new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let held = 0;
   try {
     for await (const chunk of stream) {
-      const joined = new Uint8Array(kept.length + chunk.length);
-      joined.set(kept);
-      joined.set(chunk, kept.length);
-      kept = joined.length > stderrTail ? joined.slice(joined.length - stderrTail) : joined;
+      chunks.push(chunk);
+      held += chunk.length;
+      // Whole chunks are dropped from the front while what is left still holds the tail.
+      while (chunks.length > 1 && held - (chunks[0]?.length ?? 0) >= stderrTail) {
+        held -= chunks.shift()?.length ?? 0;
+      }
     }
   } catch {
     // What was read is kept.
   }
-  return new TextDecoder().decode(kept);
+  const kept = Buffer.concat(chunks);
+  return new TextDecoder().decode(kept.subarray(Math.max(0, kept.length - stderrTail)));
 }
 
 /**
@@ -148,9 +152,8 @@ function stdinOf(input: SshInput): 'pipe' | 'ignore' | Blob | ReadableStream<Uin
       return 'pipe';
     }
     case 'file': {
-      return input.before === undefined
-        ? Bun.file(input.path)
-        : streamAfter(input.before, input.path);
+      // Streamed, never handed over as a `Bun.file`: Bun makes an empty file where one is missing.
+      return streamAfter(input.before ?? '', input.path);
     }
     case 'bytes': {
       return new Blob([input.bytes]);
