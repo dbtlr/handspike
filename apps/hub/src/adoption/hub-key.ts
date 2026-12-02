@@ -15,14 +15,16 @@ export type HubKey = { readonly keyFile: string; readonly publicKey: string };
 export const hubKeyComment = 'handspike-hub';
 
 /**
- * The Hub's key pair in `folder`, made first when missing. The folder is made, or kept, with mode
- * 0700. Making the pair holds a lock, so two adoptions never make two pairs.
+ * The Hub's key pair in `folder`, made first when either half is missing. The folder is made, or
+ * kept, with mode 0700. Making the pair holds a lock, under which both halves are looked for
+ * again, so two adoptions never make two pairs. A private key without its public half is refused,
+ * never replaced.
  */
 export async function hubKey(host: Pick<Host, 'spawn'>, folder: string): Promise<HubKey> {
   await mkdir(folder, { mode: 0o700, recursive: true });
   await chmod(folder, 0o700);
   const keyFile = join(folder, 'id_ed25519');
-  if (!(await exists(keyFile))) {
+  if (!(await pairPresent(keyFile))) {
     await makeKey(host, folder, keyFile);
   }
   const publicKey = (await readFile(`${keyFile}.pub`, 'utf8')).trim();
@@ -38,8 +40,13 @@ async function makeKey(host: Pick<Host, 'spawn'>, folder: string, keyFile: strin
     throw new Error(`Another Hub process is making the Hub's key in ${folder}; try again.`);
   }
   try {
-    if (await exists(keyFile)) {
+    if (await pairPresent(keyFile)) {
       return;
+    }
+    if (await exists(keyFile)) {
+      throw new Error(
+        `The Hub's private key ${keyFile} has no public half beside it. Remove it to make a new pair, or restore ${keyFile}.pub.`,
+      );
     }
     const made = await host.spawn(
       'ssh-keygen',
@@ -53,6 +60,11 @@ async function makeKey(host: Pick<Host, 'spawn'>, folder: string, keyFile: strin
   } finally {
     lock.release();
   }
+}
+
+// Whether both halves of the pair are there: a pair another process is still making is not.
+async function pairPresent(keyFile: string): Promise<boolean> {
+  return (await exists(keyFile)) && exists(`${keyFile}.pub`);
 }
 
 // Whether anything is at `path`, a link included.

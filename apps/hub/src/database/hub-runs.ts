@@ -203,25 +203,29 @@ export function hubRunStore(database: Database): HubRunStore {
     },
     end: (run, at) => {
       assertInstant('at', at);
-      database.transaction(() => {
-        if ((undecided.get(run)?.count ?? 0) > 0) {
-          throw new Error(`The run ${run} still has an undecided operation.`);
-        }
-        changedOne(markEnded.run(at, run).changes, `${run} is not an unended run`);
-      })();
+      database
+        .transaction(() => {
+          if ((undecided.get(run)?.count ?? 0) > 0) {
+            throw new Error(`The run ${run} still has an undecided operation.`);
+          }
+          changedOne(markEnded.run(at, run).changes, `${run} is not an unended run`);
+        })
+        .immediate();
     },
     endStopped: (node, at) => {
       assertInstant('at', at);
-      return database.transaction(() => {
-        const ended: RunIdentity[] = [];
-        for (const { identity } of unended.all(node)) {
-          failWorking.run(stoppedWorkingDetail, at, identity);
-          skipPending.run(stoppedSkippedDetail, at, identity);
-          markEnded.run(at, identity);
-          ended.push(runIdentitySchema.parse(identity));
-        }
-        return ended;
-      })();
+      return database
+        .transaction(() => {
+          const ended: RunIdentity[] = [];
+          for (const { identity } of unended.all(node)) {
+            failWorking.run(stoppedWorkingDetail, at, identity);
+            skipPending.run(stoppedSkippedDetail, at, identity);
+            markEnded.run(at, identity);
+            ended.push(runIdentitySchema.parse(identity));
+          }
+          return ended;
+        })
+        .immediate();
     },
     get: (run) => {
       const row = findRun.get(run);
@@ -230,24 +234,26 @@ export function hubRunStore(database: Database): HubRunStore {
     list: (node) => runsOf.all(node).map(read),
     record: (node, run, operations, at) => {
       assertInstant('at', at);
-      database.transaction(() => {
-        insertRun.run(run, node, at);
-        operations.forEach((each, position) => {
-          insertOperation.run(
-            run,
-            position,
-            each.operation,
-            each.formula,
-            each.formulaVersion,
-            JSON.stringify(each.requires),
-            each.attended ? 1 : 0,
-            each.barrier ? 1 : 0,
-            each.login,
-            each.account,
-            at,
-          );
-        });
-      })();
+      database
+        .transaction(() => {
+          insertRun.run(run, node, at);
+          operations.forEach((each, position) => {
+            insertOperation.run(
+              run,
+              position,
+              each.operation,
+              each.formula,
+              each.formulaVersion,
+              JSON.stringify(each.requires),
+              each.attended ? 1 : 0,
+              each.barrier ? 1 : 0,
+              each.login,
+              each.account,
+              at,
+            );
+          });
+        })
+        .immediate();
     },
     working: (run, operation, at) => {
       assertInstant('at', at);

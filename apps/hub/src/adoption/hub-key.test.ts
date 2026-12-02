@@ -20,3 +20,19 @@ test('the key pair is made once, in a folder only the Hub can read, and kept aft
   expect(again).toEqual(first);
   expect(readFileSync(first.keyFile, 'utf8')).toContain('OPENSSH PRIVATE KEY');
 });
+
+test('a pair is present only when both halves are: a lone public half is replaced, a lone private half kept and refused', async () => {
+  const lonePublic = join(makeScratchDirectory('hub-key-'), 'ssh');
+  const before = await hubKey(rigHost(lonePublic), lonePublic);
+  await Bun.file(before.keyFile).delete();
+  const made = await hubKey(rigHost(lonePublic), lonePublic);
+  expect(made.publicKey).not.toBe(before.publicKey);
+  expect(readFileSync(made.keyFile, 'utf8')).toContain('OPENSSH PRIVATE KEY');
+
+  const lonePrivate = join(makeScratchDirectory('hub-key-'), 'ssh');
+  const kept = await hubKey(rigHost(lonePrivate), lonePrivate);
+  const privateKey = readFileSync(kept.keyFile, 'utf8');
+  await Bun.file(`${kept.keyFile}.pub`).delete();
+  await expect(hubKey(rigHost(lonePrivate), lonePrivate)).rejects.toThrow(/id_ed25519/u);
+  expect(readFileSync(kept.keyFile, 'utf8')).toBe(privateKey);
+});

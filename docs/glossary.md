@@ -56,7 +56,7 @@ The exchange that gives an Agent, the Hub, and the Node's CLI their credentials 
 _Avoid_: Enrollment, registration
 
 **Adoption**:
-The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, the Hub's own access, and installing and pairing the Agent. It ends when the Agent first reports.
+The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, the Hub's own access, and installing and pairing the Agent. It ends when the Agent has reported under the pairing the Hub holds.
 _Avoid_: Enrollment, onboarding, provisioning, bootstrap
 
 **Credential**:

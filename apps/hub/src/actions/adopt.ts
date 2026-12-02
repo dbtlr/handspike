@@ -22,11 +22,14 @@ import { sshConnect } from '../ssh/connect.js';
 import { databasePathFrom } from './serve.js';
 
 // `handspike-hub node adopt` (ADR-0033's changelog of 2026-12-02): reads the declaration, holds the
-// Node's and the machine's locks, ends a run of the Node's that a stopped adoption left, carries out the adoption
-// run, and waits for the Agent's first report. The Hub's SSH material lives in the folder beside
+// Node's and the machine's locks, ends a run of the Node's that a stopped adoption left, carries out
+// the adoption run, and waits until the Agent has reported under the pairing the Hub holds. The Hub's SSH material lives in the folder beside
 // its database: its key pair, its known-hosts file, and a folder for each open connection.
 
-/** What `node adopt` writes to stdout: the run as the Hub recorded it, and the first report. */
+/**
+ * What `node adopt` writes to stdout: the run as the Hub recorded it, and when the Agent reported
+ * under the pairing the Hub holds.
+ */
 export type AdoptionResult = {
   readonly node: NodeIdentity;
   readonly run: string;
@@ -37,7 +40,10 @@ export type AdoptionResult = {
     readonly account: string;
     readonly detail: string | null;
   }[];
-  /** When the Hub heard the Agent's first report after the run, or null when it did not. */
+  /**
+   * When the Hub heard the Agent report under the pairing it holds, or null when it did not within
+   * the wait.
+   */
   readonly reportedAt: string | null;
 };
 

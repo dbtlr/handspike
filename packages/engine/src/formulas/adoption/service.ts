@@ -7,35 +7,37 @@ import { readText, resolvePath } from '../../executor/executor.js';
 import { errorLines } from '../../executor/output.js';
 import { childPath } from '../../executor/path.js';
 import type { Formula, Probed } from '../../formula/formula.js';
-import { absolutePath, accountName, mustRun, systemName } from './shared.js';
+import { absolutePath, accountName, mustRun } from './shared.js';
 
 /** The label of the Agent's service: Loom's unit and the LaunchDaemon's job. */
 export const label = 'dev.handspike.agent';
 
-const serviceInputs = z
-  .strictObject({
-    system: systemName,
-    /** The account the Agent manages and runs as. */
-    account: accountName,
-    /** The account's copy of the Agent binary, which the service runs. */
-    agent: absolutePath,
-    /** Where the Agent listens, as `<host>:<port>`. */
-    listen: z
-      .string()
-      .regex(/^\S+:[1-9]\d{0,4}$/)
-      .refine((value) => Number(value.slice(value.lastIndexOf(':') + 1)) <= 65_535),
-    /** The Agent's state folder. */
-    state: absolutePath,
+const serviceFields = {
+  /** The account the Agent manages and runs as. */
+  account: accountName,
+  /** The account's copy of the Agent binary, which the service runs. */
+  agent: absolutePath,
+  /** Where the Agent listens, as `<host>:<port>`. */
+  listen: z
+    .string()
+    .regex(/^\S+:[1-9]\d{0,4}$/)
+    .refine((value) => Number(value.slice(value.lastIndexOf(':') + 1)) <= 65_535),
+  /** The Agent's state folder. */
+  state: absolutePath,
+};
+
+const serviceInputs = z.discriminatedUnion('system', [
+  z.strictObject({ system: z.literal('linux'), ...serviceFields }),
+  z.strictObject({
+    system: z.literal('macos'),
+    ...serviceFields,
     /**
-     * macOS only, and needed there: the Hub's root-owned checked copy of its build, which root runs
-     * to install the LaunchDaemon, so root never runs `agent`, which the account can change.
+     * The Hub's root-owned checked copy of its build, which root runs to install the LaunchDaemon,
+     * so root never runs `agent`, which the account can change.
      */
-    installer: absolutePath.optional(),
-  })
-  .refine((inputs) => inputs.system === 'linux' || inputs.installer !== undefined, {
-    message: 'macOS needs the installer, the checked copy root installs the daemon with',
-    path: ['installer'],
-  });
+    installer: absolutePath,
+  }),
+]);
 
 export type ServiceInputs = z.infer<typeof serviceInputs>;
 
@@ -233,8 +235,8 @@ async function installed(
  * which Loom's service plugin writes at `~/.config/systemd/user/dev.handspike.agent.service`,
  * carried out as the account. On macOS it is the LaunchDaemon at
  * `/Library/LaunchDaemons/dev.handspike.agent.plist`, which runs as the account, carried out as
- * root. Its stated privilege is `sudo`, the higher of the two; the Hub picks the executor by the
- * system.
+ * root. Its stated privilege is `sudo`, the higher of the two; the Hub picks the account each
+ * operation acts as (ADR-0032), here by the system.
  *
  * The service holds when its program's words are the account's copy and `serve`, its variables
  * name the address and the state folder, on macOS it runs as the account, and it is running. A
@@ -275,11 +277,7 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
     found.running,
   async apply(ctx, inputs, found) {
     if (inputs.system === 'macos') {
-      const { installer } = inputs;
-      if (installer === undefined) {
-        return { ok: false, detail: 'macOS needs the installer to install the daemon with' };
-      }
-      await mustRun(ctx.executor, installer, [
+      await mustRun(ctx.executor, inputs.installer, [
         'service',
         'install',
         '--account',

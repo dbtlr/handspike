@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 
 import { probeHealth } from '@handspike/service/health-probe.js';
 import { parseListen } from '@handspike/service/listen.js';
-import { defaultStateFolder } from '@handspike/service/state-folder.js';
+import { agentStateFolder, defaultStateFolder } from '@handspike/service/state-folder.js';
 import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
@@ -47,7 +47,7 @@ export function defaultAgentStateFolder(
   env: Readonly<Record<string, string | undefined>>,
   option = '--state',
 ): string {
-  return join(defaultStateFolder(env, { folder: 'handspike-agent', option }), 'state');
+  return defaultStateFolder(env, { folder: agentStateFolder, option });
 }
 
 /**

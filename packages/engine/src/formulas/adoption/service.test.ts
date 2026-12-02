@@ -298,6 +298,7 @@ test('agent.service is named for the account, and macOS needs the installer', ()
   const op = operation(agentService, { ...base, system: 'linux' });
   expect(op.id).toBe('agent.service:user');
   expect([agentService.privilege, agentService.version]).toEqual(['sudo', 1]);
+  // @ts-expect-error -- macOS needs the installer, which the schema enforces at run time too.
   expect(() => operation(agentService, { ...base, system: 'macos' })).toThrow();
   expect(() => operation(agentService, { ...base, system: 'linux', listen: 'nowhere' })).toThrow();
   expect(() => operation(agentService, { ...base, system: 'linux', state: 'state' })).toThrow();

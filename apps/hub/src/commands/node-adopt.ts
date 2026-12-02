@@ -14,7 +14,7 @@ const secondsSchema = z
 
 export const nodeAdoptCommand = new Command('adopt', {
   description:
-    "Make a machine a Node over SSH (ADR-0033): set up the Hub's own access with the bootstrap password, install and pair the Agent, and wait for its first report. The run and each operation's status are written to stdout as JSON.",
+    "Make a machine a Node over SSH (ADR-0033): set up the Hub's own access with the bootstrap password, install and pair the Agent, and wait until it has reported under the pairing the Hub holds. The run and each operation's status are written to stdout as JSON.",
 })
   .option('declaration', {
     description:
@@ -24,7 +24,8 @@ export const nodeAdoptCommand = new Command('adopt', {
   })
   .option('wait', {
     default: '120',
-    description: "How many seconds to wait for the Agent's first report once the run completes.",
+    description:
+      'How many seconds to wait, once the run completes, for the Agent to report under the pairing the Hub holds.',
     type: 'string',
     validate: secondsSchema,
   })

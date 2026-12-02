@@ -45,28 +45,31 @@ export function sshRoutes(database: Database): SshRoutes {
       ? undefined
       : { account: row.account, address: row.address, port: row.port, recordedAt: row.recorded_at };
   };
+  const record = database.transaction((node: NodeIdentity, route: SshRoute, at: string) => {
+    const held = get(node);
+    if (held === undefined) {
+      insert.run(node, route.address, route.port, route.account, at);
+      return;
+    }
+    if (
+      held.address !== route.address ||
+      held.port !== route.port ||
+      held.account !== route.account
+    ) {
+      throw new Error(
+        `The Hub reaches ${node} at ${held.address}:${String(held.port)} as ${held.account}, not ${route.address}:${String(route.port)} as ${route.account}.`,
+      );
+    }
+  });
   return {
     get,
     nodeAt: (address, port) => {
       const row = findAt.get(address, port);
       return row === null ? undefined : nodeIdentitySchema.parse(row.node);
     },
-    record: database.transaction((node: NodeIdentity, route: SshRoute, at: string) => {
+    record: (node, route, at) => {
       assertInstant('at', at);
-      const held = get(node);
-      if (held === undefined) {
-        insert.run(node, route.address, route.port, route.account, at);
-        return;
-      }
-      if (
-        held.address !== route.address ||
-        held.port !== route.port ||
-        held.account !== route.account
-      ) {
-        throw new Error(
-          `The Hub reaches ${node} at ${held.address}:${String(held.port)} as ${held.account}, not ${route.address}:${String(route.port)} as ${route.account}.`,
-        );
-      }
-    }),
+      record.immediate(node, route, at);
+    },
   };
 }

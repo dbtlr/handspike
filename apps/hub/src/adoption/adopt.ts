@@ -8,10 +8,12 @@ import { newRunIdentity } from '@handspike/api/identity.js';
 import type { RunIdentity } from '@handspike/api/identity.js';
 import { writePairingBundle } from '@handspike/api/pairing.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
+import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
 import type { AgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
+import { agentStateUnderHome } from '@handspike/service/state-folder.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
 import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
@@ -36,9 +38,6 @@ import type { HubKey } from './hub-key.js';
 
 /** Where the Agent's binary goes in the account it manages, where its update call replaces it. */
 export const agentBinaryPath = '~/.local/bin/handspike-agent';
-
-/** The Agent's state folder under the managed account's home. */
-const agentStateUnderHome = '.local/state/handspike-agent/state';
 
 /** What adoption needs from the Hub around it. */
 export type AdoptionContext = {
@@ -154,39 +153,50 @@ function openLogins(
   const connections = new Map<HubLogin, Promise<SshConnection>>();
   const executors = new Map<string, Promise<Executor>>();
 
+  // Opens a new connection with the login, checking the machine runs the declared system.
+  const openConnection = async (login: HubLogin): Promise<SshConnection> => {
+    const folder = join(context.connectionsFolder, randomUUID());
+    await mkdir(context.connectionsFolder, { mode: 0o700, recursive: true });
+    let opened: SshConnection;
+    try {
+      opened = await context.connect(
+        machine,
+        login === 'bootstrap'
+          ? declaration.bootstrap
+          : { account: hubAccount, keyFile: context.hubKey.keyFile },
+        {
+          build: (buildTarget) => declaration.builds[buildTarget],
+          folder,
+          knownHostsFile: context.knownHostsFile,
+          version: context.version,
+        },
+      );
+    } finally {
+      await contacted();
+    }
+    const system = opened.target.startsWith('darwin-') ? 'macos' : 'linux';
+    if (system !== declaration.system) {
+      await opened.close();
+      throw new Error(
+        `The machine runs ${system} (build target ${opened.target}), but the declaration says ${declaration.system}.`,
+      );
+    }
+    return opened;
+  };
+
   const connection = (login: HubLogin): Promise<SshConnection> => {
-    const open = connections.get(login);
-    if (open !== undefined) {
-      return open;
+    const held = connections.get(login);
+    if (held !== undefined) {
+      return held;
     }
     const opening = (async () => {
-      const folder = join(context.connectionsFolder, randomUUID());
-      await mkdir(context.connectionsFolder, { mode: 0o700, recursive: true });
-      let opened: SshConnection;
       try {
-        opened = await context.connect(
-          machine,
-          login === 'bootstrap'
-            ? declaration.bootstrap
-            : { account: hubAccount, keyFile: context.hubKey.keyFile },
-          {
-            build: (buildTarget) => declaration.builds[buildTarget],
-            folder,
-            knownHostsFile: context.knownHostsFile,
-            version: context.version,
-          },
-        );
-      } finally {
-        await contacted();
+        return await openConnection(login);
+      } catch (error) {
+        // A failed open is not kept, so a later operation can try again.
+        connections.delete(login);
+        throw error;
       }
-      const system = opened.target.startsWith('darwin-') ? 'macos' : 'linux';
-      if (system !== declaration.system) {
-        await opened.close();
-        throw new Error(
-          `The machine runs ${system} (build target ${opened.target}), but the declaration says ${declaration.system}.`,
-        );
-      }
-      return opened;
     })();
     connections.set(login, opening);
     return opening;
@@ -486,7 +496,7 @@ function adoptionSteps(
 // The Agent's binary and state folder under the managed account's home, as its executor reports it.
 function agentPaths(executor: Executor): { agent: string; state: string } {
   return {
-    agent: childPath(executor.home, '.local/bin/handspike-agent'),
+    agent: resolvePath(executor, agentBinaryPath),
     state: childPath(executor.home, agentStateUnderHome),
   };
 }

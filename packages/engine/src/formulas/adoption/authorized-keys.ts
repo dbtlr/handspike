@@ -46,6 +46,7 @@ function notA(type: FileInfo['type'], path: string, info: FileInfo): Probed<neve
  * folder at mode 0700, and `~/.ssh/authorized_keys` a file at mode 0600 holding exactly the keys.
  * The Hub carries it out as its own account, so `~` is that account's home and what it writes is
  * its own. A link, or anything but a folder and a file, at either path is a shape it does not know.
+ * The formula names no account: the Hub picks the account each operation acts as (ADR-0032).
  */
 export const accessAuthorizedKeys: Formula<AuthorizedKeysInputs, AuthorizedKeysFound> = {
   name: 'access.authorized-keys',
