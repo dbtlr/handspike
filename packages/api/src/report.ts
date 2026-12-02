@@ -1,0 +1,207 @@
+import { z } from 'zod';
+
+import { attemptIdentitySchema, instanceIdentitySchema, logIdentitySchema } from './identity.js';
+import { canonicalJson } from './json.js';
+import type { JsonValue } from './json.js';
+import { semanticVersionSchema } from './version.js';
+
+// The report of ADR-0043, which the Agent sends to the Hub at `reportPath`, behind the version
+// check and the Agent's credential. A report carries the entries of the Agent's state-shift log
+// that the Hub does not hold yet, each chained to the ones before it by its digest, and the facts
+// of the Agent the Hub keeps for its Node. The request refuses a field it does not know, as every
+// request does (ADR-0040); an answer ignores one, so both grow only by adding fields.
+
+/** The most entries one report carries. An Agent with more reports again at once. */
+export const maxEntriesPerReport = 32;
+
+/** An ISO 8601 instant in UTC with milliseconds, the form `Date.prototype.toISOString` writes. */
+export const instantSchema = z.string().refine((value) => {
+  const time = Date.parse(value);
+  return !Number.isNaN(time) && new Date(time).toISOString() === value;
+}, 'Not an ISO 8601 instant in UTC with milliseconds.');
+
+/** A SHA-256 digest in lower-case hex. */
+export const digestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+
+const sequenceSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * Why the Agent started its log from nothing. The Hub records it with the gap a new log makes in
+ * its Node's history. Each moved-aside origin names the folder under the Agent's `moved-aside/` the
+ * old log went to.
+ */
+export const logOriginSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('first-start') }),
+  /** A later version of the Agent had migrated the log past what this one reads. */
+  z.strictObject({
+    found: z.number().int(),
+    kind: z.literal('moved-aside-newer'),
+    movedAside: z.string().min(1),
+  }),
+  /** The log was not a database, was corrupt, or held no log identity. */
+  z.strictObject({
+    cause: z.string(),
+    kind: z.literal('moved-aside-unreadable'),
+    movedAside: z.string().min(1),
+  }),
+  /** The Agent's log and the Hub's had forked, as after a restore from a snapshot. */
+  z.strictObject({ kind: z.literal('moved-aside-conflict'), movedAside: z.string().min(1) }),
+]);
+
+export type LogOrigin = z.infer<typeof logOriginSchema>;
+
+/** The kinds of log entry. Kinds only add; a Hub knows every kind up to its own version. */
+export const entryKinds = ['observed'] as const;
+
+export type EntryKind = (typeof entryKinds)[number];
+
+/**
+ * The payload of an `observed` entry: one provider's whole capture result, captured with its
+ * data, absent, skipped, or failed. Only what the Hub folds by is checked; the rest is the
+ * provider's own JSON.
+ */
+export const observedPayloadSchema = z.looseObject({
+  provider: z.string().min(1),
+  status: z.enum(['captured', 'absent', 'skipped', 'failed']),
+});
+
+/** An entry as the Agent's log holds it, before its digest. */
+export type EntryBody = {
+  readonly sequence: number;
+  /** When the Agent recorded it, by its own clock. The Hub's time is authoritative (ADR-0043). */
+  readonly occurredAt: string;
+  readonly kind: EntryKind;
+  readonly payload: JsonValue;
+};
+
+/**
+ * An entry's digest: SHA-256 over the digest of the entry before it, or nothing for the first,
+ * and the entry in canonical JSON. Two logs under one identity hold the same entries up to a
+ * sequence exactly when their digests there are equal.
+ */
+export function entryDigest(previous: string | undefined, entry: EntryBody): string {
+  const { kind, occurredAt, payload, sequence } = entry;
+  return new Bun.CryptoHasher('sha256')
+    .update(previous ?? '')
+    .update('\n')
+    .update(canonicalJson({ kind, occurredAt, payload, sequence }, 'entry'))
+    .digest('hex');
+}
+
+/**
+ * The sequence of the first entry whose digest is not `entryDigest` over the one before it,
+ * starting from `previous`, or `undefined` when every digest chains.
+ */
+export function verifyChain(
+  previous: string | undefined,
+  entries: readonly ReportEntry[],
+): number | undefined {
+  let before = previous;
+  for (const entry of entries) {
+    if (entryDigest(before, entry) !== entry.digest) {
+      return entry.sequence;
+    }
+    before = entry.digest;
+  }
+  return undefined;
+}
+
+export const reportEntrySchema = z
+  .strictObject({
+    digest: digestSchema,
+    kind: z.enum(entryKinds),
+    occurredAt: instantSchema,
+    payload: z.json(),
+    sequence: sequenceSchema,
+  })
+  .superRefine((entry, context) => {
+    if (entry.kind === 'observed' && !observedPayloadSchema.safeParse(entry.payload).success) {
+      context.addIssue({
+        code: 'custom',
+        message: 'An observed entry names its provider and status.',
+        path: ['payload'],
+      });
+    }
+  });
+
+export type ReportEntry = EntryBody & { readonly digest: string };
+
+/** The last entry the Hub holds from a log, as a report's `after` and every answer name it. */
+export const heldEntrySchema = z.strictObject({ digest: digestSchema, sequence: sequenceSchema });
+
+export type HeldEntry = z.infer<typeof heldEntrySchema>;
+
+/** A formula the Agent holds, at its version (ADR-0032). */
+export const heldFormulaSchema = z.strictObject({
+  name: z.string().min(1),
+  version: z.number().int().min(1),
+});
+
+/** A report from the Agent to the Hub. */
+export const reportSchema = z
+  .strictObject({
+    /** The last entry the Agent takes the Hub to hold from `log`, or none. */
+    after: heldEntrySchema.optional(),
+    /** The Agent's completed update attempts, the whole list, newest first (ADR-0041). */
+    completedAttempts: z.array(attemptIdentitySchema).max(8),
+    /** The entries after `after`, in sequence order, each once. */
+    entries: z.array(reportEntrySchema).max(maxEntriesPerReport),
+    /** The formulas the Agent holds, each at its version (ADR-0032). */
+    formulas: z.array(heldFormulaSchema),
+    instance: instanceIdentitySchema,
+    /** The check-in interval the Agent runs at, in whole seconds. */
+    intervalSeconds: z.number().int().min(1),
+    log: z.strictObject({
+      createdAt: instantSchema,
+      identity: logIdentitySchema,
+      origin: logOriginSchema,
+    }),
+    /** The running Agent's version, and the Node's CLI's when the Agent can read it. */
+    versions: z.strictObject({
+      agent: semanticVersionSchema,
+      cli: semanticVersionSchema.optional(),
+    }),
+  })
+  .superRefine((report, context) => {
+    let expected = (report.after?.sequence ?? 0) + 1;
+    for (const [index, entry] of report.entries.entries()) {
+      if (entry.sequence !== expected) {
+        context.addIssue({
+          code: 'custom',
+          message: `Entry ${index} has sequence ${entry.sequence}; the report's entries follow \`after\` one by one, so it must be ${expected}.`,
+          path: ['entries', index, 'sequence'],
+        });
+        return;
+      }
+      expected += 1;
+    }
+  });
+
+export type Report = z.infer<typeof reportSchema>;
+
+/** The Hub recorded the report, answered with HTTP 200. */
+export const reportRecordedSchema = z.object({
+  /** The last entry the Hub holds from `log`, or absent when it holds none. */
+  last: heldEntrySchema.optional(),
+  log: logIdentitySchema,
+  outcome: z.literal('recorded'),
+});
+
+/**
+ * The Agent's log and the Hub's have forked, answered with HTTP 409. The Hub recorded the report's
+ * entries up to the first that conflicts, or none for a log the Node used before its current one.
+ * The Agent moves its log aside and starts a new one.
+ */
+export const reportConflictSchema = z.object({
+  code: z.literal('log_conflict'),
+  last: heldEntrySchema.optional(),
+  log: logIdentitySchema,
+});
+
+/** The statuses that carry an answer to a report. */
+export const reportAnswerStatuses = { conflict: 409, recorded: 200 } as const;
+
+/** Either answer; anything else is no answer, and the Agent tries again later. */
+export const reportAnswerSchema = z.union([reportRecordedSchema, reportConflictSchema]);
+
+export type ReportAnswer = z.infer<typeof reportAnswerSchema>;

@@ -20,3 +20,9 @@ export const updatePath = `${apiPrefix}/update`;
  * credential check. It answers who the receiver is, and for the Hub who the caller is.
  */
 export const statusPath = `${apiPrefix}/status`;
+
+/**
+ * The Agent's report to the Hub (ADR-0043): the state-shift log entries the Hub does not hold yet,
+ * and the Agent's facts. Behind the version check and the Agent's credential.
+ */
+export const reportPath = `${apiPrefix}/report`;
