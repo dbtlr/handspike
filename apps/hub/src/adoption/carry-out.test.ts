@@ -135,6 +135,21 @@ test('an executor that cannot be opened fails its operation, with the secret red
   expect(record.operations[0]?.detail).not.toContain(secret);
 });
 
+test('a throw’s message is redacted as text too, beyond the secrets the run names', async () => {
+  const credential = `hs_agent_${'A'.repeat(43)}`;
+  const record = await carryOutHubRun(context(), nodeA, newRunIdentity(), [
+    {
+      ...step('one', 'a'),
+      inputs: async () => {
+        throw new Error(`no pairing for ${credential}\nTOKEN=abcdefgh12345678`);
+      },
+    },
+  ]);
+  expect(record.operations[0]?.detail).toContain('no pairing');
+  expect(record.operations[0]?.detail).not.toContain('abcdefgh12345678');
+  expect(record.operations[0]?.detail).not.toContain(credential);
+});
+
 test('an operation is working while it runs, and its completion hook runs before the next', async () => {
   const run = newRunIdentity();
   const seen: string[] = [];

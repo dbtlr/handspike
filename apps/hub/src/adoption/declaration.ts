@@ -44,7 +44,12 @@ export const declarationSchema = z.strictObject({
   /** The account the bootstrap credential opens, and its password, which is also its sudo password. */
   bootstrap: z.strictObject({
     account: z.string().min(1),
-    password: z.string().min(1),
+    password: z
+      .string()
+      .min(
+        8,
+        'must be at least 8 characters, since it is removed by value from every record the Hub keeps',
+      ),
   }),
   /** The Hub's Agent build for each build target it can adopt, as an absolute path on the Hub. */
   builds: z.partialRecord(z.enum(buildTargets), absolutePath),

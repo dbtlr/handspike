@@ -56,3 +56,8 @@ test("the managed account cannot be the Hub's own", () => {
   const read = readDeclaration({ ...declared, account: 'handspike' });
   expect(read.ok ? '' : read.issues.join('\n')).toMatch(/Hub's own account/u);
 });
+
+test('a bootstrap password shorter than 8 characters is refused, saying why', () => {
+  const read = readDeclaration({ ...declared, bootstrap: { account: 'admin', password: 'admin' } });
+  expect(read.ok ? '' : read.issues.join('\n')).toMatch(/at least 8 characters.*removed/u);
+});

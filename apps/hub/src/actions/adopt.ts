@@ -9,6 +9,7 @@ import type { ActionHandler } from '@loomcli/core';
 import Package from '../../package.json' with { type: 'json' };
 import { adopt } from '../adoption/adopt.js';
 import { readDeclaration } from '../adoption/declaration.js';
+import type { Declaration } from '../adoption/declaration.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
 import { hubKey } from '../adoption/hub-key.js';
 import type { nodeAdoptCommand } from '../commands/node-adopt.js';
@@ -136,12 +137,22 @@ function now(): string {
   return new Date().toISOString();
 }
 
-async function readDeclarationFile(file: string) {
-  let value: unknown;
+/**
+ * Reads the declaration file. A file that is not valid JSON is refused saying only that, since
+ * the parser's message quotes the text, which holds the bootstrap password.
+ */
+export async function readDeclarationFile(file: string): Promise<Declaration> {
+  let text: string;
   try {
-    value = JSON.parse(await readFile(file, 'utf8'));
+    text = await readFile(file, 'utf8');
   } catch (error) {
     throw new DeclarationError(file, [error instanceof Error ? error.message : String(error)]);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new DeclarationError(file, ['the file is not valid JSON']);
   }
   const read = readDeclaration(value);
   if (!read.ok) {

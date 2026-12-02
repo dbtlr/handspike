@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -6,7 +7,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
-import { reportUnderPairing } from './adopt.js';
+import { readDeclarationFile, reportUnderPairing } from './adopt.js';
 
 // How `node adopt` tells that the Agent reports: a report the Hub heard under the pairing it holds.
 
@@ -32,4 +33,12 @@ test('only a report heard since the current pairing counts', async () => {
   nodeCredentials(database).revoke(nodeA, '2026-12-02T12:00:03.000Z');
   expect(await reportUnderPairing(database, nodeA, 0)).toBeUndefined();
   database.close();
+});
+
+test('a declaration that is not valid JSON is refused without quoting its text', async () => {
+  const file = join(makeScratchDirectory('adopt-declaration-'), 'node-a.json');
+  await writeFile(file, '{"bootstrap": {"password": "s3cret-passw0rd" ');
+  const refused = readDeclarationFile(file);
+  await expect(refused).rejects.toThrow('is not valid JSON');
+  await expect(refused).rejects.not.toThrow('s3cret');
 });

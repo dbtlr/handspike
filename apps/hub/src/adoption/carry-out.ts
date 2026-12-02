@@ -1,5 +1,5 @@
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
-import { redacted, secretForms } from '@handspike/engine/capture/redact.js';
+import { redacted, redactText, secretForms } from '@handspike/engine/capture/redact.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
@@ -130,8 +130,9 @@ async function carryOutOne(
     }
     return { detail: result.detail, status: result.status };
   } catch (error) {
+    // Redacted as the runner redacts a detail: the run's secrets by value, then as text.
     const message = error instanceof Error ? error.message : String(error);
-    return { detail: redactSecrets(message, context.secrets()), status: 'failed' };
+    return { detail: redactText(redactSecrets(message, context.secrets())), status: 'failed' };
   }
 }
 
