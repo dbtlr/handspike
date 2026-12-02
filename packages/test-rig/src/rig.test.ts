@@ -1,23 +1,12 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, describe, expect, test } from 'vite-plus/test';
 
 import type { CommandResult, Host, Launched, RunOptions } from './host.ts';
 import { down, status, up } from './rig.ts';
 import type { RigDeps } from './rig.ts';
-
-const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
-// .scratch is gitignored, so a fresh checkout has none.
-mkdirSync(SCRATCH, { recursive: true });
 
 const ok = (stdout = ''): CommandResult => ({ code: 0, stderr: '', stdout });
 const fail = (stderr: string): CommandResult => ({ code: 1, stderr, stdout: '' });
@@ -167,7 +156,7 @@ let mac: FakeMac;
 let deps: RigDeps;
 
 beforeEach(() => {
-  stateDir = mkdtempSync(join(SCRATCH, 'test-rig-unit-'));
+  stateDir = makeScratchDirectory('test-rig-unit');
   mac = new FakeMac();
   let count = 0;
   deps = {
@@ -177,10 +166,6 @@ beforeEach(() => {
     },
     host: mac,
   };
-});
-
-afterEach(() => {
-  rmSync(stateDir, { force: true, recursive: true });
 });
 
 describe('up', () => {

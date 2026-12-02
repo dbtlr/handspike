@@ -1,7 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
@@ -57,7 +57,7 @@ function context(
 }
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' });
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-home-'));
+const home = () => makeScratchDirectory('home');
 
 test('shell records present startup files, redacted, and lists the missing ones', async () => {
   const dir = home();

@@ -3,7 +3,6 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -12,12 +11,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import type { Host as LoomHost } from '@loomcli/core';
-import { describe, expect, test } from 'vite-plus/test';
+import { beforeEach, describe, expect, test } from 'vite-plus/test';
 
 import { readText, resolvePath } from './executor.js';
 import type { Executor, RunOptions } from './executor.js';
@@ -41,7 +40,7 @@ type Subject = {
 };
 
 function local(): Subject {
-  const root = mkdtempSync(join(tmpdir(), 'handspike-executor-'));
+  const root = makeScratchDirectory('executor');
   const home = `${root}/fixture/home`;
   mkdirSync(home, { recursive: true });
   // Not join, which would apply a `..` as text before the filesystem sees it.
@@ -1180,7 +1179,7 @@ describe('spellings on a volume that ignores the difference', () => {
 
 describe('the scripted executor', () => {
   test('an unscripted program resolves undefined, and every call is recorded', async () => {
-    const executor = scriptedExecutor(mkdtempSync(join(tmpdir(), 'handspike-scripted-')), {
+    const executor = scriptedExecutor(makeScratchDirectory('scripted'), {
       git: () => ({ code: 0, stdout: 'ok', stderr: '' }),
     });
     expect(await executor.run('git', ['status'])).toEqual({ code: 0, stdout: 'ok', stderr: '' });
@@ -1192,7 +1191,7 @@ describe('the scripted executor', () => {
   });
 
   test('a name that only an object inherits is not a scripted program', async () => {
-    const executor = scriptedExecutor(mkdtempSync(join(tmpdir(), 'handspike-scripted-')));
+    const executor = scriptedExecutor(makeScratchDirectory('scripted'));
     expect(await executor.run('toString', [])).toBeUndefined();
     expect(await executor.run('__proto__', [])).toBeUndefined();
     expect(await executor.run('constructor', [])).toBeUndefined();
@@ -1249,8 +1248,13 @@ function realHost(home: string, path = '/usr/bin:/bin'): LoomHost {
 }
 
 describe("the local executor's programs", () => {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
-  const executor = localExecutor(realHost(home), new AbortController().signal);
+  let home = '';
+  let executor: ReturnType<typeof localExecutor>;
+
+  beforeEach(() => {
+    home = makeScratchDirectory('run');
+    executor = localExecutor(realHost(home), new AbortController().signal);
+  });
 
   test('a program runs in the given folder', async () => {
     expect((await executor.run('/bin/pwd', ['-P'], { cwd: home }))?.stdout.trim()).toBe(

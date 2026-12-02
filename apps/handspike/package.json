@@ -19,6 +19,7 @@
     "diff": "^9.0.0"
   },
   "devDependencies": {
+    "@handspike/testing": "workspace:*",
     "@loomcli/loom": "0.20.0",
     "@loomcli/testing": "0.20.0",
     "vite-plus": "catalog:"

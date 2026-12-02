@@ -1,13 +1,13 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { InvalidFleetFileError, loadFleet, locateRepo, RepoNotFoundError } from './repo.js';
 
 function repo(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
+  const dir = makeScratchDirectory('repo');
   mkdirSync(join(dir, 'fleet', 'hosts'), { recursive: true });
   mkdirSync(join(dir, 'fleet', 'roles'), { recursive: true });
   for (const [path, text] of Object.entries(files)) {
@@ -23,7 +23,7 @@ test('locateRepo walks up from a nested directory', () => {
 });
 
 test('locateRepo fails outside a repository', () => {
-  expect(() => locateRepo(undefined, tmpdir())).toThrow(RepoNotFoundError);
+  expect(() => locateRepo(undefined, makeScratchDirectory('no-repo'))).toThrow(RepoNotFoundError);
 });
 
 test('loadFleet applies host defaults', async () => {

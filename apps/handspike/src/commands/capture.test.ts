@@ -1,15 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 
 test('capture writes a state file per provider on a host with no tools installed', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
-  const home = mkdtempSync(join(tmpdir(), 'handspike-home-'));
+  const repo = makeScratchDirectory('repo');
+  const home = makeScratchDirectory('home');
   mkdirSync(join(repo, 'fleet', 'hosts'), { recursive: true });
   writeFileSync(
     join(repo, 'fleet', 'hosts', 'box.yaml'),
@@ -57,13 +57,13 @@ test('capture writes a state file per provider on a host with no tools installed
 });
 
 test('capture of another host explains that remote capture is not built yet', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
+  const repo = makeScratchDirectory('repo');
   mkdirSync(join(repo, 'fleet', 'hosts'), { recursive: true });
   writeFileSync(join(repo, 'fleet', 'hosts', 'box.yaml'), 'name: box\nos: debian\nssh: me@box\n');
   const mock = mockProcess({
     argv: ['capture', '--host', 'box'],
     cwd: repo,
-    env: { HOME: mkdtempSync(join(tmpdir(), 'h-')) },
+    env: { HOME: makeScratchDirectory('home') },
   });
   expect(await handspike.run({ process: mock })).toBe(1);
   expect(mock.stderr.text).toContain(

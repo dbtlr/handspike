@@ -18,13 +18,12 @@ const interval = intervalSeconds * 1000;
 const instance = newInstanceIdentity();
 const attempt = newAttemptIdentity();
 
-let removeScratch = (): void => {};
 let paths: AgentStatePaths;
 let loop: CheckInLoop | undefined;
 let controller: AbortController;
 
 beforeEach(() => {
-  ({ paths, remove: removeScratch } = makeScratchState(process.getuid?.() ?? 0, platform));
+  paths = makeScratchState(process.getuid?.() ?? 0, platform);
   controller = new AbortController();
 });
 
@@ -33,7 +32,6 @@ afterEach(async () => {
   await loop?.idle();
   loop?.log().close();
   loop = undefined;
-  removeScratch();
 });
 
 // Timers the test fires by hand. Each records its wait, and whether it was cancelled.
@@ -562,7 +560,7 @@ async function bodiesOver(fill: (log: LocalLog) => void, maxSends = 10): Promise
   const own = makeScratchState(process.getuid?.() ?? 0, platform);
   const stop = new AbortController();
   const hub = fakeHub();
-  const log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths: own.paths, platform });
+  const log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths: own, platform });
   fill(log);
   const running = startCheckIns({
     capture: async () => [],
@@ -571,7 +569,7 @@ async function bodiesOver(fill: (log: LocalLog) => void, maxSends = 10): Promise
     facts: { formulas: [], instance, versions: { agent: '0.4.0' } },
     intervalSeconds,
     log,
-    moveAside: (old, now) => moveAsideForConflict(old, { now, paths: own.paths, platform }),
+    moveAside: (old, now) => moveAsideForConflict(old, { now, paths: own, platform }),
     random: () => 0.5,
     send: async (report) => {
       if (hub.reports.length + 1 >= maxSends) {
@@ -586,7 +584,6 @@ async function bodiesOver(fill: (log: LocalLog) => void, maxSends = 10): Promise
   await running.idle();
   stop.abort();
   running.log().close();
-  own.remove();
   return hub.reports
     .filter((report) => report.entries.length > 0)
     .map((report) => JSON.stringify(report));

@@ -2,16 +2,15 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { Executor } from '../executor/executor.js';
@@ -23,7 +22,7 @@ import { SKILL_MARKER } from '../harness/adapter.js';
 import { builtInFormulas } from './index.js';
 import { skillsFolder } from './skillfolder.js';
 
-const home = () => realpathSync(mkdtempSync(join(tmpdir(), 'handspike-skillfolder-')));
+const home = () => realpathSync(makeScratchDirectory('skillfolder'));
 
 function run(dir: string, ops: Operation[]) {
   return runOperations(

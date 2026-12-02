@@ -1,19 +1,11 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialSchema, newCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { readCliCredentialFile } from '@handspike/service/cli-credential.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { writeCliCredentialFile } from './cli-credential.js';
 import { temporarySuffix } from './durable.js';
@@ -22,11 +14,7 @@ import { UnsafeStateFolderError } from './folder.js';
 let scratch = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
+  scratch = makeScratchDirectory('agent-cli-credential');
 });
 
 const uid = process.getuid?.() ?? 0;

@@ -2,7 +2,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -10,9 +9,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { RunOptions, RunResult } from '../executor/executor.js';
@@ -27,7 +26,7 @@ import { clearedByRemoval, cliLabel } from './skilldirs.js';
 import { skillsFolder } from './skillfolder.js';
 import { skillsCliSkill, skillsLatest, sourceKey } from './skills.js';
 
-const home = () => realpathSync(mkdtempSync(join(tmpdir(), 'handspike-skills-')));
+const home = () => realpathSync(makeScratchDirectory('skills'));
 
 /** True when something, even a link that leads nowhere, is at the path. */
 const there = (path: string) => {

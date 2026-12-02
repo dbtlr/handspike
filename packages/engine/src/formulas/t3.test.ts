@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { RunResult } from '../executor/executor.js';
@@ -12,7 +12,7 @@ import { runOperations } from '../formula/run.js';
 import { builtInFormulas } from './index.js';
 import { t3Project } from './t3.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-t3-'));
+const home = () => makeScratchDirectory('t3');
 
 /** Puts a file where the T3 Code app installs its program, and gives the path it is run at. */
 function installT3(dir: string): string {

@@ -1,11 +1,11 @@
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { agent } from '../application.js';
 import { readCredentials } from '../state/credentials.js';
@@ -18,14 +18,10 @@ let state = '';
 let cliFile = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-pair');
   home = join(scratch, 'home');
   state = join(scratch, 'state');
   cliFile = join(home, '.local', 'state', 'handspike', 'credential.json');
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
 });
 
 const bundle = {

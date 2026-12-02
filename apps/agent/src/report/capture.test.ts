@@ -1,11 +1,11 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { canonicalJson } from '@handspike/api/json.js';
 import { maxEntryBytes, providerIdPattern } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { providerIds } from '@handspike/engine/providers/index.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -17,18 +17,15 @@ import { captureNode, logChanges, nodeHost } from './capture.js';
 
 const at = '2026-12-01T00:00:00.000Z';
 const later = '2026-12-01T00:15:00.000Z';
-let removeScratch = (): void => {};
 let log: LocalLog;
 
 beforeEach(() => {
-  const { paths, remove } = makeScratchState(process.getuid?.() ?? 0, process.platform);
-  removeScratch = remove;
+  const paths = makeScratchState(process.getuid?.() ?? 0, process.platform);
   log = openLocalLog({ now: at, paths, platform: process.platform });
 });
 
 afterEach(() => {
   log.close();
-  removeScratch();
 });
 
 const outcomes: CaptureOutcome[] = [
@@ -171,55 +168,50 @@ test('the Node is described by its name and its platform, with nothing the layer
 });
 
 test('a capture its signal stops logs the provider it cut off, and every one after it that applies, as failed', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-agent-capture-'));
-  try {
-    // A git that answers its version and then hangs reading the config.
-    const bin = join(home, 'bin');
-    mkdirSync(bin);
-    writeFileSync(
-      join(bin, 'git'),
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version 2.47.0"; exit 0; fi\nexec /bin/sleep 30\n',
-    );
-    chmodSync(join(bin, 'git'), 0o755);
-    const handle = processHandle();
-    const host = {
-      env: { HOME: home, PATH: bin },
-      home,
-      platform: 'linux',
-      spawn: (command, args, options) =>
-        handle.spawn(command, args, {
-          ...options,
-          cwd: options?.cwd ?? '/',
-          env: options?.env ?? {},
-        }),
-    } as Partial<Host> as Host;
-    const stop = new AbortController();
-    setTimeout(() => stop.abort(new Error('The capture passed its bound of 0.5 s.')), 500);
-    const stopped = await captureNode({ host, name: 'node-a', signal: stop.signal });
-    const cut = stopped.findIndex((outcome) => outcome.provider === 'git');
-    expect(stopped[cut]).toEqual({
-      provider: 'git',
+  const home = makeScratchDirectory('agent-capture');
+  // A git that answers its version and then hangs reading the config.
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'git'),
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version 2.47.0"; exit 0; fi\nexec /bin/sleep 30\n',
+  );
+  chmodSync(join(bin, 'git'), 0o755);
+  const handle = processHandle();
+  const host = {
+    env: { HOME: home, PATH: bin },
+    home,
+    platform: 'linux',
+    spawn: (command, args, options) =>
+      handle.spawn(command, args, {
+        ...options,
+        cwd: options?.cwd ?? '/',
+        env: options?.env ?? {},
+      }),
+  } as Partial<Host> as Host;
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(new Error('The capture passed its bound of 0.5 s.')), 500);
+  const stopped = await captureNode({ host, name: 'node-a', signal: stop.signal });
+  const cut = stopped.findIndex((outcome) => outcome.provider === 'git');
+  expect(stopped[cut]).toEqual({
+    provider: 'git',
+    status: 'failed',
+    summary: 'The capture was stopped before git finished: The capture passed its bound of 0.5 s.',
+  });
+  expect(stopped.slice(cut + 1).length).toBeGreaterThan(0);
+  expect(stopped.find(({ provider }) => provider === 'apps')).toMatchObject({
+    status: 'skipped',
+  });
+  // A provider that does not apply to the Node, such as apps on Linux, is skipped as ever.
+  for (const outcome of stopped.slice(cut + 1).filter(({ status }) => status !== 'skipped')) {
+    expect(outcome).toEqual({
+      provider: outcome.provider,
       status: 'failed',
-      summary:
-        'The capture was stopped before git finished: The capture passed its bound of 0.5 s.',
+      summary: `The capture was stopped before it reached ${outcome.provider}: The capture passed its bound of 0.5 s.`,
     });
-    expect(stopped.slice(cut + 1).length).toBeGreaterThan(0);
-    expect(stopped.find(({ provider }) => provider === 'apps')).toMatchObject({
-      status: 'skipped',
-    });
-    // A provider that does not apply to the Node, such as apps on Linux, is skipped as ever.
-    for (const outcome of stopped.slice(cut + 1).filter(({ status }) => status !== 'skipped')) {
-      expect(outcome).toEqual({
-        provider: outcome.provider,
-        status: 'failed',
-        summary: `The capture was stopped before it reached ${outcome.provider}: The capture passed its bound of 0.5 s.`,
-      });
-    }
-    // The providers before git finished before the bound, and keep what they read.
-    for (const outcome of stopped.slice(0, cut)) {
-      expect(outcome.summary).not.toContain('stopped');
-    }
-  } finally {
-    rmSync(home, { force: true, recursive: true });
+  }
+  // The providers before git finished before the bound, and keep what they read.
+  for (const outcome of stopped.slice(0, cut)) {
+    expect(outcome.summary).not.toContain('stopped');
   }
 }, 10_000);

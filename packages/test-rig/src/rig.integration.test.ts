@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
+import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
 import { describe, expect, test } from 'vite-plus/test';
 
 import { systemHost } from './host.ts';
@@ -10,9 +11,6 @@ import { readPassword } from './state.ts';
 
 // Starts real VMs, so it runs only on a Mac with Tart, and only when asked: HANDSPIKE_RIG=1.
 const enabled = process.env.HANDSPIKE_RIG === '1';
-const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
-// .scratch is gitignored, so a fresh checkout has none.
-mkdirSync(SCRATCH, { recursive: true });
 
 async function loginReport(rig: Rig, machine: Machine): Promise<string> {
   const result = await systemHost.run(
@@ -31,10 +29,10 @@ async function loginReport(rig: Rig, machine: Machine): Promise<string> {
 }
 
 /** A login that trusts an empty known_hosts file must be refused before any password is sent. */
-async function refusedWithoutRecordedKeys(rig: Rig, machine: Machine): Promise<void> {
-  // Beside the state directory, not in it, so `down` still leaves that directory empty and removes it.
-  const emptyKnownHosts = `${rig.stateDir}-empty_known_hosts`;
-  writeFileSync(emptyKnownHosts, '');
+async function refusedWithoutRecordedKeys(
+  machine: Machine,
+  emptyKnownHosts: string,
+): Promise<void> {
   const result = await systemHost.run([...sshArgs(machine, emptyKnownHosts), 'true'], {
     env: askpassEnv(machine),
     timeoutMs: 30_000,
@@ -50,17 +48,32 @@ async function cycle(stateDir: string): Promise<string[]> {
     expect(rig.machines.map((machine) => machine.kind)).toEqual(['linux', 'macos']);
     const reports = await Promise.all(rig.machines.map((machine) => loginReport(rig, machine)));
     expect(reports).toEqual(['user\ndenyusers admin\n', 'user\ndenyusers admin\n']);
-    await Promise.all(rig.machines.map((machine) => refusedWithoutRecordedKeys(rig, machine)));
+    // Outside the state directory, so `down` still leaves that directory empty and removes it.
+    const emptyKnownHosts = join(makeScratchDirectory('test-rig-known-hosts'), 'empty_known_hosts');
+    writeFileSync(emptyKnownHosts, '');
+    await Promise.all(
+      rig.machines.map((machine) => refusedWithoutRecordedKeys(machine, emptyKnownHosts)),
+    );
     expect(await status({ stateDir })).toEqual(rig);
     return rig.machines.flatMap((machine) => machine.hostKeys);
   } finally {
-    await down({ stateDir });
+    await down({ stateDir }).catch((error: unknown) => {
+      // `bun run rig:down` reads only the default state folder, so name this one and how to use it.
+      throw new Error(
+        `down failed, so the test machines may still run. Their state stays in ${stateDir}; ` +
+          `remove them with: bun -e 'await (await import("./packages/test-rig/src/index.ts")).down({ stateDir: process.argv[1] })' ${JSON.stringify(stateDir)}`,
+        { cause: error },
+      );
+    });
   }
 }
 
 describe.skipIf(!enabled)('the test rig on this Mac', () => {
   test('starts, accepts a password login with sudo on each test machine, and is removed, twice', async () => {
-    const stateDir = mkdtempSync(join(SCRATCH, 'test-rig-integration-'));
+    // Not a scratch folder that removes itself: `down` removes the state directory, and when `down`
+    // fails it keeps the passwords and host keys an operator needs to reach and remove the machines.
+    mkdirSync(scratchRoot, { recursive: true });
+    const stateDir = mkdtempSync(join(scratchRoot, 'test-rig-integration-'));
 
     const firstKeys = await cycle(stateDir);
     expect(await status({ stateDir })).toBeNull();

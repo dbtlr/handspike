@@ -1,0 +1,16 @@
+{
+  "name": "@handspike/testing",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What the tests of every package share: the scratch folder a test keeps its files in.",
+  "type": "module",
+  "exports": {
+    "./*.js": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "bun --bun vp test"
+  },
+  "dependencies": {
+    "vite-plus": "catalog:"
+  }
+}

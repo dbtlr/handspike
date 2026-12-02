@@ -1,14 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { skillHash } from '../agents/content.js';
@@ -47,7 +40,7 @@ const host: Host = {
 const nodeHome = '/home/user';
 
 function repo(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'handspike-harness-'));
+  const dir = makeScratchDirectory('harness');
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
@@ -904,7 +897,7 @@ test("a Codex skills folder linked to Claude Code's never lets the Codex removal
     }),
     host,
   );
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-linked-')));
+  const home = realpathSync(makeScratchDirectory('linked'));
   mkdirSync(join(home, '.claude/skills'), { recursive: true });
   mkdirSync(join(home, '.codex'));
   symlinkSync(join(home, '.claude/skills'), join(home, '.codex/skills'));
@@ -1024,7 +1017,7 @@ test('a ~/ settings value under a secret-named key settles once apply writes it 
     repo({ 'layers/base/harnesses/claude/settings.yaml': 'apiKeyHelper: ~/bin/key.sh\n' }),
     host,
   );
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-secret-key-')));
+  const home = realpathSync(makeScratchDirectory('secret-key'));
   mkdirSync(join(home, '.claude'));
   writeFileSync(join(home, '.claude/settings.json'), '{}');
   const selected = ['harness.claude'];
@@ -1050,7 +1043,7 @@ test('a ~/ settings value under a secret-named key settles once apply writes it 
 });
 
 test('a settings change under a secret-named key shows the fingerprint capture will record, however it is declared', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-secret-detail-')));
+  const home = realpathSync(makeScratchDirectory('secret-detail'));
   mkdirSync(join(home, '.claude'));
   writeFileSync(
     join(home, '.claude/settings.json'),
@@ -1070,7 +1063,7 @@ test('a settings change under a secret-named key shows the fingerprint capture w
 });
 
 test('an MCP env path under a secret-named key, stored in full by the tool, matches its ~/ or full declaration', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-secret-env-')));
+  const home = realpathSync(makeScratchDirectory('secret-env'));
   mkdirSync(join(home, '.claude'));
   writeFileSync(
     join(home, '.claude.json'),
@@ -1095,7 +1088,7 @@ test('an MCP env path under a secret-named key, stored in full by the tool, matc
 });
 
 test('a settings path under a secret-named key, in the file in full, matches its ~/ or full declaration', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-secret-setting-')));
+  const home = realpathSync(makeScratchDirectory('secret-setting'));
   mkdirSync(join(home, '.claude'));
   writeFileSync(
     join(home, '.claude/settings.json'),
@@ -1114,7 +1107,7 @@ test('a settings path under a secret-named key, in the file in full, matches its
 });
 
 test('a settings path whose first folder repeats the home folder is recorded once in the ~/ form, and settles', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-home-twice-')));
+  const home = realpathSync(makeScratchDirectory('home-twice'));
   mkdirSync(join(home, '.claude'));
   // Such as /root/root/x for a home of /root.
   const path = `${home}${home}/x`;

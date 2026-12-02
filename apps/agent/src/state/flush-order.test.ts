@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'nod
 import type { fsyncSync, openSync, renameSync, rmdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import { writeFileDurably } from './durable.js';
@@ -84,7 +84,7 @@ let paths: AgentStatePaths;
 const opened: LocalLog[] = [];
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-flush-order');
   paths = prepareStateFolder(join(scratch, 'state'), uid, platform, () => {});
   recorded.events = [];
   recorded.random = undefined;
@@ -94,7 +94,6 @@ afterEach(() => {
   for (const log of opened.splice(0)) {
     log.close();
   }
-  rmSync(scratch, { recursive: true });
 });
 
 // The events since the last call, each path relative to the state folder.

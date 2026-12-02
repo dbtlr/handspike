@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { RunOptions, RunResult } from '../executor/executor.js';
@@ -12,7 +12,7 @@ import { runOperations } from '../formula/run.js';
 import { builtInFormulas } from './index.js';
 import { miseDirTools, miseTrust } from './mise-dir.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-mise-dir-'));
+const home = () => makeScratchDirectory('mise-dir');
 
 /** A workspace folder `~/code/api` under the home, with the given files in it. */
 function workspace(dir: string, files: Record<string, string> = {}): string {

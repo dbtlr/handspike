@@ -1,15 +1,7 @@
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
@@ -22,7 +14,7 @@ import { handspikeBinary } from './handspike.js';
 import type { BinaryInputs } from './handspike.js';
 import { builtInFormulas } from './index.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-binary-'));
+const home = () => makeScratchDirectory('binary');
 
 function run(dir: string, ops: Operation[], wrap: (e: Executor) => Executor = (e) => e) {
   return runOperations(

@@ -3,15 +3,14 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { sha256, captureFile } from '../capture/files.js';
@@ -24,7 +23,7 @@ import { filesFile } from './files.js';
 import type { FileInputs } from './files.js';
 import { builtInFormulas } from './index.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-files-'));
+const home = () => makeScratchDirectory('files');
 
 function run(dir: string, ops: Operation[], programs: Record<string, ScriptedProgram> = {}) {
   const executor = scriptedExecutor(dir, programs);

@@ -17,7 +17,7 @@ import {
 import { join } from 'node:path';
 
 import { verifyChain } from '@handspike/api/report.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import type { AgentStatePaths } from './folder.js';
@@ -40,7 +40,7 @@ let paths: AgentStatePaths;
 const opened: LocalLog[] = [];
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-log');
   paths = prepareStateFolder(join(scratch, 'state'), uid, platform, () => {});
 });
 
@@ -48,7 +48,6 @@ afterEach(() => {
   for (const log of opened.splice(0)) {
     log.close();
   }
-  rmSync(scratch, { recursive: true });
 });
 
 const open = (instant = now): LocalLog => {

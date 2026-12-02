@@ -3,16 +3,15 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { applicationDirectory } from '@loomcli/core';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import {
   agentStatePaths,
@@ -36,12 +35,8 @@ const warn = (message: string): void => {
 const modeOf = (path: string): number => statSync(path).mode & 0o7777;
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-folder');
   warnings = [];
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
 });
 
 test('it makes the missing folders down to the state folder, each at mode 0700', () => {

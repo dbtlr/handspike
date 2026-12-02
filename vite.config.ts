@@ -192,8 +192,27 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
+        // The shared test helpers make and remove scratch folders with the platform's fs and path
+        // modules, synchronously, as the tests that call them expect.
+        files: ['packages/testing/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         files: TEST_FILES,
         rules: {
+          // A test keeps its files in a folder from `makeScratchDirectory` of @handspike/testing,
+          // which removes it when the test finishes, not in the system temporary folder, where
+          // nothing removes them and no one can tell whose they are.
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: ['node:os', 'os'].map((name) => ({
+                importNames: ['tmpdir'],
+                message: 'Make a scratch folder with makeScratchDirectory from @handspike/testing.',
+                name,
+              })),
+            },
+          ],
           // Tests force loose types on purpose to drive error paths.
           'typescript/no-unsafe-type-assertion': 'off',
           // Nested matchers are the idiomatic way to assert structure.

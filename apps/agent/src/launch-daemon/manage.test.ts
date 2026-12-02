@@ -1,18 +1,9 @@
 import type { open } from 'node:fs/promises';
-import {
-  chmod,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  stat,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { InvalidListenError } from '@handspike/service/listen.js';
+import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
 import type { ProgramAnswer } from '@loomcli/testing';
 import { beforeEach, describe, expect, test, vi } from 'vite-plus/test';
 
@@ -98,12 +89,10 @@ const label = 'dev.handspike.agent';
 const accountIds = { gid: process.getgid?.() ?? 0, uid: process.getuid?.() ?? 0 };
 const accountRecord = `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`;
 const dsclCall = 'dscl . -read /Users/user RecordName UniqueID PrimaryGroupID NFSHomeDirectory';
-const scratchRoot = join(import.meta.dirname, '..', '..', '.scratch');
 
 // A scratch layout standing in for /Library: its folders and owner are the test's own.
 async function scratchLayout(): Promise<DaemonLayout> {
-  await mkdir(scratchRoot, { recursive: true });
-  const root = await mkdtemp(join(scratchRoot, 'daemon-'));
+  const root = makeScratchDirectory('daemon');
   await mkdir(join(root, 'LaunchDaemons'));
   await mkdir(join(root, 'Logs'));
   const { gid, uid } = await stat(root);
@@ -990,7 +979,7 @@ describe('daemonDetails', () => {
   });
 
   test('run as the account, finds its login-session agent by the file in its own home', async () => {
-    const home = await mkdtemp(join(scratchRoot, 'home-'));
+    const home = makeScratchDirectory('home');
     await mkdir(join(home, 'Library', 'LaunchAgents'), { recursive: true });
     await writeFile(join(home, 'Library', 'LaunchAgents', `${label}.plist`), 'agent');
     const { calls, layout, run } = await daemonRun({ loaded: true }, 501, home);
@@ -1002,7 +991,7 @@ describe('daemonDetails', () => {
   });
 
   test('run as root, asks launchd for the login-session agent and reads nothing in the home', async () => {
-    const home = await mkdtemp(join(scratchRoot, 'home-'));
+    const home = makeScratchDirectory('home');
     await mkdir(join(home, 'Library', 'LaunchAgents'), { recursive: true });
     await writeFile(join(home, 'Library', 'LaunchAgents', `${label}.plist`), 'agent');
     const unloaded = await daemonRun({ gui: 113, loaded: true }, 0, home);

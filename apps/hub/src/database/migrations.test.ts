@@ -1,9 +1,8 @@
 import { Database } from 'bun:sqlite';
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { migrate, userVersion } from '@handspike/service/migrations.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { migrations } from './migrations.js';
@@ -12,13 +11,12 @@ let directory = '';
 let database: Database;
 
 beforeEach(() => {
-  directory = makeScratchDirectory();
+  directory = makeScratchDirectory('hub-migrations');
   database = new Database(join(directory, 'hub.db'), { create: true, strict: true });
 });
 
 afterEach(() => {
   database.close();
-  rmSync(directory, { recursive: true });
 });
 
 test('each migration number equals its position', () => {

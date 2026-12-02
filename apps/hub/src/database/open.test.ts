@@ -1,9 +1,9 @@
 import { Database } from 'bun:sqlite';
-import { chmodSync, existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { DatabaseNewerError, userVersion } from '@handspike/service/migrations.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { latestMigration } from './migrations.js';
@@ -24,14 +24,13 @@ function opened(path: string): Database {
 }
 
 beforeEach(() => {
-  directory = makeScratchDirectory();
+  directory = makeScratchDirectory('hub-open');
 });
 
 afterEach(() => {
   for (const database of open.splice(0)) {
     database.close();
   }
-  rmSync(directory, { recursive: true });
 });
 
 test('creates the parent folder and migrates a new database to the latest version', () => {

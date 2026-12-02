@@ -1,14 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import type { Host as LoomHost } from '@loomcli/core';
 import { expect, test } from 'vite-plus/test';
@@ -23,7 +16,7 @@ import { runOperations } from '../formula/run.js';
 import { gitConfig } from './git.js';
 import { builtInFormulas } from './index.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-git-'));
+const home = () => makeScratchDirectory('git');
 
 /** Where the fake reads the environment: the XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL it gives. */
 type Env = { xdgConfigHome?: string; gitConfigGlobal?: string };
@@ -448,7 +441,7 @@ test('with real git, an account HOME that ends in a slash sets the key as one wi
   const path = `${dirname(realGit ?? '/usr/bin/git')}:/usr/bin:/bin`;
   const outcomes = [];
   for (const slash of ['', '/']) {
-    const dir = join(mkdtempSync(join(tmpdir(), 'handspike-git-')), 'node', 'home');
+    const dir = join(makeScratchDirectory('git'), 'node', 'home');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, '.gitconfig'), '[alias]\n\tst = old\n');
     const executor = localExecutor(

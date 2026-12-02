@@ -1,15 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 
 function sandbox(): { repo: string; home: string } {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
-  const home = mkdtempSync(join(tmpdir(), 'handspike-home-'));
+  const repo = makeScratchDirectory('repo');
+  const home = makeScratchDirectory('home');
   mkdirSync(join(repo, 'fleet', 'hosts'), { recursive: true });
   mkdirSync(join(repo, 'fleet', 'roles'), { recursive: true });
   writeFileSync(join(repo, 'fleet', 'roles', 'workstation.yaml'), 'name: workstation\n');

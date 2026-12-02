@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { CaptureContext, CaptureOutcome } from '../capture/types.js';
@@ -60,7 +60,7 @@ const harness = (skills: string[]): [string, CaptureOutcome] => [
 
 /** The skills provider's capture of a home whose lock holds `lock`, where `skills check -g` gives `check`. */
 async function capture(lock: Record<string, string>, check: RunResult) {
-  const home = files(realpathSync(mkdtempSync(join(tmpdir(), 'handspike-skills-plan-'))), {
+  const home = files(realpathSync(makeScratchDirectory('skills-plan')), {
     '.agents/.skill-lock.json': JSON.stringify({
       skills: Object.fromEntries(Object.entries(lock).map(([n, source]) => [n, { source }])),
     }),
@@ -88,7 +88,7 @@ const outdated = (...names: string[]): RunResult => ({
 
 test('an update of a skill nothing declares plans no update, and one of a declared skill does', async () => {
   const composed = await compose(
-    files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+    files(makeScratchDirectory('skills-repo'), {
       'layers/base/skills.yaml': 'install:\n  - { name: grilling, source: a/b }\n',
     }),
     host,
@@ -121,7 +121,7 @@ test('an update of a skill nothing declares plans no update, and one of a declar
 
 test('a check the capture cannot read plans no update', async () => {
   const composed = await compose(
-    files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+    files(makeScratchDirectory('skills-repo'), {
       'layers/base/skills.yaml': 'install:\n  - { name: grilling, source: a/b }\n',
     }),
     host,
@@ -145,7 +145,7 @@ test('a check the capture cannot read plans no update', async () => {
 
 test('skills.latest leaves out a declared skill that a repo skill replaces', async () => {
   const composed = await compose(
-    files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+    files(makeScratchDirectory('skills-repo'), {
       'layers/base/skills.yaml':
         'install:\n  - { name: grilling, source: a/b }\n  - { name: shaping, source: a/b }\n',
       'agents/skills/shaping/SKILL.md': '---\nname: shaping\n---\nmine\n',
@@ -165,7 +165,7 @@ test('skills.latest leaves out a declared skill that a repo skill replaces', asy
 
 test('removing a CLI copy requires the skills CLI in mise when a layer declares a CLI skill', async () => {
   const composed = await compose(
-    files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+    files(makeScratchDirectory('skills-repo'), {
       'layers/base/skills.yaml': 'install:\n  - { name: grilling, source: a/b }\n',
       'agents/skills/shaping/SKILL.md': '---\nname: shaping\n---\nmine\n',
     }),
@@ -184,7 +184,7 @@ test('removing a CLI copy requires the skills CLI in mise when a layer declares 
 
 test('a folder in a harness that cannot be the CLI copy does not count as the skill installed there', async () => {
   const composed = await compose(
-    files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+    files(makeScratchDirectory('skills-repo'), {
       'layers/base/skills.yaml': 'install:\n  - { name: grilling, source: a/b }\n',
     }),
     host,
@@ -216,7 +216,7 @@ test('a folder in a harness that cannot be the CLI copy does not count as the sk
 test('a skill source declared in full under the home folder matches the captured ~/ source', async () => {
   const declaring = (source: string) =>
     compose(
-      files(mkdtempSync(join(tmpdir(), 'handspike-skills-repo-')), {
+      files(makeScratchDirectory('skills-repo'), {
         'layers/base/skills.yaml': `install:\n  - { name: grilling, source: "${source}" }\n`,
       }),
       host,
