@@ -239,6 +239,22 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(health.status).toBe(200);
   });
 
+  test('after a revocation, adopting again stops the running Agent, pairs it anew, and it reports again', async () => {
+    const declaration = await declarationOf(rig, hub.origin);
+    const credentials = nodeCredentials(hub.database);
+    const before = credentials.pairingHashes(declaration.node);
+    credentials.revoke(declaration.node, new Date().toISOString());
+    const record = await adopt(await contextOf(scratch, hub.database), declaration);
+    expect(record.operations.map((each) => [each.operation, each.status, each.detail])).toEqual(
+      record.operations.map((each) => [each.operation, 'completed', expect.any(String)]),
+    );
+    const after = credentials.pairingHashes(declaration.node);
+    expect(after).toBeDefined();
+    expect(after?.agentCredentialSha256).not.toBe(before?.agentCredentialSha256);
+    const paired = credentials.node(declaration.node)?.pairedAt ?? '';
+    expect(await firstReportSince(hub.database, declaration.node, paired, 120_000)).toBeDefined();
+  });
+
   test('a NOPASSWD rule for one command stops adoption, even when sudo lists rules only with a password', async () => {
     const written = await onMachine(
       rig,
