@@ -116,6 +116,8 @@ describe('on Linux', () => {
     expect(m.executor.calls).toContainEqual([
       'useradd',
       '--create-home',
+      '--home-dir',
+      '/home/handspike',
       '--user-group',
       '--shell',
       '/bin/sh',
@@ -135,15 +137,40 @@ describe('on Linux', () => {
     expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat']);
   });
 
-  test('an existing account’s home is given to it at mode 0700, and nothing else is touched', async () => {
+  test('an existing account’s own home is made mode 0700, and nothing else is touched', async () => {
     const m = machine('linux');
     m.users.set('handspike', { uid: 999, home: '/srv/hub', attributes: {} });
     mkdirSync(m.onDisk('/srv/hub'), { recursive: true });
     chmodSync(m.onDisk('/srv/hub'), 0o755);
+    m.owners.set('/srv/hub', 'handspike');
     expect((await m.run())[0]?.status).toBe('completed');
     expect(statSync(m.onDisk('/srv/hub')).mode & 0o777).toBe(0o700);
-    expect(m.owners.get('/srv/hub')).toBe('handspike');
     expect(m.executor.calls.map(([program]) => program)).not.toContain('useradd');
+    expect(m.executor.calls.map(([program]) => program)).not.toContain('chown');
+  });
+
+  test('an existing account whose home another account owns is an unknown shape, left untouched', async () => {
+    const m = machine('linux');
+    m.users.set('handspike', { uid: 999, home: '/srv/shared', attributes: {} });
+    mkdirSync(m.onDisk('/srv/shared'), { recursive: true });
+    chmodSync(m.onDisk('/srv/shared'), 0o755);
+    m.owners.set('/srv/shared', 'user');
+    const [result] = await m.run();
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('does not know this shape');
+    expect(statSync(m.onDisk('/srv/shared')).mode & 0o777).toBe(0o755);
+    expect(m.owners.get('/srv/shared')).toBe('user');
+    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat']);
+  });
+
+  test('anything already at /home/<account> of a missing account is an unknown shape, and no account is made', async () => {
+    const m = machine('linux');
+    mkdirSync(m.onDisk('/home/handspike'), { recursive: true });
+    const [result] = await m.run();
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('/home/handspike');
+    expect(m.users.has('handspike')).toBe(false);
+    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent']);
   });
 
   test('an existing account with no home folder gets one', async () => {

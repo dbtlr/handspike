@@ -31,8 +31,9 @@ const accessGroupName = 'com.apple.access_ssh';
 /** The first user ID a new macOS account may take: hidden accounts sit below 500. */
 const firstMacUid = 401;
 
-/** The home a new macOS account is given. */
-const macHome = (account: string): string => childPath('/Users', account);
+/** The home a new account is given: `/home/<account>` on Linux, `/Users/<account>` on macOS. */
+const newHome = (inputs: AccountInputs): string =>
+  childPath(inputs.system === 'linux' ? '/home' : '/Users', inputs.account);
 
 /** Whether a failed `dscl` read says the record does not exist. */
 const recordMissing = (result: RunResult): boolean =>
@@ -162,6 +163,8 @@ async function createAccount(executor: Executor, inputs: AccountInputs): Promise
   if (inputs.system === 'linux') {
     await mustRun(executor, 'useradd', [
       '--create-home',
+      '--home-dir',
+      newHome(inputs),
       '--user-group',
       '--shell',
       '/bin/sh',
@@ -176,7 +179,7 @@ async function createAccount(executor: Executor, inputs: AccountInputs): Promise
     ['UniqueID', String(uid)],
     ['PrimaryGroupID', '20'],
     ['UserShell', '/bin/sh'],
-    ['NFSHomeDirectory', macHome(account)],
+    ['NFSHomeDirectory', newHome(inputs)],
     ['IsHidden', '1'],
     ['Password', '*'],
   ];
@@ -191,12 +194,14 @@ async function createAccount(executor: Executor, inputs: AccountInputs): Promise
  * `com.apple.access_ssh` exists, the account is a member, since Remote Login then admits only its
  * members. Carried out as root, so it reads the home from the directory, never from `~`.
  *
- * A home that is a link or anything but a folder is a shape it does not know, and so is a folder
- * already at `/Users/<account>` on macOS when the account does not exist. Apply makes a missing
- * account, with `useradd` on Linux, and on macOS as a hidden `dscl` record with shell `/bin/sh`, no
- * password (`*`), primary group 20, home `/Users/<account>`, and the lowest free user ID from 401
- * up. It then makes a missing home folder, gives the home to the account at mode 0700, and adds the
- * account to the Remote Login group. It never changes an existing account's other attributes.
+ * A home that is a link or anything but a folder is a shape it does not know, and so is one another
+ * account owns, which it never takes over, and anything already at the new account's home
+ * (`/home/<account>` on Linux, `/Users/<account>` on macOS) when the account does not exist. Apply
+ * makes a missing account, with `useradd` and that home on Linux, and on macOS as a hidden `dscl`
+ * record with shell `/bin/sh`, no password (`*`), primary group 20, that home, and the lowest free
+ * user ID from 401 up. It then makes a missing home folder and gives it to the account, sets the
+ * home's mode to 0700, and adds the account to the Remote Login group. It never changes an
+ * existing account's other attributes.
  */
 export const accessAccount: Formula<AccountInputs, AccountFound> = {
   name: 'access.account',
@@ -215,8 +220,8 @@ export const accessAccount: Formula<AccountInputs, AccountFound> = {
         findings: { account, output: directory.output },
       };
     }
-    if (directory.kind === 'missing' && inputs.system === 'macos') {
-      const home = macHome(account);
+    if (directory.kind === 'missing') {
+      const home = newHome(inputs);
       const there = await ctx.executor.stat(home);
       if (there !== null) {
         return {
@@ -243,6 +248,13 @@ export const accessAccount: Formula<AccountInputs, AccountFound> = {
       info === null
         ? null
         : { mode: info.mode & 0o777, owner: await ownerOf(ctx.executor, inputs.system, home) };
+    if (folder !== null && folder.owner !== account) {
+      return {
+        known: false,
+        reason: `${account}'s home ${home} is owned by ${folder.owner}, not ${account}`,
+        findings: { account, home, owner: folder.owner },
+      };
+    }
     return { known: true, found: { exists: true, home, folder, accessGroup: group } };
   },
   check: (inputs, found) =>
@@ -267,13 +279,13 @@ export const accessAccount: Formula<AccountInputs, AccountFound> = {
     const info = await ctx.executor.stat(home);
     if (info === null) {
       await mustRun(ctx.executor, 'mkdir', ['-m', '700', home]);
-      done.push(`made ${home}`);
+      await mustRun(ctx.executor, 'chown', [account, home]);
+      done.push(`made ${home} for ${account}`);
     } else if (info.type !== 'directory') {
       return { ok: false, detail: `${account}'s home ${home} is a ${info.type}, not a folder` };
     }
-    await mustRun(ctx.executor, 'chown', [account, home]);
     await mustRun(ctx.executor, 'chmod', ['700', home]);
-    done.push(`gave ${home} to ${account} at mode 0700`);
+    done.push(`made ${home} mode 0700`);
     if (found.accessGroup === 'not-member') {
       await mustRun(ctx.executor, 'dseditgroup', [
         '-o',
