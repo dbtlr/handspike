@@ -4,12 +4,14 @@ import { join } from 'node:path';
 
 import { credentialHash, parseCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { entryDigest, reportSchema } from '@handspike/api/report.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials, UnknownNodeError } from './credentials.js';
 import { hubCredentials } from './hub-credentials.js';
 import { openDatabase } from './open.js';
+import { reportRecorder } from './reports.js';
 import { nodeStateStore } from './stores.js';
 
 let directory = '';
@@ -89,7 +91,25 @@ test('pairing one Node leaves another Node’s credentials alone', () => {
 
 test('revoking ends all three credentials and keeps the Node’s recorded state', () => {
   const store = nodeCredentials(database);
-  nodeStateStore(database).put({ node: 'node-a', observedAt: t(0), state: { a: 1 } }, t(0));
+  const log = '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d';
+  const entry = {
+    kind: 'observed',
+    occurredAt: t(0),
+    payload: { provider: 'git', status: 'absent' },
+    sequence: 1,
+  } as const;
+  reportRecorder(database, () => t(0))(
+    nodeA,
+    reportSchema.parse({
+      completedAttempts: [],
+      entries: [{ ...entry, digest: entryDigest(undefined, entry) }],
+      formulas: [],
+      instance: '1c4e8d63-7b4f-4d2f-8e66-3a1a7b2c9d5e',
+      intervalSeconds: 900,
+      log: { createdAt: t(0), identity: log, origin: { kind: 'first-start' } },
+      versions: { agent: '0.1.0' },
+    }),
+  );
   const issued = store.pair(nodeA, t(0));
   const other = store.pair(nodeB, t(0));
 
@@ -98,7 +118,7 @@ test('revoking ends all three credentials and keeps the Node’s recorded state'
   expect(store.callerFor(credentialHash(issued.cliCredential))).toBeUndefined();
   expect(hubCredentials(database).get(nodeA)).toBeUndefined();
   expect(store.node(nodeA)).toEqual({ node: 'node-a', pairedAt: t(0), revokedAt: t(20) });
-  expect(nodeStateStore(database).get('node-a')?.state).toEqual({ a: 1 });
+  expect(nodeStateStore(database).get(nodeA)?.state).toEqual({ git: entry.payload });
 
   expect(store.callerFor(credentialHash(other.agentCredential))?.node).toBe('node-b');
 });

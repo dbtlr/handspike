@@ -1,12 +1,17 @@
 import { credentialCheck } from '@handspike/api/credential-middleware.js';
 import type { Authenticate, CredentialVariables } from '@handspike/api/credential-middleware.js';
-import { apiPrefix, healthPath, statusPath } from '@handspike/api/paths.js';
+import { apiPrefix, healthPath, reportPath, statusPath } from '@handspike/api/paths.js';
+import { reportAnswerStatuses } from '@handspike/api/report.js';
 import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 
 import type { HubCaller } from '../database/credentials.js';
+import type { RecordReport } from '../database/reports.js';
+import { maxReportBytes, readReport } from './report.js';
 
 /** Why the Hub cannot serve its API, in one sentence, or `undefined` when it can. */
 export type Readiness = () => string | undefined;
@@ -20,7 +25,11 @@ export type HubAppSettings = {
    * `undefined` for one the Hub does not hold, such as a revoked Node's.
    */
   readonly authenticate: Authenticate<HubCaller>;
+  /** Records an Agent's report for its Node and gives the answer (ADR-0043). */
+  readonly recordReport: RecordReport;
 };
+
+const notFound = (context: Context) => context.json({ code: 'not_found' } as const, 404);
 
 /**
  * The Hub's HTTP application. Health answers first, outside both checks, since a supervisor and an
@@ -28,10 +37,15 @@ export type HubAppSettings = {
  * the API prefix sits behind the version check of ADR-0040 and then the credential check of
  * ADR-0042, so a refused version is answered 426 before the credential is looked at, and a refused
  * credential 401 before any route. The status call answers the Hub's version and the caller.
+ *
+ * The report route takes reports from an Agent only; to a CLI caller it does not exist. It reads
+ * at most `maxReportBytes` of the body, refusing a larger one 413, and answers a body it cannot
+ * take 400 `malformed`, a recorded report 200, and a report whose log forked from the Hub's 409.
  */
 export function hubApp({
   authenticate,
   readiness,
+  recordReport,
   version,
 }: HubAppSettings): Hono<{ Variables: CredentialVariables<HubCaller> }> {
   const app = new Hono<{ Variables: CredentialVariables<HubCaller> }>();
@@ -48,7 +62,25 @@ export function hubApp({
     const { kind, node } = context.get('caller');
     return context.json({ caller: { kind, node }, program: 'hub', version } satisfies HubStatus);
   });
-  app.all(`${apiPrefix}/*`, (context) => context.json({ code: 'not_found' }, 404));
+  app.post(
+    reportPath,
+    async (context, next) => (context.get('caller').kind === 'agent' ? next() : notFound(context)),
+    bodyLimit({
+      maxSize: maxReportBytes,
+      onError: (context) => context.json({ code: 'too_large' } as const, 413),
+    }),
+    async (context) => {
+      const read = readReport(await context.req.text());
+      if (read.kind === 'malformed') {
+        return context.json({ code: 'malformed', detail: read.detail } as const, 400);
+      }
+      const answer = recordReport(context.get('caller').node, read.report);
+      return 'outcome' in answer
+        ? context.json(answer, reportAnswerStatuses.recorded)
+        : context.json(answer, reportAnswerStatuses.conflict);
+    },
+  );
+  app.all(`${apiPrefix}/*`, notFound);
 
   return app;
 }

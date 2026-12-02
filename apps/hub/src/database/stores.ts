@@ -1,114 +1,97 @@
 import type { Database } from 'bun:sqlite';
 
+import { attemptIdentitySchema, instanceIdentitySchema } from '@handspike/api/identity.js';
+import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
-import { canonicalJson } from '@handspike/api/json.js';
-import { assertInstant } from '@handspike/service/migrations.js';
-import { EX_DATAERR, FatalError } from '@loomcli/core';
+import { heldFormulaSchema, logOriginSchema } from '@handspike/api/report.js';
+import type { LogOrigin, Report } from '@handspike/api/report.js';
+import { semanticVersionSchema } from '@handspike/api/version.js';
 
-// The Hub's stores over its database (ADR-0003). Reports, which fill them, are later work; these
-// are the reads and writes that work builds on. Every time is an ISO 8601 instant in UTC with
-// milliseconds, the form `Date.prototype.toISOString` writes; a store refuses any other.
+// The Hub's reads of what reports recorded (ADR-0003, ADR-0043): each Node's state, its history of
+// state-shift entries and the gaps between its logs, and the facts of its last report. Only
+// `./reports.ts` writes them, one report at a time. Every time is an ISO 8601 instant in UTC with
+// milliseconds, the form `Date.prototype.toISOString` writes.
 
-/** The state a Node reported, as capture records it. */
+/** A Node's state: its current log folded in sequence order. */
 export type NodeState = {
-  readonly node: string;
+  readonly node: NodeIdentity;
+  /** The Node's current log, the last new log identity the Hub recorded for it. */
+  readonly log: string;
+  /** The last sequence of `log` folded in, or `undefined` while none is. */
+  readonly sequence: number | undefined;
+  /** Each provider's latest `observed` payload, keyed by the provider. */
   readonly state: Readonly<Record<string, JsonValue>>;
-  /** When the Agent observed the state. */
-  readonly observedAt: string;
 };
 
-export type PutOutcome = 'recorded' | 'already-recorded' | 'stale';
-
-/** How far ahead of the Hub's clock, in milliseconds, an Agent's observed time may be. */
-export const allowedClockSkew = 5 * 60 * 1000;
-
-/** The current observed state of each Node, one record per Node. */
 export type NodeStateStore = {
-  /**
-   * Records a Node's state when it was observed after the state recorded for it, or none is
-   * recorded. A state observed at the recorded instant changes nothing: it is `already-recorded`
-   * when it equals the recorded state as a JSON value, whatever the order of an object's keys, as
-   * a retried report does, and `stale` otherwise, since
-   * nothing says which of two states observed in one millisecond is newer. A state observed
-   * earlier is `stale` and changes nothing.
-   *
-   * A state observed more than `allowedClockSkew` milliseconds after `recordedAt` throws
-   * `ObservedInFutureError` and changes nothing, so an Agent whose clock runs ahead cannot record
-   * a time that would leave every later report `stale`.
-   */
-  put: (state: NodeState, recordedAt: string) => PutOutcome;
-  get: (node: string) => (NodeState & { readonly recordedAt: string }) | undefined;
+  /** The Node's state, or `undefined` for a Node that has never reported. */
+  get: (node: NodeIdentity) => NodeState | undefined;
 };
 
-/** One change to a Node's state, as the Agent recorded it in its local log. */
-export type StateShift = {
-  readonly node: string;
+/** One entry of a Node's history, as the Hub recorded it. */
+export type RecordedStateShift = {
+  readonly node: NodeIdentity;
   /** The identity of the Agent's log the entry came from. */
   readonly log: string;
   /** The entry's number in that log, a safe integer from 1. */
   readonly sequence: number;
-  /** When the Agent recorded the change. */
+  /** When the Agent recorded the entry, by its own clock: the Agent's account. */
   readonly occurredAt: string;
+  /** When the Hub recorded the entry, which is when the Node's history says it was learned. */
+  readonly recordedAt: string;
   readonly kind: string;
   readonly payload: JsonValue;
+  /** The entry's chained digest, `undefined` for an entry recorded before digests existed. */
+  readonly digest: string | undefined;
 };
 
-/** A recorded entry, with the instant the Hub first recorded it. */
-export type RecordedStateShift = StateShift & { readonly recordedAt: string };
-
-export type AppendOutcome = 'recorded' | 'already-recorded';
-
-/** The append-only state-shift log of every Node. */
 export type StateShiftLog = {
   /**
-   * Appends an entry. An entry already held under the same Node, log, and sequence with the same
-   * occurred instant, kind, and payload is `already-recorded` and changes nothing, its first
-   * recorded time included, so replaying an Agent's log is safe. Payloads are the same when
-   * their JSON values are equal, whatever the order of an object's keys.
-   *
-   * A different entry under a held key throws `StateShiftConflictError` and changes nothing. It
-   * means one log identity was used for two histories, such as by an Agent restored from a
-   * snapshot. How the Agent and the Hub recover from it, by a new log identity and a recorded gap
-   * in the Node's history, is part of the report protocol, not of this store.
+   * A Node's history: its logs in the order the Hub first heard each one, and each log's entries
+   * by sequence. The order is never a time, so neither clock can change it.
    */
-  append: (shift: StateShift, recordedAt: string) => AppendOutcome;
-  /**
-   * A Node's entries in the order the Hub first heard of each log, then by sequence within a log,
-   * so a replay that arrives out of order still lists in the order the Agent recorded it. The
-   * order the Hub heard things in is an arrival number the store assigns, not a time, so a Hub
-   * clock that steps back cannot change it.
-   */
-  list: (node: string) => readonly RecordedStateShift[];
+  list: (node: NodeIdentity) => readonly RecordedStateShift[];
 };
 
-/** A state observed later than the Hub's clock allows; see `allowedClockSkew`. */
-export class ObservedInFutureError extends FatalError {
-  static override readonly code = 'observed-in-future';
-  static override readonly exitCode = EX_DATAERR;
+/** A break in a Node's history, where the Agent started a new log (ADR-0043). */
+export type Gap = {
+  readonly node: NodeIdentity;
+  /** When the Hub heard the new log. */
+  readonly heardAt: string;
+  /** The log before the new one, and the last sequence the Hub holds from it, if any. */
+  readonly previous: { readonly log: string; readonly sequence: number | undefined };
+  /** The new log's identity. */
+  readonly log: string;
+  /** When the Agent created the new log, by its own clock. */
+  readonly createdAt: string;
+  /** Why the Agent started the new log from nothing. */
+  readonly origin: LogOrigin;
+};
 
-  constructor(node: string, observedAt: string, recordedAt: string) {
-    super(
-      `${node} reported a state observed at ${observedAt}, more than five minutes after the Hub's time ${recordedAt}. Correct the clock of the Node or the Hub.`,
-    );
-    this.name = 'ObservedInFutureError';
-  }
-}
+export type GapLog = {
+  /** A Node's gaps, in the order the Hub heard the logs that made them. */
+  list: (node: NodeIdentity) => readonly Gap[];
+};
 
-/** A different entry under a key the state-shift log already holds. */
-export class StateShiftConflictError extends FatalError {
-  static override readonly code = 'state-shift-conflict';
-  static override readonly exitCode = EX_DATAERR;
+/** The facts of a Node's last report that the Hub keeps (ADR-0043). */
+export type LastReport = Pick<
+  Report,
+  'completedAttempts' | 'formulas' | 'instance' | 'intervalSeconds' | 'versions'
+> & {
+  readonly node: NodeIdentity;
+  /** When the Hub heard the report. */
+  readonly heardAt: string;
+  /** The last report problem, such as a clock running ahead, or `undefined` for none. */
+  readonly problem: string | undefined;
+};
 
-  constructor(node: string, log: string, sequence: number) {
-    super(
-      `${node} sent a different entry for sequence ${sequence} of log ${log}, which the Hub already holds.`,
-    );
-    this.name = 'StateShiftConflictError';
-  }
-}
+export type LastReports = {
+  /** The Node's last report, or `undefined` for a Node that has never reported. */
+  get: (node: NodeIdentity) => LastReport | undefined;
+};
 
-// Reads text this module wrote, which is JSON it checked, so the result is a `JsonValue`.
-function readJson(text: string): JsonValue {
+/** Reads text this module's writers wrote, which is JSON they checked, so it is a `JsonValue`. */
+export function readJson(text: string): JsonValue {
   const value: JsonValue = JSON.parse(text);
   return value;
 }
@@ -117,137 +100,130 @@ function isJsonObject(value: JsonValue): value is Readonly<Record<string, JsonVa
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readJsonObject(text: string): Readonly<Record<string, JsonValue>> {
+/** Reads a JSON object this module's writers wrote; throws `TypeError` for anything else. */
+export function readJsonObject(text: string): Readonly<Record<string, JsonValue>> {
   const value = readJson(text);
   if (!isJsonObject(value)) {
-    throw new TypeError('A Node state in the database is not a JSON object.');
+    throw new TypeError('A JSON object in the database is not an object.');
   }
   return value;
 }
 
-type NodeStateRow = { node: string; state: string; observed_at: string; recorded_at: string };
+type NodeStateRow = { log: string; sequence: number | null; state: string };
 
 export function nodeStateStore(database: Database): NodeStateStore {
-  const find = database.query<NodeStateRow, [string]>('SELECT * FROM node_state WHERE node = ?');
-  const insert = database.query(
-    'INSERT INTO node_state (node, state, observed_at, recorded_at) VALUES (?, ?, ?, ?)',
+  const find = database.query<NodeStateRow, [string]>(
+    'SELECT log, sequence, state FROM node_state WHERE node = ?',
   );
-  const update = database.query(
-    'UPDATE node_state SET state = ?, observed_at = ?, recorded_at = ? WHERE node = ?',
-  );
-
-  const write = database.transaction(
-    (report: NodeState, stateText: string, recordedAt: string): PutOutcome => {
-      const held = find.get(report.node);
-      if (held === null) {
-        insert.run(report.node, stateText, report.observedAt, recordedAt);
-        return 'recorded';
-      }
-      if (report.observedAt > held.observed_at) {
-        update.run(stateText, report.observedAt, recordedAt, report.node);
-        return 'recorded';
-      }
-      const same =
-        report.observedAt === held.observed_at && canonicalJson(readJson(held.state)) === stateText;
-      return same ? 'already-recorded' : 'stale';
-    },
-  );
-
   return {
     get: (node) => {
       const row = find.get(node);
-      if (row === null) {
-        return undefined;
-      }
-      return {
-        node: row.node,
-        observedAt: row.observed_at,
-        recordedAt: row.recorded_at,
-        state: readJsonObject(row.state),
-      };
-    },
-    put: (report, recordedAt) => {
-      assertInstant('observedAt', report.observedAt);
-      assertInstant('recordedAt', recordedAt);
-      const stateText = canonicalJson(report.state, 'state');
-      if (Date.parse(report.observedAt) - Date.parse(recordedAt) > allowedClockSkew) {
-        throw new ObservedInFutureError(report.node, report.observedAt, recordedAt);
-      }
-      return write.immediate(report, stateText, recordedAt);
+      return row === null
+        ? undefined
+        : {
+            log: row.log,
+            node,
+            sequence: row.sequence ?? undefined,
+            state: readJsonObject(row.state),
+          };
     },
   };
 }
 
 type StateShiftRow = {
-  node: string;
   log: string;
   sequence: number;
   occurred_at: string;
   recorded_at: string;
   kind: string;
   payload: string;
+  digest: string | null;
 };
 
 export function stateShiftLog(database: Database): StateShiftLog {
-  const find = database.query<StateShiftRow, [string, string, number]>(
-    'SELECT * FROM state_shift WHERE node = ? AND log = ? AND sequence = ?',
-  );
-  const insert = database.query(
-    `INSERT INTO state_shift (node, log, sequence, occurred_at, recorded_at, kind, payload, arrival)
-     VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(arrival), 0) + 1 FROM state_shift))`,
-  );
-  const listNode = database.query<StateShiftRow, [string, string]>(
+  const listNode = database.query<StateShiftRow, [string]>(
     `SELECT s.* FROM state_shift AS s
-     JOIN (SELECT log, MIN(arrival) AS first FROM state_shift WHERE node = ? GROUP BY log) AS heard
-       ON heard.log = s.log
+     JOIN node_log AS l ON l.node = s.node AND l.log = s.log
      WHERE s.node = ?
-     ORDER BY heard.first, s.sequence`,
+     ORDER BY l.heard, s.sequence`,
   );
-
-  const write = database.transaction(
-    (shift: StateShift, payloadText: string, recordedAt: string): AppendOutcome => {
-      const held = find.get(shift.node, shift.log, shift.sequence);
-      if (held === null) {
-        insert.run(
-          shift.node,
-          shift.log,
-          shift.sequence,
-          shift.occurredAt,
-          recordedAt,
-          shift.kind,
-          payloadText,
-        );
-        return 'recorded';
-      }
-      const same =
-        held.occurred_at === shift.occurredAt &&
-        held.kind === shift.kind &&
-        canonicalJson(readJson(held.payload)) === payloadText;
-      if (!same) {
-        throw new StateShiftConflictError(shift.node, shift.log, shift.sequence);
-      }
-      return 'already-recorded';
-    },
-  );
-
   return {
-    append: (shift, recordedAt) => {
-      assertInstant('occurredAt', shift.occurredAt);
-      assertInstant('recordedAt', recordedAt);
-      if (!Number.isSafeInteger(shift.sequence) || shift.sequence < 1) {
-        throw new RangeError(`sequence must be a safe integer from 1, not ${shift.sequence}.`);
-      }
-      return write.immediate(shift, canonicalJson(shift.payload, 'payload'), recordedAt);
-    },
     list: (node) =>
-      listNode.all(node, node).map((row) => ({
+      listNode.all(node).map((row) => ({
+        digest: row.digest ?? undefined,
         kind: row.kind,
         log: row.log,
-        node: row.node,
+        node,
         occurredAt: row.occurred_at,
         payload: readJson(row.payload),
         recordedAt: row.recorded_at,
         sequence: row.sequence,
       })),
+  };
+}
+
+type GapRow = {
+  heard_at: string;
+  previous_log: string;
+  previous_sequence: number | null;
+  log: string;
+  created_at: string;
+  origin: string;
+};
+
+export function gapLog(database: Database): GapLog {
+  const listNode = database.query<GapRow, [string]>(
+    `SELECT g.* FROM gap AS g
+     JOIN node_log AS l ON l.node = g.node AND l.log = g.log
+     WHERE g.node = ?
+     ORDER BY l.heard`,
+  );
+  return {
+    list: (node) =>
+      listNode.all(node).map((row) => ({
+        createdAt: row.created_at,
+        heardAt: row.heard_at,
+        log: row.log,
+        node,
+        origin: logOriginSchema.parse(readJson(row.origin)),
+        previous: { log: row.previous_log, sequence: row.previous_sequence ?? undefined },
+      })),
+  };
+}
+
+type LastReportRow = {
+  heard_at: string;
+  instance: string;
+  agent_version: string;
+  cli_version: string | null;
+  interval_seconds: number;
+  formulas: string;
+  completed_attempts: string;
+  problem: string | null;
+};
+
+export function lastReports(database: Database): LastReports {
+  const find = database.query<LastReportRow, [string]>('SELECT * FROM node_report WHERE node = ?');
+  return {
+    get: (node) => {
+      const row = find.get(node);
+      if (row === null) {
+        return undefined;
+      }
+      const agent = semanticVersionSchema.parse(row.agent_version);
+      return {
+        completedAttempts: attemptIdentitySchema.array().parse(readJson(row.completed_attempts)),
+        formulas: heldFormulaSchema.array().parse(readJson(row.formulas)),
+        heardAt: row.heard_at,
+        instance: instanceIdentitySchema.parse(row.instance),
+        intervalSeconds: row.interval_seconds,
+        node,
+        problem: row.problem ?? undefined,
+        versions:
+          row.cli_version === null
+            ? { agent }
+            : { agent, cli: semanticVersionSchema.parse(row.cli_version) },
+      };
+    },
   };
 }

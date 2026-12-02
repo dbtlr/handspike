@@ -28,16 +28,80 @@ test('each migration number equals its position', () => {
 });
 
 test('a fresh database migrates to the latest version', () => {
-  expect(migrate(database, migrations)).toEqual([1, 2]);
+  expect(migrate(database, migrations)).toEqual([1, 2, 3]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
     .all();
   expect(tables).toEqual([
     { name: 'credential' },
+    { name: 'gap' },
     { name: 'hub_credential' },
     { name: 'node' },
+    { name: 'node_log' },
+    { name: 'node_report' },
     { name: 'node_state' },
     { name: 'state_shift' },
   ]);
+});
+
+const t = (offsetMs: number): string =>
+  new Date(Date.UTC(2026, 11, 1, 12) + offsetMs).toISOString();
+
+// A database at migration 2 holding what that schema allowed: state-shift entries without a
+// digest, and a Node state observed by the Agent's clock. Nothing ever wrote these rows, but the
+// migration must carry them.
+function databaseWithRowsAtMigration2(): void {
+  migrate(database, migrations.slice(0, 2));
+  database.run(`INSERT INTO node_state VALUES ('node-a', '{"a":1}', ?, ?)`, [t(0), t(1)]);
+  const insert = database.query(
+    `INSERT INTO state_shift (node, log, sequence, occurred_at, recorded_at, kind, payload, arrival)
+     VALUES (?, ?, ?, ?, ?, 'changed', '{}', ?)`,
+  );
+  insert.run('node-a', 'log-2', 1, t(0), t(30), 1);
+  insert.run('node-a', 'log-1', 1, t(0), t(10), 2);
+  insert.run('node-a', 'log-2', 2, t(0), t(40), 3);
+  insert.run('node-b', 'log-1', 1, t(0), t(20), 4);
+}
+
+test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
+  databaseWithRowsAtMigration2();
+  expect(migrate(database, migrations)).toEqual([3]);
+  expect(
+    database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
+  ).toEqual([
+    { digest: null, log: 'log-2', node: 'node-a', sequence: 1 },
+    { digest: null, log: 'log-1', node: 'node-a', sequence: 1 },
+    { digest: null, log: 'log-2', node: 'node-a', sequence: 2 },
+    { digest: null, log: 'log-1', node: 'node-b', sequence: 1 },
+  ]);
+  expect(
+    database
+      .query('SELECT node, log, created_at, origin, heard_at, heard FROM node_log ORDER BY heard')
+      .all(),
+  ).toEqual([
+    { created_at: null, heard: 1, heard_at: t(30), log: 'log-2', node: 'node-a', origin: null },
+    { created_at: null, heard: 2, heard_at: t(10), log: 'log-1', node: 'node-a', origin: null },
+    { created_at: null, heard: 3, heard_at: t(20), log: 'log-1', node: 'node-b', origin: null },
+  ]);
+});
+
+test('migration 3 gives each Node an empty state over the log it heard last', () => {
+  databaseWithRowsAtMigration2();
+  migrate(database, migrations);
+  expect(database.query('SELECT * FROM node_state ORDER BY node').all()).toEqual([
+    { log: 'log-1', node: 'node-a', sequence: null, state: '{}' },
+    { log: 'log-1', node: 'node-b', sequence: null, state: '{}' },
+  ]);
+});
+
+test('after migration 3, an entry without a digest is refused', () => {
+  migrate(database, migrations);
+  expect(() =>
+    database.run(
+      `INSERT INTO state_shift (node, log, sequence, occurred_at, recorded_at, kind, payload, arrival, digest)
+       VALUES ('node-a', 'log-1', 1, ?, ?, 'observed', '{}', 1, NULL)`,
+      [t(0), t(0)],
+    ),
+  ).toThrow('digest');
 });

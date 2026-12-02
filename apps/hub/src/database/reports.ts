@@ -1,0 +1,236 @@
+import type { Database } from 'bun:sqlite';
+
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import { canonicalJson } from '@handspike/api/json.js';
+import type { JsonValue } from '@handspike/api/json.js';
+import { observedPayloadSchema, verifyChain } from '@handspike/api/report.js';
+import type { HeldEntry, Report, ReportAnswer, ReportEntry } from '@handspike/api/report.js';
+import { assertInstant } from '@handspike/service/migrations.js';
+
+import { readJsonObject } from './stores.js';
+
+// Recording the Agent's reports (ADR-0043). Each report is recorded in one transaction: its
+// entries, the Node state they fold into, a gap when it brings a new log, and the facts of the
+// Node's last report. The reads of all of these are in `./stores.ts`.
+
+/** How far ahead of the Hub's time, in milliseconds, an entry's own time may be without a problem. */
+export const allowedClockSkew = 5 * 60 * 1000;
+
+/**
+ * Records `report` from `node` and returns the answer: the last entry the Hub holds from the
+ * report's log, `recorded`, or a `log_conflict` when the Agent's log and the Hub's have forked.
+ */
+export type RecordReport = (node: NodeIdentity, report: Report) => ReportAnswer;
+
+type LogRow = { log: string };
+type EntryRow = { sequence: number; digest: string | null };
+type StateRow = { log: string; sequence: number | null; state: string };
+
+// How the entries of a report ended: all recorded or ignored, or stopped at a conflict.
+type EntriesOutcome = 'recorded' | 'conflict';
+
+// Says how far `aheadMs` is, in whole minutes and seconds, such as `6 minutes` or `5 minutes 30 seconds`.
+function describeAhead(aheadMs: number): string {
+  const seconds = Math.floor(aheadMs / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest === 0 ? `${minutes} minutes` : `${minutes} minutes ${rest} seconds`;
+}
+
+/**
+ * The report's problem, measured against the Hub's time `now`: the first entry timed more than
+ * `allowedClockSkew` ahead of it, or `undefined` when none is.
+ */
+function clockProblem(report: Report, now: string): string | undefined {
+  for (const entry of report.entries) {
+    const ahead = Date.parse(entry.occurredAt) - Date.parse(now);
+    if (ahead > allowedClockSkew) {
+      return `Entry ${entry.sequence} of log ${report.log.identity} is timed ${entry.occurredAt}, ${describeAhead(ahead)} ahead of the Hub's time ${now}. Correct the clock of the Node or the Hub.`;
+    }
+  }
+  return undefined;
+}
+
+/** The provider an entry's payload is the result of, which Node state is keyed by. */
+function providerOf(entry: ReportEntry): string {
+  return observedPayloadSchema.parse(entry.payload).provider;
+}
+
+/**
+ * The Hub's report recorder over `database`, reading the Hub's time from `now`, which returns an
+ * instant in `toISOString` form. The report must have passed `reportSchema`; a chain of digests
+ * that `verifyChain` refuses throws `RangeError` and records nothing, since the route answers it
+ * as malformed before it gets here.
+ */
+export function reportRecorder(database: Database, now: () => string): RecordReport {
+  const currentLog = database.query<LogRow, [string]>(
+    'SELECT log FROM node_log WHERE node = ? ORDER BY heard DESC LIMIT 1',
+  );
+  const heardLog = database.query<LogRow, [string, string]>(
+    'SELECT log FROM node_log WHERE node = ? AND log = ?',
+  );
+  const insertLog = database.query(
+    `INSERT INTO node_log (node, log, created_at, origin, heard_at, heard)
+     VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(heard), 0) + 1 FROM node_log))`,
+  );
+  const insertGap = database.query(
+    `INSERT INTO gap (node, heard_at, previous_log, previous_sequence, log, created_at, origin)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const lastEntry = database.query<EntryRow, [string, string]>(
+    'SELECT sequence, digest FROM state_shift WHERE node = ? AND log = ? ORDER BY sequence DESC LIMIT 1',
+  );
+  const entryAt = database.query<EntryRow, [string, string, number]>(
+    'SELECT sequence, digest FROM state_shift WHERE node = ? AND log = ? AND sequence = ?',
+  );
+  const insertEntry = database.query(
+    `INSERT INTO state_shift (node, log, sequence, occurred_at, recorded_at, kind, payload, digest, arrival)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(arrival), 0) + 1 FROM state_shift))`,
+  );
+  const readState = database.query<StateRow, [string]>(
+    'SELECT log, sequence, state FROM node_state WHERE node = ?',
+  );
+  const writeState = database.query(
+    `INSERT INTO node_state (node, log, sequence, state) VALUES (?, ?, ?, ?)
+     ON CONFLICT (node) DO UPDATE
+       SET log = excluded.log, sequence = excluded.sequence, state = excluded.state`,
+  );
+  const writeFacts = database.query(
+    `INSERT INTO node_report (node, heard_at, instance, agent_version, cli_version,
+       interval_seconds, formulas, completed_attempts, problem)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (node) DO UPDATE SET
+       heard_at = excluded.heard_at, instance = excluded.instance,
+       agent_version = excluded.agent_version, cli_version = excluded.cli_version,
+       interval_seconds = excluded.interval_seconds, formulas = excluded.formulas,
+       completed_attempts = excluded.completed_attempts, problem = excluded.problem`,
+  );
+
+  // The last entry the Hub holds from the log, as an answer names it. An entry recorded before
+  // digests existed has none to name, so the answer names none, and the Agent's next report
+  // conflicts with it.
+  function lastHeld(node: NodeIdentity, log: string): HeldEntry | undefined {
+    const row = lastEntry.get(node, log);
+    return row === null || row.digest === null
+      ? undefined
+      : { digest: row.digest, sequence: row.sequence };
+  }
+
+  function answer(node: NodeIdentity, report: Report, outcome: EntriesOutcome): ReportAnswer {
+    const log = report.log.identity;
+    const last = lastHeld(node, log);
+    const held = last === undefined ? {} : { last };
+    return outcome === 'recorded'
+      ? { ...held, log, outcome: 'recorded' }
+      : { ...held, code: 'log_conflict', log };
+  }
+
+  // Records the report's log as the Node's current one, with a gap after the log before it when
+  // there was one, and starts the Node's state over from nothing.
+  function startLog(
+    node: NodeIdentity,
+    report: Report,
+    previous: string | undefined,
+    at: string,
+  ): void {
+    const { createdAt, identity, origin } = report.log;
+    const originText = canonicalJson(origin, 'origin');
+    insertLog.run(node, identity, createdAt, originText, at);
+    if (previous !== undefined) {
+      const last = lastEntry.get(node, previous);
+      insertGap.run(node, at, previous, last?.sequence ?? null, identity, createdAt, originText);
+    }
+    writeState.run(node, identity, null, '{}');
+  }
+
+  // Records the report's entries in order, each only if it follows the last entry the Hub holds
+  // from the log, and folds them into the Node's state. An entry the Hub holds with the same
+  // digest is ignored; one it holds with another, or an `after` it holds with another, stops the
+  // report as a conflict; an entry past the next sequence stops it without one.
+  function recordEntries(node: NodeIdentity, report: Report, at: string): EntriesOutcome {
+    const log = report.log.identity;
+    const { after } = report;
+    if (after !== undefined) {
+      const held = entryAt.get(node, log, after.sequence);
+      if (held !== null && held.digest !== after.digest) {
+        return 'conflict';
+      }
+    }
+    const stateRow = readState.get(node);
+    if (stateRow === null || stateRow.log !== log) {
+      throw new Error(`The Node state of ${node} does not reflect its current log ${log}.`);
+    }
+    const state: Record<string, JsonValue> = { ...readJsonObject(stateRow.state) };
+    let lastSequence = lastEntry.get(node, log)?.sequence ?? 0;
+    let outcome: EntriesOutcome = 'recorded';
+    for (const entry of report.entries) {
+      if (entry.sequence <= lastSequence) {
+        if (entryAt.get(node, log, entry.sequence)?.digest !== entry.digest) {
+          outcome = 'conflict';
+          break;
+        }
+        continue;
+      }
+      if (entry.sequence !== lastSequence + 1) {
+        break;
+      }
+      const payloadText = canonicalJson(entry.payload, 'payload');
+      insertEntry.run(
+        node,
+        log,
+        entry.sequence,
+        entry.occurredAt,
+        at,
+        entry.kind,
+        payloadText,
+        entry.digest,
+      );
+      state[providerOf(entry)] = entry.payload;
+      lastSequence = entry.sequence;
+    }
+    if (lastSequence !== (stateRow.sequence ?? 0)) {
+      writeState.run(node, log, lastSequence, canonicalJson(state, 'state'));
+    }
+    return outcome;
+  }
+
+  function keepFacts(node: NodeIdentity, report: Report, at: string): void {
+    const { completedAttempts, formulas, instance, intervalSeconds, versions } = report;
+    writeFacts.run(
+      node,
+      at,
+      instance,
+      versions.agent,
+      versions.cli ?? null,
+      intervalSeconds,
+      canonicalJson(formulas, 'formulas'),
+      canonicalJson(completedAttempts, 'completedAttempts'),
+      clockProblem(report, at) ?? null,
+    );
+  }
+
+  const record = database.transaction((node: NodeIdentity, report: Report): ReportAnswer => {
+    const at = now();
+    assertInstant('now', at);
+    const log = report.log.identity;
+    const current = currentLog.get(node)?.log;
+    if (current !== log) {
+      if (heardLog.get(node, log) !== null) {
+        // A log the Node used before its current one: a report from a process that no longer
+        // runs, or an Agent put back. Nothing of it is recorded.
+        return answer(node, report, 'conflict');
+      }
+      startLog(node, report, current, at);
+    }
+    keepFacts(node, report, at);
+    return answer(node, report, recordEntries(node, report, at));
+  });
+
+  return (node, report) => {
+    const broken = verifyChain(report.after?.digest, report.entries);
+    if (broken !== undefined) {
+      throw new RangeError(`Entry ${broken} of the report does not chain to the one before it.`);
+    }
+    return record.immediate(node, report);
+  };
+}

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { authorizationHeader } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { entryDigest } from '@handspike/api/report.js';
 import { versionHeader } from '@handspike/api/version.js';
 import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
@@ -16,6 +17,7 @@ import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { nodeStateStore } from '../database/stores.js';
 import { defaultDatabasePath } from './serve.js';
 
 let home = '';
@@ -188,6 +190,65 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
     expect(await running).toBe(143);
   } finally {
     // Stops the Hub and waits for it even when startup or an assertion above failed.
+    if (!stopped) {
+      mock.signals.raise('SIGTERM');
+      await running;
+    }
+  }
+});
+
+test('serve records an Agent’s report in its database', async () => {
+  const database = join(home, 'hub.db');
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  let stopped = false;
+  try {
+    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+
+    const operator = openDatabase(database);
+    const nodeA = nodeIdentitySchema.parse('node-a');
+    try {
+      const { agentCredential } = nodeCredentials(operator).pair(nodeA, new Date().toISOString());
+      const entry = {
+        kind: 'observed',
+        occurredAt: new Date().toISOString(),
+        payload: { provider: 'git', status: 'absent' },
+        sequence: 1,
+      } as const;
+      const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
+        body: JSON.stringify({
+          completedAttempts: [],
+          entries: [{ ...entry, digest: entryDigest(undefined, entry) }],
+          formulas: [],
+          instance: '1c4e8d63-7b4f-4d2f-8e66-3a1a7b2c9d5e',
+          intervalSeconds: 900,
+          log: {
+            createdAt: entry.occurredAt,
+            identity: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
+            origin: { kind: 'first-start' },
+          },
+          versions: { agent: Package.version },
+        }),
+        headers: {
+          Authorization: authorizationHeader(agentCredential),
+          'Content-Type': 'application/json',
+          [versionHeader]: `agent/${Package.version}`,
+        },
+        method: 'POST',
+      });
+      expect(response.status).toBe(200);
+      expect(nodeStateStore(operator).get(nodeA)?.state).toEqual({ git: entry.payload });
+    } finally {
+      operator.close();
+    }
+    mock.signals.raise('SIGTERM');
+    stopped = true;
+    expect(await running).toBe(143);
+  } finally {
     if (!stopped) {
       mock.signals.raise('SIGTERM');
       await running;
