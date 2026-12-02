@@ -131,6 +131,13 @@ test('a redirect is no answer, and is not followed', async () => {
   expect(elsewhere.seen).toEqual([]);
 });
 
+test('an answer larger than the bound is no answer, and is not read whole', async () => {
+  const { target } = agent(() =>
+    Response.json({ code: 'too_many_runs', padding: 'x'.repeat(1024 * 1024) }, { status: 503 }),
+  );
+  expect(await pushToAgent(target, push)).toMatchObject({ kind: 'no-answer' });
+});
+
 test('a push to an Agent that takes no connection never reached it', async () => {
   const { target } = answering(202, {});
   await servers[0]?.stop(true);

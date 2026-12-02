@@ -100,6 +100,34 @@ type Exchange =
   | { readonly kind: 'answer'; readonly status: number; readonly body: unknown }
   | Unanswered;
 
+// The most bytes of an answer the Hub reads. Every answer the run call and the withdrawal give is
+// a small JSON object; a larger one is no answer, and is not read whole.
+const maxAnswerBytes = 64 * 1024;
+
+// The body as text, read up to `limit` bytes, or undefined when it is longer.
+async function boundedText(response: Response, limit: number): Promise<string | undefined> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    return '';
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- a stream is read chunk by chunk.
+    const { done, value } = await reader.read();
+    if (done) {
+      return new TextDecoder().decode(Buffer.concat(chunks));
+    }
+    size += value.byteLength;
+    if (size > limit) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- it leaves the loop.
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+}
+
 // Sends one call and reads its status and JSON body, or says why it got none.
 async function exchange(
   target: AgentCallTarget,
@@ -137,7 +165,14 @@ async function exchange(
       : { kind: 'no-answer', reason: `the call to the Agent broke off: ${detail}` };
   }
   try {
-    return { body: await response.json(), kind: 'answer', status: response.status };
+    const text = await boundedText(response, maxAnswerBytes);
+    if (text === undefined) {
+      return {
+        kind: 'no-answer',
+        reason: `the Agent's answer, HTTP ${response.status}, is larger than ${maxAnswerBytes} bytes`,
+      };
+    }
+    return { body: JSON.parse(text) as unknown, kind: 'answer', status: response.status };
   } catch {
     return {
       kind: 'no-answer',

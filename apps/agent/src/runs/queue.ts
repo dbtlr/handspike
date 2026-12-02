@@ -109,13 +109,13 @@ function runEvents(log: LocalLog, run: string): ReadonlyMap<string, LogEntry> {
   return events;
 }
 
-// Whether a wait on a check-in's capture ended with the capture logged, rather than rejected.
-async function captureLogged(waiting: Promise<void>): Promise<boolean> {
+// Waits for a check-in's capture to end, logged or not: a capture that throws has logged what it
+// could, and the run still ends (ADR-0044); a move aside or a stop is told apart afterwards.
+async function captureEnded(waiting: Promise<void>): Promise<void> {
   try {
     await waiting;
-    return true;
   } catch {
-    return false;
+    // Settled either way; the caller checks for a move aside or a stop.
   }
 }
 
@@ -149,11 +149,12 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   // they were accepted in; asked for now, before that check-in's capture starts.
   const startLog = loop.log();
   const startCapture =
-    options.endAtStart.length > 0 ? captureLogged(loop.checkInLogged()) : undefined;
+    options.endAtStart.length > 0 ? captureEnded(loop.checkInLogged()) : undefined;
 
-  async function endStartRuns(captured: Promise<boolean>): Promise<void> {
+  async function endStartRuns(captured: Promise<void>): Promise<void> {
+    await captured;
     // When the log moved aside, or the Agent stops, its next start ends these runs.
-    if (!(await captured) || signal.aborted || loop.log() !== startLog) {
+    if (signal.aborted || loop.log() !== startLog) {
       return;
     }
     for (const run of options.endAtStart) {

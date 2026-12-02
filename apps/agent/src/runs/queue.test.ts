@@ -135,6 +135,8 @@ const step = (
 // `runsLoop` gives the queue its view of the loop, so a test can act between the loop and the queue.
 function start({
   endAtStart = [] as RunIdentity[],
+  // What the first capture, the one at start, does first.
+  firstCapture = undefined as (() => Promise<void>) | undefined,
   log = undefined as LocalLog | undefined,
   runsLoop = (running: CheckInLoop): RunsLoop => running,
 } = {}) {
@@ -142,7 +144,7 @@ function start({
   const steps = stepFormula(hub);
   const warnings: string[] = [];
   // What the next capture does first, once: a test sets it to make that capture wait or throw.
-  const nextCapture = { before: undefined as (() => Promise<void>) | undefined };
+  const nextCapture = { before: firstCapture };
   let captures = 0;
   let time = Date.parse('2026-12-01T00:00:00.000Z');
   const clock = () => {
@@ -534,6 +536,25 @@ test('runs held at start end once the capture of the check-in at start has logge
     'run ended',
   ]);
   expect(ended(running.log(), held)?.sequence).toBe(4);
+});
+
+test('runs held at start still end when the capture of the check-in at start throws', async () => {
+  const log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const held = newRunIdentity();
+  log.append({
+    kind: 'run',
+    occurredAt: '2026-12-01T00:00:00.000Z',
+    payload: { event: 'accepted', operations: ['test.step:a'], run: held },
+  });
+  const { loop: running, warnings } = start({
+    endAtStart: [held],
+    firstCapture: async () => {
+      throw new Error('the capture broke');
+    },
+    log,
+  });
+  await expect.poll(() => ended(running.log(), held)).toBeDefined();
+  expect(warnings.join('\n')).toContain('the capture broke');
 });
 
 test('a stop that lands as the gate opens starts nothing, so the operation is never carried out', async () => {
