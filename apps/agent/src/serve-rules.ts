@@ -12,6 +12,9 @@ import { EX_CONFIG, EX_NOPERM, FatalError } from '@loomcli/core';
  */
 export const defaultListen = '127.0.0.1:7421';
 
+/** The check-in interval when `--check-in-interval` is not given: 15 minutes (ADR-0043). */
+export const defaultCheckInSeconds = 900;
+
 /**
  * The Agent was started on a system without user IDs, where it cannot check that its state folder
  * is its own account's.

@@ -88,6 +88,9 @@ test('a bundle the Hub writes pairs an Agent that accepts the Hub, and a CLI the
     const hubSide = hubApp({
       authenticate: authenticateWith(nodeCredentials(opened)),
       readiness: () => undefined,
+      recordReport: () => {
+        throw new Error('This round trip sends no report.');
+      },
       version,
     });
     const hubAnswer = await hubSide.request('/api/v1/status', {

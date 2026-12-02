@@ -16,6 +16,8 @@ import { logIdentitySchema, newLogIdentity } from '@handspike/api/identity.js';
 import type { LogIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { JsonValue } from '@handspike/api/json.js';
+import type { LogOrigin, EntryKind } from '@handspike/api/report.js';
+import { entryDigest, entryKinds } from '@handspike/api/report.js';
 import { assertInstant, migrate, userVersion } from '@handspike/service/migrations.js';
 
 import { syncFolder } from './durable.js';
@@ -24,8 +26,10 @@ import type { AgentStatePaths } from './folder.js';
 import { latestMigration, migrations } from './migrations.js';
 
 // The Agent's local state-shift log (ADR-0003): an append-only record of every change to its
-// Node's state, which the Agent replays to the Hub when it reports. Reporting it, and pruning what
-// the Hub has recorded, are the report protocol's work; this store records and reads.
+// Node's state, which the Agent replays to the Hub when it reports (ADR-0043). Each entry carries
+// its digest, `entryDigest` of `@handspike/api/report.js`, chained from the entry before it and
+// computed in the transaction that appends it. The check-in loop (`../report/check-in.ts`) reports
+// it; this store records and reads, and moves the log aside when the Agent's log and the Hub's fork.
 //
 // The log lives in its own folder, `log/`: the database `agent.db` and SQLite's `-wal`, `-shm`, and
 // `-journal` files beside it. The folder is the unit that moves, so the database and its sidecars
@@ -44,8 +48,8 @@ import { latestMigration, migrations } from './migrations.js';
 export type LogEntryInput = {
   /** When the Agent recorded the change. */
   readonly occurredAt: string;
-  /** What kind of change it is, such as an operation's status or an observed difference. */
-  readonly kind: string;
+  /** What kind of change it is: `observed`, one provider's new capture result. */
+  readonly kind: EntryKind;
   readonly payload: JsonValue;
 };
 
@@ -53,33 +57,15 @@ export type LogEntryInput = {
 export type LogEntry = LogEntryInput & {
   /** The entry's number in its log: a safe integer from 1, never handed out twice. */
   readonly sequence: number;
+  /** `entryDigest` over the digest of the entry before it, or nothing for the first, and the entry. */
+  readonly digest: string;
 };
 
 /**
  * Why the log was created from scratch, recorded once with the log identity. The Agent reports it
- * with the identity, so the Hub can record the gap in the Node's history (ADR-0040).
+ * with the identity, so the Hub can record the gap in the Node's history (ADR-0043).
  */
-export type LogOrigin =
-  | { readonly kind: 'first-start' }
-  | {
-      /** A later version of the Agent had migrated the log past what this one knows. */
-      readonly kind: 'moved-aside-newer';
-      /** The folder under `moved-aside/` the old log went to. */
-      readonly movedAside: string;
-      /** The old log's `user_version`. */
-      readonly found: number;
-    }
-  | {
-      /** The log is not a database, is corrupt, or holds no log identity. */
-      readonly kind: 'moved-aside-unreadable';
-      readonly movedAside: string;
-      /**
-       * Why: SQLite's primary result code, `SQLITE_NOTADB` or `SQLITE_CORRUPT`, or `no-log-identity`
-       * for a log with no identity row. Bun gives only the primary code, never an extended one such
-       * as `SQLITE_CORRUPT_INDEX`.
-       */
-      readonly cause: string;
-    };
+export type { LogOrigin } from '@handspike/api/report.js';
 
 /** The identity of the open log and how it came to be. */
 export type LogIdentityRecord = {
@@ -94,7 +80,8 @@ export type LocalLog = {
   /** The log's identity and origin, fixed for the life of the log. */
   readonly identity: LogIdentityRecord;
   /**
-   * Appends an entry under the next sequence and returns it once its commit has reached the disk.
+   * Appends an entry under the next sequence, with its digest chained from the entry before it, and
+   * returns it once its commit has reached the disk.
    * Throws `RangeError` for a time not in `toISOString` form, and `TypeError` for a payload JSON
    * cannot carry exactly, writing nothing for either. Corruption found here marks the log corrupt
    * (see `isCorruption`) and throws.
@@ -106,6 +93,16 @@ export type LocalLog = {
    * throws.
    */
   readonly readSince: (sequence: number, limit: number) => readonly LogEntry[];
+  /** The entry at `sequence`, or `undefined` when the log holds none there. */
+  readonly entryAt: (sequence: number) => LogEntry | undefined;
+  /** The sequence of the last entry, or 0 for a log that holds none. */
+  readonly lastSequence: () => number;
+  /**
+   * The newest `observed` entry of each provider the log has observed, by the provider its payload
+   * names, which capture compares a new result with. It is read from the database once, when the
+   * log opens, and kept up to date by `append`, so its cost does not grow with the log.
+   */
+  readonly latestObserved: () => ReadonlyMap<string, LogEntry>;
   /**
    * Why the log cannot serve, in one sentence, or `undefined` when it is open and not marked
    * corrupt. It is at the latest migration from the open on. Health answers 503 with the sentence.
@@ -224,6 +221,9 @@ function readOrigin(row: IdentityRow): LogOrigin {
   if (row.origin === 'moved-aside-unreadable' && row.moved_aside !== null && row.cause !== null) {
     return { cause: row.cause, kind: 'moved-aside-unreadable', movedAside: row.moved_aside };
   }
+  if (row.origin === 'moved-aside-conflict' && row.moved_aside !== null) {
+    return { kind: 'moved-aside-conflict', movedAside: row.moved_aside };
+  }
   throw new TypeError(
     `The log identity's origin ${JSON.stringify(row.origin)} is not one this Agent knows.`,
   );
@@ -248,7 +248,8 @@ function readIdentity(database: Database): LogIdentityRecord {
 /** Why a log is to be moved aside: a `LogOrigin` before the folder it moves to is named. */
 type MoveReason =
   | { readonly kind: 'moved-aside-newer'; readonly found: number }
-  | { readonly kind: 'moved-aside-unreadable'; readonly cause: string };
+  | { readonly kind: 'moved-aside-unreadable'; readonly cause: string }
+  | { readonly kind: 'moved-aside-conflict' };
 
 /** What `inspect` found in `log/`. */
 type Inspection =
@@ -335,6 +336,7 @@ function inspect(paths: AgentStatePaths): Inspection {
     useLogSettings(database);
     const identity = readIdentity(database);
     migrate(database, migrations);
+    fillDigests(database);
     return { database, identity, kind: 'keep' };
   } catch (error) {
     database?.close();
@@ -465,40 +467,81 @@ function openedLog(
     throw error;
   };
 
-  const insert = database.query<{ sequence: number }, [string, string, string]>(
-    'INSERT INTO log_entry (sequence, occurred_at, kind, payload) VALUES ((SELECT COALESCE(MAX(sequence), 0) + 1 FROM log_entry), ?, ?, ?) RETURNING sequence',
+  const last = database.query<{ sequence: number; digest: string }, []>(
+    'SELECT sequence, digest FROM log_entry ORDER BY sequence DESC LIMIT 1',
   );
-  const select = database.query<
-    { sequence: number; occurred_at: string; kind: string; payload: string },
-    [number, number]
-  >(
-    'SELECT sequence, occurred_at, kind, payload FROM log_entry WHERE sequence > ? ORDER BY sequence LIMIT ?',
+  const insert = database.query<never, [number, string, string, string, string]>(
+    'INSERT INTO log_entry (sequence, occurred_at, kind, payload, digest) VALUES (?, ?, ?, ?, ?)',
+  );
+  const select = database.query<EntryRow, [number, number]>(
+    `SELECT ${entryColumns} FROM log_entry WHERE sequence > ? ORDER BY sequence LIMIT ?`,
+  );
+  const selectAt = database.query<EntryRow, [number]>(
+    `SELECT ${entryColumns} FROM log_entry WHERE sequence = ?`,
+  );
+  // The newest entry per provider: `MAX` in an aggregate makes SQLite take the other columns from
+  // the row that holds the maximum.
+  const selectObserved = database.query<EntryRow & { provider: string }, []>(
+    `SELECT ${entryColumns}, json_extract(payload, '$.provider') AS provider, MAX(sequence) FROM log_entry WHERE kind = 'observed' AND json_type(payload, '$.provider') = 'text' GROUP BY provider`,
+  );
+  const statements = [last, insert, select, selectAt, selectObserved];
+
+  // Reads the next sequence and the digest before it, and inserts, in one write transaction.
+  const appendOne = database.transaction((input: LogEntryInput, payload: string): LogEntry => {
+    const before = last.get();
+    const sequence = (before?.sequence ?? 0) + 1;
+    const digest = entryDigest(before?.digest, { ...input, sequence });
+    insert.run(sequence, input.occurredAt, input.kind, payload, digest);
+    return { ...input, digest, sequence };
+  });
+
+  // Runs a read, marking the log corrupt when it finds corruption.
+  const reading = <T>(read: () => T): T => {
+    try {
+      return read();
+    } catch (error) {
+      return fail(error);
+    }
+  };
+
+  // The log is the only writer under the state folder's lock, so the map read here stays the
+  // database's answer once `append` keeps it up to date.
+  const latest = new Map(
+    reading(() => selectObserved.all()).map((row) => [row.provider, readEntry(row)]),
   );
 
   return {
     append: (input) => {
       assertInstant('occurredAt', input.occurredAt);
       const payload = canonicalJson(input.payload, 'payload');
-      let row: { sequence: number } | null;
+      let appended: LogEntry;
       try {
-        row = insert.get(input.occurredAt, input.kind, payload);
+        appended = appendOne.immediate(input, payload);
       } catch (error) {
         return fail(error);
       }
-      if (row === null) {
-        throw new Error('The state-shift log gave no sequence for an appended entry.');
+      const provider = observedProvider(appended);
+      if (provider !== undefined) {
+        latest.set(provider, appended);
       }
-      return { ...input, sequence: row.sequence };
+      return appended;
     },
     close: () => {
       if (!closed) {
         closed = true;
-        insert.finalize();
-        select.finalize();
+        for (const statement of statements) {
+          statement.finalize();
+        }
         database.close();
       }
     },
+    entryAt: (sequence) => {
+      const row = reading(() => selectAt.get(sequence));
+      return row === null ? undefined : readEntry(row);
+    },
     identity,
+    lastSequence: () => reading(() => last.get())?.sequence ?? 0,
+    latestObserved: () => new Map(latest),
     readSince: (sequence, limit) => {
       if (!Number.isSafeInteger(sequence) || sequence < 0) {
         throw new RangeError(`sequence must be a safe integer from 0, not ${sequence}.`);
@@ -506,16 +549,7 @@ function openedLog(
       if (!Number.isSafeInteger(limit) || limit < 1) {
         throw new RangeError(`limit must be a safe integer from 1, not ${limit}.`);
       }
-      try {
-        return select.all(sequence, limit).map((row) => ({
-          kind: row.kind,
-          occurredAt: row.occurred_at,
-          payload: readJson(row.payload),
-          sequence: row.sequence,
-        }));
-      } catch (error) {
-        return fail(error);
-      }
+      return reading(() => select.all(sequence, limit)).map(readEntry);
     },
     readiness: () => {
       if (closed) {
@@ -528,6 +562,83 @@ function openedLog(
         : `The state-shift log is damaged (${corruption}); the Agent moves it aside at its next start.`;
     },
   };
+}
+
+// The provider an `observed` entry's payload names, as `selectObserved` reads it: a string
+// `provider` field of an object payload. Any other entry names none.
+function observedProvider({ kind, payload }: LogEntry): string | undefined {
+  if (kind !== 'observed' || typeof payload !== 'object' || payload === null) {
+    return undefined;
+  }
+  if (Array.isArray(payload) || !('provider' in payload)) {
+    return undefined;
+  }
+  return typeof payload.provider === 'string' ? payload.provider : undefined;
+}
+
+type EntryRow = {
+  sequence: number;
+  occurred_at: string;
+  kind: string;
+  payload: string;
+  digest: string;
+};
+
+const entryColumns = 'sequence, occurred_at, kind, payload, digest';
+
+// An entry as the log holds it. The log holds only kinds this version writes, since a later
+// version's log is moved aside before it is read; any other kind throws.
+function readEntry(row: EntryRow): LogEntry {
+  return {
+    digest: row.digest,
+    kind: readKind(row.kind),
+    occurredAt: row.occurred_at,
+    payload: readJson(row.payload),
+    sequence: row.sequence,
+  };
+}
+
+function readKind(kind: string): EntryKind {
+  const known = entryKinds.find((each) => each === kind);
+  if (known === undefined) {
+    throw new TypeError(
+      `The log entry's kind ${JSON.stringify(kind)} is not one this Agent knows.`,
+    );
+  }
+  return known;
+}
+
+// Gives every entry written before the log had digests (migration 2) its digest, in sequence
+// order, chained from the entry before it, in one write transaction. A log this version wrote has
+// none to fill, and the query finds that at once.
+function fillDigests(database: Database): void {
+  const missing = database
+    .query<EntryRow, []>(
+      `SELECT ${entryColumns} FROM log_entry WHERE digest IS NULL ORDER BY sequence`,
+    )
+    .all();
+  if (missing.length === 0) {
+    return;
+  }
+  const previous = database.query<{ digest: string | null }, [number]>(
+    'SELECT digest FROM log_entry WHERE sequence = ?',
+  );
+  const update = database.query('UPDATE log_entry SET digest = ? WHERE sequence = ?');
+  database
+    .transaction(() => {
+      let before = previous.get((missing[0]?.sequence ?? 1) - 1)?.digest ?? undefined;
+      for (const row of missing) {
+        const digest = entryDigest(before, {
+          kind: readKind(row.kind),
+          occurredAt: row.occurred_at,
+          payload: readJson(row.payload),
+          sequence: row.sequence,
+        });
+        update.run(digest, row.sequence);
+        before = digest;
+      }
+    })
+    .immediate();
 }
 
 // Reads a payload the log wrote, which is JSON it checked, so the result is a `JsonValue`.
@@ -578,10 +689,11 @@ const replacementsAllowed = 1;
  *   `sqlite_schema` before its row is read, so a missing table never throws. A log this Agent
  *   builds gets its identity in the transaction that applies its first migration, so a log without
  *   one, such as an empty or missing `agent.db` in `log/`, was never finished.
- * - Otherwise run `PRAGMA quick_check`, read the identity row, and migrate. A `quick_check` that
+ * - Otherwise run `PRAGMA quick_check`, read the identity row, migrate, and give every entry
+ *   written before the log had digests its digest, in sequence order. A `quick_check` that
  *   answers anything but `ok` moves the log aside with cause `SQLITE_CORRUPT`. Reading the identity
  *   alone misses damage in the entries' pages, which `quick_check` finds; its cost grows with the
- *   log, which the report protocol keeps short by pruning what the Hub has recorded.
+ *   log, which keeps every entry (ADR-0043).
  *
  * An error `isCorruption` accepts, at any point from opening `log/agent.db` until this function
  * returns, moves the log aside with origin `moved-aside-unreadable`, its `cause` the error's code.
@@ -614,8 +726,32 @@ const replacementsAllowed = 1;
  * finds the same damage when the marker could not be written.
  */
 export function openLocalLog({ now, paths, platform }: OpenLocalLogOptions): LocalLog {
+  return openUnder({ now, paths, platform }, undefined);
+}
+
+/**
+ * Closes `log`, moves it aside because the Agent's log and the Hub's have forked (ADR-0043), and
+ * opens a new log with a new log identity and origin `moved-aside-conflict`, naming the folder under
+ * `moved-aside/` the old log went to. The move is `openLocalLog`'s, crash-safe in the same steps;
+ * a crash in the middle leaves either the old log in place, which the next conflict moves, or the
+ * new one. Nothing in the old log is changed or deleted.
+ */
+export function moveAsideForConflict(log: LocalLog, options: OpenLocalLogOptions): LocalLog {
+  assertInstant('now', options.now);
+  log.close();
+  return openUnder(options, { kind: 'moved-aside-conflict' });
+}
+
+// `openLocalLog`, moving the live log aside first for `reason` when one is given.
+function openUnder(
+  { now, paths, platform }: OpenLocalLogOptions,
+  reason: MoveReason | undefined,
+): LocalLog {
   assertInstant('now', now);
   recover(paths, platform);
+  if (reason !== undefined && occupied(paths.logFolder)) {
+    replaceLog(paths, now, reason, platform);
+  }
   for (let replaced = 0; ; replaced += 1) {
     const found = inspect(paths);
     if (found.kind === 'keep') {

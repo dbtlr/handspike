@@ -98,6 +98,89 @@ export const migrations: readonly Migration[] = [
       END;
     `,
   },
+  {
+    name: 'Entry digests and the conflict origin',
+    number: 2,
+    // ADR-0043. `log_identity` takes a fourth origin, `moved-aside-conflict`: the Agent's log and
+    // the Hub's had forked, and the old log went to the folder `moved_aside` names. SQLite cannot
+    // change a CHECK, so the table is rebuilt with its row and its triggers as they were. The
+    // implicit delete of DROP TABLE fires no trigger.
+    //
+    // Every entry carries `digest`, the SHA-256 of `entryDigest` in `@handspike/api/report.js`,
+    // chained from the entry before it, in lower-case hex. SQLite cannot compute it, so the column
+    // admits NULL for the entries written before this migration, which the Agent fills in sequence
+    // order when it opens the log, before it appends or reads. A trigger refuses an insert without a
+    // digest, and the update trigger now lets one change through: setting a NULL digest, and
+    // nothing else, on an entry whose predecessor already has one. Every other update and every
+    // delete is refused as before.
+    sql: `
+      CREATE TABLE log_identity_next (
+        singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+        identity TEXT NOT NULL CHECK (length(identity) = 36 AND identity GLOB '${uuidGlob}'),
+        ${instant('created_at')},
+        origin TEXT NOT NULL CHECK (origin IN ('first-start', 'moved-aside-newer', 'moved-aside-unreadable', 'moved-aside-conflict')),
+        moved_aside TEXT CHECK (moved_aside IS NULL OR length(moved_aside) > 0),
+        found INTEGER CHECK (found IS NULL OR found >= 1),
+        cause TEXT CHECK (cause IS NULL OR length(cause) > 0),
+        CHECK (CASE origin
+          WHEN 'first-start' THEN moved_aside IS NULL AND found IS NULL AND cause IS NULL
+          WHEN 'moved-aside-newer' THEN moved_aside IS NOT NULL AND found IS NOT NULL AND cause IS NULL
+          WHEN 'moved-aside-unreadable' THEN moved_aside IS NOT NULL AND found IS NULL AND cause IS NOT NULL
+          WHEN 'moved-aside-conflict' THEN moved_aside IS NOT NULL AND found IS NULL AND cause IS NULL
+          ELSE 0
+        END)
+      ) STRICT, WITHOUT ROWID;
+
+      INSERT INTO log_identity_next (singleton, identity, created_at, origin, moved_aside, found, cause)
+        SELECT singleton, identity, created_at, origin, moved_aside, found, cause FROM log_identity;
+
+      DROP TABLE log_identity;
+
+      ALTER TABLE log_identity_next RENAME TO log_identity;
+
+      CREATE TRIGGER log_identity_refuses_a_second_row BEFORE INSERT ON log_identity
+      WHEN EXISTS (SELECT 1 FROM log_identity)
+      BEGIN
+        SELECT RAISE(ABORT, 'a log has one identity');
+      END;
+
+      CREATE TRIGGER log_identity_refuses_update BEFORE UPDATE ON log_identity
+      BEGIN
+        SELECT RAISE(ABORT, 'a log identity never changes');
+      END;
+
+      CREATE TRIGGER log_identity_refuses_delete BEFORE DELETE ON log_identity
+      BEGIN
+        SELECT RAISE(ABORT, 'a log identity never changes');
+      END;
+
+      ALTER TABLE log_entry ADD COLUMN digest TEXT
+        CHECK (digest IS NULL OR (length(digest) = 64 AND digest GLOB '${hex(64)}'));
+
+      CREATE TRIGGER log_entry_carries_a_digest BEFORE INSERT ON log_entry
+      WHEN NEW.digest IS NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'every entry carries its digest');
+      END;
+
+      DROP TRIGGER log_entry_refuses_update;
+
+      CREATE TRIGGER log_entry_refuses_update BEFORE UPDATE ON log_entry
+      WHEN NOT (
+        OLD.digest IS NULL
+        AND NEW.digest IS NOT NULL
+        AND NEW.sequence IS OLD.sequence
+        AND NEW.occurred_at IS OLD.occurred_at
+        AND NEW.kind IS OLD.kind
+        AND NEW.payload IS OLD.payload
+        AND (OLD.sequence = (SELECT MIN(sequence) FROM log_entry)
+          OR (SELECT digest FROM log_entry WHERE sequence = OLD.sequence - 1) IS NOT NULL)
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'the state-shift log is append-only');
+      END;
+    `,
+  },
 ];
 
 /** The number of the newest migration this Agent knows. */

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 
 import { attemptIdentitySchema } from '@handspike/api/identity.js';
 import type { AttemptIdentity } from '@handspike/api/identity.js';
+import { completedAttemptsKept } from '@handspike/api/report.js';
 import { isSemanticVersion, semanticVersionSchema } from '@handspike/api/version.js';
 import type { Host } from '@loomcli/core';
 import { z } from 'zod';
@@ -48,7 +49,7 @@ import type { AgentStatePaths } from './folder.js';
 // Every write goes through `writeFileDurably`, under the state folder's lock.
 
 /** How many completed attempts the record keeps, and every report names. */
-export const completedAttemptsKept = 8;
+export { completedAttemptsKept } from '@handspike/api/report.js';
 
 /** The attempt the Agent is to complete. */
 export const expectedAttemptSchema = z.object({

@@ -10,6 +10,7 @@ import Package from '../../package.json' with { type: 'json' };
 import type { serveCommand } from '../commands/serve.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
+import { reportRecorder } from '../database/reports.js';
 import { hubApp } from '../http/app.js';
 
 /** The address the Hub listens on when neither `--listen` nor `HANDSPIKE_HUB_LISTEN` is given. */
@@ -66,6 +67,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const app = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
+      recordReport: reportRecorder(database, () => new Date().toISOString()),
       version: Package.version,
     });
     const server = Bun.serve({ fetch: app.fetch, hostname, port });

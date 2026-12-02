@@ -787,6 +787,7 @@ test('a git path under a secret-like key name, captured redacted, matches its ~/
     }),
     workspaceRoot: '~/workspaces',
     files: [],
+    signal: new AbortController().signal,
     memo: (_key, read) => read(),
   });
   const observations = new Map(outcomes.map((o) => [o.provider, o]));

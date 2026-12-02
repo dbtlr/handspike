@@ -113,6 +113,10 @@ _Avoid_: Foreign, unknown
 **Drift**:
 A difference between a Node's observed state and its desired state.
 
+**Silent**:
+Said of a Node whose Agent has not reported for three of its check-in intervals. Whether the Hub can reach the Node is a separate question.
+_Avoid_: Offline, down, dead
+
 **Behind**:
 Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
 
@@ -123,6 +127,10 @@ _Avoid_: Event log, journal
 **Log identity**:
 The random name an Agent gives its state-shift log each time it starts one from nothing, which tells one count of the log's entries from the next.
 _Avoid_: Log ID, epoch, generation
+
+**Gap**:
+A break in a Node's history between one of its Agent's logs and the next, where the Hub cannot know what changed.
+_Avoid_: Hole, missing data
 
 **Instance identity**:
 The random name an Agent process holds from its start to its exit, which tells one start of the Agent from another.

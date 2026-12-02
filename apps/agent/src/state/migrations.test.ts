@@ -8,8 +8,8 @@ const at = '2026-11-30T00:00:00.000Z';
 const identity = '0b6f3c1e-1d2a-4c3b-9a8e-7f6d5c4b3a21';
 const insertIdentity =
   'INSERT INTO log_identity (singleton, identity, created_at, origin, moved_aside, found, cause) VALUES (?, ?, ?, ?, ?, ?, ?)';
-const insertEntry =
-  'INSERT INTO log_entry (sequence, occurred_at, kind, payload) VALUES (?, ?, ?, ?)';
+const digest = 'a'.repeat(64);
+const insertEntry = `INSERT INTO log_entry (sequence, occurred_at, kind, payload, digest) VALUES (?, ?, ?, ?, '${digest}')`;
 
 let database: Database;
 
@@ -45,6 +45,7 @@ test('the log takes one identity row, first-start with nothing else', () => {
 test.each([
   ['moved-aside-newer', 'moved', 3, null],
   ['moved-aside-unreadable', 'moved', null, 'SQLITE_CORRUPT'],
+  ['moved-aside-conflict', 'moved', null, null],
 ] as const)('the origin %s takes its own values', (origin, movedAside, found, cause) => {
   run(insertIdentity, 1, identity, at, origin, movedAside, found, cause);
   expect(database.query('SELECT origin FROM log_identity').get()).toEqual({ origin });
@@ -63,6 +64,9 @@ test.each([
   ['unreadable without a cause', [1, identity, at, 'moved-aside-unreadable', 'moved', null, null]],
   ['unreadable with found', [1, identity, at, 'moved-aside-unreadable', 'moved', 3, 'x']],
   ['an empty folder name', [1, identity, at, 'moved-aside-unreadable', '', null, 'x']],
+  ['conflict without a folder', [1, identity, at, 'moved-aside-conflict', null, null, null]],
+  ['conflict with found', [1, identity, at, 'moved-aside-conflict', 'moved', 3, null]],
+  ['conflict with a cause', [1, identity, at, 'moved-aside-conflict', 'moved', null, 'x']],
   ['found 0', [1, identity, at, 'moved-aside-newer', 'moved', 0, null]],
   ['a second singleton value', [2, identity, at, 'first-start', null, null, null]],
 ] as const)('the identity row refuses %s', (_name, values) => {
@@ -139,7 +143,13 @@ test.each([
 
 test('an entry with no sequence is refused, since SQLite hands none out', () => {
   expect(() =>
-    run('INSERT INTO log_entry (occurred_at, kind, payload) VALUES (?, ?, ?)', at, 'k', '{}'),
+    run(
+      'INSERT INTO log_entry (occurred_at, kind, payload, digest) VALUES (?, ?, ?, ?)',
+      at,
+      'k',
+      '{}',
+      digest,
+    ),
   ).toThrow();
 });
 
@@ -171,4 +181,85 @@ test('entries refuse an update and a delete', () => {
   expect(() => run('DELETE FROM log_entry WHERE sequence = 1')).toThrow(
     'the state-shift log is append-only',
   );
+});
+
+const insertBare =
+  'INSERT INTO log_entry (sequence, occurred_at, kind, payload) VALUES (?, ?, ?, ?)';
+
+test.each([
+  ['no digest', insertBare, [1, at, 'k', '{}']],
+  [
+    'an upper-case digest',
+    'INSERT INTO log_entry VALUES (?, ?, ?, ?, ?)',
+    [1, at, 'k', '{}', 'A'.repeat(64)],
+  ],
+  ['a short digest', 'INSERT INTO log_entry VALUES (?, ?, ?, ?, ?)', [1, at, 'k', '{}', 'ab']],
+] as const)('an entry with %s is refused', (_name, sql, values) => {
+  expect(() => run(sql, ...values)).toThrow();
+  expect(database.query('SELECT count(*) AS rows FROM log_entry').get()).toEqual({ rows: 0 });
+});
+
+test('an entry with a digest cannot have it changed or cleared', () => {
+  run(insertEntry, 1, at, 'k', '{}');
+  expect(() => run(`UPDATE log_entry SET digest = '${'b'.repeat(64)}'`)).toThrow(
+    'the state-shift log is append-only',
+  );
+  expect(() => run('UPDATE log_entry SET digest = NULL')).toThrow(
+    'the state-shift log is append-only',
+  );
+});
+
+// A log at migration 1 with an identity and two entries, then migrated to the latest.
+function logBeforeDigests(): Database {
+  const old = new Database(':memory:', { strict: true });
+  old.run(migrations[0]?.sql ?? '');
+  old
+    .query(insertIdentity)
+    .run(1, identity, at, 'moved-aside-unreadable', 'moved', null, 'SQLITE_CORRUPT');
+  for (const sequence of [1, 2]) {
+    old.query(insertBare).run(sequence, at, 'k', '{}');
+  }
+  for (const migration of migrations.slice(1)) {
+    old.run(migration.sql);
+  }
+  return old;
+}
+
+test('migration 2 keeps the identity row and its guards', () => {
+  const old = logBeforeDigests();
+  try {
+    expect(old.query('SELECT identity, origin, cause FROM log_identity').all()).toEqual([
+      { cause: 'SQLITE_CORRUPT', identity, origin: 'moved-aside-unreadable' },
+    ]);
+    expect(() => old.run('DELETE FROM log_identity')).toThrow('a log identity never changes');
+    expect(() => old.run("UPDATE log_identity SET origin = 'first-start'")).toThrow(
+      'a log identity never changes',
+    );
+    expect(() =>
+      old.query(insertIdentity).run(1, identity, at, 'first-start', null, null, null),
+    ).toThrow('a log has one identity');
+  } finally {
+    old.close();
+  }
+});
+
+test('entries written before migration 2 take their digests once each, in sequence order', () => {
+  const old = logBeforeDigests();
+  try {
+    const fill = (sequence: number, value: string) =>
+      old.query('UPDATE log_entry SET digest = ? WHERE sequence = ?').run(value, sequence);
+    expect(() => fill(2, 'b'.repeat(64))).toThrow('the state-shift log is append-only');
+    fill(1, 'a'.repeat(64));
+    fill(2, 'b'.repeat(64));
+    expect(() => fill(2, 'c'.repeat(64))).toThrow('the state-shift log is append-only');
+    expect(() => old.run("UPDATE log_entry SET kind = 'x', digest = digest")).toThrow(
+      'the state-shift log is append-only',
+    );
+    expect(old.query('SELECT sequence, digest FROM log_entry ORDER BY sequence').all()).toEqual([
+      { digest: 'a'.repeat(64), sequence: 1 },
+      { digest: 'b'.repeat(64), sequence: 2 },
+    ]);
+  } finally {
+    old.close();
+  }
 });

@@ -1,0 +1,648 @@
+import { newAttemptIdentity, newInstanceIdentity } from '@handspike/api/identity.js';
+import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
+import type { Report, ReportEntry } from '@handspike/api/report.js';
+import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
+import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+
+import type { AgentStatePaths } from '../state/folder.js';
+import { moveAsideForConflict, openLocalLog } from '../state/log.js';
+import type { LocalLog } from '../state/log.js';
+import { makeScratchState } from '../state/scratch-state.js';
+import { captureGraceMs, startCheckIns } from './check-in.js';
+import type { CheckInLoop, Timers } from './check-in.js';
+import type { ReportOutcome } from './hub-client.js';
+
+const platform = process.platform;
+const intervalSeconds = 300;
+const interval = intervalSeconds * 1000;
+const instance = newInstanceIdentity();
+const attempt = newAttemptIdentity();
+
+let removeScratch = (): void => {};
+let paths: AgentStatePaths;
+let loop: CheckInLoop | undefined;
+let controller: AbortController;
+
+beforeEach(() => {
+  ({ paths, remove: removeScratch } = makeScratchState(process.getuid?.() ?? 0, platform));
+  controller = new AbortController();
+});
+
+afterEach(async () => {
+  controller.abort();
+  await loop?.idle();
+  loop?.log().close();
+  loop = undefined;
+  removeScratch();
+});
+
+// Timers the test fires by hand. Each records its wait, and whether it was cancelled.
+function fakeTimers() {
+  const pending: { ms: number; run: () => void; cancelled: boolean }[] = [];
+  const timers: Timers = {
+    set: (ms, run) => {
+      const timer = { cancelled: false, ms, run };
+      pending.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+  };
+  // Fires the earliest live timer whose wait passes `matches`.
+  const fire = (matches: (ms: number) => boolean): number => {
+    const timer = pending.find((each) => !each.cancelled && matches(each.ms));
+    if (timer === undefined) {
+      throw new Error('No such timer is pending.');
+    }
+    timer.cancelled = true;
+    timer.run();
+    return timer.ms;
+  };
+  const live = () => pending.filter((each) => !each.cancelled).map((each) => each.ms);
+  return { fire, live, pending, timers };
+}
+
+// A Hub that keeps what it is sent as ADR-0043 says, unless the test scripts the next answers.
+function fakeHub() {
+  const held = new Map<string, ReportEntry[]>();
+  const reports: Report[] = [];
+  const scripted: ReportOutcome[] = [];
+  const send = async (report: Report): Promise<ReportOutcome> => {
+    reportSchema.parse(report);
+    reports.push(report);
+    const next = scripted.shift();
+    if (next !== undefined) {
+      return next;
+    }
+    const kept = held.get(report.log.identity) ?? [];
+    held.set(report.log.identity, kept);
+    for (const entry of report.entries) {
+      if (entry.sequence === kept.length + 1) {
+        kept.push(entry);
+      }
+    }
+    const last = kept.at(-1);
+    return last === undefined
+      ? { kind: 'recorded' }
+      : { kind: 'recorded', last: { digest: last.digest, sequence: last.sequence } };
+  };
+  return { held, reports, scripted, send };
+}
+
+// A capture of `count` providers, each at `version`.
+const outcomesOf = (count: number, version = 1): CaptureOutcome[] =>
+  Array.from({ length: count }, (_unused, index) => ({
+    data: { version },
+    provider: `provider-${index + 1}`,
+    status: 'captured',
+    summary: `version ${version}`,
+  }));
+
+type Send = (report: Report) => Promise<ReportOutcome>;
+
+function start({
+  outcomes = () => outcomesOf(3),
+  capture = async () => outcomes(),
+  random = () => 0.75,
+  wrap = (send) => send,
+  moveAside = (old, now) => moveAsideForConflict(old, { now, paths, platform }),
+}: {
+  readonly moveAside?: (old: LocalLog, now: string) => LocalLog;
+  readonly outcomes?: () => CaptureOutcome[];
+  readonly capture?: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
+  readonly random?: () => number;
+  readonly wrap?: (send: Send) => Send;
+} = {}) {
+  const hub = fakeHub();
+  const clock = fakeTimers();
+  const warnings: string[] = [];
+  let captures = 0;
+  let time = Date.parse('2026-12-01T00:00:00.000Z');
+  loop = startCheckIns({
+    capture: async (signal) => {
+      captures += 1;
+      return capture(signal);
+    },
+    captureBoundMs,
+    clock: () => {
+      time += 1000;
+      return new Date(time);
+    },
+    completedAttempts: () => [attempt],
+    facts: {
+      formulas: [{ name: 'brew-formula', version: 1 }],
+      instance,
+      versions: { agent: '0.4.0' },
+    },
+    intervalSeconds,
+    log: openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
+    moveAside,
+    random,
+    send: wrap(hub.send),
+    signal: controller.signal,
+    timers: clock.timers,
+    warn: (message) => warnings.push(message),
+  });
+  return { captures: () => captures, clock, hub, loop, warnings };
+}
+
+// The check-in timer waits the interval give or take a tenth; a retry waits a whole number of
+// seconds no longer than the interval. The default random of 0.75 puts check-ins at 1.05 intervals.
+const isCheckIn = (ms: number): boolean => ms === interval * 1.05;
+const isRetry = (ms: number): boolean => !isCheckIn(ms) && ms !== captureBoundMs;
+
+// The bound on a capture in these tests, and the timers that pass it and the grace after it.
+const captureBoundMs = 100_000;
+const isCaptureBound = (ms: number): boolean => ms === captureBoundMs;
+const isCaptureGrace = (ms: number): boolean => ms === captureGraceMs;
+
+test('the first report after start names no after and carries no entries, then the entries follow', async () => {
+  const { captures, hub, loop: running } = start();
+  await running.idle();
+  expect(captures()).toBe(1);
+  const [first, second] = hub.reports;
+  expect(first).toMatchObject({ completedAttempts: [attempt], entries: [], intervalSeconds });
+  expect(first?.after).toBeUndefined();
+  expect(first?.log).toEqual({
+    createdAt: '2026-12-01T00:00:00.000Z',
+    identity: running.log().identity.identity,
+    origin: { kind: 'first-start' },
+  });
+  expect(first).toMatchObject({
+    formulas: [{ name: 'brew-formula', version: 1 }],
+    instance,
+    versions: { agent: '0.4.0' },
+  });
+  expect(second?.after).toBeUndefined();
+  expect(second?.entries.map((entry) => entry.sequence)).toEqual([1, 2, 3]);
+  expect(hub.reports).toHaveLength(2);
+});
+
+test('a scheduled check-in captures, logs what changed, and sends only what follows the Hub', async () => {
+  let version = 1;
+  const { clock, hub, loop: running } = start({ outcomes: () => outcomesOf(3, version) });
+  await running.idle();
+  version = 2;
+  clock.fire(isCheckIn);
+  await running.idle();
+  const last = hub.reports.at(-1);
+  expect(last?.after?.sequence).toBe(3);
+  expect(last?.entries.map((entry) => entry.sequence)).toEqual([4, 5, 6]);
+  clock.fire(isCheckIn);
+  await running.idle();
+  expect(hub.reports.at(-1)?.entries).toEqual([]);
+  expect(hub.reports.at(-1)?.after?.sequence).toBe(6);
+});
+
+test('after failed reports, the Agent replays every entry in order, at most 32 to a report', async () => {
+  let version = 1;
+  const {
+    clock,
+    hub,
+    loop: running,
+    warnings,
+  } = start({
+    outcomes: () => outcomesOf(30, version),
+  });
+  hub.scripted.push(
+    { kind: 'no-answer', reason: 'the Hub answered HTTP 503' },
+    { kind: 'no-answer', reason: 'the Hub answered HTTP 503' },
+  );
+  await running.idle();
+  // The check-in's report got no answer; a scheduled check-in during the backoff captures only.
+  version = 2;
+  clock.fire(isCheckIn);
+  await running.idle();
+  clock.fire(isRetry);
+  await running.idle();
+  expect(warnings.filter((each) => each.includes('HTTP 503'))).toHaveLength(2);
+  expect(running.log().lastSequence()).toBe(60);
+  // The next retry is answered: an empty report first, then the whole log in batches.
+  const before = hub.reports.length;
+  clock.fire(isRetry);
+  await running.idle();
+  const replay = hub.reports.slice(before);
+  expect(replay[0]?.after).toBeUndefined();
+  expect(replay[0]?.entries).toEqual([]);
+  expect(replay.map((report) => report.entries.length)).toEqual([0, 32, 28]);
+  expect(replay.flatMap((report) => report.entries).map((entry) => entry.sequence)).toEqual(
+    Array.from({ length: 60 }, (_unused, index) => index + 1),
+  );
+  expect(hub.held.get(running.log().identity.identity)).toEqual(running.log().readSince(0, 100));
+  expect(replay.every((report) => report.entries.length <= maxEntriesPerReport)).toBe(true);
+});
+
+test.each([
+  ['names a digest that differs', { digest: 'f'.repeat(64), sequence: 2 }],
+  ['names a sequence beyond the local log', { digest: 'f'.repeat(64), sequence: 4 }],
+] as const)(
+  'an answer that %s moves the log aside as a conflict, captures, and reports the new log',
+  async (_name, last) => {
+    const { captures, hub, loop: running, warnings } = start();
+    const old = running.log().identity.identity;
+    hub.scripted.push({ kind: 'recorded' }, { kind: 'recorded', last });
+    await running.idle();
+    const fresh = running.log().identity;
+    expect(fresh.identity).not.toBe(old);
+    expect(fresh.origin).toEqual({ kind: 'moved-aside-conflict', movedAside: expect.any(String) });
+    expect(captures()).toBe(2);
+    expect(running.log().lastSequence()).toBe(3);
+    const report = hub.reports.at(-1);
+    expect(report?.log.identity).toBe(fresh.identity);
+    expect(report?.log.origin.kind).toBe('moved-aside-conflict');
+    expect(report?.entries.map((entry) => entry.sequence)).toEqual([1, 2, 3]);
+    expect(hub.held.get(fresh.identity)).toHaveLength(3);
+    // The warning names both logs, so the Agent's output alone says which log is current.
+    expect(warnings).toEqual([
+      `The Hub's log of this Node and the Agent's have forked, so the Agent moved log ${old} aside and started log ${fresh.identity}.`,
+    ]);
+  },
+);
+
+test('a 409 conflict moves the log aside, captures, and reports the new log', async () => {
+  const { captures, hub, loop: running } = start();
+  const old = running.log().identity.identity;
+  hub.scripted.push({ kind: 'recorded' }, { kind: 'conflict' });
+  await running.idle();
+  expect(running.log().identity.identity).not.toBe(old);
+  expect(running.log().identity.origin.kind).toBe('moved-aside-conflict');
+  expect(captures()).toBe(2);
+  expect(hub.reports.at(-1)?.log.identity).toBe(running.log().identity.identity);
+  expect(hub.held.get(running.log().identity.identity)).toHaveLength(3);
+});
+
+test('an answer naming the Agent own last entry is no conflict', async () => {
+  const { hub, loop: running } = start();
+  await running.idle();
+  const identity = running.log().identity.identity;
+  const entry = running.log().entryAt(3);
+  hub.scripted.push({ kind: 'recorded', last: { digest: entry?.digest ?? '', sequence: 3 } });
+  running.reportNow();
+  await running.idle();
+  expect(running.log().identity.identity).toBe(identity);
+});
+
+test('a second conflict in one go is taken as no answer, so the Agent does not churn logs', async () => {
+  const { hub, loop: running, warnings } = start();
+  hub.scripted.push({ kind: 'recorded' }, { kind: 'conflict' }, { kind: 'conflict' });
+  await running.idle();
+  expect(running.log().identity.origin.kind).toBe('moved-aside-conflict');
+  expect(warnings.at(-1)).toMatch(/no answer/u);
+});
+
+test('a move aside that fails ends the loop with its error, and nothing more starts', async () => {
+  const {
+    captures,
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    moveAside: (old) => {
+      old.close();
+      throw new Error('disk full');
+    },
+  });
+  hub.scripted.push({ kind: 'recorded' }, { kind: 'conflict' });
+  const failure = await running.failure;
+  expect(failure.message).toMatch(/could not move log .* aside .*disk full/u);
+  await running.idle();
+  expect(clock.live()).toEqual([]);
+  const sent = hub.reports.length;
+  running.reportNow();
+  for (const timer of clock.pending) {
+    timer.run();
+  }
+  await running.idle();
+  expect(hub.reports).toHaveLength(sent);
+  expect(captures()).toBe(1);
+});
+
+test('after a report that got no answer, the next report names no after and carries no entries', async () => {
+  let version = 1;
+  const { clock, hub, loop: running } = start({ outcomes: () => outcomesOf(3, version) });
+  await running.idle();
+  version = 2;
+  hub.scripted.push({ kind: 'no-answer', reason: 'the Hub answered HTTP 503' });
+  clock.fire(isCheckIn);
+  await running.idle();
+  expect(hub.reports.at(-1)?.after?.sequence).toBe(3);
+  const before = hub.reports.length;
+  clock.fire(isRetry);
+  await running.idle();
+  const [probe, replay] = hub.reports.slice(before);
+  expect(probe?.after).toBeUndefined();
+  expect(probe?.entries).toEqual([]);
+  expect(replay?.after?.sequence).toBe(3);
+  expect(replay?.entries.map((entry) => entry.sequence)).toEqual([4, 5, 6]);
+});
+
+test('a prompt report the Hub answers while a retry waits cancels that retry', async () => {
+  const { clock, hub, loop: running } = start();
+  hub.scripted.push({ kind: 'no-answer', reason: 'the Hub answered HTTP 503' });
+  await running.idle();
+  expect(clock.live().filter(isRetry)).toEqual([30_000]);
+  running.reportNow();
+  await running.idle();
+  expect(hub.held.get(running.log().identity.identity)).toHaveLength(3);
+  expect(clock.live().filter(isRetry)).toEqual([]);
+});
+
+test('an answer that holds none of the entries sent is no answer, and the Agent waits to retry', async () => {
+  let sends = 0;
+  const {
+    clock,
+    hub,
+    loop: running,
+    warnings,
+  } = start({
+    wrap: (send) => async (report) => {
+      sends += 1;
+      if (sends > 10) {
+        // A loop that resends without waiting would never end; stop it here so the test fails.
+        controller.abort();
+      }
+      // The Hub answers every report, but records none of its entries.
+      if (report.entries.length === 0) {
+        return send(report);
+      }
+      return report.after === undefined
+        ? { kind: 'recorded' }
+        : { kind: 'recorded', last: report.after };
+    },
+  });
+  await running.idle();
+  expect(sends).toBe(2);
+  expect(hub.reports).toHaveLength(1);
+  expect(warnings.at(-1)).toMatch(/recorded none of the entries sent/u);
+  expect(clock.live().filter(isRetry)).toEqual([30_000]);
+});
+
+test('the retry after no answer waits 30 s, doubling each time, up to the interval', async () => {
+  const { clock, hub, loop: running } = start();
+  for (let count = 0; count < 8; count += 1) {
+    hub.scripted.push({ kind: 'no-answer', reason: 'the Agent could not reach the Hub' });
+  }
+  await running.idle();
+  const waits: number[] = [];
+  for (let count = 0; count < 6; count += 1) {
+    waits.push(clock.fire(isRetry));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each retry follows the last.
+    await running.idle();
+  }
+  expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 300_000, 300_000]);
+});
+
+test('the backoff keeps doubling while each probe is answered and each report of entries is not', async () => {
+  const { clock, hub, loop: running } = start();
+  for (let count = 0; count < 6; count += 1) {
+    hub.scripted.push(
+      { kind: 'recorded' },
+      { kind: 'no-answer', reason: 'the Hub answered HTTP 413' },
+    );
+  }
+  await running.idle();
+  const waits: number[] = [];
+  for (let count = 0; count < 5; count += 1) {
+    waits.push(clock.fire(isRetry));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each retry follows the last.
+    await running.idle();
+  }
+  expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 300_000]);
+});
+
+test('an answer resets the backoff to 30 s', async () => {
+  const { clock, hub, loop: running } = start();
+  hub.scripted.push({ kind: 'no-answer', reason: 'x' }, { kind: 'no-answer', reason: 'x' });
+  await running.idle();
+  expect(clock.fire(isRetry)).toBe(30_000);
+  await running.idle();
+  expect(clock.fire(isRetry)).toBe(60_000);
+  await running.idle();
+  hub.scripted.push({ kind: 'no-answer', reason: 'x' });
+  running.reportNow();
+  await running.idle();
+  expect(clock.live().filter(isRetry)).toEqual([30_000]);
+});
+
+test.each([
+  [0, interval * 0.9],
+  [0.5, interval],
+  [0.999_999, interval * 1.099_999_8],
+])(
+  'with random %d each wait between check-ins is the interval varied by up to a tenth',
+  async (value, wait) => {
+    const { clock, loop: running } = start({ random: () => value });
+    await running.idle();
+    const [scheduled] = clock.live();
+    expect(scheduled).toBeCloseTo(wait, 0);
+    expect(scheduled).toBeGreaterThanOrEqual(interval * 0.9);
+    expect(scheduled).toBeLessThanOrEqual(interval * 1.1);
+  },
+);
+
+test('a prompt report reports without capturing', async () => {
+  const { captures, hub, loop: running } = start();
+  await running.idle();
+  const before = hub.reports.length;
+  running.reportNow();
+  await running.idle();
+  expect(captures()).toBe(1);
+  expect(hub.reports).toHaveLength(before + 1);
+  expect(hub.reports.at(-1)?.completedAttempts).toEqual([attempt]);
+});
+
+test('one check-in or report runs at a time', async () => {
+  let inFlight = 0;
+  let most = 0;
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  const {
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    wrap: (send) => async (report) => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await gate;
+      inFlight -= 1;
+      return send(report);
+    },
+  });
+  // The check-in at start is held in its first report; meanwhile more is asked for.
+  await expect.poll(() => inFlight).toBe(1);
+  running.reportNow();
+  running.reportNow();
+  clock.fire(isCheckIn);
+  release();
+  await running.idle();
+  expect(most).toBe(1);
+  expect(hub.reports.length).toBeGreaterThan(2);
+});
+
+test('a capture past its bound is stopped, and the providers it cut off are logged and reported', async () => {
+  const stopped: CaptureOutcome[] = [{ provider: 'git', status: 'failed', summary: 'stopped' }];
+  const {
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    capture: async (signal) => {
+      const { promise, resolve } = Promise.withResolvers<readonly CaptureOutcome[]>();
+      signal.addEventListener('abort', () => resolve(stopped), { once: true });
+      return promise;
+    },
+  });
+  await expect.poll(() => clock.live().some(isCaptureBound)).toBe(true);
+  clock.fire(isCaptureBound);
+  await running.idle();
+  expect(hub.reports.at(-1)?.entries.map((entry) => entry.payload)).toEqual(stopped);
+});
+
+test('a capture that never returns does not stop the reports, prompt or scheduled', async () => {
+  const {
+    captures,
+    clock,
+    hub,
+    loop: running,
+    warnings,
+  } = start({
+    capture: async () => Promise.withResolvers<never>().promise,
+  });
+  await expect.poll(() => clock.live().some(isCaptureBound)).toBe(true);
+  running.reportNow();
+  clock.fire(isCaptureBound);
+  clock.fire(isCaptureGrace);
+  await running.idle();
+  // The check-in's report, which carries the prompt one asked for during its capture.
+  expect(hub.reports).toHaveLength(1);
+  expect(running.log().lastSequence()).toBe(0);
+  expect(warnings).toEqual([expect.stringMatching(/capture did not return/u)]);
+
+  running.reportNow();
+  await running.idle();
+  expect(hub.reports).toHaveLength(2);
+
+  clock.fire(isCheckIn);
+  await expect.poll(() => captures()).toBe(2);
+  clock.fire(isCaptureBound);
+  clock.fire(isCaptureGrace);
+  await running.idle();
+  expect(hub.reports).toHaveLength(3);
+});
+
+test('stopping the loop does not wait for a capture that never returns', async () => {
+  const { clock, loop: running } = start({
+    capture: async () => Promise.withResolvers<never>().promise,
+  });
+  await expect.poll(() => clock.live().some(isCaptureBound)).toBe(true);
+  controller.abort();
+  await running.idle();
+  expect(clock.live()).toEqual([]);
+});
+
+test('abort stops the loop: no timer stays pending, and nothing more is sent', async () => {
+  const { clock, hub, loop: running } = start();
+  await running.idle();
+  const sent = hub.reports.length;
+  controller.abort();
+  await running.idle();
+  expect(clock.live()).toEqual([]);
+  running.reportNow();
+  for (const timer of clock.pending) {
+    timer.run();
+  }
+  await running.idle();
+  expect(hub.reports).toHaveLength(sent);
+});
+
+// The bodies, as sent, of the reports carrying entries when the loop starts over a log `fill`
+// writes, on its own state folder, with a Hub that keeps what it is sent. The loop stops after
+// `maxSends` reports, so a loop that never delivers an entry ends.
+async function bodiesOver(fill: (log: LocalLog) => void, maxSends = 10): Promise<string[]> {
+  const own = makeScratchState(process.getuid?.() ?? 0, platform);
+  const stop = new AbortController();
+  const hub = fakeHub();
+  const log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths: own.paths, platform });
+  fill(log);
+  const running = startCheckIns({
+    capture: async () => [],
+    clock: () => new Date('2026-12-01T00:00:02.000Z'),
+    completedAttempts: () => [],
+    facts: { formulas: [], instance, versions: { agent: '0.4.0' } },
+    intervalSeconds,
+    log,
+    moveAside: (old, now) => moveAsideForConflict(old, { now, paths: own.paths, platform }),
+    random: () => 0.5,
+    send: async (report) => {
+      if (hub.reports.length + 1 >= maxSends) {
+        stop.abort();
+      }
+      return hub.send(report);
+    },
+    signal: stop.signal,
+    timers: fakeTimers().timers,
+    warn: () => {},
+  });
+  await running.idle();
+  stop.abort();
+  running.log().close();
+  own.remove();
+  return hub.reports
+    .filter((report) => report.entries.length > 0)
+    .map((report) => JSON.stringify(report));
+}
+
+// Three observed entries: two of `size` characters of `char`, then one padded by `pad` of them.
+const threeEntries =
+  (pad: number, char = 'x', size = 1_400_000) =>
+  (log: LocalLog): void => {
+    const at = '2026-12-01T00:00:01.000Z';
+    for (const [provider, length] of [
+      ['a', size],
+      ['b', size],
+      ['c', pad],
+    ] as const) {
+      log.append({
+        kind: 'observed',
+        occurredAt: at,
+        payload: { p: char.repeat(length), provider, status: 'absent' },
+      });
+    }
+  };
+
+const entryCounts = (bodies: readonly string[]): number[] =>
+  bodies.map((body) => (JSON.parse(body) as Report).entries.length);
+
+test('a report body of exactly maxReportBytes carries every entry, and one byte more splits it', async () => {
+  const small = await bodiesOver(threeEntries(10));
+  expect(entryCounts(small)).toEqual([3]);
+  const pad = 10 + maxReportBytes - Buffer.byteLength(small[0] ?? '');
+  const exact = await bodiesOver(threeEntries(pad));
+  expect(exact.map((body) => Buffer.byteLength(body))).toEqual([maxReportBytes]);
+  expect(entryCounts(exact)).toEqual([3]);
+  const over = await bodiesOver(threeEntries(pad + 1));
+  expect(entryCounts(over)).toEqual([2, 1]);
+  for (const body of over) {
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(maxReportBytes);
+  }
+});
+
+test('a report body is counted in bytes, not characters', async () => {
+  // Each é is two bytes, so the first two entries are 2.8 MB each and cannot share a report.
+  const bodies = await bodiesOver(threeEntries(10, 'é'));
+  expect(entryCounts(bodies)).toEqual([1, 2]);
+  for (const body of bodies) {
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(maxReportBytes);
+  }
+});
+
+test('the first entry that waits is always sent, even one alone past the bound', async () => {
+  const bodies = await bodiesOver((log) => {
+    log.append({
+      kind: 'observed',
+      occurredAt: '2026-12-01T00:00:01.000Z',
+      payload: { p: 'x'.repeat(maxReportBytes), provider: 'a', status: 'absent' },
+    });
+  });
+  expect(entryCounts(bodies)).toEqual([1]);
+});

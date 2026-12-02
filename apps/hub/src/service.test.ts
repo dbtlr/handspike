@@ -6,6 +6,11 @@ import { hub } from './application.js';
 import { hubApp } from './http/app.js';
 import { hubService, probeHub, serviceEnvironment } from './service.js';
 
+// These Hubs accept no credential, so no report reaches them.
+const recordReport = () => {
+  throw new Error('No report reaches this Hub.');
+};
+
 const probe = (env: Record<string, string>) =>
   probeHub({ host: { env } as never, signal: new AbortController().signal });
 
@@ -42,8 +47,12 @@ test('the unit carries a relative database as an absolute path from the installi
 
 test('the probe reports a ready Hub as an ok health row', async () => {
   const server = Bun.serve({
-    fetch: hubApp({ authenticate: () => undefined, readiness: () => undefined, version: '0.5.2' })
-      .fetch,
+    fetch: hubApp({
+      authenticate: () => undefined,
+      readiness: () => undefined,
+      recordReport,
+      version: '0.5.2',
+    }).fetch,
     hostname: '127.0.0.1',
     port: 0,
   });
@@ -76,6 +85,7 @@ test('the probe reports an unavailable Hub with its cause', async () => {
     fetch: hubApp({
       authenticate: () => undefined,
       readiness: () => 'The database is behind.',
+      recordReport,
       version: '0.5.2',
     }).fetch,
     hostname: '127.0.0.1',

@@ -1,0 +1,98 @@
+import type { JsonValue } from '@handspike/api/json.js';
+import { canonicalJson } from '@handspike/api/json.js';
+import { maxEntryBytes } from '@handspike/api/report.js';
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
+import type { Host as NodeHost } from '@handspike/engine/fleet/schema.js';
+import { providers } from '@handspike/engine/providers/index.js';
+import type { Host } from '@loomcli/core';
+
+import type { LocalLog, LogEntry } from '../state/log.js';
+
+// What the Agent's check-in captures and logs (ADR-0043): every provider's result, compared with
+// the latest `observed` entry for that provider, and one new entry for each that differs.
+
+/**
+ * The host description capture reads, built from what the Agent knows: the Node's name and its
+ * operating system from the platform, darwin or else debian, the two the engine knows. The fleet's
+ * roles, harnesses, and tags come from layers the Agent does not hold yet, so they are empty.
+ */
+export function nodeHost(name: string, platform: string): NodeHost {
+  return {
+    access: 'admin',
+    harnesses: [],
+    lifecycle: 'long-lived',
+    name,
+    os: platform === 'darwin' ? 'darwin' : 'debian',
+    roles: [],
+    tags: [],
+  };
+}
+
+/**
+ * Captures the Node with every provider, through the run's host, at the default workspace root and
+ * with no owned files. A provider that throws is a `failed` outcome; capture itself does not throw.
+ */
+export async function captureNode({
+  host,
+  name,
+  signal,
+}: {
+  readonly host: Host;
+  readonly name: string;
+  readonly signal: AbortSignal;
+}): Promise<CaptureOutcome[]> {
+  return capture(providers, captureContext(host, nodeHost(name, host.platform), signal));
+}
+
+/**
+ * Appends one `observed` entry for each outcome that differs, in canonical JSON, from the latest
+ * `observed` entry for its provider, holding the whole outcome, and returns the entries appended.
+ * A log with no entry for a provider records it, so a new log records every provider. An outcome
+ * is taken as JSON writes it, so a field JSON drops, such as one that is `undefined`, is dropped.
+ * An outcome whose canonical JSON passes `maxEntryBytes` is taken as a `failed` outcome naming its
+ * size, so every entry fits a report.
+ */
+export function logChanges({
+  log,
+  occurredAt,
+  outcomes,
+}: {
+  readonly log: LocalLog;
+  readonly occurredAt: string;
+  readonly outcomes: readonly CaptureOutcome[];
+}): readonly LogEntry[] {
+  const latest = log.latestObserved();
+  const appended: LogEntry[] = [];
+  for (const outcome of outcomes) {
+    const payload = withinEntryBound(outcome);
+    const held = latest.get(outcome.provider);
+    if (held === undefined || canonicalJson(held.payload) !== canonicalJson(payload)) {
+      appended.push(log.append({ kind: 'observed', occurredAt, payload }));
+    }
+  }
+  return appended;
+}
+
+// The outcome as JSON carries it, or, when that passes `maxEntryBytes` as canonical JSON, a
+// `failed` outcome of its provider naming its size.
+function withinEntryBound(outcome: CaptureOutcome): JsonValue {
+  const payload = asJson(outcome);
+  const bytes = Buffer.byteLength(canonicalJson(payload));
+  if (bytes <= maxEntryBytes) {
+    return payload;
+  }
+  return asJson({
+    provider: outcome.provider,
+    status: 'failed',
+    summary: `The result is ${bytes} bytes, over the ${maxEntryBytes} bytes one log entry carries, so it is not logged.`,
+  });
+}
+
+// The outcome as JSON carries it, dropping what JSON drops. The text `JSON.stringify` writes always
+// parses back to a `JsonValue`.
+function asJson(outcome: CaptureOutcome): JsonValue {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- the point is JSON's own rewriting.
+  const value: JsonValue = JSON.parse(JSON.stringify(outcome));
+  return value;
+}

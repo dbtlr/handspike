@@ -1,12 +1,25 @@
+import { Database } from 'bun:sqlite';
+
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import {
+  entryDigest,
+  maxEntriesPerReport,
+  reportConflictSchema,
+  reportRecordedSchema,
+} from '@handspike/api/report.js';
+import type { ReportEntry } from '@handspike/api/report.js';
 import { hubStatusSchema } from '@handspike/api/status.js';
 import { versionHeader, versionUnsupportedSchema } from '@handspike/api/version.js';
-import { expect, test } from 'vite-plus/test';
+import { migrate } from '@handspike/service/migrations.js';
+import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import type { HubCaller } from '../database/credentials.js';
+import { migrations } from '../database/migrations.js';
+import { reportRecorder } from '../database/reports.js';
+import { stateShiftLog } from '../database/stores.js';
 import { hubApp as makeHubApp } from './app.js';
 import type { HubAppSettings } from './app.js';
 
@@ -23,8 +36,24 @@ const callers = new Map<CredentialHash, HubCaller>([
 const authenticate: HubAppSettings['authenticate'] = (credential) =>
   callers.get(credentialHash(credential));
 
-const hubApp = (settings: Omit<HubAppSettings, 'authenticate'>) =>
-  makeHubApp({ authenticate, ...settings });
+let database: Database;
+
+beforeEach(() => {
+  database = new Database(':memory:', { strict: true });
+  database.run('PRAGMA foreign_keys = ON');
+  migrate(database, migrations);
+});
+
+afterEach(() => {
+  database.close();
+});
+
+const hubApp = (settings: Omit<HubAppSettings, 'authenticate' | 'recordReport'>) =>
+  makeHubApp({
+    authenticate,
+    recordReport: reportRecorder(database, () => '2026-12-02T12:00:00.000Z'),
+    ...settings,
+  });
 
 test('health answers 200 when the Hub is ready, without the version header', async () => {
   const response = await hubApp({ readiness: ready, version: '0.5.2' }).request('/api/v1/health');
@@ -137,4 +166,198 @@ test('an API path with no route asks for a credential before it answers 404', as
 test('health asks for no credential', async () => {
   const response = await hubApp({ readiness: ready, version: '0.5.2' }).request('/api/v1/health');
   expect(response.status).toBe(200);
+});
+
+const log = '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d';
+
+// The Agent's log: `count` entries chained from the first.
+function agentLog(count: number): ReportEntry[] {
+  const entries: ReportEntry[] = [];
+  let before: string | undefined;
+  for (let sequence = 1; sequence <= count; sequence += 1) {
+    const body = {
+      kind: 'observed' as const,
+      occurredAt: '2026-12-02T11:59:00.000Z',
+      payload: { provider: `provider-${sequence}`, status: 'absent' },
+      sequence,
+    };
+    const digest = entryDigest(before, body);
+    entries.push({ ...body, digest });
+    before = digest;
+  }
+  return entries;
+}
+
+const reportBody = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+  completedAttempts: [],
+  entries: agentLog(2),
+  formulas: [],
+  instance: '1c4e8d63-7b4f-4d2f-8e66-3a1a7b2c9d5e',
+  intervalSeconds: 900,
+  log: { createdAt: '2026-12-02T11:00:00.000Z', identity: log, origin: { kind: 'first-start' } },
+  versions: { agent: '0.5.2' },
+  ...overrides,
+});
+
+// Sends `body` as a report to the Hub at 0.5.2, as the Agent unless `as` says otherwise.
+const sendReport = (body: string, as: 'agent' | 'cli' = 'agent') =>
+  hubApp({ readiness: ready, version: '0.5.2' }).request('/api/v1/report', {
+    body,
+    headers: {
+      Authorization: authorizationHeader(as === 'agent' ? agentCredential : cliCredential),
+      'Content-Type': 'application/json',
+      [versionHeader]: `${as}/0.5.2`,
+    },
+    method: 'POST',
+  });
+
+test('an Agent’s report is recorded and answered 200 with the last entry the Hub holds', async () => {
+  const entries = agentLog(2);
+  const response = await sendReport(JSON.stringify(reportBody({ entries })));
+  expect(response.status).toBe(200);
+  expect(reportRecordedSchema.parse(await response.json())).toEqual({
+    last: { digest: entries[1]?.digest, sequence: 2 },
+    log,
+    outcome: 'recorded',
+  });
+  expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
+});
+
+test('a report whose log forked from the Hub’s is answered 409 with the last entry held', async () => {
+  const entries = agentLog(2);
+  await sendReport(JSON.stringify(reportBody({ entries })));
+  const forked = { digest: 'f'.repeat(64), sequence: 2 };
+  const response = await sendReport(JSON.stringify(reportBody({ after: forked, entries: [] })));
+  expect(response.status).toBe(409);
+  expect(reportConflictSchema.parse(await response.json())).toEqual({
+    code: 'log_conflict',
+    last: { digest: entries[1]?.digest, sequence: 2 },
+    log,
+  });
+});
+
+test('a CLI credential cannot report: the route is not found, and nothing is recorded', async () => {
+  const response = await sendReport(JSON.stringify(reportBody()), 'cli');
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ code: 'not_found' });
+  expect(stateShiftLog(database).list(nodeA)).toEqual([]);
+});
+
+// A digest chain broken at the second entry.
+function brokenChain(): ReportEntry[] {
+  const [first, second] = agentLog(2);
+  return first === undefined || second === undefined
+    ? []
+    : [first, { ...second, digest: '0'.repeat(64) }];
+}
+
+// One entry, sequence 1, observed at `occurredAt` with `payload`, its digest chained from nothing.
+function oneEntry(occurredAt: string, payload: Record<string, string | number>): ReportEntry[] {
+  const body = { kind: 'observed' as const, occurredAt, payload, sequence: 1 };
+  return [{ ...body, digest: entryDigest(undefined, body) }];
+}
+
+test.each([
+  ['not JSON', '{"entries": [', 'body'],
+  [
+    'an entry timed past the year 9999',
+    JSON.stringify(
+      reportBody({
+        entries: oneEntry('+010000-01-01T00:00:00.000Z', { provider: 'git', status: 'absent' }),
+      }),
+    ),
+    '`entries[0].occurredAt`',
+  ],
+  [
+    'a log created past the year 9999',
+    JSON.stringify(
+      reportBody({
+        entries: [],
+        log: { ...(reportBody().log as object), createdAt: '+010000-01-01T00:00:00.000Z' },
+      }),
+    ),
+    '`log.createdAt`',
+  ],
+  [
+    'a payload holding -0',
+    JSON.stringify(
+      reportBody({
+        entries: oneEntry('2026-12-02T11:59:00.000Z', { n: 0, provider: 'git', status: 'absent' }),
+      }),
+    ).replace('"n":0', '"n":-0'),
+    '`entries[0].payload`',
+  ],
+  ['an unknown field', JSON.stringify(reportBody({ secretField: 'secret-value' })), 'report'],
+  [
+    'an unknown field in the log',
+    JSON.stringify(reportBody({ log: { ...(reportBody().log as object), extra: 'secret-value' } })),
+    '`log`',
+  ],
+  [
+    'a field of the wrong type',
+    JSON.stringify(reportBody({ intervalSeconds: 'secret-value' })),
+    '`intervalSeconds`',
+  ],
+  [
+    'too many entries',
+    JSON.stringify(reportBody({ entries: agentLog(maxEntriesPerReport + 1) })),
+    '`entries`',
+  ],
+  [
+    'a broken digest chain',
+    JSON.stringify(reportBody({ entries: brokenChain() })),
+    '`entries[1].digest`',
+  ],
+  [
+    'an entry naming the provider __proto__',
+    JSON.stringify(
+      reportBody({
+        entries: oneEntry('2026-12-02T11:59:00.000Z', { provider: '__proto__', status: 'absent' }),
+      }),
+    ),
+    '`entries[0].payload`',
+  ],
+])('a body with %s is malformed, naming the field and no value', async (_why, body, field) => {
+  const response = await sendReport(body);
+  expect(response.status).toBe(400);
+  const answer = (await response.json()) as { code: string; detail: string };
+  expect(answer.code).toBe('malformed');
+  expect(answer.detail).toContain(field);
+  expect(answer.detail).not.toContain('secret');
+  expect(answer.detail).toMatch(/^[A-Z`].*\.$/u);
+  expect(Object.keys(answer)).toEqual(['code', 'detail']);
+  expect(stateShiftLog(database).list(nodeA)).toEqual([]);
+});
+
+test('a body larger than the route reads is refused 413', async () => {
+  const padding = 'x'.repeat(5 * 1024 * 1024);
+  const response = await sendReport(JSON.stringify(reportBody({ padding })));
+  expect(response.status).toBe(413);
+  expect(await response.json()).toEqual({ code: 'too_large' });
+});
+
+test('a large body without a length is refused 413 as it streams', async () => {
+  const chunk = new TextEncoder().encode('x'.repeat(1024 * 1024));
+  let sent = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull: (controller) => {
+      if (sent === 6) {
+        controller.close();
+        return;
+      }
+      sent += 1;
+      controller.enqueue(chunk);
+    },
+  });
+  const response = await hubApp({ readiness: ready, version: '0.5.2' }).request('/api/v1/report', {
+    body: stream,
+    duplex: 'half',
+    headers: {
+      Authorization: authorizationHeader(agentCredential),
+      [versionHeader]: 'agent/0.5.2',
+    },
+    method: 'POST',
+  });
+  expect(response.status).toBe(413);
+  expect(await response.json()).toEqual({ code: 'too_large' });
 });
