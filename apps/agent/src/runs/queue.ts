@@ -119,6 +119,9 @@ async function captureEnded(waiting: Promise<void>): Promise<void> {
   }
 }
 
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 const positionOf = (log: LocalLog, entry: LogEntry): EntryPosition => ({
   digest: entry.digest,
   log: log.identity.identity,
@@ -147,9 +150,9 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
 
   // The runs held at start end once the capture of the check-in at start has logged, in the log
   // they were accepted in; asked for now, before that check-in's capture starts.
+  // The first worker takes `startCapture` and clears it, so these runs end once.
   const startLog = loop.log();
-  const startCapture =
-    options.endAtStart.length > 0 ? captureEnded(loop.checkInLogged()) : undefined;
+  let startCapture = options.endAtStart.length > 0 ? captureEnded(loop.checkInLogged()) : undefined;
 
   async function endStartRuns(captured: Promise<void>): Promise<void> {
     await captured;
@@ -164,28 +167,40 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   }
 
   // Works the runs held, one at a time in the order accepted, after the runs held at start end.
-  // It clears `working` in the same turn as its last look at `held`, so no push falls between.
+  // It clears `working` in the same turn as its last look at `held`, so no push falls between, and
+  // when it throws.
   async function work(): Promise<void> {
-    await Promise.resolve();
-    if (startCapture !== undefined) {
-      await endStartRuns(startCapture);
-    }
-    for (let next = held[0]; next !== undefined && !signal.aborted; next = held[0]) {
-      try {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- one run at a time (ADR-0044).
-        await carryOut(next);
-      } catch (error) {
-        if (!(error instanceof RunStoppedError) && !signal.aborted && !next.dropped) {
+    const captured = startCapture;
+    startCapture = undefined;
+    try {
+      await Promise.resolve();
+      if (captured !== undefined) {
+        try {
+          await endStartRuns(captured);
+        } catch (error) {
           options.warn(
-            `Run ${next.run} could not go on: ${error instanceof Error ? error.message : String(error)}. The Agent ends it at its next start.`,
+            `The runs held at start could not end: ${messageOf(error)}. The Agent ends them at its next start.`,
           );
         }
       }
-      if (held[0] === next) {
-        held.shift();
+      for (let next = held[0]; next !== undefined && !signal.aborted; next = held[0]) {
+        try {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one run at a time (ADR-0044).
+          await carryOut(next);
+        } catch (error) {
+          if (!(error instanceof RunStoppedError) && !signal.aborted && !next.dropped) {
+            options.warn(
+              `Run ${next.run} could not go on: ${messageOf(error)}. The Agent ends it at its next start.`,
+            );
+          }
+        }
+        if (held[0] === next) {
+          held.shift();
+        }
       }
+    } finally {
+      working = undefined;
     }
-    working = undefined;
   }
 
   const kick = (): void => {

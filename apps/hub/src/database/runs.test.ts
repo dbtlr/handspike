@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 
-import { nodeIdentitySchema, newRunIdentity } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema, runIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import { entryDigest, reportSchema } from '@handspike/api/report.js';
@@ -165,6 +165,16 @@ test('a pushed run is recorded with every operation pending, and no inputs', () 
   );
   expect(JSON.stringify(database.query('SELECT * FROM run_operation').all())).not.toContain('name');
   expect(runs.awaiting(nodeA)).toEqual([{ outcome: 'pending', run }]);
+});
+
+test('runs recorded at the same instant come back in the order they were recorded', () => {
+  // The later run's identity sorts first, so only the order of recording can put it second.
+  const first = runIdentitySchema.parse('f0000000-0000-4000-8000-000000000000');
+  const second = runIdentitySchema.parse('00000000-0000-4000-8000-000000000000');
+  runs.recordPending(nodeA, first, logOne, operations, hubTime);
+  runs.recordPending(nodeA, second, logOne, operations, hubTime);
+  expect(runs.list(nodeA).map((each) => each.run)).toEqual([first, second]);
+  expect(runs.awaiting(nodeA).map((each) => each.run)).toEqual([first, second]);
 });
 
 test('a push answered accepted is accepted at the place named, and the place is kept', () => {

@@ -292,8 +292,11 @@ test('serve holds a run whose push recorded no outcome as unanswered', async () 
     env: {},
   });
   const running = hub.run({ process: mock });
-  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
-  mock.signals.raise('SIGTERM');
+  try {
+    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  } finally {
+    mock.signals.raise('SIGTERM');
+  }
   expect(await running).toBe(143);
   const after = openDatabase(database);
   try {

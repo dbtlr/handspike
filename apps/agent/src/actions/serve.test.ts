@@ -99,7 +99,16 @@ beforeEach(() => {
   hub = startFakeHub();
 });
 
+// Every Agent `startServe` started, which teardown stops, so a failed assertion leaves none running.
+let started: { mock: ReturnType<typeof mockProcess>; running: Promise<unknown> }[] = [];
+
 afterEach(async () => {
+  const stopping = started;
+  started = [];
+  for (const { mock } of stopping) {
+    mock.signals.raise('SIGTERM');
+  }
+  await Promise.allSettled(stopping.map(async ({ running }) => running));
   daemon.installed = false;
   await hub.stop();
 });
@@ -137,6 +146,7 @@ const listening = /Listening on 127\.0\.0\.1:(\d+)/u;
 async function startServe(fields: Partial<MockFields> = {}) {
   const mock = serveProcess(fields);
   const running = agent.run({ process: mock });
+  started.push({ mock, running });
   await expect.poll(() => mock.stderr.text).toMatch(listening);
   const port = Number(listening.exec(mock.stderr.text)?.[1]);
   return { mock, port, running };

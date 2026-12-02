@@ -127,8 +127,9 @@ export function runPusher({
         return;
       }
       case 'log_changed': {
-        // The Agent's current log is not the one the Hub holds, so it holds no acceptance there:
-        // the run never ran there, and a push of it is never sent again.
+        // The Agent's current log is not the one the Hub holds, so its current log holds no
+        // acceptance of the run, and a push of it is never sent again. The Agent did not search
+        // its earlier log, so the record does not say it never accepted the run.
         runs.recordWithdrawn(node, run, undefined, now());
         return;
       }
@@ -156,13 +157,14 @@ export function runPusher({
   async function settleUnanswered(node: NodeIdentity, run: RunIdentity): Promise<void> {
     let delay = withdrawDelayMs;
     for (let attempt = 0; attempt < withdrawAttempts; attempt += 1) {
-      if (runs.get(run)?.outcome !== 'unanswered') {
-        return;
-      }
       if (attempt > 0) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each withdrawal follows the last.
         await sleep(delay);
         delay *= 2;
+      }
+      // Checked after the wait: a report may have settled the run meanwhile.
+      if (runs.get(run)?.outcome !== 'unanswered') {
+        return;
       }
       // Read afresh for each attempt, as `withdrawAll` does.
       const target = targetFor(node);

@@ -209,9 +209,12 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       await server.stop(true);
     }
   } finally {
-    await stopWork();
-    openLog()?.close();
-    lock.release();
+    try {
+      await stopWork();
+    } finally {
+      openLog()?.close();
+      lock.release();
+    }
   }
 };
 

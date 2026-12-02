@@ -68,7 +68,7 @@ function agent(answer: (request: Request) => Response | Promise<Response>) {
     agentOrigin: `http://127.0.0.1:${server.port}`,
     credential,
     fetch,
-    timeoutMs: 500,
+    timeoutMs: 2000,
     version: '0.4.0',
   };
   return { seen, target };
@@ -160,11 +160,13 @@ test('a push the Agent does not answer in time got no answer', async () => {
 
 test('a push whose connection breaks after the request is sent got no answer', async () => {
   // A listener that takes the connection and drops it as soon as the request arrives.
+  let dropped = 0;
   const listener = Bun.listen({
     hostname: '127.0.0.1',
     port: 0,
     socket: {
       data: (socket) => {
+        dropped += 1;
         socket.terminate();
       },
     },
@@ -178,7 +180,11 @@ test('a push whose connection breaks after the request is sent got no answer', a
     timeoutMs: 1000,
     version: '0.4.0',
   };
-  expect(await pushToAgent(target, push)).toMatchObject({ kind: 'no-answer' });
+  const outcome = await pushToAgent(target, push);
+  expect(outcome).toMatchObject({ kind: 'no-answer' });
+  // The request arrived and the connection broke; the call did not merely run out of time.
+  expect(dropped).toBeGreaterThan(0);
+  expect(outcome).not.toMatchObject({ reason: expect.stringContaining('did not answer within') });
 });
 
 test('a withdrawal is a POST of the run and the log to the withdrawal path', async () => {

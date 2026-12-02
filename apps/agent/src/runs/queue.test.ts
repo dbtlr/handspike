@@ -27,14 +27,20 @@ let paths: AgentStatePaths;
 let controller: AbortController;
 let loop: CheckInLoop | undefined;
 let queue: RunQueue | undefined;
+// The release of every step a test held, so teardown frees a step a failed test left held.
+let holds: (() => void)[] = [];
 
 beforeEach(() => {
   paths = makeScratchState(process.getuid?.() ?? 0, platform);
   controller = new AbortController();
+  holds = [];
 });
 
 afterEach(async () => {
   controller.abort();
+  for (const release of holds) {
+    release();
+  }
   await queue?.idle();
   await loop?.idle();
   loop?.log().close();
@@ -114,7 +120,9 @@ function stepFormula(hub: ReturnType<typeof fakeHub>) {
   const hold = (name: string): (() => void) => {
     const gate = Promise.withResolvers<void>();
     holding.set(name, gate);
-    return () => gate.resolve();
+    const release = () => gate.resolve();
+    holds.push(release);
+    return release;
   };
   return { applied, formula, heldAtProbe, hold };
 }
@@ -555,6 +563,51 @@ test('runs held at start still end when the capture of the check-in at start thr
   });
   await expect.poll(() => ended(running.log(), held)).toBeDefined();
   expect(warnings.join('\n')).toContain('the capture broke');
+});
+
+test('runs held at start end once, though the queue goes idle and starts again', async () => {
+  const log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const held = newRunIdentity();
+  log.append({
+    kind: 'run',
+    occurredAt: '2026-12-01T00:00:00.000Z',
+    payload: { event: 'accepted', operations: ['test.step:a'], run: held },
+  });
+  const { loop: running, queue: runs } = start({ endAtStart: [held], log });
+  await expect.poll(() => ended(running.log(), held)).toBeDefined();
+  await runs.idle();
+  const pushed = newRunIdentity();
+  push(running, runs, pushed, [step('b')]);
+  await expect.poll(() => ended(running.log(), pushed)).toBeDefined();
+  await runs.idle();
+  expect(story(running.log(), held)).toEqual(['run accepted', 'run ended']);
+});
+
+test('runs held at start that cannot be ended are warned of, and the runs pushed after are still worked', async () => {
+  const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const held = newRunIdentity();
+  opened.append({
+    kind: 'run',
+    occurredAt: '2026-12-01T00:00:00.000Z',
+    payload: { event: 'accepted', operations: ['test.step:a'], run: held },
+  });
+  // The log refuses the held run's `ended` entry, as a full disk would.
+  const log: LocalLog = {
+    ...opened,
+    append: (entry) => {
+      const payload = entry.payload as { event?: unknown; run?: unknown };
+      if (payload.event === 'ended' && payload.run === held) {
+        throw new Error('the disk is full');
+      }
+      return opened.append(entry);
+    },
+  };
+  const { loop: running, queue: runs, warnings } = start({ endAtStart: [held], log });
+  await expect.poll(() => warnings.join('\n')).toContain('the disk is full');
+  await expect(runs.idle()).resolves.toBeUndefined();
+  const pushed = newRunIdentity();
+  push(running, runs, pushed, [step('b')]);
+  await expect.poll(() => ended(running.log(), pushed)).toBeDefined();
 });
 
 test('a stop that lands as the gate opens starts nothing, so the operation is never carried out', async () => {

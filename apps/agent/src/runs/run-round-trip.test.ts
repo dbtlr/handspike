@@ -152,126 +152,151 @@ async function startRoundTrip(): Promise<RoundTrip> {
   });
   const agentOrigin = `http://127.0.0.1:${agentServer.port}`;
 
-  const database = openDatabase(join(scratch, 'hub.db'));
-  const issued = nodeCredentials(database).pair(node, now(), agentOrigin);
-  const hubServe = hubApp({
-    authenticate: authenticateWith(nodeCredentials(database)),
-    readiness: () => undefined,
-    recordReport: reportRecorder(database, now),
-    version,
-  });
-  let hubServer: ReturnType<typeof Bun.serve> | undefined;
-  let hubPort = 0;
-  const pusher = runPusher({ database, now, version });
-  const runs = runStore(database);
-  const hub: LiveHub = {
-    database,
-    origin: '',
-    push: async (operations) => {
-      const result = await pusher.pushRun(node, operations);
-      if (result.kind !== 'pushed' || result.outcome !== 'accepted') {
-        throw new Error(`The push was not accepted: ${JSON.stringify(result)}`);
-      }
-      return result.run;
-    },
-    record: (run) => {
-      const record = runs.get(run);
-      if (record === undefined) {
-        throw new Error(`The Hub holds no run ${run}.`);
-      }
-      return record;
-    },
-    start: () => {
-      hubServer = Bun.serve({ fetch: hubServe.fetch, hostname: '127.0.0.1', port: hubPort });
-      hubPort = hubServer.port ?? 0;
-      hub.origin = `http://127.0.0.1:${hubPort}`;
-    },
-    stop: async () => {
-      await hubServer?.stop(true);
-      hubServer = undefined;
-    },
-  };
-  hub.start();
+  // What is opened so far, closed in reverse when a later step throws, so nothing leaks.
+  const closers: (() => Promise<void> | void)[] = [async () => agentServer.stop(true)];
+  try {
+    const database = openDatabase(join(scratch, 'hub.db'));
+    closers.push(() => database.close());
+    const issued = nodeCredentials(database).pair(node, now(), agentOrigin);
+    const hubServe = hubApp({
+      authenticate: authenticateWith(nodeCredentials(database)),
+      readiness: () => undefined,
+      recordReport: reportRecorder(database, now),
+      version,
+    });
+    let hubServer: ReturnType<typeof Bun.serve> | undefined;
+    let hubPort = 0;
+    const pusher = runPusher({ database, now, version });
+    const runs = runStore(database);
+    const hub: LiveHub = {
+      database,
+      origin: '',
+      push: async (operations) => {
+        const result = await pusher.pushRun(node, operations);
+        if (result.kind !== 'pushed' || result.outcome !== 'accepted') {
+          throw new Error(`The push was not accepted: ${JSON.stringify(result)}`);
+        }
+        return result.run;
+      },
+      record: (run) => {
+        const record = runs.get(run);
+        if (record === undefined) {
+          throw new Error(`The Hub holds no run ${run}.`);
+        }
+        return record;
+      },
+      start: () => {
+        hubServer = Bun.serve({ fetch: hubServe.fetch, hostname: '127.0.0.1', port: hubPort });
+        hubPort = hubServer.port ?? 0;
+        hub.origin = `http://127.0.0.1:${hubPort}`;
+      },
+      stop: async () => {
+        await hubServer?.stop(true);
+        hubServer = undefined;
+      },
+    };
+    hub.start();
+    closers.push(async () => hub.stop());
 
-  const paths = prepareStateFolder(join(scratch, 'agent'), uid, platform, () => {});
-  const home = join(scratch, 'home');
-  mkdirSync(home);
-  const timers = handTimers();
-  const controller = new AbortController();
-  let captures = 0;
-  const log = openLocalLog({ now: now(), paths, platform });
-  const endAtStart = settleRunsAtStart(log, now());
-  const loop = startCheckIns({
-    // Each capture finds something new, so each logs one `observed` entry.
-    capture: async () => {
-      captures += 1;
-      return [{ data: { capture: captures }, provider: 'probe', status: 'captured', summary: '' }];
-    },
-    clock: () => new Date(),
-    completedAttempts: () => [],
-    facts: {
-      formulas: [...builtInFormulas.values()].map(({ name, version: at }) => ({
-        name,
-        version: at,
-      })),
-      instance: newInstanceIdentity(),
-      versions: { agent: version },
-    },
-    intervalSeconds,
-    log,
-    moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
-    random: () => 0.5,
-    send: async (report, signal) =>
-      sendReport({
-        credential: issued.agentCredential,
-        fetch: async (url, init) => fetch(url, init),
-        hubOrigin: hub.origin,
-        report,
-        signal,
-        version,
-      }),
-    signal: controller.signal,
-    timers,
-    warn: () => {},
-  });
-  const queue = startRunQueue({
-    backupDir: () => join(scratch, 'backups'),
-    clock: () => new Date(),
-    endAtStart,
-    executor: localExecutor(scratchHost(home), new AbortController().signal),
-    formulas: builtInFormulas,
-    loop,
-    signal: controller.signal,
-    warn: () => {},
-  });
-  serving.app = agentApp({
-    instance: newInstanceIdentity(),
-    pairing: {
-      agentCredential: issued.agentCredential,
-      hubCredentialSha256: issued.hubCredentialSha256,
-      hubOrigin: hub.origin,
-      node,
-    },
-    readiness: () => loop.log().readiness(),
-    runs: queue,
-    version,
-  });
-  const agent: LiveAgent = {
-    home,
-    loop,
-    queue,
-    stop: async () => {
+    const paths = prepareStateFolder(join(scratch, 'agent'), uid, platform, () => {});
+    const home = join(scratch, 'home');
+    mkdirSync(home);
+    const timers = handTimers();
+    const controller = new AbortController();
+    let captures = 0;
+    const log = openLocalLog({ now: now(), paths, platform });
+    let openLog = (): LocalLog => log;
+    closers.push(() => openLog().close());
+    const endAtStart = settleRunsAtStart(log, now());
+    const loop = startCheckIns({
+      // Each capture finds something new, so each logs one `observed` entry.
+      capture: async () => {
+        captures += 1;
+        return [
+          { data: { capture: captures }, provider: 'probe', status: 'captured', summary: '' },
+        ];
+      },
+      clock: () => new Date(),
+      completedAttempts: () => [],
+      facts: {
+        formulas: [...builtInFormulas.values()].map(({ name, version: at }) => ({
+          name,
+          version: at,
+        })),
+        instance: newInstanceIdentity(),
+        versions: { agent: version },
+      },
+      intervalSeconds,
+      log,
+      moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
+      random: () => 0.5,
+      send: async (report, signal) =>
+        sendReport({
+          credential: issued.agentCredential,
+          fetch: async (url, init) => fetch(url, init),
+          hubOrigin: hub.origin,
+          report,
+          signal,
+          version,
+        }),
+      signal: controller.signal,
+      timers,
+      warn: () => {},
+    });
+    openLog = () => loop.log();
+    closers.push(async () => {
+      controller.abort();
+      await loop.idle();
+    });
+    const queue = startRunQueue({
+      backupDir: () => join(scratch, 'backups'),
+      clock: () => new Date(),
+      endAtStart,
+      executor: localExecutor(scratchHost(home), new AbortController().signal),
+      formulas: builtInFormulas,
+      loop,
+      signal: controller.signal,
+      warn: () => {},
+    });
+    closers.push(async () => {
       controller.abort();
       await queue.idle();
-      await loop.idle();
-      loop.log().close();
-      await agentServer.stop(true);
-    },
-    timers,
-  };
-  // The check-in at start reports, so the Hub holds the Node's log and its Agent's version.
-  await loop.idle();
-  return { agent, hub };
+    });
+    serving.app = agentApp({
+      instance: newInstanceIdentity(),
+      pairing: {
+        agentCredential: issued.agentCredential,
+        hubCredentialSha256: issued.hubCredentialSha256,
+        hubOrigin: hub.origin,
+        node,
+      },
+      readiness: () => loop.log().readiness(),
+      runs: queue,
+      version,
+    });
+    const agent: LiveAgent = {
+      home,
+      loop,
+      queue,
+      stop: async () => {
+        controller.abort();
+        await queue.idle();
+        await loop.idle();
+        loop.log().close();
+        await agentServer.stop(true);
+      },
+      timers,
+    };
+    // The check-in at start reports, so the Hub holds the Node's log and its Agent's version.
+    await loop.idle();
+    return { agent, hub };
+  } catch (error) {
+    for (const close of closers.toReversed()) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each closes after the one opened later.
+      await close();
+    }
+    throw error;
+  }
 }
 
 async function stopRoundTrip({ agent, hub }: RoundTrip): Promise<void> {

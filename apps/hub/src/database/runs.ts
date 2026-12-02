@@ -93,7 +93,9 @@ export type RunStore = {
   recordUnanswered: (run: RunIdentity, at: string) => void;
   /**
    * Records a withdrawal an answer named, at `place`, or with none for `log_changed`. The place is
-   * kept; a run still unanswered becomes withdrawn, each operation skipped.
+   * kept; a run still unanswered becomes withdrawn, each operation skipped. A `log_changed` answer
+   * comes from the Agent's new log, which it answers from without searching the old one, so its
+   * detail says only that the current log does not hold the run.
    */
   recordWithdrawn: (
     node: NodeIdentity,
@@ -122,6 +124,7 @@ type RunRow = {
   accepted_sequence: number | null;
   accepted_digest: string | null;
   recorded_at: string;
+  recorded: number;
   settled_at: string | null;
   ended_at: string | null;
 };
@@ -140,6 +143,17 @@ type OperationRow = {
   status_at: string;
   status_occurred_at: string | null;
 };
+
+// The detail of each operation of a withdrawn run, when the Agent's current log holds its
+// withdrawal: the Agent never accepted it there.
+const neverAcceptedDetail =
+  'The run was withdrawn: its push got no answer, and the Agent never accepted it.';
+
+// The detail when the Agent answered the withdrawal `log_changed`. Its current log does not hold
+// the run, and the run is never pushed again. No operation starts before the Hub holds its
+// `working` entry, and the Hub held none, so none of it was carried out.
+const logChangedDetail =
+  "The run was withdrawn: its push got no answer, and the Agent's log changed, so its current log does not hold the run, which is never pushed again. No operation starts before the Hub holds its working entry, so none of it was carried out.";
 
 const isAwaiting = (outcome: RunOutcome): outcome is 'pending' | 'unanswered' =>
   outcome === 'pending' || outcome === 'unanswered';
@@ -177,7 +191,7 @@ function runStatements(database: Database) {
   const leftRuns = database.query<{ identity: string; accepted_log: string }, [string, string]>(
     `SELECT identity, accepted_log FROM run
      WHERE node = ? AND outcome = 'accepted' AND ended_at IS NULL AND accepted_log <> ?
-     ORDER BY recorded_at, identity`,
+     ORDER BY recorded`,
   );
   const currentLog = database.query<{ log: string }, [string]>(
     'SELECT log FROM node_log WHERE node = ? ORDER BY heard DESC LIMIT 1',
@@ -259,8 +273,8 @@ export function runStore(database: Database): RunStore {
   const statements = runStatements(database);
   const { findRun, heldDigest, keepPlace, markAccepted, markOutcome, skipUndecided } = statements;
   const insertRun = database.query(
-    `INSERT INTO run (identity, node, log, outcome, refusal, recorded_at)
-     VALUES (?, ?, ?, 'pending', NULL, ?)`,
+    `INSERT INTO run (identity, node, log, outcome, refusal, recorded_at, recorded)
+     VALUES (?, ?, ?, 'pending', NULL, ?, (SELECT COALESCE(MAX(recorded), 0) + 1 FROM run))`,
   );
   const insertOperation = database.query(
     `INSERT INTO run_operation (run, position, operation, formula, formula_version, requires,
@@ -272,10 +286,10 @@ export function runStore(database: Database): RunStore {
   );
   const awaitingRuns = database.query<{ identity: string; outcome: RunOutcome }, [string]>(
     `SELECT identity, outcome FROM run WHERE node = ? AND outcome IN ('pending', 'unanswered')
-     ORDER BY recorded_at, identity`,
+     ORDER BY recorded`,
   );
   const nodeRuns = database.query<RunRow, [string]>(
-    'SELECT * FROM run WHERE node = ? ORDER BY recorded_at, identity',
+    'SELECT * FROM run WHERE node = ? ORDER BY recorded',
   );
   const runOperations = database.query<OperationRow, [string]>(
     'SELECT * FROM run_operation WHERE run = ? ORDER BY position',
@@ -358,11 +372,7 @@ export function runStore(database: Database): RunStore {
         return 'kept-place-only';
       }
       markOutcome.run('withdrawn', null, at, run);
-      skipUndecided.run(
-        'The run was withdrawn: its push got no answer, and the Agent never accepted it.',
-        at,
-        run,
-      );
+      skipUndecided.run(place === undefined ? logChangedDetail : neverAcceptedDetail, at, run);
       return 'recorded';
     },
   );
@@ -561,11 +571,7 @@ export function runFolder(database: Database): RunFolder {
         // The Agent logged the withdrawal before it answered, which may never arrive.
         if (row.outcome === 'unanswered') {
           markOutcome.run('withdrawn', null, at, payload.run);
-          skipUndecided.run(
-            'The run was withdrawn: its push got no answer, and the Agent never accepted it.',
-            at,
-            payload.run,
-          );
+          skipUndecided.run(neverAcceptedDetail, at, payload.run);
         }
         return;
       }

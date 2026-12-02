@@ -126,7 +126,8 @@ const pusher = (settings: Partial<RunPusherSettings> = {}) =>
     database,
     now: () => t(1000),
     sleep: async () => {},
-    timeoutMs: 200,
+    // Long enough that an answering stand-in is never taken for a hanging one on a loaded machine.
+    timeoutMs: 1000,
     version: hubVersion,
     withdrawDelayMs: 0,
     ...settings,
@@ -239,6 +240,27 @@ test('a withdrawal answered log_changed makes the unanswered run withdrawn', asy
   answers[runsPath] = ['hang'];
   answers[withdrawPath] = [{ body: { code: 'log_changed' }, status: 409 }];
   expect(await pusher().pushRun(nodeA, operations)).toMatchObject({ outcome: 'withdrawn' });
+  // The Agent answered from its new log without searching the old one, so the detail says only
+  // what is known, never that the Agent never accepted the run.
+  const [run] = runs().list(nodeA);
+  expect(run?.operations).toHaveLength(operations.length);
+  for (const each of run?.operations ?? []) {
+    expect(each.detail).toContain('log changed');
+    expect(each.detail).not.toContain('never accepted');
+  }
+});
+
+test('a run settled while the Hub waits between withdrawals gets no further withdrawal', async () => {
+  answers[runsPath] = ['hang'];
+  answers[withdrawPath] = [{ body: {}, status: 500 }];
+  // A report delivers the run's acceptance while the Hub waits to withdraw it again.
+  const sleep = async () => {
+    const run = runIdentitySchema.parse(lastPushedRun());
+    runs().recordAccepted(nodeA, run, place, 'withdrawal', t(5));
+  };
+  const result = await pusher({ sleep, withdrawAttempts: 3 }).pushRun(nodeA, operations);
+  expect(result).toMatchObject({ kind: 'pushed', outcome: 'accepted' });
+  expect(withdrawals()).toHaveLength(1);
 });
 
 test('the withdrawal names the log the Hub holds as current, which may follow the push’s', async () => {

@@ -247,7 +247,8 @@ export const migrations: readonly Migration[] = [
     // acceptance, by log, sequence, and digest, is set for an accepted run and kept when the run is
     // lost. `recorded_at` is when the Hub recorded the run, `settled_at` when it last recorded the
     // outcome, and `ended_at` when the run's record ended: the Hub holds its `ended` entry, or lost
-    // it. Every time is the Hub's.
+    // it. Every time is the Hub's. `recorded` counts runs in the order the Hub recorded them, as
+    // `arrival` counts entries, so a Node's runs come back in that order whatever the clock did.
     //
     // `run_operation` records each operation of a run, at its position in the push: what the push
     // carried but its inputs, which can carry secret values and which no record reads, and its
@@ -280,6 +281,7 @@ export const migrations: readonly Migration[] = [
           accepted_digest IS NULL OR (length(accepted_digest) = 64 AND accepted_digest NOT GLOB '*[^0-9a-f]*')
         ),
         ${instant('recorded_at')},
+        recorded INTEGER NOT NULL UNIQUE CHECK (recorded >= 1),
         ${optionalInstant('settled_at')},
         ${optionalInstant('ended_at')},
         CHECK ((settled_at IS NULL) = (outcome = 'pending')),
