@@ -5,6 +5,8 @@ import { beforeAll, beforeEach, describe, expect, test } from 'vite-plus/test';
 
 import { makeScratchDirectory, scratchRoot } from './scratch.ts';
 
+// A folder's removal shows only after its test has finished, so each case below is a test that
+// makes the folder and a later test in the same describe that checks it is gone: run the describe.
 describe('a scratch folder made in a test', () => {
   let made = '';
 
