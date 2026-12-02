@@ -38,7 +38,10 @@ export const logOriginSchema = z.discriminatedUnion('kind', [
     kind: z.literal('moved-aside-newer'),
     movedAside: z.string().min(1),
   }),
-  /** The log was not a database, was corrupt, or held no log identity. */
+  /**
+   * The log was not a database, was corrupt, or held no log identity. `cause` is SQLite's primary
+   * result code, `SQLITE_NOTADB` or `SQLITE_CORRUPT`, or `no-log-identity`.
+   */
   z.strictObject({
     cause: z.string(),
     kind: z.literal('moved-aside-unreadable'),
@@ -131,6 +134,15 @@ export const heldEntrySchema = z.strictObject({ digest: digestSchema, sequence: 
 
 export type HeldEntry = z.infer<typeof heldEntrySchema>;
 
+// The same, as an answer names it: an answer ignores a field it does not know, at every depth.
+const answeredEntrySchema = z.object({ digest: digestSchema, sequence: sequenceSchema });
+
+/**
+ * The most completed update attempts the Agent keeps and every report names: the whole list
+ * (ADR-0041).
+ */
+export const completedAttemptsKept = 8;
+
 /** A formula the Agent holds, at its version (ADR-0032). */
 export const heldFormulaSchema = z.strictObject({
   name: z.string().min(1),
@@ -143,7 +155,7 @@ export const reportSchema = z
     /** The last entry the Agent takes the Hub to hold from `log`, or none. */
     after: heldEntrySchema.optional(),
     /** The Agent's completed update attempts, the whole list, newest first (ADR-0041). */
-    completedAttempts: z.array(attemptIdentitySchema).max(8),
+    completedAttempts: z.array(attemptIdentitySchema).max(completedAttemptsKept),
     /** The entries after `after`, in sequence order, each once. */
     entries: z.array(reportEntrySchema).max(maxEntriesPerReport),
     /** The formulas the Agent holds, each at its version (ADR-0032). */
@@ -182,7 +194,7 @@ export type Report = z.infer<typeof reportSchema>;
 /** The Hub recorded the report, answered with HTTP 200. */
 export const reportRecordedSchema = z.object({
   /** The last entry the Hub holds from `log`, or absent when it holds none. */
-  last: heldEntrySchema.optional(),
+  last: answeredEntrySchema.optional(),
   log: logIdentitySchema,
   outcome: z.literal('recorded'),
 });
@@ -194,7 +206,7 @@ export const reportRecordedSchema = z.object({
  */
 export const reportConflictSchema = z.object({
   code: z.literal('log_conflict'),
-  last: heldEntrySchema.optional(),
+  last: answeredEntrySchema.optional(),
   log: logIdentitySchema,
 });
 

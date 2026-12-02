@@ -176,6 +176,14 @@ describe('reportAnswerSchema', () => {
       log,
       outcome: 'recorded',
     });
+    // A field inside `last` that a later Hub adds is ignored too.
+    expect(
+      reportAnswerSchema.parse({
+        last: { digest: 'b'.repeat(64), recordedAt: '2026-12-02T10:00:00.000Z', sequence: 7 },
+        log,
+        outcome: 'recorded',
+      }),
+    ).toEqual({ last: { digest: 'b'.repeat(64), sequence: 7 }, log, outcome: 'recorded' });
     expect(reportAnswerSchema.parse({ code: 'log_conflict', log })).toEqual({
       code: 'log_conflict',
       log,

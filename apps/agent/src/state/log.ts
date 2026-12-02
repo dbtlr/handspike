@@ -16,8 +16,8 @@ import { logIdentitySchema, newLogIdentity } from '@handspike/api/identity.js';
 import type { LogIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { JsonValue } from '@handspike/api/json.js';
+import type { LogOrigin, EntryKind } from '@handspike/api/report.js';
 import { entryDigest, entryKinds } from '@handspike/api/report.js';
-import type { EntryKind } from '@handspike/api/report.js';
 import { assertInstant, migrate, userVersion } from '@handspike/service/migrations.js';
 
 import { syncFolder } from './durable.js';
@@ -63,34 +63,9 @@ export type LogEntry = LogEntryInput & {
 
 /**
  * Why the log was created from scratch, recorded once with the log identity. The Agent reports it
- * with the identity, so the Hub can record the gap in the Node's history (ADR-0040).
+ * with the identity, so the Hub can record the gap in the Node's history (ADR-0043).
  */
-export type LogOrigin =
-  | { readonly kind: 'first-start' }
-  | {
-      /** A later version of the Agent had migrated the log past what this one knows. */
-      readonly kind: 'moved-aside-newer';
-      /** The folder under `moved-aside/` the old log went to. */
-      readonly movedAside: string;
-      /** The old log's `user_version`. */
-      readonly found: number;
-    }
-  | {
-      /** The log is not a database, is corrupt, or holds no log identity. */
-      readonly kind: 'moved-aside-unreadable';
-      readonly movedAside: string;
-      /**
-       * Why: SQLite's primary result code, `SQLITE_NOTADB` or `SQLITE_CORRUPT`, or `no-log-identity`
-       * for a log with no identity row. Bun gives only the primary code, never an extended one such
-       * as `SQLITE_CORRUPT_INDEX`.
-       */
-      readonly cause: string;
-    }
-  | {
-      /** The Agent's log and the Hub's had forked, as after a restore from a snapshot (ADR-0043). */
-      readonly kind: 'moved-aside-conflict';
-      readonly movedAside: string;
-    };
+export type { LogOrigin } from '@handspike/api/report.js';
 
 /** The identity of the open log and how it came to be. */
 export type LogIdentityRecord = {
