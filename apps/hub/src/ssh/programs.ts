@@ -25,28 +25,49 @@ export const systemLayout: InstallLayout = {
 
 /**
  * The shell functions the checks share. `entry_safe` holds when the entry is not writable by its
- * group or by others, and is owned by root with no access control list that could let another
- * account write it. On a test's machine it may instead be owned by the layout's `$owner`, with any
- * list a home folder carries on macOS; `$owner` is root everywhere else. `chain_safe` holds when a
- * folder, with symbolic links resolved, and every folder above it are each `entry_safe`.
+ * group or by others, is owned by root, and has no access control list that could let another
+ * account write it: on Linux, no list at all, which `ls` marks with `+`; on macOS, no entry that
+ * allows anything, read with `ls -e`, since `ls` marks a list there with `@` instead of `+` when the
+ * entry also has an extended attribute. On a test's machine it may instead be owned by the layout's
+ * `$owner`; `$owner` is root everywhere else. `chain_safe` walks a folder's absolute path as
+ * written, from `/` down, and holds when each part is a folder, not a symbolic link, and
+ * `entry_safe`. Each part is checked only after the folder above it, so no other account can
+ * change a part once it passed. Given `make`, it first makes each missing part, below a part that
+ * passed, with mode 0755 and given to `$owner:$group`.
  */
 const safetyFunctions = String.raw`
+system=$(uname -s)
 entry_safe() {
-  l=$(ls -ldn -- "$1" 2>/dev/null) || return 1
+  e=$1
+  l=$(ls -ldn -- "$e" 2>/dev/null) || return 1
   set -- $l
   case $1 in ?????w*|????????w*) return 1 ;; esac
-  if [ "$3" = 0 ]; then
+  [ "$3" = 0 ] || [ "$3" = "$owner" ] || return 1
+  if [ "$system" = Darwin ]; then
+    acl=$(ls -lden -- "$e" 2>/dev/null) || return 1
+    case $(printf '%s\n' "$acl" | sed 1d) in *allow*) return 1 ;; esac
+  else
     case $1 in ??????????+*) return 1 ;; esac
-    return 0
   fi
-  [ "$3" = "$owner" ]
+  return 0
+}
+part_safe() {
+  [ ! -L "$1" ] && [ -d "$1" ] && entry_safe "$1"
 }
 chain_safe() {
-  p=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
-  while :; do
-    entry_safe "$p" || return 1
-    [ "$p" = / ] && return 0
-    p=$(dirname -- "$p")
+  case $1 in /*) ;; *) return 1 ;; esac
+  part_safe / || return 1
+  m=$2 p=
+  IFS=/
+  set -- $1
+  unset IFS
+  for part; do
+    case $part in '') continue ;; .|..) return 1 ;; esac
+    p=$p/$part
+    if [ "$m" = make ] && [ ! -e "$p" ] && [ ! -L "$p" ]; then
+      mkdir -- "$p" && chown -- "$owner:$group" "$p" && chmod 0755 "$p" || exit 1
+    fi
+    part_safe "$p" || return 1
   done
 }
 `;
@@ -83,16 +104,16 @@ export const uploadName = 'upload';
 
 /**
  * Installs the uploaded build as root. Arguments: the uploaded file, the folder, the file name, the
- * owner's user ID, the owner's group ID. Makes the folder, gives it to the owner with mode 0755,
- * and checks it and every folder above it before it installs the copy with mode 0755 beside the
- * old one and renames it into place. Prints `unsafe` and exits 3 when a folder is not root's alone.
+ * owner's user ID, the owner's group ID. Checks the folder and every folder above it, from `/`
+ * down, making only the missing ones, before it installs the copy with mode 0755 beside the old one
+ * and renames it into place. Changes no folder that exists. Prints `unsafe` and exits 3 when a
+ * folder is a symbolic link or not root's alone.
  */
 export const installScript = String.raw`set -f
 src=$1 d=$2 n=$3 owner=$4 group=$5
 ${safetyFunctions}
 umask 022
-mkdir -p -- "$d" && chown -- "$owner:$group" "$d" && chmod 0755 "$d" || exit 1
-if ! chain_safe "$d"; then echo unsafe; exit 3; fi
+if ! chain_safe "$d" make; then echo unsafe; exit 3; fi
 install -o "$owner" -g "$group" -m 0755 "$src" "$d/.$n.new" || exit 1
 mv -f -- "$d/.$n.new" "$d/$n"
 `;
