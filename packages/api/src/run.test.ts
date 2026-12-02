@@ -59,6 +59,13 @@ describe('a push', () => {
     ).toBe(true);
   });
 
+  test('refuses an operation identity longer than 1 KiB as UTF-8', () => {
+    const long = `x:${'é'.repeat(512)}`;
+    expect(runPushSchema.safeParse(push({ operations: [operation(long)] })).success).toBe(false);
+    const fits = `x:${'a'.repeat(1022)}`;
+    expect(runPushSchema.safeParse(push({ operations: [operation(fits)] })).success).toBe(true);
+  });
+
   test('refuses two operations with one identity', () => {
     const result = runPushSchema.safeParse(
       push({ operations: [operation('x:a'), operation('x:a')] }),

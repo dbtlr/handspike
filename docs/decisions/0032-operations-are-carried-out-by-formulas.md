@@ -4,7 +4,7 @@ title: "ADR-0032 - Operations are carried out by formulas, which never guess"
 description: "A formula is code that says how to reach one kind of desired state: its inputs, a probe, a check, how to apply it, and a verification. It runs through an executor, locally on an Agent or over SSH from the Hub, and fails with what it found when a machine does not match what it knows. Operators write their own in the Fleet configuration."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-02
 ---
 # ADR-0032 - Operations are carried out by formulas, which never guess
 
@@ -26,7 +26,7 @@ An operation names a **formula** and gives it inputs. A formula is everything ha
 
 A program that fails while applying, or a verify that does not pass, fails the operation, and nothing more of it runs. A formula may apply several of its own operations in one program call, such as installing several packages at once; then each operation's verify alone decides whether it completed, so one bad package fails only itself, and the call's output is the detail of each. A simple formula, such as setting firewall rules, runs a few programs. A complex one, such as linking a workspace, runs more. Both have the same five parts.
 
-**A formula never guesses.** When the probe finds a shape the formula does not recognize, the operation fails, and its detail carries everything the probe found, redacted ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). The formula does not improvise. Working out what to do on an unfamiliar machine is a job for an Orchestrator, over SSH, and what it learns becomes a new formula or a new case of an existing one.
+**A formula never guesses.** When the probe finds a shape the formula does not recognize, the operation fails, and its detail carries everything the probe found, redacted ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)), up to the bound on a status's detail, past which it is cut with a note of how much ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)). The formula does not improvise. Working out what to do on an unfamiliar machine is a job for an Orchestrator, over SSH, and what it learns becomes a new formula or a new case of an existing one.
 
 **Formulas are code.** A formula is TypeScript written against handspike's published formula interface. Handspike's providers and extensions supply the built-in formulas ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)). A provider brings its formulas together with the planner that uses them, and states what that planner needs: the part of the Fleet configuration it reads, and the observed state it compares it with. Its planner produces one operation for each thing whose desired state does not hold, names the formula that reaches it, and gives it the other operations it depends on. One provider's reading of the configuration and of the Node is shared by all of its formulas, so a provider whose things are read in one pass, such as every Homebrew formula from one `brew info`, reads them once.
 
@@ -60,3 +60,4 @@ A program that fails while applying, or a verify that does not pass, fails the o
 - 2026-11-26: When a formula applies several of its operations in one call, each operation's verify decides it.
 - 2026-11-26: A provider, not each formula, states the configuration its planner reads, because one provider's formulas share one reading of the configuration and of the Node. Operator formulas come with their planners.
 - 2026-11-30: An operation names its formula's version, the Agent carries it out only with that exact version, and an inputs schema rejects unknown keys. An Agent not at the Hub's version is brought to it before a run reaches it, the desired state an Agent keeps names its formula's version, and a bundle is built again when the Hub's version changes. All from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
+- 2026-12-02: A status's detail, and so what a probe found, is cut past a bound, from [ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md).

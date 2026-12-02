@@ -8,8 +8,17 @@ import { canonicalJson } from './json.js';
 // They travel in reports like every entry (ADR-0043). A payload refuses a field it does not know,
 // as the report that carries it does; payloads grow only by adding fields.
 
+/** The most bytes of an operation's identity, as UTF-8, so a run's acceptance entry stays small. */
+export const maxOperationIdentityBytes = 1024;
+
 /** The identity of an operation within its run: `<formula>:<subject>` (ADR-0032). */
-export const operationIdentitySchema = z.string().min(1);
+export const operationIdentitySchema = z
+  .string()
+  .min(1)
+  .refine(
+    (id) => Buffer.byteLength(id) <= maxOperationIdentityBytes,
+    `An operation's identity is at most ${maxOperationIdentityBytes} bytes as UTF-8.`,
+  );
 
 /** A `run` entry: the run was accepted with these operations, withdrawn, or ended. */
 export const runPayloadSchema = z.discriminatedUnion('event', [
