@@ -4,7 +4,7 @@ title: "ADR-0001 - A fleet has one Hub and an Agent on every Node"
 description: "Each fleet has exactly one Hub service. Every Node has a stable identity and runs an Agent service. The Hub pushes work to the Agent's API, and the Agent reports to the Hub's API and checks in on a schedule."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-01
+modified: 2026-12-02
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 
@@ -21,7 +21,7 @@ Every Node, the Hub's own included, runs an **Agent**: a long-running service pa
 | Flow | Direction | What moves |
 |---|---|---|
 | Push | Hub calls the Agent's API | A run of operations the Hub planned for the Node ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)), and the fleet's formula bundle when the Agent holds an older one. |
-| Status | Agent calls the Hub's API | Each operation's status, with its detail, as it changes. |
+| Status | Agent calls the Hub's API | Each operation's status, with its detail, as it changes, carried as entries of the Agent's state-shift log in its reports ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)). |
 | Report | Agent calls the Hub's API | What the Agent observes, the changes it recorded, and drift from the desired state it holds. |
 | Pull | Agent calls the Hub's API | On a schedule, and whenever it comes back after losing its connection, the Agent checks in and replays what changed. If the Node is behind, the Hub plans and pushes. |
 
@@ -63,3 +63,4 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 - 2026-11-30: The Hub also holds a cache of outside sources, from [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).
 - 2026-11-30: The Hub brings an Agent to its version through the Agent's update call, from [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md).
 - 2026-12-01: [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) sets the credential the Agent checks. Health answers outside the credential check, as [ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md) already has it, and the Hub and the Agent also serve a status call, which names who they are and is not the Status flow above. Pairing and revoking a Node are commands of the Hub's own command line until a request carries them.
+- 2026-12-02: The Status flow travels in the Agent's reports, as entries of its state-shift log, from [ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md).
