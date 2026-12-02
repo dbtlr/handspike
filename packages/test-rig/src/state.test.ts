@@ -1,24 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { knownHostsLines, readRig, RigStateError, writeCredential } from './state.ts';
 import type { Machine } from './state.ts';
-
-const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
-// .scratch is gitignored, so a fresh checkout has none.
-mkdirSync(SCRATCH, { recursive: true });
 
 let stateDir: string;
 
 beforeEach(() => {
   // A quote in the path checks that the askpass script still finds the password file.
-  stateDir = mkdtempSync(join(SCRATCH, "test-rig-state-it's-"));
-});
-
-afterEach(() => {
-  rmSync(stateDir, { force: true, recursive: true });
+  stateDir = makeScratchDirectory("test-rig-state-it's");
 });
 
 function machine(overrides: Partial<Machine> = {}): Machine {

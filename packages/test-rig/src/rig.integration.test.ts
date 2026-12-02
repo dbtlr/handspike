@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { describe, expect, test } from 'vite-plus/test';
 
 import { systemHost } from './host.ts';
@@ -10,9 +11,6 @@ import { readPassword } from './state.ts';
 
 // Starts real VMs, so it runs only on a Mac with Tart, and only when asked: HANDSPIKE_RIG=1.
 const enabled = process.env.HANDSPIKE_RIG === '1';
-const SCRATCH = resolve(import.meta.dirname, '../../../.scratch');
-// .scratch is gitignored, so a fresh checkout has none.
-mkdirSync(SCRATCH, { recursive: true });
 
 async function loginReport(rig: Rig, machine: Machine): Promise<string> {
   const result = await systemHost.run(
@@ -31,10 +29,10 @@ async function loginReport(rig: Rig, machine: Machine): Promise<string> {
 }
 
 /** A login that trusts an empty known_hosts file must be refused before any password is sent. */
-async function refusedWithoutRecordedKeys(rig: Rig, machine: Machine): Promise<void> {
-  // Beside the state directory, not in it, so `down` still leaves that directory empty and removes it.
-  const emptyKnownHosts = `${rig.stateDir}-empty_known_hosts`;
-  writeFileSync(emptyKnownHosts, '');
+async function refusedWithoutRecordedKeys(
+  machine: Machine,
+  emptyKnownHosts: string,
+): Promise<void> {
   const result = await systemHost.run([...sshArgs(machine, emptyKnownHosts), 'true'], {
     env: askpassEnv(machine),
     timeoutMs: 30_000,
@@ -50,7 +48,12 @@ async function cycle(stateDir: string): Promise<string[]> {
     expect(rig.machines.map((machine) => machine.kind)).toEqual(['linux', 'macos']);
     const reports = await Promise.all(rig.machines.map((machine) => loginReport(rig, machine)));
     expect(reports).toEqual(['user\ndenyusers admin\n', 'user\ndenyusers admin\n']);
-    await Promise.all(rig.machines.map((machine) => refusedWithoutRecordedKeys(rig, machine)));
+    // Outside the state directory, so `down` still leaves that directory empty and removes it.
+    const emptyKnownHosts = join(makeScratchDirectory('test-rig-known-hosts'), 'empty_known_hosts');
+    writeFileSync(emptyKnownHosts, '');
+    await Promise.all(
+      rig.machines.map((machine) => refusedWithoutRecordedKeys(machine, emptyKnownHosts)),
+    );
     expect(await status({ stateDir })).toEqual(rig);
     return rig.machines.flatMap((machine) => machine.hostKeys);
   } finally {
@@ -60,7 +63,8 @@ async function cycle(stateDir: string): Promise<string[]> {
 
 describe.skipIf(!enabled)('the test rig on this Mac', () => {
   test('starts, accepts a password login with sudo on each test machine, and is removed, twice', async () => {
-    const stateDir = mkdtempSync(join(SCRATCH, 'test-rig-integration-'));
+    // `down` removes the state directory; the scratch folder's own removal then finds nothing.
+    const stateDir = makeScratchDirectory('test-rig-integration');
 
     const firstKeys = await cycle(stateDir);
     expect(await status({ stateDir })).toBeNull();

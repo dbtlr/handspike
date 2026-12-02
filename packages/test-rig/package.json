@@ -10,6 +10,7 @@
     "test": "bun --bun vp test"
   },
   "devDependencies": {
+    "@handspike/testing": "workspace:*",
     "vite-plus": "catalog:"
   }
 }
