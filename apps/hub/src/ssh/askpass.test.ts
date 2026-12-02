@@ -2,6 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+// Waits without `Bun.sleep`, which a test below holds.
+import { setTimeout as wait } from 'node:timers/promises';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
@@ -37,6 +39,36 @@ test('serves the password to each askpass run until it stops', async () => {
     expect(await ask(server)).toBe(`${password}\n`);
   } finally {
     await server.stop();
+  }
+});
+
+test('an askpass run that reaches the pipe after the server last looked ends without the password', async () => {
+  const folder = makeScratchDirectory('askpass');
+  const sleep = Bun.sleep;
+  const looked = Promise.withResolvers<undefined>();
+  // Holds the server between two looks for a reader, as when a login is cancelled while the
+  // askpass program it started is still on its way to the pipe.
+  Bun.sleep = async (ms) => {
+    await looked.promise;
+    return sleep(ms);
+  };
+  let child: Bun.Subprocess<'ignore', 'pipe', 'ignore'> | undefined;
+  try {
+    const server = await servePassword(here(folder), folder, password);
+    child = Bun.spawn([server.askpass, 'password: '], { stderr: 'ignore', stdout: 'pipe' });
+    await wait(300);
+    const stopped = server.stop();
+    looked.resolve(undefined);
+    await stopped;
+    const ended = await Promise.race([
+      Promise.all([new Response(child.stdout).text(), child.exited]),
+      wait(3000).then(() => 'still running'),
+    ]);
+    expect(ended).toEqual(['', 1]);
+  } finally {
+    Bun.sleep = sleep;
+    looked.resolve(undefined);
+    child?.kill('SIGKILL');
   }
 });
 

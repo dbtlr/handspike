@@ -46,6 +46,21 @@ async function openForReader(pipe: string): Promise<FileHandle | undefined> {
   }
 }
 
+/**
+ * Removes the pipe, letting each askpass program at it end without the password. The pipe is held
+ * open to write, writing nothing, while it is removed: a program waiting to open it, or opening it
+ * until it is gone, opens it then, and reads the end of the file once it is closed. A program that
+ * comes later finds no pipe. Opening the pipe to read and write never waits for a reader.
+ */
+async function releaseReaders(pipe: string): Promise<void> {
+  const holder = await open(pipe, constants.O_RDWR | constants.O_NONBLOCK).catch(() => undefined);
+  try {
+    await rm(pipe, { force: true });
+  } finally {
+    await holder?.close();
+  }
+}
+
 /** Makes the askpass program and the pipe in the folder, and serves the password through them. */
 export async function servePassword(
   host: Pick<Host, 'spawn'>,
@@ -74,7 +89,10 @@ export async function servePassword(
     while (!state.stopped) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one reader at a time, each in turn.
       const writer = await openForReader(pipe);
-      if (writer !== undefined) {
+      if (writer !== undefined && state.stopped) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- the last look, after the stop.
+        await writer.close();
+      } else if (writer !== undefined) {
         try {
           // oxlint-disable-next-line eslint/no-await-in-loop -- one reader at a time, each in turn.
           await writer.write(`${password}\n`);
@@ -97,7 +115,7 @@ export async function servePassword(
     stop: async () => {
       state.stopped = true;
       await serving;
-      await rm(pipe, { force: true });
+      await releaseReaders(pipe);
       await rm(askpass, { force: true });
     },
   };
