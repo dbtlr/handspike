@@ -130,6 +130,8 @@ export async function runOperations(
   }
   await report();
   const indexOf = new Map(ops.map((op, index) => [op.id, index]));
+  // For each operation skipped behind a failure, the id of the operation that failed.
+  const failedBehind = new Map<number, string>();
   const pending = () => ops.flatMap((op, index) => (results.has(index) ? [] : [{ op, index }]));
 
   for (let left = pending(); left.length > 0; left = pending()) {
@@ -140,7 +142,7 @@ export async function runOperations(
       await report();
       break;
     }
-    skipDependents(ops, indexOf, results, (index, detail) =>
+    skipDependents(ops, indexOf, results, failedBehind, (index, detail) =>
       resolve(index, unstarted(ops[index]!), 'skipped', detail),
     );
     await report();
@@ -475,12 +477,14 @@ function pathBack(start: string, requiresOf: (id: string) => string[]): string[]
 
 /**
  * Skips every pending operation that requires one that failed or was skipped, naming it, until no
- * more is skipped.
+ * more is skipped. `failedBehind` records, for each skipped operation, the failed operation behind
+ * it, so a skip through another names the failure as well.
  */
 function skipDependents(
   ops: readonly Operation[],
   indexOf: ReadonlyMap<string, number>,
   results: ReadonlyMap<number, OperationResult>,
+  failedBehind: Map<number, string>,
   skip: (index: number, detail: string) => void,
 ): void {
   for (let changed = true; changed;) {
@@ -490,12 +494,26 @@ function skipDependents(
         return;
       }
       for (const id of op.requires) {
-        const status = results.get(indexOf.get(id)!)?.status;
-        if (status === 'failed' || status === 'skipped') {
-          skip(index, `requires ${id}, which ${status === 'failed' ? 'failed' : 'was skipped'}`);
-          changed = true;
-          return;
+        const required = indexOf.get(id)!;
+        const status = results.get(required)?.status;
+        if (status === 'failed') {
+          failedBehind.set(index, id);
+          skip(index, `requires ${id}, which failed`);
+        } else if (status === 'skipped') {
+          // Through a skipped operation, the detail names the failure behind it (ADR-0044).
+          const failed = failedBehind.get(required);
+          if (failed !== undefined) {
+            failedBehind.set(index, failed);
+          }
+          skip(
+            index,
+            `requires ${id}, which was skipped${failed === undefined ? '' : ` because ${failed} failed`}`,
+          );
+        } else {
+          continue;
         }
+        changed = true;
+        return;
       }
     });
   }

@@ -217,7 +217,7 @@ test('a failure skips what depends on it, directly or not, naming the operation,
   expect(results.map((r) => [r.status, r.detail])).toEqual([
     ['failed', 'exit 1'],
     ['skipped', 'requires t.set:bad, which failed'],
-    ['skipped', 'requires t.set:child, which was skipped'],
+    ['skipped', 'requires t.set:child, which was skipped because t.set:bad failed'],
     ['completed', 'ok'],
   ]);
   expect(calls).not.toContain('apply child');
