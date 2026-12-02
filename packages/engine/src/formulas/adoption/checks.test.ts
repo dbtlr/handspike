@@ -84,7 +84,10 @@ const listing = (defaults: string, rules: string[]): string =>
   ].join('\n');
 
 const listedAs = (answer: ReturnType<typeof ok>) =>
-  runIn({ sudo: () => answer }, operation(accessNoPasswordlessSudo, { account: 'user' }));
+  runIn(
+    { id: () => ok('1002\n'), sudo: () => answer },
+    operation(accessNoPasswordlessSudo, { account: 'user' }),
+  );
 
 test('root lists the account’s sudo rights; rules that all ask a password pass', async () => {
   const { executor, results } = listedAs(
@@ -148,7 +151,8 @@ test('Defaults that skip authentication for the account fail', async () => {
 });
 
 test('a listing sudo cannot give is an unknown shape, which fails', async () => {
-  for (const programs of [{}, { sudo: () => fails(1, 'sudo: unknown user user') }]) {
+  const id = () => ok('1002\n');
+  for (const programs of [{ id }, { id, sudo: () => fails(1, 'sudo: unknown user user') }]) {
     const { results } = runIn(programs, operation(accessNoPasswordlessSudo, { account: 'user' }));
     // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
     const [result] = await results;
@@ -166,4 +170,16 @@ test('an account with user ID 0 is root whatever its name, and fails before sudo
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('it is root');
   expect(executor.calls.map(([program]) => program)).toEqual(['id']);
+});
+
+test('a user ID id cannot give is an unknown shape, which fails before sudo is asked', async () => {
+  for (const id of [() => fails(1, 'id: ‘user’: no such user'), () => ok('nobody\n')]) {
+    const { executor, results } = runIn(
+      { id, sudo: () => ok('User user is not allowed to run sudo on node-a.\n') },
+      operation(accessNoPasswordlessSudo, { account: 'user' }),
+    );
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    expect((await results)[0]?.status).toBe('failed');
+    expect(executor.calls.map(([program]) => program)).toEqual(['id']);
+  }
 });
