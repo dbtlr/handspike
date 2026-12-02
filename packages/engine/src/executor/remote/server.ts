@@ -141,7 +141,8 @@ async function answer(executor: Executor, call: Call, limit: number): Promise<st
   try {
     line = JSON.stringify({ id: call.id, ok: true, value: await perform(executor, call) });
   } catch (error) {
-    return JSON.stringify({ id: call.id, ok: false, error: failureOf(error) });
+    // An error's message, escaped as JSON, can be longer than the call that caused it.
+    line = JSON.stringify({ id: call.id, ok: false, error: failureOf(error) });
   }
   const size = Buffer.byteLength(line);
   if (size <= limit) {

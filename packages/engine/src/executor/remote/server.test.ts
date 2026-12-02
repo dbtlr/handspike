@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -14,12 +15,18 @@ import { serveExecutor, UnreadableCallError } from './server.js';
  * Serves `executor` on lines the test sends, and keeps every line the server sends. `served`
  * resolves with what the server threw, or undefined once it resolves.
  */
-function serving(executor: (signal: AbortSignal) => Executor) {
+function serving(executor: (signal: AbortSignal) => Executor, lineLimit?: number) {
   const input = new LineQueue();
   const sent: string[] = [];
   const served = (async (): Promise<unknown> => {
     try {
-      await serveExecutor({ version: '1.0.0', executor, input, send: (l) => sent.push(l) });
+      await serveExecutor({
+        version: '1.0.0',
+        executor,
+        input,
+        send: (l) => sent.push(l),
+        ...(lineLimit === undefined ? {} : { lineLimit }),
+      });
       return undefined;
     } catch (error) {
       return error;
@@ -201,5 +208,22 @@ describe('the server', () => {
     expect(Object.getOwnPropertyDescriptor(env, '__proto__')?.value).toBe('p');
     expect(Object.getPrototypeOf(env)).toBe(Object.prototype);
     expect(env.A).toBe('a');
+  });
+
+  test('an error answer too large for one message is EFBIG for that call alone', async () => {
+    const home = makeScratchDirectory('server');
+    const { input, answers, served } = serving(fileExecutor(home), 600);
+    // Listing a file fails with an error that names the path, whose quotes JSON escapes again
+    // inside the message, so the answer outgrows the call.
+    const file = `${home}/${'"'.repeat(250)}`;
+    writeFileSync(file, '');
+    input.push(JSON.stringify({ id: 1, method: 'list', path: file }));
+    input.push(JSON.stringify({ id: 2, method: 'list', path: home }));
+    await until(() => answers().length === 2);
+    const byId = new Map(answers().map((a) => [a.id, a]));
+    expect(byId.get(1)).toMatchObject({ ok: false, error: { code: 'EFBIG' } });
+    expect(byId.get(2)).toMatchObject({ ok: true });
+    input.end();
+    expect(await served).toBeUndefined();
   });
 });

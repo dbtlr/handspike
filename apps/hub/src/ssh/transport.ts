@@ -541,7 +541,7 @@ class Transport {
     // `-k` ignores a cached sudo credential, so the check holds only where sudo asks for no
     // password at all, and a password line never reaches the command.
     const passwordless = await this.#run(
-      ['sudo', '-k', '-n', ...target, '-H', '--', '/usr/bin/true'],
+      ['sudo', '-k', '-n', ...target, '-H', '--', '/bin/sh', '-c', ':'],
       {
         kind: 'none',
       },
@@ -557,7 +557,7 @@ class Transport {
     // `-k` makes sudo read the password line every time, and only that line: the rest of the
     // input reaches the command as it was sent.
     const prefix = ['sudo', '-S', '-k', '-p', '', ...target, '-H', '--'];
-    const withPassword = await this.#run([...prefix, '/usr/bin/true'], {
+    const withPassword = await this.#run([...prefix, '/bin/sh', '-c', ':'], {
       bytes: `${login.password}\n`,
       kind: 'bytes',
     });
