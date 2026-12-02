@@ -77,13 +77,29 @@ export async function carryOutHubRun(
     }
     store.working(run, meta.operation, context.now());
     // oxlint-disable-next-line eslint/no-await-in-loop -- operations go one at a time, in order.
-    const result = await carryOutOne(context, step);
+    let result = await carryOutOne(context, step);
+    if (result.status === 'completed' && step.completed !== undefined) {
+      // What the Hub records of the operation's effect is part of it: the operation is completed
+      // only once that is recorded too.
+      try {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- part of the same operation's turn.
+        await step.completed();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        result = {
+          detail: redactText(
+            redactSecrets(
+              `${result.detail}; then the Hub could not record it: ${message}`,
+              context.secrets(),
+            ),
+          ),
+          status: 'failed',
+        };
+      }
+    }
     store.decided(run, meta.operation, result.status, result.detail, context.now());
     ended.set(meta.operation, result.status);
-    if (result.status === 'completed') {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- part of the same operation's turn.
-      await step.completed?.();
-    } else if (meta.attended || meta.barrier) {
+    if (result.status !== 'completed' && (meta.attended || meta.barrier)) {
       stoppedBy = meta.operation;
     }
   }

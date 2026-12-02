@@ -159,3 +159,22 @@ test('an answer systemd gives no state in, other than a user manager with no bus
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('Connection reset by peer');
 });
+
+test('a user bus that refuses the account, rather than missing, could hide a running Agent, so it fails', async () => {
+  const root = makeScratchDirectory('stopped-denied');
+  const executor = rootedExecutor(root, {
+    id: () => ok('1001\n'),
+    systemctl: () => ({
+      code: 1,
+      stdout: '',
+      stderr: 'Failed to connect to user scope bus via local transport: Permission denied',
+    }),
+  });
+  const [result] = await runWith(
+    executor,
+    [operation(agentStopped, { account: 'user', stopped: true, system: 'linux' })],
+    join(root, 'backups'),
+  );
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('Permission denied');
+});

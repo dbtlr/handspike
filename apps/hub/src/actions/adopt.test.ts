@@ -51,3 +51,15 @@ test('a machine’s lock file is one per address and port, short for any address
   const longest = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.');
   expect(machineLockName(longest, 65_535).length).toBeLessThan(255);
 });
+
+test('a pairing replaced while it waits ends the wait without a report', async () => {
+  const database = openDatabase(join(makeScratchDirectory('adopt-action-'), 'hub.db'));
+  const credentials = nodeCredentials(database);
+  credentials.pair(nodeA, '2026-12-02T12:00:01.000Z');
+  setTimeout(() => {
+    heard(database, '2026-12-02T12:00:02.000Z');
+    credentials.pair(nodeA, '2026-12-02T12:00:03.000Z');
+  }, 50);
+  expect(await reportUnderPairing(database, nodeA, 2_000)).toBeUndefined();
+  database.close();
+});

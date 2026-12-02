@@ -173,3 +173,19 @@ test('redactSecrets removes every form of a secret and leaves short values alone
   expect(redactSecrets(String.raw`a "pass\"word" b`, ['pass"word'])).not.toContain('pass');
   expect(redactSecrets('abc', ['abc'])).toBe('abc');
 });
+
+test('an operation whose completion the Hub cannot record fails, and stops the run when attended', async () => {
+  const record = await carryOutHubRun(context(), nodeA, newRunIdentity(), [
+    {
+      ...step('one', 'a', { attended: true }),
+      completed: async () => {
+        throw new Error(`database is locked, password ${secret}`);
+      },
+    },
+    step('two', 'b'),
+  ]);
+  expect(record.operations[0]?.status).toBe('failed');
+  expect(record.operations[0]?.detail).toMatch(/could not record it: database is locked/u);
+  expect(record.operations[0]?.detail).not.toContain(secret);
+  expect(record.operations[1]?.status).toBe('skipped');
+});

@@ -323,3 +323,12 @@ test('a machine another Node is reached at is refused before any run is recorded
   await expect(adopt(h.context, h.declaration(nodeB))).rejects.toThrow(AdoptionRefusedError);
   expect(hubRunStore(h.database).list(nodeB)).toEqual([]);
 });
+
+test('one machine by another name, its keys already pinned for another Node, is refused', async () => {
+  const h = harness();
+  await adopt(h.context, h.declaration());
+  expect(sshRoutes(h.database).get(nodeA)).toBeDefined();
+  const alias = { ...h.declaration(nodeB), address: 'node-a.example.com' };
+  await expect(adopt(h.context, alias)).rejects.toThrow(/pinned for node-a/u);
+  expect(hubRunStore(h.database).list(nodeB)).toEqual([]);
+});

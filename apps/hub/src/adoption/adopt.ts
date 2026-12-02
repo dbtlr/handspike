@@ -106,6 +106,17 @@ export async function adopt(
       `The Hub reaches ${other} at ${route.address}:${String(route.port)}, so that machine cannot become ${declaration.node} too.`,
     );
   }
+  // One machine by another name: its host keys are pinned already, under another Node's route.
+  const pinned = await readKnownHosts(context.knownHostsFile);
+  const declared = new Set(declaration.hostKeys.map(normalHostKey));
+  for (const each of routes.all()) {
+    const keys = pinnedKeys(pinned, knownHostsName(each.address, each.port));
+    if (each.node !== declaration.node && keys.some((key) => declared.has(key))) {
+      throw new AdoptionRefusedError(
+        `The declared host keys are those the Hub pinned for ${each.node} at ${each.address}:${String(each.port)}, so that machine cannot become ${declaration.node} too.`,
+      );
+    }
+  }
 
   const secrets = [declaration.bootstrap.password];
   const pinnedAs = knownHostsName(address, declaration.port);

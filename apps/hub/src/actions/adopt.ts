@@ -207,11 +207,15 @@ export async function reportUnderPairing(
   node: NodeIdentity,
   timeoutMs: number,
 ): Promise<string | undefined> {
-  const paired = nodeCredentials(database).node(node);
+  const credentials = nodeCredentials(database);
+  const paired = credentials.node(node);
   if (paired === undefined || paired.revokedAt !== undefined) {
     return undefined;
   }
-  return firstReportSince(database, node, paired.pairedAt, timeoutMs);
+  const heard = await firstReportSince(database, node, paired.pairedAt, timeoutMs);
+  // A `node revoke` or `node pair` while it waited ends the pairing it waited under.
+  const after = credentials.node(node);
+  return after?.revokedAt === undefined && after?.pairedAt === paired.pairedAt ? heard : undefined;
 }
 
 /**

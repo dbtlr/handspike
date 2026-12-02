@@ -19,6 +19,8 @@ export type SshRoute = {
 export type SshRoutes = {
   /** The route the Hub holds for `node`, or `undefined` for none. */
   get: (node: NodeIdentity) => (SshRoute & { readonly recordedAt: string }) | undefined;
+  /** Every route the Hub holds, with its Node. */
+  all: () => readonly (SshRoute & { readonly node: NodeIdentity })[];
   /** The Node whose route is `address` and `port`, or `undefined` for none. */
   nodeAt: (address: string, port: number) => NodeIdentity | undefined;
   /**
@@ -33,6 +35,10 @@ export function sshRoutes(database: Database): SshRoutes {
     { address: string; port: number; account: string; recorded_at: string },
     [string]
   >('SELECT address, port, account, recorded_at FROM ssh_route WHERE node = ?');
+  const everyRoute = database.query<
+    { node: string; address: string; port: number; account: string },
+    []
+  >('SELECT node, address, port, account FROM ssh_route ORDER BY node');
   const findAt = database.query<{ node: string }, [string, number]>(
     'SELECT node FROM ssh_route WHERE address = ? AND port = ?',
   );
@@ -62,6 +68,13 @@ export function sshRoutes(database: Database): SshRoutes {
     }
   });
   return {
+    all: () =>
+      everyRoute.all().map((row) => ({
+        account: row.account,
+        address: row.address,
+        node: nodeIdentitySchema.parse(row.node),
+        port: row.port,
+      })),
     get,
     nodeAt: (address, port) => {
       const row = findAt.get(address, port);

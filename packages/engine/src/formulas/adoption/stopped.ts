@@ -53,7 +53,11 @@ async function unitUp(executor: Executor, uid: string): Promise<boolean | string
   if (upStates.has(state)) {
     return true;
   }
-  if (downStates.has(state) || /Failed to connect to user scope bus/u.test(answer.stderr)) {
+  // A bus socket that does not exist means the user manager does not run, so no unit of it does.
+  if (
+    downStates.has(state) ||
+    /Failed to connect to (?:user scope )?bus.*No such file or directory/u.test(answer.stderr)
+  ) {
     return false;
   }
   return `systemctl --user is-active answered ${String(answer.code)}: ${answer.stderr.trim() || state}`;
