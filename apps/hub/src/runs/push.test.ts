@@ -268,8 +268,20 @@ test('the withdrawal names the log the Hub holds as current, which may follow th
   answers[withdrawPath] = [{ body: {}, status: 500 }];
   await pusher({ withdrawAttempts: 1 }).pushRun(nodeA, operations);
   reportFrom(logTwo);
+  const run = runIdentitySchema.parse(lastPushedRun());
+  answers[withdrawPath] = [
+    {
+      body: { entry: { ...place, log: logTwo, sequence: 3 }, outcome: 'withdrawn', run },
+      status: 200,
+    },
+  ];
   await pusher().withdrawUnanswered(nodeA);
   expect(runWithdrawSchema.parse(withdrawals().at(-1)?.body).log).toBe(logTwo);
+  // The Agent searched only the later log, so the detail does not say it never accepted the run.
+  for (const each of runs().get(run)?.operations ?? []) {
+    expect(each.detail).toContain('log changed');
+    expect(each.detail).not.toContain('never accepted');
+  }
 });
 
 test('while a withdrawal stays unanswered the Hub pushes nothing, and never pushes a run twice', async () => {

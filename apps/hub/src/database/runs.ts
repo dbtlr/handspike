@@ -372,7 +372,10 @@ export function runStore(database: Database): RunStore {
         return 'kept-place-only';
       }
       markOutcome.run('withdrawn', null, at, run);
-      skipUndecided.run(place === undefined ? logChangedDetail : neverAcceptedDetail, at, run);
+      // "Never accepted" holds only for the log the push named; a later log is all the Agent searched.
+      const detail =
+        place === undefined || place.log !== row.log ? logChangedDetail : neverAcceptedDetail;
+      skipUndecided.run(detail, at, run);
       return 'recorded';
     },
   );
@@ -571,7 +574,11 @@ export function runFolder(database: Database): RunFolder {
         // The Agent logged the withdrawal before it answered, which may never arrive.
         if (row.outcome === 'unanswered') {
           markOutcome.run('withdrawn', null, at, payload.run);
-          skipUndecided.run(neverAcceptedDetail, at, payload.run);
+          skipUndecided.run(
+            log === row.log ? neverAcceptedDetail : logChangedDetail,
+            at,
+            payload.run,
+          );
         }
         return;
       }
