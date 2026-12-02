@@ -679,7 +679,13 @@ class Transport {
     this.#assertOpen();
     const installed = this.#installed();
     const command = options?.command?.(installed) ?? [installed, 'executor'];
-    const session = this.#start([...privilege.prefix, ...command], { kind: 'stream' });
+    // The session starts in `/`, which every account may enter: it would otherwise inherit the
+    // login account's home, which another account the executor acts as may not enter, and a run
+    // given no working folder would then fail to start.
+    const session = this.#start(
+      ['/bin/sh', '-c', 'cd / && exec "$@"', 'sh', ...privilege.prefix, ...command],
+      { kind: 'stream' },
+    );
     this.#sessions.add(session);
     void this.#forgetOnExit(session);
     const { login } = this.#parts;

@@ -120,6 +120,16 @@ describe('a password login', () => {
     setUp();
   });
 
+  test('a session starts in /, which every account it acts as may enter', async () => {
+    const transport = await open();
+    try {
+      expect(await runSession(transport, 'login', ['/bin/sh', '-c', 'pwd -P'])).toEqual(['/']);
+      expect(await runSession(transport, 'root', ['/bin/sh', '-c', 'pwd -P'])).toEqual(['/']);
+    } finally {
+      await transport.close();
+    }
+  });
+
   test('a quoted command reaches the far program as the very words it was given', async () => {
     const words = ['two words', "it's", '"double"', '$HOME `id` $(id)', 'a\nb', '', '\\', '*'];
     const transport = await open();
