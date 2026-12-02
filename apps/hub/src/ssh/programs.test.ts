@@ -147,6 +147,17 @@ describe('the install', () => {
     expect(await check(folder)).toBe(buildSha256);
   });
 
+  test('installs from many installs at once that each find the folders missing', async () => {
+    for (let round = 0; round < 5; round++) {
+      const folder = join(scratch, `round-${round}`, 'libexec', 'handspike');
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each round races its own installs.
+      const installs = await Promise.all(Array.from({ length: 6 }, () => install(folder)));
+      expect(installs).toEqual(installs.map(() => ({ code: 0, stdout: '' })));
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each round races its own installs.
+      expect(await check(folder)).toBe(buildSha256);
+    }
+  });
+
   test('changes nothing through a link at the folder, and installs nothing', async () => {
     const victim = join(scratch, 'victim');
     mkdirSync(victim);

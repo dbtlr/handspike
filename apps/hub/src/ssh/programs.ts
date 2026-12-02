@@ -33,7 +33,8 @@ export const systemLayout: InstallLayout = {
  * written, from `/` down, and holds when each part is a folder, not a symbolic link, and
  * `entry_safe`. Each part is checked only after the folder above it, so no other account can
  * change a part once it passed. Given `make`, it first makes each missing part, below a part that
- * passed, with mode 0755 and given to `$owner:$group`.
+ * passed, with mode 0755 and given to `$owner:$group`. When another install made the part first,
+ * the part is checked as any other part is.
  */
 const safetyFunctions = String.raw`
 system=$(uname -s)
@@ -65,7 +66,12 @@ chain_safe() {
     case $part in '') continue ;; .|..) return 1 ;; esac
     p=$p/$part
     if [ "$m" = make ] && [ ! -e "$p" ] && [ ! -L "$p" ]; then
-      mkdir -- "$p" && chown -- "$owner:$group" "$p" && chmod 0755 "$p" || exit 1
+      if err=$(mkdir -- "$p" 2>&1); then
+        chown -- "$owner:$group" "$p" && chmod 0755 "$p" || exit 1
+      elif [ ! -e "$p" ] && [ ! -L "$p" ]; then
+        printf '%s\n' "$err" >&2
+        exit 1
+      fi
     fi
     part_safe "$p" || return 1
   done
@@ -105,8 +111,8 @@ export const uploadName = 'upload';
 /**
  * Installs the uploaded build as root. Arguments: the uploaded file, the folder, the file name, the
  * owner's user ID, the owner's group ID. Checks the folder and every folder above it, from `/`
- * down, making only the missing ones, before it installs the copy with mode 0755 beside the old one
- * and renames it into place. Changes no folder that exists. Prints `unsafe` and exits 3 when a
+ * down, making only the missing ones, before it installs the copy with mode 0755 beside the old one,
+ * under a name of its own run, and renames it into place. Changes no folder that exists. Prints `unsafe` and exits 3 when a
  * folder is a symbolic link or not root's alone.
  */
 export const installScript = String.raw`set -f
@@ -114,8 +120,8 @@ src=$1 d=$2 n=$3 owner=$4 group=$5
 ${safetyFunctions}
 umask 022
 if ! chain_safe "$d" make; then echo unsafe; exit 3; fi
-install -o "$owner" -g "$group" -m 0755 "$src" "$d/.$n.new" || exit 1
-mv -f -- "$d/.$n.new" "$d/$n"
+install -o "$owner" -g "$group" -m 0755 "$src" "$d/.$n.$$.new" || exit 1
+mv -f -- "$d/.$n.$$.new" "$d/$n"
 `;
 
 /** The words of the program that prints the SHA-256 of its input, on each system. */
