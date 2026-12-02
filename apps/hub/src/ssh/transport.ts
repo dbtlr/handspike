@@ -626,7 +626,7 @@ class Transport {
       if (installed.code !== 0) {
         throw new SshConnectionError(
           installed.stdout.trim() === 'unsafe'
-            ? `The Hub did not install its build on ${machine.identity}: ${layout.folder(system)} or a folder above it is not root's alone.`
+            ? `The Hub did not install its build on ${machine.identity}: ${layout.folder(system)} or a folder above it is a symbolic link, or is not root's alone.`
             : `The Hub could not install its build on ${machine.identity}: ${lastLine(installed.stderr)}`,
         );
       }
@@ -637,7 +637,7 @@ class Transport {
     if (after !== want) {
       throw new SshConnectionError(
         after === 'unsafe'
-          ? `The installed copy on ${machine.identity} is not root's alone after the install.`
+          ? `The installed copy on ${machine.identity}, or a folder above it, is a symbolic link or is not root's alone after the install.`
           : `The installed copy on ${machine.identity} does not have the build's SHA-256 after the install.`,
       );
     }

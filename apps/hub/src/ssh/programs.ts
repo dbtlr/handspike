@@ -81,8 +81,8 @@ chain_safe() {
 /**
  * Reads the installed copy as the login account. Arguments: the folder, the file name, the owner's
  * user ID, then the words of the hash program, which reads the file on its input. Prints
- * `missing`, `unsafe` when the copy or a folder above it is not root's alone, or the copy's
- * SHA-256.
+ * `missing`, `unsafe` when the copy or a folder above it is a symbolic link or not root's alone,
+ * or the copy's SHA-256.
  */
 export const checkScript = String.raw`set -f
 d=$1 n=$2 owner=$3
