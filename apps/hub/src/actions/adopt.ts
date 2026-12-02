@@ -7,7 +7,7 @@ import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/co
 import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
-import { adopt } from '../adoption/adopt.js';
+import { adopt, machineAddress } from '../adoption/adopt.js';
 import { readDeclaration } from '../adoption/declaration.js';
 import type { Declaration } from '../adoption/declaration.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
@@ -22,7 +22,7 @@ import { sshConnect } from '../ssh/connect.js';
 import { databasePathFrom } from './serve.js';
 
 // `handspike-hub node adopt` (ADR-0033's changelog of 2026-12-02): reads the declaration, holds the
-// machine's lock, ends a run of the Node's that a stopped adoption left, carries out the adoption
+// Node's and the machine's locks, ends a run of the Node's that a stopped adoption left, carries out the adoption
 // run, and waits for the Agent's first report. The Hub's SSH material lives in the folder beside
 // its database: its key pair, its known-hosts file, and a folder for each open connection.
 
@@ -52,15 +52,25 @@ export class DeclarationError extends FatalError {
   }
 }
 
-/** Another adoption of the same Node holds its lock. */
+/** Another adoption of the same Node, or of the same machine, holds its lock. */
 export class AdoptionUnderWayError extends FatalError {
   static override readonly code = 'adoption-under-way';
   static override readonly exitCode = EX_TEMPFAIL;
 
-  constructor(node: NodeIdentity) {
-    super(`Another adoption of ${node} is running. Wait for it to end, then try again.`);
+  /** `what` names the Node, or the machine as `the machine at <address>:<port>`. */
+  constructor(what: string) {
+    super(`Another adoption of ${what} is running. Wait for it to end, then try again.`);
     this.name = 'AdoptionUnderWayError';
   }
+}
+
+/**
+ * The name of a machine's lock file in the adoption folder, from its canonical address and port.
+ * The address is percent-encoded, so the name is safe for a file and one per machine, and the `@`
+ * it holds is in no Node identity, so it is never a Node's lock file.
+ */
+export function machineLockName(address: string, port: number): string {
+  return `${encodeURIComponent(address)}@${String(port)}.lock`;
 }
 
 /** The run did not complete, or the Agent did not report in time. */
@@ -83,9 +93,17 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
   try {
     const lockFolder = join(dirname(databasePath), 'adoption');
     await mkdirOwned(lockFolder);
+    const address = machineAddress(declaration);
     const lock = takeExclusiveLock(join(lockFolder, `${declaration.node}.lock`));
     if (lock === undefined) {
       throw new AdoptionUnderWayError(declaration.node);
+    }
+    const machineLock = takeExclusiveLock(
+      join(lockFolder, machineLockName(address, declaration.port)),
+    );
+    if (machineLock === undefined) {
+      lock.release();
+      throw new AdoptionUnderWayError(`the machine at ${address}:${String(declaration.port)}`);
     }
     try {
       const ended = hubRunStore(database).endStopped(declaration.node, now());
@@ -125,6 +143,7 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
       }
       await out.info(`${declaration.node} is a Node: its Agent reported at ${reportedAt}.`);
     } finally {
+      machineLock.release();
       lock.release();
     }
   } finally {

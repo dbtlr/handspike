@@ -356,9 +356,9 @@ export const migrations: readonly Migration[] = [
     // `ssh_route` records, for each Node the Hub has pinned, the route it reaches the machine by:
     // the address and port `ssh` takes, and the Hub's own account there. The host keys are pinned
     // in the Hub's known-hosts file under that address and port (ADR-0045). The row is written as
-    // soon as a first contact passes, and kept whether or not the run succeeds. Adopting the Node
-    // again at the same address and port keeps the row; at another, it is refused before any
-    // connection.
+    // soon as a first contact pins the keys, and kept whether or not the run succeeds. Adopting the
+    // Node again at the same address and port keeps the row; at another, it is refused before any
+    // connection. A machine's address and port are one Node's route alone.
     sql: `
       CREATE TABLE hub_run (
         identity TEXT PRIMARY KEY,
@@ -395,7 +395,8 @@ export const migrations: readonly Migration[] = [
         address TEXT NOT NULL CHECK (length(address) >= 1),
         port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
         account TEXT NOT NULL CHECK (length(account) >= 1),
-        ${instant('recorded_at')}
+        ${instant('recorded_at')},
+        UNIQUE (address, port)
       ) STRICT;
     `,
   },

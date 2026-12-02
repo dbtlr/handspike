@@ -78,25 +78,27 @@ type Logins = {
 /**
  * Carries out the adoption run for the declared machine and resolves with its record. Refuses,
  * with `AdoptionRefusedError` and before anything is recorded, a Node the Hub reaches by another
- * SSH route. The caller holds the machine's lock and has ended any stopped run of the Node.
+ * SSH route, and a machine whose route is another Node's. The caller holds the Node's and the
+ * machine's locks and has ended any stopped run of the Node.
  */
 export async function adopt(
   context: AdoptionContext,
   declaration: Declaration,
   run: RunIdentity = newRunIdentity(),
 ): Promise<HubRunRecord> {
-  let address: string;
-  try {
-    address = canonicalIdentity(declaration.address);
-  } catch (error) {
-    throw new AdoptionRefusedError(error instanceof Error ? error.message : String(error));
-  }
+  const address = machineAddress(declaration);
   const routes = sshRoutes(context.database);
   const route = { account: hubAccount, address, port: declaration.port };
   const held = routes.get(declaration.node);
   if (held !== undefined && (held.address !== route.address || held.port !== route.port)) {
     throw new AdoptionRefusedError(
       `The Hub reaches ${declaration.node} at ${held.address}:${String(held.port)}, not ${route.address}:${String(route.port)}. Changing a Node's SSH route is an action of its own, which is not built yet.`,
+    );
+  }
+  const other = routes.nodeAt(route.address, route.port);
+  if (other !== undefined && other !== declaration.node) {
+    throw new AdoptionRefusedError(
+      `The Hub reaches ${other} at ${route.address}:${String(route.port)}, so that machine cannot become ${declaration.node} too.`,
     );
   }
 
@@ -124,6 +126,18 @@ export async function adopt(
     );
   } finally {
     await logins.closeAll();
+  }
+}
+
+/**
+ * The declared address as the Hub pins and records it (`canonicalIdentity`). Throws
+ * `AdoptionRefusedError` for one `ssh` could read as another destination.
+ */
+export function machineAddress(declaration: Pick<Declaration, 'address'>): string {
+  try {
+    return canonicalIdentity(declaration.address);
+  } catch (error) {
+    throw new AdoptionRefusedError(error instanceof Error ? error.message : String(error));
   }
 }
 

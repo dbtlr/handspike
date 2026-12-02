@@ -7,7 +7,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
-import { readDeclarationFile, reportUnderPairing } from './adopt.js';
+import { machineLockName, readDeclarationFile, reportUnderPairing } from './adopt.js';
 
 // How `node adopt` tells that the Agent reports: a report the Hub heard under the pairing it holds.
 
@@ -41,4 +41,10 @@ test('a declaration that is not valid JSON is refused without quoting its text',
   const refused = readDeclarationFile(file);
   await expect(refused).rejects.toThrow('is not valid JSON');
   await expect(refused).rejects.not.toThrow('s3cret');
+});
+
+test('a machine’s lock file is named for its address and port, safe for a file, and never a Node’s', () => {
+  expect(machineLockName('192.0.2.10', 22)).toBe('192.0.2.10@22.lock');
+  expect(machineLockName('2001:db8::1', 2222)).toBe('2001%3Adb8%3A%3A1@2222.lock');
+  expect(machineLockName('node-a', 22)).not.toBe('node-a.lock');
 });

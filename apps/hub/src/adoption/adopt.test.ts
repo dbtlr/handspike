@@ -12,11 +12,12 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
+import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshConnect } from '../ssh/connection.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
-import { adopt } from './adopt.js';
+import { adopt, AdoptionRefusedError } from './adopt.js';
 import type { AdoptionContext } from './adopt.js';
 import type { Declaration } from './declaration.js';
 import { adoptionFormulas } from './formulas.js';
@@ -27,6 +28,7 @@ import { adoptionFormulas } from './formulas.js';
 // scripted Agent, and `agent.service` only starts it.
 
 const nodeA = nodeIdentitySchema.parse('node-a');
+const nodeB = nodeIdentitySchema.parse('node-b');
 const agentOrigin = 'http://192.0.2.10:7421';
 
 const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
@@ -223,4 +225,15 @@ test('the route is recorded once the machine’s keys are pinned, even when the 
   });
   await adopt(refused.context, refused.declaration());
   expect(sshRoutes(refused.database).get(nodeA)).toBeUndefined();
+});
+
+test('a machine another Node is reached at is refused before any run is recorded', async () => {
+  const h = harness();
+  sshRoutes(h.database).record(
+    nodeA,
+    { account: 'handspike', address: '192.0.2.10', port: 22 },
+    '2026-12-01T12:00:00.000Z',
+  );
+  await expect(adopt(h.context, h.declaration(nodeB))).rejects.toThrow(AdoptionRefusedError);
+  expect(hubRunStore(h.database).list(nodeB)).toEqual([]);
 });

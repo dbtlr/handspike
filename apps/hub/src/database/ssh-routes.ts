@@ -1,12 +1,14 @@
 import type { Database } from 'bun:sqlite';
 
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
 // The route the Hub reaches each Node's machine by over SSH (table `ssh_route` of migration 5):
 // the address and port `ssh` takes, under which the Hub's known-hosts file pins the machine's keys
 // (ADR-0045), and the Hub's own account there. Adoption records it as soon as a first contact
-// passes, and refuses to adopt the Node again by another route (ADR-0033).
+// pins the machine's keys, and refuses to adopt the Node again by another route, or another Node
+// by this one (ADR-0033).
 
 export type SshRoute = {
   readonly address: string;
@@ -17,7 +19,12 @@ export type SshRoute = {
 export type SshRoutes = {
   /** The route the Hub holds for `node`, or `undefined` for none. */
   get: (node: NodeIdentity) => (SshRoute & { readonly recordedAt: string }) | undefined;
-  /** Records `node`'s route. Throws when the Hub already holds another one for it. */
+  /** The Node whose route is `address` and `port`, or `undefined` for none. */
+  nodeAt: (address: string, port: number) => NodeIdentity | undefined;
+  /**
+   * Records `node`'s route. Throws when the Hub already holds another one for it, or holds this
+   * one for another Node.
+   */
   record: (node: NodeIdentity, route: SshRoute, at: string) => void;
 };
 
@@ -26,6 +33,9 @@ export function sshRoutes(database: Database): SshRoutes {
     { address: string; port: number; account: string; recorded_at: string },
     [string]
   >('SELECT address, port, account, recorded_at FROM ssh_route WHERE node = ?');
+  const findAt = database.query<{ node: string }, [string, number]>(
+    'SELECT node FROM ssh_route WHERE address = ? AND port = ?',
+  );
   const insert = database.query(
     'INSERT INTO ssh_route (node, address, port, account, recorded_at) VALUES (?, ?, ?, ?, ?)',
   );
@@ -37,6 +47,10 @@ export function sshRoutes(database: Database): SshRoutes {
   };
   return {
     get,
+    nodeAt: (address, port) => {
+      const row = findAt.get(address, port);
+      return row === null ? undefined : nodeIdentitySchema.parse(row.node);
+    },
     record: database.transaction((node: NodeIdentity, route: SshRoute, at: string) => {
       assertInstant('at', at);
       const held = get(node);

@@ -8,6 +8,7 @@ import { openDatabase } from './open.js';
 import { sshRoutes } from './ssh-routes.js';
 
 const nodeA = nodeIdentitySchema.parse('node-a');
+const nodeB = nodeIdentitySchema.parse('node-b');
 const at = '2026-12-02T12:00:00.000Z';
 
 test('a route is recorded once, kept when recorded again the same, and refused when it differs', () => {
@@ -21,4 +22,15 @@ test('a route is recorded once, kept when recorded again the same, and refused w
     /192\.0\.2\.10:22/u,
   );
   expect(() => routes.record(nodeA, { ...route, port: 2222 }, at)).toThrow();
+});
+
+test('a machine’s route belongs to one Node', () => {
+  const routes = sshRoutes(openDatabase(join(makeScratchDirectory('ssh-routes-'), 'hub.db')));
+  const route = { account: 'handspike', address: '192.0.2.10', port: 22 };
+  expect(routes.nodeAt('192.0.2.10', 22)).toBeUndefined();
+  routes.record(nodeA, route, at);
+  expect(routes.nodeAt('192.0.2.10', 22)).toBe(nodeA);
+  expect(routes.nodeAt('192.0.2.10', 2222)).toBeUndefined();
+  expect(() => routes.record(nodeB, route, at)).toThrow();
+  routes.record(nodeB, { ...route, port: 2222 }, at);
 });
