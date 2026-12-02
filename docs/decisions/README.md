@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0043 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0044 extend the design and bind the same way as 0001 to 0016.
 
 | Status | How it binds |
 |---|---|
@@ -62,6 +62,7 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md) | The update call answers at once, and a step succeeds on a report naming its attempt | proposed |
 | [0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) | The Hub, the Agent, and the CLI present bearer credentials, and the Hub pairs and revokes a Node | proposed |
 | [0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md) | The Agent reports its state-shift log, and the Hub answers with what it holds | proposed |
+| [0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md) | The Hub pushes a run in one call, and the Agent logs each status in its state-shift log | proposed |
 
 ## Founding and restated records
 
