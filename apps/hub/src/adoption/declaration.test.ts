@@ -61,3 +61,8 @@ test('a bootstrap password shorter than 8 characters is refused, saying why', ()
   const read = readDeclaration({ ...declared, bootstrap: { account: 'admin', password: 'admin' } });
   expect(read.ok ? '' : read.issues.join('\n')).toMatch(/at least 8 characters.*removed/u);
 });
+
+test('the managed account cannot be root', () => {
+  const read = readDeclaration({ ...declared, account: 'root' });
+  expect(read.ok ? '' : read.issues.join('\n')).toMatch(/account: the Agent never runs as root/u);
+});

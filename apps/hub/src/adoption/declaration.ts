@@ -106,6 +106,10 @@ export function readDeclaration(
       ok: false,
     };
   }
+  // Only by name here: the Agent's `pair` refuses UID 0 itself, which covers root by another name.
+  if (json.account === 'root') {
+    return { issues: ['account: the Agent never runs as root'], ok: false };
+  }
   return {
     declaration: {
       account: json.account,
