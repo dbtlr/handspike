@@ -135,7 +135,10 @@ test('an answer larger than the bound is no answer, and is not read whole', asyn
   const { target } = agent(() =>
     Response.json({ code: 'too_many_runs', padding: 'x'.repeat(1024 * 1024) }, { status: 503 }),
   );
-  expect(await pushToAgent(target, push)).toMatchObject({ kind: 'no-answer' });
+  const outcome = await pushToAgent(target, push);
+  // Refused for its size, not for a timeout or a body that is not JSON.
+  expect(outcome).toMatchObject({ kind: 'no-answer' });
+  expect(outcome).toHaveProperty('reason', expect.stringContaining('larger than 65536 bytes'));
 });
 
 test('a push to an Agent that takes no connection never reached it', async () => {
