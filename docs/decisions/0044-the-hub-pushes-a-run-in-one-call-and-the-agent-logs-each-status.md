@@ -87,7 +87,7 @@ These are [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)'
 
 - the Node is paired ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md));
 - its last report names the Hub's version ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md));
-- the Hub has not withdrawn a run from it whose withdrawal is still unanswered.
+- the Hub holds no run for it as unanswered.
 
 The Hub pushes to the Agent's address it records for the Node: where the Agent serves its API, which is at the Node's identity once making a machine a Node sets the Agent's listen address. An operator gives that address when pairing the Node, and making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)) will give it in the same place.
 
@@ -127,7 +127,7 @@ This record settles runs that the Agent carries out with its built-in formulas. 
 - The Hub redacts all detail again, against the secret values it holds, before recording it ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
 - A run is pinned to the formula bundle it was planned against.
 
-Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secret values to a Node, and the secrets it holds, its SSH key and its Hub credentials, never reach one, so no detail from an Agent can carry them; the Hub records detail as the Agent redacted it. Every run uses the Agent's built-in formulas.
+Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secret values to a Node. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records detail as the Agent redacted it. Every run uses the Agent's built-in formulas.
 
 ## Considered options
 
