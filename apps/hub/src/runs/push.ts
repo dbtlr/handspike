@@ -136,9 +136,15 @@ export function runPusher({
     }
   }
 
-  async function withdrawAll(target: AgentCallTarget, node: NodeIdentity): Promise<void> {
+  // Withdraws each run that awaits an answer once. The Node's address and credential are read
+  // afresh for each call, so a Node revoked or paired again meanwhile gets no call with the old ones.
+  async function withdrawAll(node: NodeIdentity): Promise<void> {
     for (const { outcome, run } of runs.awaiting(node)) {
+      const target = targetFor(node);
       const log = logOf(node) ?? runs.get(run)?.log;
+      if ('kind' in target) {
+        return;
+      }
       if (outcome === 'unanswered' && log !== undefined) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- the Agent serves one call at a time.
         await withdrawOnce(target, node, run, log);
@@ -147,11 +153,7 @@ export function runPusher({
   }
 
   // Withdraws a push that got no answer, up to `withdrawAttempts` times, until it is settled.
-  async function settleUnanswered(
-    target: AgentCallTarget,
-    node: NodeIdentity,
-    run: RunIdentity,
-  ): Promise<void> {
+  async function settleUnanswered(node: NodeIdentity, run: RunIdentity): Promise<void> {
     let delay = withdrawDelayMs;
     for (let attempt = 0; attempt < withdrawAttempts; attempt += 1) {
       if (runs.get(run)?.outcome !== 'unanswered') {
@@ -161,6 +163,11 @@ export function runPusher({
         // oxlint-disable-next-line eslint/no-await-in-loop -- each withdrawal follows the last.
         await sleep(delay);
         delay *= 2;
+      }
+      // Read afresh for each attempt, as `withdrawAll` does.
+      const target = targetFor(node);
+      if ('kind' in target) {
+        return;
       }
       const log = logOf(node) ?? runs.get(run)?.log;
       if (log !== undefined) {
@@ -197,11 +204,11 @@ export function runPusher({
 
   return {
     pushRun: async (node, operations) => {
-      const withdrawWith = targetFor(node);
-      if ('kind' in withdrawWith) {
-        return { kind: 'not-pushed', reason: withdrawWith };
+      const reachable = targetFor(node);
+      if ('kind' in reachable) {
+        return { kind: 'not-pushed', reason: reachable };
       }
-      await withdrawAll(withdrawWith, node);
+      await withdrawAll(node);
       // Read again: the Node may have been revoked, or its address or credential changed, while
       // the Hub waited on the withdrawals.
       const target = targetFor(node);
@@ -240,7 +247,7 @@ export function runPusher({
         }
         case 'no-answer': {
           runs.recordUnanswered(push.run, now());
-          await settleUnanswered(target, node, push.run);
+          await settleUnanswered(node, push.run);
           break;
         }
         default:
@@ -248,10 +255,7 @@ export function runPusher({
       return { kind: 'pushed', outcome: runs.get(push.run)?.outcome ?? 'pending', run: push.run };
     },
     withdrawUnanswered: async (node) => {
-      const target = targetFor(node);
-      if (!('kind' in target)) {
-        await withdrawAll(target, node);
-      }
+      await withdrawAll(node);
     },
   };
 }

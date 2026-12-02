@@ -315,6 +315,20 @@ test('a Node revoked while the Hub withdraws a run gets no push after the withdr
   ).toEqual([[first?.run, 'withdrawn']]);
 });
 
+test('a Node revoked between two withdrawal attempts gets no further withdrawal', async () => {
+  answers[runsPath] = ['hang'];
+  answers[withdrawPath] = [
+    () => {
+      nodeCredentials(database).revoke(nodeA, t(5));
+      return { body: {}, status: 500 };
+    },
+    { body: {}, status: 500 },
+  ];
+  const result = await pusher({ withdrawAttempts: 3 }).pushRun(nodeA, operations);
+  expect(result).toMatchObject({ kind: 'pushed', outcome: 'unanswered' });
+  expect(withdrawals()).toHaveLength(1);
+});
+
 test('the Hub pushes nothing to a Node it never paired', async () => {
   const nodeZ = nodeIdentitySchema.parse('node-z');
   expect(await pusher().pushRun(nodeZ, operations)).toEqual({
