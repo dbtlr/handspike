@@ -1,9 +1,10 @@
 import { z } from 'zod';
 
+import type { Executor } from '../../executor/executor.js';
 import { readText } from '../../executor/executor.js';
 import { errorLines } from '../../executor/output.js';
 import { childPath } from '../../executor/path.js';
-import type { Formula } from '../../formula/formula.js';
+import type { Formula, Probed } from '../../formula/formula.js';
 import { accountName, ownerOf, systemName } from './shared.js';
 import type { SystemName } from './shared.js';
 
@@ -37,13 +38,43 @@ function includes(sudoers: string, folder: string): boolean {
 }
 
 /**
+ * An unknown shape unless the sudoers folder, unfollowed, is a folder root owns that neither its
+ * group nor others can write; undefined when it is. A rule written into a folder anyone else can
+ * change, or through a link, could be swapped or land elsewhere.
+ */
+async function trustedFolder(
+  executor: Executor,
+  system: SystemName,
+  folder: string,
+): Promise<Probed<never> | undefined> {
+  const info = await executor.stat(folder);
+  if (info === null || info.type !== 'directory') {
+    return {
+      known: false,
+      reason: `${folder} is ${info === null ? 'missing' : `a ${info.type}`}, not a folder`,
+      findings: { folder, type: info?.type ?? null, linkTarget: info?.linkTarget ?? null },
+    };
+  }
+  const owner = await ownerOf(executor, system, folder);
+  if (owner !== 'root' || (info.mode & 0o022) !== 0) {
+    return {
+      known: false,
+      reason: `${folder} is owned by ${owner} at mode ${(info.mode & 0o777).toString(8)}, not root's alone to write`,
+      findings: { folder, owner, mode: info.mode & 0o777 },
+    };
+  }
+  return undefined;
+}
+
+/**
  * The account's sudo rule, which lets it run every command as root without a password, as the
  * Hub's account needs for its SSH executor (ADR-0033, ADR-0045): the file `<account>` in the
  * sudoers folder (`/etc/sudoers.d` on Linux, `/private/etc/sudoers.d` on macOS), owned by root at
  * mode 0440, holding exactly that rule. Carried out as root.
  *
  * It never edits the main sudoers file: one with no `#includedir` or `@includedir` line naming the
- * folder is a shape it does not know, and so is anything but a file at the rule's path. Apply
+ * folder is a shape it does not know, and so is a folder that is a link, not a folder, not root's,
+ * or writable by its group or others, and anything but a file at the rule's path. Apply
  * writes the rule to a staging file beside it, checks it with `visudo -c -f`, and only then moves
  * it into place; a rule visudo rejects is removed, and the operation fails with visudo's output.
  */
@@ -64,6 +95,10 @@ export const accessSudo: Formula<SudoInputs, SudoFound> = {
         reason: `${main} does not include ${folder}, and handspike never edits ${main}`,
         findings: { sudoers: main, exists: sudoers !== null, folder },
       };
+    }
+    const trusted = await trustedFolder(ctx.executor, inputs.system, folder);
+    if (trusted !== undefined) {
+      return trusted;
     }
     const path = fileOf(inputs);
     const info = await ctx.executor.stat(path);

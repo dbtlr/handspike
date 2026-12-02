@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -24,9 +34,17 @@ type Machine = {
   /** What `visudo -c -f` answers. */
   visudo?: (file: string) => RunResult | undefined;
   owner?: string;
+  /** The sudoers folder's owner, as `stat` names it. */
+  folderOwner?: string;
 };
 
-function fixture({ owner = 'root', sudoers, system = 'linux', visudo = () => ok() }: Machine = {}) {
+function fixture({
+  folderOwner = 'root',
+  owner = 'root',
+  sudoers,
+  system = 'linux',
+  visudo = () => ok(),
+}: Machine = {}) {
   const root = makeScratchDirectory('sudo');
   const { etc, include } = layouts[system];
   const folder = join(root, etc, 'sudoers.d');
@@ -38,7 +56,7 @@ function fixture({ owner = 'root', sudoers, system = 'linux', visudo = () => ok(
   // A file root writes is root's: once visudo has checked the staged rule, `stat` names root.
   const owners = { current: owner };
   const executor = rootedExecutor(root, {
-    stat: () => ok(`${owners.current}\n`),
+    stat: (args) => ok(`${args.at(-1) === `${etc}/sudoers.d` ? folderOwner : owners.current}\n`),
     visudo: (args) => {
       const answer = visudo(executor.onDisk(args.at(-1) ?? ''));
       owners.current = 'root';
@@ -96,7 +114,7 @@ test('the rule as desired, owned by root at 0440, holds', async () => {
   const { executor, file, run } = fixture();
   writeFileSync(file, rule, { mode: 0o440 });
   expect((await run())[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
-  expect(executor.calls.map(([program]) => program)).toEqual(['stat']);
+  expect(executor.calls.map(([program]) => program)).toEqual(['stat', 'stat']);
 });
 
 test('another rule, mode, or owner is replaced, backing the old rule up', async () => {
@@ -139,4 +157,43 @@ test('a folder or a link at the rule’s path is an unknown shape', async () => 
   const [result] = await run();
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('directory');
+});
+
+test('a sudoers folder that is a link, not a folder, group- or other-writable, or not root’s is an unknown shape, before any write', async () => {
+  const cases: [string, (folder: string, root: string) => void, string][] = [
+    [
+      'a link',
+      (folder, root) => {
+        rmSync(folder, { recursive: true });
+        mkdirSync(join(root, 'elsewhere'));
+        symlinkSync(join(root, 'elsewhere'), folder);
+      },
+      'root',
+    ],
+    [
+      'a file',
+      (folder) => {
+        rmSync(folder, { recursive: true });
+        writeFileSync(folder, '');
+      },
+      'root',
+    ],
+    ['group-writable', (folder) => chmodSync(folder, 0o775), 'root'],
+    ['other-writable', (folder) => chmodSync(folder, 0o757), 'root'],
+    ['not root’s', () => {}, 'handspike'],
+  ];
+  for (const [name, arrange, folderOwner] of cases) {
+    const { executor, root, run } = fixture({ folderOwner });
+    arrange(join(root, 'etc/sudoers.d'), root);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    const [result] = await run();
+    expect(result?.status, name).toBe('failed');
+    expect(result?.detail, name).toContain('does not know this shape');
+    expect(existsSync(join(root, 'etc/sudoers.d/handspike')), name).toBe(false);
+    expect(existsSync(join(root, 'elsewhere/handspike')), name).toBe(false);
+    expect(
+      executor.calls.map(([program]) => program),
+      name,
+    ).not.toContain('visudo');
+  }
 });
