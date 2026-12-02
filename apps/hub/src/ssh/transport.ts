@@ -411,7 +411,9 @@ class Transport {
   async #close(): Promise<void> {
     const { master, folder, signal } = this.#parts;
     signal?.removeEventListener('abort', this.#onAbort);
-    await this.#queue;
+    // Sessions first, so a setup step that stalls (an upload, a hash read, a sudo check) never
+    // keeps a running session from its end of input. Ending the master then ends any such step,
+    // whose start sees the connection closed.
     for (const session of this.#sessions) {
       session.end();
     }
@@ -421,6 +423,7 @@ class Transport {
     }
     master.kill();
     await master.exited;
+    await this.#queue;
     await rm(folder, { force: true, recursive: true });
   }
 
@@ -518,7 +521,8 @@ class Transport {
 
   async #findPrivilege(account: string): Promise<Privilege> {
     const { login, machine } = this.#parts;
-    const target = account === 'root' ? [] : ['-u', account];
+    // Always named: a sudoers `runas_default` would otherwise choose the account for root.
+    const target = ['-u', account];
     if (login.account === 'root') {
       return { passwordLine: false, prefix: ['sudo', '-n', ...target, '-H', '--'] };
     }

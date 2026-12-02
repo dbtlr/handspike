@@ -82,7 +82,7 @@ export function startSsh(
     kill: () => {
       child.kill('SIGTERM');
     },
-    stderr: textOf(child.stderr),
+    stderr: tailOf(child.stderr),
     stdout: child.stdout,
     write: (text) => {
       if (!open || sink === undefined) {
@@ -96,13 +96,26 @@ export function startSsh(
   };
 }
 
-/** A stream's whole text, or what was read of it when it fails. */
-async function textOf(stream: ReadableStream<Uint8Array>): Promise<string> {
+/** How much of a child's standard error is kept: its last part, which holds the reason it failed. */
+const stderrTail = 64 * 1024;
+
+/**
+ * The last `stderrTail` bytes of a stream, as text, or what was read of it when it fails. A
+ * long-lived child that keeps writing never grows the Hub's memory past that.
+ */
+async function tailOf(stream: ReadableStream<Uint8Array>): Promise<string> {
+  let kept = new Uint8Array(0);
   try {
-    return await new Response(stream).text();
+    for await (const chunk of stream) {
+      const joined = new Uint8Array(kept.length + chunk.length);
+      joined.set(kept);
+      joined.set(chunk, kept.length);
+      kept = joined.length > stderrTail ? joined.slice(joined.length - stderrTail) : joined;
+    }
   } catch {
-    return '';
+    // What was read is kept.
   }
+  return new TextDecoder().decode(kept);
 }
 
 function stdinOf(input: SshInput): 'pipe' | 'ignore' | Blob {

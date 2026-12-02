@@ -77,6 +77,12 @@ function succeeds(command: string[]): boolean {
 }
 
 describe('the check of the installed copy', () => {
+  test('reads a copy that not every account can run as unrunnable, so the Hub installs it again', async () => {
+    const folder = folderWithCopy(join(scratch, 'libexec', 'handspike'));
+    chmodSync(join(folder, 'handspike-agent'), 0o700);
+    expect(await check(folder)).toBe('unrunnable');
+  });
+
   test('prints the SHA-256 of a copy whose folders are the owner’s alone', async () => {
     expect(await check(folderWithCopy(join(scratch, 'libexec', 'handspike')))).toBe(buildSha256);
   });

@@ -94,7 +94,8 @@ chain_safe() {
  * Reads the installed copy as the login account. Arguments: the folder, the file name, the owner's
  * user ID, then the words of the hash program, which reads the file on its input. Prints
  * `missing`, `unsafe` when the copy or a folder above it is a symbolic link or not root's alone,
- * or the copy's SHA-256.
+ * `unrunnable` when not every account can run it, so the Hub installs it again, or the copy's
+ * SHA-256.
  */
 export const checkScript = String.raw`set -f
 d=$1 n=$2 owner=$3
@@ -103,6 +104,7 @@ ${safetyFunctions}
 f=$d/$n
 if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo missing; exit 0; fi
 if [ -L "$f" ] || [ ! -f "$f" ] || ! entry_safe "$f" || ! chain_safe "$d"; then echo unsafe; exit 0; fi
+case $(ls -ldn -- "$f") in -??x??x??x*) ;; *) echo unrunnable; exit 0 ;; esac
 s=$("$@" < "$f") || exit 1
 set -- $s
 printf '%s\n' "$1"

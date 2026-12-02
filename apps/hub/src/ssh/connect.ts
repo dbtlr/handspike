@@ -42,10 +42,24 @@ export function sshConnection(
         throw error;
       }
       sessions.add(session);
+      void forgetWhenEnded(sessions, session);
       return session.executor;
     },
     target: transport.target,
   };
+}
+
+/** Drops an ended session, so a long-lived connection holds only the open ones. */
+async function forgetWhenEnded(
+  sessions: Set<RemoteExecutorSession>,
+  session: RemoteExecutorSession,
+): Promise<void> {
+  try {
+    await session.ended;
+  } catch {
+    // A session that broke has ended too.
+  }
+  sessions.delete(session);
 }
 
 /** The Hub's `SshConnect`: the SSH transport, with the engine's protocol client over each session. */
