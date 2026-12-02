@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { linesOf, UnreadableLineError } from './lines.js';
+import { linesOf, UnfinishedLineError, UnreadableLineError } from './lines.js';
 
 async function* chunks(...parts: (string | number[])[]): AsyncGenerator<Uint8Array> {
   for (const part of parts) {
@@ -24,13 +24,19 @@ describe('the lines of a stream', () => {
     ).toEqual(['{"a":1}', '{"b":é']);
   });
 
-  test('several lines in one chunk, an empty line, and a last line with no newline', async () => {
-    expect(await collect(linesOf(chunks('one\n\ntwo\nthree')))).toEqual([
-      'one',
-      '',
-      'two',
-      'three',
-    ]);
+  test('several lines in one chunk and an empty line', async () => {
+    expect(await collect(linesOf(chunks('one\n\ntwo\n')))).toEqual(['one', '', 'two']);
+  });
+
+  test('a stream that ends inside a line gives the lines before it, then throws', async () => {
+    const seen: string[] = [];
+    const error = await (async () => {
+      for await (const line of linesOf(chunks('one\n', '{"id":0,"method":"remove"'))) {
+        seen.push(line);
+      }
+    })().catch((caught: unknown) => caught);
+    expect(seen).toEqual(['one']);
+    expect(error).toBeInstanceOf(UnfinishedLineError);
   });
 
   test('a line that is not valid UTF-8 throws an error that does not hold it', async () => {

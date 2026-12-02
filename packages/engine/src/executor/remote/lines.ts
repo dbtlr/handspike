@@ -9,6 +9,17 @@ export class UnreadableLineError extends Error {
   }
 }
 
+/**
+ * The stream ended inside a line: bytes after the last newline. Every message ends with a
+ * newline, so such bytes are a message cut short, and never read as one.
+ */
+export class UnfinishedLineError extends Error {
+  constructor() {
+    super('The stream ended inside a line, before its newline.');
+    this.name = 'UnfinishedLineError';
+  }
+}
+
 /** The byte that ends a message: '\n'. */
 const newline = 10;
 
@@ -23,7 +34,8 @@ function decodeLine(parts: readonly Uint8Array[]): string {
 
 /**
  * Each line of the stream, without its newline, decoded as UTF-8. Bytes after the last newline
- * are a last line. A line that is not valid UTF-8 throws `UnreadableLineError`. A line that spans
+ * throw `UnfinishedLineError` once the stream ends: a message cut short is never read. A line that
+ * is not valid UTF-8 throws `UnreadableLineError`. A line that spans
  * many chunks is put together once, when its newline arrives.
  */
 export async function* linesOf(
@@ -45,6 +57,6 @@ export async function* linesOf(
     }
   }
   if (pending.length > 0) {
-    yield decodeLine(pending);
+    throw new UnfinishedLineError();
   }
 }
