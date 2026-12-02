@@ -1,7 +1,7 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
 import { describe, expect, test } from 'vite-plus/test';
 
 import { systemHost } from './host.ts';
@@ -63,8 +63,10 @@ async function cycle(stateDir: string): Promise<string[]> {
 
 describe.skipIf(!enabled)('the test rig on this Mac', () => {
   test('starts, accepts a password login with sudo on each test machine, and is removed, twice', async () => {
-    // `down` removes the state directory; the scratch folder's own removal then finds nothing.
-    const stateDir = makeScratchDirectory('test-rig-integration');
+    // Not a scratch folder that removes itself: `down` removes the state directory, and when `down`
+    // fails it keeps the passwords and host keys an operator needs to reach and remove the machines.
+    mkdirSync(scratchRoot, { recursive: true });
+    const stateDir = mkdtempSync(join(scratchRoot, 'test-rig-integration-'));
 
     const firstKeys = await cycle(stateDir);
     expect(await status({ stateDir })).toBeNull();
