@@ -140,3 +140,22 @@ test('on a fresh machine, a user manager that does not answer yet runs no Agent,
   expect(result).toMatchObject({ detail: 'already holds', status: 'completed' });
   expect(calls.every((args) => args[1] === 'is-active')).toBe(true);
 });
+
+test('an answer systemd gives no state in, other than a user manager with no bus, fails rather than guess', async () => {
+  const root = makeScratchDirectory('stopped-reset');
+  const executor = rootedExecutor(root, {
+    id: () => ok('1001\n'),
+    systemctl: () => ({
+      code: 1,
+      stdout: '',
+      stderr: 'Failed to get unit state: Connection reset by peer',
+    }),
+  });
+  const [result] = await runWith(
+    executor,
+    [operation(agentStopped, { account: 'user', stopped: true, system: 'linux' })],
+    join(root, 'backups'),
+  );
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('Connection reset by peer');
+});

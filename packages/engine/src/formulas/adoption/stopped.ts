@@ -33,18 +33,30 @@ const upStates = new Set(['active', 'activating', 'deactivating', 'reloading', '
 /** How long apply waits for launchd to unload the job: past its default exit timeout of 20 s. */
 export const stopWait: Wait = { attempts: 100, intervalMs: 250 };
 
+/** The states `systemctl is-active` names for a unit that holds nothing. */
+const downStates = new Set(['inactive', 'failed']);
+
 /**
- * Whether the systemd user unit is up, asked as the account. A user manager that does not answer
- * yet, as just after lingering is turned on, names no state, and no Agent runs under it.
+ * Whether the systemd user unit is up, asked as the account: true or false from a state systemd
+ * names, false when the account's user manager has no bus yet, as just after lingering is turned
+ * on, since no Agent runs under it; otherwise, such as on a broken connection to the bus, what
+ * systemd said, since the unit could be up.
  */
-async function unitUp(executor: Executor, uid: string): Promise<boolean> {
+async function unitUp(executor: Executor, uid: string): Promise<boolean | string> {
   const answer = await executor.run('systemctl', ['--user', 'is-active', `${label}.service`], {
     env: managerEnv(uid),
   });
   if (answer === undefined) {
     throw new Error('systemctl is not installed');
   }
-  return upStates.has(answer.stdout.trim());
+  const state = answer.stdout.trim();
+  if (upStates.has(state)) {
+    return true;
+  }
+  if (downStates.has(state) || /Failed to connect to user scope bus/u.test(answer.stderr)) {
+    return false;
+  }
+  return `systemctl --user is-active answered ${String(answer.code)}: ${answer.stderr.trim() || state}`;
 }
 
 /** Whether launchd holds the daemon's job loaded, running or waiting to run again. */
@@ -86,7 +98,11 @@ export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
       return { known: true, found: { running: await daemonLoaded(ctx.executor) } };
     }
     const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
-    return { known: true, found: { running: await unitUp(ctx.executor, uid) } };
+    const up = await unitUp(ctx.executor, uid);
+    if (typeof up === 'string') {
+      return { known: false, reason: up, findings: { account: inputs.account } };
+    }
+    return { known: true, found: { running: up } };
   },
   check: (inputs, found) => !inputs.stopped || found.running === false,
   async apply(ctx, inputs) {
