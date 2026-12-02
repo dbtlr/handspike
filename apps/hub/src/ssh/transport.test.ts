@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
+import { hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 
 import type { Channel } from '@handspike/engine/executor/remote/channel.js';
@@ -441,6 +441,23 @@ describe('cancelling', () => {
     });
     await expect(opened).rejects.toThrow(/cancelled/u);
     expect(existsSync(join(scratch, 'connection'))).toBe(false);
+  });
+
+  test('while another Hub process holds the known-hosts lock rejects at once, ends the master, and pins nothing', async () => {
+    const knownHosts = join(scratch, 'known_hosts');
+    writeFileSync(`${knownHosts}.lock`, `${process.pid} ${hostname()}\n`);
+    const controller = new AbortController();
+    const opened = openWith(controller.signal);
+    // The master has logged in once its control socket exists; the pin comes next.
+    while (!existsSync(join(scratch, 'connection', 'control'))) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- it waits, then looks again.
+      await Bun.sleep(10);
+    }
+    await Bun.sleep(100);
+    controller.abort();
+    await expect(opened).rejects.toThrow(/cancelled/u);
+    expect(existsSync(join(scratch, 'connection'))).toBe(false);
+    expect(existsSync(knownHosts)).toBe(false);
   });
 
   test('stops listening to the signal once the transport closes', async () => {

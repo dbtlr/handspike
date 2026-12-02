@@ -280,7 +280,7 @@ export async function openSshTransport(
       throw masterFailure(await master.stderr, machine, keyLogin, firstContact);
     }
     if (firstContact) {
-      await pinKeys(knownHostsFile, name, declared);
+      await pinKeys(knownHostsFile, name, declared, options.signal);
       await rm(trustedKnownHosts, { force: true });
       trustedKnownHosts = knownHostsFile;
     }
@@ -289,7 +289,9 @@ export async function openSshTransport(
     master?.kill();
     await master?.exited;
     await rm(folder, { force: true, recursive: true });
-    throw error;
+    throw options.signal?.aborted === true
+      ? new SshConnectionError(`The connection to ${machine.identity} was cancelled.`)
+      : error;
   }
 
   const transport = new Transport({
