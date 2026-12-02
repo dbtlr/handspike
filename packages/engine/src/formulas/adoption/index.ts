@@ -4,6 +4,7 @@ import { accessAuthorizedKeys } from './authorized-keys.js';
 import { accessLogin, accessNoPasswordlessSudo } from './checks.js';
 import { agentLingering } from './lingering.js';
 import { agentPairing } from './pairing.js';
+import { agentService } from './service.js';
 import { accessSudo } from './sudo.js';
 
 /**
@@ -19,5 +20,6 @@ export const adoptionFormulas: ReadonlyMap<string, Formula> = new Map(
     accessNoPasswordlessSudo,
     agentLingering,
     agentPairing,
+    agentService,
   ].map((f): [string, Formula] => [f.name, f as Formula]),
 );

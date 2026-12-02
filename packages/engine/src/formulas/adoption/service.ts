@@ -1,0 +1,277 @@
+import { z } from 'zod';
+
+import type { Executor } from '../../executor/executor.js';
+import { readText, resolvePath } from '../../executor/executor.js';
+import { errorLines } from '../../executor/output.js';
+import { childPath } from '../../executor/path.js';
+import type { Formula, Probed } from '../../formula/formula.js';
+import { absolutePath, accountName, mustRun, systemName } from './shared.js';
+
+/** The label of the Agent's service: Loom's unit and the LaunchDaemon's job. */
+const label = 'dev.handspike.agent';
+
+const serviceInputs = z
+  .strictObject({
+    system: systemName,
+    /** The account the Agent manages and runs as. */
+    account: accountName,
+    /** The account's copy of the Agent binary, which the service runs. */
+    agent: absolutePath,
+    /** Where the Agent listens, as `<host>:<port>`. */
+    listen: z
+      .string()
+      .regex(/^\S+:[1-9]\d{0,4}$/)
+      .refine((value) => Number(value.slice(value.lastIndexOf(':') + 1)) <= 65_535),
+    /** The Agent's state folder. */
+    state: absolutePath,
+    /**
+     * macOS only, and needed there: the Hub's root-owned checked copy of its build, which root runs
+     * to install the LaunchDaemon, so root never runs `agent`, which the account can change.
+     */
+    installer: absolutePath.optional(),
+  })
+  .refine((inputs) => inputs.system === 'linux' || inputs.installer !== undefined, {
+    message: 'macOS needs the installer, the checked copy root installs the daemon with',
+    path: ['installer'],
+  });
+
+export type ServiceInputs = z.infer<typeof serviceInputs>;
+
+/** What the installed service names: its program's words, its variables, and on macOS its account. */
+export type InstalledService = {
+  words: string[];
+  variables: Record<string, string>;
+  /** The account the LaunchDaemon runs as; null for a systemd user unit, which is the account's own. */
+  account: string | null;
+};
+
+/** The service: its installed file, or none; whether it runs; and on Linux the account's user ID. */
+export type ServiceFound = {
+  unit: InstalledService | null;
+  running: boolean;
+  uid: string | null;
+};
+
+const unitPath = `~/.config/systemd/user/${label}.service`;
+const daemonPath = childPath('/Library/LaunchDaemons', `${label}.plist`);
+
+/** One systemd word as Loom quotes it: `$`, `\`, `"`, and `%` escaped inside double quotes. */
+const quotedWord = /"((?:[^"\\%$]|\\[\\"]|%%|\$\$)*)"/gy;
+
+/** Undoes Loom's escapes: `\\`, `\"`, `%%`, `$$`, and in a variable `\n`, `\r`, and `\t`. */
+const unescape = (text: string): string =>
+  text.replaceAll(/\\(.)|%%|\$\$/g, (whole, escaped: string | undefined) => {
+    if (escaped === undefined) {
+      return whole[0] ?? '';
+    }
+    return { n: '\n', r: '\r', t: '\t' }[escaped] ?? escaped;
+  });
+
+/** The words of an `ExecStart=` line Loom wrote, or undefined for one it did not. */
+function execWords(line: string): string[] | undefined {
+  const words: string[] = [];
+  const text = line.slice('ExecStart='.length);
+  quotedWord.lastIndex = 0;
+  while (quotedWord.lastIndex < text.length) {
+    const match = quotedWord.exec(text);
+    if (match === null) {
+      return undefined;
+    }
+    words.push(unescape(match[1] ?? ''));
+    if (quotedWord.lastIndex < text.length) {
+      if (text[quotedWord.lastIndex] !== ' ') {
+        return undefined;
+      }
+      quotedWord.lastIndex += 1;
+    }
+  }
+  return words.length > 0 ? words : undefined;
+}
+
+/**
+ * What a systemd unit Loom's service plugin wrote names: the words of its one `ExecStart=` line,
+ * and its `Environment=` assignments, a later one for a name winning, as for systemd. Undefined for
+ * a unit Loom did not write.
+ */
+export function readLoomUnit(text: string): InstalledService | undefined {
+  const lines = text.split('\n');
+  const exec = lines.filter((line) => line.startsWith('ExecStart='));
+  const words = exec.length === 1 ? execWords(exec[0] ?? '') : undefined;
+  if (words === undefined) {
+    return undefined;
+  }
+  const variables: Record<string, string> = {};
+  for (const line of lines.filter((each) => each.startsWith('Environment='))) {
+    const quoted = /^Environment="((?:[^"%\\]|\\[\\"nrt]|%%)*)"$/.exec(line)?.[1];
+    const assignment = quoted === undefined ? undefined : unescape(quoted);
+    const equals = assignment?.indexOf('=') ?? -1;
+    if (assignment === undefined || equals <= 0) {
+      return undefined;
+    }
+    variables[assignment.slice(0, equals)] = assignment.slice(equals + 1);
+  }
+  return { words, variables, account: null };
+}
+
+/** What a LaunchDaemon's job names, from `plutil -convert json`, or undefined for one it cannot read. */
+export function readDaemonJob(json: string): InstalledService | undefined {
+  const schema = z.object({
+    ProgramArguments: z.array(z.string()).min(1),
+    EnvironmentVariables: z.record(z.string(), z.string()).default({}),
+    UserName: z.string(),
+  });
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  const job = schema.safeParse(value);
+  return job.success
+    ? {
+        words: job.data.ProgramArguments,
+        variables: job.data.EnvironmentVariables,
+        account: job.data.UserName,
+      }
+    : undefined;
+}
+
+/** The variables the Agent's systemd user manager is reached with: its runtime folder. */
+const managerEnv = (uid: string): Record<string, string> => ({
+  XDG_RUNTIME_DIR: `/run/user/${uid}`,
+});
+
+/** Whether the systemd user unit is active, asked as the account. */
+async function unitActive(executor: Executor, uid: string): Promise<boolean> {
+  const answer = await executor.run('systemctl', ['--user', 'is-active', `${label}.service`], {
+    env: managerEnv(uid),
+  });
+  if (answer === undefined) {
+    throw new Error('systemctl is not installed');
+  }
+  return answer.stdout.trim() === 'active';
+}
+
+/** Whether launchd runs the daemon's job, from `launchctl print system/<label>`. */
+async function daemonRunning(executor: Executor): Promise<boolean> {
+  const answer = await executor.run('launchctl', ['print', `system/${label}`]);
+  if (answer === undefined) {
+    throw new Error('launchctl is not installed');
+  }
+  return answer.code === 0 && /^\s*state = running$/m.test(answer.stdout);
+}
+
+/** The installed service file: none, what it names, or a shape the formula does not know. */
+async function installed(
+  executor: Executor,
+  inputs: ServiceInputs,
+): Promise<Probed<InstalledService | null>> {
+  const path = inputs.system === 'linux' ? resolvePath(executor, unitPath) : daemonPath;
+  const info = await executor.stat(path);
+  if (info === null) {
+    return { known: true, found: null };
+  }
+  if (info.type !== 'file') {
+    return {
+      known: false,
+      reason: `a ${info.type} is at ${path}, not the Agent's service file`,
+      findings: { path, type: info.type, linkTarget: info.linkTarget },
+    };
+  }
+  if (inputs.system === 'linux') {
+    const unit = readLoomUnit((await readText(executor, path)) ?? '');
+    return unit === undefined
+      ? { known: false, reason: `${path} is not a unit Loom wrote`, findings: { path } }
+      : { known: true, found: unit };
+  }
+  const converted = await executor.run('plutil', ['-convert', 'json', '-o', '-', path]);
+  const job = converted?.code === 0 ? readDaemonJob(converted.stdout) : undefined;
+  return job === undefined
+    ? {
+        known: false,
+        reason: `plutil cannot read ${path} as the Agent's job`,
+        findings: {
+          path,
+          plutil: converted === undefined ? 'not installed' : errorLines(converted),
+        },
+      }
+    : { known: true, found: job };
+}
+
+/**
+ * The Agent's service, installed to run the account's copy of the Agent with the address and state
+ * folder the Hub chose, and running (ADR-0033). On Linux it is the account's systemd user unit,
+ * which Loom's service plugin writes at `~/.config/systemd/user/dev.handspike.agent.service`,
+ * carried out as the account. On macOS it is the LaunchDaemon at
+ * `/Library/LaunchDaemons/dev.handspike.agent.plist`, which runs as the account, carried out as
+ * root. Its stated privilege is `sudo`, the higher of the two; the Hub picks the executor by the
+ * system.
+ *
+ * The service holds when its program's words are the account's copy and `serve`, its variables
+ * name the address and the state folder, on macOS it runs as the account, and it is running. A
+ * service file that is not a file, or that Loom or launchd did not write in a form it reads, is a
+ * shape it does not know. Apply installs it again, which also starts it: on Linux the account runs
+ * its own copy's `service install`, which writes the unit, enables it, and restarts it; on macOS
+ * root runs the Hub's checked installer, never the account's copy, naming that copy with
+ * `--unit-program`.
+ */
+export const agentService: Formula<ServiceInputs, ServiceFound> = {
+  name: 'agent.service',
+  version: 1,
+  privilege: 'sudo',
+  inputs: serviceInputs,
+  subject: (inputs) => inputs.account,
+  describe: (inputs) => `install and start the Agent's service for ${inputs.account}`,
+  async probe(ctx, inputs) {
+    const unit = await installed(ctx.executor, inputs);
+    if (!unit.known) {
+      return unit;
+    }
+    if (inputs.system === 'macos') {
+      const running = await daemonRunning(ctx.executor);
+      return { known: true, found: { unit: unit.found, running, uid: null } };
+    }
+    const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+    const running = await unitActive(ctx.executor, uid);
+    return { known: true, found: { unit: unit.found, running, uid } };
+  },
+  check: (inputs, found) =>
+    found.unit !== null &&
+    found.unit.words.length === 2 &&
+    found.unit.words[0] === inputs.agent &&
+    found.unit.words[1] === 'serve' &&
+    found.unit.variables.HANDSPIKE_AGENT_LISTEN === inputs.listen &&
+    found.unit.variables.HANDSPIKE_AGENT_STATE === inputs.state &&
+    (inputs.system === 'linux' || found.unit.account === inputs.account) &&
+    found.running,
+  async apply(ctx, inputs, found) {
+    if (inputs.system === 'macos') {
+      const { installer } = inputs;
+      if (installer === undefined) {
+        return { ok: false, detail: 'macOS needs the installer to install the daemon with' };
+      }
+      await mustRun(ctx.executor, installer, [
+        'service',
+        'install',
+        '--account',
+        inputs.account,
+        '--unit-listen',
+        inputs.listen,
+        '--unit-state',
+        inputs.state,
+        '--unit-program',
+        inputs.agent,
+      ]);
+      return { ok: true, detail: `installed and started the LaunchDaemon ${label}` };
+    }
+    const uid = found.uid ?? (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+    await mustRun(ctx.executor, inputs.agent, ['service', 'install'], {
+      env: {
+        HANDSPIKE_AGENT_LISTEN: inputs.listen,
+        HANDSPIKE_AGENT_STATE: inputs.state,
+        ...managerEnv(uid),
+      },
+    });
+    return { ok: true, detail: `installed and started the systemd user unit ${label}.service` };
+  },
+};
