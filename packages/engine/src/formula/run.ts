@@ -17,16 +17,18 @@ export type RunContext = {
    */
   secrets: readonly string[];
   /**
-   * Called before each operation starts, with its id and redacted description, so the operator
-   * sees long installs progress. A call that throws fails that operation, and the run carries on.
+   * Called before each operation starts, with its id, its redacted description, and its index in
+   * the list given, so the operator sees long installs progress. A call that throws fails that
+   * operation, and the run carries on.
    */
-  starting(id: string, description: string): Promise<void>;
+  starting(id: string, description: string, index: number): Promise<void>;
   /**
-   * Called with each operation's result as soon as it is decided, once per operation, in the
-   * order the run decided them, so a status reaches whoever watches before the run ends. A throw
-   * ends the whole run with that error: the caller can no longer record what happens.
+   * Called with each operation's result and its index in the list given as soon as it is decided,
+   * once per operation, in the order the run decided them, so a status reaches whoever watches
+   * before the run ends. The index names the operation where its redacted id cannot. A throw ends
+   * the whole run with that error: the caller can no longer record what happens.
    */
-  ended?(result: OperationResult): void | Promise<void>;
+  ended?(result: OperationResult, index: number): void | Promise<void>;
 };
 
 /**
@@ -103,10 +105,10 @@ export async function runOperations(
   // Results decided and not yet handed to `ended`, in the order they were decided. They are handed
   // over outside every `try`, so a throw from `ended` leaves the run rather than failing one
   // operation.
-  const decided: OperationResult[] = [];
+  const decided: { result: OperationResult; index: number }[] = [];
   const report = async (): Promise<void> => {
-    for (let result = decided.shift(); result !== undefined; result = decided.shift()) {
-      await ctx.ended?.(result);
+    for (let next = decided.shift(); next !== undefined; next = decided.shift()) {
+      await ctx.ended?.(next.result, next.index);
     }
   };
   // The id of the attended operation or barrier whose failure stopped the run, once one has.
@@ -119,7 +121,7 @@ export async function runOperations(
       detail: prepared.scrub(detail),
     };
     results.set(index, result);
-    decided.push(result);
+    decided.push({ index, result });
     if (status === 'failed' && stops(ops[index]!) && stoppedBy === undefined) {
       stoppedBy = prepared.id;
     }
@@ -172,7 +174,7 @@ export async function runOperations(
           resolve(index, prepared, 'failed', prepared.failure);
           continue;
         }
-        await ctx.starting(prepared.id, prepared.description);
+        await ctx.starting(prepared.id, prepared.description, index);
         const { formula: f, inputs } = prepared as Required<Prepared>;
         const probed = await f.probe(formulaCtx, inputs);
         if (!probed.known) {

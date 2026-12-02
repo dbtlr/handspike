@@ -843,6 +843,31 @@ test('each result is handed to `ended` as it lands, once, in the order the run r
   expect(results.map((r) => r.status)).toEqual(['completed', 'failed', 'skipped', 'completed']);
 });
 
+test('`starting` and `ended` name each operation by its position in the list given', async () => {
+  const { formula } = machine();
+  const seen: string[] = [];
+  const ctx = context([formula('t.set')], {
+    starting: async (id, _description, index) => {
+      seen.push(`working ${id} ${index}`);
+    },
+    ended: (result, index) => {
+      seen.push(`${result.status} ${result.id} ${index}`);
+    },
+  });
+  await runOperations(ctx, [
+    op('t.set', 'c', 'v', ['t.set:b']),
+    op('t.set', 'b'),
+    { ...op('t.set', 'a'), formulaVersion: 2 },
+  ]);
+  expect(seen).toEqual([
+    'working t.set:b 1',
+    'completed t.set:b 1',
+    'working t.set:c 0',
+    'completed t.set:c 0',
+    'failed t.set:a 2',
+  ]);
+});
+
 test('an operation that fails before it starts is handed to `ended` without `starting`', async () => {
   const { formula } = machine();
   const seen: string[] = [];

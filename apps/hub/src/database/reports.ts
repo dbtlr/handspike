@@ -155,8 +155,8 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
   // from the log, and folds them into the Node's state and its runs. An entry the Hub holds with
   // the same digest is ignored; one it holds with another, or an `after` it holds with another,
   // stops the report as a conflict, and so does a fork of ADR-0044: other content at a place an
-  // answer to a push or a withdrawal named, or an acceptance no honest log holds. An entry past the
-  // next sequence stops it without one.
+  // answer to a push or a withdrawal named, in any entry or `after`, held or not, or an acceptance
+  // no honest log holds. An entry past the next sequence stops it without one.
   function recordEntries(node: NodeIdentity, report: Report, at: string): EntriesOutcome {
     const log = report.log.identity;
     const { after } = report;
@@ -179,7 +179,10 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
     let outcome: EntriesOutcome = 'recorded';
     for (const entry of report.entries) {
       if (entry.sequence <= lastSequence) {
-        if (entryAt.get(node, log, entry.sequence)?.digest !== entry.digest) {
+        if (
+          entryAt.get(node, log, entry.sequence)?.digest !== entry.digest ||
+          runs.conflictsWithAnswer(node, log, entry.sequence, entry.digest)
+        ) {
           outcome = 'conflict';
           break;
         }

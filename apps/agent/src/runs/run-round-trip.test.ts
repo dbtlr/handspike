@@ -379,7 +379,6 @@ test('a run of ten whose fourth fails skips what requires it, completes the rest
     for (const name of dependents) {
       const operation = byName.get(name);
       expect(operation?.status, name).toBe('skipped');
-      expect(operation?.workingSequence, name).toBeUndefined();
       expect(existsSync(join(agent.home, name)), name).toBe(false);
     }
     expect(byName.get('needs-bad')?.detail).toBe(`requires ${idOf('bad')}, which failed`);

@@ -295,6 +295,15 @@ test.each([
     '`operations[1].id`',
   ],
   ['a run identity that is not one', runsPath, { ...pushBody, run: 'run-1' }, '`run`'],
+  [
+    'inputs nested too deep to check',
+    runsPath,
+    JSON.stringify({ ...pushBody, operations: [{ ...operation, inputs: 0 }] }).replace(
+      '"inputs":0',
+      `"inputs":${'['.repeat(20_000)}${']'.repeat(20_000)}`,
+    ),
+    'The push',
+  ],
   ['no log', withdrawPath, { run: runIdentity }, '`log`'],
   ['a field it does not know', withdrawPath, { log: logIdentity, run: runIdentity, x: 1 }, 'holds'],
 ] as const)(

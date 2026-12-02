@@ -161,7 +161,6 @@ test('a pushed run is recorded with every operation pending, and no inputs', () 
       status: 'pending',
       statusAt: t(5),
       statusOccurredAt: undefined,
-      workingSequence: undefined,
     })),
   );
   expect(JSON.stringify(database.query('SELECT * FROM run_operation').all())).not.toContain('name');
@@ -271,7 +270,6 @@ test('a report folds each operation’s latest status and detail, with both time
     status: 'working',
     statusAt: t(10),
     statusOccurredAt: t(2),
-    workingSequence: 2,
   });
 
   agent.append('operation', ended(run, 'brew:a', 'completed', 'installed a'), t(20));
@@ -283,8 +281,8 @@ test('a report folds each operation’s latest status and detail, with both time
   expect(runs.get(run)?.endedAt).toBeUndefined();
   expect(runs.get(run)?.operations).toMatchObject([
     { detail: 'installed a', status: 'completed', statusAt: t(30), statusOccurredAt: t(20) },
-    { detail: 'not needed', status: 'skipped', workingSequence: undefined },
-    { detail: 'brew failed', outcomeUnknown: false, status: 'failed', workingSequence: 5 },
+    { detail: 'not needed', status: 'skipped' },
+    { detail: 'brew failed', outcomeUnknown: false, status: 'failed' },
   ]);
 
   agent.append('run', { event: 'ended', run });
@@ -533,13 +531,13 @@ test('an acceptance recorded under a log the Node already left is lost at once',
   expect(statuses(run)).toEqual(operations.map((each) => [each.id, 'skipped']));
 });
 
-test('a push answer whose place the Hub holds with other content loses the run at once; a withdrawal answer changes nothing', () => {
+test('a push or a withdrawal answer whose place the Hub holds with other content loses the run at once', () => {
   const held = agent.append('observed', { provider: 'git', status: 'absent' });
   agent.send(0);
   const otherContent = { ...agent.place(held), digest: 'e'.repeat(64) };
 
   const run = pushed();
-  runs.recordAccepted(nodeA, run, otherContent, 'push', t(5));
+  expect(runs.recordAccepted(nodeA, run, otherContent, 'push', t(5))).toBe('recorded');
   expect(runs.get(run)).toMatchObject({ accepted: otherContent, endedAt: t(5), outcome: 'lost' });
   expect(runs.get(run)?.operations).toMatchObject(
     operations.map(() => ({ detail: expect.stringContaining('other content'), status: 'skipped' })),
@@ -547,8 +545,33 @@ test('a push answer whose place the Hub holds with other content loses the run a
 
   const unanswered = pushed();
   runs.recordUnanswered(unanswered, t(1));
-  expect(runs.recordAccepted(nodeA, unanswered, otherContent, 'withdrawal', t(6))).toBe(
+  expect(runs.recordAccepted(nodeA, unanswered, otherContent, 'withdrawal', t(6))).toBe('recorded');
+  expect(runs.get(unanswered)).toMatchObject({
+    accepted: otherContent,
+    endedAt: t(6),
+    outcome: 'lost',
+  });
+  expect(statuses(unanswered)).toEqual(operations.map((each) => [each.id, 'skipped']));
+
+  // A later answer for a run no longer unanswered changes it no more.
+  expect(runs.recordAccepted(nodeA, unanswered, otherContent, 'withdrawal', t(7))).toBe(
     'kept-place-only',
   );
-  expect(runs.get(unanswered)).toMatchObject({ outcome: 'unanswered' });
+  expect(runs.get(unanswered)).toMatchObject({ endedAt: t(6), outcome: 'lost' });
+});
+
+test('a report that sends again an entry the Hub holds, at a place an answer named with another digest, is a fork', () => {
+  const held = agent.append('observed', { provider: 'git', status: 'absent' });
+  agent.send(0);
+  // The Hub learns, after it holds entry 1, of an acceptance there with other content.
+  runs.recordAccepted(
+    nodeA,
+    pushed(),
+    { ...agent.place(held), digest: 'e'.repeat(64) },
+    'push',
+    t(5),
+  );
+  agent.append('observed', { provider: 'brew', status: 'absent' });
+  expect(agent.send(0)).toMatchObject({ ...conflict, last: { sequence: 1 } });
+  expect(stateShiftLog(database).list(nodeA)).toHaveLength(1);
 });

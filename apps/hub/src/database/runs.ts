@@ -31,8 +31,6 @@ export type RecordedOperation = Omit<RunOperation, 'inputs'> & {
   readonly status: OperationStatus;
   /** The detail of the status the operation ended in, or `undefined` while it has not ended. */
   readonly detail: string | undefined;
-  /** The sequence, in the run's log, of the `working` entry the Hub holds, if any. */
-  readonly workingSequence: number | undefined;
   /** A failure that may have changed the Node: the Agent stopped, or the run was lost, mid-work. */
   readonly outcomeUnknown: boolean;
   /** A failure at the Agent's start of an operation that never had leave to start. */
@@ -79,9 +77,8 @@ export type RunStore = {
    * Records an acceptance that the answer to a push or a withdrawal named. The place is kept for
    * the fork check whatever the run's state. Only a run still awaiting that answer changes: pending
    * for a push, unanswered for a withdrawal; an acceptance a report delivered first stands. It
-   * becomes accepted there, and is lost at once when the Node has left that log. When the Hub
-   * already holds that place with other content, a push's run is lost at once, and a
-   * withdrawal's changes not.
+   * becomes accepted there, and is lost at once when the Node has left that log or the Hub already
+   * holds that place with other content.
    */
   recordAccepted: (
     node: NodeIdentity,
@@ -138,7 +135,6 @@ type OperationRow = {
   barrier: number;
   status: OperationStatus;
   detail: string | null;
-  working_sequence: number | null;
   outcome_unknown: number;
   never_ran: number;
   status_at: string;
@@ -256,7 +252,6 @@ function readOperation(row: OperationRow): RecordedOperation {
     status: row.status,
     statusAt: row.status_at,
     statusOccurredAt: row.status_occurred_at ?? undefined,
-    workingSequence: row.working_sequence ?? undefined,
   };
 }
 
@@ -329,9 +324,6 @@ export function runStore(database: Database): RunStore {
       }
       const held = heldDigest.get(node, place.log, place.sequence);
       if (held !== null && held.digest !== place.digest) {
-        if (answerTo === 'withdrawal') {
-          return 'kept-place-only';
-        }
         // The Node's log forked before the Hub learned of the acceptance, so the acceptance is no
         // longer in the Node's log: none of the run's `working` entries can ever be held.
         markAccepted.run('accepted', place.log, place.sequence, place.digest, at, null, run);
@@ -498,8 +490,7 @@ export function runFolder(database: Database): RunFolder {
   );
   const markWorking = database.query(
     `UPDATE run_operation
-     SET status = 'working', detail = NULL, working_sequence = ?, status_at = ?,
-       status_occurred_at = ?
+     SET status = 'working', detail = NULL, status_at = ?, status_occurred_at = ?
      WHERE run = ? AND operation = ?`,
   );
   const markEndedStatus = database.query(
@@ -551,7 +542,7 @@ export function runFolder(database: Database): RunFolder {
         log: logIdentitySchema.parse(log),
         sequence: entry.sequence,
       };
-      return !((row.outcome === 'accepted' || row.outcome === 'lost') && samePlace(row, place));
+      return !(row.outcome === 'accepted' && samePlace(row, place));
     };
 
     const foldRun = (entry: ReportEntry): void => {
@@ -593,7 +584,7 @@ export function runFolder(database: Database): RunFolder {
       }
       if (payload.status === 'working') {
         workingHere.add(operationKey(payload.run, payload.operation));
-        markWorking.run(entry.sequence, at, entry.occurredAt, payload.run, payload.operation);
+        markWorking.run(at, entry.occurredAt, payload.run, payload.operation);
         return;
       }
       const interrupted = payload.status === 'failed' && payload.interrupted === true;

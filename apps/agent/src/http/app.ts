@@ -10,6 +10,7 @@ import {
   updatePath,
   withdrawPath,
 } from '@handspike/api/paths.js';
+import { readBody } from '@handspike/api/read-body.js';
 import { maxRunBytes, runPushSchema, runWithdrawSchema } from '@handspike/api/run.js';
 import type { AgentStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
@@ -21,7 +22,6 @@ import type { z } from 'zod';
 
 import type { RunAnswer, RunQueue } from '../runs/queue.js';
 import type { Pairing } from '../state/credentials.js';
-import { readBody } from './read-body.js';
 
 // The answer to an API path that serves nothing yet, once both checks have passed.
 const notFound = (context: Context) => context.json({ code: 'not_found' }, 404);
@@ -141,7 +141,7 @@ function runCall<Request, Body>(
       onError: (context) => context.json({ code: 'too_large' } as const, 413),
     }),
     async (context: Context) => {
-      const read = readBody(await context.req.text(), schema, what);
+      const read = readBody(await context.req.text(), schema, what, 'the Agent');
       if (read.kind === 'malformed') {
         return context.json({ code: 'malformed', detail: read.detail } as const, 400);
       }

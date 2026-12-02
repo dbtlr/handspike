@@ -4,6 +4,7 @@ import { reportSchema } from '@handspike/api/report.js';
 import type { Report, ReportEntry } from '@handspike/api/report.js';
 import { maxHeldRuns } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
+import { redactString } from '@handspike/engine/capture/redact.js';
 import { createLocalExecutor } from '@handspike/engine/executor/local.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -16,8 +17,8 @@ import type { AgentStatePaths } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
-import { engineOperation, startRunQueue } from './queue.js';
-import type { RunQueue } from './queue.js';
+import { startRunQueue } from './queue.js';
+import type { RunQueue, RunsLoop } from './queue.js';
 
 const platform = process.platform;
 const instance = newInstanceIdentity();
@@ -131,10 +132,17 @@ const step = (
   requires: requires.map((each) => `test.step:${each}`),
 });
 
-function start({ endAtStart = [] as RunIdentity[], log = undefined as LocalLog | undefined } = {}) {
+// `runsLoop` gives the queue its view of the loop, so a test can act between the loop and the queue.
+function start({
+  endAtStart = [] as RunIdentity[],
+  log = undefined as LocalLog | undefined,
+  runsLoop = (running: CheckInLoop): RunsLoop => running,
+} = {}) {
   const hub = fakeHub();
   const steps = stepFormula(hub);
   const warnings: string[] = [];
+  // What the next capture does first, once: a test sets it to make that capture wait or throw.
+  const nextCapture = { before: undefined as (() => Promise<void>) | undefined };
   let captures = 0;
   let time = Date.parse('2026-12-01T00:00:00.000Z');
   const clock = () => {
@@ -144,6 +152,9 @@ function start({ endAtStart = [] as RunIdentity[], log = undefined as LocalLog |
   loop = startCheckIns({
     // Each capture finds something new, so each logs one `observed` entry.
     capture: async () => {
+      const before = nextCapture.before;
+      nextCapture.before = undefined;
+      await before?.();
       captures += 1;
       return [{ data: { capture: captures }, provider: 'probe', status: 'captured', summary: '' }];
     },
@@ -165,11 +176,11 @@ function start({ endAtStart = [] as RunIdentity[], log = undefined as LocalLog |
     endAtStart,
     executor: createLocalExecutor(paths.folder, async () => undefined),
     formulas: new Map([['test.step', steps.formula as Formula]]),
-    loop,
+    loop: runsLoop(loop),
     signal: controller.signal,
     warn: (message) => warnings.push(message),
   });
-  return { hub, loop, queue, steps, warnings };
+  return { captures: nextCapture, hub, loop, queue, steps, warnings };
 }
 
 const currentLog = (running: CheckInLoop): LogIdentity => running.log().identity.identity;
@@ -387,18 +398,23 @@ test('a failed attended operation stops the run, so the pushed flag reaches the 
   ]);
 });
 
-test('engineOperation carries every field of a pushed operation', () => {
-  expect(
-    engineOperation({ ...step('a', { requires: ['b'] }), attended: true, barrier: true }),
-  ).toEqual({
-    attended: true,
-    barrier: true,
-    formula: 'test.step',
-    formulaVersion: 1,
-    id: 'test.step:a',
-    inputs: { name: 'a' },
-    requires: ['test.step:b'],
-  });
+test('each status names the operation pushed, even when two identities redact to the same text', async () => {
+  const { loop: running, queue: runs } = start();
+  // B's subject holds a token, so its identity redacts to text that A's identity is literally.
+  const tokenName = `ghp_${'A'.repeat(36)}`;
+  const aName = redactString(`test.step:${tokenName}`).slice('test.step:'.length);
+  const b = step(tokenName, { requires: [aName] });
+  const a = step(aName);
+  const run = newRunIdentity();
+  push(running, runs, run, [b, a]);
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  expect(story(running.log(), run)).toEqual([
+    'run accepted',
+    `${a.id} working`,
+    `${a.id} completed`,
+    `${b.id} failed`,
+    'run ended',
+  ]);
 });
 
 test('runs are worked one at a time, in the order they were accepted', async () => {
@@ -518,4 +534,70 @@ test('runs held at start end once the capture of the check-in at start has logge
     'run ended',
   ]);
   expect(ended(running.log(), held)?.sequence).toBe(4);
+});
+
+test('a stop that lands as the gate opens starts nothing, so the operation is never carried out', async () => {
+  const {
+    loop: running,
+    queue: runs,
+    steps,
+  } = start({
+    // The Agent stops in the turn the Hub's answer opens the gate.
+    runsLoop: (inner) => ({
+      ...inner,
+      untilHeld: async (identity, sequence) => {
+        await inner.untilHeld(identity, sequence);
+        controller.abort();
+      },
+    }),
+  });
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a')]);
+  await expect.poll(() => controller.signal.aborted).toBe(true);
+  await runs.idle();
+  expect(steps.applied).toEqual([]);
+  expect(steps.heldAtProbe.size).toBe(0);
+  expect(story(running.log(), run)).toEqual(['run accepted', 'test.step:a working']);
+});
+
+test('a stop while the run waits on its capture ends no run', async () => {
+  const { captures, loop: running, queue: runs } = start();
+  await running.idle();
+  const capturing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  captures.before = async () => {
+    capturing.resolve();
+    await release.promise;
+  };
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a')]);
+  await capturing.promise;
+  controller.abort();
+  release.resolve();
+  await runs.idle();
+  await running.idle();
+  expect(story(running.log(), run)).toEqual([
+    'run accepted',
+    'test.step:a working',
+    'test.step:a completed',
+  ]);
+});
+
+test('a capture that throws logs nothing, and the run still ends', async () => {
+  const { captures, loop: running, queue: runs, warnings } = start();
+  await running.idle();
+  captures.before = async () => {
+    throw new Error('the capture broke');
+  };
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a')]);
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  const lines = story(running.log());
+  expect(lines.slice(lines.indexOf('run accepted'))).toEqual([
+    'run accepted',
+    'test.step:a working',
+    'test.step:a completed',
+    'run ended',
+  ]);
+  expect(warnings.join('\n')).toContain('the capture broke');
 });

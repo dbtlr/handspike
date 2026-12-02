@@ -11,15 +11,15 @@ import { reportSchema } from '@handspike/api/report.js';
 import { maxRunOperations, runPushSchema, runWithdrawSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { versionHeader } from '@handspike/api/version.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { Server } from 'bun';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
+import { openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
 import { runStore } from '../database/runs.js';
-import { openScratchDatabase } from '../database/scratch-database.js';
-import type { ScratchDatabase } from '../database/scratch-database.js';
 import { runPusher } from './push.js';
 import type { RunPusherSettings } from './push.js';
 
@@ -59,7 +59,6 @@ type Reply = { status: number; body: unknown };
 // An answer, one built from the request's body, or none: the Agent holds the call past the timeout.
 type Answer = Reply | ((body: unknown) => Reply) | 'hang';
 
-let scratch: ScratchDatabase;
 let database: Database;
 let server: Server<undefined> | undefined;
 let calls: Call[] = [];
@@ -109,8 +108,7 @@ function reportFrom(log: LogIdentity, version = hubVersion): void {
 let origin = '';
 
 beforeEach(() => {
-  scratch = openScratchDatabase();
-  ({ database } = scratch);
+  database = openDatabase(`${makeScratchDirectory('hub-push')}/hub.db`);
   calls = [];
   answers = {};
   origin = startAgent();
@@ -120,7 +118,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await server?.stop(true);
-  scratch.close();
+  database.close();
 });
 
 const pusher = (settings: Partial<RunPusherSettings> = {}) =>
@@ -286,6 +284,35 @@ test('a run left pending by a Hub that stopped mid-push is withdrawn before the 
   expect(await pusher().pushRun(nodeA, operations)).toMatchObject({ kind: 'pushed' });
   expect(calls.map((call) => call.path)).toEqual([withdrawPath, runsPath]);
   expect(store.get(left)?.outcome).toBe('withdrawn');
+});
+
+test('a Node revoked while the Hub withdraws a run gets no push after the withdrawal', async () => {
+  answers[runsPath] = ['hang'];
+  answers[withdrawPath] = [{ body: {}, status: 500 }];
+  await pusher({ withdrawAttempts: 1 }).pushRun(nodeA, operations);
+  const [first] = runs().list(nodeA);
+  calls = [];
+
+  answers[withdrawPath] = [
+    (body) => {
+      nodeCredentials(database).revoke(nodeA, t(5));
+      return {
+        body: { entry: place, outcome: 'withdrawn', run: (body as { run: string }).run },
+        status: 200,
+      };
+    },
+  ];
+  answers[runsPath] = [accept(202)];
+  expect(await pusher().pushRun(nodeA, operations)).toEqual({
+    kind: 'not-pushed',
+    reason: { kind: 'not-paired' },
+  });
+  expect(calls.map((call) => call.path)).toEqual([withdrawPath]);
+  expect(
+    runs()
+      .list(nodeA)
+      .map((each) => [each.run, each.outcome]),
+  ).toEqual([[first?.run, 'withdrawn']]);
 });
 
 test('the Hub pushes nothing to a Node it never paired', async () => {

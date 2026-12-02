@@ -105,8 +105,8 @@ export const runWithdrawnRefusalSchema = z.object({ code: z.literal('withdrawn')
 /** The Agent holds as many runs as it may. HTTP 503. */
 export const tooManyRunsSchema = z.object({ code: z.literal('too_many_runs') });
 
-/** The HTTP statuses that carry an answer to a push. */
-export const runPushStatuses = { accepted: 202, refused: [409, 503] } as const;
+/** The HTTP status of an answer that accepts a push; a refusal is 409 or 503. */
+export const runPushStatuses = { accepted: 202 } as const;
 
 /** Every answer to a push; anything else is no answer. */
 export const runPushAnswerSchema = z.union([

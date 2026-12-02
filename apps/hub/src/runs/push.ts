@@ -197,11 +197,17 @@ export function runPusher({
 
   return {
     pushRun: async (node, operations) => {
+      const withdrawWith = targetFor(node);
+      if ('kind' in withdrawWith) {
+        return { kind: 'not-pushed', reason: withdrawWith };
+      }
+      await withdrawAll(withdrawWith, node);
+      // Read again: the Node may have been revoked, or its address or credential changed, while
+      // the Hub waited on the withdrawals.
       const target = targetFor(node);
       if ('kind' in target) {
         return { kind: 'not-pushed', reason: target };
       }
-      await withdrawAll(target, node);
       const ready = readyPush(node, operations);
       if (!('push' in ready)) {
         return { kind: 'not-pushed', reason: ready };

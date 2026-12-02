@@ -251,8 +251,7 @@ export const migrations: readonly Migration[] = [
     //
     // `run_operation` records each operation of a run, at its position in the push: what the push
     // carried but its inputs, which can carry secret values and which no record reads, and its
-    // status as the Hub holds it. `detail` is set once the operation ends. `working_sequence` is the
-    // sequence, in the run's log, of the `working` entry the Hub holds. `outcome_unknown` marks a
+    // status as the Hub holds it. `detail` is set once the operation ends. `outcome_unknown` marks a
     // failure the Agent's start or a lost run decided while the operation may have been working;
     // `never_ran` marks one the Agent failed at its start whose `working` entry the Hub first held
     // in the same report, so it never had leave to start, and its outcome is known. `status_at` is
@@ -308,8 +307,6 @@ export const migrations: readonly Migration[] = [
         barrier INTEGER NOT NULL CHECK (barrier IN (0, 1)),
         status TEXT NOT NULL CHECK (status IN ('pending', 'working', 'completed', 'failed', 'skipped')),
         detail TEXT CHECK ((detail IS NULL) = (status IN ('pending', 'working'))),
-        working_sequence INTEGER
-          CHECK (working_sequence IS NULL OR working_sequence BETWEEN 1 AND 9007199254740991),
         outcome_unknown INTEGER NOT NULL DEFAULT 0
           CHECK (outcome_unknown IN (0, 1) AND (outcome_unknown = 0 OR status = 'failed')),
         never_ran INTEGER NOT NULL DEFAULT 0

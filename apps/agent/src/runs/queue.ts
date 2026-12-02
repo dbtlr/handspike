@@ -8,9 +8,8 @@ import type {
   RunWithdraw,
   RunWithdrawAnswer,
 } from '@handspike/api/run.js';
-import { redactString } from '@handspike/engine/capture/redact.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
-import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
+import type { Formula } from '@handspike/engine/formula/formula.js';
 import { runOperations } from '@handspike/engine/formula/run.js';
 
 import type { CheckInLoop } from '../report/check-in.js';
@@ -96,19 +95,6 @@ class RunStoppedError extends Error {
     super('The run stopped.');
     this.name = 'RunStoppedError';
   }
-}
-
-/** The engine's operation for a pushed one, carrying whether it is attended or a barrier. */
-export function engineOperation(pushed: RunOperation): Operation {
-  return {
-    attended: pushed.attended,
-    barrier: pushed.barrier,
-    formula: pushed.formula,
-    formulaVersion: pushed.formulaVersion,
-    id: pushed.id,
-    inputs: pushed.inputs,
-    requires: pushed.requires,
-  };
 }
 
 // The first `run` entry of each event the log holds for `run`.
@@ -207,29 +193,23 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
 
   // Carries out one run's operations, logging each status, then ends it after a capture.
   async function carryOut(run: HeldRun): Promise<void> {
+    // The run is held under the open log: a move aside drops every held run in the same turn.
     const log = loop.log();
-    if (run.dropped || log.identity.identity !== run.log) {
-      return;
-    }
     // Whether nothing more of the run may start.
     const stopping = (): boolean => run.dropped || signal.aborted;
-    // The pushed identities by the identity the runner reports, which it redacts; in push order.
-    const pushed = new Map<string, string[]>();
-    for (const { id } of run.operations) {
-      const reported = redactString(id);
-      pushed.set(reported, [...(pushed.get(reported) ?? []), id]);
-    }
-    // The operation whose gate did not open: it never started, so its result is not logged.
-    let gated: string | undefined;
+    // The operation, by its index in the run, whose gate did not open: it never started, so its
+    // result is not logged.
+    let gated: number | undefined;
     await runOperations(
       {
         backupDir: options.backupDir(),
-        ended: (result) => {
+        // The runner redacts the identities it reports, so each is named by its index instead.
+        ended: (result, index) => {
           // A dropped run's log is gone, and an operation whose gate did not open never started.
-          if (run.dropped || result.id === gated) {
+          if (run.dropped || index === gated) {
             throw new RunStoppedError();
           }
-          const operation = pushed.get(result.id)?.shift() ?? result.id;
+          const operation = run.operations[index]!.id;
           append(
             log,
             'operation',
@@ -240,13 +220,13 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
         executor: options.executor,
         formulas: options.formulas,
         secrets: [],
-        starting: async (id) => {
+        starting: async (_id, _description, index) => {
           if (stopping()) {
-            gated = id;
+            gated = index;
             throw new RunStoppedError();
           }
           const entry = append(log, 'operation', {
-            operation: id,
+            operation: run.operations[index]!.id,
             run: run.run,
             status: 'working',
           });
@@ -254,16 +234,16 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
           try {
             await loop.untilHeld(run.log, entry.sequence);
           } catch (error) {
-            gated = id;
+            gated = index;
             throw error;
           }
           if (stopping()) {
-            gated = id;
+            gated = index;
             throw new RunStoppedError();
           }
         },
       },
-      run.operations.map(engineOperation),
+      run.operations,
     );
     if (stopping()) {
       return;
@@ -271,10 +251,11 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     try {
       await loop.checkInLogged();
     } catch {
-      // The log moved aside, or the Agent stops: nothing more is logged about the run.
-      return;
+      // A capture that threw logged nothing, and the run still ends (ADR-0044). A move aside or a
+      // stop is caught below.
     }
-    if (stopping() || loop.log() !== log) {
+    // The log moved aside, which drops the run, or the Agent stops: nothing more is logged about it.
+    if (stopping()) {
       return;
     }
     append(log, 'run', { event: 'ended', run: run.run });
