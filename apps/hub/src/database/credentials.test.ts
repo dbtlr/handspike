@@ -202,3 +202,16 @@ test('a credential names a Node the Hub has recorded', () => {
     ]),
   ).toThrow('FOREIGN KEY');
 });
+
+test("pairingHashes gives the hashes of a paired Node's Agent and Hub credentials, and none once revoked", () => {
+  const credentials = nodeCredentials(database);
+  const node = nodeIdentitySchema.parse('node-h');
+  expect(credentials.pairingHashes(node)).toBeUndefined();
+  const issued = credentials.pair(node, t(0));
+  expect(credentials.pairingHashes(node)).toEqual({
+    agentCredentialSha256: credentialHash(issued.agentCredential),
+    hubCredentialSha256: issued.hubCredentialSha256,
+  });
+  credentials.revoke(node, t(1));
+  expect(credentials.pairingHashes(node)).toBeUndefined();
+});

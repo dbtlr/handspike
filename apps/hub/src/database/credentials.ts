@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
 import type { Authenticate } from '@handspike/api/credential-middleware.js';
-import { credentialHash, newCredential } from '@handspike/api/credential.js';
+import { credentialHash, credentialHashSchema, newCredential } from '@handspike/api/credential.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
@@ -62,6 +62,18 @@ export type NodeCredentials = {
   callerFor: (hash: CredentialHash) => HubCaller | undefined;
   /** The Node as the Hub recorded it, or `undefined` for one it never paired. */
   node: (node: NodeIdentity) => PairedNode | undefined;
+  /**
+   * The SHA-256 of the credentials the Hub holds for a paired Node's Agent: of the Agent's, and of
+   * the Hub's own for that Agent. `undefined` for a Node never paired or revoked. A credential
+   * itself never leaves this store through it.
+   */
+  pairingHashes: (node: NodeIdentity) => PairingHashes | undefined;
+};
+
+/** What the Agent's credential store must hold for the pairing the Hub holds, as hashes. */
+export type PairingHashes = {
+  readonly agentCredentialSha256: CredentialHash;
+  readonly hubCredentialSha256: CredentialHash;
 };
 
 /** Revoking a Node the Hub has never paired. */
@@ -97,6 +109,9 @@ export function nodeCredentials(database: Database): NodeCredentials {
   );
   const findCaller = database.query<{ node: string; kind: string }, [string]>(
     'SELECT node, kind FROM credential WHERE hash = ?',
+  );
+  const findAgentHash = database.query<{ hash: string }, [string]>(
+    "SELECT hash FROM credential WHERE node = ? AND kind = 'agent'",
   );
 
   const pair = database.transaction(
@@ -149,6 +164,17 @@ export function nodeCredentials(database: Database): NodeCredentials {
     pair: (node, now, agentOrigin) => {
       assertInstant('now', now);
       return pair.immediate(node, now, agentOrigin ?? null);
+    },
+    pairingHashes: (node) => {
+      const agent = findAgentHash.get(node)?.hash;
+      const hubCredential = hub.get(node);
+      if (agent === undefined || hubCredential === undefined) {
+        return undefined;
+      }
+      return {
+        agentCredentialSha256: credentialHashSchema.parse(agent),
+        hubCredentialSha256: credentialHash(hubCredential),
+      };
     },
     revoke: (node, now) => {
       assertInstant('now', now);
