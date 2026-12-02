@@ -49,7 +49,7 @@ The Hub accepts a credential only when its kind matches the program the `Handspi
 
 Pairing runs the Agent binary at the Hub's own version. When the Node's Agent is at another version, the Hub installs its own version first, as step 2 of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) does, so the bundle passes between two programs at one version.
 
-Pairing a Node that is already paired, or that was revoked, replaces all three credentials, so the earlier ones stop working at once. The Agent reads its credential store when it starts, so it takes new credentials on its next start. An Agent whose store holds no Hub credential refuses every call but health.
+Pairing a Node that is already paired, or that was revoked, replaces all three credentials. The Hub refuses the earlier Agent and CLI credentials at once, and no longer holds the earlier Hub credential to present. The Agent reads its credential store only when it starts, so a running Agent keeps accepting the earlier Hub credential until it starts again with the new store. An Agent whose store holds no Hub credential refuses every call but health.
 
 Until a request carries them ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)), pairing and revocation are commands of the Hub's own command line, run on the Hub's machine. They manage whom the Hub service trusts, as its other commands manage the service. Making a machine a Node runs pairing over SSH ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) step 4): the Hub makes the bundle and pipes it to the Agent's pairing command.
 

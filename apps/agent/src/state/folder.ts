@@ -88,10 +88,12 @@ export class UnsafeStateFolderError extends FatalError {
   static override readonly code = 'unsafe-state-folder';
   static override readonly exitCode = EX_NOPERM;
 
-  constructor(path: string, why: string) {
-    super(
-      `The Agent will not keep its state in ${path}: ${why}. Give the folder to the Agent's account with mode 0700, or pass --state with another folder.`,
-    );
+  constructor(
+    path: string,
+    why: string,
+    remedy = "Give the folder to the Agent's account with mode 0700, or pass --state with another folder.",
+  ) {
+    super(`The Agent will not keep its state in ${path}: ${why}. ${remedy}`);
     this.name = 'UnsafeStateFolderError';
   }
 }
@@ -263,17 +265,74 @@ function foldersAbove(path: string): string[] {
 
 // Refuses a folder in the state folder that is a link, not a folder, another account's, or
 // writable by its group or others.
-function checkOwnFolder(path: string, uid: number): void {
+function checkOwnFolder(path: string, uid: number, remedy?: string): void {
   const stats = lstatSync(path);
   if (!stats.isDirectory()) {
-    throw new UnsafeStateFolderError(path, 'it is not a folder');
+    throw new UnsafeStateFolderError(path, 'it is not a folder', remedy);
   }
   if (stats.uid !== uid) {
-    throw new UnsafeStateFolderError(path, `it is owned by user ID ${stats.uid}, not ${uid}`);
+    throw new UnsafeStateFolderError(
+      path,
+      `it is owned by user ID ${stats.uid}, not ${uid}`,
+      remedy,
+    );
   }
   if ((stats.mode & groupOrOtherWrite) !== 0) {
-    throw new UnsafeStateFolderError(path, 'its group or other accounts can write it');
+    throw new UnsafeStateFolderError(path, 'its group or other accounts can write it', remedy);
   }
+}
+
+/**
+ * Steps 1 to 3 of `prepareStateFolder`, for any folder the Agent keeps private files in, such as the
+ * CLI's credential folder: makes the missing folders down to `folder`, flushing the folder above
+ * each, checks every folder above the resolved path, and checks and closes the folder itself to mode
+ * 0700. Returns the resolved path. A refusal is `UnsafeStateFolderError` with `remedy`, when given,
+ * as its last sentence.
+ */
+export function securePrivateFolder(
+  folder: string,
+  uid: number,
+  platform: NodeJS.Platform,
+  warn: (message: string) => void,
+  remedy?: string,
+): string {
+  if (!isAbsolute(folder)) {
+    throw new TypeError(
+      `The state folder must be an absolute path, not ${JSON.stringify(folder)}.`,
+    );
+  }
+  const missing: string[] = [];
+  for (let current = folder; !occupied(current); current = dirname(current)) {
+    missing.unshift(current);
+  }
+  for (const path of missing) {
+    if (makeFolder(path)) {
+      syncFolder(dirname(path), platform);
+    }
+  }
+
+  const resolved = realpathSync(folder);
+  for (const above of foldersAbove(resolved)) {
+    const stats = lstatSync(above);
+    const verdict = judgeAncestor(stats, uid);
+    if (verdict === 'refuse') {
+      throw new UnsafeStateFolderError(
+        resolved,
+        `the folder above it, ${above}, is owned or can be written by an account other than root and user ID ${uid}, which could put another folder in its place`,
+        remedy,
+      );
+    }
+    if (verdict === 'close') {
+      chmodSync(above, stats.mode & 0o7777 & ~groupOrOtherWrite);
+      warn(
+        `The Agent closed ${above}, a folder above ${resolved}, to writes by its group and other accounts.`,
+      );
+    }
+  }
+
+  checkOwnFolder(resolved, uid, remedy);
+  chmodSync(resolved, 0o700);
+  return resolved;
 }
 
 /**
@@ -306,41 +365,7 @@ export function prepareStateFolder(
   platform: NodeJS.Platform,
   warn: (message: string) => void,
 ): AgentStatePaths {
-  if (!isAbsolute(folder)) {
-    throw new TypeError(
-      `The state folder must be an absolute path, not ${JSON.stringify(folder)}.`,
-    );
-  }
-  const missing: string[] = [];
-  for (let current = folder; !occupied(current); current = dirname(current)) {
-    missing.unshift(current);
-  }
-  for (const path of missing) {
-    if (makeFolder(path)) {
-      syncFolder(dirname(path), platform);
-    }
-  }
-
-  const resolved = realpathSync(folder);
-  for (const above of foldersAbove(resolved)) {
-    const stats = lstatSync(above);
-    const verdict = judgeAncestor(stats, uid);
-    if (verdict === 'refuse') {
-      throw new UnsafeStateFolderError(
-        resolved,
-        `the folder above it, ${above}, is owned or can be written by an account other than root and user ID ${uid}, which could put another folder in its place`,
-      );
-    }
-    if (verdict === 'close') {
-      chmodSync(above, stats.mode & 0o7777 & ~groupOrOtherWrite);
-      warn(
-        `The Agent closed ${above}, a folder above its state folder, to writes by its group and other accounts.`,
-      );
-    }
-  }
-
-  checkOwnFolder(resolved, uid);
-  chmodSync(resolved, 0o700);
+  const resolved = securePrivateFolder(folder, uid, platform, warn);
 
   const paths = agentStatePaths(resolved);
   let made = false;

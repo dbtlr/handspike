@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from 'bun:sqlite';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { migrate, userVersion } from '@handspike/service/migrations.js';
@@ -36,19 +36,33 @@ function useWriteAheadLog(database: Database): void {
 }
 
 /**
- * Opens the Hub's database at `path`, making its folder, and brings it to the latest migration,
- * backing it up first when it must change. Throws `DatabaseNewerError` when a later Hub has
+ * Opens the Hub's database at `path`, making its folder and the file unless `create` is false, and
+ * brings it to the latest migration, backing it up first when it must change. With `create` false, a
+ * missing file throws `NoHubDatabaseError` and nothing is made, even when the file goes between a
+ * check and the open. Throws `DatabaseNewerError` when a later Hub has
  * migrated it past what this one knows.
  */
-export function openDatabase(path: string): Database {
+export function openDatabase(
+  path: string,
+  { create = true }: { readonly create?: boolean } = {},
+): Database {
   // The database holds what every Node reported, so only the Hub's own account may read it.
   // SQLite gives the log files it creates the database file's mode, but reuses ones a crash left
   // behind as they are, so those are closed too before the Hub writes to them. A folder made here
   // is the owner's alone; a folder that already exists, such as one an operator named, keeps its
   // mode.
-  mkdirSync(dirname(path), { mode: 0o700, recursive: true });
-  closeSync(openSync(path, 'a', 0o600));
-  chmodSync(path, 0o600);
+  if (create) {
+    mkdirSync(dirname(path), { mode: 0o700, recursive: true });
+    closeSync(openSync(path, 'a', 0o600));
+  }
+  try {
+    chmodSync(path, 0o600);
+  } catch (error) {
+    if (!create && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      throw new NoHubDatabaseError(path);
+    }
+    throw error;
+  }
   for (const suffix of ['-wal', '-shm', '-journal']) {
     try {
       chmodSync(`${path}${suffix}`, 0o600);
@@ -59,7 +73,7 @@ export function openDatabase(path: string): Database {
       }
     }
   }
-  const database = new Database(path, { create: true, strict: true });
+  const database = new Database(path, { create, strict: true });
   try {
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
     // SQLite checks a `REFERENCES` clause only on a connection that turns the check on.
@@ -109,8 +123,5 @@ export class NoHubDatabaseError extends FatalError {
  * never makes one. Throws `NoHubDatabaseError` otherwise.
  */
 export function openExistingDatabase(path: string): Database {
-  if (!existsSync(path)) {
-    throw new NoHubDatabaseError(path);
-  }
-  return openDatabase(path);
+  return openDatabase(path, { create: false });
 }

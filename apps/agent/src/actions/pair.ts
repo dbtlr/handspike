@@ -75,7 +75,7 @@ export const pairAgent: ActionHandler<typeof pairCommand> = async ({
     writeCliCredentialFile(
       cliCredentialPath,
       { credential: bundle.cliCredential, hub_origin: bundle.hubOrigin, node: bundle.node },
-      platform,
+      { platform, uid, warn: (message) => out.warn(message) },
     );
   } finally {
     lock.release();

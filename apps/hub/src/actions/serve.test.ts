@@ -180,7 +180,8 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
     expect(mock.stderr.text).not.toContain(cliCredential);
   } finally {
     operator.close();
+    // Stops the Hub even when an assertion above failed.
+    mock.signals.raise('SIGTERM');
   }
-  mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
 });
