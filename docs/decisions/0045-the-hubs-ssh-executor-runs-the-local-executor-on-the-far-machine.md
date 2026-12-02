@@ -2,7 +2,7 @@
 type: adr
 title: "ADR-0045 - The Hub's SSH executor runs the local executor on the far machine"
 description: "Over SSH, the Hub carries out every executor method by running the Agent's own executor code on the far machine. It runs it from the Hub's own build, checked byte for byte before it starts, and as the account the formula's privilege selects. OpenSSH is the transport, configured only by the Hub. The host keys pinned at first contact are the only ones it trusts, and the bootstrap password is never written to a file or put in a command's arguments or environment."
-status: proposed
+status: accepted
 created: 2026-12-02
 modified: 2026-12-02
 ---

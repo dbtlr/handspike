@@ -55,6 +55,10 @@ _Avoid_: Hostname, address
 The exchange that gives an Agent, the Hub, and the Node's CLI their credentials for each other.
 _Avoid_: Enrollment, registration
 
+**Adoption**:
+The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, the Hub's own access, and installing and pairing the Agent. It ends when the Agent first reports.
+_Avoid_: Enrollment, onboarding, provisioning, bootstrap
+
 **Credential**:
 What a program presents to show which Node it acts for. Pairing makes three for each Node, each a bearer token: the Agent's, which it presents to the Hub; the Hub's, which the Hub presents to that Agent; and the CLI's, which the Node's CLI presents to the Hub. The side that checks one keeps only its hash. The bootstrap credential the Hub uses for its first SSH login to a machine is a secret, not one of these.
 _Avoid_: Key, password

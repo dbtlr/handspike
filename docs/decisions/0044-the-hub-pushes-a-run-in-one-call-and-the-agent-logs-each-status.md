@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log"
-description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost."
+description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each status recorded before the change it describes."
 status: proposed
 created: 2026-12-02
 modified: 2026-12-02
@@ -118,16 +118,32 @@ The Hub keeps its own time for each status, and the Agent's beside it, as for ev
 - An operation whose `working` entry the Hub holds, and that has no later status, is failed, its detail saying the run was lost. A declared action in that state has its outcome recorded as unknown.
 - Every other operation not yet decided is skipped, naming the lost run. Its `working` entry was never held, so it never started.
 
+## A run the Hub carries out itself
+
+Some runs have no Agent to carry them out. Adoption, which makes a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)), runs before the machine has one. The Hub carries out such a run itself, through its SSH executor ([ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md)). A run is carried out wholly by the Hub or wholly by an Agent.
+
+**The Hub records such a run apart from the runs it pushes.** A pushed run's record describes the push and the Agent's log: the log the push named, the outcome of the call, and the place of the acceptance. A run the Hub carries out itself has no call, no log, and no acceptance, and its machine need not be a paired Node yet. Its record names the machine's Node identity, paired or not, and holds:
+
+- the run's identity, a random UUID the Hub picks;
+- each operation as a pushed run's record holds it, without its inputs: its identity, its formula and the formula's version, the operations it requires, and whether it is attended or a barrier;
+- for each operation, the login its executor goes through, the bootstrap credential or the Hub's own key, and the account the executor acts as;
+- each operation's status, one of the same five, with its detail and the Hub's time of it;
+- when the Hub recorded the run, and when the run ended.
+
+**The Hub records each status before the change it describes takes effect.** The Hub records the run, with every operation pending, before it opens a connection. It records an operation as `working` before the operation starts. Once the operation is decided, it records it as `completed`, `failed`, or `skipped`, with its redacted detail. Failures skip and stop as in a pushed run: an operation that requires a failed one is skipped, naming it, and a failed attended or barrier operation skips every operation not yet started. The Hub may be unable to open a connection that an operation needs: the machine offers a host key that is not pinned, the login is refused, or the Hub has no build for the machine's target. Every operation not yet decided is then skipped, naming why, as for a refused push. The run ends when every operation is decided.
+
+**The Hub carries out one run at a time on a machine, and the next run ends a stopped one.** The Hub holds a lock for each machine while it carries out a run there, and the operating system releases the lock when the Hub's process ends. Before the Hub carries out a run on a machine, it ends any run of its own there that it stopped carrying out without ending the record, as when its process was killed. An operation of that run that was `working` is failed, with its outcome unknown. Every other operation not yet decided is skipped, naming that the Hub stopped. These are the rules an Agent's start applies to the runs it held.
+
 ## Left to later records
 
 This record settles runs that the Agent carries out with its built-in formulas. It leaves the rest of [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) to the work that first needs it:
 
 - A barrier that the Hub verifies holds the rest of the run until the Hub releases it.
-- Operations the Hub carries out itself over SSH sit in the same run.
+- Operations the Hub carries out itself over SSH sit in the same run as operations an Agent carries out.
 - The Hub redacts all detail again, against the secret values it holds, before recording it ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
 - A run is pinned to the formula bundle it was planned against.
 
-Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secret values to a Node. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records detail as the Agent redacted it. Every run uses the Agent's built-in formulas. Until making a machine a Node sets the Agent's listen address, the address an operator gives at pairing is where the Hub reaches the Node's Agent.
+Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secret values to a Node. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas. Adoption gives the address at which it makes the Agent listen as the Agent's address when it pairs the Node; a Node an operator pairs by hand keeps the address the operator gave.
 
 ## Considered options
 
@@ -154,3 +170,7 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 - A restore of the Agent's memory as well as its state, such as a virtual machine snapshot taken with its memory, resumes a process that may already have the Hub's leave to start an operation, and it can carry the operation out again. No rule here prevents that; a restore that starts the Agent afresh does not have it.
 - An Agent's log holds a few entries for each operation it carries out, and grows with them.
 - Once the Hub holds a run's `ended` entry, it holds what the capture before it logged. A capture that was abandoned logged nothing, and the Node's state then waits for the next one.
+
+## Changelog
+
+- 2026-12-02: Added the section on a run the Hub carries out itself, for adoption ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Such a run is recorded apart from pushed runs, and a run that mixes the Hub's operations with an Agent's is still left to later records.
