@@ -76,7 +76,7 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
     const id = await ctx.executor.run('id', ['-u', inputs.account]);
     // A user ID is a whole number below 2^32 - 1, which both systems keep for "no ID".
     const uid = id?.code === 0 && /^\d+$/u.test(id.stdout.trim()) ? Number(id.stdout.trim()) : -1;
-    if (id === undefined || uid < 0 || uid >= 0xffff_ffff) {
+    if (id === undefined || uid < 0 || uid >= 4_294_967_295) {
       return {
         known: false,
         reason: `id could not give ${inputs.account}'s user ID`,
