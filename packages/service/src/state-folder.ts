@@ -23,6 +23,15 @@ export class NoStateFolderError extends FatalError {
   }
 }
 
+/** The Agent's state folder in the folder state is kept in: `state` in its own `handspike-agent`. */
+export const agentStateFolder = 'handspike-agent/state';
+
+/**
+ * The Agent's state folder under an account's home when `XDG_STATE_HOME` is not set, where
+ * `defaultStateFolder` puts it: the folder the Hub installs the Agent with (ADR-0033).
+ */
+export const agentStateUnderHome = `.local/state/${agentStateFolder}`;
+
 const usable = (value: string | undefined): value is string =>
   value !== undefined && value !== '' && isAbsolute(value);
 

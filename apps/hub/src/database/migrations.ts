@@ -332,6 +332,74 @@ export const migrations: readonly Migration[] = [
       ) STRICT, WITHOUT ROWID;
     `,
   },
+  {
+    name: 'Runs the Hub carries out itself, and the SSH route to each Node',
+    number: 5,
+    // A run the Hub carries out itself over SSH, such as adoption (ADR-0044's section on such runs,
+    // ADR-0033). It has no push, no log, and no acceptance, and its machine need not be a paired
+    // Node yet, so it is kept apart from `run`, and `node` names a Node identity with no reference
+    // to `node`.
+    //
+    // `hub_run` records each such run under its identity, a random UUID the Hub picks. `recorded_at`
+    // is when the Hub recorded it, before it opened any connection, and `ended_at` when every
+    // operation was decided, by the run or by the next run on that Node ending a stopped one.
+    // `recorded` counts these runs in the order the Hub recorded them, as `run.recorded` does.
+    //
+    // `hub_run_operation` records each operation, at its position in the run, as `run_operation`
+    // does, without its inputs. `login` is the login its executor goes through: `bootstrap` for the
+    // bootstrap credential, `hub` for the Hub's own key. `account` names the account the executor
+    // acts as, `root` for root. The Hub decides every status itself, so there is no Agent time and
+    // no `never_ran`. `outcome_unknown` marks a declared action that was working when the Hub
+    // stopped carrying out its run; until operations are marked as declared actions, every
+    // operation that was working then is, as for pushed runs.
+    //
+    // `ssh_route` records, for each Node the Hub has pinned, the route it reaches the machine by:
+    // the address and port `ssh` takes, and the Hub's own account there. The host keys are pinned
+    // in the Hub's known-hosts file under that address and port (ADR-0045). The row is written as
+    // soon as a first contact pins the keys, and kept whether or not the run succeeds. Adopting the
+    // Node again at the same address and port keeps the row; at another, it is refused before any
+    // connection. A machine's address and port are one Node's route alone.
+    sql: `
+      CREATE TABLE hub_run (
+        identity TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        ${instant('recorded_at')},
+        recorded INTEGER NOT NULL UNIQUE CHECK (recorded >= 1),
+        ${optionalInstant('ended_at')}
+      ) STRICT;
+
+      CREATE INDEX hub_run_of_node ON hub_run (node, ended_at);
+
+      CREATE TABLE hub_run_operation (
+        run TEXT NOT NULL REFERENCES hub_run (identity),
+        position INTEGER NOT NULL CHECK (position >= 0),
+        operation TEXT NOT NULL CHECK (length(CAST(operation AS BLOB)) BETWEEN 1 AND 1024),
+        formula TEXT NOT NULL CHECK (length(formula) >= 1),
+        formula_version INTEGER NOT NULL CHECK (formula_version >= 1),
+        requires TEXT NOT NULL CHECK (json_valid(requires) AND json_type(requires) = 'array'),
+        attended INTEGER NOT NULL CHECK (attended IN (0, 1)),
+        barrier INTEGER NOT NULL CHECK (barrier IN (0, 1)),
+        login TEXT NOT NULL CHECK (login IN ('bootstrap', 'hub')),
+        account TEXT NOT NULL CHECK (length(account) >= 1),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'working', 'completed', 'failed', 'skipped')),
+        detail TEXT CHECK ((detail IS NULL) = (status IN ('pending', 'working'))),
+        outcome_unknown INTEGER NOT NULL DEFAULT 0
+          CHECK (outcome_unknown IN (0, 1) AND (outcome_unknown = 0 OR status = 'failed')),
+        ${instant('status_at')},
+        PRIMARY KEY (run, operation),
+        UNIQUE (run, position)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE ssh_route (
+        node TEXT PRIMARY KEY,
+        address TEXT NOT NULL CHECK (length(address) >= 1),
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        account TEXT NOT NULL CHECK (length(account) >= 1),
+        ${instant('recorded_at')},
+        UNIQUE (address, port)
+      ) STRICT;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

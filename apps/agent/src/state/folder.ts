@@ -1,10 +1,7 @@
-import { Database, SQLiteError } from 'bun:sqlite';
 import {
   chmodSync,
-  closeSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -12,6 +9,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
+import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
@@ -387,49 +385,16 @@ export type StateLock = { readonly release: () => void };
 /**
  * Takes the exclusive lock on `paths.lock`, at once or not at all: throws `StateFolderLockedError`
  * when another process holds it. The Agent takes it after `prepareStateFolder` and before it reads
- * any other file in the folder, and holds it for the life of the process.
- *
- * The lock is SQLite's: `agent.lock` is a SQLite database opened with `PRAGMA busy_timeout = 0` and
- * `PRAGMA locking_mode = EXCLUSIVE`, then `BEGIN EXCLUSIVE; COMMIT`, which takes the exclusive lock
- * whether the file is new or already a database, and SQLite holds it until the connection closes.
- * A write that changes nothing, such as `BEGIN; COMMIT`, takes no lock. SQLite's locks are the
- * operating system's advisory file locks, so the kernel releases one when its process dies,
- * however it dies. Nothing else in the process opens the file. Bun has no `flock`.
- *
- * The connection stays reachable for the life of the process: the module keeps it in a
- * module-level reference until `release`, so garbage collection never closes it and drops the
- * lock. Its test takes the lock on a lock file a previous run left, and checks that a second
- * process is refused.
+ * any other file in the folder, and holds it for the life of the process. The lock is
+ * `takeExclusiveLock`'s, which the kernel releases when the process dies, however it dies.
  */
 export function lockStateFolder(paths: AgentStatePaths): StateLock {
-  closeSync(openSync(paths.lock, 'a', 0o600));
-  chmodSync(paths.lock, 0o600);
-  const connection = new Database(paths.lock, { create: true });
-  try {
-    connection.run('PRAGMA busy_timeout = 0');
-    connection.run('PRAGMA locking_mode = EXCLUSIVE');
-    connection.run('BEGIN EXCLUSIVE');
-    connection.run('COMMIT');
-  } catch (error) {
-    connection.close();
-    if (error instanceof SQLiteError && error.code === 'SQLITE_BUSY') {
-      throw new StateFolderLockedError(paths.folder);
-    }
-    throw error;
+  const lock = takeExclusiveLock(paths.lock);
+  if (lock === undefined) {
+    throw new StateFolderLockedError(paths.folder);
   }
-  heldLocks.add(connection);
-  return {
-    release: () => {
-      if (heldLocks.delete(connection)) {
-        connection.close();
-      }
-    },
-  };
+  return lock;
 }
-
-// The connections that hold a state folder's lock, kept reachable until released so garbage
-// collection never closes one and drops its lock.
-const heldLocks = new Set<Database>();
 
 /**
  * Removes the temporary files a crash may leave beside the credential store and the update record,

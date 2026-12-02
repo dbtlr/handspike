@@ -55,6 +55,10 @@ _Avoid_: Hostname, address
 The exchange that gives an Agent, the Hub, and the Node's CLI their credentials for each other.
 _Avoid_: Enrollment, registration
 
+**Adoption**:
+The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, the Hub's own access, and installing and pairing the Agent. It ends when the Agent has reported under the pairing the Hub holds.
+_Avoid_: Enrollment, onboarding, provisioning, bootstrap
+
 **Credential**:
 What a program presents to show which Node it acts for. Pairing makes three for each Node, each a bearer token: the Agent's, which it presents to the Hub; the Hub's, which the Hub presents to that Agent; and the CLI's, which the Node's CLI presents to the Hub. The side that checks one keeps only its hash. The bootstrap credential the Hub uses for its first SSH login to a machine is a secret, not one of these.
 _Avoid_: Key, password
@@ -82,7 +86,7 @@ One statement in the Fleet configuration of something a scope, or the Nodes a ta
 _Avoid_: Unit, resource
 
 **Pin**:
-The commit or version a declaration names, which holds what is installed until a released change moves it.
+The commit or version a declaration names, which holds what is installed until a released change moves it. The Hub also pins a machine's SSH host keys: it keeps the keys it checked at first contact, and trusts only them until a separate action changes them.
 _Avoid_: Lock, freeze
 
 **Transaction**:
@@ -169,7 +173,7 @@ One typed change to a Node or a Satellite, stating the desired state of one thin
 _Avoid_: Action, step, task, unit
 
 **Operation status**:
-Where an operation stands in its run: pending, working, completed, failed, or skipped. Any status can carry detail about what happened.
+Where an operation stands in its run: pending, working, completed, failed, or skipped. A status an operation ends in, completed, failed, or skipped, carries detail about what happened.
 _Avoid_: State, result
 
 **Formula**:

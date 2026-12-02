@@ -135,6 +135,8 @@ export default defineConfig({
         files: [
           'apps/hub/src/database/**',
           'apps/hub/src/actions/serve.ts',
+          'apps/hub/src/actions/adopt.ts',
+          'apps/hub/src/actions/adopt.test.ts',
           'apps/hub/src/actions/serve.test.ts',
           'apps/hub/src/actions/node.test.ts',
           'apps/hub/src/service.ts',
@@ -155,12 +157,20 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off' },
       },
       {
+        // Adoption makes the Hub's key and the folders its connections and lock live in, hashes the
+        // Agent builds it installs, and reads the declaration file, with the platform's fs, path,
+        // and crypto modules.
+        files: ['apps/hub/src/adoption/**'],
+        rules: { 'import/no-nodejs-modules': 'off' },
+      },
+      {
         // The stand-in programs of the SSH transport's tests are written and read synchronously,
         // as the tests that use them expect.
         files: [
           'apps/hub/src/ssh/stand-ins.ts',
           'apps/hub/src/ssh/rig.ts',
           'apps/hub/src/ssh/*.test.ts',
+          'apps/hub/src/adoption/*.test.ts',
         ],
         rules: { 'node/no-sync': 'off' },
       },

@@ -4,7 +4,7 @@ import type { Plugin, PluginOptions } from '@loomcli/core';
 import type { DaemonLayout } from './manage.js';
 
 // The plugin that gives the Agent its LaunchDaemon on macOS beside Loom's service plugin, and
-// checks lingering after Loom installs the Agent's unit on Linux. It adds three global options and
+// checks lingering after Loom installs the Agent's unit on Linux. It adds four global options and
 // one middleware; it adds no command, so the `service` group stays Loom's.
 //
 // The options are flags with no environment binding. Root installs the daemon through sudo, whose
@@ -21,6 +21,11 @@ const options = {
   'unit-listen': {
     description:
       'The address the installed LaunchDaemon listens on, as host:port, for service install as root on macOS. Defaults to the address the installed daemon names, else the Agent default.',
+    type: 'string',
+  },
+  'unit-program': {
+    description:
+      'The program the installed LaunchDaemon runs, an absolute path to an existing file, for service install as root on macOS. Defaults to the running program. Lets root install a daemon that runs the account copy without running that copy itself.',
     type: 'string',
   },
   'unit-state': {

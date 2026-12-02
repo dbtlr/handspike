@@ -22,6 +22,7 @@ import {
   readDaemon,
   resolveDaemonValues,
   uninstallDaemon,
+  UnitProgramError,
   UnitStateNotAbsoluteError,
   UnknownAccountError,
 } from './manage.js';
@@ -176,10 +177,12 @@ async function daemonRun(world: World, uid = 0, home = '/var/root') {
 
 const request = {
   account: 'user',
+  command: ['serve'],
   label,
+  program: ['/usr/local/bin/handspike-agent'],
   unitListen: undefined,
+  unitProgram: undefined,
   unitState: undefined,
-  words: ['/usr/local/bin/handspike-agent', 'serve'],
 } as const;
 
 const userValues = (state = '/Users/user/.local/state/handspike-agent/state'): DaemonValues => ({
@@ -402,6 +405,13 @@ describe('resolveDaemonValues', () => {
     ['--unit-listen with port 0', { unitListen: '127.0.0.1:0' }, UnitListenPortError],
     ['a bad --unit-listen', { unitListen: 'nowhere' }, InvalidListenError],
     ['a relative --unit-state', { unitState: 'state/agent' }, UnitStateNotAbsoluteError],
+    ['a relative --unit-program', { unitProgram: 'bin/agent' }, UnitProgramError],
+    [
+      'a missing --unit-program',
+      { unitProgram: join(scratchRoot, 'no-such-agent') },
+      UnitProgramError,
+    ],
+    ['a folder as --unit-program', { unitProgram: scratchRoot }, UnitProgramError],
   ])('refuses %s before the job is touched', async (_name, flags, error) => {
     const { calls, layout, run } = await daemonRun({ loaded: true });
     const job = installedJob('user', '/srv/old', '127.0.0.1:7500');
@@ -409,6 +419,34 @@ describe('resolveDaemonValues', () => {
     await expect(resolveDaemonValues(run, { ...request, ...flags })).rejects.toThrow(error);
     expect(calls.filter((call) => call.startsWith('launchctl'))).toEqual([]);
     expect(await readFile(jobFile(layout), 'utf8')).toBe(job);
+  });
+
+  test('runs --unit-program in place of the running program, with the command’s words', async () => {
+    const { run } = await daemonRun({ loaded: false });
+    const agent = join(makeScratchDirectory('agent-copy'), 'handspike-agent');
+    await writeFile(agent, 'the account’s copy');
+    const values = await resolveDaemonValues(run, {
+      ...request,
+      program: ['/usr/local/libexec/handspike/handspike-agent', 'extra'],
+      unitProgram: agent,
+    });
+    expect(values.words).toEqual([agent, 'serve']);
+  });
+
+  test('names why a --unit-program is refused', async () => {
+    const { run } = await daemonRun({ loaded: false });
+    await expect(
+      resolveDaemonValues(run, { ...request, unitProgram: 'bin/agent' }),
+    ).rejects.toThrow('--unit-program must be an absolute path, and "bin/agent" is not.');
+    const missing = join(scratchRoot, 'no-such-agent');
+    await expect(resolveDaemonValues(run, { ...request, unitProgram: missing })).rejects.toThrow(
+      `--unit-program must name an existing file, and nothing is at ${JSON.stringify(missing)}.`,
+    );
+    await expect(
+      resolveDaemonValues(run, { ...request, unitProgram: scratchRoot }),
+    ).rejects.toThrow(
+      `--unit-program must name a file, and ${JSON.stringify(scratchRoot)} is not one.`,
+    );
   });
 
   test('takes the flags first', async () => {
