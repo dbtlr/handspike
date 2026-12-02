@@ -1,5 +1,4 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -29,36 +28,17 @@ describe('pinning keys', () => {
   });
 
   test('waits while another Hub process holds the lock file, then pins', async () => {
-    writeFileSync(`${file}.lock`, `${process.pid} ${hostname()}\n`);
+    writeFileSync(`${file}.lock`, '');
     const pinning = pinKeys(file, 'node-a', [key]);
     await Bun.sleep(150);
     expect(existsSync(file)).toBe(false);
     rmSync(`${file}.lock`);
     await pinning;
     expect(pinnedKeys(readFileSync(file, 'utf8'), 'node-a')).toEqual([key]);
-  });
-
-  test('waits while a process on another machine holds the lock file', async () => {
-    const exited = Bun.spawnSync(['true']).pid;
-    writeFileSync(`${file}.lock`, `${exited} node-b.example.com\n`);
-    const pinning = pinKeys(file, 'node-a', [key]);
-    await Bun.sleep(150);
-    expect(existsSync(file)).toBe(false);
-    rmSync(`${file}.lock`);
-    await pinning;
-    expect(pinnedKeys(readFileSync(file, 'utf8'), 'node-a')).toEqual([key]);
-  });
-
-  test('takes over a lock file left by a Hub process on this machine that has exited', async () => {
-    const exited = Bun.spawnSync(['true']).pid;
-    writeFileSync(`${file}.lock`, `${exited} ${hostname()}\n`);
-    await pinKeys(file, 'node-a', [key]);
-    expect(pinnedKeys(readFileSync(file, 'utf8'), 'node-a')).toEqual([key]);
-    expect(existsSync(`${file}.lock`)).toBe(false);
   });
 
   test('stops waiting for the lock file at once when cancelled, and pins nothing', async () => {
-    writeFileSync(`${file}.lock`, `${process.pid} ${hostname()}\n`);
+    writeFileSync(`${file}.lock`, '');
     const controller = new AbortController();
     const pinning = pinKeys(file, 'node-a', [key], controller.signal);
     await Bun.sleep(100);
@@ -71,7 +51,7 @@ describe('pinning keys', () => {
   });
 
   test('stops waiting for an earlier pin of this process at once when cancelled', async () => {
-    writeFileSync(`${file}.lock`, `${process.pid} ${hostname()}\n`);
+    writeFileSync(`${file}.lock`, '');
     const first = pinKeys(file, 'node-a', [key]);
     const controller = new AbortController();
     const second = pinKeys(file, 'node-b', [key], controller.signal);

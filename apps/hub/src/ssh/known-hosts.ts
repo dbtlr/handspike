@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { hostname } from 'node:os';
 
 import { HostKeyRefusedError, SshConnectionError, SshSettingError } from './errors.js';
 
@@ -106,8 +105,7 @@ async function unlessAborted(
 
 /**
  * Pins keys for a machine's name. Pins to one file run one at a time, in this process and across
- * Hub processes, which hold the lock file `<file>.lock` while they pin; a lock file left by a Hub
- * process on this machine that has exited is taken over. Inside the lock it reads
+ * Hub processes, which hold the lock file `<file>.lock` while they pin. Inside the lock it reads
  * the file again: when keys were pinned for the name meanwhile, it writes nothing if they are these
  * keys, and rejects with `HostKeyRefusedError` if they differ. Otherwise it writes the file again
  * with the new lines added, through a new file beside it that replaces it, so a reader never sees
@@ -188,66 +186,10 @@ async function pinLocked(
   }
 }
 
-// Loom 0.20's host can name neither the Hub's own process nor tell whether another process runs, so
-// the lock file's holder is read from `process` here.
-
-/** What a lock file holds: the holder's process ID and the name of the machine it runs on. */
-function lockHolder(): string {
-  // oxlint-disable-next-line @loomcli/host-bypass -- the host has no process ID (see above).
-  return `${process.pid} ${hostname()}\n`;
-}
-
-/** Whether the process with this ID is running on this machine. */
-function running(pid: number): boolean {
-  try {
-    // oxlint-disable-next-line @loomcli/host-bypass -- the host cannot signal a process.
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM: it runs, as another account.
-    return !(error instanceof Error && 'code' in error && error.code === 'ESRCH');
-  }
-}
-
 /**
- * Whether the lock file was left by a Hub process on this machine that has exited. A lock file
- * that cannot be read as a holder, as while its holder is still writing it, or whose holder runs
- * on another machine, is never left.
- */
-async function leftBehind(lock: string): Promise<boolean> {
-  const text = await readFile(lock, 'utf8').catch(() => '');
-  const match = /^(\d+) (.+)\n$/u.exec(text);
-  if (match === null) {
-    return false;
-  }
-  const [, pid = '', machine] = match;
-  return machine === hostname() && !running(Number(pid));
-}
-
-/**
- * Removes the lock file when its holder has exited. One waiter at a time does so, holding
- * `<lock>.takeover`: only a takeover removes a lock file whose holder has exited, so the file it
- * checked is still the one it removes.
- */
-async function takeOverLeft(lock: string): Promise<void> {
-  const takeover = `${lock}.takeover`;
-  try {
-    await writeFile(takeover, lockHolder(), { flag: 'wx', mode: 0o600 });
-  } catch {
-    return;
-  }
-  try {
-    if (await leftBehind(lock)) {
-      await rm(lock, { force: true });
-    }
-  } finally {
-    await rm(takeover, { force: true });
-  }
-}
-
-/**
- * Makes the lock file, waiting while another process holds it, and taking it over from a Hub
- * process on this machine that exited holding it. Stops waiting as soon as the signal aborts.
+ * Makes the lock file, waiting while another process holds it. A Hub process that ends while it
+ * holds the lock leaves the file, and every later pin then waits out the deadline and names the
+ * file to remove. Stops waiting as soon as the signal aborts.
  */
 async function takeLock(lock: string, signal: AbortSignal | undefined): Promise<void> {
   const deadline = Date.now() + lockWaitMs;
@@ -255,18 +197,12 @@ async function takeLock(lock: string, signal: AbortSignal | undefined): Promise<
     signal?.throwIfAborted();
     try {
       // oxlint-disable-next-line eslint/no-await-in-loop -- it tries, waits, then tries again.
-      await writeFile(lock, lockHolder(), { flag: 'wx', mode: 0o600 });
+      await writeFile(lock, '', { flag: 'wx', mode: 0o600 });
       return;
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
         throw error;
       }
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- it tries, waits, then tries again.
-    if (await leftBehind(lock)) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- it tries, waits, then tries again.
-      await takeOverLeft(lock);
-      continue;
     }
     if (Date.now() > deadline) {
       throw new SshConnectionError(
