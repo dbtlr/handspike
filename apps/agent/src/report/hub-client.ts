@@ -10,7 +10,7 @@ import { formatParty, versionHeader } from '@handspike/api/version.js';
 
 // The Agent's side of `POST /api/v1/report` (ADR-0043): it sends one report and reads the answer.
 // The credential goes only in the `Authorization` header, to the Hub origin of the pairing, and
-// never into a reason this module gives.
+// never into a reason this module gives. A redirect is never followed.
 
 /** The `fetch` the client sends through; tests pass their own. */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -68,6 +68,9 @@ export async function sendReport({
         [versionHeader]: formatParty({ program: 'agent', version }),
       },
       method: 'POST',
+      // A redirect is no answer: following it would send the report, the Node's captured state,
+      // to an origin other than the Hub of the pairing (ADR-0042).
+      redirect: 'manual',
       signal: AbortSignal.any([signal, timeout]),
     });
     body = await response.json().catch(() => undefined);

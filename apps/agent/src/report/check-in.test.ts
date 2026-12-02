@@ -105,7 +105,9 @@ function start({
   capture = async () => outcomes(),
   random = () => 0.75,
   wrap = (send) => send,
+  moveAside = (old, now) => moveAsideForConflict(old, { now, paths, platform }),
 }: {
+  readonly moveAside?: (old: LocalLog, now: string) => LocalLog;
   readonly outcomes?: () => CaptureOutcome[];
   readonly capture?: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
   readonly random?: () => number;
@@ -134,7 +136,7 @@ function start({
     },
     intervalSeconds,
     log: openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
-    moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),
+    moveAside,
     random,
     send: wrap(hub.send),
     signal: controller.signal,
@@ -286,6 +288,33 @@ test('a second conflict in one go is taken as no answer, so the Agent does not c
   await running.idle();
   expect(running.log().identity.origin.kind).toBe('moved-aside-conflict');
   expect(warnings.at(-1)).toMatch(/no answer/u);
+});
+
+test('a move aside that fails ends the loop with its error, and nothing more starts', async () => {
+  const {
+    captures,
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    moveAside: (old) => {
+      old.close();
+      throw new Error('disk full');
+    },
+  });
+  hub.scripted.push({ kind: 'recorded' }, { kind: 'conflict' });
+  const failure = await running.failure;
+  expect(failure.message).toMatch(/could not move log .* aside .*disk full/u);
+  await running.idle();
+  expect(clock.live()).toEqual([]);
+  const sent = hub.reports.length;
+  running.reportNow();
+  for (const timer of clock.pending) {
+    timer.run();
+  }
+  await running.idle();
+  expect(hub.reports).toHaveLength(sent);
+  expect(captures()).toBe(1);
 });
 
 test('after a report that got no answer, the next report names no after and carries no entries', async () => {

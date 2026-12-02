@@ -133,6 +133,20 @@ describe('reportSchema', () => {
     ).toBe(false);
   });
 
+  test.each(['__proto__', 'Brew', '1git', '.git', 'packages_brew', 'git ', ''])(
+    'refuses an observed entry naming the provider %j, which is not of a provider id’s form',
+    (provider) => {
+      const body = {
+        kind: 'observed' as const,
+        occurredAt: '2026-12-02T10:00:00.000Z',
+        payload: { provider, status: 'captured' },
+        sequence: 1,
+      };
+      const entry = { ...body, digest: entryDigest(undefined, body) };
+      expect(reportSchema.safeParse(report({ entries: [entry] })).success).toBe(false);
+    },
+  );
+
   test('refuses an observed entry whose payload names no provider', () => {
     const body = {
       kind: 'observed' as const,

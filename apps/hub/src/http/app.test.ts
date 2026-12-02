@@ -308,6 +308,15 @@ test.each([
     JSON.stringify(reportBody({ entries: brokenChain() })),
     '`entries[1].digest`',
   ],
+  [
+    'an entry naming the provider __proto__',
+    JSON.stringify(
+      reportBody({
+        entries: oneEntry('2026-12-02T11:59:00.000Z', { provider: '__proto__', status: 'absent' }),
+      }),
+    ),
+    '`entries[0].payload`',
+  ],
 ])('a body with %s is malformed, naming the field and no value', async (_why, body, field) => {
   const response = await sendReport(body);
   expect(response.status).toBe(400);

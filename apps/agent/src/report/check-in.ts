@@ -23,7 +23,9 @@ import type { ReportOutcome } from './hub-client.js';
 // conflict, as is a 409. On a conflict the Agent moves its log aside, starts a new one, captures,
 // and reports. On no answer it tries again after a wait that doubles from 30 s up to the interval,
 // and returns to 30 s only once the Hub holds every entry; the scheduled check-ins go on capturing
-// meanwhile, leaving the reports to that retry.
+// meanwhile, leaving the reports to that retry. A move aside that fails ends the loop: the old log
+// is closed by then, so the loop cannot go on, and the Agent exits for its service manager to start
+// it again, where `openLocalLog` recovers the half-made move.
 
 /** Timers the loop waits on; tests fire their own. `set` returns what cancels the timer. */
 export type Timers = { readonly set: (ms: number, run: () => void) => () => void };
@@ -91,6 +93,11 @@ export type CheckInLoop = {
   readonly log: () => LocalLog;
   /** Resolves when no check-in or report runs or waits to start. */
   readonly idle: () => Promise<void>;
+  /**
+   * Resolves with the error that ended the loop when moving the log aside for a conflict failed,
+   * and never otherwise. The loop then starts nothing more, and the Agent must exit with an error.
+   */
+  readonly failure: Promise<Error>;
 };
 
 // Where the Agent takes the Hub to stand on the open log: unknown after start and after a report
@@ -119,11 +126,14 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   let cancelCheckIn: (() => void) | undefined;
   let cancelRetry: (() => void) | undefined;
   let draining: Promise<void> | undefined;
+  // Aborts when the loop ends for good, after a move aside that failed.
+  const ended = new AbortController();
+  const { promise: failure, resolve: fail } = Promise.withResolvers<Error>();
 
   const now = (): string => options.clock().toISOString();
 
   const request = (kind: 'check-in' | 'report'): void => {
-    if (signal.aborted) {
+    if (signal.aborted || ended.signal.aborted) {
       return;
     }
     if (kind === 'check-in') {
@@ -147,12 +157,21 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     cancelRetry = undefined;
   };
 
+  // Stops the loop for good after `error`: no timer stays set, and nothing new starts.
+  const end = (error: Error): void => {
+    ended.abort(error);
+    cancelCheckIn?.();
+    cancelCheckIn = undefined;
+    stopRetry();
+    fail(error);
+  };
+
   // Runs what is wanted, a prompt report before a check-in, until nothing is. It starts after an
   // await, so `request` has set `draining` before it can end, and it clears `draining` in the same
   // turn as its last check of what is wanted, so no request falls between the two.
   async function drain(): Promise<void> {
     await Promise.resolve();
-    while (!signal.aborted && (wantReport || wantCheckIn)) {
+    while (!signal.aborted && !ended.signal.aborted && (wantReport || wantCheckIn)) {
       try {
         // oxlint-disable-next-line eslint/no-await-in-loop -- one check-in or report at a time.
         await (wantReport ? takeReport() : takeCheckIn());
@@ -306,7 +325,17 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         return;
       }
       const forked = log.identity.identity;
-      log = options.moveAside(log, now());
+      try {
+        log = options.moveAside(log, now());
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        end(
+          new Error(`The Agent could not move log ${forked} aside for a conflict: ${detail}`, {
+            cause: error,
+          }),
+        );
+        return;
+      }
       movedAside = true;
       options.warn(
         `The Hub's log of this Node and the Agent's have forked, so the Agent moved log ${forked} aside and started log ${log.identity.identity}.`,
@@ -329,6 +358,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   request('check-in');
 
   return {
+    failure,
     idle: async () => {
       await draining;
     },

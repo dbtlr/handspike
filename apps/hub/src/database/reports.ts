@@ -108,8 +108,8 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
   );
 
   // The last entry the Hub holds from the log, as an answer names it. An entry recorded before
-  // digests existed has none to name, so the answer names none, and the Agent's next report
-  // conflicts with it.
+  // digests existed has none to name, so the answer names none; `record` answers every report
+  // under such a log as a conflict.
   function lastHeld(node: NodeIdentity, log: string): HeldEntry | undefined {
     const row = lastEntry.get(node, log);
     return row === null || row.digest === null
@@ -225,7 +225,13 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       }
       startLog(node, report, current, at);
     }
+    // The report is under the current log or a new one, so its facts are kept (ADR-0043).
     keepFacts(node, report, at);
+    if (current === log && lastEntry.get(node, log)?.digest === null) {
+      // The last entry the Hub holds from the log came before digests (migration 3), so nothing
+      // shows the Agent's log continues it. No entry is recorded, and the Agent starts a new log.
+      return answer(node, report, 'conflict');
+    }
     return answer(node, report, recordEntries(node, report, at));
   });
 

@@ -89,12 +89,19 @@ export const entryKinds = ['observed'] as const;
 export type EntryKind = (typeof entryKinds)[number];
 
 /**
+ * The form of a provider id, as the engine's providers name themselves, such as `packages.brew`:
+ * lower-case letters, digits, dots, and hyphens, starting with a letter. So no id is `__proto__`,
+ * which sets an object's prototype instead of naming a field.
+ */
+export const providerIdPattern = /^[a-z][a-z0-9.-]*$/u;
+
+/**
  * The payload of an `observed` entry: one provider's whole capture result, captured with its
  * data, absent, skipped, or failed. Only what the Hub folds by is checked; the rest is the
  * provider's own JSON.
  */
 export const observedPayloadSchema = z.looseObject({
-  provider: z.string().min(1),
+  provider: z.string().regex(providerIdPattern),
   status: z.enum(['captured', 'absent', 'skipped', 'failed']),
 });
 
@@ -151,7 +158,8 @@ export const reportEntrySchema = z
     if (entry.kind === 'observed' && !observedPayloadSchema.safeParse(entry.payload).success) {
       context.addIssue({
         code: 'custom',
-        message: 'An observed entry names its provider and status.',
+        message:
+          'An observed entry names its provider, in the form of a provider id, and its status.',
         path: ['payload'],
       });
     }

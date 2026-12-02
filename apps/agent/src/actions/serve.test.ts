@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -266,6 +266,26 @@ test('a paired serve checks in with its Hub at once: an empty report, then what 
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
   expect(readdirSync(agentStatePaths(state).logFolder)).toEqual(['agent.db']);
+});
+
+test('serve exits with an error when it cannot move its log aside for a conflict, and the next start serves', async () => {
+  pairWithFakeHub();
+  const { movedAside } = agentStatePaths(state);
+  chmodSync(movedAside, 0o500);
+  hub.answer = (report) =>
+    Response.json({ code: 'log_conflict', log: report.log.identity }, { status: 409 });
+  const { mock, running } = await startServe();
+  const identity = logIdentityOf(mock.stderr.text);
+  const code = await running;
+  expect(code).not.toBe(0);
+  expect(code).not.toBe(143);
+  expect(mock.stderr.text).toMatch(/could not move log .* aside/u);
+  chmodSync(movedAside, 0o700);
+  hub.answer = undefined;
+  const again = await startServe();
+  expect(logIdentityOf(again.mock.stderr.text)).toBe(identity);
+  again.mock.signals.raise('SIGTERM');
+  expect(await again.running).toBe(143);
 });
 
 test('serve takes the check-in interval it reports from --check-in-interval', async () => {

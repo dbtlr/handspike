@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { canonicalJson } from '@handspike/api/json.js';
-import { maxEntryBytes } from '@handspike/api/report.js';
+import { maxEntryBytes, providerIdPattern } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
+import { providerIds } from '@handspike/engine/providers/index.js';
 import { processHandle } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -41,6 +42,11 @@ const outcomes: CaptureOutcome[] = [
   { provider: 'apps', status: 'skipped', summary: 'does not apply to debian' },
   { provider: 'git', status: 'failed', summary: 'git config failed' },
 ];
+
+test('every provider the engine captures has an id a report may name', () => {
+  expect(providerIds.length).toBeGreaterThan(0);
+  expect(providerIds.filter((id) => !providerIdPattern.test(id))).toEqual([]);
+});
 
 test('a new log records every provider, each as one observed entry holding its whole outcome', () => {
   const appended = logChanges({ log, occurredAt: at, outcomes });

@@ -6,6 +6,7 @@ import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { parseListen } from '@handspike/service/listen.js';
+import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
@@ -81,6 +82,9 @@ import type { InstalledVersions } from '../state/update-record.js';
  * 14. On abort, stops the check-in loop and waits for what it runs, then stops the server, closing
  *     every open connection at once, then closes the log, which a conflict may have replaced, and
  *     releases the lock.
+ * 15. When the check-in loop ends because it could not move its log aside for a conflict, stops as
+ *     in step 14 and throws `CheckInsEndedError`, so the service manager starts the Agent again
+ *     and step 10 recovers the log. Every unit the Agent installs restarts it when it exits.
  */
 export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   host,
@@ -158,8 +162,14 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
           checkIns.reportNow();
         }
       }
-      await untilAborted(signal);
+      const failure = await Promise.race([
+        untilAborted(signal).then(() => undefined),
+        ...(checkIns === undefined ? [] : [checkIns.failure]),
+      ]);
       await checkIns?.idle();
+      if (failure !== undefined) {
+        throw new CheckInsEndedError(failure);
+      }
     } finally {
       await server.stop(true);
     }
@@ -168,6 +178,21 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
     lock.release();
   }
 };
+
+/**
+ * The check-in loop ended because the Agent could not move its log aside for a conflict, so `serve`
+ * exits for its service manager to start it again.
+ */
+export class CheckInsEndedError extends FatalError {
+  static override readonly code = 'check-ins-ended';
+
+  constructor(failure: Error) {
+    super(`${failure.message}. The Agent stops, to start again and recover its log.`, {
+      cause: failure,
+    });
+    this.name = 'CheckInsEndedError';
+  }
+}
 
 // The facts each report names that hold while this process runs: its instance identity, the
 // Agent's version, and every built-in formula at its version. The CLI's version is left out until

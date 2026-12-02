@@ -99,7 +99,8 @@ export type LocalLog = {
   readonly lastSequence: () => number;
   /**
    * The newest `observed` entry of each provider the log has observed, by the provider its payload
-   * names, which capture compares a new result with.
+   * names, which capture compares a new result with. It is read from the database once, when the
+   * log opens, and kept up to date by `append`, so its cost does not grow with the log.
    */
   readonly latestObserved: () => ReadonlyMap<string, LogEntry>;
   /**
@@ -503,15 +504,27 @@ function openedLog(
     }
   };
 
+  // The log is the only writer under the state folder's lock, so the map read here stays the
+  // database's answer once `append` keeps it up to date.
+  const latest = new Map(
+    reading(() => selectObserved.all()).map((row) => [row.provider, readEntry(row)]),
+  );
+
   return {
     append: (input) => {
       assertInstant('occurredAt', input.occurredAt);
       const payload = canonicalJson(input.payload, 'payload');
+      let appended: LogEntry;
       try {
-        return appendOne.immediate(input, payload);
+        appended = appendOne.immediate(input, payload);
       } catch (error) {
         return fail(error);
       }
+      const provider = observedProvider(appended);
+      if (provider !== undefined) {
+        latest.set(provider, appended);
+      }
+      return appended;
     },
     close: () => {
       if (!closed) {
@@ -528,8 +541,7 @@ function openedLog(
     },
     identity,
     lastSequence: () => reading(() => last.get())?.sequence ?? 0,
-    latestObserved: () =>
-      new Map(reading(() => selectObserved.all()).map((row) => [row.provider, readEntry(row)])),
+    latestObserved: () => new Map(latest),
     readSince: (sequence, limit) => {
       if (!Number.isSafeInteger(sequence) || sequence < 0) {
         throw new RangeError(`sequence must be a safe integer from 0, not ${sequence}.`);
@@ -550,6 +562,18 @@ function openedLog(
         : `The state-shift log is damaged (${corruption}); the Agent moves it aside at its next start.`;
     },
   };
+}
+
+// The provider an `observed` entry's payload names, as `selectObserved` reads it: a string
+// `provider` field of an object payload. Any other entry names none.
+function observedProvider({ kind, payload }: LogEntry): string | undefined {
+  if (kind !== 'observed' || typeof payload !== 'object' || payload === null) {
+    return undefined;
+  }
+  if (Array.isArray(payload) || !('provider' in payload)) {
+    return undefined;
+  }
+  return typeof payload.provider === 'string' ? payload.provider : undefined;
 }
 
 type EntryRow = {

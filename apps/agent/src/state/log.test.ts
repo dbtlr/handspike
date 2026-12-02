@@ -812,6 +812,31 @@ test('latestObserved reads the newest observed entry of each provider', () => {
   expect(latest.get('git')?.payload).toEqual({ provider: 'git', status: 'captured', version: 1 });
 });
 
+test('latestObserved keeps the newest observed entry of each provider over many appends and across a reopen', () => {
+  const log = open();
+  const newest = new Map<string, LogEntry>();
+  for (let index = 0; index < 500; index += 1) {
+    const provider = `provider-${index % 7}`;
+    newest.set(
+      provider,
+      log.append({ kind: 'observed', occurredAt: at, payload: { provider, version: index } }),
+    );
+  }
+  log.append({ kind: 'observed', occurredAt: at, payload: { provider: 7, version: 0 } });
+  log.append({ kind: 'observed', occurredAt: at, payload: ['provider-0'] });
+  expect(log.latestObserved()).toEqual(newest);
+  closeAll();
+  const reopened = open();
+  expect(reopened.latestObserved()).toEqual(newest);
+  const later = reopened.append({
+    kind: 'observed',
+    occurredAt: at,
+    payload: { provider: 'provider-3', version: 500 },
+  });
+  expect(reopened.latestObserved().get('provider-3')).toEqual(later);
+  expect(reopened.latestObserved().size).toBe(7);
+});
+
 test('a conflict moves the log aside and starts a new log identity whose origin names the folder', () => {
   const log = open();
   const { identity } = log.identity;

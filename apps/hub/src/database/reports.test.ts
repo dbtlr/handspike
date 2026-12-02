@@ -396,8 +396,9 @@ test('a time from the Hub’s clock that is not an instant is refused and record
   expect(stateShiftLog(database).list(nodeA)).toEqual([]);
 });
 
-test('a log recorded before digests existed conflicts, and the Agent’s next log is a gap after it', () => {
-  // A database at migration 2 holding two entries of logOne, as that schema allowed.
+// Opens, as the test's database, one that was at migration 2 holding two entries of logOne from
+// node-a, as that schema allowed: entries without digests.
+function openDatabaseBeforeDigests(): void {
   const path = join(directory, 'old.db');
   const old = new Database(path, { create: true, strict: true });
   migrate(old, migrations.slice(0, 2));
@@ -411,6 +412,10 @@ test('a log recorded before digests existed conflicts, and the Agent’s next lo
   old.close();
   database.close();
   database = openDatabase(path);
+}
+
+test('a log recorded before digests existed conflicts, and the Agent’s next log is a gap after it', () => {
+  openDatabaseBeforeDigests();
 
   expect(record(nodeA, report({ entries: agentLog(3) }))).toEqual({
     code: 'log_conflict',
@@ -426,4 +431,18 @@ test('a log recorded before digests existed conflicts, and the Agent’s next lo
   expect(gapLog(database).list(nodeA)).toMatchObject([
     { log: logTwo, origin, previous: { log: logOne, sequence: 2 } },
   ]);
+});
+
+test('every report under a log whose last held entry has no digest, the empty probe included, conflicts and records no entry, keeping its facts', () => {
+  openDatabaseBeforeDigests();
+  const before = { history: history(nodeA), state: nodeStateStore(database).get(nodeA) };
+  hubTime = t(minutes(10));
+  expect(record(nodeA, report())).toEqual({ code: 'log_conflict', log: logOne });
+  expect(record(nodeA, report({ entries: agentLog(1) }))).toEqual({
+    code: 'log_conflict',
+    log: logOne,
+  });
+  expect({ history: history(nodeA), state: nodeStateStore(database).get(nodeA) }).toEqual(before);
+  // The report is under the Node's current log, so its facts are kept (ADR-0043).
+  expect(lastReports(database).get(nodeA)?.heardAt).toBe(t(minutes(10)));
 });

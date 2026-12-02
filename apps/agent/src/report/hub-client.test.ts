@@ -110,3 +110,40 @@ test('a Hub that does not answer in time is no answer', async () => {
   }, 20);
   expect(outcome).toEqual({ kind: 'no-answer', reason: expect.stringMatching(/in time/u) });
 });
+
+test('a redirect is no answer, and the report goes nowhere else', async () => {
+  const elsewhere: string[] = [];
+  const other = Bun.serve({
+    fetch: async (request) => {
+      elsewhere.push(`${request.method} ${request.headers.get('Authorization') ?? ''}`);
+      return Response.json({ log, outcome: 'recorded' });
+    },
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  const hub = Bun.serve({
+    fetch: () =>
+      new Response(null, {
+        headers: { Location: `${other.url.origin}${reportPath}` },
+        status: 307,
+      }),
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  try {
+    const outcome = await sendReport({
+      credential,
+      fetch,
+      hubOrigin: hub.url.origin,
+      report,
+      signal: new AbortController().signal,
+      timeoutMs: 1000,
+      version: '0.4.0',
+    });
+    expect(outcome).toEqual({ kind: 'no-answer', reason: expect.stringMatching(/HTTP 307/u) });
+    expect(JSON.stringify(outcome)).not.toContain(credential);
+    expect(elsewhere).toEqual([]);
+  } finally {
+    await Promise.all([hub.stop(true), other.stop(true)]);
+  }
+});
