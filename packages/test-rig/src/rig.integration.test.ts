@@ -57,7 +57,14 @@ async function cycle(stateDir: string): Promise<string[]> {
     expect(await status({ stateDir })).toEqual(rig);
     return rig.machines.flatMap((machine) => machine.hostKeys);
   } finally {
-    await down({ stateDir });
+    await down({ stateDir }).catch((error: unknown) => {
+      // `bun run rig:down` reads only the default state folder, so name this one and how to use it.
+      throw new Error(
+        `down failed, so the test machines may still run. Their state stays in ${stateDir}; ` +
+          `remove them with: bun -e 'await (await import("./packages/test-rig/src/index.ts")).down({ stateDir: process.argv[1] })' ${JSON.stringify(stateDir)}`,
+        { cause: error },
+      );
+    });
   }
 }
 
