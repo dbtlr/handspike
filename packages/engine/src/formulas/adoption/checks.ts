@@ -74,7 +74,9 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
   async probe(ctx, inputs) {
     // An account with user ID 0 is root, whatever it is named, and needs no sudo rule at all.
     const id = await ctx.executor.run('id', ['-u', inputs.account]);
-    if (id === undefined || id.code !== 0 || !/^\d+$/u.test(id.stdout.trim())) {
+    // A user ID is a whole number below 2^32 - 1, which both systems keep for "no ID".
+    const uid = id?.code === 0 && /^\d+$/u.test(id.stdout.trim()) ? Number(id.stdout.trim()) : -1;
+    if (id === undefined || uid < 0 || uid >= 0xffff_ffff) {
       return {
         known: false,
         reason: `id could not give ${inputs.account}'s user ID`,
@@ -84,7 +86,7 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
         },
       };
     }
-    if (id.stdout.trim() === '0') {
+    if (uid === 0) {
       return {
         known: true,
         found: { passwordless: true, listing: `${inputs.account} has user ID 0: it is root` },

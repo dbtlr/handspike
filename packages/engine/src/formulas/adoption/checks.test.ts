@@ -161,6 +161,14 @@ test('a listing sudo cannot give is an unknown shape, which fails', async () => 
   }
 });
 
+test('a user ID written with leading zeros is still 0, and root', async () => {
+  const { results } = runIn(
+    { id: () => ok('00\n'), sudo: () => ok('User toor is not allowed to run sudo on node-a.\n') },
+    operation(accessNoPasswordlessSudo, { account: 'toor' }),
+  );
+  expect((await results)[0]?.detail).toContain('it is root');
+});
+
 test('an account with user ID 0 is root whatever its name, and fails before sudo is asked', async () => {
   const { executor, results } = runIn(
     { id: () => ok('0\n'), sudo: () => ok('User toor is not allowed to run sudo on node-a.\n') },
@@ -173,7 +181,11 @@ test('an account with user ID 0 is root whatever its name, and fails before sudo
 });
 
 test('a user ID id cannot give is an unknown shape, which fails before sudo is asked', async () => {
-  for (const id of [() => fails(1, 'id: ‘user’: no such user'), () => ok('nobody\n')]) {
+  for (const id of [
+    () => fails(1, 'id: ‘user’: no such user'),
+    () => ok('nobody\n'),
+    () => ok('4294967295\n'),
+  ]) {
     const { executor, results } = runIn(
       { id, sudo: () => ok('User user is not allowed to run sudo on node-a.\n') },
       operation(accessNoPasswordlessSudo, { account: 'user' }),
