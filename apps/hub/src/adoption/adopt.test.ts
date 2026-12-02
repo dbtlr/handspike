@@ -205,6 +205,28 @@ test('pairing again stops the Agent, pairs it, and the service starts it; a conv
   expect(h.credentials.node(nodeA)).toEqual(paired);
 });
 
+test('a re-pair whose binary cannot be placed leaves the running Agent running', async () => {
+  const h = harness();
+  h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const binary = h.context.formulas.get('handspike.binary');
+  expect(binary).toBeDefined();
+  const failing: Formula = {
+    ...(binary as Formula),
+    apply: async () => ({ detail: 'no space left', ok: false }),
+    check: () => false,
+    probe: async () => ({ found: {}, known: true }),
+  };
+  const context = {
+    ...h.context,
+    formulas: new Map([...h.context.formulas, ['handspike.binary', failing]]),
+  };
+  const record = await adopt(context, h.declaration());
+  expect(statusOf(record, 'handspike.binary')?.status).toBe('failed');
+  expect(statusOf(record, 'agent.stopped')?.status).toBe('skipped');
+  expect(h.world.events).toEqual([]);
+  expect(h.world.running).toBe(true);
+});
+
 test('the route is recorded once the machine’s keys are pinned, even when the connection then fails', async () => {
   const pinned = harness({
     connect: async (machine, _login, options) => {

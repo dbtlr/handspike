@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
+import type { Executor } from '../../executor/executor.js';
 import type { Formula } from '../../formula/formula.js';
-import { daemonRunning, label, managerEnv, unitActive } from './service.js';
+import { label, managerEnv } from './service.js';
 import { accountName, mustRun, systemName } from './shared.js';
 
 const stoppedInputs = z.strictObject({
@@ -14,8 +15,33 @@ const stoppedInputs = z.strictObject({
 
 export type StoppedInputs = z.infer<typeof stoppedInputs>;
 
-/** Whether the Agent's service runs, or null when the operation did not need to ask. */
+/**
+ * Whether the Agent's service is up, or null when the operation did not need to ask. Up is wider
+ * than running: a service waiting to be started again by its manager, as `Restart=always` and
+ * `KeepAlive` do for an Agent that keeps exiting, would take the Agent's state folder back from
+ * `pair`, so it counts as up.
+ */
 export type StoppedFound = { running: boolean | null };
+
+/** Whether the systemd user unit is anything but stopped, asked as the account. */
+async function unitUp(executor: Executor, uid: string): Promise<boolean> {
+  const answer = await executor.run('systemctl', ['--user', 'is-active', `${label}.service`], {
+    env: managerEnv(uid),
+  });
+  if (answer === undefined) {
+    throw new Error('systemctl is not installed');
+  }
+  return !['inactive', 'failed'].includes(answer.stdout.trim());
+}
+
+/** Whether launchd holds the daemon's job loaded, running or waiting to run again. */
+async function daemonLoaded(executor: Executor): Promise<boolean> {
+  const answer = await executor.run('launchctl', ['print', `system/${label}`]);
+  if (answer === undefined) {
+    throw new Error('launchctl is not installed');
+  }
+  return answer.code === 0;
+}
 
 /**
  * The Agent's service is not running, when `stopped` asks for it: the Hub stops the Agent before it
@@ -44,10 +70,10 @@ export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
       return { known: true, found: { running: null } };
     }
     if (inputs.system === 'macos') {
-      return { known: true, found: { running: await daemonRunning(ctx.executor) } };
+      return { known: true, found: { running: await daemonLoaded(ctx.executor) } };
     }
     const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
-    return { known: true, found: { running: await unitActive(ctx.executor, uid) } };
+    return { known: true, found: { running: await unitUp(ctx.executor, uid) } };
   },
   check: (inputs, found) => !inputs.stopped || found.running === false,
   async apply(ctx, inputs) {

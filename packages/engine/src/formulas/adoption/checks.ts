@@ -46,7 +46,10 @@ export const accessLogin: Formula<AccountInputs, LoginFound> = {
 export type PasswordlessFound = { passwordless: boolean; listing: string };
 
 /** What `sudo -l` prints for an account that has no sudo rights at all. */
-const notAllowed = /\bis not allowed to run sudo\b/;
+// sudo's whole answer for an account with no rights: one line, naming the account. Text a rule or a
+// Default carries can hold the same words, so only an answer that is nothing else counts.
+const noRights = (account: string, answer: string): boolean =>
+  new RegExp(`^User ${account} is not allowed to run sudo on \\S+\\.$`, 'u').test(answer);
 
 /**
  * No sudo right lets the account run a command without a password (ADR-0033), checked before the
@@ -65,7 +68,10 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
   describe: (inputs) => `check that ${inputs.account} has no sudo rule without a password`,
   async probe(ctx, inputs) {
     const listed = await ctx.executor.run('sudo', ['-l', '-U', inputs.account]);
-    if (listed !== undefined && notAllowed.test(`${listed.stdout}\n${listed.stderr}`)) {
+    if (
+      listed !== undefined &&
+      noRights(inputs.account, `${listed.stdout}${listed.stderr}`.trim())
+    ) {
       return { known: true, found: { passwordless: false, listing: listed.stdout.trim() } };
     }
     if (listed?.code !== 0) {

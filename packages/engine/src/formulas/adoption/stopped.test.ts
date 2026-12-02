@@ -11,10 +11,14 @@ import type { StoppedInputs } from './stopped.js';
 
 const label = 'dev.handspike.agent';
 
-/** A machine whose Agent runs or not, with systemd's and launchd's answers scripted. */
-function machine(running: boolean) {
+/**
+ * A machine whose Agent runs or not, with systemd's and launchd's answers scripted. `restarting`
+ * is an Agent its manager waits to start again: systemd answers `activating`, launchd prints the
+ * job loaded but not running.
+ */
+function machine(running: boolean, restarting = false) {
   const root = makeScratchDirectory('stopped');
-  const world = { running };
+  const world = { running: running || restarting };
   const programs: Record<string, ScriptedProgram> = {
     id: () => ok('1001\n'),
     systemctl: (args, options) => {
@@ -24,7 +28,10 @@ function machine(running: boolean) {
         world.running = false;
         return ok();
       }
-      return world.running ? ok('active\n') : { code: 3, stdout: 'inactive\n', stderr: '' };
+      if (!world.running) {
+        return { code: 3, stdout: 'inactive\n', stderr: '' };
+      }
+      return restarting ? { code: 3, stdout: 'activating\n', stderr: '' } : ok('active\n');
     },
     launchctl: (args) => {
       if (args[0] === 'bootout') {
@@ -32,7 +39,10 @@ function machine(running: boolean) {
         world.running = false;
         return ok();
       }
-      return world.running ? ok('\tstate = running\n') : fails(113, 'Could not find service');
+      if (!world.running) {
+        return fails(113, 'Could not find service');
+      }
+      return ok(restarting ? '\tstate = not running\n' : '\tstate = running\n');
     },
   };
   const executor = rootedExecutor(root, programs);
@@ -80,5 +90,16 @@ test('an Agent that is not running holds, and nothing is stopped', async () => {
     expect(executor.calls.map((call) => call[0] === 'launchctl' && call[1])).not.toContain(
       'bootout',
     );
+  }
+});
+
+test('an Agent its manager waits to start again is stopped too, on both systems', async () => {
+  for (const system of ['linux', 'macos'] as const) {
+    const { run, world } = machine(false, true);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    const [result] = await run({ account: 'user', stopped: true, system });
+    expect(result?.status).toBe('completed');
+    expect(result?.detail).not.toBe('already holds');
+    expect(world.running).toBe(false);
   }
 });

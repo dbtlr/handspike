@@ -112,6 +112,19 @@ test('a NOPASSWD rule, even for one command and under listpw=always, fails namin
   expect(result?.detail).toContain('NOPASSWD: /usr/bin/id');
 });
 
+test('the no-rights words inside a rule or a Default do not pass a NOPASSWD rule', async () => {
+  for (const answer of [
+    listing('env_reset', ['(root) NOPASSWD: /usr/bin/printf is not allowed to run sudo']),
+    listing('badpass_message="User user is not allowed to run sudo on node-a."', [
+      '(root) NOPASSWD: /usr/bin/id',
+    ]),
+  ]) {
+    const { results } = listedAs(ok(answer));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    expect((await results)[0]?.status).toBe('failed');
+  }
+});
+
 test('Defaults that skip authentication for the account fail', async () => {
   const { results } = listedAs(ok(listing('env_reset, !authenticate', ['(ALL : ALL) ALL'])));
   expect((await results)[0]?.status).toBe('failed');
