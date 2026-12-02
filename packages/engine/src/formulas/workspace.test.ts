@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { RunOptions, RunResult } from '../executor/executor.js';
@@ -23,7 +23,11 @@ import { workspaceClone } from './workspace.js';
 
 const home = () => makeScratchDirectory('workspace');
 
-/** The real git, run with the given global config file and no system one. */
+/**
+ * The real git, run with the given global config file and no system one. It searches no higher
+ * than the scratch root, so a fixture that is not a work tree does not find the handspike checkout
+ * the scratch root sits in.
+ */
 const gitWith =
   (globalConfig: string) =>
   (args: readonly string[], options?: RunOptions): RunResult => {
@@ -33,6 +37,7 @@ const gitWith =
       env: {
         PATH: process.env.PATH ?? '',
         GIT_CONFIG_GLOBAL: globalConfig,
+        GIT_CEILING_DIRECTORIES: scratchRoot,
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_TERMINAL_PROMPT: '0',
       },
