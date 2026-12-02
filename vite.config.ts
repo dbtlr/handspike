@@ -168,6 +168,7 @@ export default defineConfig({
           'apps/hub/src/ssh/stand-ins.ts',
           'apps/hub/src/ssh/rig.ts',
           'apps/hub/src/ssh/*.test.ts',
+          'apps/hub/src/adoption/*.test.ts',
         ],
         rules: { 'node/no-sync': 'off' },
       },
