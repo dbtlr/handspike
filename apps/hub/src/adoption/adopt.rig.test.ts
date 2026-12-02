@@ -174,8 +174,11 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
   const hub = startHub(scratch, gatewayOf(rig.address));
   afterAll(async () => {
     try {
-      await onMachine(rig, scratch, 'root', cleanupScript(rig));
-      await hub.stop();
+      try {
+        await onMachine(rig, scratch, 'root', cleanupScript(rig));
+      } finally {
+        await hub.stop();
+      }
     } finally {
       rmSync(scratch, { force: true, recursive: true });
     }
