@@ -149,11 +149,11 @@ type OperationRow = {
 const neverAcceptedDetail =
   'The run was withdrawn: its push got no answer, and the Agent never accepted it.';
 
-// The detail when the Agent answered the withdrawal `log_changed`. Its current log does not hold
-// the run, and the run is never pushed again. No operation starts before the Hub holds its
-// `working` entry, and the Hub held none, so none of it was carried out.
+// The detail when the withdrawal could not say the Agent never accepted the run: the Agent answered
+// `log_changed`, or answered from a later log than the push's. The Hub cannot tell what the Agent's
+// earlier log held, only that no operation started, since none had its working entry held.
 const logChangedDetail =
-  "The run was withdrawn: its push got no answer, and the Agent's log changed, so its current log does not hold the run, which is never pushed again. No operation starts before the Hub holds its working entry, so none of it was carried out.";
+  "The run was withdrawn: its push got no answer, and the Agent's log changed since the push, so the run is never pushed again. None of it was carried out: no operation starts before the Hub holds its working entry, and the Hub held none for this run.";
 
 const isAwaiting = (outcome: RunOutcome): outcome is 'pending' | 'unanswered' =>
   outcome === 'pending' || outcome === 'unanswered';

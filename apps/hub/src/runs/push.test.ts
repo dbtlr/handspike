@@ -236,6 +236,18 @@ test('a withdrawal within the bound that finds the run accepted records it accep
   expect(pushes()).toHaveLength(1);
 });
 
+test('a run the first withdrawal settles waits for no backoff', async () => {
+  answers[runsPath] = ['hang'];
+  answers[withdrawPath] = [accept(200)];
+  const waits: number[] = [];
+  const sleep = async (ms: number) => {
+    waits.push(ms);
+  };
+  const result = await pusher({ sleep, withdrawAttempts: 3 }).pushRun(nodeA, operations);
+  expect(result).toMatchObject({ kind: 'pushed', outcome: 'accepted' });
+  expect(waits).toEqual([]);
+});
+
 test('a withdrawal answered log_changed makes the unanswered run withdrawn', async () => {
   answers[runsPath] = ['hang'];
   answers[withdrawPath] = [{ body: { code: 'log_changed' }, status: 409 }];
@@ -245,7 +257,7 @@ test('a withdrawal answered log_changed makes the unanswered run withdrawn', asy
   const [run] = runs().list(nodeA);
   expect(run?.operations).toHaveLength(operations.length);
   for (const each of run?.operations ?? []) {
-    expect(each.detail).toContain('log changed');
+    expect(each.detail).toContain('log changed since the push');
     expect(each.detail).not.toContain('never accepted');
   }
 });
@@ -279,7 +291,7 @@ test('the withdrawal names the log the Hub holds as current, which may follow th
   expect(runWithdrawSchema.parse(withdrawals().at(-1)?.body).log).toBe(logTwo);
   // The Agent searched only the later log, so the detail does not say it never accepted the run.
   for (const each of runs().get(run)?.operations ?? []) {
-    expect(each.detail).toContain('log changed');
+    expect(each.detail).toContain('log changed since the push');
     expect(each.detail).not.toContain('never accepted');
   }
 });

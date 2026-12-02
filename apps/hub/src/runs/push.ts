@@ -157,6 +157,10 @@ export function runPusher({
   async function settleUnanswered(node: NodeIdentity, run: RunIdentity): Promise<void> {
     let delay = withdrawDelayMs;
     for (let attempt = 0; attempt < withdrawAttempts; attempt += 1) {
+      // Checked before the wait too, so a run the last withdrawal settled returns at once.
+      if (runs.get(run)?.outcome !== 'unanswered') {
+        return;
+      }
       if (attempt > 0) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each withdrawal follows the last.
         await sleep(delay);
