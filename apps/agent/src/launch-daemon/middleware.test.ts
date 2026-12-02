@@ -284,6 +284,40 @@ describe('on macOS', () => {
     expect(underHome('/Users/user')).toEqual([]);
   });
 
+  test('install as root with --unit-program names that program in the daemon, not the running one', async () => {
+    const layout = await scratchLayout();
+    const agent = join(makeScratchDirectory('agent-copy'), 'handspike-agent');
+    await writeFile(agent, 'the account’s copy');
+    const { code, stderr } = await runAgent({
+      argv: ['service', 'install', '--account', 'user', '--unit-program', agent],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+      world: { gui: 113, loaded: false },
+    });
+    expect({ code, stderr }).toMatchObject({ code: 0 });
+    const job = await readFile(jobFile(layout), 'utf8');
+    expect(job).toContain(`<string>${agent}</string>\n    <string>serve</string>`);
+    expect(job).not.toContain(binary);
+  });
+
+  test('install as root with a --unit-program that is not a file is refused before anything is touched', async () => {
+    const layout = await scratchLayout();
+    const missing = join(makeScratchDirectory('agent-copy'), 'handspike-agent');
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install', '--account', 'user', '--unit-program', missing],
+      home: '/var/root',
+      layout,
+      platform: 'darwin',
+      uid: 0,
+    });
+    expect(code).toBe(EX_USAGE);
+    expect(stderr).toContain('--unit-program must name an existing file');
+    expect(calls.filter((call) => call.startsWith('launchctl'))).toEqual([]);
+    expect(await readdir(layout.daemonsFolder)).toEqual([]);
+  });
+
   test('install as root without --account is refused before anything is touched', async () => {
     const layout = await scratchLayout();
     const { calls, code, stderr } = await runAgent({

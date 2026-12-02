@@ -161,10 +161,12 @@ async function onDaemon(
       }
       const values = await resolveDaemonValues(run, {
         account: ownOptions.account,
+        command: agentService.run,
         label: serviceLabel,
+        program: [program, ...rest],
         unitListen: ownOptions['unit-listen'],
+        unitProgram: ownOptions['unit-program'],
         unitState: ownOptions['unit-state'],
-        words: [program, ...rest, ...agentService.run],
       });
       await installDaemon(run, values);
       await out.success(
