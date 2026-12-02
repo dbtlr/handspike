@@ -155,6 +155,13 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off' },
       },
       {
+        // Adoption makes the Hub's key and the folders its connections and lock live in, hashes the
+        // Agent builds it installs, and reads the declaration file, with the platform's fs, path,
+        // and crypto modules.
+        files: ['apps/hub/src/adoption/**'],
+        rules: { 'import/no-nodejs-modules': 'off' },
+      },
+      {
         // The stand-in programs of the SSH transport's tests are written and read synchronously,
         // as the tests that use them expect.
         files: [

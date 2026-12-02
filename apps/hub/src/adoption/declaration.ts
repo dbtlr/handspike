@@ -19,6 +19,14 @@ export const defaultSshPort = 22;
 /** The port the Agent listens at when the declaration names none, the Agent's own default port. */
 export const defaultAgentPort = 7421;
 
+/** The Hub's own account on every machine it adopts (ADR-0033). */
+export const hubAccount = 'handspike';
+
+/** The operating systems adoption knows, as ADR-0033's declaration states a machine's. */
+export const systems = ['linux', 'macos'] as const;
+
+export type System = (typeof systems)[number];
+
 const port = z.number().int().min(1).max(65535);
 
 const absolutePath = z.string().startsWith('/');
@@ -48,6 +56,8 @@ export const declarationSchema = z.strictObject({
   node: nodeIdentitySchema,
   /** The port `ssh` reaches the machine at. */
   port: port.default(defaultSshPort),
+  /** The machine's operating system. A machine whose build target is of another one is refused. */
+  system: z.enum(systems),
 });
 
 export type DeclarationJson = z.input<typeof declarationSchema>;
@@ -64,6 +74,7 @@ export type Declaration = {
   readonly hubOrigin: string;
   readonly agentPort: number;
   readonly builds: Readonly<Partial<Record<BuildTarget, string>>>;
+  readonly system: System;
 };
 
 /** Reads a declaration from its JSON value, or returns the schema's issues. */
@@ -84,6 +95,12 @@ export function readDeclaration(
   if (hubOrigin === undefined) {
     return { issues: ['hub_url: not an origin'], ok: false };
   }
+  if (json.account === hubAccount) {
+    return {
+      issues: [`account: the Agent cannot manage ${hubAccount}, the Hub's own account`],
+      ok: false,
+    };
+  }
   return {
     declaration: {
       account: json.account,
@@ -95,6 +112,7 @@ export function readDeclaration(
       hubOrigin,
       node: json.node,
       port: json.port,
+      system: json.system,
     },
     ok: true,
   };
