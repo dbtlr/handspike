@@ -12,6 +12,7 @@ import { readDeclaration } from '../adoption/declaration.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
 import { hubKey } from '../adoption/hub-key.js';
 import type { nodeAdoptCommand } from '../commands/node-adopt.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubRunRecord } from '../database/hub-runs.js';
 import { openExistingDatabase } from '../database/open.js';
@@ -92,7 +93,6 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
           `Ended ${String(ended.length)} adoption run(s) of ${declaration.node} that the Hub stopped without ending.`,
         );
       }
-      const startedAt = now();
       const record = await adopt(
         {
           connect: sshConnect(host),
@@ -108,7 +108,7 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
       );
       const completed = record.operations.every((each) => each.status === 'completed');
       const reportedAt = completed
-        ? await firstReportSince(database, declaration.node, startedAt, options.wait * 1000)
+        ? await reportUnderPairing(database, declaration.node, options.wait * 1000)
         : undefined;
       await out.results(resultOf(record, reportedAt));
       if (!completed) {
@@ -156,8 +156,26 @@ async function mkdirOwned(folder: string): Promise<void> {
 }
 
 /**
+ * When the Hub heard `node`'s Agent report under the pairing the Hub holds now, waiting up to
+ * `timeoutMs`; or undefined when it did not. An Agent the run paired reports at its start
+ * (ADR-0043), so this waits for that first report; an Agent a converged run left running has
+ * already reported under its pairing, and reports again only on its schedule.
+ */
+export async function reportUnderPairing(
+  database: Parameters<typeof lastReports>[0],
+  node: NodeIdentity,
+  timeoutMs: number,
+): Promise<string | undefined> {
+  const paired = nodeCredentials(database).node(node);
+  if (paired === undefined || paired.revokedAt !== undefined) {
+    return undefined;
+  }
+  return firstReportSince(database, node, paired.pairedAt, timeoutMs);
+}
+
+/**
  * When the Hub heard `node`'s Agent report at or after `since`, waiting up to `timeoutMs`; or
- * undefined when it did not. The Agent reports at its start (ADR-0043), so this is its first one.
+ * undefined when it did not.
  */
 export async function firstReportSince(
   database: Parameters<typeof lastReports>[0],

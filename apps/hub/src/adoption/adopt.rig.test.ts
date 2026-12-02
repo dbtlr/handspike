@@ -141,8 +141,10 @@ sudo -u ${user} XDG_RUNTIME_DIR=/run/user/$uid systemctl --user disable --now de
 rm -f /home/${user}/.config/systemd/user/dev.handspike.agent.service
 loginctl disable-linger ${user}
 rm -f /etc/sudoers.d/${hubAccountName}
-pkill -u ${hubAccountName}
-userdel -r ${hubAccountName}
+loginctl terminate-user ${hubAccountName}
+pkill -KILL -u ${hubAccountName}
+sleep 1
+userdel -r -f ${hubAccountName}
 ${common}
 true`
     : `set +e

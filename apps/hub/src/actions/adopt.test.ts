@@ -1,0 +1,35 @@
+import { join } from 'node:path';
+
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, test } from 'vite-plus/test';
+
+import { nodeCredentials } from '../database/credentials.js';
+import { openDatabase } from '../database/open.js';
+import { reportUnderPairing } from './adopt.js';
+
+// How `node adopt` tells that the Agent reports: a report the Hub heard under the pairing it holds.
+
+const nodeA = nodeIdentitySchema.parse('node-a');
+
+function heard(database: ReturnType<typeof openDatabase>, at: string): void {
+  database.run(
+    `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
+     VALUES ('node-a', ?, '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d', '0.0.0', 900, '[]', '[]')
+     ON CONFLICT (node) DO UPDATE SET heard_at = excluded.heard_at`,
+    [at],
+  );
+}
+
+test('only a report heard since the current pairing counts', async () => {
+  const database = openDatabase(join(makeScratchDirectory('adopt-action-'), 'hub.db'));
+  expect(await reportUnderPairing(database, nodeA, 0)).toBeUndefined();
+  heard(database, '2026-12-02T12:00:00.000Z');
+  nodeCredentials(database).pair(nodeA, '2026-12-02T12:00:01.000Z');
+  expect(await reportUnderPairing(database, nodeA, 0)).toBeUndefined();
+  heard(database, '2026-12-02T12:00:02.000Z');
+  expect(await reportUnderPairing(database, nodeA, 0)).toBe('2026-12-02T12:00:02.000Z');
+  nodeCredentials(database).revoke(nodeA, '2026-12-02T12:00:03.000Z');
+  expect(await reportUnderPairing(database, nodeA, 0)).toBeUndefined();
+  database.close();
+});
