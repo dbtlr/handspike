@@ -15,11 +15,14 @@ export type ExclusiveLock = { readonly release: () => void };
  * operating system's advisory file locks, so the kernel releases one when its process dies,
  * however it dies. Nothing else should open the file. Bun has no `flock`.
  *
+ * The file is opened outside SQLite only to create it: closing any other descriptor of a file
+ * drops every POSIX lock this process holds on it, as on Linux, which would free a lock held here.
+ *
  * The connection stays reachable until `release`: the module keeps it in a module-level set, so
  * garbage collection never closes it and drops the lock.
  */
 export function takeExclusiveLock(file: string): ExclusiveLock | undefined {
-  closeSync(openSync(file, 'a', 0o600));
+  createOwned(file);
   chmodSync(file, 0o600);
   const connection = new Database(file, { create: true });
   try {
@@ -42,6 +45,17 @@ export function takeExclusiveLock(file: string): ExclusiveLock | undefined {
       }
     },
   };
+}
+
+// Creates `file` with mode 0600 when it does not exist, leaving an existing one unopened.
+function createOwned(file: string): void {
+  try {
+    closeSync(openSync(file, 'wx', 0o600));
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
+      throw error;
+    }
+  }
 }
 
 // The connections that hold a lock, kept reachable until released.

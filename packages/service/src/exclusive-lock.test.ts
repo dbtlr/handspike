@@ -23,9 +23,11 @@ test('the lock file is readable only by its owner', () => {
   expect(statSync(file).mode & 0o777).toBe(0o600);
 });
 
-test('another process is refused while this one holds the lock', async () => {
+test('another process is refused while this one holds the lock, even after a refused second take here', async () => {
   const file = join(makeScratchDirectory('exclusive-lock-'), 'a.lock');
   const lock = takeExclusiveLock(file);
+  // A take in the same process is refused, and must not loosen the lock the first one holds.
+  expect(takeExclusiveLock(file)).toBeUndefined();
   const child = Bun.spawn(
     [
       process.execPath,
