@@ -26,7 +26,7 @@ test('each migration number equals its position', () => {
 });
 
 test('a fresh database migrates to the latest version', () => {
-  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4]);
+  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4, 5]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
@@ -36,12 +36,15 @@ test('a fresh database migrates to the latest version', () => {
     { name: 'credential' },
     { name: 'gap' },
     { name: 'hub_credential' },
+    { name: 'hub_run' },
+    { name: 'hub_run_operation' },
     { name: 'node' },
     { name: 'node_log' },
     { name: 'node_report' },
     { name: 'node_state' },
     { name: 'run' },
     { name: 'run_operation' },
+    { name: 'ssh_route' },
     { name: 'state_shift' },
   ]);
 });
@@ -67,7 +70,7 @@ function databaseWithRowsAtMigration2(): void {
 
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
-  expect(migrate(database, migrations)).toEqual([3, 4]);
+  expect(migrate(database, migrations)).toEqual([3, 4, 5]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
   ).toEqual([
@@ -112,8 +115,24 @@ test('migration 4 keeps every paired Node, with no Agent address', () => {
   database.run(`INSERT INTO node (identity, paired_at, revoked_at) VALUES ('node-a', ?, NULL)`, [
     t(0),
   ]);
-  expect(migrate(database, migrations)).toEqual([4]);
+  expect(migrate(database, migrations)).toEqual([4, 5]);
   expect(database.query('SELECT identity, agent_origin FROM node').all()).toEqual([
     { agent_origin: null, identity: 'node-a' },
   ]);
+});
+
+test('after migration 5, a Hub run operation refuses detail while it is pending', () => {
+  migrate(database, migrations);
+  database.run(
+    `INSERT INTO hub_run (identity, node, recorded_at, recorded) VALUES ('r', 'node-a', ?, 1)`,
+    [t(0)],
+  );
+  expect(() =>
+    database.run(
+      `INSERT INTO hub_run_operation (run, position, operation, formula, formula_version, requires,
+         attended, barrier, login, account, status, detail, status_at)
+       VALUES ('r', 0, 'o', 'access.account', 1, '[]', 1, 0, 'bootstrap', 'root', 'pending', 'x', ?)`,
+      [t(0)],
+    ),
+  ).toThrow('CHECK');
 });

@@ -55,6 +55,9 @@ test('the database, its log files, its folder, and its backups are readable by t
 
   database.run('PRAGMA user_version = 0');
   for (const table of [
+    'hub_run_operation',
+    'hub_run',
+    'ssh_route',
     'answered_place',
     'run_operation',
     'run',
