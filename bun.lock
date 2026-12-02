@@ -64,6 +64,7 @@
       },
       "dependencies": {
         "@handspike/api": "workspace:*",
+        "@handspike/engine": "workspace:*",
         "@handspike/service": "workspace:*",
         "@loomcli/core": "0.20.0",
         "@loomcli/plugins": "0.20.0",

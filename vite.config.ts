@@ -142,6 +142,36 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off' },
       },
       {
+        // Loom 0.20's `host.spawn` cannot stream a running child's input (Loom seed LM-s110), so
+        // this one file starts `ssh` with Bun's own spawn until it can.
+        files: ['apps/hub/src/ssh/spawn.ts'],
+        rules: { '@loomcli/host-bypass': 'off' },
+      },
+      {
+        // The Hub's SSH transport writes its known-hosts file, the askpass program and its pipe,
+        // and the connection's folder, and hashes its build, with the platform's fs, path, and
+        // crypto modules. Its tests and their stand-in programs set up and read those files.
+        files: ['apps/hub/src/ssh/**'],
+        rules: { 'import/no-nodejs-modules': 'off' },
+      },
+      {
+        // The stand-in programs of the SSH transport's tests are written and read synchronously,
+        // as the tests that use them expect.
+        files: [
+          'apps/hub/src/ssh/stand-ins.ts',
+          'apps/hub/src/ssh/rig.ts',
+          'apps/hub/src/ssh/*.test.ts',
+        ],
+        rules: { 'node/no-sync': 'off' },
+      },
+      {
+        // The rig tests' shared support reads whether to run, and where the test rig keeps its
+        // state, from the test run's environment, as a test file does, and passes it to the Agent
+        // build it runs.
+        files: ['apps/hub/src/ssh/rig.ts'],
+        rules: { '@loomcli/host-bypass': 'off' },
+      },
+      {
         // The Hub's database code is synchronous by nature, since `bun:sqlite` is, and so are the
         // tests that set up its files.
         files: [

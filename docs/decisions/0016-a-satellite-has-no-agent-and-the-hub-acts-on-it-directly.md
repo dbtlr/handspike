@@ -4,7 +4,7 @@ title: "ADR-0016 - A Satellite has no Agent, and the Hub acts on it directly"
 description: "A place the fleet runs things that cannot run an Agent is a Satellite, not a Node. The Hub orchestrates a Satellite itself, through whatever the Satellite offers."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-12-02
 ---
 # ADR-0016 - A Satellite has no Agent, and the Hub acts on it directly
 
@@ -41,3 +41,7 @@ A Satellite gives up what an Agent provides:
 
 - A Satellite's state is only as fresh as the last time the Hub asked.
 - Whatever the Hub needs to reach a Satellite, such as an SSH key or a platform credential, is a secret the Hub holds ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
+
+## Changelog
+
+- 2026-12-02: Formulas run over SSH only on a machine that can run an Agent build, because the Hub's SSH executor runs the Agent's own executor code there. An appliance that cannot run one needs another way for the Hub to act on it ([ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md)).
