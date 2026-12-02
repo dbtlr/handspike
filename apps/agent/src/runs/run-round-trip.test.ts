@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -15,10 +15,10 @@ import type { RunRecord } from '@handspike/hub/src/database/runs.js';
 import { stateShiftLog } from '@handspike/hub/src/database/stores.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { agentApp } from '../http/app.js';
 import { captureGraceMs, defaultCaptureBoundMs, startCheckIns } from '../report/check-in.js';
@@ -45,11 +45,7 @@ const platform = 'linux';
 let scratch = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
+  scratch = makeScratchDirectory('agent-run-round-trip');
 });
 
 // Timers the test fires by hand. A check-in waits the interval exactly (`random` is 0.5); a

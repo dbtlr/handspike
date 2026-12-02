@@ -11,18 +11,15 @@ const platform = process.platform;
 const at = '2026-12-01T00:00:00.000Z';
 const later = '2026-12-01T01:00:00.000Z';
 
-let removeScratch = (): void => {};
 let log: LocalLog;
 
 beforeEach(() => {
-  const scratch = makeScratchState(process.getuid?.() ?? 0, platform);
-  removeScratch = scratch.remove;
-  log = openLocalLog({ now: at, paths: scratch.paths, platform });
+  const paths = makeScratchState(process.getuid?.() ?? 0, platform);
+  log = openLocalLog({ now: at, paths, platform });
 });
 
 afterEach(() => {
   log.close();
-  removeScratch();
 });
 
 const append = (kind: 'operation' | 'run', payload: JsonValue) =>

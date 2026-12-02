@@ -1,16 +1,15 @@
 import type { Database } from 'bun:sqlite';
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 
 import { openDatabase } from './open.js';
 
 /** A Hub database in a scratch folder of its own, for a test. */
 export type ScratchDatabase = {
+  /** Closes the database; the test framework removes its folder when the test ends. */
+  readonly close: () => void;
   readonly database: Database;
-  /** Closes the database and removes its folder. */
-  readonly remove: () => void;
 };
 
 /**
@@ -18,13 +17,12 @@ export type ScratchDatabase = {
  * `makeScratchDirectory`, so a test outside the database code works on a real SQLite file.
  */
 export function openScratchDatabase(): ScratchDatabase {
-  const directory = makeScratchDirectory();
+  const directory = makeScratchDirectory('hub-database');
   const database = openDatabase(join(directory, 'hub.db'));
   return {
-    database,
-    remove: () => {
+    close: () => {
       database.close();
-      rmSync(directory, { recursive: true });
     },
+    database,
   };
 }

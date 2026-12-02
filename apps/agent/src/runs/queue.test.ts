@@ -22,14 +22,13 @@ import type { RunQueue } from './queue.js';
 const platform = process.platform;
 const instance = newInstanceIdentity();
 
-let removeScratch = (): void => {};
 let paths: AgentStatePaths;
 let controller: AbortController;
 let loop: CheckInLoop | undefined;
 let queue: RunQueue | undefined;
 
 beforeEach(() => {
-  ({ paths, remove: removeScratch } = makeScratchState(process.getuid?.() ?? 0, platform));
+  paths = makeScratchState(process.getuid?.() ?? 0, platform);
   controller = new AbortController();
 });
 
@@ -40,7 +39,6 @@ afterEach(async () => {
   loop?.log().close();
   loop = undefined;
   queue = undefined;
-  removeScratch();
 });
 
 // Timers that only fire by hand; the tests here never fire them, so no check-in is scheduled in.

@@ -1,5 +1,4 @@
 import type { Database } from 'bun:sqlite';
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema, newRunIdentity } from '@handspike/api/identity.js';
@@ -8,7 +7,7 @@ import type { JsonValue } from '@handspike/api/json.js';
 import { entryDigest, reportSchema } from '@handspike/api/report.js';
 import type { EntryKind, Report, ReportAnswer, ReportEntry } from '@handspike/api/report.js';
 import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from './credentials.js';
@@ -110,7 +109,7 @@ const ended = (run: RunIdentity, id: string, status: string, detail = `${id} ${s
 let agent: AgentLog;
 
 beforeEach(() => {
-  directory = makeScratchDirectory();
+  directory = makeScratchDirectory('hub-runs');
   database = openDatabase(join(directory, 'hub.db'));
   runs = runStore(database);
   hubTime = t(0);
@@ -124,7 +123,6 @@ beforeEach(() => {
 
 afterEach(() => {
   database.close();
-  rmSync(directory, { recursive: true });
 });
 
 // Records a run pushed to node-a under its log, pending.

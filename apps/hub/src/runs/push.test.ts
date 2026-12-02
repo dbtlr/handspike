@@ -120,7 +120,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await server?.stop(true);
-  scratch.remove();
+  scratch.close();
 });
 
 const pusher = (settings: Partial<RunPusherSettings> = {}) =>
