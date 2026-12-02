@@ -306,19 +306,20 @@ export async function openSshTransport(
   });
   // The signal may have fired before the transport listened to it, or fire while it reads.
   const cancelled = (): boolean => options.signal?.aborted === true;
-  let failure: unknown;
+  // Any value can be thrown, even undefined, so the failure is kept with a mark of its own.
+  let failure: { error: unknown } | undefined;
   try {
     if (!cancelled()) {
       await transport.readTarget(options, host.cwd);
     }
   } catch (error) {
-    failure = error;
+    failure = { error };
   }
   if (cancelled() || failure !== undefined) {
     await transport.close();
     throw cancelled()
       ? new SshConnectionError(`The connection to ${machine.identity} was cancelled.`)
-      : failure;
+      : failure?.error;
   }
   return transport.handle();
 }

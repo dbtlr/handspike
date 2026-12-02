@@ -360,6 +360,25 @@ describe('the installed copy', () => {
     }
   });
 
+  test('a build that throws any value, even undefined, ends the connection and leaves no folder', async () => {
+    const opened = openSshTransport(
+      host(standIns.bin),
+      machine(),
+      passwordLogin,
+      {
+        build: () => {
+          throw undefined;
+        },
+        folder: join(scratch, 'connection'),
+        knownHostsFile: join(scratch, 'known_hosts'),
+        version: '1.2.3',
+      },
+      layout,
+    );
+    await expect(opened).rejects.toBeUndefined();
+    expect(existsSync(join(scratch, 'connection'))).toBe(false);
+  });
+
   test('a machine the Hub has no build for is UnsupportedTargetError, and leaves no folder', async () => {
     const refused = openSshTransport(
       host(standIns.bin),
