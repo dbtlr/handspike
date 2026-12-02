@@ -679,11 +679,12 @@ class Transport {
     this.#assertOpen();
     const installed = this.#installed();
     const command = options?.command?.(installed) ?? [installed, 'executor'];
-    // The session starts in `/`, which every account may enter: it would otherwise inherit the
+    // The command starts in `/`, which every account may enter: it would otherwise inherit the
     // login account's home, which another account the executor acts as may not enter, and a run
-    // given no working folder would then fail to start.
+    // given no working folder would then fail to start. The change of folder runs after sudo, as
+    // the account itself, so neither how sudo is found nor a sudoers working folder undoes it.
     const session = this.#start(
-      ['/bin/sh', '-c', 'cd / && exec "$@"', 'sh', ...privilege.prefix, ...command],
+      [...privilege.prefix, '/bin/sh', '-c', 'cd / && exec "$@"', 'sh', ...command],
       { kind: 'stream' },
     );
     this.#sessions.add(session);
