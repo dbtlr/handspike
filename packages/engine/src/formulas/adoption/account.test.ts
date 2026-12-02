@@ -30,6 +30,8 @@ function machine(system: SystemName, options: { access?: string[] | null } = {})
   const access = options.access === undefined ? [] : options.access;
   // Every path the formula names lies outside the scratch root, so each lands under it.
   const onDisk = (path: string): string => join(root, path);
+  // The folder new homes go in, root's as on a stock machine.
+  mkdirSync(onDisk(system === 'linux' ? '/home' : '/Users'), { mode: 0o755, recursive: true });
   const programs: Record<string, ScriptedProgram> = {
     ...fileTools(onDisk),
     stat: (args) => ok(`${owners.get(args.at(-1) ?? '') ?? 'root'}\n`),
@@ -207,6 +209,16 @@ describe('on Linux', () => {
     expect(result?.detail).toContain('/srv is owned by');
   });
 
+  test('a missing account is not made in a /home others can write', async () => {
+    const m = machine('linux');
+    mkdirSync(m.onDisk('/home'), { recursive: true });
+    chmodSync(m.onDisk('/home'), 0o777);
+    const [result] = await m.run();
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('/home is owned by');
+    expect(m.users.has('handspike')).toBe(false);
+  });
+
   test('anything already at /home/<account> of a missing account is an unknown shape, and no account is made', async () => {
     const m = machine('linux');
     mkdirSync(m.onDisk('/home/handspike'), { recursive: true });
@@ -214,7 +226,7 @@ describe('on Linux', () => {
     expect(result?.status).toBe('failed');
     expect(result?.detail).toContain('/home/handspike');
     expect(m.users.has('handspike')).toBe(false);
-    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent']);
+    expect(m.executor.calls.map(([program]) => program)).toEqual(['getent', 'stat', 'stat']);
   });
 
   test('an existing account with no home folder gets one', async () => {

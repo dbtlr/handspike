@@ -69,7 +69,11 @@ test('a new set of credentials is accepted only once it is recorded for a Node',
     nodeA,
     set,
     t(10),
-    { hashes: store.pairingHashes(nodeA), revokedAt: undefined },
+    {
+      hashes: store.pairingHashes(nodeA),
+      pairedAt: store.node(nodeA)?.pairedAt,
+      revokedAt: undefined,
+    },
     'http://node-a.example.com:7421',
   );
   expect(store.callerFor(credentialHash(set.agentCredential))).toEqual({
@@ -246,31 +250,53 @@ test("pairingHashes gives the hashes of a paired Node's Agent and Hub credential
 test('recording a set refuses, changing nothing, when the Node was revoked or paired again since the caller planned', () => {
   const store = nodeCredentials(database);
   store.pair(nodeA, t(0));
-  const planned = { hashes: store.pairingHashes(nodeA), revokedAt: undefined };
+  const planned = {
+    hashes: store.pairingHashes(nodeA),
+    pairedAt: t(0),
+    revokedAt: undefined,
+  };
 
   store.revoke(nodeA, t(10));
   expect(() => store.record(nodeA, newCredentialSet(), t(20), planned)).toThrow(/changed/u);
   expect(store.node(nodeA)?.revokedAt).toBe(t(10));
   expect(store.pairingHashes(nodeA)).toBeUndefined();
 
-  const revoked = { hashes: undefined, revokedAt: t(10) };
+  const revoked = { hashes: undefined, pairedAt: t(0), revokedAt: t(10) };
   const replaced = store.pair(nodeA, t(30));
   expect(() => store.record(nodeA, newCredentialSet(), t(40), revoked)).toThrow(/changed/u);
   expect(store.callerFor(credentialHash(replaced.agentCredential))?.node).toBe('node-a');
 
   // Never paired when planned, then paired and revoked during the run: the revocation stays.
   expect(() =>
-    store.record(nodeB, newCredentialSet(), t(50), { hashes: undefined, revokedAt: undefined }),
+    store.record(nodeB, newCredentialSet(), t(50), {
+      hashes: undefined,
+      pairedAt: undefined,
+      revokedAt: undefined,
+    }),
   ).not.toThrow();
-  const never = { hashes: undefined, revokedAt: undefined };
+  const never = { hashes: undefined, pairedAt: undefined, revokedAt: undefined };
   const nodeC = nodeIdentitySchema.parse('node-c');
   store.pair(nodeC, t(60));
   store.revoke(nodeC, t(61));
   expect(() => store.record(nodeC, newCredentialSet(), t(62), never)).toThrow(/changed/u);
   expect(store.node(nodeC)?.revokedAt).toBe(t(61));
 
+  // Paired and revoked again at the very instant of the revocation the caller planned against:
+  // the revocation reads the same, and the new pairing time still tells the change.
+  const nodeD = nodeIdentitySchema.parse('node-d');
+  store.pair(nodeD, t(80));
+  store.revoke(nodeD, t(90));
+  const revokedAtNinety = { hashes: undefined, pairedAt: t(80), revokedAt: t(90) };
+  store.pair(nodeD, t(90));
+  store.revoke(nodeD, t(90));
+  expect(() => store.record(nodeD, newCredentialSet(), t(95), revokedAtNinety)).toThrow(/changed/u);
+
   // What the caller planned against still holds: the set is recorded.
-  const current = { hashes: store.pairingHashes(nodeA), revokedAt: undefined };
+  const current = {
+    hashes: store.pairingHashes(nodeA),
+    pairedAt: store.node(nodeA)?.pairedAt,
+    revokedAt: undefined,
+  };
   const set = newCredentialSet();
   store.record(nodeA, set, t(70), current);
   expect(store.callerFor(credentialHash(set.agentCredential))?.node).toBe('node-a');

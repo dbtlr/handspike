@@ -107,10 +107,12 @@ export type PairingHashes = {
 
 /**
  * The pairing a caller planned a new set against: the hashes `pairingHashes` gave, and when the
- * Node was revoked, both `undefined` for a Node never paired.
+ * Node was last paired and revoked, each `undefined` for a Node never paired. Any pairing or
+ * revocation since changes one of them, unless both land in the millisecond of the earlier ones.
  */
 export type PlannedPairing = {
   readonly hashes: PairingHashes | undefined;
+  readonly pairedAt: string | undefined;
   readonly revokedAt: string | undefined;
 };
 
@@ -179,6 +181,7 @@ export function nodeCredentials(database: Database): NodeCredentials {
       if (
         planned !== undefined &&
         ((findNode.get(node)?.revoked_at ?? undefined) !== planned.revokedAt ||
+          findNode.get(node)?.paired_at !== planned.pairedAt ||
           hashes?.agentCredentialSha256 !== planned.hashes?.agentCredentialSha256 ||
           hashes?.hubCredentialSha256 !== planned.hashes?.hubCredentialSha256)
       ) {

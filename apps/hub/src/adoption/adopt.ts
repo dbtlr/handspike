@@ -586,7 +586,7 @@ function pairingPlan(
       hubCredentialSha256: credentialHash(set.hubCredential),
     },
     kind: 'repair',
-    planned: { hashes: held, revokedAt: paired?.revokedAt },
+    planned: { hashes: held, pairedAt: paired?.pairedAt, revokedAt: paired?.revokedAt },
     set,
   };
 }

@@ -232,6 +232,14 @@ export const accessAccount: Formula<AccountInputs, AccountFound> = {
     }
     if (directory.kind === 'missing') {
       const home = newHome(inputs);
+      // The new home's folders must be root's alone too, before the account is made in them.
+      for (const folder of foldersAbove(home)) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each folder is checked in turn, from the top.
+        const untrusted = await trustedFolder(ctx.executor, inputs.system, folder);
+        if (untrusted !== undefined) {
+          return untrusted;
+        }
+      }
       const there = await ctx.executor.stat(home);
       if (there !== null) {
         return {
