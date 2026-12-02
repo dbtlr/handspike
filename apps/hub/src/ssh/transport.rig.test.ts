@@ -23,6 +23,9 @@ afterAll(() => {
   builds.remove();
 });
 
+/** The rig machines a test opened a connection to, where a session could have installed the copy. */
+const opened = new Set<string>();
+
 async function open(
   scratch: string,
   rig: RigMachine,
@@ -31,12 +34,14 @@ async function open(
 ): Promise<SshTransport> {
   const target = rigTarget(rig);
   const build = await builds.build(target);
-  return openSshTransport(rigHost(scratch), machine, login, {
+  const transport = await openSshTransport(rigHost(scratch), machine, login, {
     build: (asked) => (asked === target ? build : undefined),
     folder: join(scratch, 'connection'),
     knownHostsFile: join(scratch, 'known_hosts'),
     version: '0.0.0',
   });
+  opened.add(rig.name);
+  return transport;
 }
 
 async function allLines(channel: Channel): Promise<string[]> {
@@ -224,7 +229,10 @@ for (const kind of rigKinds) {
 
     // In a hook, so a run that selects only some tests still leaves the machine as it found it.
     afterAll(async () => {
-      await removeInstalled(machine());
+      // Only where a test opened a connection: a run of the refused-key test alone installs nothing.
+      if (opened.has(machine().name)) {
+        await removeInstalled(machine());
+      }
     }, 600_000);
   });
 }

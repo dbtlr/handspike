@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 
 import type { Executor, RunOptions } from '../executor.js';
+import { lineLimit } from './lines.js';
 import { callSchema } from './protocol.js';
 import type { Call, Hello, valueSchemas } from './protocol.js';
 
@@ -30,6 +31,8 @@ export type ServeExecutorOptions = {
   input: AsyncIterable<string>;
   /** Sends one line; the caller adds the newline. */
   send: (line: string) => void;
+  /** The most bytes an answer line may hold, `lineLimit` unless a test sets less. */
+  lineLimit?: number;
 };
 
 type Value = { [M in Call['method']]: z.input<(typeof valueSchemas)[M]> }[Call['method']];
@@ -129,13 +132,29 @@ function failureOf(error: unknown): Failure {
   return code === undefined ? { message } : { message, code };
 }
 
-/** The answer line for one call, which says how the call ended. */
-async function answer(executor: Executor, call: Call): Promise<string> {
+/**
+ * The answer line for one call, which says how the call ended. An answer too large for one line of
+ * the protocol fails that call alone, with `EFBIG`, rather than ending the session for every call.
+ */
+async function answer(executor: Executor, call: Call, limit: number): Promise<string> {
+  let line: string;
   try {
-    return JSON.stringify({ id: call.id, ok: true, value: await perform(executor, call) });
+    line = JSON.stringify({ id: call.id, ok: true, value: await perform(executor, call) });
   } catch (error) {
     return JSON.stringify({ id: call.id, ok: false, error: failureOf(error) });
   }
+  const size = Buffer.byteLength(line);
+  if (size <= limit) {
+    return line;
+  }
+  return JSON.stringify({
+    error: {
+      code: 'EFBIG',
+      message: `The answer to ${call.method} is ${size} bytes, more than the ${limit} one message of the executor protocol carries.`,
+    },
+    id: call.id,
+    ok: false,
+  });
 }
 
 /**
@@ -160,7 +179,7 @@ export async function serveExecutor(options: ServeExecutorOptions): Promise<void
   /** Answers one call, then forgets it; never rejects. */
   const settle = async (call: Call): Promise<void> => {
     // Awaited first, so the call is pending in the map before it is forgotten.
-    const line = await answer(executor, call);
+    const line = await answer(executor, call, options.lineLimit ?? lineLimit);
     pending.delete(call.id);
     try {
       options.send(line);

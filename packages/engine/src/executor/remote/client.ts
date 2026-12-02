@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import type { Executor, RunOptions } from '../executor.js';
 import { executorPath } from '../path.js';
 import type { Channel } from './channel.js';
+import { lineLimit as protocolLineLimit } from './lines.js';
 import { answerSchema, callSchema, helloSchema, valueSchemas } from './protocol.js';
 import type { Call } from './protocol.js';
 
@@ -134,6 +135,8 @@ const wireFollow = (options: { follow?: boolean } | undefined) =>
 export async function openRemoteExecutor(
   channel: Channel,
   version: string,
+  /** The most bytes a call line may hold, the protocol's `lineLimit` unless a test sets less. */
+  lineLimit = protocolLineLimit,
 ): Promise<RemoteExecutorSession> {
   const lines = channel.lines[Symbol.asyncIterator]();
   let channelEnded = false;
@@ -236,6 +239,17 @@ export async function openRemoteExecutor(
         .join('; ');
       return Promise.reject(new InvalidCallError(body.method, problem));
     }
+    const line = JSON.stringify(checked.data);
+    const size = Buffer.byteLength(line);
+    if (size > lineLimit) {
+      // The server would end the session on it, failing every other call too.
+      return Promise.reject(
+        new InvalidCallError(
+          body.method,
+          `the call is ${size} bytes, more than the ${lineLimit} one message carries`,
+        ),
+      );
+    }
     const { promise, resolve, reject } = Promise.withResolvers<T>();
     waiting.set(id, {
       accept: (value) => {
@@ -247,7 +261,7 @@ export async function openRemoteExecutor(
       },
       reject,
     });
-    channel.send(JSON.stringify(checked.data));
+    channel.send(line);
     return promise;
   }
 

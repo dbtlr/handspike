@@ -246,4 +246,36 @@ describe('the client', () => {
     expect((await running)?.code).toBe(143);
     await served;
   });
+
+  test('a call or an answer too large for one message fails alone, and the session goes on', async () => {
+    const home = makeScratchDirectory('client');
+    const { channel, server } = memoryChannel();
+    const limit = 4096;
+    const served = (async () => {
+      try {
+        await serveExecutor({
+          version: '1.0.0',
+          executor: (signal) => localExecutor(programHost(home), signal),
+          input: server.input,
+          send: server.send,
+          lineLimit: limit,
+        });
+      } finally {
+        server.end();
+      }
+    })();
+    const session = await openRemoteExecutor(channel, '1.0.0', limit);
+    const big = 'x'.repeat(limit);
+    expect(await rejection(session.executor.writeFile(`${home}/big`, big, 0o644))).toBeInstanceOf(
+      InvalidCallError,
+    );
+    await session.executor.writeFile(`${home}/small`, 'small', 0o644);
+    await session.executor.run('/bin/sh', ['-c', 'head -c 5000 /dev/zero > big'], { cwd: home });
+    expect(await rejection(session.executor.readFile(`${home}/big`))).toMatchObject({
+      code: 'EFBIG',
+    });
+    expect(await session.executor.list(home)).toEqual(['big', 'small']);
+    await session.close();
+    await served;
+  });
 });
