@@ -34,7 +34,7 @@ import {
 } from './known-hosts.js';
 import {
   checkAccountName,
-  checkIdentity,
+  canonicalIdentity,
   controlArguments,
   controlSocket,
   firstContactKnownHosts,
@@ -97,9 +97,15 @@ type Privilege = { prefix: readonly string[]; passwordLine: boolean };
 /** How long a master has to log in before the Hub gives up on it. */
 const loginDeadlineMs = 120_000;
 
-/** Checks the machine and the login before anything runs, and answers the declared keys. */
-function checkSettings(machine: SshMachine, login: SshLogin): string[] {
-  checkIdentity(machine.identity);
+/**
+ * Checks the machine and the login before anything runs, and answers the machine with its identity
+ * spelled as OpenSSH spells it, and its declared keys.
+ */
+function checkSettings(
+  given: SshMachine,
+  login: SshLogin,
+): { machine: SshMachine; declared: string[] } {
+  const machine = { ...given, identity: canonicalIdentity(given.identity) };
   if (!Number.isInteger(machine.port) || machine.port < 1 || machine.port > 65_535) {
     throw new SshSettingError(`The port ${machine.port} is not a TCP port.`);
   }
@@ -110,7 +116,7 @@ function checkSettings(machine: SshMachine, login: SshLogin): string[] {
   if (machine.hostKeys.length === 0) {
     throw new SshSettingError(`No host key is declared for ${machine.identity}.`);
   }
-  return [...new Set(machine.hostKeys.map(normalHostKey))];
+  return { declared: [...new Set(machine.hostKeys.map(normalHostKey))], machine };
 }
 
 /** The account name an executor acts as. */
@@ -222,12 +228,12 @@ async function masterListening(
  */
 export async function openSshTransport(
   host: SshHost,
-  machine: SshMachine,
+  given: SshMachine,
   login: SshLogin,
   options: SshConnectOptions,
   layout: InstallLayout = systemLayout,
 ): Promise<SshTransport> {
-  const declared = checkSettings(machine, login);
+  const { declared, machine } = checkSettings(given, login);
   const knownHostsFile = resolve(host.cwd, options.knownHostsFile);
   const folder = resolve(host.cwd, options.folder);
   sshPathValue(knownHostsFile);

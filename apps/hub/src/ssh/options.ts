@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
 
 import type { SshLogin, SshMachine } from './connection.js';
@@ -44,13 +45,29 @@ export function checkAccountName(account: string): void {
   }
 }
 
-/** Throws `SshSettingError` unless the identity is a DNS name or an IP address `ssh` takes. */
-export function checkIdentity(identity: string): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9.:-]*$/u.test(identity)) {
-    throw new SshSettingError(
-      `The machine's identity ${identity} is not a DNS name or an IP address.`,
-    );
+/**
+ * The machine's identity as OpenSSH spells it when it looks up the machine's host keys, or throws
+ * `SshSettingError` unless the identity is a DNS name or an IP address. OpenSSH lower-cases a name
+ * and rewrites an IP address into its numeric form, such as `127.1` into `127.0.0.1`, so the Hub
+ * connects, pins, and compares with that one spelling, and two spellings of one machine never hold
+ * two pins. An IPv6 address is written as RFC 5952 has it; where the far system's resolver would
+ * spell one otherwise, such as an IPv4-mapped address, OpenSSH finds no pin and refuses the machine.
+ */
+export function canonicalIdentity(identity: string): string {
+  const ipv6 = isIP(identity) === 6;
+  if (ipv6 || /^[A-Za-z0-9][A-Za-z0-9.-]*$/u.test(identity)) {
+    try {
+      // The URL standard's host parser lower-cases a name and reads an IPv4 address in each
+      // spelling `inet_aton` takes, as OpenSSH's resolver does.
+      const { hostname } = new URL(`http://${ipv6 ? `[${identity}]` : identity}/`);
+      return ipv6 ? hostname.slice(1, -1) : hostname;
+    } catch {
+      // Neither a name nor an address: refused below.
+    }
   }
+  throw new SshSettingError(
+    `The machine's identity ${identity} is not a DNS name or an IP address.`,
+  );
 }
 
 function option(name: string, value: string): string[] {

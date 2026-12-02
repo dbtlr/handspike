@@ -240,6 +240,26 @@ describe('host keys', () => {
     expect(readFileSync(join(scratch, 'known_hosts'), 'utf8')).toBe(pinned);
   });
 
+  test('an identity spelled in upper case has the pin of its lower-case spelling', async () => {
+    const pinned = `[node-a.example.com]:2222 ${offered}\n`;
+    writeFileSync(join(scratch, 'known_hosts'), pinned);
+    const refused = openSshTransport(
+      host(standIns.bin),
+      { hostKeys: [offered, other], identity: 'NODE-A.example.com', port: 2222 },
+      passwordLogin,
+      {
+        build: () => build,
+        folder: join(scratch, 'connection'),
+        knownHostsFile: join(scratch, 'known_hosts'),
+        version: '1.2.3',
+      },
+      layout,
+    );
+    await expect(refused).rejects.toBeInstanceOf(HostKeyRefusedError);
+    expect(standIns.records()).toEqual([]);
+    expect(readFileSync(join(scratch, 'known_hosts'), 'utf8')).toBe(pinned);
+  });
+
   test('a pinned machine that offers another key is refused before the credential', async () => {
     writeFileSync(join(scratch, 'known_hosts'), `[node-a.example.com]:2222 ${other}\n`);
     await expect(open(passwordLogin, [other])).rejects.toBeInstanceOf(HostKeyRefusedError);
