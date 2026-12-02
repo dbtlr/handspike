@@ -17,7 +17,12 @@ import { agentStateUnderHome } from '@handspike/service/state-folder.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
 import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
-import type { CredentialSet, NodeCredentials, PairingHashes } from '../database/credentials.js';
+import type {
+  CredentialSet,
+  NodeCredentials,
+  PairingHashes,
+  PlannedPairing,
+} from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
@@ -469,6 +474,7 @@ function adoptionSteps(
             declaration.node,
             held.set,
             context.now(),
+            held.planned,
             agentOrigin,
           );
         }
@@ -536,13 +542,19 @@ function agentPaths(executor: Executor): { agent: string; state: string } {
 /**
  * What pairing does in one run: nothing new when the Agent holds the pairing the Hub holds
  * (`current`), or when its store is a shape handspike cannot read (`unknown`, so `agent.pairing`
- * fails on it and nothing is issued); otherwise pair it again with a new set (`repair`). `hashes`
- * are what `agent.pairing` checks the store against.
+ * fails on it and nothing is issued); otherwise pair it again with a new set (`repair`), recorded
+ * only while the Hub still holds the pairing it `planned` against. `hashes` are what
+ * `agent.pairing` checks the store against.
  */
 type PairingPlan =
   | { readonly kind: 'current'; readonly hashes: PairingHashes }
   | { readonly kind: 'unknown'; readonly reason: string }
-  | { readonly kind: 'repair'; readonly hashes: PairingHashes; readonly set: CredentialSet };
+  | {
+      readonly kind: 'repair';
+      readonly hashes: PairingHashes;
+      readonly set: CredentialSet;
+      readonly planned: PlannedPairing;
+    };
 
 /** Decides the run's pairing from the Agent's store and what the Hub holds for the Node. */
 function pairingPlan(
@@ -552,6 +564,7 @@ function pairingPlan(
   store: AgentStore,
 ): PairingPlan {
   const held = credentials.pairingHashes(declaration.node);
+  const paired = credentials.node(declaration.node);
   if (store.kind === 'unknown') {
     return { kind: 'unknown', reason: store.reason };
   }
@@ -562,7 +575,7 @@ function pairingPlan(
     store.hubOrigin === declaration.hubOrigin &&
     store.agentCredentialSha256 === held.agentCredentialSha256 &&
     store.hubCredentialSha256 === held.hubCredentialSha256 &&
-    credentials.node(declaration.node)?.agentOrigin === agentOrigin
+    paired?.agentOrigin === agentOrigin
   ) {
     return { hashes: held, kind: 'current' };
   }
@@ -573,6 +586,7 @@ function pairingPlan(
       hubCredentialSha256: credentialHash(set.hubCredential),
     },
     kind: 'repair',
+    planned: { hashes: held, revokedAt: paired?.revokedAt },
     set,
   };
 }

@@ -209,6 +209,31 @@ test('a store unreadable when the run planned fails agent.pairing even if it rea
   expect(h.world.events).toEqual([]);
 });
 
+test('a revoke between the plan and the record leaves the Node revoked and fails agent.pairing', async () => {
+  const h = harness();
+  h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  // `node revoke` while the run pairs the Agent, after the run planned the new set.
+  const pairing = h.context.formulas.get('agent.pairing') as Formula;
+  const revoking: Formula = {
+    ...pairing,
+    probe: async (ctx, inputs) => {
+      h.credentials.revoke(nodeA, '2026-12-01T12:30:00.000Z');
+      return pairing.probe(ctx, inputs);
+    },
+  };
+  const context = {
+    ...h.context,
+    formulas: new Map([...h.context.formulas, ['agent.pairing', revoking]]),
+  };
+  const record = await adopt(context, h.declaration());
+  expect(statusOf(record, 'agent.pairing')).toMatchObject({
+    detail: expect.stringContaining('changed while this run paired it'),
+    status: 'failed',
+  });
+  expect(h.credentials.node(nodeA)?.revokedAt).toBe('2026-12-01T12:30:00.000Z');
+  expect(h.credentials.pairingHashes(nodeA)).toBeUndefined();
+});
+
 test('a pair that fails leaves the old credentials accepted', async () => {
   const h = harness();
   const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
