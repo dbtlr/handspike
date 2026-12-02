@@ -172,22 +172,27 @@ export async function daemonRunning(executor: Executor): Promise<boolean> {
   return answer.code === 0 && /^\s*state = running$/m.test(answer.stdout);
 }
 
-/** How long apply waits for a service it started to be running, and how often it looks. */
-export const startWait = { attempts: 40, intervalMs: 250 };
+/** How long and how often a wait looks: a number of looks, and the time between them. */
+export type Wait = { attempts: number; intervalMs: number };
 
 /**
- * Waits until `running` answers true, for up to `startWait`: a service manager answers the install
- * before the job is running (launchd reports it as spawning first), and the verify that follows
- * apply asks once.
+ * How long apply waits for a service it started to be running: a service manager answers the
+ * install before the job runs (launchd reports it as spawning first).
  */
-export async function untilRunning(running: () => Promise<boolean>): Promise<boolean> {
-  for (let attempt = 0; attempt < startWait.attempts; attempt += 1) {
+export const startWait: Wait = { attempts: 40, intervalMs: 250 };
+
+/**
+ * Waits until `condition` answers true, looking as `wait` says, and answers whether it did. Apply
+ * waits for what it changed to show before the verify that follows it, which asks once.
+ */
+export async function waitUntil(condition: () => Promise<boolean>, wait: Wait): Promise<boolean> {
+  for (let attempt = 0; attempt < wait.attempts; attempt += 1) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- each look waits for the one before.
-    if (await running()) {
+    if (await condition()) {
       return true;
     }
     // oxlint-disable-next-line eslint/no-await-in-loop -- the wait between looks.
-    await sleep(startWait.intervalMs);
+    await sleep(wait.intervalMs);
   }
   return false;
 }
@@ -289,7 +294,7 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
         '--unit-program',
         inputs.agent,
       ]);
-      const running = await untilRunning(async () => daemonRunning(ctx.executor));
+      const running = await waitUntil(async () => daemonRunning(ctx.executor), startWait);
       return {
         ok: true,
         detail: `installed and started the LaunchDaemon ${label}${running ? '' : ', which launchd did not report running in time'}`,
@@ -303,7 +308,7 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
         ...managerEnv(uid),
       },
     });
-    const running = await untilRunning(async () => unitActive(ctx.executor, uid));
+    const running = await waitUntil(async () => unitActive(ctx.executor, uid), startWait);
     return {
       ok: true,
       detail: `installed and started the systemd user unit ${label}.service${running ? '' : ', which systemd did not report active in time'}`,

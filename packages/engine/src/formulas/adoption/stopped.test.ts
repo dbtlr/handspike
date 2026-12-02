@@ -116,3 +116,27 @@ test('a LaunchDaemon launchd unloads a moment after the bootout still counts as 
   expect(result?.status).toBe('completed');
   expect(world.running).toBe(false);
 });
+
+test('on a fresh machine, a user manager that does not answer yet runs no Agent, so nothing is stopped', async () => {
+  const root = makeScratchDirectory('stopped-fresh');
+  const calls: string[][] = [];
+  const executor = rootedExecutor(root, {
+    id: () => ok('1001\n'),
+    systemctl: (args) => {
+      calls.push([...args]);
+      return {
+        code: 1,
+        stdout: '',
+        stderr:
+          'Failed to connect to user scope bus via local transport: No such file or directory',
+      };
+    },
+  });
+  const [result] = await runWith(
+    executor,
+    [operation(agentStopped, { account: 'user', stopped: true, system: 'linux' })],
+    join(root, 'backups'),
+  );
+  expect(result).toMatchObject({ detail: 'already holds', status: 'completed' });
+  expect(calls.every((args) => args[1] === 'is-active')).toBe(true);
+});

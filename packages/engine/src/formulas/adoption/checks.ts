@@ -46,6 +46,12 @@ export const accessLogin: Formula<AccountInputs, LoginFound> = {
 export type PasswordlessFound = { passwordless: boolean; listing: string };
 
 /** What `sudo -l` prints for an account that has no sudo rights at all. */
+// The Defaults part of `sudo -l -U`'s listing: the lines before the one that opens the rules.
+function defaultsOf(listing: string): string {
+  const rules = listing.search(/^User \S+ may run the following commands/mu);
+  return rules === -1 ? listing : listing.slice(0, rules);
+}
+
 // sudo's whole answer for an account with no rights: one line, naming the account. Text a rule or a
 // Default carries can hold the same words, so only an answer that is nothing else counts.
 const noRights = (account: string, answer: string): boolean =>
@@ -93,7 +99,7 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
         passwordless:
           /\bNOPASSWD\b/.test(listing) ||
           /!authenticate\b/.test(listing) ||
-          /\bexempt_group\b/.test(listing),
+          /\bexempt_group\b/.test(defaultsOf(listing)),
         listing,
       },
     };

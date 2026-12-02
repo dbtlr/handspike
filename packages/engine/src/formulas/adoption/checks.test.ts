@@ -125,6 +125,15 @@ test('the no-rights words inside a rule or a Default do not pass a NOPASSWD rule
   }
 });
 
+test('only sudo’s whole no-rights answer passes, and exempt_group counts only among the Defaults', async () => {
+  const trailing = listedAs(
+    ok('User user is not allowed to run sudo on node-a. (root) NOPASSWD: /usr/bin/id\n'),
+  );
+  expect((await trailing.results)[0]?.status).toBe('failed');
+  const argument = listedAs(ok(listing('env_reset', ['(root) /usr/bin/printf exempt_group'])));
+  expect((await argument.results)[0]?.status).toBe('completed');
+});
+
 test('a Default naming exempt_group, which waives the password for its members, fails', async () => {
   const { results } = listedAs(ok(listing('env_reset, exempt_group=wheel', ['(ALL : ALL) ALL'])));
   expect((await results)[0]?.status).toBe('failed');

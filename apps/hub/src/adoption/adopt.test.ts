@@ -34,7 +34,13 @@ const agentOrigin = 'http://192.0.2.10:7421';
 const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
 
 /** What the machine's Agent does: whether it runs, whether `pair` fails, and what happened. */
-type World = { running: boolean; pairFails: boolean; events: string[] };
+type World = {
+  running: boolean;
+  pairFails: boolean;
+  events: string[];
+  opened: number;
+  closed: number;
+};
 
 /** A formula that holds without touching the machine, as the access and install ones do here. */
 function holds(formula: Formula): Formula {
@@ -51,7 +57,7 @@ function harness(options: { connect?: SshConnect } = {}) {
   const database = openDatabase(join(scratch, 'hub.db'));
   const home = join(scratch, 'home');
   const state = join(home, '.local/state/handspike-agent/state');
-  const world: World = { events: [], pairFails: false, running: true };
+  const world: World = { closed: 0, events: [], opened: 0, pairFails: false, running: true };
   const build = join(scratch, 'handspike-agent-linux-x64');
   writeFileSync(build, 'agent build');
 
@@ -89,8 +95,11 @@ function harness(options: { connect?: SshConnect } = {}) {
       connectOptions.knownHostsFile,
       knownHostsLines(knownHostsName(machine.identity, machine.port), machine.hostKeys),
     );
+    world.opened += 1;
     return {
-      close: async () => {},
+      close: async () => {
+        world.closed += 1;
+      },
       executor: async (as) => (typeof as === 'object' && as.account === 'user' ? managed : root),
       installed: '/usr/local/libexec/handspike/handspike-agent',
       target: 'linux-x64',
@@ -291,6 +300,17 @@ test('the route is recorded once the machine’s keys are pinned, even when the 
   });
   await adopt(otherKeys.context, otherKeys.declaration());
   expect(sshRoutes(otherKeys.database).get(nodeA)).toBeUndefined();
+});
+
+test('a route that cannot be recorded fails the run, and the connection it opened is closed', async () => {
+  const h = harness();
+  h.database.run(
+    "CREATE TRIGGER refuse_route BEFORE INSERT ON ssh_route BEGIN SELECT RAISE(ABORT, 'no route'); END",
+  );
+  const record = await adopt(h.context, h.declaration());
+  expect(record.operations[0]?.status).toBe('failed');
+  expect(h.world.opened).toBeGreaterThan(0);
+  expect(h.world.closed).toBe(h.world.opened);
 });
 
 test('a machine another Node is reached at is refused before any run is recorded', async () => {

@@ -464,6 +464,11 @@ function adoptionSteps(
       executor: async () => logins.executor('hub', managed),
       inputs: async (executor) => {
         const held = await plan();
+        if (held.kind === 'unknown') {
+          // Fails the operation with what the store's reader found when the run planned, so a store
+          // that reads differently by the probe never passes on a pairing the plan did not check.
+          throw new Error(`agent.pairing does not know this shape: ${held.reason}`);
+        }
         const pairingInputs = {
           ...agentPaths(executor),
           agentCredentialSha256: held.hashes.agentCredentialSha256,
@@ -523,11 +528,9 @@ function agentPaths(executor: Executor): { agent: string; state: string } {
  * are what `agent.pairing` checks the store against.
  */
 type PairingPlan =
-  | { readonly kind: 'current' | 'unknown'; readonly hashes: PairingHashes }
+  | { readonly kind: 'current'; readonly hashes: PairingHashes }
+  | { readonly kind: 'unknown'; readonly reason: string }
   | { readonly kind: 'repair'; readonly hashes: PairingHashes; readonly set: CredentialSet };
-
-/** The SHA-256 of the empty text, which no credential has: what `agent.pairing` checks an unknown store against. */
-const noCredentialSha256 = credentialHash('');
 
 /** Decides the run's pairing from the Agent's store and what the Hub holds for the Node. */
 function pairingPlan(
@@ -538,15 +541,7 @@ function pairingPlan(
 ): PairingPlan {
   const held = credentials.pairingHashes(declaration.node);
   if (store.kind === 'unknown') {
-    // Hashes no store holds, so `agent.pairing` fails even when the store becomes readable before
-    // its probe: a run that planned nothing new never passes on a pairing it did not check.
-    return {
-      hashes: {
-        agentCredentialSha256: noCredentialSha256,
-        hubCredentialSha256: noCredentialSha256,
-      },
-      kind: 'unknown',
-    };
+    return { kind: 'unknown', reason: store.reason };
   }
   if (
     held !== undefined &&

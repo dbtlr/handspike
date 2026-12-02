@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 import type { Executor } from '../../executor/executor.js';
 import type { Formula } from '../../formula/formula.js';
-import { label, managerEnv, untilRunning } from './service.js';
+import { label, managerEnv, waitUntil } from './service.js';
+import type { Wait } from './service.js';
 import { accountName, mustRun, systemName } from './shared.js';
 
 const stoppedInputs = z.strictObject({
@@ -23,7 +24,19 @@ export type StoppedInputs = z.infer<typeof stoppedInputs>;
  */
 export type StoppedFound = { running: boolean | null };
 
-/** Whether the systemd user unit is anything but stopped, asked as the account. */
+/**
+ * The states `systemctl is-active` names for a unit that runs or is about to: starting, waiting to
+ * start again, stopping, or reloading. A unit in any of them can hold the Agent's state folder.
+ */
+const upStates = new Set(['active', 'activating', 'deactivating', 'reloading', 'refreshing']);
+
+/** How long apply waits for launchd to unload the job: past its default exit timeout of 20 s. */
+export const stopWait: Wait = { attempts: 100, intervalMs: 250 };
+
+/**
+ * Whether the systemd user unit is up, asked as the account. A user manager that does not answer
+ * yet, as just after lingering is turned on, names no state, and no Agent runs under it.
+ */
 async function unitUp(executor: Executor, uid: string): Promise<boolean> {
   const answer = await executor.run('systemctl', ['--user', 'is-active', `${label}.service`], {
     env: managerEnv(uid),
@@ -31,7 +44,7 @@ async function unitUp(executor: Executor, uid: string): Promise<boolean> {
   if (answer === undefined) {
     throw new Error('systemctl is not installed');
   }
-  return !['inactive', 'failed'].includes(answer.stdout.trim());
+  return upStates.has(answer.stdout.trim());
 }
 
 /** Whether launchd holds the daemon's job loaded, running or waiting to run again. */
@@ -79,15 +92,15 @@ export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
   async apply(ctx, inputs) {
     if (inputs.system === 'macos') {
       await mustRun(ctx.executor, 'launchctl', ['bootout', `system/${label}`]);
-      // launchd answers the bootout before it has unloaded the job, and the verify asks once.
-      await untilRunning(async () => !(await daemonLoaded(ctx.executor)));
+      // launchd answers the bootout before it has unloaded the job, and gives the job up to its
+      // exit timeout, 20 seconds by default, to end; the verify asks once.
+      await waitUntil(async () => !(await daemonLoaded(ctx.executor)), stopWait);
       return { ok: true, detail: `stopped the LaunchDaemon ${label}` };
     }
     const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
     await mustRun(ctx.executor, 'systemctl', ['--user', 'stop', `${label}.service`], {
       env: managerEnv(uid),
     });
-    await untilRunning(async () => !(await unitUp(ctx.executor, uid)));
     return { ok: true, detail: `stopped the systemd user unit ${label}.service` };
   },
 };

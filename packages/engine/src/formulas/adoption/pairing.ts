@@ -77,7 +77,9 @@ function readStore(path: string, text: string): AgentStore {
     typeof node !== 'string' ||
     typeof hubOrigin !== 'string' ||
     typeof agentCredential !== 'string' ||
-    typeof hubCredentialSha256 !== 'string'
+    agentCredential === '' ||
+    typeof hubCredentialSha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/u.test(hubCredentialSha256)
   ) {
     return {
       kind: 'unknown',

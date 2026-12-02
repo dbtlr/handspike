@@ -147,4 +147,9 @@ test('the store reads as missing, paired with its credential as a hash, or unkno
   });
   paired({ ...store, node: 7 });
   expect(await readAgentStore(executor, state)).toMatchObject({ kind: 'unknown' });
+  // What the Agent's own reader refuses is unknown here too: an empty credential, a hash that is not one.
+  paired({ ...store, agent_credential: '' });
+  expect(await readAgentStore(executor, state)).toMatchObject({ kind: 'unknown' });
+  paired({ ...store, hub_credential_sha256: `${sha256('')}x` });
+  expect(await readAgentStore(executor, state)).toMatchObject({ kind: 'unknown' });
 });
