@@ -48,7 +48,10 @@ import { latestMigration, migrations } from './migrations.js';
 export type LogEntryInput = {
   /** When the Agent recorded the change. */
   readonly occurredAt: string;
-  /** What kind of change it is: `observed`, one provider's new capture result. */
+  /**
+   * What kind of change it is: `observed`, one provider's new capture result, or `run` and
+   * `operation`, a run's statuses (ADR-0044). The log refuses any kind its version does not know.
+   */
   readonly kind: EntryKind;
   readonly payload: JsonValue;
 };
@@ -103,6 +106,14 @@ export type LocalLog = {
    * log opens, and kept up to date by `append`, so its cost does not grow with the log.
    */
   readonly latestObserved: () => ReadonlyMap<string, LogEntry>;
+  /**
+   * The `run` and `operation` entries that name the run `run`, in sequence order: the Agent's only
+   * record of what it accepted, withdrew, and did of a run (ADR-0044). Read through an index on
+   * the run, so its cost does not grow with the log.
+   */
+  readonly runEntries: (run: string) => readonly LogEntry[];
+  /** The runs the log holds as accepted and not ended, in the order they were accepted. */
+  readonly unendedRuns: () => readonly string[];
   /**
    * Why the log cannot serve, in one sentence, or `undefined` when it is open and not marked
    * corrupt. It is at the latest migration from the open on. Health answers 503 with the sentence.
@@ -484,7 +495,15 @@ function openedLog(
   const selectObserved = database.query<EntryRow & { provider: string }, []>(
     `SELECT ${entryColumns}, json_extract(payload, '$.provider') AS provider, MAX(sequence) FROM log_entry WHERE kind = 'observed' AND json_type(payload, '$.provider') = 'text' GROUP BY provider`,
   );
-  const statements = [last, insert, select, selectAt, selectObserved];
+  // A run's entries, through the index migration 3 builds; its expression and its WHERE are the
+  // index's own, so SQLite uses it.
+  const selectRun = database.query<EntryRow, [string]>(
+    `SELECT ${entryColumns} FROM log_entry WHERE kind IN ('run', 'operation') AND json_extract(payload, '$.run') = ? ORDER BY sequence`,
+  );
+  const selectUnended = database.query<{ run: string }, []>(
+    `SELECT json_extract(payload, '$.run') AS run FROM log_entry WHERE kind = 'run' GROUP BY run HAVING SUM(json_extract(payload, '$.event') = 'accepted') > 0 AND SUM(json_extract(payload, '$.event') = 'ended') = 0 ORDER BY MIN(sequence)`,
+  );
+  const statements = [last, insert, select, selectAt, selectObserved, selectRun, selectUnended];
 
   // Reads the next sequence and the digest before it, and inserts, in one write transaction.
   const appendOne = database.transaction((input: LogEntryInput, payload: string): LogEntry => {
@@ -561,6 +580,8 @@ function openedLog(
         ? undefined
         : `The state-shift log is damaged (${corruption}); the Agent moves it aside at its next start.`;
     },
+    runEntries: (run) => reading(() => selectRun.all(run)).map(readEntry),
+    unendedRuns: () => reading(() => selectUnended.all()).map((row) => row.run),
   };
 }
 

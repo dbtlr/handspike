@@ -857,3 +857,49 @@ test('a conflict moves the log aside and starts a new log identity whose origin 
   const reopened = open();
   expect(reopened.identity).toEqual(fresh.identity);
 });
+
+test('the log refuses an entry of a kind its version does not know, and writes nothing', () => {
+  const log = open();
+  log.append(entry('kept'));
+  const unknown = { ...entry('later'), kind: 'restored' } as unknown as Parameters<
+    LocalLog['append']
+  >[0];
+  expect(() => log.append(unknown)).toThrow(/entry kinds its version knows/u);
+  expect(log.lastSequence()).toBe(1);
+  expect(log.readiness()).toBeUndefined();
+});
+
+const runA = '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d';
+const runB = '1c4a8d63-7b4f-4d2f-8e66-3a1b7c2d9e5f';
+const runEntry = (payload: Record<string, unknown>) => ({
+  kind: 'run' as const,
+  occurredAt: at,
+  payload: payload as never,
+});
+
+test('a run’s entries read back by the run they name, in sequence order', () => {
+  const log = open();
+  log.append(runEntry({ event: 'accepted', operations: ['a:1'], run: runA }));
+  log.append(entry('between'));
+  log.append(runEntry({ event: 'accepted', operations: ['b:1'], run: runB }));
+  log.append({
+    kind: 'operation',
+    occurredAt: at,
+    payload: { operation: 'a:1', run: runA, status: 'working' },
+  });
+  log.append(runEntry({ event: 'ended', run: runA }));
+  expect(log.runEntries(runA).map((read) => read.sequence)).toEqual([1, 4, 5]);
+  expect(log.runEntries(runB).map((read) => read.sequence)).toEqual([3]);
+  expect(log.runEntries('2d5b9e74-8c5a-4e3a-9f77-4b2c8d3eaf60')).toEqual([]);
+});
+
+test('the runs accepted and not ended read back in the order they were accepted', () => {
+  const log = open();
+  const runC = '2d5b9e74-8c5a-4e3a-9f77-4b2c8d3eaf60';
+  log.append(runEntry({ event: 'accepted', operations: ['b:1'], run: runB }));
+  log.append(runEntry({ event: 'accepted', operations: ['a:1'], run: runA }));
+  log.append(runEntry({ event: 'withdrawn', run: runC }));
+  expect(log.unendedRuns()).toEqual([runB, runA]);
+  log.append(runEntry({ event: 'ended', run: runB }));
+  expect(log.unendedRuns()).toEqual([runA]);
+});

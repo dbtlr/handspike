@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
+import { backupDirFor } from '@handspike/engine/executor/backup.js';
+import { localExecutor } from '@handspike/engine/executor/local.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { parseListen } from '@handspike/service/listen.js';
 import { FatalError } from '@loomcli/core';
@@ -17,6 +19,9 @@ import { captureNode } from '../report/capture.js';
 import { realTimers, startCheckIns } from '../report/check-in.js';
 import type { CheckInLoop } from '../report/check-in.js';
 import { sendReport } from '../report/hub-client.js';
+import { settleRunsAtStart } from '../runs/at-start.js';
+import { startRunQueue } from '../runs/queue.js';
+import type { RunQueue } from '../runs/queue.js';
 import {
   LoginSessionBesideDaemonError,
   NoUserIdsError,
@@ -70,18 +75,24 @@ import type { InstalledVersions } from '../state/update-record.js';
  * 10. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
  *     and start a new one with a new log identity.
  * 11. Picks a new instance identity for this process.
- * 12. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
+ * 12. When paired, ends the runs the log holds as accepted and not ended, with `settleRunsAtStart`
+ *     (ADR-0044): each operation whose last entry is `working` fails as interrupted, and each with
+ *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at
+ *     `--check-in-interval`, which checks in at once, and in the same turn the run queue of
+ *     `../runs/queue.ts`, which appends those runs' `ended` entries once the capture of that
+ *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
+ *     promptly too when step 9 completed an attempt now (ADR-0041). An unpaired Agent never checks
+ *     in and serves no run. Each report that fails or is refused is one warning line naming why,
+ *     never a credential.
+ * 13. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
  *     the update call bounds its body by its manifest (`@handspike/api/update.js`) and every other
  *     path that reads a body bounds its own. It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
- * 13. When paired, starts the check-in loop of `../report/check-in.ts` at `--check-in-interval`,
- *     which checks in at once, and reports promptly too when step 9 completed an attempt now
- *     (ADR-0041). An unpaired Agent never checks in. Each report that fails or is refused is one
- *     warning line naming why, never a credential.
- * 14. On abort, stops the check-in loop and waits for what it runs, then stops the server, closing
- *     every open connection at once, then closes the log, which a conflict may have replaced, and
- *     releases the lock.
+ * 14. On abort, stops the check-in loop and the run queue and waits for what they run, the
+ *     operation that is working included, which finishes and is logged (ADR-0044), then stops the
+ *     server, closing every open connection at once, then closes the log, which a conflict may have
+ *     replaced, and releases the lock. The runs left held are ended at the next start.
  * 15. When the check-in loop ends because it could not move its log aside for a conflict, stops as
  *     in step 14 and throws `CheckInsEndedError`, so the service manager starts the Agent again
  *     and step 10 recovers the log. Every unit the Agent installs restarts it when it exits.
@@ -108,7 +119,17 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   });
   let log: LocalLog | undefined;
   let checkIns: CheckInLoop | undefined;
+  let runs: RunQueue | undefined;
   const openLog = (): LocalLog | undefined => checkIns?.log() ?? log;
+  // Stops the check-in loop and the run queue on abort, or when `serve` ends for another cause.
+  const halt = new AbortController();
+  const running = AbortSignal.any([signal, halt.signal]);
+  // Stops the loop and the queue and waits for what they run.
+  const stopWork = async (): Promise<void> => {
+    halt.abort();
+    await checkIns?.idle();
+    await runs?.idle();
+  };
   try {
     const pairing = pairingOf(readCredentials(paths.credentials));
     const { completedNow } = settleAtStart(paths, installedVersions, platform);
@@ -116,10 +137,45 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
     const opened = openLocalLog({ now, paths, platform });
     log = opened;
     const instance = newInstanceIdentity();
+    if (pairing !== undefined) {
+      const endAtStart = settleRunsAtStart(opened, now);
+      const warn = (message: string): void => {
+        void out.warn(message);
+      };
+      checkIns = startCheckIns({
+        capture: async (stop) => captureNode({ host, name: pairing.node, signal: stop }),
+        clock: () => new Date(),
+        completedAttempts: () => readUpdateRecord(paths.update).completed,
+        facts: reportFacts(instance),
+        intervalSeconds,
+        log: opened,
+        moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
+        random: Math.random,
+        send: async (report, stop) => sendReport({ ...hubOf(pairing), report, signal: stop }),
+        signal: running,
+        timers: realTimers,
+        warn,
+      });
+      runs = startRunQueue({
+        backupDir: () => backupDirFor(host.home, new Date()),
+        clock: () => new Date(),
+        endAtStart,
+        // Never cancelled: when the Agent stops, the program call that is working finishes.
+        executor: localExecutor(host, new AbortController().signal),
+        formulas: builtInFormulas,
+        loop: checkIns,
+        signal: running,
+        warn,
+      });
+      if (completedNow) {
+        checkIns.reportNow();
+      }
+    }
     const app = agentApp({
       instance,
       pairing,
       readiness: () => (checkIns?.log() ?? opened).readiness(),
+      runs,
       version: Package.version,
     });
     const server = Bun.serve({
@@ -141,32 +197,11 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       await out.info(
         `Listening on ${server.hostname}:${server.port}, state folder ${paths.folder}, ${paired}, instance ${instance}, log ${identity.identity}${moved}.`,
       );
-      if (pairing !== undefined) {
-        checkIns = startCheckIns({
-          capture: async (stop) => captureNode({ host, name: pairing.node, signal: stop }),
-          clock: () => new Date(),
-          completedAttempts: () => readUpdateRecord(paths.update).completed,
-          facts: reportFacts(instance),
-          intervalSeconds,
-          log: opened,
-          moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
-          random: Math.random,
-          send: async (report, stop) => sendReport({ ...hubOf(pairing), report, signal: stop }),
-          signal,
-          timers: realTimers,
-          warn: (message) => {
-            void out.warn(message);
-          },
-        });
-        if (completedNow) {
-          checkIns.reportNow();
-        }
-      }
       const failure = await Promise.race([
         untilAborted(signal).then(() => undefined),
         ...(checkIns === undefined ? [] : [checkIns.failure]),
       ]);
-      await checkIns?.idle();
+      await stopWork();
       if (failure !== undefined) {
         throw new CheckInsEndedError(failure);
       }
@@ -174,6 +209,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       await server.stop(true);
     }
   } finally {
+    await stopWork();
     openLog()?.close();
     lock.release();
   }

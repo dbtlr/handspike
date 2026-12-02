@@ -8,7 +8,7 @@ import type { AgentStatePaths } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
-import { captureGraceMs, startCheckIns } from './check-in.js';
+import { captureGraceMs, LogMovedAsideError, startCheckIns } from './check-in.js';
 import type { CheckInLoop, Timers } from './check-in.js';
 import type { ReportOutcome } from './hub-client.js';
 
@@ -642,4 +642,131 @@ test('the first entry that waits is always sent, even one alone past the bound',
     });
   });
   expect(entryCounts(bodies)).toEqual([1]);
+});
+
+// Whether `promise` has settled, and how, after the microtasks queued so far run.
+async function settled(promise: Promise<unknown>): Promise<'pending' | 'resolved' | 'rejected'> {
+  const outcome = async () => {
+    try {
+      await promise;
+      return 'resolved' as const;
+    } catch {
+      return 'rejected' as const;
+    }
+  };
+  return Promise.race([outcome(), afterATick()]);
+}
+
+// Resolves `pending` once the microtasks queued so far have run.
+async function afterATick(): Promise<'pending'> {
+  await Bun.sleep(0);
+  return 'pending';
+}
+
+const working = { kind: 'run' as const, occurredAt: '2026-12-01T00:00:00.000Z' };
+
+test('untilHeld resolves only once an answer shows the Hub holds that sequence', async () => {
+  const { hub, loop: running } = start();
+  await running.idle();
+  const log = running.log();
+  const entry = log.append({
+    ...working,
+    payload: { event: 'withdrawn', run: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d' },
+  });
+  hub.scripted.push({ kind: 'no-answer', reason: 'the Hub answered HTTP 503' });
+  const gate = running.untilHeld(log.identity.identity, entry.sequence);
+  running.reportNow();
+  await running.idle();
+  expect(await settled(gate)).toBe('pending');
+  running.reportNow();
+  await running.idle();
+  expect(await settled(gate)).toBe('resolved');
+  // A wait on a sequence the Hub already holds resolves at once.
+  expect(await settled(running.untilHeld(log.identity.identity, entry.sequence))).toBe('resolved');
+});
+
+test('untilHeld on a log that is not the open one rejects at once', async () => {
+  const { loop: running } = start();
+  await running.idle();
+  await expect(
+    running.untilHeld('0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d' as never, 1),
+  ).rejects.toBeInstanceOf(LogMovedAsideError);
+});
+
+test('a move aside rejects every wait and tells each listener, before the new log captures', async () => {
+  const { captures, hub, loop: running } = start();
+  await running.idle();
+  const old = running.log().identity.identity;
+  const entry = running.log().append({
+    ...working,
+    payload: { event: 'withdrawn', run: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d' },
+  });
+  const heard: number[] = [];
+  running.onMovedAside(() => heard.push(captures()));
+  hub.scripted.push({ kind: 'no-answer', reason: 'x' });
+  const gate = running.untilHeld(old, entry.sequence);
+  running.reportNow();
+  await running.idle();
+  // A check-in is asked for, but the conflict comes first, in the prompt report before it.
+  hub.scripted.push({ kind: 'conflict' });
+  running.reportNow();
+  const capture = running.checkInLogged();
+  await expect(gate).rejects.toBeInstanceOf(LogMovedAsideError);
+  await expect(capture).rejects.toBeInstanceOf(LogMovedAsideError);
+  await running.idle();
+  expect(running.log().identity.identity).not.toBe(old);
+  expect(heard).toEqual([1]);
+});
+
+test('checkInLogged waits for a capture that starts after it, and that capture has logged', async () => {
+  const held = Promise.withResolvers<void>();
+  let version = 1;
+  const { captures, loop: running } = start({
+    capture: async () => {
+      // The capture at start is held until released; later ones return at once.
+      if (version === 1) {
+        await held.promise;
+      }
+      return outcomesOf(1, version);
+    },
+  });
+  await expect.poll(() => captures()).toBe(1);
+  const waited = running.checkInLogged();
+  version = 2;
+  held.resolve();
+  // The capture running when it was asked does not count.
+  await expect.poll(() => running.log().lastSequence()).toBeGreaterThanOrEqual(1);
+  await running.idle();
+  expect(await settled(waited)).toBe('resolved');
+  expect(captures()).toBe(2);
+  expect(running.log().latestObserved().get('provider-1')?.payload).toMatchObject({
+    data: { version: 2 },
+  });
+});
+
+test('a call to checkInLogged in the same turn as the start waits on the check-in at start', async () => {
+  const { captures, loop: running } = start();
+  const waited = running.checkInLogged();
+  await waited;
+  expect(captures()).toBe(1);
+  expect(running.log().lastSequence()).toBe(3);
+  await running.idle();
+  expect(captures()).toBe(1);
+});
+
+test('stopping the loop rejects every wait, and a wait asked for after it', async () => {
+  const { hub, loop: running } = start();
+  await running.idle();
+  const entry = running.log().append({
+    ...working,
+    payload: { event: 'withdrawn', run: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d' },
+  });
+  hub.scripted.push({ kind: 'no-answer', reason: 'x' });
+  const gate = running.untilHeld(running.log().identity.identity, entry.sequence);
+  running.reportNow();
+  await running.idle();
+  controller.abort();
+  await expect(gate).rejects.toBeDefined();
+  await expect(running.checkInLogged()).rejects.toBeDefined();
+  await expect(running.untilHeld(running.log().identity.identity, 1)).rejects.toBeDefined();
 });

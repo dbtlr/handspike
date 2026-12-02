@@ -2,14 +2,26 @@ import { credentialCheck } from '@handspike/api/credential-middleware.js';
 import type { Authenticate, CredentialVariables } from '@handspike/api/credential-middleware.js';
 import { credentialHash, sameHash } from '@handspike/api/credential.js';
 import type { InstanceIdentity } from '@handspike/api/identity.js';
-import { apiPrefix, healthPath, statusPath, updatePath } from '@handspike/api/paths.js';
+import {
+  apiPrefix,
+  healthPath,
+  runsPath,
+  statusPath,
+  updatePath,
+  withdrawPath,
+} from '@handspike/api/paths.js';
+import { maxRunBytes, runPushSchema, runWithdrawSchema } from '@handspike/api/run.js';
 import type { AgentStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { agentPolicy, agentUpdatePolicy } from '@handspike/api/version.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import type { z } from 'zod';
 
+import type { RunAnswer, RunQueue } from '../runs/queue.js';
 import type { Pairing } from '../state/credentials.js';
+import { readBody } from './read-body.js';
 
 // The answer to an API path that serves nothing yet, once both checks have passed.
 const notFound = (context: Context) => context.json({ code: 'not_found' }, 404);
@@ -28,6 +40,11 @@ export type AgentAppSettings = {
   readonly pairing: Pairing | undefined;
   /** This process's instance identity, which the status call answers. */
   readonly instance: InstanceIdentity;
+  /**
+   * What answers a push and a withdrawal (ADR-0044): the run queue, which a paired Agent starts
+   * with its check-in loop before it serves. Absent, the run call and the withdrawal answer 404.
+   */
+  readonly runs?: Pick<RunQueue, 'push' | 'withdraw'> | undefined;
 };
 
 /**
@@ -64,11 +81,17 @@ export function hubCredentialCheck(pairing: Pairing | undefined): Authenticate<A
  *
  * The credential check (ADR-0042) accepts only the Hub credential whose hash the pairing holds, and
  * answers every refusal with the same 401, so an unpaired Agent refuses every call but health.
+ *
+ * The run call, at `runsPath`, and the withdrawal, at `withdrawPath`, sit behind the same checks as
+ * status (ADR-0044). Each reads at most `maxRunBytes` of the body, refusing a larger one 413
+ * `too_large`, answers a body its schema refuses 400 `malformed`, naming the field and no value,
+ * and otherwise answers what the run queue answers.
  */
 export function agentApp({
   instance,
   pairing,
   readiness,
+  runs,
   version,
 }: AgentAppSettings): Hono<{ Variables: CredentialVariables<AgentCaller> }> {
   const app = new Hono<{ Variables: CredentialVariables<AgentCaller> }>();
@@ -96,7 +119,34 @@ export function agentApp({
       } satisfies AgentStatus),
     );
   }
+  if (runs !== undefined) {
+    app.post(runsPath, ...runCall(runPushSchema, 'The push', runs.push));
+    app.post(withdrawPath, ...runCall(runWithdrawSchema, 'The withdrawal', runs.withdraw));
+  }
   app.all(`${apiPrefix}/*`, notFound);
 
   return app;
+}
+
+// The handlers of the run call or the withdrawal: the body limit, then reading the body by
+// `schema` and answering what `answer` gives.
+function runCall<Request, Body>(
+  schema: z.ZodType<Request>,
+  what: string,
+  answer: (request: Request) => RunAnswer<Body>,
+) {
+  return [
+    bodyLimit({
+      maxSize: maxRunBytes,
+      onError: (context) => context.json({ code: 'too_large' } as const, 413),
+    }),
+    async (context: Context) => {
+      const read = readBody(await context.req.text(), schema, what);
+      if (read.kind === 'malformed') {
+        return context.json({ code: 'malformed', detail: read.detail } as const, 400);
+      }
+      const { body, status } = answer(read.value);
+      return context.json(body, status);
+    },
+  ] as const;
 }

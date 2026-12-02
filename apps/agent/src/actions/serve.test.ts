@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
-import { apiPrefix, healthPath, reportPath, updatePath } from '@handspike/api/paths.js';
+import { newRunIdentity } from '@handspike/api/identity.js';
+import { apiPrefix, healthPath, reportPath, runsPath, updatePath } from '@handspike/api/paths.js';
 import { reportSchema } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
 import { agentStatusSchema } from '@handspike/api/status.js';
@@ -17,6 +18,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 import Package from '../../package.json' with { type: 'json' };
 import { agent } from '../application.js';
 import { daemonPath } from '../launch-daemon/plist.js';
+import { interruptedDetail, stoppedAtStartDetail } from '../runs/at-start.js';
 import { NoUserIdsError, RunsAsRootError } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
 import { writeCredentials } from '../state/credentials.js';
@@ -102,15 +104,16 @@ afterEach(async () => {
   await hub.stop();
 });
 
-// Pairs the state folder with the fake Hub as `node-a`, and gives the Agent's credential.
-function pairWithFakeHub(): string {
+// Pairs the state folder with the fake Hub as `node-a`, holding the hash of `hubCredential`, and
+// gives the Agent's credential.
+function pairWithFakeHub(hubCredential = newCredential('hub')): string {
   const agentCredential = newCredential('agent');
   prepareStateFolder(state, uid, process.platform, () => {});
   writeCredentials(
     agentStatePaths(state).credentials,
     {
       agent_credential: agentCredential,
-      hub_credential_sha256: credentialHash(newCredential('hub')),
+      hub_credential_sha256: credentialHash(hubCredential),
       hub_origin: hub.origin,
       node: 'node-a',
     },
@@ -504,3 +507,115 @@ test('runningAccount refuses a system without user IDs, and root, each with its 
   expect(NoUserIdsError.code).toBe('no-user-ids');
   expect(runningAccount({ uid: 501 })).toBe(501);
 });
+
+// What an entry says: a run entry's event, an operation entry's operation and status.
+function whatOf({ kind, payload }: Report['entries'][number]): string {
+  const fields = payload as Record<string, unknown>;
+  if (kind === 'run') {
+    return String(fields.event);
+  }
+  if (kind === 'operation') {
+    return `${String(fields.operation)} ${String(fields.status)}`;
+  }
+  return '';
+}
+
+// Each entry the fake Hub was sent, once, in sequence order, as `<kind> <what>`.
+function sentStory(): string[] {
+  const seen = new Map<number, string>();
+  for (const { report } of hub.received) {
+    for (const entry of report.entries) {
+      seen.set(entry.sequence, `${entry.kind} ${whatOf(entry)}`.trim());
+    }
+  }
+  return [...seen.entries()].toSorted(([a], [b]) => a - b).map(([, line]) => line);
+}
+
+// The story with each run of `observed` entries folded into one line.
+const folded = (lines: readonly string[]): string[] =>
+  lines.filter((line, index) => line !== 'observed' || lines[index - 1] !== 'observed');
+
+test('a paired serve accepts a pushed run, logs each status, captures, and ends it', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  const { mock, port, running } = await startServe();
+  // The check-in at start has reported, so the Hub knows the log a push names.
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  const log = hub.received[0]?.report.log.identity;
+  const run = newRunIdentity();
+  const response = await fetch(`http://127.0.0.1:${port}${runsPath}`, {
+    body: JSON.stringify({
+      log,
+      operations: [
+        {
+          attended: false,
+          barrier: false,
+          formula: 'no.such-formula',
+          formulaVersion: 1,
+          id: 'no.such-formula:x',
+          inputs: {},
+          requires: [],
+        },
+      ],
+      run,
+    }),
+    headers: {
+      Authorization: authorizationHeader(hubCredential),
+      [versionHeader]: `hub/${Package.version}`,
+    },
+    method: 'POST',
+  });
+  expect(response.status).toBe(202);
+  expect(await response.json()).toMatchObject({ entry: { log }, outcome: 'accepted', run });
+  await expect.poll(() => sentStory().at(-1), { timeout: 30_000 }).toBe('run ended');
+  // The capture before the end logs only what changed since the one at start, which may be nothing.
+  expect(folded(sentStory()).filter((line) => line !== 'observed')).toEqual([
+    'run accepted',
+    'operation no.such-formula:x failed',
+    'run ended',
+  ]);
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+}, 60_000);
+
+test('a paired serve ends at its start the runs its log held, after the capture at start', async () => {
+  pairWithFakeHub();
+  const paths = agentStatePaths(state);
+  const log = openLocalLog({ now: new Date().toISOString(), paths, platform: process.platform });
+  const run = newRunIdentity();
+  const at = '2026-12-01T00:00:00.000Z';
+  log.append({
+    kind: 'run',
+    occurredAt: at,
+    payload: { event: 'accepted', operations: ['a:1', 'b:1'], run },
+  });
+  log.append({
+    kind: 'operation',
+    occurredAt: at,
+    payload: { operation: 'a:1', run, status: 'working' },
+  });
+  log.close();
+
+  const { mock, running } = await startServe();
+  await expect.poll(() => sentStory().at(-1), { timeout: 30_000 }).toBe('run ended');
+  expect(folded(sentStory())).toEqual([
+    'run accepted',
+    'operation a:1 working',
+    'operation a:1 failed',
+    'operation b:1 skipped',
+    'observed',
+    'run ended',
+  ]);
+  const settled = [3, 4].map(
+    (sequence) =>
+      hub.received
+        .flatMap(({ report }) => report.entries)
+        .find((entry) => entry.sequence === sequence)?.payload,
+  );
+  expect(settled).toEqual([
+    { detail: interruptedDetail, interrupted: true, operation: 'a:1', run, status: 'failed' },
+    { detail: stoppedAtStartDetail, operation: 'b:1', run, status: 'skipped' },
+  ]);
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+}, 60_000);

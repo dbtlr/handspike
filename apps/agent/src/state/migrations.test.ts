@@ -99,8 +99,8 @@ test('the identity refuses an update and a delete', () => {
 });
 
 test('entries take the sequences from 1 in order', () => {
-  run(insertEntry, 1, at, 'k', '{}');
-  run(insertEntry, 2, at, 'k', '[]');
+  run(insertEntry, 1, at, 'observed', '{}');
+  run(insertEntry, 2, at, 'observed', '[]');
   expect(database.query('SELECT sequence FROM log_entry ORDER BY sequence').all()).toEqual([
     { sequence: 1 },
     { sequence: 2 },
@@ -108,30 +108,34 @@ test('entries take the sequences from 1 in order', () => {
 });
 
 test.each([
-  ['a first entry above 1', [2, at, 'k', '{}']],
-  ['a first entry at 0', [0, at, 'k', '{}']],
-  ['a negative first entry', [-1, at, 'k', '{}']],
+  ['a first entry above 1', [2, at, 'observed', '{}']],
+  ['a first entry at 0', [0, at, 'observed', '{}']],
+  ['a negative first entry', [-1, at, 'observed', '{}']],
 ])('the log refuses %s', (_name, values) => {
   expect(() => run(insertEntry, ...values)).toThrow('the state-shift log is append-only');
 });
 
 test.each([
-  ['a sequence that skips', insertEntry, [5, at, 'k', '{}']],
-  ['a held sequence', insertEntry, [1, at, 'k', '{}']],
+  ['a sequence that skips', insertEntry, [5, at, 'observed', '{}']],
+  ['a held sequence', insertEntry, [1, at, 'observed', '{}']],
   [
     'INSERT OR REPLACE on a held sequence',
     insertEntry.replace('INSERT', 'INSERT OR REPLACE'),
-    [1, at, 'k', '[]'],
+    [1, at, 'observed', '[]'],
   ],
   [
     'INSERT OR IGNORE on a held sequence',
     insertEntry.replace('INSERT', 'INSERT OR IGNORE'),
-    [1, at, 'k', '[]'],
+    [1, at, 'observed', '[]'],
   ],
-  ['REPLACE on a held sequence', insertEntry.replace('INSERT', 'REPLACE'), [2, at, 'k', '[]']],
+  [
+    'REPLACE on a held sequence',
+    insertEntry.replace('INSERT', 'REPLACE'),
+    [2, at, 'observed', '[]'],
+  ],
 ] as const)('after two entries the log refuses %s', (_name, sql, values) => {
-  run(insertEntry, 1, at, 'k', '{}');
-  run(insertEntry, 2, at, 'k', '{}');
+  run(insertEntry, 1, at, 'observed', '{}');
+  run(insertEntry, 2, at, 'observed', '{}');
   expect(() => run(sql, ...values)).toThrow('the state-shift log is append-only');
   expect(database.query('SELECT sequence, payload FROM log_entry ORDER BY sequence').all()).toEqual(
     [
@@ -146,7 +150,7 @@ test('an entry with no sequence is refused, since SQLite hands none out', () => 
     run(
       'INSERT INTO log_entry (occurred_at, kind, payload, digest) VALUES (?, ?, ?, ?)',
       at,
-      'k',
+      'observed',
       '{}',
       digest,
     ),
@@ -160,18 +164,42 @@ test('the log has no sqlite_sequence to reset', () => {
 test.each([
   ['a NULL kind', [1, at, null, '{}']],
   ['an empty kind', [1, at, '', '{}']],
-  ['a NULL payload', [1, at, 'k', null]],
-  ['a payload that is not JSON', [1, at, 'k', '{']],
-  ['a NULL time', [1, null, 'k', '{}']],
-  ['a time not in toISOString form', [1, '2026-11-30T00:00:00Z', 'k', '{}']],
-  ['an impossible date', [1, '2026-02-31T00:00:00.000Z', 'k', '{}']],
-  ['a sequence past the safe integers', [9_007_199_254_740_992, at, 'k', '{}']],
+  ['a NULL payload', [1, at, 'observed', null]],
+  ['a payload that is not JSON', [1, at, 'observed', '{']],
+  ['a NULL time', [1, null, 'observed', '{}']],
+  ['a time not in toISOString form', [1, '2026-11-30T00:00:00Z', 'observed', '{}']],
+  ['an impossible date', [1, '2026-02-31T00:00:00.000Z', 'observed', '{}']],
+  ['a sequence past the safe integers', [9_007_199_254_740_992, at, 'observed', '{}']],
 ])('an entry with %s is refused', (_name, values) => {
   expect(() => run(insertEntry, ...values)).toThrow();
 });
 
+test.each(['observed', 'run', 'operation'])('the log takes an entry of the kind %s', (kind) => {
+  run(insertEntry, 1, at, kind, '{}');
+  expect(database.query('SELECT kind FROM log_entry').all()).toEqual([{ kind }]);
+});
+
+test.each(['restored', 'Observed', 'observed ', 'k'])(
+  'the log refuses an entry of the kind %j, which this version does not know',
+  (kind) => {
+    expect(() => run(insertEntry, 1, at, kind, '{}')).toThrow(
+      'the state-shift log takes only the entry kinds its version knows',
+    );
+    expect(database.query('SELECT count(*) AS rows FROM log_entry').get()).toEqual({ rows: 0 });
+  },
+);
+
+test('a run’s entries are found by the index on the run their payload names', () => {
+  const plan = database
+    .query<{ detail: string }, []>(
+      "EXPLAIN QUERY PLAN SELECT sequence FROM log_entry WHERE kind IN ('run', 'operation') AND json_extract(payload, '$.run') = 'r' ORDER BY sequence",
+    )
+    .all();
+  expect(plan.map((step) => step.detail).join('\n')).toContain('log_entry_by_run');
+});
+
 test('entries refuse an update and a delete', () => {
-  run(insertEntry, 1, at, 'k', '{}');
+  run(insertEntry, 1, at, 'observed', '{}');
   expect(() => run("UPDATE log_entry SET kind = 'x'")).toThrow(
     'the state-shift log is append-only',
   );
@@ -187,20 +215,24 @@ const insertBare =
   'INSERT INTO log_entry (sequence, occurred_at, kind, payload) VALUES (?, ?, ?, ?)';
 
 test.each([
-  ['no digest', insertBare, [1, at, 'k', '{}']],
+  ['no digest', insertBare, [1, at, 'observed', '{}']],
   [
     'an upper-case digest',
     'INSERT INTO log_entry VALUES (?, ?, ?, ?, ?)',
-    [1, at, 'k', '{}', 'A'.repeat(64)],
+    [1, at, 'observed', '{}', 'A'.repeat(64)],
   ],
-  ['a short digest', 'INSERT INTO log_entry VALUES (?, ?, ?, ?, ?)', [1, at, 'k', '{}', 'ab']],
+  [
+    'a short digest',
+    'INSERT INTO log_entry VALUES (?, ?, ?, ?, ?)',
+    [1, at, 'observed', '{}', 'ab'],
+  ],
 ] as const)('an entry with %s is refused', (_name, sql, values) => {
   expect(() => run(sql, ...values)).toThrow();
   expect(database.query('SELECT count(*) AS rows FROM log_entry').get()).toEqual({ rows: 0 });
 });
 
 test('an entry with a digest cannot have it changed or cleared', () => {
-  run(insertEntry, 1, at, 'k', '{}');
+  run(insertEntry, 1, at, 'observed', '{}');
   expect(() => run(`UPDATE log_entry SET digest = '${'b'.repeat(64)}'`)).toThrow(
     'the state-shift log is append-only',
   );
@@ -217,7 +249,7 @@ function logBeforeDigests(): Database {
     .query(insertIdentity)
     .run(1, identity, at, 'moved-aside-unreadable', 'moved', null, 'SQLITE_CORRUPT');
   for (const sequence of [1, 2]) {
-    old.query(insertBare).run(sequence, at, 'k', '{}');
+    old.query(insertBare).run(sequence, at, 'observed', '{}');
   }
   for (const migration of migrations.slice(1)) {
     old.run(migration.sql);

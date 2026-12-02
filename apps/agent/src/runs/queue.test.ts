@@ -1,0 +1,523 @@
+import { newInstanceIdentity, newRunIdentity } from '@handspike/api/identity.js';
+import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { reportSchema } from '@handspike/api/report.js';
+import type { Report, ReportEntry } from '@handspike/api/report.js';
+import { maxHeldRuns } from '@handspike/api/run.js';
+import type { RunOperation } from '@handspike/api/run.js';
+import { createLocalExecutor } from '@handspike/engine/executor/local.js';
+import type { Formula } from '@handspike/engine/formula/formula.js';
+import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { z } from 'zod';
+
+import { startCheckIns } from '../report/check-in.js';
+import type { CheckInLoop, Timers } from '../report/check-in.js';
+import type { ReportOutcome } from '../report/hub-client.js';
+import type { AgentStatePaths } from '../state/folder.js';
+import { moveAsideForConflict, openLocalLog } from '../state/log.js';
+import type { LocalLog, LogEntry } from '../state/log.js';
+import { makeScratchState } from '../state/scratch-state.js';
+import { engineOperation, startRunQueue } from './queue.js';
+import type { RunQueue } from './queue.js';
+
+const platform = process.platform;
+const instance = newInstanceIdentity();
+
+let removeScratch = (): void => {};
+let paths: AgentStatePaths;
+let controller: AbortController;
+let loop: CheckInLoop | undefined;
+let queue: RunQueue | undefined;
+
+beforeEach(() => {
+  ({ paths, remove: removeScratch } = makeScratchState(process.getuid?.() ?? 0, platform));
+  controller = new AbortController();
+});
+
+afterEach(async () => {
+  controller.abort();
+  await queue?.idle();
+  await loop?.idle();
+  loop?.log().close();
+  loop = undefined;
+  queue = undefined;
+  removeScratch();
+});
+
+// Timers that only fire by hand; the tests here never fire them, so no check-in is scheduled in.
+const stillTimers: Timers = { set: () => () => {} };
+
+// A Hub that keeps what it is sent, as ADR-0043 says, unless it is offline or a test scripts the
+// next answers.
+function fakeHub() {
+  const held = new Map<string, ReportEntry[]>();
+  const scripted: ReportOutcome[] = [];
+  const hub = {
+    held,
+    // The last sequence the Hub holds of the log `identity`.
+    last: (identity: string): number => held.get(identity)?.at(-1)?.sequence ?? 0,
+    offline: false,
+    scripted,
+    send: async (report: Report): Promise<ReportOutcome> => {
+      reportSchema.parse(report);
+      const next = scripted.shift();
+      if (next !== undefined) {
+        return next;
+      }
+      if (hub.offline) {
+        return { kind: 'no-answer', reason: 'the Agent could not reach the Hub' };
+      }
+      const kept = held.get(report.log.identity) ?? [];
+      held.set(report.log.identity, kept);
+      for (const entry of report.entries) {
+        if (entry.sequence === kept.length + 1) {
+          kept.push(entry);
+        }
+      }
+      const last = kept.at(-1);
+      return last === undefined
+        ? { kind: 'recorded' }
+        : { kind: 'recorded', last: { digest: last.digest, sequence: last.sequence } };
+    },
+  };
+  return hub;
+}
+
+// A formula whose operations each name a step. A step applies once and then holds; a step named
+// `fail-…` fails its apply; a step whose name `holding` holds waits there until released.
+function stepFormula(hub: ReturnType<typeof fakeHub>) {
+  const done = new Set<string>();
+  const applied: string[] = [];
+  // What the Hub held of the log when each step was probed, by step.
+  const heldAtProbe = new Map<string, number>();
+  const holding = new Map<string, PromiseWithResolvers<void>>();
+  const formula: Formula<{ name: string }, boolean> = {
+    apply: async (_context, { name }) => {
+      applied.push(name);
+      await holding.get(name)?.promise;
+      if (name.startsWith('fail-')) {
+        return { detail: `${name} failed on purpose`, ok: false };
+      }
+      done.add(name);
+      return { detail: `applied ${name}`, ok: true };
+    },
+    check: (_inputs, found) => found,
+    describe: ({ name }) => `step ${name}`,
+    inputs: z.strictObject({ name: z.string() }),
+    name: 'test.step',
+    privilege: 'user',
+    probe: async (_context, { name }) => {
+      heldAtProbe.set(name, loop === undefined ? 0 : hub.last(loop.log().identity.identity));
+      return { found: done.has(name), known: true };
+    },
+    subject: ({ name }) => name,
+    version: 1,
+  };
+  const hold = (name: string): (() => void) => {
+    const gate = Promise.withResolvers<void>();
+    holding.set(name, gate);
+    return () => gate.resolve();
+  };
+  return { applied, formula, heldAtProbe, hold };
+}
+
+const step = (
+  name: string,
+  { attended = false, requires = [] as string[] } = {},
+): RunOperation => ({
+  attended,
+  barrier: false,
+  formula: 'test.step',
+  formulaVersion: 1,
+  id: `test.step:${name}`,
+  inputs: { name },
+  requires: requires.map((each) => `test.step:${each}`),
+});
+
+function start({ endAtStart = [] as RunIdentity[], log = undefined as LocalLog | undefined } = {}) {
+  const hub = fakeHub();
+  const steps = stepFormula(hub);
+  const warnings: string[] = [];
+  let captures = 0;
+  let time = Date.parse('2026-12-01T00:00:00.000Z');
+  const clock = () => {
+    time += 1000;
+    return new Date(time);
+  };
+  loop = startCheckIns({
+    // Each capture finds something new, so each logs one `observed` entry.
+    capture: async () => {
+      captures += 1;
+      return [{ data: { capture: captures }, provider: 'probe', status: 'captured', summary: '' }];
+    },
+    clock,
+    completedAttempts: () => [],
+    facts: { formulas: [], instance, versions: { agent: '0.4.0' } },
+    intervalSeconds: 300,
+    log: log ?? openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
+    moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),
+    random: () => 0.5,
+    send: hub.send,
+    signal: controller.signal,
+    timers: stillTimers,
+    warn: (message) => warnings.push(message),
+  });
+  queue = startRunQueue({
+    backupDir: () => `${paths.folder}/backups`,
+    clock,
+    endAtStart,
+    executor: createLocalExecutor(paths.folder, async () => undefined),
+    formulas: new Map([['test.step', steps.formula as Formula]]),
+    loop,
+    signal: controller.signal,
+    warn: (message) => warnings.push(message),
+  });
+  return { hub, loop, queue, steps, warnings };
+}
+
+const currentLog = (running: CheckInLoop): LogIdentity => running.log().identity.identity;
+
+const push = (running: CheckInLoop, runs: RunQueue, run: RunIdentity, operations: RunOperation[]) =>
+  runs.push({ log: currentLog(running), operations, run });
+
+// The entries of the open log, each as `<kind> <what>`: the event of a run entry, the operation and
+// status of an operation entry.
+function story(log: LocalLog, run?: RunIdentity): string[] {
+  return log.readSince(0, 1000).flatMap((entry) => {
+    const payload = entry.payload as Record<string, unknown>;
+    if (run !== undefined && entry.kind !== 'observed' && payload.run !== run) {
+      return [];
+    }
+    if (entry.kind === 'run') {
+      return [`run ${String(payload.event)}`];
+    }
+    if (entry.kind === 'operation') {
+      return [`${String(payload.operation)} ${String(payload.status)}`];
+    }
+    return run === undefined ? ['observed'] : [];
+  });
+}
+
+const ended = (log: LocalLog, run: RunIdentity): LogEntry | undefined =>
+  log.runEntries(run).find((entry) => (entry.payload as { event?: unknown }).event === 'ended');
+
+test('a push is accepted by logging it, and the answer names that entry', async () => {
+  const { loop: running, queue: runs } = start();
+  await running.idle();
+  const run = newRunIdentity();
+  const answer = push(running, runs, run, [step('a'), step('b')]);
+  const [accepted] = running.log().runEntries(run);
+  expect(accepted?.payload).toEqual({
+    event: 'accepted',
+    operations: ['test.step:a', 'test.step:b'],
+    run,
+  });
+  expect(answer).toEqual({
+    body: {
+      entry: { digest: accepted?.digest, log: currentLog(running), sequence: accepted?.sequence },
+      outcome: 'accepted',
+      run,
+    },
+    status: 202,
+  });
+});
+
+test('a push of a run already accepted answers the same entry, and the run is carried out once', async () => {
+  const { loop: running, queue: runs, steps } = start();
+  const run = newRunIdentity();
+  const first = push(running, runs, run, [step('a')]);
+  const again = push(running, runs, run, [step('a'), step('other')]);
+  expect(again).toEqual(first);
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  expect(push(running, runs, run, [step('a')])).toEqual(first);
+  await runs.idle();
+  expect(steps.applied).toEqual(['a']);
+  expect(story(running.log(), run).filter((line) => line === 'run accepted')).toHaveLength(1);
+});
+
+test('a push is answered in the fixed order: log_changed, accepted, withdrawn, too_many_runs', async () => {
+  const { hub, loop: running, queue: runs } = start();
+  hub.offline = true;
+  const runs8 = Array.from({ length: maxHeldRuns }, () => newRunIdentity());
+  const answers = runs8.map((run) => push(running, runs, run, [step(run)]));
+  expect(answers.every((answer) => answer.status === 202)).toBe(true);
+  expect(runs.held()).toBe(maxHeldRuns);
+
+  // Another run is refused while eight are held, and nothing of it is logged.
+  const ninth = newRunIdentity();
+  const before = running.log().lastSequence();
+  expect(push(running, runs, ninth, [step('ninth')])).toEqual({
+    body: { code: 'too_many_runs' },
+    status: 503,
+  });
+  expect(running.log().lastSequence()).toBe(before);
+
+  // A run already accepted is answered with its acceptance, not refused for the eight held.
+  expect(push(running, runs, runs8[0]!, [step('x')])).toEqual(answers[0]);
+
+  // A run withdrawn is refused as withdrawn, not for the eight held.
+  expect(runs.withdraw({ log: currentLog(running), run: ninth }).body).toMatchObject({
+    outcome: 'withdrawn',
+  });
+  expect(push(running, runs, ninth, [step('ninth')])).toEqual({
+    body: { code: 'withdrawn' },
+    status: 409,
+  });
+
+  // A push naming another log is refused first, whatever the log holds of the run.
+  const other = crypto.randomUUID() as LogIdentity;
+  for (const run of [runs8[0]!, ninth, newRunIdentity()]) {
+    expect(runs.push({ log: other, operations: [step('y')], run })).toEqual({
+      body: { code: 'log_changed' },
+      status: 409,
+    });
+  }
+  expect(runs.held()).toBe(maxHeldRuns);
+});
+
+test('a withdrawal before acceptance logs withdrawn, and a later push of that run is refused', async () => {
+  const { loop: running, queue: runs, steps } = start();
+  await running.idle();
+  const run = newRunIdentity();
+  const answer = runs.withdraw({ log: currentLog(running), run });
+  const [withdrawn] = running.log().runEntries(run);
+  expect(withdrawn?.payload).toEqual({ event: 'withdrawn', run });
+  expect(answer).toEqual({
+    body: {
+      entry: { digest: withdrawn?.digest, log: currentLog(running), sequence: withdrawn?.sequence },
+      outcome: 'withdrawn',
+      run,
+    },
+    status: 200,
+  });
+  expect(push(running, runs, run, [step('a')])).toEqual({
+    body: { code: 'withdrawn' },
+    status: 409,
+  });
+  await runs.idle();
+  expect(steps.applied).toEqual([]);
+  expect(story(running.log(), run)).toEqual(['run withdrawn']);
+});
+
+test('a withdrawal after acceptance answers the acceptance and logs nothing', async () => {
+  const { loop: running, queue: runs } = start();
+  const run = newRunIdentity();
+  const accepted = push(running, runs, run, [step('a')]);
+  const length = running.log().runEntries(run).length;
+  expect(runs.withdraw({ log: currentLog(running), run })).toEqual({
+    body: accepted.body,
+    status: 200,
+  });
+  expect(running.log().runEntries(run)).toHaveLength(length);
+});
+
+test('a withdrawal naming another log is refused as log_changed and logs nothing', async () => {
+  const { loop: running, queue: runs } = start();
+  const before = running.log().lastSequence();
+  expect(runs.withdraw({ log: crypto.randomUUID() as LogIdentity, run: newRunIdentity() })).toEqual(
+    { body: { code: 'log_changed' }, status: 409 },
+  );
+  expect(running.log().lastSequence()).toBe(before);
+});
+
+test('an operation starts only once the Hub holds its working entry', async () => {
+  const { hub, loop: running, queue: runs, steps } = start();
+  hub.offline = true;
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a')]);
+  await expect
+    .poll(() => story(running.log(), run))
+    .toEqual(['run accepted', 'test.step:a working']);
+  await running.idle();
+  // The Hub cannot be reached, so the operation waits and nothing of it is carried out.
+  expect(steps.applied).toEqual([]);
+  expect(steps.heldAtProbe.size).toBe(0);
+
+  hub.offline = false;
+  running.reportNow();
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  const working = running
+    .log()
+    .runEntries(run)
+    .find((entry) => (entry.payload as { status?: unknown }).status === 'working');
+  expect(steps.heldAtProbe.get('a')).toBeGreaterThanOrEqual(working?.sequence ?? Infinity);
+  expect(steps.applied).toEqual(['a']);
+});
+
+test('each status is logged as it lands, and the run ends after a capture that follows its last one', async () => {
+  const { hub, loop: running, queue: runs } = start();
+  await running.idle();
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a'), step('fail-b'), step('c', { requires: ['fail-b'] })]);
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  await runs.idle();
+  await running.idle();
+  const lines = story(running.log());
+  const tail = lines.slice(lines.indexOf('run accepted'));
+  expect(tail).toEqual([
+    'run accepted',
+    'test.step:a working',
+    'test.step:a completed',
+    'test.step:fail-b working',
+    'test.step:fail-b failed',
+    'test.step:c skipped',
+    'observed',
+    'run ended',
+  ]);
+  const detail = (operation: string) =>
+    running
+      .log()
+      .runEntries(run)
+      .map((entry) => entry.payload as { operation?: string; detail?: string })
+      .findLast((payload) => payload.operation === operation)?.detail;
+  expect(detail('test.step:fail-b')).toContain('failed on purpose');
+  expect(detail('test.step:c')).toContain('test.step:fail-b');
+  // The Hub holds everything, the run's end included.
+  expect(hub.last(currentLog(running))).toBe(running.log().lastSequence());
+});
+
+test('a failed attended operation stops the run, so the pushed flag reaches the runner', async () => {
+  const { loop: running, queue: runs } = start();
+  const run = newRunIdentity();
+  push(running, runs, run, [step('fail-a', { attended: true }), step('b')]);
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  expect(story(running.log(), run)).toEqual([
+    'run accepted',
+    'test.step:fail-a working',
+    'test.step:fail-a failed',
+    'test.step:b skipped',
+    'run ended',
+  ]);
+});
+
+test('engineOperation carries every field of a pushed operation', () => {
+  expect(
+    engineOperation({ ...step('a', { requires: ['b'] }), attended: true, barrier: true }),
+  ).toEqual({
+    attended: true,
+    barrier: true,
+    formula: 'test.step',
+    formulaVersion: 1,
+    id: 'test.step:a',
+    inputs: { name: 'a' },
+    requires: ['test.step:b'],
+  });
+});
+
+test('runs are worked one at a time, in the order they were accepted', async () => {
+  const { loop: running, queue: runs, steps } = start();
+  const first = newRunIdentity();
+  const second = newRunIdentity();
+  const third = newRunIdentity();
+  push(running, runs, first, [step('a1'), step('a2')]);
+  push(running, runs, second, [step('b1')]);
+  push(running, runs, third, [step('c1')]);
+  await expect.poll(() => ended(running.log(), third)).toBeDefined();
+  expect(steps.applied).toEqual(['a1', 'a2', 'b1', 'c1']);
+  const lines = story(running.log()).filter((line) => !line.startsWith('run accepted'));
+  // Each run ends before the next one's first operation starts.
+  expect(lines.filter((line) => line !== 'observed')).toEqual([
+    'test.step:a1 working',
+    'test.step:a1 completed',
+    'test.step:a2 working',
+    'test.step:a2 completed',
+    'run ended',
+    'test.step:b1 working',
+    'test.step:b1 completed',
+    'run ended',
+    'test.step:c1 working',
+    'test.step:c1 completed',
+    'run ended',
+  ]);
+  expect(runs.held()).toBe(0);
+});
+
+test('a move aside lets the working operation finish, drops every run, and logs nothing of them in the new log', async () => {
+  const { hub, loop: running, queue: runs, steps } = start();
+  const release = steps.hold('slow');
+  const first = newRunIdentity();
+  const second = newRunIdentity();
+  push(running, runs, first, [step('slow'), step('after', { requires: ['slow'] })]);
+  push(running, runs, second, [step('other')]);
+  await expect.poll(() => steps.applied).toEqual(['slow']);
+  const old = currentLog(running);
+
+  hub.scripted.push({ kind: 'conflict' });
+  running.reportNow();
+  await expect.poll(() => currentLog(running)).not.toBe(old);
+  expect(runs.held()).toBe(0);
+
+  release();
+  await runs.idle();
+  await running.idle();
+  expect(steps.applied).toEqual(['slow']);
+  expect(story(running.log())).toEqual(['observed']);
+  // A push naming the old log is refused; one naming the new log is accepted.
+  expect(runs.push({ log: old, operations: [step('d')], run: newRunIdentity() }).status).toBe(409);
+  expect(push(running, runs, newRunIdentity(), [step('d')]).status).toBe(202);
+});
+
+test('a move aside rejects a wait at the gate, so the operation waiting there never starts', async () => {
+  const { hub, loop: running, queue: runs, steps } = start();
+  hub.offline = true;
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a'), step('b')]);
+  await expect
+    .poll(() => story(running.log(), run))
+    .toEqual(['run accepted', 'test.step:a working']);
+  await running.idle();
+
+  hub.offline = false;
+  hub.scripted.push({ kind: 'conflict' });
+  running.reportNow();
+  await runs.idle();
+  await running.idle();
+  expect(steps.applied).toEqual([]);
+  expect(steps.heldAtProbe.size).toBe(0);
+  expect(story(running.log())).toEqual(['observed']);
+  expect(runs.held()).toBe(0);
+});
+
+test('a stop lets the working operation finish and logs it, starts nothing more, and ends no run', async () => {
+  const { loop: running, queue: runs, steps } = start();
+  const release = steps.hold('slow');
+  const run = newRunIdentity();
+  const queued = newRunIdentity();
+  push(running, runs, run, [step('slow'), step('next')]);
+  push(running, runs, queued, [step('later')]);
+  await expect.poll(() => steps.applied).toEqual(['slow']);
+  controller.abort();
+  release();
+  await runs.idle();
+  expect(steps.applied).toEqual(['slow']);
+  expect(story(running.log(), run)).toEqual([
+    'run accepted',
+    'test.step:slow working',
+    'test.step:slow completed',
+  ]);
+  expect(story(running.log(), queued)).toEqual(['run accepted']);
+});
+
+test('runs held at start end once the capture of the check-in at start has logged, before any pushed run', async () => {
+  const log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const held = newRunIdentity();
+  log.append({
+    kind: 'run',
+    occurredAt: '2026-12-01T00:00:00.000Z',
+    payload: { event: 'accepted', operations: ['test.step:a'], run: held },
+  });
+  const { loop: running, queue: runs } = start({ endAtStart: [held], log });
+  const pushed = newRunIdentity();
+  push(running, runs, pushed, [step('b')]);
+  await expect.poll(() => ended(running.log(), pushed)).toBeDefined();
+  expect(story(running.log())).toEqual([
+    'run accepted',
+    'run accepted',
+    'observed',
+    'run ended',
+    'test.step:b working',
+    'test.step:b completed',
+    'observed',
+    'run ended',
+  ]);
+  expect(ended(running.log(), held)?.sequence).toBe(4);
+});
