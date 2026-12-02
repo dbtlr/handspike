@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vite-plus/test';
 
 import { SshSettingError } from './errors.js';
-import { canonicalIdentity } from './options.js';
+import { canonicalIdentity, sshPathValue } from './options.js';
 
 describe('a machine identity', () => {
   test('is a DNS name in lower case, as OpenSSH names it in a known-hosts line', () => {
@@ -69,4 +69,20 @@ describe('a machine identity', () => {
   ])('refuses %j', (identity) => {
     expect(() => canonicalIdentity(identity)).toThrow(SshSettingError);
   });
+});
+
+describe('a path given to ssh', () => {
+  test('is quoted, with each % doubled', () => {
+    expect(sshPathValue('/hub/state/known_hosts')).toBe('"/hub/state/known_hosts"');
+    expect(sshPathValue('/hub/50%/key')).toBe('"/hub/50%%/key"');
+  });
+
+  // `$` and `{` apart, so the test does not read as a template string written by mistake.
+  const expanded = ['/hub/$', '{USER}/known_hosts'].join('');
+  test.each([expanded, 'hub/known_hosts', '/hub/"key"', '/hub/key\n'])(
+    'refuses %j, which ssh would read as another file or cannot take',
+    (path) => {
+      expect(() => sshPathValue(path)).toThrow(SshSettingError);
+    },
+  );
 });

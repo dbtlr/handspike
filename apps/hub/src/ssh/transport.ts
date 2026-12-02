@@ -141,6 +141,25 @@ async function fileSha256(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
+/** Why the install script ran as root failed, from what it printed. */
+function installFailure(
+  identity: string,
+  folder: string,
+  installed: { stdout: string; stderr: string },
+): string {
+  switch (installed.stdout.trim()) {
+    case 'mismatch': {
+      return `The Hub did not install its build on ${identity}: the uploaded file was not its build when root copied it, so nothing was installed.`;
+    }
+    case 'unsafe': {
+      return `The Hub did not install its build on ${identity}: ${folder} or a folder above it is a symbolic link, or is not root's alone (${lastLine(installed.stderr)}).`;
+    }
+    default: {
+      return `The Hub could not install its build on ${identity}: ${lastLine(installed.stderr)}`;
+    }
+  }
+}
+
 /** The last line `ssh` wrote to its error stream, which never holds a password. */
 function lastLine(text: string): string {
   return (
@@ -626,12 +645,12 @@ class Transport {
         layout.name,
         String(layout.owner.uid),
         String(layout.owner.gid),
+        want,
+        ...hashProgram(system),
       ]);
       if (installed.code !== 0) {
         throw new SshConnectionError(
-          installed.stdout.trim() === 'unsafe'
-            ? `The Hub did not install its build on ${machine.identity}: ${layout.folder(system)} or a folder above it is a symbolic link, or is not root's alone (${lastLine(installed.stderr)}).`
-            : `The Hub could not install its build on ${machine.identity}: ${lastLine(installed.stderr)}`,
+          installFailure(machine.identity, layout.folder(system), installed),
         );
       }
     } finally {

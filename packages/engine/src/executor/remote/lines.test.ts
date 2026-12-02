@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { linesOf, UnfinishedLineError, UnreadableLineError } from './lines.js';
+import { linesOf, LongLineError, UnfinishedLineError, UnreadableLineError } from './lines.js';
 
 async function* chunks(...parts: (string | number[])[]): AsyncGenerator<Uint8Array> {
   for (const part of parts) {
@@ -45,5 +45,13 @@ describe('the lines of a stream', () => {
     );
     expect(error).toBeInstanceOf(UnreadableLineError);
     expect(String(error)).not.toContain('secret');
+  });
+
+  test('a line longer than the limit throws before it is put together', async () => {
+    const error = await collect(linesOf(chunks('short\n', 'x'.repeat(6), 'y'.repeat(6)), 10)).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(LongLineError);
+    expect(await collect(linesOf(chunks('0123456789\n'), 10))).toEqual(['0123456789']);
   });
 });

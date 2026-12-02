@@ -17,13 +17,15 @@ export type TargetProbe = {
 
 /**
  * The probe, a POSIX `sh` script that prints four lines: the system, the machine, `musl` or
- * `other`, and `avx2` or `none`. It reads the C library from the dynamic loader's name and `ldd`,
+ * `other`, and `avx2` or `none`. It reads the C library from `ldd`, and from the musl loader only when `ldd` names neither,
  * and the CPU's features from `/proc/cpuinfo` on Linux and `sysctl` on macOS.
  */
 export const targetProbeScript = [
   'uname -s',
   'uname -m',
-  'if ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl; then echo musl; else echo other; fi',
+  // `ldd` names the C library the system runs on; a musl loader alone may sit beside glibc, as
+  // Debian's musl package installs one, so it decides only when `ldd` names neither.
+  'l=$(ldd --version 2>&1); case $l in *musl*) echo musl ;; *GLIBC*|*glibc*|*"GNU libc"*) echo other ;; *) if ls /lib/ld-musl-* >/dev/null 2>&1; then echo musl; else echo other; fi ;; esac',
   'if grep -qw avx2 /proc/cpuinfo 2>/dev/null || sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -qw AVX2; then echo avx2; else echo none; fi',
 ].join('\n');
 

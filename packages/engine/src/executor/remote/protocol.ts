@@ -101,6 +101,8 @@ const fileInfoSchema = z.object({
  */
 export const valueSchemas = {
   run: z.object({ code: z.number().int(), stdout: z.string(), stderr: z.string() }).nullable(),
+  // One line holds at most `lineLimit` bytes (lines.ts), so a file read or written in one call is
+  // at most about 190 MiB.
   readFile: z.object({ base64: z.base64() }).nullable(),
   stat: fileInfoSchema.nullable(),
   list: z.array(z.string()).nullable(),

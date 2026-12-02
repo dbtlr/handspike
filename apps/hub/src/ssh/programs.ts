@@ -124,18 +124,27 @@ export const uploadName = 'upload';
 
 /**
  * Installs the uploaded build as root. Arguments: the uploaded file, the folder, the file name, the
- * owner's user ID, the owner's group ID. Checks the folder and every folder above it, from `/`
- * down, making only the missing ones, before it installs the copy with mode 0755 beside the old
- * one, under a name of its own run, and renames it into place. Changes no folder that exists.
- * Prints `unsafe` and exits 3 when a folder is a symbolic link or not root's alone.
+ * owner's user ID, the owner's group ID, the build's SHA-256, then the words of the hash program,
+ * which reads a file on its input. Checks the folder and every folder above it, from `/` down,
+ * making only the missing ones. Then it copies the upload, with mode 0700, beside the old copy
+ * under a name of its own run, and checks that copy's SHA-256: only a copy of the build gets mode
+ * 0755 and is renamed into place. The login account owns the upload and could swap it for a link
+ * to a file only root may read, which `install` would follow; such a copy is removed unread by
+ * anyone else. Changes no folder that exists. Prints `unsafe` and exits 3 when a folder is a
+ * symbolic link or not root's alone, and `mismatch` and exits 4 when the copy is not the build.
  */
 export const installScript = String.raw`set -f
-src=$1 d=$2 n=$3 owner=$4 group=$5
+src=$1 d=$2 n=$3 owner=$4 group=$5 want=$6
+shift 6
 ${safetyFunctions}
-umask 022
+umask 077
 if ! chain_safe "$d" make; then echo unsafe; exit 3; fi
-install -o "$owner" -g "$group" -m 0755 "$src" "$d/.$n.$$.new" || exit 1
-mv -f -- "$d/.$n.$$.new" "$d/$n"
+staged=$d/.$n.$$.new
+install -o "$owner" -g "$group" -m 0700 "$src" "$staged" || exit 1
+s=$("$@" < "$staged") || { rm -f -- "$staged"; exit 1; }
+set -- $s
+if [ "$1" != "$want" ]; then rm -f -- "$staged"; echo mismatch; exit 4; fi
+chmod 0755 "$staged" && mv -f -- "$staged" "$d/$n"
 `;
 
 /** The words of the program that prints the SHA-256 of its input, on each system. */

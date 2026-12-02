@@ -27,10 +27,12 @@ export const firstContactKnownHosts = 'first-contact_known_hosts';
  * path with a double quote, a backslash, or a control character is refused, as is a relative one.
  */
 export function sshPathValue(path: string): string {
+  // OpenSSH expands `${NAME}` in these paths even inside quotes, so the file it reads could differ
+  // from the one the Hub checked.
   // oxlint-disable-next-line no-control-regex -- the control characters are what it refuses.
-  if (!isAbsolute(path) || /["\\\u0000-\u001F\u007F]/u.test(path)) {
+  if (!isAbsolute(path) || /["\\\u0000-\u001F\u007F]/u.test(path) || path.includes('${')) {
     throw new SshSettingError(
-      `The path ${path} cannot be given to ssh: it must be absolute, with no double quote, backslash, or control character.`,
+      `The path ${path} cannot be given to ssh: it must be absolute, with no double quote, backslash, control character, or \`\${\`.`,
     );
   }
   return `"${path.replaceAll('%', '%%')}"`;

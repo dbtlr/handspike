@@ -1,3 +1,7 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import { describe, expect, test } from 'vite-plus/test';
 
@@ -52,4 +56,28 @@ test('the probe runs on this machine and reads a target it builds', async () => 
   const probe = answer.kind === 'exited' ? parseTargetProbe(answer.stdout.text) : undefined;
   expect(probe).toBeDefined();
   expect(probe && buildTargetOf(probe)).toBeDefined();
+});
+
+describe('the C library line of the probe', () => {
+  const libcLine = targetProbeScript.split('\n')[2] ?? '';
+
+  async function libcWith(lddSays: string): Promise<string> {
+    const bin = makeScratchDirectory('target-ldd');
+    writeFileSync(join(bin, 'ldd'), `#!/bin/sh\nprintf '%s\\n' '${lddSays}' >&2\nexit 1\n`, {
+      mode: 0o755,
+    });
+    const answer = await processHandle().spawn('/bin/sh', ['-c', libcLine], {
+      cwd: '/',
+      env: { PATH: `${bin}:/usr/bin:/bin` },
+    }).exited;
+    return answer.kind === 'exited' ? answer.stdout.text.trim() : '';
+  }
+
+  test('is musl when ldd names musl', async () => {
+    expect(await libcWith('musl libc (x86_64)')).toBe('musl');
+  });
+
+  test('is glibc when ldd names glibc, whatever loaders are installed', async () => {
+    expect(await libcWith('ldd (Debian GLIBC 2.41-12) 2.41')).toBe('other');
+  });
 });

@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { Channel } from '@handspike/engine/executor/remote/channel.js';
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, describe, expect, test } from 'vite-plus/test';
 
 import type { SshLogin, SshMachine } from './connection.js';
@@ -15,7 +15,7 @@ import type { SshTransport } from './transport.js';
 
 // The SSH transport against each machine of the test rig (rig.ts), which must already run. It
 // builds the Agent for each machine's target once, installs it on the machine, and removes what it
-// installed when it ends. Run the rig test files one at a time (`--no-file-parallelism`): each
+// installed in a hook when its tests end. Run the rig test files one at a time (`--no-file-parallelism`): each
 // installs the same copy on the same machines, and each removes it when it ends.
 
 const builds = rigBuilds();
@@ -86,6 +86,36 @@ const stamper = [
 
 const installedFolder = systemLayout.folder('linux');
 const installed = `${installedFolder}/${systemLayout.name}`;
+
+/**
+ * Removes the installed copy, and the folder above it when it is empty, in one session that also
+ * checks it is gone: a later session start would install it again. It runs after the tests, where
+ * `makeScratchDirectory` cannot register a removal, so it makes and removes its own folder.
+ */
+async function removeInstalled(rig: RigMachine): Promise<void> {
+  mkdirSync(scratchRoot, { recursive: true });
+  const scratch = mkdtempSync(join(scratchRoot, 'ssh-rig-cleanup-'));
+  try {
+    const transport = await open(scratch, rig, machineOf(rig), loginOf(rig));
+    try {
+      const left = await run(transport, 'root', [
+        'sh',
+        '-c',
+        'rm -r -- "$1"; rmdir "$2" 2>/dev/null; ls -d "$1" 2>/dev/null; true',
+        'sh',
+        installedFolder,
+        '/usr/local/libexec',
+      ]);
+      if (left.length > 0) {
+        throw new Error(`The installed copy is still on ${rig.name}: ${left.join(' ')}`);
+      }
+    } finally {
+      await transport.close();
+    }
+  } finally {
+    rmSync(scratch, { force: true, recursive: true });
+  }
+}
 
 for (const kind of rigKinds) {
   const rig = rigMachine(kind);
@@ -192,26 +222,9 @@ for (const kind of rigKinds) {
       }
     }, 600_000);
 
-    test('removes what the tests installed', async () => {
-      const scratch = makeScratchDirectory('ssh-rig');
-      const transport = await open(scratch, machine(), machineOf(machine()), loginOf(machine()));
-      try {
-        // One session removes the copy and checks it is gone: a later session start would install
-        // it again. The folder above it, which a stock Debian and macOS lack, goes too when it is
-        // empty.
-        expect(
-          await run(transport, 'root', [
-            'sh',
-            '-c',
-            'rm -r -- "$1"; rmdir "$2" 2>/dev/null; ls -d "$1" 2>/dev/null; true',
-            'sh',
-            installedFolder,
-            '/usr/local/libexec',
-          ]),
-        ).toEqual([]);
-      } finally {
-        await transport.close();
-      }
+    // In a hook, so a run that selects only some tests still leaves the machine as it found it.
+    afterAll(async () => {
+      await removeInstalled(machine());
     }, 600_000);
   });
 }
