@@ -280,7 +280,7 @@ function adoptionSteps(
     'access.no-passwordless-sudo',
     declaration.account,
     'hub',
-    declaration.account,
+    'root',
     [login.operation],
     {
       barrier: true,
@@ -326,7 +326,7 @@ function adoptionSteps(
       meta: login,
     },
     {
-      executor: async () => logins.executor('hub', managed),
+      executor: async () => logins.executor('hub', 'root'),
       inputs: async () => ({ account: declaration.account }),
       meta: noSudo,
     },

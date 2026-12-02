@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { errorLines } from '../../executor/output.js';
 import type { Formula } from '../../formula/formula.js';
 import { accountName, mustRun } from './shared.js';
 
@@ -41,36 +42,54 @@ export const accessLogin: Formula<AccountInputs, LoginFound> = {
   }),
 };
 
-/** Whether `sudo -n -l` listed the account's rules without a password, and what it listed. */
-export type PasswordlessFound = { passwordless: boolean; listing?: string };
+/** Whether the account's sudo rights let it run a command without a password, and what sudo listed. */
+export type PasswordlessFound = { passwordless: boolean; listing: string };
+
+/** What `sudo -l` prints for an account that has no sudo rights at all. */
+const notAllowed = /\bis not allowed to run sudo\b/;
 
 /**
- * No sudo rule lets the account run a command without a password (ADR-0033), checked before the
- * Agent is installed for it, since even one narrow rule can give root. Carried out as the account.
- * With sudo's default `listpw=any`, `sudo -n -l` lists the rules without a password only when at
- * least one of them needs none; an account with no rules, or only rules that ask a password, makes
- * it fail, and so passes, as does a machine with no sudo.
+ * No sudo right lets the account run a command without a password (ADR-0033), checked before the
+ * Agent is installed for it, since even one narrow rule can give root. Carried out as root, which
+ * lists the account's rights with `sudo -l -U <account>` whatever the sudoers' `listpw` says: a
+ * rule tagged `NOPASSWD`, or matching Defaults that carry `!authenticate`, fails it. An account
+ * with no sudo rights passes; a listing sudo cannot give, or a machine with no sudo, is a shape it
+ * does not know.
  */
 export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound> = {
   name: 'access.no-passwordless-sudo',
   version: 1,
-  privilege: 'user',
+  privilege: 'sudo',
   inputs: accountInputs,
   subject: (inputs) => inputs.account,
   describe: (inputs) => `check that ${inputs.account} has no sudo rule without a password`,
-  async probe(ctx) {
-    const listed = await ctx.executor.run('sudo', ['-k', '-n', '-l']);
+  async probe(ctx, inputs) {
+    const listed = await ctx.executor.run('sudo', ['-l', '-U', inputs.account]);
+    if (listed !== undefined && notAllowed.test(`${listed.stdout}\n${listed.stderr}`)) {
+      return { known: true, found: { passwordless: false, listing: listed.stdout.trim() } };
+    }
+    if (listed?.code !== 0) {
+      return {
+        known: false,
+        reason: `sudo could not list ${inputs.account}'s rights`,
+        findings: {
+          account: inputs.account,
+          sudo: listed === undefined ? 'not installed' : errorLines(listed),
+        },
+      };
+    }
+    const listing = listed.stdout.trim();
     return {
       known: true,
-      found:
-        listed?.code === 0
-          ? { passwordless: true, listing: listed.stdout.trim() }
-          : { passwordless: false },
+      found: {
+        passwordless: /\bNOPASSWD\b/.test(listing) || /!authenticate\b/.test(listing),
+        listing,
+      },
     };
   },
   check: (_inputs, found) => !found.passwordless,
   apply: async (_ctx, inputs, found) => ({
     ok: false,
-    detail: `${inputs.account} has a sudo rule that runs without a password, which would give the Agent root; remove it, then adopt again. sudo -n -l listed: ${found.listing ?? ''}`,
+    detail: `${inputs.account} has a sudo rule that runs without a password, which would give the Agent root; remove it, then adopt again. sudo -l -U ${inputs.account} listed: ${found.listing}`,
   }),
 };

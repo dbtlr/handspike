@@ -128,10 +128,14 @@ async function onMachine(
   }
 }
 
+/** A sudoers file that lets the managed account run one command without a password. */
+const passwordlessRule = '/etc/sudoers.d/zz-handspike-test';
+
 /** Removes what adoption made on the machine, so the rig can be adopted again. */
 function cleanupScript(rig: RigMachine): string {
   const user = rig.user;
-  const common = `rm -f /home/${user}/.local/bin/handspike-agent /Users/${user}/.local/bin/handspike-agent
+  const common = `rm -f ${passwordlessRule}
+rm -f /home/${user}/.local/bin/handspike-agent /Users/${user}/.local/bin/handspike-agent
 rm -rf /home/${user}/.local/state/handspike-agent /Users/${user}/.local/state/handspike-agent
 rm -rf /home/${user}/.local/state/handspike /Users/${user}/.local/state/handspike`;
   return rig.kind === 'linux'
@@ -233,5 +237,29 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     // The Agent kept running: it still answers at the declared address.
     const health = await fetch(`http://${rig.address}:7421${healthPath}`);
     expect(health.status).toBe(200);
+  });
+
+  test('a NOPASSWD rule for one command stops adoption, even when sudo lists rules only with a password', async () => {
+    const written = await onMachine(
+      rig,
+      scratch,
+      'root',
+      `printf 'Defaults listpw=always\\n${rig.user} ALL=(root) NOPASSWD: /usr/bin/id\\n' > ${passwordlessRule} && chmod 440 ${passwordlessRule} && visudo -c -f ${passwordlessRule}`,
+    );
+    expect(written.code, written.stderr).toBe(0);
+    try {
+      const record = await adopt(
+        await contextOf(scratch, hub.database),
+        await declarationOf(rig, hub.origin),
+      );
+      const at = record.operations.findIndex((each) =>
+        each.operation.startsWith('access.no-passwordless-sudo:'),
+      );
+      expect(record.operations[at]?.status).toBe('failed');
+      expect(record.operations[at]?.detail).toContain('NOPASSWD');
+      expect(record.operations.slice(at + 1).every((each) => each.status === 'skipped')).toBe(true);
+    } finally {
+      await onMachine(rig, scratch, 'root', `rm -f ${passwordlessRule}`);
+    }
   });
 });

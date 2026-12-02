@@ -14,16 +14,11 @@ function runIn(programs: Record<string, ScriptedProgram>, op: ReturnType<typeof 
   return { executor, results: runWith(executor, [op], join(root, 'backups')) };
 }
 
-/** A scripted sudo: `-n` with `/bin/sh -c :` answers `run`, `-n -l` answers `list`. */
+/** A scripted sudo for `-k -n /bin/sh -c :`, which exits `run`. */
 const sudo =
-  (answers: { run?: number; list?: [number, string] }): ScriptedProgram =>
-  (args) => {
-    if (args.includes('-l')) {
-      const [code, out] = answers.list ?? [1, ''];
-      return code === 0 ? ok(out) : fails(code, 'sudo: a password is required');
-    }
-    return (answers.run ?? 1) === 0 ? ok() : fails(1, 'sudo: a password is required');
-  };
+  (answers: { run: number }): ScriptedProgram =>
+  () =>
+    answers.run === 0 ? ok() : fails(1, 'sudo: a password is required');
 
 test('access.login and access.no-passwordless-sudo are named for the account', () => {
   expect(operation(accessLogin, { account: 'handspike' }).id).toBe('access.login:handspike');
@@ -31,7 +26,7 @@ test('access.login and access.no-passwordless-sudo are named for the account', (
   const none = operation(accessNoPasswordlessSudo, { account: 'user' });
   expect(none.id).toBe('access.no-passwordless-sudo:user');
   expect([accessNoPasswordlessSudo.privilege, accessNoPasswordlessSudo.version]).toEqual([
-    'user',
+    'sudo',
     1,
   ]);
   expect(() => operation(accessLogin, { account: '1x' })).toThrow();
@@ -77,29 +72,57 @@ test('a login with no sudo installed fails, as one whose sudo asks for a passwor
   expect((await results)[0]?.status).toBe('failed');
 });
 
-test('an account with no sudo rules, or only rules that ask a password, passes', async () => {
-  const { executor, results } = runIn(
-    { sudo: sudo({ list: [1, ''] }) },
-    operation(accessNoPasswordlessSudo, { account: 'user' }),
+/** `sudo -l -U user` as root lists the user's matching Defaults, then its rules. */
+const listing = (defaults: string, rules: string[]): string =>
+  [
+    'Matching Defaults entries for user on node-a:',
+    `    ${defaults}`,
+    '',
+    'User user may run the following commands on node-a:',
+    ...rules.map((rule) => `    ${rule}`),
+    '',
+  ].join('\n');
+
+const listedAs = (answer: ReturnType<typeof ok>) =>
+  runIn({ sudo: () => answer }, operation(accessNoPasswordlessSudo, { account: 'user' }));
+
+test('root lists the account’s sudo rights; rules that all ask a password pass', async () => {
+  const { executor, results } = listedAs(
+    ok(listing('env_reset, listpw=always', ['(ALL : ALL) ALL', '(root) /usr/bin/apt'])),
   );
   expect((await results)[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
-  expect(executor.calls).toEqual([['sudo', '-k', '-n', '-l']]);
+  expect(executor.calls).toEqual([['sudo', '-l', '-U', 'user']]);
 });
 
-test('an account on a machine with no sudo passes', async () => {
-  const { results } = runIn({}, operation(accessNoPasswordlessSudo, { account: 'user' }));
+test('an account with no sudo rights passes', async () => {
+  const { results } = listedAs(ok('User user is not allowed to run sudo on node-a.\n'));
   expect((await results)[0]?.status).toBe('completed');
+  const failing = listedAs(fails(1, 'User user is not allowed to run sudo on node-a.'));
+  expect((await failing.results)[0]?.status).toBe('completed');
 });
 
-test('an account with a rule that runs without a password fails, naming why', async () => {
-  const listing = 'User user may run the following commands:\n    (root) NOPASSWD: /usr/bin/apt\n';
-  const { results } = runIn(
-    { sudo: sudo({ list: [0, listing] }) },
-    operation(accessNoPasswordlessSudo, { account: 'user' }),
+test('a NOPASSWD rule, even for one command and under listpw=always, fails naming it', async () => {
+  const { results } = listedAs(
+    ok(listing('env_reset, listpw=always', ['(ALL : ALL) ALL', '(root) NOPASSWD: /usr/bin/id'])),
   );
   const [result] = await results;
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('user has a sudo rule that runs without a password');
   expect(result?.detail).toContain('give the Agent root');
-  expect(result?.detail).toContain('NOPASSWD: /usr/bin/apt');
+  expect(result?.detail).toContain('NOPASSWD: /usr/bin/id');
+});
+
+test('Defaults that skip authentication for the account fail', async () => {
+  const { results } = listedAs(ok(listing('env_reset, !authenticate', ['(ALL : ALL) ALL'])));
+  expect((await results)[0]?.status).toBe('failed');
+});
+
+test('a listing sudo cannot give is an unknown shape, which fails', async () => {
+  for (const programs of [{}, { sudo: () => fails(1, 'sudo: unknown user user') }]) {
+    const { results } = runIn(programs, operation(accessNoPasswordlessSudo, { account: 'user' }));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    const [result] = await results;
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('does not know this shape');
+  }
 });
