@@ -31,6 +31,22 @@ export type IssuedCredentials = {
   readonly hubCredentialSha256: CredentialHash;
 };
 
+/** A whole set of a Node's three credentials, the Hub's own included, before any is recorded. */
+export type CredentialSet = {
+  readonly agentCredential: string;
+  readonly cliCredential: string;
+  readonly hubCredential: string;
+};
+
+/** Makes a new set of credentials for a Node, recording nothing. */
+export function newCredentialSet(): CredentialSet {
+  return {
+    agentCredential: newCredential('agent'),
+    cliCredential: newCredential('cli'),
+    hubCredential: newCredential('hub'),
+  };
+}
+
 /** A Node the Hub has paired, revoked or not. */
 export type PairedNode = {
   readonly node: NodeIdentity;
@@ -52,6 +68,11 @@ export type NodeCredentials = {
    * the Node has no Agent address and the Hub pushes it no run (ADR-0044).
    */
   pair: (node: NodeIdentity, now: string, agentOrigin?: string) => IssuedCredentials;
+  /**
+   * Pairs `node` at `now` with a set `newCredentialSet` made, as `pair` does with a set of its
+   * own: so a set can be handed to a Node first and recorded only once the Node holds it.
+   */
+  record: (node: NodeIdentity, set: CredentialSet, now: string, agentOrigin?: string) => void;
   /**
    * Revokes `node` at `now`: deletes its Agent and CLI credential hashes and its Hub credential,
    * and records when, keeping the Node's state and history. A Node already revoked is
@@ -114,17 +135,13 @@ export function nodeCredentials(database: Database): NodeCredentials {
     "SELECT hash FROM credential WHERE node = ? AND kind = 'agent'",
   );
 
-  const pair = database.transaction(
-    (node: NodeIdentity, now: string, agentOrigin: string | null): IssuedCredentials => {
-      const agentCredential = newCredential('agent');
-      const cliCredential = newCredential('cli');
-      const hubCredential = newCredential('hub');
+  const record = database.transaction(
+    (node: NodeIdentity, set: CredentialSet, now: string, agentOrigin: string | null): void => {
       recordNode.run(node, now, agentOrigin);
       deleteHashes.run(node);
-      insertHash.run(credentialHash(agentCredential), node, 'agent', now);
-      insertHash.run(credentialHash(cliCredential), node, 'cli', now);
-      hub.put(node, hubCredential, now);
-      return { agentCredential, cliCredential, hubCredentialSha256: credentialHash(hubCredential) };
+      insertHash.run(credentialHash(set.agentCredential), node, 'agent', now);
+      insertHash.run(credentialHash(set.cliCredential), node, 'cli', now);
+      hub.put(node, set.hubCredential, now);
     },
   );
 
@@ -163,7 +180,13 @@ export function nodeCredentials(database: Database): NodeCredentials {
     },
     pair: (node, now, agentOrigin) => {
       assertInstant('now', now);
-      return pair.immediate(node, now, agentOrigin ?? null);
+      const set = newCredentialSet();
+      record.immediate(node, set, now, agentOrigin ?? null);
+      return {
+        agentCredential: set.agentCredential,
+        cliCredential: set.cliCredential,
+        hubCredentialSha256: credentialHash(set.hubCredential),
+      };
     },
     pairingHashes: (node) => {
       const agent = findAgentHash.get(node)?.hash;
@@ -175,6 +198,10 @@ export function nodeCredentials(database: Database): NodeCredentials {
         agentCredentialSha256: credentialHashSchema.parse(agent),
         hubCredentialSha256: credentialHash(hubCredential),
       };
+    },
+    record: (node, set, now, agentOrigin) => {
+      assertInstant('now', now);
+      record.immediate(node, set, now, agentOrigin ?? null);
     },
     revoke: (node, now) => {
       assertInstant('now', now);

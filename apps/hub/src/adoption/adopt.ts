@@ -10,10 +10,12 @@ import { writePairingBundle } from '@handspike/api/pairing.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
+import { readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
+import type { AgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
-import { z } from 'zod';
 
-import { nodeCredentials } from '../database/credentials.js';
+import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
+import type { CredentialSet, NodeCredentials, PairingHashes } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
@@ -290,8 +292,16 @@ function adoptionSteps(
     noSudo.operation,
   ]);
   const lingering = meta('agent.lingering', declaration.account, 'hub', 'root', [noSudo.operation]);
+  const stopped = meta(
+    'agent.stopped',
+    declaration.account,
+    'hub',
+    declaration.system === 'macos' ? 'root' : declaration.account,
+    [noSudo.operation],
+  );
   const pairing = meta('agent.pairing', declaration.node, 'hub', declaration.account, [
     binary.operation,
+    stopped.operation,
   ]);
   const service = meta(
     'agent.service',
@@ -357,50 +367,72 @@ function adoptionSteps(
       meta: lingering,
     });
   }
+  // What pairing does in this run, decided once, when the first step that needs it starts.
+  let planned: Promise<PairingPlan> | undefined;
+  const plan = async (): Promise<PairingPlan> => {
+    planned ??= (async () => {
+      const executor = await logins.executor('hub', managed);
+      const made = pairingPlan(
+        nodeCredentials(context.database),
+        declaration,
+        agentOrigin,
+        await readAgentStore(executor, agentPaths(executor).state),
+      );
+      if (made.kind === 'repair') {
+        secrets.push(made.set.agentCredential, made.set.cliCredential, made.set.hubCredential);
+      }
+      return made;
+    })();
+    return planned;
+  };
   steps.push(
     {
+      // The Agent's `pair` refuses while the Agent runs, so a run that pairs it again stops it
+      // first; `agent.service` then starts it with the new pairing.
+      executor: async () =>
+        logins.executor('hub', declaration.system === 'macos' ? 'root' : managed),
+      inputs: async () => ({
+        account: declaration.account,
+        stopped: (await plan()).kind === 'repair',
+        system: declaration.system,
+      }),
+      meta: stopped,
+    },
+    {
+      // A new set is recorded only once the Agent holds it, which the formula's verify saw, so a
+      // pairing that fails leaves the Hub's credentials as they were.
+      completed: async () => {
+        const held = await plan();
+        if (held.kind === 'repair') {
+          nodeCredentials(context.database).record(
+            declaration.node,
+            held.set,
+            context.now(),
+            agentOrigin,
+          );
+        }
+      },
       executor: async () => logins.executor('hub', managed),
       inputs: async (executor) => {
-        const paths = agentPaths(executor);
-        const credentials = nodeCredentials(context.database);
-        const heldHashes = credentials.pairingHashes(declaration.node);
-        const onMachine = await agentPairingOnMachine(executor, paths.state);
-        const current =
-          heldHashes !== undefined &&
-          onMachine !== undefined &&
-          onMachine.node === declaration.node &&
-          onMachine.hubOrigin === declaration.hubOrigin &&
-          onMachine.agentCredentialSha256 === heldHashes.agentCredentialSha256 &&
-          onMachine.hubCredentialSha256 === heldHashes.hubCredentialSha256 &&
-          credentials.node(declaration.node)?.agentOrigin === agentOrigin;
-        if (current) {
-          return {
-            ...paths,
-            agentCredentialSha256: heldHashes.agentCredentialSha256,
-            hubCredentialSha256: heldHashes.hubCredentialSha256,
-            hubOrigin: declaration.hubOrigin,
-            node: declaration.node,
-          };
-        }
-        // The Agent does not hold the pairing the Hub holds: pair the Node now, replacing any
-        // credentials it held, and hand the Agent the bundle (ADR-0042).
-        const issued = credentials.pair(declaration.node, context.now(), agentOrigin);
-        secrets.push(issued.agentCredential, issued.cliCredential);
-        const bundle = JSON.stringify(
-          writePairingBundle({
-            ...issued,
-            hubOrigin: declaration.hubOrigin,
-            node: declaration.node,
-          }),
-        );
-        return {
-          ...paths,
-          agentCredentialSha256: credentialHash(issued.agentCredential),
-          bundle,
-          hubCredentialSha256: issued.hubCredentialSha256,
+        const held = await plan();
+        const pairingInputs = {
+          ...agentPaths(executor),
+          agentCredentialSha256: held.hashes.agentCredentialSha256,
+          hubCredentialSha256: held.hashes.hubCredentialSha256,
           hubOrigin: declaration.hubOrigin,
           node: declaration.node,
         };
+        if (held.kind !== 'repair') {
+          return pairingInputs;
+        }
+        const bundle = writePairingBundle({
+          agentCredential: held.set.agentCredential,
+          cliCredential: held.set.cliCredential,
+          hubCredentialSha256: held.hashes.hubCredentialSha256,
+          hubOrigin: declaration.hubOrigin,
+          node: declaration.node,
+        });
+        return { ...pairingInputs, bundle: JSON.stringify(bundle) };
       },
       meta: pairing,
     },
@@ -435,46 +467,57 @@ function agentPaths(executor: Executor): { agent: string; state: string } {
   };
 }
 
-// The pairing keys of the Agent's credential store (`apps/agent/src/state/credentials.ts`).
-const storedPairingSchema = z.object({
-  agent_credential: z.string(),
-  hub_credential_sha256: z.string(),
-  hub_origin: z.string(),
-  node: z.string(),
-});
+/**
+ * What pairing does in one run: nothing new when the Agent holds the pairing the Hub holds
+ * (`current`), or when its store is a shape handspike cannot read (`unknown`, so `agent.pairing`
+ * fails on it and nothing is issued); otherwise pair it again with a new set (`repair`). `hashes`
+ * are what `agent.pairing` checks the store against.
+ */
+type PairingPlan =
+  | { readonly kind: 'current' | 'unknown'; readonly hashes: PairingHashes }
+  | { readonly kind: 'repair'; readonly hashes: PairingHashes; readonly set: CredentialSet };
 
-/** What the Agent's credential store on the machine says about its pairing, as hashes. */
-type PairingOnMachine = {
-  node: string;
-  hubOrigin: string;
-  agentCredentialSha256: string;
-  hubCredentialSha256: string;
-};
+/**
+ * The SHA-256 of the empty text, which no credential has: what `agent.pairing` checks an unknown
+ * store against when the Hub holds no pairing for the Node.
+ */
+const noCredentialSha256 = credentialHash('');
 
-// Reads the Agent's credential store through the managed account's executor; undefined when it is
-// missing or does not hold a pairing.
-async function agentPairingOnMachine(
-  executor: Executor,
-  state: string,
-): Promise<PairingOnMachine | undefined> {
-  const bytes = await executor.readFile(childPath(state, 'credentials.json'));
-  if (bytes === null) {
-    return undefined;
+/** Decides the run's pairing from the Agent's store and what the Hub holds for the Node. */
+function pairingPlan(
+  credentials: NodeCredentials,
+  declaration: Declaration,
+  agentOrigin: string,
+  store: AgentStore,
+): PairingPlan {
+  const held = credentials.pairingHashes(declaration.node);
+  if (store.kind === 'unknown') {
+    return {
+      hashes: held ?? {
+        agentCredentialSha256: noCredentialSha256,
+        hubCredentialSha256: noCredentialSha256,
+      },
+      kind: 'unknown',
+    };
   }
-  let stored: unknown;
-  try {
-    stored = JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    return undefined;
+  if (
+    held !== undefined &&
+    store.kind === 'paired' &&
+    store.node === declaration.node &&
+    store.hubOrigin === declaration.hubOrigin &&
+    store.agentCredentialSha256 === held.agentCredentialSha256 &&
+    store.hubCredentialSha256 === held.hubCredentialSha256 &&
+    credentials.node(declaration.node)?.agentOrigin === agentOrigin
+  ) {
+    return { hashes: held, kind: 'current' };
   }
-  const pairing = storedPairingSchema.safeParse(stored);
-  if (!pairing.success) {
-    return undefined;
-  }
+  const set = newCredentialSet();
   return {
-    agentCredentialSha256: credentialHash(pairing.data.agent_credential),
-    hubCredentialSha256: pairing.data.hub_credential_sha256,
-    hubOrigin: pairing.data.hub_origin,
-    node: pairing.data.node,
+    hashes: {
+      agentCredentialSha256: credentialHash(set.agentCredential),
+      hubCredentialSha256: credentialHash(set.hubCredential),
+    },
+    kind: 'repair',
+    set,
   };
 }

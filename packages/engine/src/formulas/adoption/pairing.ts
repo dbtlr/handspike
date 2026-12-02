@@ -2,9 +2,10 @@ import { z } from 'zod';
 
 import { sha256 } from '../../capture/files.js';
 import { readText } from '../../executor/executor.js';
+import type { Executor } from '../../executor/executor.js';
 import { errorLines } from '../../executor/output.js';
 import { childPath } from '../../executor/path.js';
-import type { Formula, Probed } from '../../formula/formula.js';
+import type { Formula } from '../../formula/formula.js';
 import { absolutePath } from './shared.js';
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
@@ -28,43 +29,46 @@ const pairingInputs = z.strictObject({
 
 export type PairingInputs = z.infer<typeof pairingInputs>;
 
-/** What the Agent's credential store holds: no pairing, or one, with its credential as a hash. */
-export type PairingFound =
-  | { paired: false }
+/**
+ * What the Agent's credential store says of its pairing: none (no store, or one without the pairing
+ * keys), a pairing with the Agent's credential as its SHA-256, or a shape handspike cannot read,
+ * whose findings name only keys, never a value.
+ */
+export type AgentStore =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'unknown'; readonly reason: string; readonly findings: unknown }
   | {
-      paired: true;
-      node: string;
-      hubOrigin: string;
-      agentCredentialSha256: string;
-      hubCredentialSha256: string;
+      readonly kind: 'paired';
+      readonly node: string;
+      readonly hubOrigin: string;
+      readonly agentCredentialSha256: string;
+      readonly hubCredentialSha256: string;
     };
+
+/** What the formula found: the store's pairing, or none. */
+export type PairingFound = Exclude<AgentStore, { kind: 'unknown' }>;
 
 /** The store's pairing keys, as the Agent's `pair` writes them (`apps/agent/src/state/credentials.ts`). */
 const pairingKeys = ['node', 'hub_origin', 'agent_credential', 'hub_credential_sha256'] as const;
 
 /**
  * What the store's text says of pairing. A store that is not a JSON object, or that holds some of
- * the pairing keys and not others, or one that is not a string, is a shape it does not know; its
- * findings name only the keys, never a value.
+ * the pairing keys and not others, or one that is not a string, is a shape it does not know.
  */
-function readStore(path: string, text: string): Probed<PairingFound> {
+function readStore(path: string, text: string): AgentStore {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return {
-      known: false,
-      reason: `${path} is not JSON`,
-      findings: { path },
-    };
+    return { kind: 'unknown', reason: `${path} is not JSON`, findings: { path } };
   }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return { known: false, reason: `${path} is not a JSON object`, findings: { path } };
+    return { kind: 'unknown', reason: `${path} is not a JSON object`, findings: { path } };
   }
   const store = new Map(Object.entries(value));
   const held = pairingKeys.filter((key) => store.has(key));
   if (held.length === 0) {
-    return { known: true, found: { paired: false } };
+    return { kind: 'missing' };
   }
   const [node, hubOrigin, agentCredential, hubCredentialSha256] = pairingKeys.map((key) =>
     store.get(key),
@@ -76,21 +80,39 @@ function readStore(path: string, text: string): Probed<PairingFound> {
     typeof hubCredentialSha256 !== 'string'
   ) {
     return {
-      known: false,
+      kind: 'unknown',
       reason: `${path} holds a pairing handspike cannot read`,
       findings: { path, keys: [...store.keys()] },
     };
   }
   return {
-    known: true,
-    found: {
-      paired: true,
-      node,
-      hubOrigin,
-      agentCredentialSha256: sha256(agentCredential),
-      hubCredentialSha256,
-    },
+    kind: 'paired',
+    node,
+    hubOrigin,
+    agentCredentialSha256: sha256(agentCredential),
+    hubCredentialSha256,
   };
+}
+
+/**
+ * Reads the Agent's credential store, `credentials.json` in its `state` folder, through an
+ * executor of the account the Agent manages. The one reader of it outside the Agent: the formula's
+ * probe and the Hub's plan for a pairing both use it.
+ */
+export async function readAgentStore(executor: Executor, state: string): Promise<AgentStore> {
+  const path = childPath(state, 'credentials.json');
+  const info = await executor.stat(path);
+  if (info === null) {
+    return { kind: 'missing' };
+  }
+  if (info.type !== 'file') {
+    return {
+      kind: 'unknown',
+      reason: `a ${info.type} is at ${path}, not the Agent's credential store`,
+      findings: { path, type: info.type },
+    };
+  }
+  return readStore(path, (await readText(executor, path)) ?? '');
 }
 
 /**
@@ -114,22 +136,13 @@ export const agentPairing: Formula<PairingInputs, PairingFound> = {
   describe: (inputs) => `pair the Agent at ${inputs.state} as ${inputs.node}`,
   redact: ({ bundle: _bundle, ...inputs }) => inputs,
   async probe(ctx, inputs) {
-    const path = childPath(inputs.state, 'credentials.json');
-    const info = await ctx.executor.stat(path);
-    if (info === null) {
-      return { known: true, found: { paired: false } };
-    }
-    if (info.type !== 'file') {
-      return {
-        known: false,
-        reason: `a ${info.type} is at ${path}, not the Agent's credential store`,
-        findings: { path, type: info.type },
-      };
-    }
-    return readStore(path, (await readText(ctx.executor, path)) ?? '');
+    const store = await readAgentStore(ctx.executor, inputs.state);
+    return store.kind === 'unknown'
+      ? { known: false, reason: store.reason, findings: store.findings }
+      : { known: true, found: store };
   },
   check: (inputs, found) =>
-    found.paired &&
+    found.kind === 'paired' &&
     found.node === inputs.node &&
     found.hubOrigin === inputs.hubOrigin &&
     found.agentCredentialSha256 === inputs.agentCredentialSha256 &&
@@ -138,9 +151,10 @@ export const agentPairing: Formula<PairingInputs, PairingFound> = {
     if (inputs.bundle === undefined) {
       return {
         ok: false,
-        detail: found.paired
-          ? `the Agent holds credentials the Hub did not issue for this adoption; pair it again with a new bundle`
-          : `the Agent at ${inputs.state} is not paired, and the operation carries no bundle to pair it with`,
+        detail:
+          found.kind === 'paired'
+            ? `the Agent holds credentials the Hub did not issue for this adoption; pair it again with a new bundle`
+            : `the Agent at ${inputs.state} is not paired, and the operation carries no bundle to pair it with`,
       };
     }
     const paired = await ctx.executor.run(inputs.agent, ['pair', '--state', inputs.state], {

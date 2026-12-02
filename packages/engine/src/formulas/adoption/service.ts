@@ -10,7 +10,7 @@ import type { Formula, Probed } from '../../formula/formula.js';
 import { absolutePath, accountName, mustRun, systemName } from './shared.js';
 
 /** The label of the Agent's service: Loom's unit and the LaunchDaemon's job. */
-const label = 'dev.handspike.agent';
+export const label = 'dev.handspike.agent';
 
 const serviceInputs = z
   .strictObject({
@@ -146,12 +146,12 @@ export function readDaemonJob(json: string): InstalledService | undefined {
 }
 
 /** The variables the Agent's systemd user manager is reached with: its runtime folder. */
-const managerEnv = (uid: string): Record<string, string> => ({
+export const managerEnv = (uid: string): Record<string, string> => ({
   XDG_RUNTIME_DIR: `/run/user/${uid}`,
 });
 
 /** Whether the systemd user unit is active, asked as the account. */
-async function unitActive(executor: Executor, uid: string): Promise<boolean> {
+export async function unitActive(executor: Executor, uid: string): Promise<boolean> {
   const answer = await executor.run('systemctl', ['--user', 'is-active', `${label}.service`], {
     env: managerEnv(uid),
   });
@@ -162,7 +162,7 @@ async function unitActive(executor: Executor, uid: string): Promise<boolean> {
 }
 
 /** Whether launchd runs the daemon's job, from `launchctl print system/<label>`. */
-async function daemonRunning(executor: Executor): Promise<boolean> {
+export async function daemonRunning(executor: Executor): Promise<boolean> {
   const answer = await executor.run('launchctl', ['print', `system/${label}`]);
   if (answer === undefined) {
     throw new Error('launchctl is not installed');

@@ -1,0 +1,203 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { credentialHash } from '@handspike/api/credential.js';
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import type { RunResult } from '@handspike/engine/executor/executor.js';
+import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
+import type { Formula } from '@handspike/engine/formula/formula.js';
+import { readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, test } from 'vite-plus/test';
+
+import { nodeCredentials } from '../database/credentials.js';
+import { openDatabase } from '../database/open.js';
+import type { SshConnect } from '../ssh/connection.js';
+import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
+import { adopt } from './adopt.js';
+import type { AdoptionContext } from './adopt.js';
+import type { Declaration } from './declaration.js';
+import { adoptionFormulas } from './formulas.js';
+
+// Adoption through a fake SSH connection whose executors act on a scratch folder, with the access
+// and install formulas made to hold at once, so what is tested is how the Hub pairs the Agent, and
+// how it records the machine's route: the real `agent.stopped` and `agent.pairing` run against a
+// scripted Agent, and `agent.service` only starts it.
+
+const nodeA = nodeIdentitySchema.parse('node-a');
+const agentOrigin = 'http://192.0.2.10:7421';
+
+const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
+
+/** What the machine's Agent does: whether it runs, whether `pair` fails, and what happened. */
+type World = { running: boolean; pairFails: boolean; events: string[] };
+
+/** A formula that holds without touching the machine, as the access and install ones do here. */
+function holds(formula: Formula): Formula {
+  return {
+    ...formula,
+    apply: async () => ({ detail: 'nothing to do', ok: true }),
+    check: () => true,
+    probe: async () => ({ found: {}, known: true }),
+  };
+}
+
+function harness(options: { connect?: SshConnect } = {}) {
+  const scratch = makeScratchDirectory('adopt-');
+  const database = openDatabase(join(scratch, 'hub.db'));
+  const home = join(scratch, 'home');
+  const state = join(home, '.local/state/handspike-agent/state');
+  const world: World = { events: [], pairFails: false, running: true };
+  const build = join(scratch, 'handspike-agent-linux-x64');
+  writeFileSync(build, 'agent build');
+
+  const managed = scriptedExecutor(home, {
+    [join(home, '.local/bin/handspike-agent')]: (args, run) => {
+      if (world.running) {
+        return { code: 75, stderr: 'The Agent is running; stop it, then pair it.', stdout: '' };
+      }
+      if (world.pairFails) {
+        return { code: 1, stderr: 'could not write the store', stdout: '' };
+      }
+      const { cli_credential: _cli, ...stored } = JSON.parse(run?.input ?? '{}') as Record<
+        string,
+        string
+      >;
+      mkdirSync(args[2] ?? '', { recursive: true });
+      writeFileSync(join(args[2] ?? '', 'credentials.json'), JSON.stringify(stored));
+      world.events.push('pair');
+      return ok();
+    },
+    id: () => ok('1001\n'),
+    systemctl: (args) => {
+      if (args[1] === 'stop') {
+        world.running = false;
+        world.events.push('stop');
+        return ok();
+      }
+      return world.running ? ok('active\n') : { code: 3, stderr: '', stdout: 'inactive\n' };
+    },
+  });
+  const root = scriptedExecutor(join(scratch, 'root'));
+
+  const connect: SshConnect = async (machine, _login, connectOptions) => {
+    await appendFile(
+      connectOptions.knownHostsFile,
+      knownHostsLines(knownHostsName(machine.identity, machine.port), machine.hostKeys),
+    );
+    return {
+      close: async () => {},
+      executor: async (as) => (typeof as === 'object' && as.account === 'user' ? managed : root),
+      installed: '/usr/local/libexec/handspike/handspike-agent',
+      target: 'linux-x64',
+    };
+  };
+
+  const formulas = new Map<string, Formula>(
+    [...adoptionFormulas].map(([name, formula]) => [
+      name,
+      name === 'agent.stopped' || name === 'agent.pairing' ? formula : holds(formula),
+    ]),
+  );
+  const service = formulas.get('agent.service');
+  if (service !== undefined) {
+    formulas.set('agent.service', {
+      ...service,
+      apply: async () => {
+        world.running = true;
+        world.events.push('start');
+        return { detail: 'started', ok: true };
+      },
+      check: (_inputs, found) =>
+        typeof found === 'object' && found !== null && 'running' in found && found.running === true,
+      probe: async () => ({ found: { running: world.running }, known: true }),
+    });
+  }
+
+  let clock = 0;
+  const context: AdoptionContext = {
+    connect: options.connect ?? connect,
+    connectionsFolder: join(scratch, 'ssh', 'c'),
+    database,
+    formulas,
+    hubKey: {
+      keyFile: join(scratch, 'ssh', 'id_ed25519'),
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample handspike-hub',
+    },
+    knownHostsFile: join(scratch, 'known_hosts'),
+    now: () => new Date(Date.UTC(2026, 11, 2, 12) + clock++ * 1000).toISOString(),
+    version: '0.0.0',
+  };
+  const declaration = (node = nodeA): Declaration => ({
+    account: 'user',
+    address: '192.0.2.10',
+    agentPort: 7421,
+    bootstrap: { account: 'admin', password: 'bootstrap-password' },
+    builds: { 'linux-x64': build },
+    hostKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineKey'],
+    hubOrigin: 'http://hub.example.com:7420',
+    node,
+    port: 22,
+    system: 'linux',
+  });
+  const credentials = nodeCredentials(database);
+  const storeOnMachine = async () => readAgentStore(managed, state);
+  const writeStore = (text: string) => {
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, 'credentials.json'), text);
+  };
+  return { context, credentials, database, declaration, storeOnMachine, world, writeStore };
+}
+
+const statusOf = (record: Awaited<ReturnType<typeof adopt>>, formula: string) =>
+  record.operations.find((each) => each.formula === formula);
+
+test('a credential store it cannot read fails agent.pairing, and the Hub’s credentials stay', async () => {
+  const h = harness();
+  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const held = h.credentials.pairingHashes(nodeA);
+  h.writeStore('not json');
+  const record = await adopt(h.context, h.declaration());
+  expect(statusOf(record, 'agent.pairing')).toMatchObject({
+    detail: expect.stringContaining('does not know this shape'),
+    status: 'failed',
+  });
+  expect(h.world.events).toEqual([]);
+  expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
+  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toBeDefined();
+});
+
+test('a pair that fails leaves the old credentials accepted', async () => {
+  const h = harness();
+  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const held = h.credentials.pairingHashes(nodeA);
+  h.world.pairFails = true;
+  const record = await adopt(h.context, h.declaration());
+  expect(statusOf(record, 'agent.pairing')?.status).toBe('failed');
+  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toEqual({
+    kind: 'agent',
+    node: 'node-a',
+  });
+  expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
+});
+
+test('pairing again stops the Agent, pairs it, and the service starts it; a converged run changes nothing', async () => {
+  const h = harness();
+  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const first = await adopt(h.context, h.declaration());
+  expect(first.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(h.world.events).toEqual(['stop', 'pair', 'start']);
+  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toBeUndefined();
+  const held = h.credentials.pairingHashes(nodeA);
+  expect(await h.storeOnMachine()).toMatchObject({ kind: 'paired', ...held });
+  const paired = h.credentials.node(nodeA);
+
+  const again = await adopt(h.context, h.declaration());
+  expect(again.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(statusOf(again, 'agent.stopped')?.detail).toBe('already holds');
+  expect(statusOf(again, 'agent.pairing')?.detail).toBe('already holds');
+  expect(h.world.events).toEqual(['stop', 'pair', 'start']);
+  expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
+  expect(h.credentials.node(nodeA)).toEqual(paired);
+});

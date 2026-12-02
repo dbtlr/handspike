@@ -1,0 +1,84 @@
+import { join } from 'node:path';
+
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, test } from 'vite-plus/test';
+
+import type { ScriptedProgram } from '../../executor/scripted.js';
+import { operation } from '../../formula/formula.js';
+import { fails, ok, rootedExecutor, runWith } from './fixtures.js';
+import { agentStopped } from './stopped.js';
+import type { StoppedInputs } from './stopped.js';
+
+const label = 'dev.handspike.agent';
+
+/** A machine whose Agent runs or not, with systemd's and launchd's answers scripted. */
+function machine(running: boolean) {
+  const root = makeScratchDirectory('stopped');
+  const world = { running };
+  const programs: Record<string, ScriptedProgram> = {
+    id: () => ok('1001\n'),
+    systemctl: (args, options) => {
+      expect(options?.env?.XDG_RUNTIME_DIR).toBe('/run/user/1001');
+      if (args[1] === 'stop') {
+        expect(args).toEqual(['--user', 'stop', `${label}.service`]);
+        world.running = false;
+        return ok();
+      }
+      return world.running ? ok('active\n') : { code: 3, stdout: 'inactive\n', stderr: '' };
+    },
+    launchctl: (args) => {
+      if (args[0] === 'bootout') {
+        expect(args).toEqual(['bootout', `system/${label}`]);
+        world.running = false;
+        return ok();
+      }
+      return world.running ? ok('\tstate = running\n') : fails(113, 'Could not find service');
+    },
+  };
+  const executor = rootedExecutor(root, programs);
+  const run = (inputs: StoppedInputs) =>
+    runWith(executor, [operation(agentStopped, inputs)], join(root, 'backups'));
+  return { executor, run, world };
+}
+
+test('agent.stopped is named for the account, and asks nothing when no stop is asked for', async () => {
+  const { executor, run } = machine(true);
+  const inputs = { account: 'user', stopped: false, system: 'linux' } as const;
+  expect(operation(agentStopped, inputs).id).toBe('agent.stopped:user');
+  expect([agentStopped.privilege, agentStopped.version]).toEqual(['sudo', 1]);
+  expect((await run(inputs))[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
+  expect(executor.calls).toEqual([]);
+});
+
+test('on Linux, a running Agent’s user unit is stopped as the account', async () => {
+  const { executor, run, world } = machine(true);
+  expect((await run({ account: 'user', stopped: true, system: 'linux' }))[0]?.status).toBe(
+    'completed',
+  );
+  expect(world.running).toBe(false);
+  expect(executor.calls).toContainEqual(['systemctl', '--user', 'stop', `${label}.service`]);
+});
+
+test('on macOS, a running Agent’s LaunchDaemon is booted out', async () => {
+  const { executor, run, world } = machine(true);
+  expect((await run({ account: 'user', stopped: true, system: 'macos' }))[0]?.status).toBe(
+    'completed',
+  );
+  expect(world.running).toBe(false);
+  expect(executor.calls).toContainEqual(['launchctl', 'bootout', `system/${label}`]);
+});
+
+test('an Agent that is not running holds, and nothing is stopped', async () => {
+  for (const system of ['linux', 'macos'] as const) {
+    const { executor, run } = machine(false);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    expect((await run({ account: 'user', stopped: true, system }))[0]).toMatchObject({
+      status: 'completed',
+      detail: 'already holds',
+    });
+    expect(executor.calls.map((call) => call[1])).not.toContain('stop');
+    expect(executor.calls.map((call) => call[0] === 'launchctl' && call[1])).not.toContain(
+      'bootout',
+    );
+  }
+});

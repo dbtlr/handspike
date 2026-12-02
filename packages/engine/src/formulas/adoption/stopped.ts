@@ -1,0 +1,64 @@
+import { z } from 'zod';
+
+import type { Formula } from '../../formula/formula.js';
+import { daemonRunning, label, managerEnv, unitActive } from './service.js';
+import { accountName, mustRun, systemName } from './shared.js';
+
+const stoppedInputs = z.strictObject({
+  system: systemName,
+  /** The account the Agent manages and runs as. */
+  account: accountName,
+  /** Whether the Agent must be stopped; when false, the operation holds without asking. */
+  stopped: z.boolean(),
+});
+
+export type StoppedInputs = z.infer<typeof stoppedInputs>;
+
+/** Whether the Agent's service runs, or null when the operation did not need to ask. */
+export type StoppedFound = { running: boolean | null };
+
+/**
+ * The Agent's service is not running, when `stopped` asks for it: the Hub stops the Agent before it
+ * pairs it again, since the Agent's `pair` refuses while the Agent holds its state folder, and
+ * `agent.service` then starts it with the new pairing (ADR-0033). When `stopped` is false it holds
+ * without probing anything.
+ *
+ * It asks as `agent.service` does: on Linux, as the account, whether its systemd user unit is
+ * active, and stops it with `systemctl --user stop`; on macOS, as root, whether launchd runs the
+ * LaunchDaemon's job, and stops it with `launchctl bootout`, which leaves the daemon's file for
+ * `agent.service` to load again. Its stated privilege is `sudo`, the higher of the two; the Hub
+ * picks the executor by the system.
+ */
+export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
+  name: 'agent.stopped',
+  version: 1,
+  privilege: 'sudo',
+  inputs: stoppedInputs,
+  subject: (inputs) => inputs.account,
+  describe: (inputs) =>
+    inputs.stopped
+      ? `stop the Agent of ${inputs.account} before it is paired again`
+      : `leave the Agent of ${inputs.account} as it is`,
+  async probe(ctx, inputs) {
+    if (!inputs.stopped) {
+      return { known: true, found: { running: null } };
+    }
+    if (inputs.system === 'macos') {
+      return { known: true, found: { running: await daemonRunning(ctx.executor) } };
+    }
+    const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+    return { known: true, found: { running: await unitActive(ctx.executor, uid) } };
+  },
+  check: (inputs, found) => !inputs.stopped || found.running === false,
+  async apply(ctx, inputs) {
+    if (inputs.system === 'macos') {
+      await mustRun(ctx.executor, 'launchctl', ['bootout', `system/${label}`]);
+      return { ok: true, detail: `stopped the LaunchDaemon ${label}` };
+    }
+    const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+    await mustRun(ctx.executor, 'systemctl', ['--user', 'stop', `${label}.service`], {
+      env: managerEnv(uid),
+    });
+    return { ok: true, detail: `stopped the systemd user unit ${label}.service` };
+  },
+};

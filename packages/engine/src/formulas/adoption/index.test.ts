@@ -11,6 +11,7 @@ test('the adoption formulas are the Hub’s, at version 1, and none is the Agent
     ['access.login', 1, 'ssh-access'],
     ['access.no-passwordless-sudo', 1, 'sudo'],
     ['agent.lingering', 1, 'sudo'],
+    ['agent.stopped', 1, 'sudo'],
     ['agent.pairing', 1, 'user'],
     ['agent.service', 1, 'sudo'],
   ]);

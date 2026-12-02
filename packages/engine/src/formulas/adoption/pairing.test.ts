@@ -9,7 +9,7 @@ import { operation } from '../../formula/formula.js';
 import { describeOperation } from '../../formula/run.js';
 import { fails, ok, rootedExecutor, runWith } from './fixtures.js';
 import { adoptionFormulas } from './index.js';
-import { agentPairing } from './pairing.js';
+import { agentPairing, readAgentStore } from './pairing.js';
 import type { PairingInputs } from './pairing.js';
 
 const agentCredential = 'hsa_agent-credential-0123456789';
@@ -130,4 +130,21 @@ test('a credential store it cannot read is an unknown shape, whose findings name
     expect(result?.detail).toContain('does not know this shape');
     expect(result?.detail).not.toContain(agentCredential);
   }
+});
+
+test('the store reads as missing, paired with its credential as a hash, or unknown', async () => {
+  const { executor, paired, state } = fixture();
+  expect(await readAgentStore(executor, state)).toEqual({ kind: 'missing' });
+  paired({ other: 1 });
+  expect(await readAgentStore(executor, state)).toEqual({ kind: 'missing' });
+  paired();
+  expect(await readAgentStore(executor, state)).toEqual({
+    kind: 'paired',
+    node: 'node-a',
+    hubOrigin: 'http://hub.example.com:7420',
+    agentCredentialSha256: sha256(agentCredential),
+    hubCredentialSha256: sha256(hubCredential),
+  });
+  paired({ ...store, node: 7 });
+  expect(await readAgentStore(executor, state)).toMatchObject({ kind: 'unknown' });
 });

@@ -7,7 +7,7 @@ import { entryDigest, reportSchema } from '@handspike/api/report.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { nodeCredentials, UnknownNodeError } from './credentials.js';
+import { newCredentialSet, nodeCredentials, UnknownNodeError } from './credentials.js';
 import { hubCredentials } from './hub-credentials.js';
 import { openDatabase } from './open.js';
 import { reportRecorder } from './reports.js';
@@ -54,6 +54,27 @@ test('pairing issues an Agent and a CLI credential, and keeps only the Hub crede
     node: 'node-a',
     pairedAt: t(0),
     revokedAt: undefined,
+  });
+});
+
+test('a new set of credentials is accepted only once it is recorded for a Node', () => {
+  const store = nodeCredentials(database);
+  const old = store.pair(nodeA, t(0));
+  const set = newCredentialSet();
+  expect(parseCredential(set.hubCredential)).toBe('hub');
+  expect(store.callerFor(credentialHash(set.agentCredential))).toBeUndefined();
+  expect(store.callerFor(credentialHash(old.agentCredential))).toBeDefined();
+
+  store.record(nodeA, set, t(10), 'http://node-a.example.com:7421');
+  expect(store.callerFor(credentialHash(set.agentCredential))).toEqual({
+    kind: 'agent',
+    node: 'node-a',
+  });
+  expect(store.callerFor(credentialHash(old.agentCredential))).toBeUndefined();
+  expect(hubCredentials(database).get(nodeA)).toBe(set.hubCredential);
+  expect(store.node(nodeA)).toMatchObject({
+    agentOrigin: 'http://node-a.example.com:7421',
+    pairedAt: t(10),
   });
 });
 
