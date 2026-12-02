@@ -16,9 +16,9 @@ const label = 'dev.handspike.agent';
  * is an Agent its manager waits to start again: systemd answers `activating`, launchd prints the
  * job loaded but not running.
  */
-function machine(running: boolean, restarting = false) {
+function machine(running: boolean, restarting = false, unloadAfterPrints = 0) {
   const root = makeScratchDirectory('stopped');
-  const world = { running: running || restarting };
+  const world = { running: running || restarting, printsUntilUnloaded: 0 };
   const programs: Record<string, ScriptedProgram> = {
     id: () => ok('1001\n'),
     systemctl: (args, options) => {
@@ -36,8 +36,14 @@ function machine(running: boolean, restarting = false) {
     launchctl: (args) => {
       if (args[0] === 'bootout') {
         expect(args).toEqual(['bootout', `system/${label}`]);
-        world.running = false;
+        // launchd may answer the bootout before it has unloaded the job.
+        world.printsUntilUnloaded = unloadAfterPrints;
+        world.running = unloadAfterPrints > 0;
         return ok();
+      }
+      if (world.printsUntilUnloaded > 0) {
+        world.printsUntilUnloaded -= 1;
+        world.running = world.printsUntilUnloaded > 0;
       }
       if (!world.running) {
         return fails(113, 'Could not find service');
@@ -102,4 +108,11 @@ test('an Agent its manager waits to start again is stopped too, on both systems'
     expect(result?.detail).not.toBe('already holds');
     expect(world.running).toBe(false);
   }
+});
+
+test('a LaunchDaemon launchd unloads a moment after the bootout still counts as stopped', async () => {
+  const { run, world } = machine(true, false, 3);
+  const [result] = await run({ account: 'user', stopped: true, system: 'macos' });
+  expect(result?.status).toBe('completed');
+  expect(world.running).toBe(false);
 });

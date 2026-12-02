@@ -180,7 +180,7 @@ export const startWait = { attempts: 40, intervalMs: 250 };
  * before the job is running (launchd reports it as spawning first), and the verify that follows
  * apply asks once.
  */
-async function untilRunning(running: () => Promise<boolean>): Promise<boolean> {
+export async function untilRunning(running: () => Promise<boolean>): Promise<boolean> {
   for (let attempt = 0; attempt < startWait.attempts; attempt += 1) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- each look waits for the one before.
     if (await running()) {

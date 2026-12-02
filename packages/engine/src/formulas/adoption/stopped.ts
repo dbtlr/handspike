@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { Executor } from '../../executor/executor.js';
 import type { Formula } from '../../formula/formula.js';
-import { label, managerEnv } from './service.js';
+import { label, managerEnv, untilRunning } from './service.js';
 import { accountName, mustRun, systemName } from './shared.js';
 
 const stoppedInputs = z.strictObject({
@@ -79,12 +79,15 @@ export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
   async apply(ctx, inputs) {
     if (inputs.system === 'macos') {
       await mustRun(ctx.executor, 'launchctl', ['bootout', `system/${label}`]);
+      // launchd answers the bootout before it has unloaded the job, and the verify asks once.
+      await untilRunning(async () => !(await daemonLoaded(ctx.executor)));
       return { ok: true, detail: `stopped the LaunchDaemon ${label}` };
     }
     const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
     await mustRun(ctx.executor, 'systemctl', ['--user', 'stop', `${label}.service`], {
       env: managerEnv(uid),
     });
+    await untilRunning(async () => !(await unitUp(ctx.executor, uid)));
     return { ok: true, detail: `stopped the systemd user unit ${label}.service` };
   },
 };
