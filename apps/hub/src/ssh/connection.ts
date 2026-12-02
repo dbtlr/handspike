@@ -6,7 +6,10 @@ import type { Executor } from '@handspike/engine/executor/executor.js';
 
 /** A machine as the Hub reaches it over SSH. */
 export type SshMachine = {
-  /** The machine's identity, as `ssh` takes it: a DNS name or an IP address. */
+  /**
+   * The machine's identity, as `ssh` takes it: a DNS name, or an IP address written as OpenSSH
+   * writes it. An identity OpenSSH would read as another destination is refused.
+   */
   identity: string;
   port: number;
   /**

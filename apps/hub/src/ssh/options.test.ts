@@ -8,17 +8,44 @@ describe('a machine identity', () => {
     expect(canonicalIdentity('node-a.example.com')).toBe('node-a.example.com');
     expect(canonicalIdentity('NODE-A.Example.com')).toBe('node-a.example.com');
     expect(canonicalIdentity('node-a')).toBe('node-a');
+    expect(canonicalIdentity('NODE-A')).toBe('node-a');
+    expect(canonicalIdentity('1node.example.com')).toBe('1node.example.com');
   });
 
-  test('is an IPv4 address in its dotted-quad spelling', () => {
+  test('is an IPv4 address written as four decimal numbers', () => {
     expect(canonicalIdentity('192.0.2.10')).toBe('192.0.2.10');
-    expect(canonicalIdentity('127.1')).toBe('127.0.0.1');
-    expect(canonicalIdentity('0x7f.1')).toBe('127.0.0.1');
+    expect(canonicalIdentity('0.0.0.0')).toBe('0.0.0.0');
   });
 
-  test('is an IPv6 address in its shortest lower-case spelling', () => {
+  test('is an IPv6 address written in its shortest lower-case spelling', () => {
     expect(canonicalIdentity('::1')).toBe('::1');
-    expect(canonicalIdentity('2001:DB8:0:0:0:0:0:1')).toBe('2001:db8::1');
+    expect(canonicalIdentity('2001:db8::1')).toBe('2001:db8::1');
+    expect(canonicalIdentity('::ffff:192.0.2.10')).toBe('::ffff:192.0.2.10');
+  });
+
+  // OpenSSH reads each of these as a name to look up, not an address: the Hub would dial and pin
+  // one machine while OpenSSH reaches whatever the name resolves to.
+  test.each(['127.1.', '0x', '0X1F', 'node-a.0x7f', 'node-a.1', '1234', 'node-a.example.com.'])(
+    'refuses %j, which OpenSSH would look up as a name that can never be told from an address',
+    (identity) => {
+      expect(() => canonicalIdentity(identity)).toThrow(SshSettingError);
+    },
+  );
+
+  test.each([
+    ['127.1', '127.0.0.1'],
+    ['0x7f.1', '127.0.0.1'],
+    ['127.000.0.1', '127.0.0.1'],
+    ['0:0:0:0:0:0:0:1', '::1'],
+    ['2001:DB8::1', '2001:db8::1'],
+    ['::FFFF:127.0.0.1', '::ffff:127.0.0.1'],
+    ['::ffff:7f00:1', '::ffff:127.0.0.1'],
+  ])('refuses the address %j, naming its spelling %j', (identity, spelling) => {
+    expect(() => canonicalIdentity(identity)).toThrow(
+      new SshSettingError(
+        `The machine's identity ${identity} is an address OpenSSH spells another way: write it as ${spelling}.`,
+      ),
+    );
   });
 
   test.each([
@@ -27,9 +54,13 @@ describe('a machine identity', () => {
     'node-a:22',
     'user@node-a',
     '',
-    'node-a.1',
+    '-node-a',
+    'node-.example.com',
+    'node_a',
     '[::1]',
     'fe80::1%lo0',
+    '::7f00:1',
+    '256.0.0.1',
   ])('refuses %j', (identity) => {
     expect(() => canonicalIdentity(identity)).toThrow(SshSettingError);
   });

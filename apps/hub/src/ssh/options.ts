@@ -45,28 +45,109 @@ export function checkAccountName(account: string): void {
   }
 }
 
+/** An IPv4 address as OpenSSH writes it: four decimal numbers up to 255, with no leading zero. */
+const dottedQuad =
+  /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/u;
+
+/** A DNS name with no dot at its end: labels of letters, digits, and inner hyphens. */
+const dnsName =
+  /^(?=.{1,253}$)[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/iu;
+
+/** A last label that makes a name read as an IPv4 address: a decimal, octal, or hex number. */
+const numberLabel = /^(?:\d+|0x[\da-f]*)$/iu;
+
 /**
- * The machine's identity as OpenSSH spells it when it looks up the machine's host keys, or throws
- * `SshSettingError` unless the identity is a DNS name or an IP address. OpenSSH lower-cases a name
- * and rewrites an IP address into its numeric form, such as `127.1` into `127.0.0.1`, so the Hub
+ * The dotted spelling of an IPv4 address written in another form `inet_aton` reads, such as
+ * `127.1` or `0x7f.1`, or undefined when the text is not one. The URL standard's host parser reads
+ * these forms as the C library does.
+ */
+function dottedSpelling(identity: string): string | undefined {
+  const parts = identity.split('.');
+  if (parts.length > 4 || !parts.every((part) => /^(?:0x[\da-f]+|\d+)$/iu.test(part))) {
+    return undefined;
+  }
+  try {
+    const { hostname } = new URL(`http://${identity}/`);
+    return dottedQuad.test(hostname) ? hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The hexadecimal words of an IPv6 address's text, read in its shortest spelling. */
+function hexWords(text: string): number[] {
+  return text === '' ? [] : text.split(':').map((word) => Number.parseInt(word, 16));
+}
+
+/** The eight 16-bit words of an IPv6 address in its shortest spelling, which `::` may shorten. */
+function ipv6Words(shortest: string): number[] {
+  const [head = '', tail] = shortest.split('::');
+  const left = hexWords(head);
+  const right = tail === undefined ? [] : hexWords(tail);
+  return [...left, ...Array.from({ length: 8 - left.length - right.length }, () => 0), ...right];
+}
+
+/**
+ * The IPv6 address's spelling as the C library's `getnameinfo` writes it, which OpenSSH uses: the
+ * shortest lower-case spelling, with an IPv4-mapped address ending in its dotted IPv4 address.
+ * Undefined when the text is not an IPv6 address, or is an IPv4-compatible one, which C libraries
+ * spell in different ways.
+ */
+function ipv6Spelling(identity: string): string | undefined {
+  let shortest: string;
+  try {
+    shortest = new URL(`http://[${identity}]/`).hostname.slice(1, -1);
+  } catch {
+    return undefined;
+  }
+  const words = ipv6Words(shortest);
+  const [fifth = 0, high = 0, low = 0] = words.slice(5);
+  const zeroTo = (end: number): boolean => words.slice(0, end).every((word) => word === 0);
+  if (zeroTo(6) && high !== 0) {
+    return undefined;
+  }
+  if (zeroTo(5) && fifth === 65_535) {
+    return `::ffff:${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
+  return shortest;
+}
+
+/**
+ * The machine's identity as OpenSSH spells it when it looks up the machine's host keys, so the Hub
  * connects, pins, and compares with that one spelling, and two spellings of one machine never hold
- * two pins. An IPv6 address is written as RFC 5952 has it; where the far system's resolver would
- * spell one otherwise, such as an IPv4-mapped address, OpenSSH finds no pin and refuses the machine.
+ * two pins. It takes only an identity that OpenSSH reads as the same destination, and never
+ * rewrites one into another:
+ *
+ * - an IP address written as the Hub's own C library writes it, which OpenSSH rewrites every
+ *   address into: an IPv4 address as four decimal numbers, an IPv6 address in its shortest
+ *   lower-case spelling, with an IPv4-mapped address ending in its dotted IPv4 address;
+ * - a DNS name with no dot at its end whose last label is not a number, so it never reads as an
+ *   address. OpenSSH matches a name in any case, so it answers the name in lower case.
+ *
+ * Throws `SshSettingError` for anything else, naming the address's spelling where the identity is
+ * an address written another way, such as `127.1` for `127.0.0.1`. It refuses an IPv6 address with
+ * a zone, such as `fe80::1%lo0`, and an IPv4-compatible IPv6 address, such as `::7f00:1`, which C
+ * libraries spell in different ways: the Hub does not reach a machine by either.
  */
 export function canonicalIdentity(identity: string): string {
-  const ipv6 = isIP(identity) === 6;
-  if (ipv6 || /^[A-Za-z0-9][A-Za-z0-9.-]*$/u.test(identity)) {
-    try {
-      // The URL standard's host parser lower-cases a name and reads an IPv4 address in each
-      // spelling `inet_aton` takes, as OpenSSH's resolver does.
-      const { hostname } = new URL(`http://${ipv6 ? `[${identity}]` : identity}/`);
-      return ipv6 ? hostname.slice(1, -1) : hostname;
-    } catch {
-      // Neither a name nor an address: refused below.
-    }
+  if (dottedQuad.test(identity)) {
+    return identity;
+  }
+  const spelling = isIP(identity) === 6 ? ipv6Spelling(identity) : dottedSpelling(identity);
+  if (spelling === identity) {
+    return identity;
+  }
+  if (spelling !== undefined) {
+    throw new SshSettingError(
+      `The machine's identity ${identity} is an address OpenSSH spells another way: write it as ${spelling}.`,
+    );
+  }
+  const lastLabel = identity.split('.').at(-1) ?? '';
+  if (isIP(identity) === 0 && dnsName.test(identity) && !numberLabel.test(lastLabel)) {
+    return identity.toLowerCase();
   }
   throw new SshSettingError(
-    `The machine's identity ${identity} is not a DNS name or an IP address.`,
+    `The machine's identity ${identity} is not a DNS name or an IP address the Hub connects to: a name has no dot at its end and a last label that is not a number, and an address is written as OpenSSH writes it.`,
   );
 }
 
