@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log"
-description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each status recorded before the change it describes."
+description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each operation recorded as working before it starts."
 status: proposed
 created: 2026-12-02
 modified: 2026-12-02

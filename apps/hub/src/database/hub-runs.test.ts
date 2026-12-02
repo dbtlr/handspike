@@ -87,7 +87,7 @@ test('the next run on a Node ends a stopped one: working fails, the rest is skip
   expect(recorded?.endedAt).toBe(t(5));
   expect(recorded?.operations.map((each) => [each.status, each.outcomeUnknown])).toEqual([
     ['completed', false],
-    ['failed', false],
+    ['failed', true],
     ['skipped', false],
   ]);
   expect(recorded?.operations[1]?.detail).toMatch(/stopped while it was working/u);

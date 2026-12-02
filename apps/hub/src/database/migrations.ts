@@ -350,12 +350,15 @@ export const migrations: readonly Migration[] = [
     // bootstrap credential, `hub` for the Hub's own key. `account` names the account the executor
     // acts as, `root` for root. The Hub decides every status itself, so there is no Agent time and
     // no `never_ran`. `outcome_unknown` marks a declared action that was working when the Hub
-    // stopped carrying out its run.
+    // stopped carrying out its run; until operations are marked as declared actions, every
+    // operation that was working then is, as for pushed runs.
     //
-    // `ssh_route` records, for each Node the Hub has adopted, the route it reaches the machine by:
+    // `ssh_route` records, for each Node the Hub has pinned, the route it reaches the machine by:
     // the address and port `ssh` takes, and the Hub's own account there. The host keys are pinned
-    // in the Hub's known-hosts file under that address and port (ADR-0045). Adopting the Node again
-    // at the same address and port keeps the row; at another, it is refused before any connection.
+    // in the Hub's known-hosts file under that address and port (ADR-0045). The row is written as
+    // soon as a first contact passes, and kept whether or not the run succeeds. Adopting the Node
+    // again at the same address and port keeps the row; at another, it is refused before any
+    // connection.
     sql: `
       CREATE TABLE hub_run (
         identity TEXT PRIMARY KEY,

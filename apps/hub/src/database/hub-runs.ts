@@ -73,7 +73,8 @@ export type HubRunStore = {
   /**
    * Ends every run on `node` that the Hub stopped carrying out without ending its record: an
    * operation that was working is failed, naming that the Hub stopped, and every other undecided
-   * one is skipped. Hub runs hold no declared action, so no outcome is recorded as unknown.
+   * one is skipped. No operation is marked as a declared action yet, so the one that was working
+   * has its outcome recorded as unknown, as a pushed run's does.
    * Returns the runs it ended, oldest first.
    */
   endStopped: (node: NodeIdentity, at: string) => readonly RunIdentity[];
@@ -151,7 +152,7 @@ export function hubRunStore(database: Database): HubRunStore {
     'UPDATE hub_run SET ended_at = ? WHERE identity = ? AND ended_at IS NULL',
   );
   const failWorking = database.query(
-    `UPDATE hub_run_operation SET status = 'failed', detail = ?, status_at = ?
+    `UPDATE hub_run_operation SET status = 'failed', detail = ?, outcome_unknown = 1, status_at = ?
      WHERE run = ? AND status = 'working'`,
   );
   const skipPending = database.query(
