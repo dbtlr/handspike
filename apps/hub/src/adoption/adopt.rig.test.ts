@@ -1,9 +1,10 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { healthPath } from '@handspike/api/paths.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, describe, expect, test, vi } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
@@ -161,11 +162,17 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     test.skip('the rig runs no such machine', () => {});
     return;
   }
-  const scratch = makeScratchDirectory(`adopt-rig-${rig.kind}-`);
+  // The file's own scratch folder, which outlives each test: the Hub, its key, and its pins.
+  mkdirSync(scratchRoot, { recursive: true });
+  const scratch = mkdtempSync(join(scratchRoot, `adopt-rig-${rig.kind}-`));
   const hub = startHub(scratch, gatewayOf(rig.address));
   afterAll(async () => {
-    await onMachine(rig, scratch, 'root', cleanupScript(rig));
-    await hub.stop();
+    try {
+      await onMachine(rig, scratch, 'root', cleanupScript(rig));
+      await hub.stop();
+    } finally {
+      rmSync(scratch, { force: true, recursive: true });
+    }
   });
 
   test('a declared host key that does not match stops before anything on the machine changes', async () => {

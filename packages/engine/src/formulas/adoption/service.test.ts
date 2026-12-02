@@ -146,14 +146,21 @@ describe('on macOS', () => {
 
   /** The daemon's job as root reads it through plutil, and launchd's answer to print. */
   function macos(
-    options: { running?: boolean; installFails?: boolean; plutilFails?: boolean } = {},
+    options: {
+      running?: boolean;
+      installFails?: boolean;
+      plutilFails?: boolean;
+      /** How many prints after the install launchd still reports the job as not running. */
+      startsAfterPrints?: number;
+    } = {},
   ) {
     const root = makeScratchDirectory('service-macos');
     const agent = '/Users/user/.local/bin/handspike-agent';
     const state = '/Users/user/.local/state/handspike-agent/state';
     const plist = `/Library/LaunchDaemons/${label}.plist`;
-    const world: { job: Job | null; running: boolean } = {
+    const world: { job: Job | null; running: boolean; printsUntilRunning: number } = {
       job: null,
+      printsUntilRunning: 0,
       running: options.running ?? false,
     };
     const installs: string[][] = [];
@@ -168,6 +175,10 @@ describe('on macOS', () => {
         expect(args).toEqual(['print', `system/${label}`]);
         if (world.job === null) {
           return fails(113, 'Could not find service');
+        }
+        if (world.printsUntilRunning > 0) {
+          world.printsUntilRunning -= 1;
+          world.running = world.printsUntilRunning === 0;
         }
         return ok(
           `system/${label} = {\n\tstate = ${world.running ? 'running' : 'not running'}\n}\n`,
@@ -186,7 +197,8 @@ describe('on macOS', () => {
           },
           UserName: args[args.indexOf('--account') + 1] ?? '',
         });
-        world.running = true;
+        world.printsUntilRunning = options.startsAfterPrints ?? 0;
+        world.running = world.printsUntilRunning === 0;
         return ok();
       },
     });
@@ -252,6 +264,11 @@ describe('on macOS', () => {
     stopped.setJob(stopped.desired);
     expect((await stopped.run())[0]?.status).toBe('completed');
     expect(stopped.installs).toHaveLength(1);
+  });
+
+  test('a daemon launchd reports running only a moment after the install still completes', async () => {
+    const { run } = macos({ startsAfterPrints: 3 });
+    expect((await run())[0]).toMatchObject({ status: 'completed' });
   });
 
   test('an install that fails fails the operation with its output', async () => {

@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import { z } from 'zod';
 
 import type { Executor } from '../../executor/executor.js';
@@ -161,6 +163,26 @@ async function daemonRunning(executor: Executor): Promise<boolean> {
   return answer.code === 0 && /^\s*state = running$/m.test(answer.stdout);
 }
 
+/** How long apply waits for a service it started to be running, and how often it looks. */
+export const startWait = { attempts: 40, intervalMs: 250 };
+
+/**
+ * Waits until `running` answers true, for up to `startWait`: a service manager answers the install
+ * before the job is running (launchd reports it as spawning first), and the verify that follows
+ * apply asks once.
+ */
+async function untilRunning(running: () => Promise<boolean>): Promise<boolean> {
+  for (let attempt = 0; attempt < startWait.attempts; attempt += 1) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each look waits for the one before.
+    if (await running()) {
+      return true;
+    }
+    // oxlint-disable-next-line eslint/no-await-in-loop -- the wait between looks.
+    await sleep(startWait.intervalMs);
+  }
+  return false;
+}
+
 /** The installed service file: none, what it names, or a shape the formula does not know. */
 async function installed(
   executor: Executor,
@@ -262,7 +284,11 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
         '--unit-program',
         inputs.agent,
       ]);
-      return { ok: true, detail: `installed and started the LaunchDaemon ${label}` };
+      const running = await untilRunning(async () => daemonRunning(ctx.executor));
+      return {
+        ok: true,
+        detail: `installed and started the LaunchDaemon ${label}${running ? '' : ', which launchd did not report running in time'}`,
+      };
     }
     const uid = found.uid ?? (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
     await mustRun(ctx.executor, inputs.agent, ['service', 'install'], {
@@ -272,6 +298,10 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
         ...managerEnv(uid),
       },
     });
-    return { ok: true, detail: `installed and started the systemd user unit ${label}.service` };
+    const running = await untilRunning(async () => unitActive(ctx.executor, uid));
+    return {
+      ok: true,
+      detail: `installed and started the systemd user unit ${label}.service${running ? '' : ', which systemd did not report active in time'}`,
+    };
   },
 };
