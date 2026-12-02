@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
 import { open, rm, writeFile } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { Host } from '@loomcli/core';
@@ -10,8 +11,9 @@ import { shellQuote } from './quote.js';
 
 // The bootstrap password reaches `ssh` from the Hub's memory (ADR-0045). The connection's folder
 // holds an askpass program and a named pipe. The program reads one line from the pipe; the Hub
-// writes the password into the pipe each time a reader opens it, so the password is never in a
-// file at rest, an argument, or an environment variable, and the folder holds no secret.
+// looks for a reader at the pipe without waiting on it, and writes the password each time it finds
+// one, so the password is never in a file at rest, an argument, or an environment variable, and the
+// folder holds no secret.
 
 /** The askpass program: prints the one line it reads from the pipe. */
 export function askpassScript(pipe: string): string {
@@ -25,6 +27,24 @@ export type PasswordServer = {
   /** Stops serving, and removes the program and the pipe. */
   stop: () => Promise<void>;
 };
+
+/** How often the Hub looks for a reader at the pipe. */
+const pollMs = 10;
+
+/**
+ * The pipe opened to write, or undefined while no reader has it open. The open never waits, so it
+ * never holds one of the threads that every file call of the Hub shares.
+ */
+async function openForReader(pipe: string): Promise<FileHandle | undefined> {
+  try {
+    return await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENXIO') {
+      return undefined;
+    }
+    throw error;
+  }
+}
 
 /** Makes the askpass program and the pipe in the folder, and serves the password through them. */
 export async function servePassword(
@@ -52,18 +72,22 @@ export async function servePassword(
   }
   async function serveEach(): Promise<void> {
     while (!state.stopped) {
-      // Waits until a reader opens the pipe: the askpass program, or `stop`.
       // oxlint-disable-next-line eslint/no-await-in-loop -- one reader at a time, each in turn.
-      const writer = await open(pipe, 'w');
-      try {
-        if (!state.stopped) {
+      const writer = await openForReader(pipe);
+      if (writer !== undefined) {
+        try {
           // oxlint-disable-next-line eslint/no-await-in-loop -- one reader at a time, each in turn.
           await writer.write(`${password}\n`);
+        } catch {
+          // The reader left before the line reached it.
+        } finally {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one reader at a time, each in turn.
+          await writer.close();
         }
-      } finally {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- one reader at a time, each in turn.
-        await writer.close();
       }
+      // Gives the reader time to read its line and leave before the pipe is offered again.
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one reader at a time, each in turn.
+      await Bun.sleep(pollMs);
     }
   }
   const serving = serve();
@@ -72,13 +96,7 @@ export async function servePassword(
     askpass,
     stop: async () => {
       state.stopped = true;
-      // Opening the pipe to read lets a writer waiting to open it go on, see `stopped`, and end.
-      const reader = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
-      try {
-        await serving;
-      } finally {
-        await reader.close();
-      }
+      await serving;
       await rm(pipe, { force: true });
       await rm(askpass, { force: true });
     },
