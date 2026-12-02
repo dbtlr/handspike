@@ -49,12 +49,16 @@ export function checkAccountName(account: string): void {
 const dottedQuad =
   /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/u;
 
-/** A DNS name with no dot at its end: labels of letters, digits, and inner hyphens. */
+/**
+ * A DNS name with no dot at its end: labels of ASCII letters, digits, and inner hyphens. The
+ * classes are spelled out with no case-insensitive flag, which under Unicode matching would also
+ * take letters such as the Kelvin sign that lower-case into ASCII.
+ */
 const dnsName =
-  /^(?=.{1,253}$)[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/iu;
+  /^(?=.{1,253}$)[A-Za-z\d](?:[A-Za-z\d-]{0,61}[A-Za-z\d])?(?:\.[A-Za-z\d](?:[A-Za-z\d-]{0,61}[A-Za-z\d])?)*$/u;
 
 /** A last label that makes a name read as an IPv4 address: a decimal, octal, or hex number. */
-const numberLabel = /^(?:\d+|0x[\da-f]*)$/iu;
+const numberLabel = /^(?:\d+|0[xX][\dA-Fa-f]*)$/u;
 
 /**
  * The dotted spelling of an IPv4 address written in another form `inet_aton` reads, such as
@@ -63,7 +67,7 @@ const numberLabel = /^(?:\d+|0x[\da-f]*)$/iu;
  */
 function dottedSpelling(identity: string): string | undefined {
   const parts = identity.split('.');
-  if (parts.length > 4 || !parts.every((part) => /^(?:0x[\da-f]+|\d+)$/iu.test(part))) {
+  if (parts.length > 4 || !parts.every((part) => /^(?:0[xX][\dA-Fa-f]+|\d+)$/u.test(part))) {
     return undefined;
   }
   try {
