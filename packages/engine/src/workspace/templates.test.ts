@@ -1,13 +1,13 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { resolveTemplates, templateQuestions } from './templates.js';
 
 test('template questions come from copier.yml, skipping settings and the values handspike passes', async () => {
-  const source = mkdtempSync(join(tmpdir(), 'handspike-tpl-'));
+  const source = makeScratchDirectory('tpl');
   writeFileSync(
     join(source, 'copier.yml'),
     [

@@ -1,14 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { parse, stringify } from 'smol-toml';
 import { expect, test } from 'vite-plus/test';
 
@@ -24,7 +17,7 @@ import { entryInputsFor, harnessEntry } from './harness.js';
 import type { EntryInputs } from './harness.js';
 import { builtInFormulas } from './index.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-harness-entry-'));
+const home = () => makeScratchDirectory('harness-entry');
 
 const ok: RunResult = { code: 0, stdout: '', stderr: '' };
 

@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { CaptureContext } from '../capture/types.js';
@@ -15,7 +15,7 @@ import { planRun } from '../plan/run.js';
 import { workspacesPlanner } from '../plan/workspaces.js';
 import { workspaces } from './workspaces.js';
 
-const home = () => realpathSync(mkdtempSync(join(tmpdir(), 'handspike-workspaces-')));
+const home = () => realpathSync(makeScratchDirectory('workspaces'));
 
 /** A capture context over a temporary home, with programs scripted by name. */
 function context(dir: string, programs: Record<string, ScriptedProgram>): CaptureContext {

@@ -1,15 +1,7 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import { AddOnlyFileUnreadableError, readAddOnlyFile, writeAddOnlyFile } from './add-only-file.js';
@@ -37,14 +29,13 @@ let scratch = '';
 let path = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-add-only-file');
   path = join(scratch, 'store.json');
 });
 
 afterEach(() => {
   refusedChmod.path = '';
   chmodSync(scratch, 0o700);
-  rmSync(scratch, { recursive: true });
 });
 
 test('a missing file reads as an empty object and is not created', () => {

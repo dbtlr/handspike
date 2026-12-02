@@ -1,7 +1,6 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { RunResult } from '../executor/executor.js';
@@ -12,7 +11,7 @@ import { runOperations } from '../formula/run.js';
 import { builtInFormulas } from './index.js';
 import { miseTool } from './mise.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-mise-'));
+const home = () => makeScratchDirectory('mise');
 
 /** One version, as `mise ls --json` lists it; a config's pin that is not installed has `installed: false`. */
 type Installed = { version: string; requested?: string; installed?: boolean };

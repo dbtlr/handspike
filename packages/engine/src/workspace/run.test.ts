@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { Run } from './github.js';
@@ -10,7 +10,7 @@ import { observe } from './run.js';
 import type { NewWorkspace } from './steps.js';
 
 test('observe reads the origin as git stored it, not after a url insteadOf rule rewrites it', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-observe-')));
+  const home = realpathSync(makeScratchDirectory('observe'));
   const config = join(home, 'gitconfig');
   writeFileSync(config, `[url "https://example.com/"]\n\tinsteadOf = mine:\n`);
   const run: Run = async (program, args, options) => {
@@ -39,7 +39,7 @@ test('observe reads the origin as git stored it, not after a url insteadOf rule 
 });
 
 test('observe leaves a user or token out of the origin, and reads several origin URLs as none', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'handspike-observe-')));
+  const home = realpathSync(makeScratchDirectory('observe'));
   const run: Run = async (program, args, options) => {
     const result = spawnSync(program, [...args], {
       cwd: options?.cwd,

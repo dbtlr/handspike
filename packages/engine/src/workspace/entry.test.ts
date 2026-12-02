@@ -1,13 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { declareWorkspace, declaredEntry } from './entry.js';
 
 function repoWith(text: string | null): string {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-entry-'));
+  const repo = makeScratchDirectory('entry');
   if (text !== null) {
     mkdirSync(join(repo, 'layers', 'base'), { recursive: true });
     writeFileSync(join(repo, 'layers', 'base', 'workspaces.yaml'), text);

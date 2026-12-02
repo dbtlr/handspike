@@ -1,7 +1,8 @@
 import { Database } from 'bun:sqlite';
-import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import {
@@ -13,7 +14,6 @@ import {
   userVersion,
 } from './migrations.js';
 import type { Migration } from './migrations.js';
-import { makeScratchDirectory } from './scratch-directory.js';
 
 let directory = '';
 let path = '';
@@ -38,7 +38,7 @@ const twoMigrations: readonly Migration[] = [
 ];
 
 beforeEach(() => {
-  directory = makeScratchDirectory();
+  directory = makeScratchDirectory('service-migrations');
   path = join(directory, 'state.db');
 });
 
@@ -46,7 +46,6 @@ afterEach(() => {
   for (const database of open.splice(0)) {
     database.close();
   }
-  rmSync(directory, { recursive: true });
 });
 
 test('a fresh database migrates to the latest version', () => {

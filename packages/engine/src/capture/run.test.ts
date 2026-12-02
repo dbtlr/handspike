@@ -1,7 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import type { Host as LoomHost } from '@loomcli/core';
 import { expect, test } from 'vite-plus/test';
@@ -55,66 +55,58 @@ const provider = (id: string, read: Provider['capture'], applies = true): Provid
 });
 
 test('a capture whose signal aborts fails the provider it stopped and every one it had not reached, and keeps what finished', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-capture-'));
-  try {
-    hangingGit(join(home, 'bin'));
-    let reached = false;
-    const providers = [
-      provider('before', async () => ({ status: 'absent', summary: 'not here' })),
-      git,
-      provider('after', async () => {
-        reached = true;
-        return { status: 'absent', summary: 'not here' };
-      }),
-      provider('elsewhere', async () => ({ status: 'absent', summary: 'not here' }), false),
-    ];
-    const stop = new AbortController();
-    setTimeout(() => stop.abort(new Error('The capture passed its bound of 0.3 s.')), 300);
-    const ctx = captureContext(realHost(home, join(home, 'bin')), node, stop.signal);
-    expect(await capture(providers, ctx)).toEqual([
-      { provider: 'before', status: 'absent', summary: 'not here' },
-      {
-        provider: 'git',
-        status: 'failed',
-        summary:
-          'The capture was stopped before git finished: The capture passed its bound of 0.3 s.',
-      },
-      {
-        provider: 'after',
-        status: 'failed',
-        summary:
-          'The capture was stopped before it reached after: The capture passed its bound of 0.3 s.',
-      },
-      // A provider that does not apply is skipped, abort or not: deciding it runs no program.
-      { provider: 'elsewhere', status: 'skipped', summary: 'does not apply to debian' },
-    ]);
-    expect(reached).toBe(false);
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
+  const home = makeScratchDirectory('capture');
+  hangingGit(join(home, 'bin'));
+  let reached = false;
+  const providers = [
+    provider('before', async () => ({ status: 'absent', summary: 'not here' })),
+    git,
+    provider('after', async () => {
+      reached = true;
+      return { status: 'absent', summary: 'not here' };
+    }),
+    provider('elsewhere', async () => ({ status: 'absent', summary: 'not here' }), false),
+  ];
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(new Error('The capture passed its bound of 0.3 s.')), 300);
+  const ctx = captureContext(realHost(home, join(home, 'bin')), node, stop.signal);
+  expect(await capture(providers, ctx)).toEqual([
+    { provider: 'before', status: 'absent', summary: 'not here' },
+    {
+      provider: 'git',
+      status: 'failed',
+      summary:
+        'The capture was stopped before git finished: The capture passed its bound of 0.3 s.',
+    },
+    {
+      provider: 'after',
+      status: 'failed',
+      summary:
+        'The capture was stopped before it reached after: The capture passed its bound of 0.3 s.',
+    },
+    // A provider that does not apply is skipped, abort or not: deciding it runs no program.
+    { provider: 'elsewhere', status: 'skipped', summary: 'does not apply to debian' },
+  ]);
+  expect(reached).toBe(false);
 }, 10_000);
 
 test('a provider that throws once the signal aborts is failed as stopped, not with its own error', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-capture-'));
-  try {
-    const stop = new AbortController();
-    const providers = [
-      provider('parses', async () => {
-        // As a provider that parses the empty output of a program the abort ended.
-        stop.abort(new Error('The capture passed its bound of 300 s.'));
-        throw new Error('JSON Parse error: Unexpected EOF');
-      }),
-    ];
-    const ctx = captureContext(realHost(home, join(home, 'bin')), node, stop.signal);
-    expect(await capture(providers, ctx)).toEqual([
-      {
-        provider: 'parses',
-        status: 'failed',
-        summary:
-          'The capture was stopped before parses finished: The capture passed its bound of 300 s.',
-      },
-    ]);
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
+  const home = makeScratchDirectory('capture');
+  const stop = new AbortController();
+  const providers = [
+    provider('parses', async () => {
+      // As a provider that parses the empty output of a program the abort ended.
+      stop.abort(new Error('The capture passed its bound of 300 s.'));
+      throw new Error('JSON Parse error: Unexpected EOF');
+    }),
+  ];
+  const ctx = captureContext(realHost(home, join(home, 'bin')), node, stop.signal);
+  expect(await capture(providers, ctx)).toEqual([
+    {
+      provider: 'parses',
+      status: 'failed',
+      summary:
+        'The capture was stopped before parses finished: The capture passed its bound of 300 s.',
+    },
+  ]);
 });

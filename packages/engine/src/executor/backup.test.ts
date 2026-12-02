@@ -2,7 +2,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -10,9 +9,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { backupDirFor, createBackup } from './backup.js';
@@ -23,7 +22,7 @@ import { scriptedExecutor } from './scripted.js';
  * link followed by mistake still lands inside it. The backup folder is `~/backups`.
  */
 function setup(): { home: string; outside: string; backup: ReturnType<typeof createBackup> } {
-  const root = mkdtempSync(join(tmpdir(), 'handspike-backup-'));
+  const root = makeScratchDirectory('backup');
   const home = `${root}/fixture/home`;
   const outside = `${root}/fixture/outside`;
   mkdirSync(home, { recursive: true });

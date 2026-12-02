@@ -1,5 +1,4 @@
 import { Database } from 'bun:sqlite';
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -7,7 +6,7 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import { entryDigest, maxEntriesPerReport, reportSchema } from '@handspike/api/report.js';
 import type { LogOrigin, Report, ReportEntry } from '@handspike/api/report.js';
 import { migrate } from '@handspike/service/migrations.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { migrations } from './migrations.js';
@@ -19,13 +18,12 @@ let directory = '';
 let database: Database;
 
 beforeEach(() => {
-  directory = makeScratchDirectory();
+  directory = makeScratchDirectory('hub-reports');
   database = openDatabase(join(directory, 'hub.db'));
 });
 
 afterEach(() => {
   database.close();
-  rmSync(directory, { recursive: true });
 });
 
 const nodeA = nodeIdentitySchema.parse('node-a');

@@ -1,9 +1,9 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { AddOnlyFileUnreadableError } from './add-only-file.js';
 import {
@@ -19,12 +19,8 @@ let scratch = '';
 let path = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-credentials');
   path = join(scratch, 'credentials.json');
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
 });
 
 test('a missing store reads as empty', () => {

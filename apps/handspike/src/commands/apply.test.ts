@@ -1,22 +1,15 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 
 function machine(): { repo: string; home: string } {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
-  const home = mkdtempSync(join(tmpdir(), 'handspike-home-'));
+  const repo = makeScratchDirectory('repo');
+  const home = makeScratchDirectory('home');
   const files: Record<string, string> = {
     [join(repo, 'fleet/hosts/box.yaml')]: 'name: box\nos: debian\n',
     [join(repo, 'layers/base/shell/zshrc/50-mise.zsh')]: 'eval "$(mise activate zsh)"\n',
@@ -81,13 +74,13 @@ test('apply off a terminal without --yes changes nothing', async () => {
 });
 
 test('apply to another host explains that remote apply is not built yet', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
+  const repo = makeScratchDirectory('repo');
   mkdirSync(join(repo, 'fleet', 'hosts'), { recursive: true });
   writeFileSync(join(repo, 'fleet', 'hosts', 'box.yaml'), 'name: box\nos: debian\nssh: me@box\n');
   const mock = mockProcess({
     argv: ['apply', '--host', 'box', '--yes'],
     cwd: repo,
-    env: { HOME: mkdtempSync(join(tmpdir(), 'h-')) },
+    env: { HOME: makeScratchDirectory('home') },
   });
   expect(await handspike.run({ process: mock })).toBe(1);
   expect(mock.stderr.text).toContain(

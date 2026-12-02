@@ -1,14 +1,14 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 
 function repo(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'handspike-apps-'));
+  const dir = makeScratchDirectory('apps');
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
@@ -53,7 +53,7 @@ test('apps for another host lists its last capture, sorted, with how each app is
   const mock = mockProcess({
     argv: ['apps', 'mac', '--format', 'json'],
     cwd: macRepo(),
-    env: { HOME: mkdtempSync(join(tmpdir(), 'h-')) },
+    env: { HOME: makeScratchDirectory('home') },
   });
   expect(await handspike.run({ process: mock })).toBe(0);
   expect(
@@ -74,7 +74,7 @@ test('apps for a host never captured says how to capture it', async () => {
   const mock = mockProcess({
     argv: ['apps', 'mac'],
     cwd: repo({ 'fleet/hosts/mac.yaml': 'name: mac\nos: darwin\nssh: me@mac\n' }),
-    env: { HOME: mkdtempSync(join(tmpdir(), 'h-')) },
+    env: { HOME: makeScratchDirectory('home') },
   });
   expect(await handspike.run({ process: mock })).toBe(1);
   expect(mock.stderr.text).toContain('never been captured');
@@ -84,7 +84,7 @@ test('apps for a host that is not macOS says apps are tracked on macOS only', as
   const mock = mockProcess({
     argv: ['apps', 'box'],
     cwd: repo({ 'fleet/hosts/box.yaml': 'name: box\nos: debian\nssh: me@box\n' }),
-    env: { HOME: mkdtempSync(join(tmpdir(), 'h-')) },
+    env: { HOME: makeScratchDirectory('home') },
   });
   expect(await handspike.run({ process: mock })).toBe(0);
   expect(mock.stderr.text).toContain('macOS only');

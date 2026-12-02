@@ -1,15 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { Executor } from '../executor/executor.js';
@@ -21,7 +13,7 @@ import { builtInFormulas } from './index.js';
 import { ancestorConflict, sameValue, settingsKey } from './settings.js';
 import type { SettingsInputs } from './settings.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-settings-'));
+const home = () => makeScratchDirectory('settings');
 
 const set = (
   key: string[],

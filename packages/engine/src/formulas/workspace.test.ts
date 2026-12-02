@@ -2,15 +2,14 @@ import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { RunOptions, RunResult } from '../executor/executor.js';
@@ -22,7 +21,7 @@ import { builtInFormulas } from './index.js';
 import { miseDirTools, miseTrust } from './mise-dir.js';
 import { workspaceClone } from './workspace.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-workspace-'));
+const home = () => makeScratchDirectory('workspace');
 
 /** The real git, run with the given global config file and no system one. */
 const gitWith =

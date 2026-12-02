@@ -1,11 +1,9 @@
-import { rmSync } from 'node:fs';
-
 import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { InvalidListenError } from '@handspike/service/listen.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { ServiceState } from '@loomcli/plugins/service';
-import { afterEach, describe, expect, test } from 'vite-plus/test';
+import { describe, expect, test } from 'vite-plus/test';
 
 import { agentApp } from './http/app.js';
 import { mockHost } from './launch-daemon/mock-host.js';
@@ -23,20 +21,7 @@ import {
   UnitListenPortError,
 } from './service.js';
 
-// The scratch folders a test made, removed when it ends.
-const made: string[] = [];
-
-function scratchDirectory(): string {
-  const folder = makeScratchDirectory();
-  made.push(folder);
-  return folder;
-}
-
-afterEach(() => {
-  for (const folder of made.splice(0)) {
-    rmSync(folder, { recursive: true });
-  }
-});
+const scratchDirectory = (): string => makeScratchDirectory('agent-service');
 
 // A unit as Loom's systemd backend writes it: each `Environment=` assignment in double quotes, with
 // `\` and `"` escaped by a backslash, `%` doubled, and a newline, return, and tab written as `\n`,

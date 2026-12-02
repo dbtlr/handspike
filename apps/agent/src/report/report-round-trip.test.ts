@@ -9,8 +9,8 @@ import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { gapLog, nodeStateStore, stateShiftLog } from '@handspike/hub/src/database/stores.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { prepareStateFolder } from '../state/folder.js';
 import type { AgentStatePaths } from '../state/folder.js';
@@ -52,11 +52,7 @@ const steps: readonly (readonly CaptureOutcome[])[] = [
 let scratch = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
+  scratch = makeScratchDirectory('agent-report-round-trip');
 });
 
 // A Hub over its own database, served on the loopback, that can be stopped and started again on

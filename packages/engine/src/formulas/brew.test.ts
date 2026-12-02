@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { RunResult } from '../executor/executor.js';
@@ -12,7 +12,7 @@ import { describeOperation, runOperations } from '../formula/run.js';
 import { brewCask, brewFormula, brewTap } from './brew.js';
 import { builtInFormulas } from './index.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-brew-'));
+const home = () => makeScratchDirectory('brew');
 
 type World = {
   /** Installed taps, with the remote brew reports. */

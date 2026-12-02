@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import type { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -9,7 +9,7 @@ import { reportSchema } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
 import { agentStatusSchema } from '@handspike/api/status.js';
 import { versionHeader } from '@handspike/api/version.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
@@ -92,7 +92,7 @@ function startFakeHub(): FakeHub {
 }
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-serve');
   state = join(scratch, 'state');
   hub = startFakeHub();
 });
@@ -100,7 +100,6 @@ beforeEach(() => {
 afterEach(async () => {
   daemon.installed = false;
   await hub.stop();
-  rmSync(scratch, { recursive: true });
 });
 
 // Pairs the state folder with the fake Hub as `node-a`, and gives the Agent's credential.

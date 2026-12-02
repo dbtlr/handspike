@@ -1,15 +1,15 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 
 test('plan in JSON shows no declared secret and no operation', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
-  const home = mkdtempSync(join(tmpdir(), 'handspike-home-'));
+  const repo = makeScratchDirectory('repo');
+  const home = makeScratchDirectory('home');
   const files: Record<string, string> = {
     [join(repo, 'fleet/hosts/box.yaml')]: 'name: box\nos: debian\nharnesses: [claude]\n',
     [join(repo, 'layers/base/harnesses/claude/settings.yaml')]:
@@ -38,8 +38,8 @@ function fleetWithStoredGit(
   declared: (home: string) => string,
   found: (home: string) => string[],
 ) {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-repo-'));
-  const home = mkdtempSync(join(tmpdir(), 'handspike-home-'));
+  const repo = makeScratchDirectory('repo');
+  const home = makeScratchDirectory('home');
   const files: Record<string, string> = {
     [join(repo, 'fleet/hosts/box.yaml')]: 'name: box\nos: debian\n',
     [join(repo, 'fleet/hosts/other.yaml')]: 'name: other\nos: debian\n',

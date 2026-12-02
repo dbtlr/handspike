@@ -1,24 +1,20 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { defaultCliCredentialPath, readCliCredentialFile } from './cli-credential.js';
-import { makeScratchDirectory } from './scratch-directory.js';
 import { NoStateFolderError } from './state-folder.js';
 
 let scratch = '';
 let path = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('service-cli-credential');
   path = join(scratch, 'handspike', 'credential.json');
   mkdirSync(join(scratch, 'handspike'));
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
 });
 
 const file = {

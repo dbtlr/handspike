@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import type { Host as LoomHost } from '@loomcli/core';
 import { expect, test } from 'vite-plus/test';
@@ -15,7 +15,7 @@ import { runOperations } from '../formula/run.js';
 import { builtInFormulas } from './index.js';
 import { installerTool, miseInstaller } from './installer.js';
 
-const home = () => mkdtempSync(join(tmpdir(), 'handspike-installer-'));
+const home = () => makeScratchDirectory('installer');
 
 const install = (tool: string) => operation(installerTool, { tool });
 

@@ -1,16 +1,8 @@
-import {
-  closeSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { syncDescriptor, syncFolder, syncFullyWith, writeFileDurably } from './durable.js';
 
@@ -18,11 +10,7 @@ const onDarwin = process.platform === 'darwin';
 let scratch = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
+  scratch = makeScratchDirectory('agent-durable');
 });
 
 test.skipIf(!onDarwin)('on darwin a full flush of an open file succeeds', () => {

@@ -5,14 +5,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 
 import { attemptIdentitySchema } from '@handspike/api/identity.js';
 import type { AttemptIdentity } from '@handspike/api/identity.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { Child, ChildExit, Host } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
@@ -35,13 +34,12 @@ let paths: AgentStatePaths;
 const attempt = (): AttemptIdentity => attemptIdentitySchema.parse(crypto.randomUUID());
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-update-record');
   paths = prepareStateFolder(join(scratch, 'state'), uid, platform, () => {});
 });
 
 afterEach(() => {
   chmodSync(paths.folder, 0o700);
-  rmSync(scratch, { recursive: true });
 });
 
 test('the record keeps the 8 most recent completed attempts, as ADR-0041 fixes', () => {

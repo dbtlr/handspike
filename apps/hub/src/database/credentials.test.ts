@@ -1,11 +1,10 @@
 import type { Database } from 'bun:sqlite';
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash, parseCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { entryDigest, reportSchema } from '@handspike/api/report.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials, UnknownNodeError } from './credentials.js';
@@ -18,13 +17,12 @@ let directory = '';
 let database: Database;
 
 beforeEach(() => {
-  directory = makeScratchDirectory();
+  directory = makeScratchDirectory('hub-credentials');
   database = openDatabase(join(directory, 'hub.db'));
 });
 
 afterEach(() => {
   database.close();
-  rmSync(directory, { recursive: true });
 });
 
 const nodeA = nodeIdentitySchema.parse('node-a');

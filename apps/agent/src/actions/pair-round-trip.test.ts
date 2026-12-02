@@ -1,4 +1,3 @@
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { authorizationHeader } from '@handspike/api/credential.js';
@@ -14,9 +13,9 @@ import {
   defaultCliCredentialPath,
   readCliCredentialFile,
 } from '@handspike/service/cli-credential.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { agent } from '../application.js';
 import { agentApp } from '../http/app.js';
@@ -30,11 +29,7 @@ const uid = process.getuid?.() ?? 0;
 let scratch = '';
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
+  scratch = makeScratchDirectory('agent-pair-round-trip');
 });
 
 test('a bundle the Hub writes pairs an Agent that accepts the Hub, and a CLI the Hub accepts', async () => {

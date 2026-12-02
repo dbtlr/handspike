@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
@@ -50,7 +50,7 @@ function context(
   formulas: Formula<Inputs, string | null>[],
   overrides: Partial<RunContext> = {},
 ): RunContext & { started: string[] } {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const home = makeScratchDirectory('run');
   const started: string[] = [];
   return {
     started,
@@ -506,7 +506,7 @@ test('inputs under a secret-named key are redacted by structure when the formula
     check: () => false,
     apply: async () => ({ ok: true, detail: '' }),
   };
-  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const home = makeScratchDirectory('run');
   const [result] = await runOperations(
     {
       executor: scriptedExecutor(home),
@@ -577,7 +577,7 @@ test('an operation whose id holds a secret fails, and its id is redacted', async
 });
 
 test('formulas get the run backup, which keeps what was there before the run', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const home = makeScratchDirectory('run');
   writeFileSync(join(home, 'f'), 'before');
   const write: Formula<Inputs, string | null> = {
     ...machine().formula('t.file'),
@@ -754,7 +754,7 @@ test('an input value redaction removed is removed from findings as structure, ev
     check: () => false,
     apply: async () => ({ ok: true, detail: '' }),
   };
-  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const home = makeScratchDirectory('run');
   const [result] = await runOperations(
     {
       executor: scriptedExecutor(home),
@@ -785,7 +785,7 @@ test('inputs that do not parse still have what redaction removes from them remov
     check: () => false,
     apply: async () => ({ ok: true, detail: '' }),
   };
-  const home = mkdtempSync(join(tmpdir(), 'handspike-run-'));
+  const home = makeScratchDirectory('run');
   const [result] = await runOperations(
     {
       executor: scriptedExecutor(home),

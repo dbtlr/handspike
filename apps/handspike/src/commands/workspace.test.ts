@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import type { ProgramCall } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
@@ -26,8 +26,8 @@ const schema = JSON.stringify([
 ]);
 
 function fixture(): { repo: string; home: string } {
-  const repo = mkdtempSync(join(tmpdir(), 'handspike-ws-'));
-  const home = mkdtempSync(join(tmpdir(), 'handspike-home-'));
+  const repo = makeScratchDirectory('ws');
+  const home = makeScratchDirectory('home');
   const files: Record<string, string> = {
     'fleet/hosts/mac.yaml': 'name: mac\nos: darwin\nroles: [team]\n',
     'fleet/roles/team.yaml': 'name: team\n',

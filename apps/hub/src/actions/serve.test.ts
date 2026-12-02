@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 
@@ -8,10 +8,10 @@ import { authorizationHeader } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { entryDigest } from '@handspike/api/report.js';
 import { versionHeader } from '@handspike/api/version.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
@@ -23,11 +23,7 @@ import { defaultDatabasePath } from './serve.js';
 let home = '';
 
 beforeEach(() => {
-  home = makeScratchDirectory();
-});
-
-afterEach(() => {
-  rmSync(home, { recursive: true });
+  home = makeScratchDirectory('hub-serve');
 });
 
 test('the default database is under XDG_STATE_HOME when it is set', () => {

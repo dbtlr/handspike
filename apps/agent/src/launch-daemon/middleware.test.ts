@@ -1,8 +1,9 @@
 import type { existsSync, lstatSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import type { access, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { Application, EX_CONFIG, EX_NOPERM, EX_USAGE } from '@loomcli/core';
 import { service } from '@loomcli/plugins/service';
 import { mockProcess } from '@loomcli/testing';
@@ -96,15 +97,9 @@ const binary = '/usr/local/bin/handspike-agent';
 // without root.
 const accountIds = { gid: process.getgid?.() ?? 0, uid: process.getuid?.() ?? 0 };
 const guiTarget = `gui/${String(accountIds.uid)}/${label}`;
-const scratchRoot = join(import.meta.dirname, '..', '..', '.scratch');
-
-async function scratchFolder(prefix: string): Promise<string> {
-  await mkdir(scratchRoot, { recursive: true });
-  return mkdtemp(join(scratchRoot, prefix));
-}
 
 async function scratchLayout(): Promise<DaemonLayout> {
-  const root = await scratchFolder('daemon-');
+  const root = makeScratchDirectory('daemon');
   await mkdir(join(root, 'LaunchDaemons'));
   await mkdir(join(root, 'Logs'));
   const { gid, uid } = await stat(root);
@@ -229,7 +224,7 @@ describe('on macOS', () => {
   test('status reports the installed daemon as Loom’s status would, asking nothing as root', async () => {
     const layout = await scratchLayout();
     await writeFile(jobFile(layout), installedJob('user'));
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const { calls, code, stdout } = await runAgent({
       argv: ['service', 'status'],
       home,
@@ -253,7 +248,7 @@ describe('on macOS', () => {
 
   test('install as root writes and starts the daemon, never reading the account’s home', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     await mkdir(join(home, 'Library', 'LaunchAgents'), { recursive: true });
     await writeFile(guiAgentFile(home), 'a login-session agent root must not read');
     const world: World = { gui: 113, loaded: false };
@@ -307,7 +302,7 @@ describe('on macOS', () => {
   test.each(['install', 'stop'] as const)('%s on the daemon needs root', async (child) => {
     const layout = await scratchLayout();
     await writeFile(jobFile(layout), installedJob('user'));
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const { calls, code, stderr } = await runAgent({
       argv: ['service', child],
       home,
@@ -336,7 +331,7 @@ describe('on macOS', () => {
 
   test('root’s status without the daemon is refused, touching nothing under any home', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     await mkdir(join(home, 'Library', 'LaunchAgents'), { recursive: true });
     await writeFile(guiAgentFile(home), 'a login-session agent root must not read');
     const { calls, code, stderr, stdout } = await runAgent({
@@ -407,7 +402,7 @@ describe('on macOS', () => {
 
   test('install without root falls back to the login session, saying how to move to the daemon', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const { calls, code, stderr } = await runAgent({
       argv: ['service', 'install'],
       home,
@@ -429,7 +424,7 @@ describe('on macOS', () => {
 
   test('a non-root uninstall removes the login-session agent beside the daemon, naming its state folder', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const env = { HANDSPIKE_AGENT_STATE: '/srv/agent state' };
     const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
     expect((await runAgent({ ...facts, argv: ['service', 'install'], env })).code).toBe(0);
@@ -444,7 +439,7 @@ describe('on macOS', () => {
 
   test('a non-root uninstall names no state folder when the login-session agent’s file cannot be read', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
     expect((await runAgent({ ...facts, argv: ['service', 'install'] })).code).toBe(0);
     await writeFile(guiAgentFile(home), 'changed by hand');
@@ -489,7 +484,7 @@ describe('on macOS', () => {
 describe('on Linux', () => {
   test('install as root is refused with serve’s error before Loom acts', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const { calls, code, stderr } = await runAgent({
       argv: ['service', 'install'],
       home,
@@ -505,7 +500,7 @@ describe('on Linux', () => {
 
   test('install pins the state folder and address in Loom’s unit, and a reinstall keeps them', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const facts = { home, layout, platform: 'linux', uid: 1000 } as const;
     const env = { HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7500', HANDSPIKE_AGENT_STATE: 'agent-state' };
     const first = await runAgent({ ...facts, argv: ['service', 'install'], env });
@@ -523,7 +518,7 @@ describe('on Linux', () => {
 
   test('install turns lingering on after Loom installs the unit, and warns when it cannot', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const { calls, code, stderr } = await runAgent({
       argv: ['service', 'install'],
       home,
@@ -549,7 +544,7 @@ describe('on Linux', () => {
 
   test('a failed install does not touch lingering', async () => {
     const layout = await scratchLayout();
-    const home = await scratchFolder('home-');
+    const home = makeScratchDirectory('home');
     const { calls, code } = await runAgent({
       argv: ['service', 'install'],
       env: { HANDSPIKE_AGENT_LISTEN: '127.0.0.1:0' },

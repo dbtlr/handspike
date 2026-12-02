@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { agent } from '../application.js';
@@ -18,13 +18,9 @@ let state = '';
 const attempt = crypto.randomUUID();
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('agent-expect-attempt');
   home = join(scratch, 'home');
   state = join(scratch, 'state');
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
 });
 
 const run = async (argv: string[], fields: Partial<MockFields> = {}) => {

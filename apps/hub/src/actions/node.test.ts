@@ -1,13 +1,13 @@
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { pairingBundleSchema } from '@handspike/api/pairing.js';
-import { makeScratchDirectory } from '@handspike/service/scratch-directory.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
 import { nodeCredentials } from '../database/credentials.js';
@@ -23,13 +23,9 @@ function makeDatabase(path: string): void {
 }
 
 beforeEach(() => {
-  scratch = makeScratchDirectory();
+  scratch = makeScratchDirectory('hub-node');
   database = join(scratch, 'hub.db');
   makeDatabase(database);
-});
-
-afterEach(() => {
-  rmSync(scratch, { recursive: true });
 });
 
 const nodeA = nodeIdentitySchema.parse('node-a');
