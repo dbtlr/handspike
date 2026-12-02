@@ -27,17 +27,19 @@ export const systemLayout: InstallLayout = {
  * The shell functions the checks share. `entry_safe` holds when the entry is not writable by its
  * group or by others, is owned by root, and has no access control list that could let another
  * account write it. On Linux, a POSIX list's mask caps every named user and group entry, and `ls`
- * shows the mask as the group bits, so the group-write check already refuses a list that could
- * let another account write, and a list whose mask grants no write, as `/home` carries on some
- * systems, is accepted. On macOS, no entry may allow anything, read with `ls -e`, since `ls` marks
- * a list there with `@` instead of `+` when the entry also has an extended attribute. On a test's machine it may instead be owned by the layout's
+ * shows the mask as the group bits, so the group-write check already refuses a list that could let
+ * another account write, and a list whose mask grants no write, as `/home` carries on some systems,
+ * is accepted, but only on a local filesystem with POSIX lists: an NFSv4 list from another kind of
+ * server need not show a named entry's write in the group bits. On macOS, no entry may allow
+ * anything, read with `ls -e`, since `ls` marks a list there with `@` instead of `+` when the entry
+ * also has an extended attribute. On a test's machine it may instead be owned by the layout's
  * `$owner`; `$owner` is root everywhere else. `chain_safe` walks a folder's absolute path as
  * written, from `/` down, and holds when each part is a folder, not a symbolic link, and
  * `entry_safe`; it names on standard error the first part that is not, with its `ls -ldn` line.
- * Each part is checked only after the folder above it, so no other account can
- * change a part once it passed. Given `make`, it first makes each missing part, below a part that
- * passed, with mode 0755 and given to `$owner:$group`. When another install made the part first,
- * the part is checked as any other part is.
+ * Each part is checked only after the folder above it, so no other account can change a part once
+ * it passed. Given `make`, it first makes each missing part, below a part that passed, with mode
+ * 0755 and given to `$owner:$group`. When another install made the part first, the part is checked
+ * as any other part is.
  */
 const safetyFunctions = String.raw`
 system=$(uname -s)
@@ -50,6 +52,13 @@ entry_safe() {
   if [ "$system" = Darwin ]; then
     acl=$(ls -lden -- "$e" 2>/dev/null) || return 1
     case $(printf '%s\n' "$acl" | sed 1d) in *allow*) return 1 ;; esac
+  else
+    case $1 in
+      ??????????+*)
+        fs=$(stat -f -c %T -- "$e" 2>/dev/null) || return 1
+        case $fs in ext2/ext3|xfs|btrfs|tmpfs|zfs|f2fs|overlayfs) ;; *) return 1 ;; esac
+        ;;
+    esac
   fi
   return 0
 }
@@ -69,7 +78,7 @@ chain_safe() {
     case $part in '') continue ;; .|..) return 1 ;; esac
     p=$p/$part
     if [ "$m" = make ] && [ ! -e "$p" ] && [ ! -L "$p" ]; then
-      if err=$(mkdir -- "$p" 2>&1); then
+      if err=$(mkdir -m 0755 -- "$p" 2>&1); then
         chown -- "$owner:$group" "$p" && chmod 0755 "$p" || exit 1
       elif [ ! -e "$p" ] && [ ! -L "$p" ]; then
         printf '%s\n' "$err" >&2
@@ -114,9 +123,9 @@ export const uploadName = 'upload';
 /**
  * Installs the uploaded build as root. Arguments: the uploaded file, the folder, the file name, the
  * owner's user ID, the owner's group ID. Checks the folder and every folder above it, from `/`
- * down, making only the missing ones, before it installs the copy with mode 0755 beside the old one,
- * under a name of its own run, and renames it into place. Changes no folder that exists. Prints `unsafe` and exits 3 when a
- * folder is a symbolic link or not root's alone.
+ * down, making only the missing ones, before it installs the copy with mode 0755 beside the old
+ * one, under a name of its own run, and renames it into place. Changes no folder that exists.
+ * Prints `unsafe` and exits 3 when a folder is a symbolic link or not root's alone.
  */
 export const installScript = String.raw`set -f
 src=$1 d=$2 n=$3 owner=$4 group=$5
