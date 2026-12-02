@@ -17,10 +17,18 @@ export type RunContext = {
    */
   secrets: readonly string[];
   /**
-   * Called before each operation starts, with its id and redacted description, so the operator
-   * sees long installs progress. A call that throws fails that operation, and the run carries on.
+   * Called before each operation starts, with its id, its redacted description, and its index in
+   * the list given, so the operator sees long installs progress. A call that throws fails that
+   * operation, and the run carries on.
    */
-  starting(id: string, description: string): Promise<void>;
+  starting(id: string, description: string, index: number): Promise<void>;
+  /**
+   * Called with each operation's result and its index in the list given as soon as it is decided,
+   * once per operation, in the order the run decided them, so a status reaches whoever watches
+   * before the run ends. The index names the operation where its redacted id cannot. A throw ends
+   * the whole run with that error: the caller can no longer record what happens.
+   */
+  ended?(result: OperationResult, index: number): void | Promise<void>;
 };
 
 /**
@@ -53,8 +61,14 @@ export type RunContext = {
  *   shorter than four characters is not removed as text, since it would mangle what surrounds it.
  *   An operation whose id holds a value in `secrets` fails, and its result's id is redacted.
  *
- * Barriers, attended operations, operations held for another executor, and runs queued behind
- * each other belong to the Agent's service (HSPK-38), not to this function.
+ * - Stopping: when an attended operation or a barrier fails, for any reason, every operation not
+ *   yet started is skipped, naming it (ADR-0031). Such an operation is never batched with others,
+ *   so its failure is its own.
+ * - Reporting: `starting` is called as an operation starts, and `ended` with its result once it is
+ *   decided. An operation that fails or is skipped before it starts gets `ended` only.
+ *
+ * Operations held for another executor, and runs queued behind each other, belong to the
+ * caller: the Agent's service works one run at a time (ADR-0044).
  */
 export async function runOperations(
   ctx: RunContext,
@@ -88,25 +102,52 @@ export async function runOperations(
   const secrets = textual(ctx.secrets);
   // An operation failed or skipped before it starts is still described by its formula.
   const unstarted = (op: Operation): Prepared => prepare(op, ctx.formulas.get(op.formula), secrets);
+  // Results decided and not yet handed to `ended`, in the order they were decided. They are handed
+  // over outside every `try`, so a throw from `ended` leaves the run rather than failing one
+  // operation.
+  const decided: { result: OperationResult; index: number }[] = [];
+  const report = async (): Promise<void> => {
+    for (let next = decided.shift(); next !== undefined; next = decided.shift()) {
+      await ctx.ended?.(next.result, next.index);
+    }
+  };
+  // The id of the attended operation or barrier whose failure stopped the run, once one has.
+  let stoppedBy: string | undefined;
   const resolve = (index: number, prepared: Prepared, status: Status, detail: string): void => {
-    results.set(index, {
+    const result = {
       id: prepared.id,
       operation: prepared.description,
       status,
       detail: prepared.scrub(detail),
-    });
+    };
+    results.set(index, result);
+    decided.push({ index, result });
+    if (status === 'failed' && stops(ops[index]!) && stoppedBy === undefined) {
+      stoppedBy = prepared.id;
+    }
   };
 
   for (const [index, reason] of planFailures(ops)) {
     resolve(index, unstarted(ops[index]!), 'failed', reason);
   }
+  await report();
   const indexOf = new Map(ops.map((op, index) => [op.id, index]));
+  // For each operation skipped behind a failure, the id of the operation that failed.
+  const failedBehind = new Map<number, string>();
   const pending = () => ops.flatMap((op, index) => (results.has(index) ? [] : [{ op, index }]));
 
   for (let left = pending(); left.length > 0; left = pending()) {
-    skipDependents(ops, indexOf, results, (index, detail) =>
+    if (stoppedBy !== undefined) {
+      for (const { op, index } of left) {
+        resolve(index, unstarted(op), 'skipped', `the run stopped when ${stoppedBy} failed`);
+      }
+      await report();
+      break;
+    }
+    skipDependents(ops, indexOf, results, failedBehind, (index, detail) =>
       resolve(index, unstarted(ops[index]!), 'skipped', detail),
     );
+    await report();
     const ready = pending().filter(({ op }) =>
       op.requires.every((id) => results.get(indexOf.get(id)!)?.status === 'completed'),
     );
@@ -116,13 +157,14 @@ export async function runOperations(
       for (const { op, index } of pending()) {
         resolve(index, unstarted(op), 'failed', 'what it requires never completed');
       }
+      await report();
       break;
     }
     const formula = ctx.formulas.get(first.op.formula);
     const batch =
-      formula?.applyMany === undefined
+      formula?.applyMany === undefined || stops(first.op)
         ? [first]
-        : ready.filter(({ op }) => op.formula === first.op.formula);
+        : ready.filter(({ op }) => op.formula === first.op.formula && !stops(op));
 
     const toApply: { index: number; prepared: Prepared; inputs: unknown; found: unknown }[] = [];
     for (const { op, index } of batch) {
@@ -132,7 +174,7 @@ export async function runOperations(
           resolve(index, prepared, 'failed', prepared.failure);
           continue;
         }
-        await ctx.starting(prepared.id, prepared.description);
+        await ctx.starting(prepared.id, prepared.description, index);
         const { formula: f, inputs } = prepared as Required<Prepared>;
         const probed = await f.probe(formulaCtx, inputs);
         if (!probed.known) {
@@ -165,6 +207,10 @@ export async function runOperations(
         }
       } catch (error) {
         resolve(index, prepared, 'failed', messageOf(error));
+      } finally {
+        // In `finally`, so an operation decided before a `continue` is handed over too; a throw
+        // from `ended` here leaves the run.
+        await report();
       }
     }
 
@@ -186,10 +232,17 @@ export async function runOperations(
         } catch (error) {
           resolve(index, prepared, 'failed', `${messageOf(error)}; ${shared}`);
         }
+        await report();
       }
     }
   }
+  await report();
   return ops.map((_, index) => results.get(index)!);
+}
+
+/** Whether an operation's failure stops its run: an attended operation or a barrier (ADR-0031). */
+function stops(op: Operation): boolean {
+  return op.attended === true || op.barrier === true;
 }
 
 /**
@@ -426,12 +479,14 @@ function pathBack(start: string, requiresOf: (id: string) => string[]): string[]
 
 /**
  * Skips every pending operation that requires one that failed or was skipped, naming it, until no
- * more is skipped.
+ * more is skipped. `failedBehind` records, for each skipped operation, the failed operation behind
+ * it, so a skip through another names the failure as well.
  */
 function skipDependents(
   ops: readonly Operation[],
   indexOf: ReadonlyMap<string, number>,
   results: ReadonlyMap<number, OperationResult>,
+  failedBehind: Map<number, string>,
   skip: (index: number, detail: string) => void,
 ): void {
   for (let changed = true; changed;) {
@@ -441,12 +496,26 @@ function skipDependents(
         return;
       }
       for (const id of op.requires) {
-        const status = results.get(indexOf.get(id)!)?.status;
-        if (status === 'failed' || status === 'skipped') {
-          skip(index, `requires ${id}, which ${status === 'failed' ? 'failed' : 'was skipped'}`);
-          changed = true;
-          return;
+        const required = indexOf.get(id)!;
+        const status = results.get(required)?.status;
+        if (status === 'failed') {
+          failedBehind.set(index, id);
+          skip(index, `requires ${id}, which failed`);
+        } else if (status === 'skipped') {
+          // Through a skipped operation, the detail names the failure behind it (ADR-0044).
+          const failed = failedBehind.get(required);
+          if (failed !== undefined) {
+            failedBehind.set(index, failed);
+          }
+          skip(
+            index,
+            `requires ${id}, which was skipped${failed === undefined ? '' : ` because ${failed} failed`}`,
+          );
+        } else {
+          continue;
         }
+        changed = true;
+        return;
       }
     });
   }

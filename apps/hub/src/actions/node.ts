@@ -10,6 +10,7 @@ import { databasePathFrom } from './serve.js';
 
 /**
  * Pairs a Node (ADR-0042): makes its three credentials in one transaction, replacing any it held,
+ * records the origin of its Agent when `--agent-url` gives one (ADR-0044), replacing any it held,
  * and emits its pairing bundle as the result, which a script pipes into the Agent's `pair`. The
  * bundle goes to stdout alone; the message on stderr names the Node and the Hub origin, never a
  * credential. The running Hub reads the database on every request, so it refuses the earlier
@@ -24,14 +25,20 @@ export const pairNode: ActionHandler<typeof nodePairCommand> = async ({
   const database = openExistingDatabase(databasePathFrom(host, options.database));
   // The option's validator accepted it, so it names an origin.
   const hub = hubOriginOf(options['hub-url']) ?? options['hub-url'];
+  const agentUrl = options['agent-url'];
+  const agent = agentUrl === undefined ? undefined : (hubOriginOf(agentUrl) ?? agentUrl);
   try {
-    const issued = nodeCredentials(database).pair(args.node, new Date().toISOString());
+    const issued = nodeCredentials(database).pair(args.node, new Date().toISOString(), agent);
     await out.results(writePairingBundle({ ...issued, hubOrigin: hub, node: args.node }));
   } finally {
     database.close();
   }
+  const reach =
+    agent === undefined
+      ? 'The Hub has no address for its Agent, so it pushes it no run.'
+      : `The Hub reaches its Agent at ${agent}.`;
   await out.info(
-    `Paired ${args.node} with the Hub at ${hub}. Pipe the bundle to the Agent's pair command on the Node while the Agent is stopped.`,
+    `Paired ${args.node} with the Hub at ${hub}. ${reach} Pipe the bundle to the Agent's pair command on the Node while the Agent is stopped.`,
   );
 };
 

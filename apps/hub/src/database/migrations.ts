@@ -230,6 +230,108 @@ export const migrations: readonly Migration[] = [
       WHERE current.heard = (SELECT MAX(heard) FROM node_log WHERE node = current.node);
     `,
   },
+  {
+    name: 'Runs: the Agent address, the record of each run and its operations, and answered places',
+    number: 4,
+    // The run protocol of ADR-0044.
+    //
+    // `node` gains `agent_origin`, the origin at which the Hub reaches the Node's Agent, as
+    // `new URL(origin).origin` writes it. An operator gives it when pairing the Node, and pairing
+    // again replaces it. NULL while none is given: the Hub pushes no run to such a Node.
+    //
+    // `run` records each run the Hub pushed, under its identity, a random UUID the Hub picks: the
+    // Node, the log the push named, and the outcome of the call. `pending` holds from before the
+    // call until its outcome is recorded, and a Hub that starts with a run still pending holds it as
+    // `unanswered`, since the push may have reached the Agent. `refusal` is the refusal's code, or
+    // why no connection could be made, and is set only for a refused run. The place of the
+    // acceptance, by log, sequence, and digest, is set for an accepted run and kept when the run is
+    // lost. `recorded_at` is when the Hub recorded the run, `settled_at` when it last recorded the
+    // outcome, and `ended_at` when the run's record ended: the Hub holds its `ended` entry, or lost
+    // it. Every time is the Hub's. `recorded` counts runs in the order the Hub recorded them, as
+    // `arrival` counts entries, so a Node's runs come back in that order whatever the clock did.
+    //
+    // `run_operation` records each operation of a run, at its position in the push: what the push
+    // carried but its inputs, which can carry secret values and which no record reads, and its
+    // status as the Hub holds it. `detail` is set once the operation ends. `outcome_unknown` marks a
+    // failure the Agent's start or a lost run decided while the operation may have been working;
+    // `never_ran` marks one the Agent failed at its start whose `working` entry the Hub first held
+    // in the same report, so it never had leave to start, and its outcome is known. `status_at` is
+    // the Hub's time of the latest status, and `status_occurred_at` the Agent's, NULL for a status
+    // the Hub decided itself.
+    //
+    // `answered_place` keeps every place in a Node's log that an answer to a push or a withdrawal
+    // named, with its digest, before the Hub held the entry there. A report that carries other
+    // content at that place has forked from the log the Agent answered from (ADR-0043).
+    sql: `
+      ALTER TABLE node ADD COLUMN agent_origin TEXT
+        CHECK (agent_origin IS NULL OR agent_origin GLOB 'http://?*' OR agent_origin GLOB 'https://?*');
+
+      CREATE TABLE run (
+        identity TEXT PRIMARY KEY,
+        node TEXT NOT NULL REFERENCES node (identity),
+        log TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (
+          outcome IN ('pending', 'accepted', 'refused', 'unanswered', 'withdrawn', 'lost')
+        ),
+        refusal TEXT CHECK ((refusal IS NOT NULL) = (outcome = 'refused')),
+        accepted_log TEXT,
+        accepted_sequence INTEGER
+          CHECK (accepted_sequence IS NULL OR accepted_sequence BETWEEN 1 AND 9007199254740991),
+        accepted_digest TEXT CHECK (
+          accepted_digest IS NULL OR (length(accepted_digest) = 64 AND accepted_digest NOT GLOB '*[^0-9a-f]*')
+        ),
+        ${instant('recorded_at')},
+        recorded INTEGER NOT NULL UNIQUE CHECK (recorded >= 1),
+        ${optionalInstant('settled_at')},
+        ${optionalInstant('ended_at')},
+        CHECK ((settled_at IS NULL) = (outcome = 'pending')),
+        CHECK (
+          (accepted_log IS NOT NULL) = (outcome IN ('accepted', 'lost'))
+          AND (accepted_log IS NULL) = (accepted_sequence IS NULL)
+          AND (accepted_log IS NULL) = (accepted_digest IS NULL)
+        ),
+        CHECK (ended_at IS NULL OR outcome IN ('accepted', 'lost')),
+        CHECK (outcome <> 'lost' OR ended_at IS NOT NULL),
+        FOREIGN KEY (node, log) REFERENCES node_log (node, log),
+        FOREIGN KEY (node, accepted_log) REFERENCES node_log (node, log)
+      ) STRICT;
+
+      CREATE INDEX run_of_node ON run (node, outcome);
+
+      CREATE TABLE run_operation (
+        run TEXT NOT NULL REFERENCES run (identity),
+        position INTEGER NOT NULL CHECK (position >= 0),
+        operation TEXT NOT NULL CHECK (length(CAST(operation AS BLOB)) BETWEEN 1 AND 1024),
+        formula TEXT NOT NULL CHECK (length(formula) >= 1),
+        formula_version INTEGER NOT NULL CHECK (formula_version >= 1),
+        requires TEXT NOT NULL CHECK (json_valid(requires) AND json_type(requires) = 'array'),
+        attended INTEGER NOT NULL CHECK (attended IN (0, 1)),
+        barrier INTEGER NOT NULL CHECK (barrier IN (0, 1)),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'working', 'completed', 'failed', 'skipped')),
+        detail TEXT CHECK ((detail IS NULL) = (status IN ('pending', 'working'))),
+        outcome_unknown INTEGER NOT NULL DEFAULT 0
+          CHECK (outcome_unknown IN (0, 1) AND (outcome_unknown = 0 OR status = 'failed')),
+        never_ran INTEGER NOT NULL DEFAULT 0
+          CHECK (never_ran IN (0, 1) AND (never_ran = 0 OR (status = 'failed' AND outcome_unknown = 0))),
+        ${instant('status_at')},
+        ${optionalInstant('status_occurred_at')},
+        PRIMARY KEY (run, operation),
+        UNIQUE (run, position)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE answered_place (
+        node TEXT NOT NULL,
+        log TEXT NOT NULL,
+        sequence INTEGER NOT NULL CHECK (sequence BETWEEN 1 AND 9007199254740991),
+        digest TEXT NOT NULL CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+        run TEXT NOT NULL REFERENCES run (identity),
+        event TEXT NOT NULL CHECK (event IN ('accepted', 'withdrawn')),
+        ${instant('learned_at')},
+        PRIMARY KEY (node, log, sequence, digest),
+        FOREIGN KEY (node, log) REFERENCES node_log (node, log)
+      ) STRICT, WITHOUT ROWID;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

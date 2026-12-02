@@ -184,3 +184,42 @@ test('node revoke of a Node the Hub never paired fails, naming it', async () => 
   expect(code).toBe(65);
   expect(mock.stderr.text).toContain('The Hub has never paired node-a');
 });
+
+// The Agent origin the Hub recorded for node-a.
+const agentOrigin = () => withDatabase((store) => store.node(nodeA)?.agentOrigin);
+
+test('node pair records the Agent URL as its origin, and pairing again replaces it', async () => {
+  const first = await run([
+    'node',
+    'pair',
+    'node-a',
+    '--agent-url',
+    'http://Node-A.example.com:7421/',
+  ]);
+  expect(first.code).toBe(0);
+  expect(agentOrigin()).toBe('http://node-a.example.com:7421');
+  expect(first.mock.stderr.text).toContain('http://node-a.example.com:7421');
+
+  await run(['node', 'pair', 'node-a', '--agent-url', 'https://node-a.example.com']);
+  expect(agentOrigin()).toBe('https://node-a.example.com');
+
+  const without = await run(['node', 'pair', 'node-a']);
+  expect(without.code).toBe(0);
+  expect(agentOrigin()).toBeUndefined();
+  expect(without.mock.stderr.text).toContain('pushes it no run');
+});
+
+test.each([
+  ['a path', 'http://node-a.example.com:7421/api'],
+  ['a query', 'http://node-a.example.com:7421/?a=b'],
+  ['a user', 'http://user@node-a.example.com:7421'],
+  ['another scheme', 'ftp://node-a.example.com'],
+])('node pair refuses an Agent URL with %s, and pairs nothing', async (_what, url) => {
+  const { code, mock } = await run(['node', 'pair', 'node-a', '--agent-url', url]);
+  expect(code).toBe(2);
+  expect(mock.stdout.text).toBe('');
+  expect(mock.stderr.text).toContain('Agent URL as its scheme, host, and port only');
+  withDatabase((store) => {
+    expect(store.node(nodeA)).toBeUndefined();
+  });
+});

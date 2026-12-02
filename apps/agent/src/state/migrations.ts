@@ -181,6 +181,28 @@ export const migrations: readonly Migration[] = [
       END;
     `,
   },
+  {
+    name: 'The entry kinds this version knows, and entries by run',
+    number: 3,
+    // ADR-0044. The log takes an entry only of a kind this version knows: `observed`, and the `run`
+    // and `operation` entries of a run. A trigger refuses any other kind, so a version that adds a
+    // kind adds a migration, and an older Agent moves that log aside as `moved-aside-newer`. Entries
+    // written before this migration are all `observed`. The update trigger of migration 2 already
+    // refuses a change of kind.
+    //
+    // The index finds a run's entries by the run its payload names, so the Agent answers a push or a
+    // withdrawal from the log alone, the only record of what it accepted or withdrew.
+    sql: `
+      CREATE TRIGGER log_entry_takes_a_known_kind BEFORE INSERT ON log_entry
+      WHEN NEW.kind NOT IN ('observed', 'run', 'operation')
+      BEGIN
+        SELECT RAISE(ABORT, 'the state-shift log takes only the entry kinds its version knows');
+      END;
+
+      CREATE INDEX log_entry_by_run ON log_entry (json_extract(payload, '$.run'), sequence)
+        WHERE kind IN ('run', 'operation');
+    `,
+  },
 ];
 
 /** The number of the newest migration this Agent knows. */

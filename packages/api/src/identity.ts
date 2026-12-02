@@ -38,6 +38,15 @@ export const attemptIdentitySchema = z.string().regex(lowercaseUuid).brand<'Atte
 export type AttemptIdentity = z.infer<typeof attemptIdentitySchema>;
 
 /**
+ * A run identity: the random name the Hub gives a run when it plans it (ADR-0044). The push, the
+ * withdrawal, and every `run` and `operation` entry name it, so a run's statuses find its record on
+ * the Hub.
+ */
+export const runIdentitySchema = z.string().regex(lowercaseUuid).brand<'RunIdentity'>();
+
+export type RunIdentity = z.infer<typeof runIdentitySchema>;
+
+/**
  * A Node identity: the stable name the Hub addresses a Node by (ADR-0001), written as one DNS label
  * in lower case, such as `node-a`: letters, digits, and inner hyphens, at most 63 characters. One
  * writing per name, so two writings of one Node never compare unequal.
@@ -62,4 +71,9 @@ export function newLogIdentity(): LogIdentity {
 /** A new attempt identity, random for each attempt the Hub makes at a step. */
 export function newAttemptIdentity(): AttemptIdentity {
   return attemptIdentitySchema.parse(crypto.randomUUID());
+}
+
+/** A new run identity, random for each run the Hub plans. */
+export function newRunIdentity(): RunIdentity {
+  return runIdentitySchema.parse(crypto.randomUUID());
 }

@@ -217,7 +217,7 @@ test('a failure skips what depends on it, directly or not, naming the operation,
   expect(results.map((r) => [r.status, r.detail])).toEqual([
     ['failed', 'exit 1'],
     ['skipped', 'requires t.set:bad, which failed'],
-    ['skipped', 'requires t.set:child, which was skipped'],
+    ['skipped', 'requires t.set:child, which was skipped because t.set:bad failed'],
     ['completed', 'ok'],
   ]);
   expect(calls).not.toContain('apply child');
@@ -807,4 +807,155 @@ test('inputs that do not parse still have what redaction removes from them remov
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain(redacted(secret));
   expect(result?.detail).not.toContain(secret);
+});
+
+test('each result is handed to `ended` as it lands, once, in the order the run reached it', async () => {
+  const { formula } = machine();
+  const failing = formula('t.fail', {
+    async apply() {
+      return { ok: false, detail: 'it broke' };
+    },
+  });
+  const ended: string[] = [];
+  const ctx = context([formula('t.set'), failing], {
+    starting: async (id) => {
+      ended.push(`working ${id}`);
+    },
+    ended: async (result) => {
+      ended.push(`${result.status} ${result.id}`);
+    },
+  });
+  const results = await runOperations(ctx, [
+    op('t.set', 'a'),
+    op('t.fail', 'b'),
+    op('t.set', 'c', 'v', ['t.fail:b']),
+    op('t.set', 'd'),
+  ]);
+  expect(ended).toEqual([
+    'working t.set:a',
+    'completed t.set:a',
+    'working t.fail:b',
+    'failed t.fail:b',
+    'skipped t.set:c',
+    'working t.set:d',
+    'completed t.set:d',
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['completed', 'failed', 'skipped', 'completed']);
+});
+
+test('`starting` and `ended` name each operation by its position in the list given', async () => {
+  const { formula } = machine();
+  const seen: string[] = [];
+  const ctx = context([formula('t.set')], {
+    starting: async (id, _description, index) => {
+      seen.push(`working ${id} ${index}`);
+    },
+    ended: (result, index) => {
+      seen.push(`${result.status} ${result.id} ${index}`);
+    },
+  });
+  await runOperations(ctx, [
+    op('t.set', 'c', 'v', ['t.set:b']),
+    op('t.set', 'b'),
+    { ...op('t.set', 'a'), formulaVersion: 2 },
+  ]);
+  expect(seen).toEqual([
+    'working t.set:b 1',
+    'completed t.set:b 1',
+    'working t.set:c 0',
+    'completed t.set:c 0',
+    'failed t.set:a 2',
+  ]);
+});
+
+test('an operation that fails before it starts is handed to `ended` without `starting`', async () => {
+  const { formula } = machine();
+  const seen: string[] = [];
+  const ctx = context([formula('t.set')], {
+    starting: async (id) => {
+      seen.push(`working ${id}`);
+    },
+    ended: (result) => {
+      seen.push(`${result.status} ${result.id}`);
+    },
+  });
+  await runOperations(ctx, [{ ...op('t.set', 'a'), formulaVersion: 2 }]);
+  expect(seen).toEqual(['failed t.set:a']);
+});
+
+test('a throw from `ended` ends the run with that error', async () => {
+  const { formula } = machine();
+  const ctx = context([formula('t.set')], {
+    ended: () => {
+      throw new Error('the log is gone');
+    },
+  });
+  await expect(runOperations(ctx, [op('t.set', 'a')])).rejects.toThrow('the log is gone');
+});
+
+for (const mark of ['attended', 'barrier'] as const) {
+  test(`a failed ${mark} operation skips every operation not yet started, naming it`, async () => {
+    const { calls, formula } = machine();
+    const failing = formula('t.fail', {
+      async apply() {
+        return { ok: false, detail: 'locked out' };
+      },
+    });
+    const results = await runOperations(context([formula('t.set'), failing]), [
+      op('t.set', 'a'),
+      { ...op('t.fail', 'gate'), [mark]: true },
+      op('t.set', 'b'),
+      op('t.set', 'c', 'v', ['t.set:a']),
+    ]);
+    expect(results.map((r) => [r.id, r.status, r.detail])).toEqual([
+      ['t.set:a', 'completed', 'set a'],
+      ['t.fail:gate', 'failed', 'locked out'],
+      ['t.set:b', 'skipped', 'the run stopped when t.fail:gate failed'],
+      ['t.set:c', 'skipped', 'the run stopped when t.fail:gate failed'],
+    ]);
+    expect(calls.filter((c) => c.startsWith('apply'))).toEqual(['apply a']);
+  });
+
+  test(`${mark === 'attended' ? 'an' : 'a'} ${mark} operation that completes lets the run carry on`, async () => {
+    const { formula } = machine();
+    const results = await runOperations(context([formula('t.set')]), [
+      { ...op('t.set', 'gate'), [mark]: true },
+      op('t.set', 'b'),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['completed', 'completed']);
+  });
+
+  test(`${mark === 'attended' ? 'an' : 'a'} ${mark} operation is applied alone, never in an applyMany with others`, async () => {
+    const { state, formula } = machine();
+    const batches: string[][] = [];
+    const many = formula('t.many', {
+      async applyMany(_ctx, items) {
+        batches.push(items.map((i) => i.inputs.key));
+        for (const { inputs: i } of items) {
+          state[i.key] = i.value;
+        }
+        return { ok: true, detail: 'applied' };
+      },
+    });
+    await runOperations(context([many]), [
+      op('t.many', 'a'),
+      { ...op('t.many', 'gate'), [mark]: true },
+      op('t.many', 'b'),
+    ]);
+    expect(batches).toEqual([['a', 'b'], ['gate']]);
+  });
+}
+
+test('a failed operation that is neither attended nor a barrier stops nothing it does not lead to', async () => {
+  const { formula } = machine();
+  const failing = formula('t.fail', {
+    async apply() {
+      return { ok: false, detail: 'broke' };
+    },
+  });
+  const results = await runOperations(context([formula('t.set'), failing]), [
+    op('t.fail', 'x'),
+    op('t.set', 'b'),
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
 });

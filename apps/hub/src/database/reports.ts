@@ -7,11 +7,14 @@ import { observedPayloadSchema, verifyChain } from '@handspike/api/report.js';
 import type { HeldEntry, Report, ReportAnswer, ReportEntry } from '@handspike/api/report.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { runFolder } from './runs.js';
 import { readJsonObject } from './stores.js';
 
 // Recording the Agent's reports (ADR-0043). Each report is recorded in one transaction: its
-// entries, the Node state they fold into, a gap when it brings a new log, and the facts of the
-// Node's last report. The reads of all of these are in `./stores.ts`.
+// entries, the Node state its `observed` entries fold into, the run records its `run` and
+// `operation` entries fold into (ADR-0044, `./runs.ts`), a gap when it brings a new log, with the
+// runs that log change loses, and the facts of the Node's last report. The reads of all of these
+// are in `./stores.ts` and `./runs.ts`.
 
 /** How far ahead of the Hub's time, in milliseconds, an entry's own time may be without a problem. */
 export const allowedClockSkew = 5 * 60 * 1000;
@@ -63,6 +66,7 @@ function providerOf(entry: ReportEntry): string {
  * as malformed before it gets here.
  */
 export function reportRecorder(database: Database, now: () => string): RecordReport {
+  const runs = runFolder(database);
   const currentLog = database.query<LogRow, [string]>(
     'SELECT log FROM node_log WHERE node = ? ORDER BY heard DESC LIMIT 1',
   );
@@ -142,21 +146,30 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       insertGap.run(node, at, previous, last?.sequence ?? null, identity, createdAt, originText);
     }
     writeState.run(node, identity, null, '{}');
+    // The Node left every other log, so a run accepted under one that the Hub does not hold as
+    // ended is lost (ADR-0044).
+    runs.loseLeftRuns(node, at);
   }
 
   // Records the report's entries in order, each only if it follows the last entry the Hub holds
-  // from the log, and folds them into the Node's state. An entry the Hub holds with the same
-  // digest is ignored; one it holds with another, or an `after` it holds with another, stops the
-  // report as a conflict; an entry past the next sequence stops it without one.
+  // from the log, and folds them into the Node's state and its runs. An entry the Hub holds with
+  // the same digest is ignored; one it holds with another, or an `after` it holds with another,
+  // stops the report as a conflict, and so does a fork of ADR-0044: other content at a place an
+  // answer to a push or a withdrawal named, in any entry or `after`, held or not, or an acceptance
+  // no honest log holds. An entry past the next sequence stops it without one.
   function recordEntries(node: NodeIdentity, report: Report, at: string): EntriesOutcome {
     const log = report.log.identity;
     const { after } = report;
     if (after !== undefined) {
       const held = entryAt.get(node, log, after.sequence);
-      if (held !== null && held.digest !== after.digest) {
+      if (
+        (held !== null && held.digest !== after.digest) ||
+        runs.conflictsWithAnswer(node, log, after.sequence, after.digest)
+      ) {
         return 'conflict';
       }
     }
+    const fold = runs.report(node, log, at);
     const stateRow = readState.get(node);
     if (stateRow === null || stateRow.log !== log) {
       throw new Error(`The Node state of ${node} does not reflect its current log ${log}.`);
@@ -166,13 +179,20 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
     let outcome: EntriesOutcome = 'recorded';
     for (const entry of report.entries) {
       if (entry.sequence <= lastSequence) {
-        if (entryAt.get(node, log, entry.sequence)?.digest !== entry.digest) {
+        if (
+          entryAt.get(node, log, entry.sequence)?.digest !== entry.digest ||
+          runs.conflictsWithAnswer(node, log, entry.sequence, entry.digest)
+        ) {
           outcome = 'conflict';
           break;
         }
         continue;
       }
       if (entry.sequence !== lastSequence + 1) {
+        break;
+      }
+      if (fold.isFork(entry)) {
+        outcome = 'conflict';
         break;
       }
       const payloadText = canonicalJson(entry.payload, 'payload');
@@ -186,7 +206,11 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
         payloadText,
         entry.digest,
       );
-      state[providerOf(entry)] = entry.payload;
+      if (entry.kind === 'observed') {
+        state[providerOf(entry)] = entry.payload;
+      } else {
+        fold.fold(entry);
+      }
       lastSequence = entry.sequence;
     }
     if (lastSequence !== (stateRow.sequence ?? 0)) {

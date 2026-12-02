@@ -26,3 +26,15 @@ export const statusPath = `${apiPrefix}/status`;
  * and the Agent's facts. Behind the version check and the Agent's credential.
  */
 export const reportPath = `${apiPrefix}/report`;
+
+/**
+ * The Agent's run call (ADR-0044): the Hub pushes a run here, once. Behind the version check and the
+ * Hub's credential.
+ */
+export const runsPath = `${apiPrefix}/runs`;
+
+/**
+ * The Agent's withdrawal (ADR-0044): the Hub settles a push that got no answer here. Behind the same
+ * checks as the run call.
+ */
+export const withdrawPath = `${apiPrefix}/runs/withdraw`;

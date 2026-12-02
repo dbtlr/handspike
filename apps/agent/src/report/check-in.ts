@@ -1,4 +1,4 @@
-import type { AttemptIdentity } from '@handspike/api/identity.js';
+import type { AttemptIdentity, LogIdentity } from '@handspike/api/identity.js';
 import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
 import type { HeldEntry, Report, ReportEntry } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
@@ -26,6 +26,11 @@ import type { ReportOutcome } from './hub-client.js';
 // meanwhile, leaving the reports to that retry. A move aside that fails ends the loop: the old log
 // is closed by then, so the loop cannot go on, and the Agent exits for its service manager to start
 // it again, where `openLocalLog` recovers the half-made move.
+//
+// Runs (ADR-0044) hang on the loop in three places: `untilHeld`, the gate an operation waits at
+// until an answer shows the Hub holds its `working` entry; `checkInLogged`, the capture a run's
+// end waits for; and `onMovedAside`, which tells the runs to let go when the log moves aside. A
+// move aside rejects every wait on the old log before the new log's capture starts.
 
 /** Timers the loop waits on; tests fire their own. `set` returns what cancels the timer. */
 export type Timers = { readonly set: (ms: number, run: () => void) => () => void };
@@ -89,6 +94,26 @@ export type CheckInOptions = {
 export type CheckInLoop = {
   /** Reports at once without capturing, as after the Agent completes an update attempt. */
   readonly reportNow: () => void;
+  /**
+   * Resolves once a report's answer shows the Hub holds the entry at `sequence` of the log named
+   * `identity`, or one beyond it: ADR-0044's gate before an operation starts. Rejects at once when
+   * `identity` is not the open log's, and later when the log is moved aside, the loop ends, or it
+   * stops, so nothing waiting on it starts.
+   */
+  readonly untilHeld: (identity: LogIdentity, sequence: number) => Promise<void>;
+  /**
+   * Asks for a check-in, and resolves once the capture of a check-in that starts after this call
+   * has logged what it found, or logged nothing because it was left behind (ADR-0044: a run ends
+   * after the Agent captures). A call in the same turn as `startCheckIns` waits on the check-in at
+   * start. Rejects when the log is moved aside before that capture starts, or when the capture
+   * throws or the loop stops or ends.
+   */
+  readonly checkInLogged: () => Promise<void>;
+  /**
+   * Calls `listener` each time the loop moves its log aside, before the new log's capture, and
+   * after every wait on `untilHeld` or `checkInLogged` has been rejected.
+   */
+  readonly onMovedAside: (listener: () => void) => void;
   /** The open log, which a conflict replaces. */
   readonly log: () => LocalLog;
   /** Resolves when no check-in or report runs or waits to start. */
@@ -108,6 +133,24 @@ type HubStand =
 
 // The bytes of `value` as `JSON.stringify` writes it, as a report's body is sent.
 const bodyBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
+
+/** The check-in loop moved its log aside, so what waited on the old log never goes on. */
+export class LogMovedAsideError extends Error {
+  constructor(identity: LogIdentity) {
+    super(`The Agent moved log ${identity} aside.`);
+    this.name = 'LogMovedAsideError';
+  }
+}
+
+// One wait on the gate: the Hub to hold `sequence` of the log named `identity`.
+type HeldWaiter = {
+  readonly identity: LogIdentity;
+  readonly sequence: number;
+  readonly resolve: () => void;
+  readonly reject: (error: unknown) => void;
+};
+
+type Settler = { readonly resolve: () => void; readonly reject: (error: unknown) => void };
 
 /** A wait of `ms` varied by up to a tenth either way, by `random` from 0 up to 1. */
 export function jittered(ms: number, random: () => number): number {
@@ -129,11 +172,42 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   // Aborts when the loop ends for good, after a move aside that failed.
   const ended = new AbortController();
   const { promise: failure, resolve: fail } = Promise.withResolvers<Error>();
+  // Waits on the gate, and on the capture of a check-in not yet started.
+  let heldWaiters: HeldWaiter[] = [];
+  const captureWaiters: Settler[] = [];
+  const movedAsideListeners: (() => void)[] = [];
 
   const now = (): string => options.clock().toISOString();
 
+  const stopped = (): boolean => signal.aborted || ended.signal.aborted;
+
+  // Rejects every wait, as when the log is moved aside or the loop stops.
+  const rejectWaits = (error: unknown): void => {
+    for (const waiter of heldWaiters.splice(0)) {
+      waiter.reject(error);
+    }
+    for (const waiter of captureWaiters.splice(0)) {
+      waiter.reject(error);
+    }
+  };
+
+  // Resolves each wait on the gate that the Hub's last entry of the open log covers.
+  const releaseHeld = (last: HeldEntry | undefined): void => {
+    if (last === undefined) {
+      return;
+    }
+    const { identity } = log.identity;
+    heldWaiters = heldWaiters.filter((waiter) => {
+      if (waiter.identity === identity && waiter.sequence <= last.sequence) {
+        waiter.resolve();
+        return false;
+      }
+      return true;
+    });
+  };
+
   const request = (kind: 'check-in' | 'report'): void => {
-    if (signal.aborted || ended.signal.aborted) {
+    if (stopped()) {
       return;
     }
     if (kind === 'check-in') {
@@ -163,6 +237,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     cancelCheckIn?.();
     cancelCheckIn = undefined;
     stopRetry();
+    rejectWaits(error);
     fail(error);
   };
 
@@ -197,10 +272,27 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     await checkIn();
   }
 
+  // Captures and logs what changed, then settles the waits on a capture that were made before it
+  // started: resolved once it has logged, or been left behind, and rejected when it throws.
+  async function captureIntoLog(): Promise<void> {
+    const waiting = captureWaiters.splice(0);
+    try {
+      await captureAndLog();
+    } catch (error) {
+      for (const waiter of waiting) {
+        waiter.reject(error);
+      }
+      throw error;
+    }
+    for (const waiter of waiting) {
+      waiter.resolve();
+    }
+  }
+
   // Captures under a signal that aborts at the bound or when the loop stops, and logs what changed.
   // A capture that has not returned `captureGraceMs` past its bound, or by the time the loop stops,
   // is left behind, and nothing of it is logged.
-  async function captureIntoLog(): Promise<void> {
+  async function captureAndLog(): Promise<void> {
     const boundMs = options.captureBoundMs ?? defaultCaptureBoundMs;
     const bound = new AbortController();
     const { promise: leftBehind, resolve: leaveBehind } = Promise.withResolvers<undefined>();
@@ -313,6 +405,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         }
         stand =
           outcome.last === undefined ? { kind: 'known' } : { kind: 'known', last: outcome.last };
+        releaseHeld(outcome.last);
         if (log.lastSequence() <= (outcome.last?.sequence ?? 0)) {
           // The Hub holds every entry, so the next wait after no answer starts again at 30 s.
           failures = 0;
@@ -341,6 +434,11 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         `The Hub's log of this Node and the Agent's have forked, so the Agent moved log ${forked} aside and started log ${log.identity.identity}.`,
       );
       stand = { kind: 'known' };
+      // Nothing that waited on the old log goes on, and nothing about it enters the new one.
+      rejectWaits(new LogMovedAsideError(forked));
+      for (const listener of movedAsideListeners) {
+        listener();
+      }
       // oxlint-disable-next-line eslint/no-await-in-loop -- the new log's capture precedes its report.
       await captureIntoLog();
     }
@@ -352,19 +450,49 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       cancelCheckIn?.();
       cancelCheckIn = undefined;
       stopRetry();
+      rejectWaits(signal.reason);
     },
     { once: true },
   );
   request('check-in');
 
   return {
+    checkInLogged: async () => {
+      if (stopped()) {
+        throw stoppedReason();
+      }
+      const { promise, reject, resolve } = Promise.withResolvers<void>();
+      captureWaiters.push({ reject, resolve });
+      request('check-in');
+      return promise;
+    },
     failure,
     idle: async () => {
       await draining;
     },
     log: () => log,
+    onMovedAside: (listener) => {
+      movedAsideListeners.push(listener);
+    },
     reportNow: () => {
       request('report');
     },
+    untilHeld: async (identity, sequence) => {
+      if (stopped()) {
+        throw stoppedReason();
+      }
+      if (identity !== log.identity.identity) {
+        throw new LogMovedAsideError(identity);
+      }
+      const { promise, reject, resolve } = Promise.withResolvers<void>();
+      heldWaiters.push({ identity, reject, resolve, sequence });
+      releaseHeld(stand.kind === 'known' ? stand.last : undefined);
+      return promise;
+    },
   };
+
+  // Why the loop is stopped: the error that ended it, or the reason its signal aborted with.
+  function stoppedReason(): unknown {
+    return ended.signal.aborted ? ended.signal.reason : signal.reason;
+  }
 }

@@ -1,0 +1,632 @@
+import type { Database } from 'bun:sqlite';
+
+import {
+  logIdentitySchema,
+  nodeIdentitySchema,
+  runIdentitySchema,
+} from '@handspike/api/identity.js';
+import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { canonicalJson } from '@handspike/api/json.js';
+import type { ReportEntry } from '@handspike/api/report.js';
+import { operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js';
+import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
+import { assertInstant } from '@handspike/service/migrations.js';
+
+import { readJson } from './stores.js';
+
+// The Hub's record of each run it pushes (ADR-0044): the run and the outcome of its call, each
+// operation's status as the Hub holds it, and the places in a Node's log that answers named before
+// the Hub held them. The push and the withdrawal record what their calls got through `RunStore`;
+// `./reports.ts` folds each report's `run` and `operation` entries in through `RunFolder`, in the
+// report's transaction. Every time here is the Hub's, in `toISOString` form.
+
+/** What the Hub holds of a run's call (ADR-0044). */
+export type RunOutcome = 'pending' | 'accepted' | 'refused' | 'unanswered' | 'withdrawn' | 'lost';
+
+/** An operation's status as the Hub holds it. */
+export type OperationStatus = 'pending' | 'working' | 'completed' | 'failed' | 'skipped';
+
+/** One operation of a recorded run. The Hub keeps no inputs: they can carry secret values. */
+export type RecordedOperation = Omit<RunOperation, 'inputs'> & {
+  readonly status: OperationStatus;
+  /** The detail of the status the operation ended in, or `undefined` while it has not ended. */
+  readonly detail: string | undefined;
+  /** A failure that may have changed the Node: the Agent stopped, or the run was lost, mid-work. */
+  readonly outcomeUnknown: boolean;
+  /** A failure at the Agent's start of an operation that never had leave to start. */
+  readonly neverRan: boolean;
+  /** The Hub's time of the latest status. */
+  readonly statusAt: string;
+  /** The Agent's time of the latest status, or `undefined` for one the Hub decided itself. */
+  readonly statusOccurredAt: string | undefined;
+};
+
+/** A run as the Hub records it. */
+export type RunRecord = {
+  readonly run: RunIdentity;
+  readonly node: NodeIdentity;
+  /** The log the push named, the Node's current log when the Hub pushed. */
+  readonly log: LogIdentity;
+  readonly outcome: RunOutcome;
+  /** For a refused run, the Agent's refusal code, or why no connection could be made. */
+  readonly refusal: string | undefined;
+  /** For an accepted or lost run, the entry of its acceptance. */
+  readonly accepted: EntryPosition | undefined;
+  readonly recordedAt: string;
+  /** When the Hub last recorded the outcome, `undefined` while the run is pending. */
+  readonly settledAt: string | undefined;
+  /** When the run's record ended: the Hub holds its `ended` entry, or it was lost. */
+  readonly endedAt: string | undefined;
+  /** The operations, in the push's order. */
+  readonly operations: readonly RecordedOperation[];
+};
+
+/** How an answer to a push or a withdrawal left the run's record. */
+export type AnswerRecorded = 'recorded' | 'kept-place-only';
+
+export type RunStore = {
+  /** Records `run`, pushed under `log`, with every operation pending, before the call. */
+  recordPending: (
+    node: NodeIdentity,
+    run: RunIdentity,
+    log: LogIdentity,
+    operations: readonly RunOperation[],
+    at: string,
+  ) => void;
+  /**
+   * Records an acceptance that the answer to a push or a withdrawal named. The place is kept for
+   * the fork check whatever the run's state. Only a run still awaiting that answer changes: pending
+   * for a push, unanswered for a withdrawal; an acceptance a report delivered first stands. It
+   * becomes accepted there, and is lost at once when the Node has left that log or the Hub already
+   * holds that place with other content.
+   */
+  recordAccepted: (
+    node: NodeIdentity,
+    run: RunIdentity,
+    place: EntryPosition,
+    answerTo: 'push' | 'withdrawal',
+    at: string,
+  ) => AnswerRecorded;
+  /** Records the Agent's refusal of a pending push, or that no connection could be made: each operation is skipped. */
+  recordRefused: (run: RunIdentity, refusal: string, detail: string, at: string) => void;
+  /** Records that a pending push got no answer. */
+  recordUnanswered: (run: RunIdentity, at: string) => void;
+  /**
+   * Records a withdrawal an answer named, at `place`, or with none for `log_changed`. The place is
+   * kept; a run still unanswered becomes withdrawn, each operation skipped. A `log_changed` answer
+   * comes from the Agent's new log, which it answers from without searching the old one, so its
+   * detail says only that the current log does not hold the run.
+   */
+  recordWithdrawn: (
+    node: NodeIdentity,
+    run: RunIdentity,
+    place: EntryPosition | undefined,
+    at: string,
+  ) => AnswerRecorded;
+  /** Holds every pending run as unanswered: a Hub starting cannot know where its calls got. */
+  holdPendingAsUnanswered: (at: string) => number;
+  /** A Node's runs whose call is pending or unanswered, oldest first. */
+  awaiting: (
+    node: NodeIdentity,
+  ) => readonly { run: RunIdentity; outcome: 'pending' | 'unanswered' }[];
+  get: (run: RunIdentity) => RunRecord | undefined;
+  /** A Node's runs, in the order the Hub recorded them. */
+  list: (node: NodeIdentity) => readonly RunRecord[];
+};
+
+type RunRow = {
+  identity: string;
+  node: string;
+  log: string;
+  outcome: RunOutcome;
+  refusal: string | null;
+  accepted_log: string | null;
+  accepted_sequence: number | null;
+  accepted_digest: string | null;
+  recorded_at: string;
+  recorded: number;
+  settled_at: string | null;
+  ended_at: string | null;
+};
+
+type OperationRow = {
+  operation: string;
+  formula: string;
+  formula_version: number;
+  requires: string;
+  attended: number;
+  barrier: number;
+  status: OperationStatus;
+  detail: string | null;
+  outcome_unknown: number;
+  never_ran: number;
+  status_at: string;
+  status_occurred_at: string | null;
+};
+
+// The detail of each operation of a withdrawn run, when the Agent's current log holds its
+// withdrawal: the Agent never accepted it there.
+const neverAcceptedDetail =
+  'The run was withdrawn: its push got no answer, and the Agent never accepted it.';
+
+// The detail when the withdrawal could not say the Agent never accepted the run: the Agent answered
+// `log_changed`, or answered from a later log than the push's. The Hub cannot tell what the Agent's
+// earlier log held, only that no operation started, since none had its working entry held.
+const logChangedDetail =
+  "The run was withdrawn: its push got no answer, and the Agent's log changed since the push, so the run is never pushed again. None of it was carried out: no operation starts before the Hub holds its working entry, and the Hub held none for this run.";
+
+const isAwaiting = (outcome: RunOutcome): outcome is 'pending' | 'unanswered' =>
+  outcome === 'pending' || outcome === 'unanswered';
+
+const samePlace = (row: RunRow, place: EntryPosition): boolean =>
+  row.accepted_log === place.log &&
+  row.accepted_sequence === place.sequence &&
+  row.accepted_digest === place.digest;
+
+// The statements over the run tables that the store and the folder share.
+function runStatements(database: Database) {
+  const findRun = database.query<RunRow, [string]>('SELECT * FROM run WHERE identity = ?');
+  const markOutcome = database.query(
+    'UPDATE run SET outcome = ?, refusal = ?, settled_at = ? WHERE identity = ?',
+  );
+  const markAccepted = database.query(
+    `UPDATE run SET outcome = ?, accepted_log = ?, accepted_sequence = ?, accepted_digest = ?,
+       settled_at = ?, ended_at = ?
+     WHERE identity = ?`,
+  );
+  const markLost = database.query(
+    "UPDATE run SET outcome = 'lost', settled_at = ?, ended_at = ? WHERE identity = ?",
+  );
+  const markEnded = database.query('UPDATE run SET ended_at = ? WHERE identity = ?');
+  const skipUndecided = database.query(
+    `UPDATE run_operation
+     SET status = 'skipped', detail = ?, status_at = ?, status_occurred_at = NULL
+     WHERE run = ? AND status IN ('pending', 'working')`,
+  );
+  const failWorking = database.query(
+    `UPDATE run_operation
+     SET status = 'failed', detail = ?, outcome_unknown = 1, status_at = ?, status_occurred_at = NULL
+     WHERE run = ? AND status = 'working'`,
+  );
+  const leftRuns = database.query<{ identity: string; accepted_log: string }, [string, string]>(
+    `SELECT identity, accepted_log FROM run
+     WHERE node = ? AND outcome = 'accepted' AND ended_at IS NULL AND accepted_log <> ?
+     ORDER BY recorded`,
+  );
+  const currentLog = database.query<{ log: string }, [string]>(
+    'SELECT log FROM node_log WHERE node = ? ORDER BY heard DESC LIMIT 1',
+  );
+  const heldDigest = database.query<{ digest: string | null }, [string, string, number]>(
+    'SELECT digest FROM state_shift WHERE node = ? AND log = ? AND sequence = ?',
+  );
+  const keepPlace = database.query(
+    `INSERT INTO answered_place (node, log, sequence, digest, run, event, learned_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (node, log, sequence, digest) DO NOTHING`,
+  );
+
+  // Ends a run whose acceptance left the Node's log (ADR-0044), saying `why` in a clause: an
+  // operation the Hub holds as working may have run, so it is failed with its outcome unknown;
+  // every other undecided one never started.
+  function lose(run: string, why: string, at: string): void {
+    failWorking.run(
+      `The run was lost while this operation was working, before the Hub held how it ended: ${why}. Whether it changed the Node is unknown.`,
+      at,
+      run,
+    );
+    skipUndecided.run(`The run was lost before this operation started: ${why}.`, at, run);
+    markLost.run(at, at, run);
+  }
+
+  /** Ends every accepted run of `node` under a log that is not its current one, and not ended. */
+  function loseLeftRuns(node: NodeIdentity, at: string): void {
+    const current = currentLog.get(node)?.log;
+    if (current === undefined) {
+      return;
+    }
+    for (const row of leftRuns.all(node, current)) {
+      lose(row.identity, `the Node left the log ${row.accepted_log}`, at);
+    }
+  }
+
+  return {
+    findRun,
+    heldDigest,
+    keepPlace,
+    lose,
+    loseLeftRuns,
+    markAccepted,
+    markEnded,
+    markLost,
+    markOutcome,
+    skipUndecided,
+  };
+}
+
+// The key of an operation of a run, among the operations a report holds `working` entries for.
+const operationKey = (run: string, operation: string): string => `${run}\n${operation}`;
+
+function readOperation(row: OperationRow): RecordedOperation {
+  const requires = readJson(row.requires);
+  if (!Array.isArray(requires) || !requires.every((each) => typeof each === 'string')) {
+    throw new TypeError(
+      'An operation’s requirements in the database are not a list of identities.',
+    );
+  }
+  return {
+    attended: row.attended === 1,
+    barrier: row.barrier === 1,
+    detail: row.detail ?? undefined,
+    formula: row.formula,
+    formulaVersion: row.formula_version,
+    id: row.operation,
+    neverRan: row.never_ran === 1,
+    outcomeUnknown: row.outcome_unknown === 1,
+    requires,
+    status: row.status,
+    statusAt: row.status_at,
+    statusOccurredAt: row.status_occurred_at ?? undefined,
+  };
+}
+
+export function runStore(database: Database): RunStore {
+  const statements = runStatements(database);
+  const { findRun, heldDigest, keepPlace, markAccepted, markOutcome, skipUndecided } = statements;
+  const insertRun = database.query(
+    `INSERT INTO run (identity, node, log, outcome, refusal, recorded_at, recorded)
+     VALUES (?, ?, ?, 'pending', NULL, ?, (SELECT COALESCE(MAX(recorded), 0) + 1 FROM run))`,
+  );
+  const insertOperation = database.query(
+    `INSERT INTO run_operation (run, position, operation, formula, formula_version, requires,
+       attended, barrier, status, detail, status_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
+  );
+  const pendingToUnanswered = database.query(
+    "UPDATE run SET outcome = 'unanswered', settled_at = ? WHERE outcome = 'pending'",
+  );
+  const awaitingRuns = database.query<{ identity: string; outcome: RunOutcome }, [string]>(
+    `SELECT identity, outcome FROM run WHERE node = ? AND outcome IN ('pending', 'unanswered')
+     ORDER BY recorded`,
+  );
+  const nodeRuns = database.query<RunRow, [string]>(
+    'SELECT * FROM run WHERE node = ? ORDER BY recorded',
+  );
+  const runOperations = database.query<OperationRow, [string]>(
+    'SELECT * FROM run_operation WHERE run = ? ORDER BY position',
+  );
+
+  const recordPending = database.transaction(
+    (
+      node: NodeIdentity,
+      run: RunIdentity,
+      log: LogIdentity,
+      operations: readonly RunOperation[],
+      at: string,
+    ) => {
+      insertRun.run(run, node, log, at);
+      for (const [position, operation] of operations.entries()) {
+        insertOperation.run(
+          run,
+          position,
+          operation.id,
+          operation.formula,
+          operation.formulaVersion,
+          canonicalJson(operation.requires, 'requires'),
+          operation.attended ? 1 : 0,
+          operation.barrier ? 1 : 0,
+          at,
+        );
+      }
+    },
+  );
+
+  const recordAccepted = database.transaction(
+    (
+      node: NodeIdentity,
+      run: RunIdentity,
+      place: EntryPosition,
+      answerTo: 'push' | 'withdrawal',
+      at: string,
+    ): AnswerRecorded => {
+      const row = findRun.get(run);
+      if (row === null || row.node !== node) {
+        throw new Error(`The Hub never pushed run ${run} to ${node}.`);
+      }
+      keepPlace.run(node, place.log, place.sequence, place.digest, run, 'accepted', at);
+      if (row.outcome !== (answerTo === 'push' ? 'pending' : 'unanswered')) {
+        return 'kept-place-only';
+      }
+      const held = heldDigest.get(node, place.log, place.sequence);
+      if (held !== null && held.digest !== place.digest) {
+        // The Node's log forked before the Hub learned of the acceptance, so the acceptance is no
+        // longer in the Node's log: none of the run's `working` entries can ever be held.
+        markAccepted.run('accepted', place.log, place.sequence, place.digest, at, null, run);
+        statements.lose(
+          run,
+          `the Hub holds other content at the place of its acceptance, entry ${place.sequence} of log ${place.log}, so the Node's log forked`,
+          at,
+        );
+        return 'recorded';
+      }
+      markAccepted.run('accepted', place.log, place.sequence, place.digest, at, null, run);
+      statements.loseLeftRuns(node, at);
+      return 'recorded';
+    },
+  );
+
+  const recordWithdrawn = database.transaction(
+    (
+      node: NodeIdentity,
+      run: RunIdentity,
+      place: EntryPosition | undefined,
+      at: string,
+    ): AnswerRecorded => {
+      const row = findRun.get(run);
+      if (row === null || row.node !== node) {
+        throw new Error(`The Hub never pushed run ${run} to ${node}.`);
+      }
+      if (place !== undefined) {
+        keepPlace.run(node, place.log, place.sequence, place.digest, run, 'withdrawn', at);
+      }
+      if (row.outcome !== 'unanswered') {
+        return 'kept-place-only';
+      }
+      markOutcome.run('withdrawn', null, at, run);
+      // "Never accepted" holds only for the log the push named; a later log is all the Agent searched.
+      const detail =
+        place === undefined || place.log !== row.log ? logChangedDetail : neverAcceptedDetail;
+      skipUndecided.run(detail, at, run);
+      return 'recorded';
+    },
+  );
+
+  const recordRefused = database.transaction(
+    (run: RunIdentity, refusal: string, detail: string, at: string) => {
+      const row = findRun.get(run);
+      if (row?.outcome !== 'pending') {
+        return;
+      }
+      markOutcome.run('refused', refusal, at, run);
+      skipUndecided.run(detail, at, run);
+    },
+  );
+
+  const readRun = (row: RunRow): RunRecord => {
+    const accepted =
+      row.accepted_log === null || row.accepted_sequence === null || row.accepted_digest === null
+        ? undefined
+        : {
+            digest: row.accepted_digest,
+            log: logIdentitySchema.parse(row.accepted_log),
+            sequence: row.accepted_sequence,
+          };
+    return {
+      accepted,
+      endedAt: row.ended_at ?? undefined,
+      log: logIdentitySchema.parse(row.log),
+      node: nodeIdentitySchema.parse(row.node),
+      operations: runOperations.all(row.identity).map(readOperation),
+      outcome: row.outcome,
+      recordedAt: row.recorded_at,
+      refusal: row.refusal ?? undefined,
+      run: runIdentitySchema.parse(row.identity),
+      settledAt: row.settled_at ?? undefined,
+    };
+  };
+
+  return {
+    awaiting: (node) =>
+      awaitingRuns
+        .all(node)
+        .flatMap((row) =>
+          isAwaiting(row.outcome)
+            ? [{ outcome: row.outcome, run: runIdentitySchema.parse(row.identity) }]
+            : [],
+        ),
+    get: (run) => {
+      const row = findRun.get(run);
+      return row === null ? undefined : readRun(row);
+    },
+    holdPendingAsUnanswered: (at) => {
+      assertInstant('at', at);
+      return pendingToUnanswered.run(at).changes;
+    },
+    list: (node) => nodeRuns.all(node).map(readRun),
+    recordAccepted: (node, run, place, answerTo, at) => {
+      assertInstant('at', at);
+      return recordAccepted.immediate(node, run, place, answerTo, at);
+    },
+    recordPending: (node, run, log, operations, at) => {
+      assertInstant('at', at);
+      recordPending.immediate(node, run, log, operations, at);
+    },
+    recordRefused: (run, refusal, detail, at) => {
+      assertInstant('at', at);
+      recordRefused.immediate(run, refusal, detail, at);
+    },
+    recordUnanswered: (run, at) => {
+      assertInstant('at', at);
+      database
+        .transaction(() => {
+          if (findRun.get(run)?.outcome === 'pending') {
+            markOutcome.run('unanswered', null, at, run);
+          }
+        })
+        .immediate();
+    },
+    recordWithdrawn: (node, run, place, at) => {
+      assertInstant('at', at);
+      return recordWithdrawn.immediate(node, run, place, at);
+    },
+  };
+}
+
+/** Folds one report's `run` and `operation` entries into the run records, as the report records them. */
+export type ReportFold = {
+  /**
+   * Whether `entry` is a fork: other content at a place an answer named, or the acceptance of a run
+   * the Hub never pushed to the Node, holds as refused or withdrawn, or holds as accepted at another
+   * place (ADR-0044). The report records nothing from a fork on. Changes nothing.
+   */
+  isFork: (entry: ReportEntry) => boolean;
+  /** Folds `entry`, which is not a fork and which the Hub records now, into its run's record. */
+  fold: (entry: ReportEntry) => void;
+};
+
+export type RunFolder = {
+  /** A fold over the entries `node` reports under `log`, recorded at the Hub's time `at`. */
+  report: (node: NodeIdentity, log: string, at: string) => ReportFold;
+  /** Whether an answer named `sequence` of `log` with a digest other than `digest`. */
+  conflictsWithAnswer: (
+    node: NodeIdentity,
+    log: string,
+    sequence: number,
+    digest: string,
+  ) => boolean;
+  /** Ends every accepted run of `node` whose log is not the Node's current one, as lost. */
+  loseLeftRuns: (node: NodeIdentity, at: string) => void;
+};
+
+/**
+ * The folder over `database`. It runs inside the caller's transaction, which records the entries:
+ * its writes stand or fall with the report's.
+ */
+export function runFolder(database: Database): RunFolder {
+  const statements = runStatements(database);
+  const { findRun, markAccepted, markEnded, markOutcome, skipUndecided } = statements;
+  const otherAnswer = database.query<{ found: number }, [string, string, number, string]>(
+    `SELECT 1 AS found FROM answered_place
+     WHERE node = ? AND log = ? AND sequence = ? AND digest <> ? LIMIT 1`,
+  );
+  const findOperation = database.query<{ status: OperationStatus }, [string, string]>(
+    'SELECT status FROM run_operation WHERE run = ? AND operation = ?',
+  );
+  const markWorking = database.query(
+    `UPDATE run_operation
+     SET status = 'working', detail = NULL, status_at = ?, status_occurred_at = ?
+     WHERE run = ? AND operation = ?`,
+  );
+  const markEndedStatus = database.query(
+    `UPDATE run_operation
+     SET status = ?, detail = ?, outcome_unknown = ?, never_ran = ?, status_at = ?,
+       status_occurred_at = ?
+     WHERE run = ? AND operation = ?`,
+  );
+
+  const conflictsWithAnswer = (node: NodeIdentity, log: string, sequence: number, digest: string) =>
+    otherAnswer.get(node, log, sequence, digest) !== null;
+
+  function report(node: NodeIdentity, log: string, at: string): ReportFold {
+    // The operations whose `working` entry the Hub first holds in this report.
+    const workingHere = new Set<string>();
+
+    // The run an entry may change: one the Hub pushed to this Node and holds as accepted under
+    // the report's log.
+    const acceptedRunOf = (run: string): RunRow | undefined => {
+      const row = findRun.get(run);
+      return row !== null &&
+        row.node === node &&
+        row.outcome === 'accepted' &&
+        row.accepted_log === log
+        ? row
+        : undefined;
+    };
+
+    const isFork = (entry: ReportEntry): boolean => {
+      if (conflictsWithAnswer(node, log, entry.sequence, entry.digest)) {
+        return true;
+      }
+      if (entry.kind !== 'run') {
+        return false;
+      }
+      const payload = runPayloadSchema.parse(entry.payload);
+      if (payload.event !== 'accepted') {
+        return false;
+      }
+      const row = findRun.get(payload.run);
+      if (row === null || row.node !== node) {
+        return true;
+      }
+      if (isAwaiting(row.outcome)) {
+        return false;
+      }
+      const place = {
+        digest: entry.digest,
+        log: logIdentitySchema.parse(log),
+        sequence: entry.sequence,
+      };
+      return !(row.outcome === 'accepted' && samePlace(row, place));
+    };
+
+    const foldRun = (entry: ReportEntry): void => {
+      const payload = runPayloadSchema.parse(entry.payload);
+      const row = findRun.get(payload.run);
+      if (row === null || row.node !== node) {
+        return;
+      }
+      if (payload.event === 'accepted') {
+        if (isAwaiting(row.outcome)) {
+          markAccepted.run('accepted', log, entry.sequence, entry.digest, at, null, payload.run);
+        }
+        return;
+      }
+      if (payload.event === 'withdrawn') {
+        // The Agent logged the withdrawal before it answered, which may never arrive.
+        if (row.outcome === 'unanswered') {
+          markOutcome.run('withdrawn', null, at, payload.run);
+          skipUndecided.run(
+            log === row.log ? neverAcceptedDetail : logChangedDetail,
+            at,
+            payload.run,
+          );
+        }
+        return;
+      }
+      if (acceptedRunOf(payload.run)?.ended_at === null) {
+        markEnded.run(at, payload.run);
+      }
+    };
+
+    const foldOperation = (entry: ReportEntry): void => {
+      const payload = operationPayloadSchema.parse(entry.payload);
+      if (acceptedRunOf(payload.run) === undefined) {
+        return;
+      }
+      if (findOperation.get(payload.run, payload.operation) === null) {
+        return;
+      }
+      if (payload.status === 'working') {
+        workingHere.add(operationKey(payload.run, payload.operation));
+        markWorking.run(at, entry.occurredAt, payload.run, payload.operation);
+        return;
+      }
+      const interrupted = payload.status === 'failed' && payload.interrupted === true;
+      // An interrupted operation whose `working` entry arrives in the same report never had the
+      // Hub's leave to start, since the Agent waits for an answer that shows the Hub holds it.
+      const neverRan = interrupted && workingHere.has(operationKey(payload.run, payload.operation));
+      markEndedStatus.run(
+        payload.status,
+        payload.detail,
+        interrupted && !neverRan ? 1 : 0,
+        neverRan ? 1 : 0,
+        at,
+        entry.occurredAt,
+        payload.run,
+        payload.operation,
+      );
+    };
+
+    return {
+      fold: (entry) => {
+        if (entry.kind === 'run') {
+          foldRun(entry);
+        } else if (entry.kind === 'operation') {
+          foldOperation(entry);
+        }
+      },
+      isFork,
+    };
+  }
+
+  return { conflictsWithAnswer, loseLeftRuns: statements.loseLeftRuns, report };
+}

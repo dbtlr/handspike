@@ -11,6 +11,7 @@ import type { serveCommand } from '../commands/serve.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
+import { runStore } from '../database/runs.js';
 import { hubApp } from '../http/app.js';
 
 /** The address the Hub listens on when neither `--listen` nor `HANDSPIKE_HUB_LISTEN` is given. */
@@ -43,7 +44,8 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Opens the database, which migrates it, serves the Hub's HTTP API over it, and stops both when
+ * Opens the database, which migrates it, holds every run whose push has no recorded outcome as
+ * unanswered, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. A relative `--database` is read from the run's working folder. Stopping
  * closes every open connection at once, so a request that never finishes arriving cannot hold the
  * Hub past its shutdown budget.
@@ -64,6 +66,9 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // here. With XDG_STATE_HOME set, the log's folder under the home stays as the install made it.
       await chmod(dirname(databasePath), 0o700);
     }
+    // A run recorded before a push that never recorded its outcome may have reached the Agent, so
+    // the Hub holds it as unanswered and withdraws it before it next pushes to that Node (ADR-0044).
+    runStore(database).holdPendingAsUnanswered(new Date().toISOString());
     const app = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
