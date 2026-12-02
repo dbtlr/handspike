@@ -21,7 +21,7 @@ Every Node, the Hub's own included, runs an **Agent**: a long-running service pa
 | Flow | Direction | What moves |
 |---|---|---|
 | Push | Hub calls the Agent's API | A run of operations the Hub planned for the Node ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)), and the fleet's formula bundle when the Agent holds an older one. |
-| Status | Agent calls the Hub's API | Each operation's status, with its detail, as it changes, carried as entries of the Agent's state-shift log in its reports ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)). |
+| Status | Agent calls the Hub's API | Each operation's status, with its detail, as it changes, carried as entries of the Agent's state-shift log in its reports. A status the Hub decides itself, such as for a run the Agent refused or never received, is recorded on the Hub alone ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)). |
 | Report | Agent calls the Hub's API | What the Agent observes, the changes it recorded, and drift from the desired state it holds. |
 | Pull | Agent calls the Hub's API | On a schedule, and whenever it comes back after losing its connection, the Agent checks in and replays what changed. If the Node is behind, the Hub plans and pushes. |
 

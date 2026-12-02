@@ -121,7 +121,7 @@ _Avoid_: Offline, down, dead
 Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
 
 **State-shift log**:
-The append-only record of every change to a Node's state, and of each run's statuses on it. Each Agent keeps its own log and replays it to the Hub, which keeps the log of every Node. A Node's history is what its log records; the log itself is not called a history.
+The append-only record of every change to a Node's state, and of the statuses the Agent gives each run's operations. Each Agent keeps its own log and replays it to the Hub, which keeps the log of every Node. A Node's history is what its log records; the log itself is not called a history.
 _Avoid_: Event log, journal
 
 **Log identity**:

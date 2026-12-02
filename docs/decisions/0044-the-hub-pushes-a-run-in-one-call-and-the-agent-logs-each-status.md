@@ -22,7 +22,7 @@ A status has to outlive the Agent process that wrote it, and reach the Hub in or
 - `run`: the run's identity, a random UUID the Hub picks;
 - `log`: the log identity the Hub holds as the Node's current log ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md));
 - `operations`: each operation of [ADR-0032](0032-operations-are-carried-out-by-formulas.md), with:
-  - its identity, unique in the run, and at most 1 KiB as UTF-8;
+  - its identity, unique in the run, and at most 1 KiB as a JSON string;
   - its formula and the formula's version;
   - its inputs;
   - the identities of the operations it requires;
@@ -77,6 +77,8 @@ A run refused in any of these ways is not held, and none of it is carried out.
 
 These are [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)'s rules for a start at a new version, applied at every start, because the operations' inputs did not outlive the process that held them. The entries reach the Hub in the reports after the start, ahead of anything the Agent logs later. The Agent appends each run's `ended` entry after the capture of the check-in it makes at its start, so the entry follows what that capture logged.
 
+**When the Agent stops on purpose, it leaves its runs to its next start.** When it stops for the update call ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)), or because its service manager stops it, it lets the operation or program call that is working finish and starts nothing more. Its next start ends the runs it held, as above.
+
 **When the Agent moves its log aside, it lets go of its runs.** This happens on a conflict, or on any other move of its log aside ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). The Agent lets the operation or program call that is working finish, and starts nothing more. It drops every run it holds and writes nothing about them into the new log. The statuses in the old log that the Hub had not received go with it.
 
 **Entry kinds are a change to the log's schema.** The log refuses an entry of a kind its version does not know, so a version that adds a kind adds a migration of the log. An Agent brought back to an earlier version then finds a log migrated past what it reads. It moves that log aside, as it does any later log ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)), and the Hub records a gap.
@@ -87,9 +89,9 @@ These are [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)'
 - its last report names the Hub's version ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md));
 - the Hub has not withdrawn a run from it whose withdrawal is still unanswered.
 
-The Hub pushes to the Agent's address it records for the Node. An operator gives that address when pairing the Node, and making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)) will give it in the same place.
+The Hub pushes to the Agent's address it records for the Node: where the Agent serves its API, which is at the Node's identity once making a machine a Node sets the Agent's listen address. An operator gives that address when pairing the Node, and making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)) will give it in the same place.
 
-**The Hub keeps a record of each run.** Before it pushes a run, the Hub records it with every operation pending. It then records the call's outcome:
+**The Hub keeps a record of each run.** Before it pushes a run, the Hub records it with every operation pending. It then records the call's outcome, for a run that still has none; an acceptance the Hub learned from a report first stands:
 
 - **accepted**, at the entry the answer named;
 - **refused**, when the Agent answered with a refusal, or the push never reached it because no connection could be made. Each operation is then skipped, naming why.
@@ -101,16 +103,17 @@ The Hub withdraws an unanswered run. It tries again within a bound it sets, and 
 
 - An operation takes the status and detail of its latest entry.
 - A run's `ended` entry ends its record.
-- A `run` entry with the event `accepted`, for a run the Hub holds as unanswered, makes it accepted at that entry.
+- A `run` entry with the event `accepted`, for a run the Hub holds as pending or unanswered, makes it accepted at that entry.
+- A `run` entry with the event `withdrawn`, for a run the Hub holds as unanswered, makes it withdrawn, as the withdrawal's answer would.
 - A `run` entry with the event `accepted` for a run the Hub never pushed, holds as refused or withdrawn, or holds as accepted at another place, is a fork: no honest log holds one, since the Hub pushes each run once. The Hub answers the report 409 with `{"code":"log_conflict"}` and records nothing from that entry on, so no `working` entry after it is ever held and none of the run is carried out.
 - Any other entry for a run the Hub never pushed, or holds as refused or withdrawn, is recorded in the Node's history and changes no run.
 - A declared action failed as `interrupted` has its outcome recorded as unknown, and is not planned again until someone asks ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). When the Hub first holds the operation's `working` entry in the same report as that failure, the Agent never had leave to start it, and the Hub records that it never ran.
 
 The Hub keeps its own time for each status, and the Agent's beside it, as for every entry.
 
-**The entries the Hub learned by answer are part of the log.** The Hub learns an acceptance or a withdrawal from its answer, before it holds the entry. It treats any other content in that place of that log as a fork ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)), and answers the report that carries it 409 with `{"code":"log_conflict"}`. So a log that lost an acceptance or a withdrawal, as after a restore from a snapshot, is moved aside like any forked log, once it logs anything in that place. The Hub then records a gap. When the Hub records an answer whose place it already holds with other content, the log has forked before the Hub learned of it: a run accepted there is lost at once, and each of its operations is skipped, since none of its `working` entries can be held.
+**The entries the Hub learned by answer are part of the log.** The Hub learns an acceptance or a withdrawal from its answer, before it holds the entry. It treats any other content in that place of that log as a fork ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)), and answers the report that carries it 409 with `{"code":"log_conflict"}`. So a log that lost an acceptance or a withdrawal, as after a restore from a snapshot, is moved aside like any forked log, once it logs anything in that place, and the Hub records a gap.
 
-**A run whose log the Node left is lost.** A run is lost when the Hub holds it as accepted under a log that is not the Node's current one, and does not hold it as ended. This happens when the Node's current log changes, or when an acceptance under a log the Node already left is recorded. The Hub then ends the run's record:
+**A run whose acceptance left the Node's log is lost.** A run is lost when the Hub holds it as accepted, does not hold it as ended, and the place of its acceptance is no longer in the Node's log. That is so when the Node's current log changes and the run was accepted under another, when the Hub records an acceptance under a log the Node already left, and when the Hub records the answer to a push whose place it already holds with other content. The Hub then ends the run's record:
 
 - An operation whose `working` entry the Hub holds, and that has no later status, is failed, its detail saying the run was lost. A declared action in that state has its outcome recorded as unknown.
 - Every other operation not yet decided is skipped, naming the lost run. Its `working` entry was never held, so it never started.
@@ -124,7 +127,7 @@ This record settles runs that the Agent carries out with its built-in formulas. 
 - The Hub redacts all detail again, against the secret values it holds, before recording it ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
 - A run is pinned to the formula bundle it was planned against.
 
-Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. The Hub holds no secret values until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, so it has none to remove, and it records detail as the Agent redacted it. Every run uses the Agent's built-in formulas.
+Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secret values to a Node, and the secrets it holds, its SSH key and its Hub credentials, never reach one, so no detail from an Agent can carry them; the Hub records detail as the Agent redacted it. Every run uses the Agent's built-in formulas.
 
 ## Considered options
 
@@ -144,9 +147,10 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 
 - The run call, the withdrawal, their answers, and the `run` and `operation` entry kinds are part of the API between the Hub and the Agent, and grow only by adding.
 - An operation waits for one report and its answer before it starts, and a run waits while the Hub cannot be reached.
-- A restart, for any reason, ends every run the Agent held, and the Hub plans their unfinished operations again, except a declared action whose outcome is unknown. A completed operation whose status the log kept keeps it.
+- A restart, for any reason, including the update call's, ends every run the Agent held, and the Hub plans their unfinished operations again, except a declared action whose outcome is unknown. A completed operation whose status the log kept keeps it.
 - A log moved aside, after a conflict or when an Agent is brought back to an earlier version, takes with it the statuses the Hub had not received, completed ones included. The Hub records those runs as lost. An operation that was working is failed, or recorded as unknown for a declared action, and is planned again unless its outcome is unknown. Its formula's check then completes it with nothing changed when it had already reached its desired state. Its detail is gone.
-- A restore that loses an acceptance or a withdrawal is noticed only when the Agent next logs something in its place. Until then, the Hub holds the run as accepted and not ended.
+- A restore that loses an entry the Hub holds is noticed at the Agent's next report, as [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md) sets. One that loses an acceptance or a withdrawal the Hub learned only from its answer is noticed when the Agent next logs something in its place; until then the Hub keeps the run as it recorded it, accepted and not ended, or withdrawn.
+- An operation that was waiting for the Hub to hold its `working` entry when the Agent stopped never ran. The Hub can tell so only when it first holds that entry in the same report as the failure; otherwise a declared action in that state is recorded as unknown, and a person settles it.
 - A restore of the Agent's memory as well as its state, such as a virtual machine snapshot taken with its memory, resumes a process that may already have the Hub's leave to start an operation, and it can carry the operation out again. No rule here prevents that; a restore that starts the Agent afresh does not have it.
 - An Agent's log holds a few entries for each operation it carries out, and grows with them.
-- A Node's state reflects a run once the Hub holds the run's `ended` entry.
+- Once the Hub holds a run's `ended` entry, it holds what the capture before it logged. A capture that was abandoned logged nothing, and the Node's state then waits for the next one.

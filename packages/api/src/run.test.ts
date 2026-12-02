@@ -59,10 +59,13 @@ describe('a push', () => {
     ).toBe(true);
   });
 
-  test('refuses an operation identity longer than 1 KiB as UTF-8', () => {
-    const long = `x:${'é'.repeat(512)}`;
+  test('refuses an operation identity longer than 1 KiB as a JSON string', () => {
+    const long = `x:${'é'.repeat(511)}`;
     expect(runPushSchema.safeParse(push({ operations: [operation(long)] })).success).toBe(false);
-    const fits = `x:${'a'.repeat(1022)}`;
+    // Each control character is six bytes as JSON, so 200 of them are over the bound.
+    const escaped = `x:${'\u0001'.repeat(200)}`;
+    expect(runPushSchema.safeParse(push({ operations: [operation(escaped)] })).success).toBe(false);
+    const fits = `x:${'a'.repeat(1020)}`;
     expect(runPushSchema.safeParse(push({ operations: [operation(fits)] })).success).toBe(true);
   });
 
