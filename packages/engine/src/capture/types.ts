@@ -26,6 +26,8 @@ export type CaptureContext = {
   workspaceRoot: string;
   /** The home-relative config files the layers own (`files/`), which capture reads; the controller passes them in. */
   files: readonly string[];
+  /** Aborts when the capture must stop, such as at its time bound; `run` ends its program then. */
+  signal: AbortSignal;
   /** Shares one expensive read, such as `brew info`, between providers in the same capture. */
   memo<T>(key: string, read: () => Promise<T>): Promise<T>;
 };

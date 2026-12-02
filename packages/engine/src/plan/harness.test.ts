@@ -1013,6 +1013,7 @@ async function captureClaude(home: string): Promise<Map<string, CaptureOutcome>>
     run: async () => undefined,
     workspaceRoot: '~/workspaces',
     files: [],
+    signal: new AbortController().signal,
     memo: (_key, read) => read(),
   });
   return new Map(outcomes.map((o) => [o.provider, o]));

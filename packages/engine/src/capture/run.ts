@@ -20,6 +20,7 @@ export function captureContext(
     env: loom.env,
     workspaceRoot: scope.workspaceRoot ?? '~/workspaces',
     files: scope.files ?? [],
+    signal,
     run: executor.run,
     memo<T>(key: string, read: () => Promise<T>): Promise<T> {
       let pending = memos.get(key) as Promise<T> | undefined;
@@ -32,13 +33,22 @@ export function captureContext(
   };
 }
 
-/** Runs each provider in order. A provider that throws is reported as failed; the rest still run. */
+/**
+ * Runs each provider in order. A provider that throws is reported as failed; the rest still run.
+ * Once the context's signal aborts, its programs are ended and what they returned is no reading of
+ * the host: the provider running then is failed, whatever it returned, and every provider after it
+ * is failed without being run. A provider that finished before the abort keeps its result.
+ */
 export async function capture(
   providers: readonly Provider[],
   ctx: CaptureContext,
 ): Promise<CaptureOutcome[]> {
   const outcomes: CaptureOutcome[] = [];
   for (const provider of providers) {
+    if (ctx.signal.aborted) {
+      outcomes.push(stopped(provider, `it reached ${provider.id}`, ctx.signal));
+      continue;
+    }
     if (!provider.appliesTo(ctx.host)) {
       outcomes.push({
         provider: provider.id,
@@ -49,6 +59,10 @@ export async function capture(
     }
     try {
       const observation = await provider.capture(ctx);
+      if (ctx.signal.aborted) {
+        outcomes.push(stopped(provider, `${provider.id} finished`, ctx.signal));
+        continue;
+      }
       outcomes.push(
         observation.status === 'captured'
           ? {
@@ -59,9 +73,24 @@ export async function capture(
           : { provider: provider.id, ...observation },
       );
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      outcomes.push({ provider: provider.id, status: 'failed', summary: reason });
+      if (ctx.signal.aborted) {
+        outcomes.push(stopped(provider, `${provider.id} finished`, ctx.signal));
+        continue;
+      }
+      outcomes.push({ provider: provider.id, status: 'failed', summary: messageOf(error) });
     }
   }
   return outcomes;
+}
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+// The failed outcome of a provider the abort of `signal` stopped `before` it was done, naming why.
+function stopped(provider: Provider, before: string, signal: AbortSignal): CaptureOutcome {
+  return {
+    provider: provider.id,
+    status: 'failed',
+    summary: `The capture was stopped before ${before}: ${messageOf(signal.reason)}`,
+  };
 }

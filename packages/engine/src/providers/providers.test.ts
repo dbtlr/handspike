@@ -45,6 +45,7 @@ function context(
     env: { SHELL: '/bin/zsh' },
     workspaceRoot: '~/workspaces',
     files: [],
+    signal: new AbortController().signal,
     run: async (command, args) => programs[command]?.(args),
     memo: <T>(key: string, read: () => Promise<T>) => {
       if (!memos.has(key)) {

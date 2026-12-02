@@ -1,11 +1,12 @@
 import { newAttemptIdentity, newInstanceIdentity } from '@handspike/api/identity.js';
-import { maxEntriesPerReport, reportSchema } from '@handspike/api/report.js';
+import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
 import type { Report, ReportEntry } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import type { AgentStatePaths } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
+import type { LocalLog } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
 import { captureGraceMs, startCheckIns } from './check-in.js';
 import type { CheckInLoop, Timers } from './check-in.js';
@@ -523,4 +524,96 @@ test('abort stops the loop: no timer stays pending, and nothing more is sent', a
   }
   await running.idle();
   expect(hub.reports).toHaveLength(sent);
+});
+
+// The bodies, as sent, of the reports carrying entries when the loop starts over a log `fill`
+// writes, on its own state folder, with a Hub that keeps what it is sent. The loop stops after
+// `maxSends` reports, so a loop that never delivers an entry ends.
+async function bodiesOver(fill: (log: LocalLog) => void, maxSends = 10): Promise<string[]> {
+  const own = makeScratchState(process.getuid?.() ?? 0, platform);
+  const stop = new AbortController();
+  const hub = fakeHub();
+  const log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths: own.paths, platform });
+  fill(log);
+  const running = startCheckIns({
+    capture: async () => [],
+    clock: () => new Date('2026-12-01T00:00:02.000Z'),
+    completedAttempts: () => [],
+    facts: { formulas: [], instance, versions: { agent: '0.4.0' } },
+    intervalSeconds,
+    log,
+    moveAside: (old, now) => moveAsideForConflict(old, { now, paths: own.paths, platform }),
+    random: () => 0.5,
+    send: async (report) => {
+      if (hub.reports.length + 1 >= maxSends) {
+        stop.abort();
+      }
+      return hub.send(report);
+    },
+    signal: stop.signal,
+    timers: fakeTimers().timers,
+    warn: () => {},
+  });
+  await running.idle();
+  stop.abort();
+  running.log().close();
+  own.remove();
+  return hub.reports
+    .filter((report) => report.entries.length > 0)
+    .map((report) => JSON.stringify(report));
+}
+
+// Three observed entries: two of `size` characters of `char`, then one padded by `pad` of them.
+const threeEntries =
+  (pad: number, char = 'x', size = 1_400_000) =>
+  (log: LocalLog): void => {
+    const at = '2026-12-01T00:00:01.000Z';
+    for (const [provider, length] of [
+      ['a', size],
+      ['b', size],
+      ['c', pad],
+    ] as const) {
+      log.append({
+        kind: 'observed',
+        occurredAt: at,
+        payload: { p: char.repeat(length), provider, status: 'absent' },
+      });
+    }
+  };
+
+const entryCounts = (bodies: readonly string[]): number[] =>
+  bodies.map((body) => (JSON.parse(body) as Report).entries.length);
+
+test('a report body of exactly maxReportBytes carries every entry, and one byte more splits it', async () => {
+  const small = await bodiesOver(threeEntries(10));
+  expect(entryCounts(small)).toEqual([3]);
+  const pad = 10 + maxReportBytes - Buffer.byteLength(small[0] ?? '');
+  const exact = await bodiesOver(threeEntries(pad));
+  expect(exact.map((body) => Buffer.byteLength(body))).toEqual([maxReportBytes]);
+  expect(entryCounts(exact)).toEqual([3]);
+  const over = await bodiesOver(threeEntries(pad + 1));
+  expect(entryCounts(over)).toEqual([2, 1]);
+  for (const body of over) {
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(maxReportBytes);
+  }
+});
+
+test('a report body is counted in bytes, not characters', async () => {
+  // Each é is two bytes, so the first two entries are 2.8 MB each and cannot share a report.
+  const bodies = await bodiesOver(threeEntries(10, 'é'));
+  expect(entryCounts(bodies)).toEqual([1, 2]);
+  for (const body of bodies) {
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(maxReportBytes);
+  }
+});
+
+test('the first entry that waits is always sent, even one alone past the bound', async () => {
+  const bodies = await bodiesOver((log) => {
+    log.append({
+      kind: 'observed',
+      occurredAt: '2026-12-01T00:00:01.000Z',
+      payload: { p: 'x'.repeat(maxReportBytes), provider: 'a', status: 'absent' },
+    });
+  });
+  expect(entryCounts(bodies)).toEqual([1]);
 });
