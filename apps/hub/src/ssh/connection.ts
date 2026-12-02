@@ -60,10 +60,9 @@ export type SshConnection = {
   /** The machine's build target, read after the host key check. */
   target: BuildTarget;
   /**
-   * An executor that acts as the account. The first call for an account checks the installed
-   * build's SHA-256, installs the build when it is missing or differs and checks its SHA-256
-   * again, and only then starts that account's `executor` command. Each executor meets the
-   * Executor contract.
+   * An executor that acts as the account. Each call checks the installed build's SHA-256,
+   * installs the build when it is missing or differs and checks its SHA-256 again, and only then
+   * starts that account's `executor` command. Each executor meets the Executor contract.
    */
   executor: (as: SshAccount) => Promise<Executor>;
   /**
