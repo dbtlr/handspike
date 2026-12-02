@@ -4,7 +4,7 @@ title: "ADR-0041 - The update call answers at once, and a step succeeds on a rep
 description: "The Agent's update call checks the credential, the version, the build target, and the binaries, stages what differs, and answers at once: accepted, already current, or refused with a reason. The Hub gives each attempt at a step a random attempt identity, which the call carries or a reinstall writes into the Agent's state. Once the Agent has completed the attempt, every report names it, and a step succeeds only on a report inside the Hub's bound that names its attempt and both programs at the Hub's version, once the Hub has confirmed the Agent accepts its credential."
 status: proposed
 created: 2026-11-30
-modified: 2026-12-01
+modified: 2026-12-02
 ---
 
 # ADR-0041 - The update call answers at once, and a step succeeds on a report naming its attempt
@@ -124,3 +124,4 @@ The caller's credential travels in a header, not in the body, so the authenticat
 ## Changelog
 
 - 2026-12-01: The credential refusal of the update call is the 401 answer of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md), and the Hub confirms that the Agent accepts its credential by a 200 from the Agent's status call, from the same record.
+- 2026-12-02: The report's schema and flow are settled in [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md): every report carries the whole completed list, the instance identity, and both programs' versions, and the Agent reports at once when it records an attempt as completed.

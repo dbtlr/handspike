@@ -1,0 +1,78 @@
+---
+type: adr
+title: "ADR-0043 - The Agent reports its state-shift log, and the Hub answers with what it holds"
+description: "The Agent captures its Node on a schedule and appends one entry to its state-shift log for each provider whose result changed. Every report sends the entries the Hub does not hold yet, with a digest that chains each entry to those before it, and the Hub answers with the last entry it holds. The Hub's Node state is the log folded in order. A digest that differs is a conflict: the Agent starts a new log, and the Hub records a gap in the Node's history. A batch timed ahead of the Hub's clock is refused whole."
+status: proposed
+created: 2026-12-02
+modified: 2026-12-02
+---
+
+# ADR-0043 - The Agent reports its state-shift log, and the Hub answers with what it holds
+
+## Context
+
+[ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md) has each Agent keep its own state-shift log and replay it to the Hub after a lost connection, so the Hub keeps every Node's observed state and history. [ADR-0001](0001-one-hub-and-an-agent-on-every-node.md) has the Agent report on a schedule and whenever it comes back. [ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md) has every report name the Agent's completed update attempts, and the Agent report promptly once it completes one, and leaves the report's schema and flow to the report protocol. [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) has the Hub record a gap when a Node's history breaks.
+
+The Agent keeps its log in its state folder under a log identity it picks when it starts the log from nothing, and numbers its entries from 1. The Hub keeps each entry it receives under the Node, the log identity, and the sequence, and refuses to keep a different entry under a key it holds. The Agent's state can be restored from a snapshot, such as a virtual machine's, so an Agent can come back with a log identity the Hub has heard and entries the Hub holds with other content.
+
+## Decision
+
+**The Agent captures on a schedule and logs what changed.** Every check-in interval the Agent captures its Node, provider by provider, and compares each provider's result with the latest entry for that provider in its log. Each provider whose result differs becomes one `observed` entry holding the provider's whole new result: captured with its data, absent, skipped, or failed. The first capture under a new log identity records every provider. The default interval is 15 minutes, which an option of the Agent's service command changes, and each wait varies by up to a tenth either way, so Agents paired at one moment do not report together. A check-in captures and then reports, and the Agent checks in as soon as it starts. A prompt report ([ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md)) reports without capturing. The Agent runs one check-in or report at a time.
+
+The Agent captures with what it knows without the Fleet configuration: its operating system, the workspace root `~/workspaces`, and no files that layers own. How the Hub gives an Agent the scope its configuration declares is settled where the Hub's planning is built.
+
+**Each entry chains to the ones before it.** Every entry carries a digest: SHA-256 over the digest of the entry before it, or nothing for the first, and the entry's sequence, time, kind, and payload in canonical JSON. Two logs under one identity hold the same entries up to a sequence exactly when their digests at that sequence are equal. The Agent computes the digest when it appends an entry, and the Hub computes it again for each entry it receives and refuses an entry whose digest differs.
+
+**One route carries every report.** The Agent reports with `POST /api/v1/report`, behind the version check and its credential ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md), [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)). A report names:
+
+- the log: its identity, when it was created, and its origin, which says why it was started from nothing;
+- `after`: the sequence and digest of the last entry the Agent takes the Hub to hold, or none;
+- the entries after it, in sequence order, at most a bounded number;
+- the Agent's instance identity, its version and that of the Node's CLI, and the check-in interval it runs at;
+- the formulas the Agent holds, each with its version, and, once fleet bundles exist, the bundle's version ([ADR-0032](0032-operations-are-carried-out-by-formulas.md));
+- the Agent's completed update attempts, the whole list from its update record ([ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md)).
+
+A report and each of its answers is a JSON object that grows only by adding fields, and a reader ignores a field it does not know. Entry kinds also only add: a Hub knows every kind of every version up to its own, which covers every Agent it accepts.
+
+**The Hub answers with the last entry it holds.** A recorded report is answered 200 with the log identity and the sequence and digest of the last entry the Hub holds from that log, or none. The Agent keeps that answer in memory and sends what follows it next. After it starts, and after a report that got no answer, the Agent's first report names no `after` and carries no entries, and learns where the Hub stands. That report is the Agent coming back ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)). When more entries wait than one report carries, the Agent reports again at once until the Hub holds them all.
+
+The Hub records a report's entries in order, each one only if it follows the last entry it holds from that log. It ignores an entry it already holds with the same digest, and records nothing from an entry that leaves a hole. The answer then names where it stands, and the Agent sends from there. Recording the entries, the Node state they fold into, and the report's other facts is one transaction.
+
+**The Agent's log keeps every entry.** The Hub's answer is the only record of what it holds, so nothing on the Agent marks an entry as delivered, and an Agent that cannot reach the Hub keeps capturing and logging on its schedule. It tries the report again after a wait that doubles from 30 seconds up to the check-in interval.
+
+**Node state is the log folded in order.** The Hub keeps each Node's state as the latest result of each provider, taken from the Node's current log in sequence order, never by comparing times. A Node's current log is the last log identity the Hub heard from it. When a new log identity arrives, the Hub starts the Node's state over from that log's entries. So an Agent that reports every entry after a lost connection leaves the Hub with the same state and the same history as one that never lost it.
+
+**A digest that differs is a conflict.** The Hub answers 409 with `{"code":"log_conflict"}`, after recording the report's entries up to the first one that conflicts, when:
+
+- `after`, or an entry of the report, names a sequence the Hub holds from that log with another digest;
+- the log identity is one the Node has used before its current log.
+
+The Agent also treats as a conflict an answer naming a sequence beyond the last one in its own log. Each case means the Agent's state was restored from a snapshot or put back, or that a report reached the Hub from a process that no longer runs. On a conflict the Agent moves its log aside, as it does for a log it cannot read, starts a new log identity whose origin names the conflict, captures, and reports. The Agent never changes or deletes an entry the Hub holds.
+
+**A new log identity is a gap.** When a log identity arrives from a Node that already has a current log, the Hub records a gap in the Node's history before it records the new log's entries: when the Hub heard the new log, the log before it and the last sequence the Hub holds from it, and the new log's identity, creation time, and origin, which give the reason. The Hub cannot know what changed on the Node between the two logs. A Node's first log after it is paired is not a gap.
+
+**A batch timed ahead of the Hub is refused whole.** When any entry in a report is timed more than five minutes ahead of the Hub's clock, the Hub records nothing from the report and answers 422 with `{"code":"clock_ahead"}` and its own time. It records the refusal as the Node's last report problem. The Agent keeps the entries, notes the refusal in its own log of what it did, and reports again on its schedule. Once its clock is right, the entries reach the Hub as they were recorded.
+
+**The Hub keeps the facts of each Node's last report.** It keeps when it last heard from the Node, the instance identity, the Agent's and the CLI's versions, the check-in interval, the formulas, and the completed attempts, and the last report problem until a report is recorded. A Node the Hub has not heard from for three of its check-in intervals is offline.
+
+**The Agent reports promptly when an attempt completes.** When the Agent records an update attempt as completed, at its start or after placing a CLI, it reports at once, outside its schedule ([ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md)).
+
+## Considered options
+
+- **An entry per changed item, as a patch.** History would be finer and smaller, at the cost of a diff format for every provider's data, and a replay that depends on applying patches in exactly the right order.
+- **The whole Node state in every report, beside the log.** Two sources of truth, and the Hub could not rebuild the Node's state at a point in time from its history.
+- **A mark on the Agent of what the Hub holds.** One more piece of state to keep in step, which a restore of either side makes disagree with the other.
+- **A separate route for coming back.** It does what the first report after a start already does.
+- **Checking only the sequence the Hub holds.** A restored Agent that logs new entries before it reports reaches past the Hub's sequence with entries the Hub never compares, and history forks without a sign.
+- **The Hub rewinding a Node's history to the restored point.** It breaks the append-only log and erases what happened.
+- **Refusing a restored Agent until an operator acts.** The Node goes dark over an event the Agent can recover from.
+- **The Hub stamping a future-timed entry with its own time, or shifting every entry by the Agent's measured clock offset.** The first records things later than they happened. The second is wrong whenever the clock jumped while the Agent was away.
+
+## Consequences
+
+- The report's shape is part of the API between the Hub and the Agent, and grows only by adding, so a Hub reads every report from an Agent inside its version window.
+- A Node's history between two logs is a recorded gap, never a guess.
+- An Agent whose clock runs ahead reaches the Hub, through the refusal, but adds nothing to its Node's history until its clock is corrected.
+- A provider whose result carries something that changes on every capture logs an entry on every check-in.
+- The Agent's log grows with every change for as long as the Agent runs.
+- Drift, from the desired state the Agent keeps ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)), and the runs the Agent holds ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)) join the report as fields when they are built.
