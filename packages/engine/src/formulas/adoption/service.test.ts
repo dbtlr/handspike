@@ -319,3 +319,11 @@ test('a Loom unit’s escaped words and variables read back as written', () => {
   expect(readLoomUnit('ExecStart="/opt/a" "100%"')).toBeUndefined();
   expect(readLoomUnit('Environment="X=1"')).toBeUndefined();
 });
+
+test('a variable keeps its $$, which Loom escapes only in ExecStart=', () => {
+  const text = [
+    'ExecStart="/opt/agent" "serve"',
+    String.raw`Environment="HANDSPIKE_AGENT_STATE=/srv/a$$b\\c"`,
+  ].join('\n');
+  expect(readLoomUnit(text)?.variables).toEqual({ HANDSPIKE_AGENT_STATE: String.raw`/srv/a$$b\c` });
+});

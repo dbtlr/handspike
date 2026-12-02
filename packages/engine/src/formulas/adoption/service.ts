@@ -60,14 +60,21 @@ const daemonPath = childPath('/Library/LaunchDaemons', `${label}.plist`);
 /** One systemd word as Loom quotes it: `$`, `\`, `"`, and `%` escaped inside double quotes. */
 const quotedWord = /"((?:[^"\\%$]|\\[\\"]|%%|\$\$)*)"/gy;
 
-/** Undoes Loom's escapes: `\\`, `\"`, `%%`, `$$`, and in a variable `\n`, `\r`, and `\t`. */
-const unescape = (text: string): string =>
-  text.replaceAll(/\\(.)|%%|\$\$/g, (whole, escaped: string | undefined) => {
-    if (escaped === undefined) {
-      return whole[0] ?? '';
-    }
-    return { n: '\n', r: '\r', t: '\t' }[escaped] ?? escaped;
-  });
+/** Undoes the escapes of an `ExecStart=` word as Loom writes it: `\\`, `\"`, `%%`, and `$$`. */
+const unescapeWord = (text: string): string =>
+  text.replaceAll(
+    /\\(.)|%%|\$\$/g,
+    (whole, escaped: string | undefined) => escaped ?? whole[0] ?? '',
+  );
+
+/**
+ * Undoes the escapes of an `Environment=` assignment as Loom writes it: `\\`, `\"`, `%%`, `\n`,
+ * `\r`, and `\t`. Loom doubles no `$` there, so `$$` stays as it is.
+ */
+const unescapeVariable = (text: string): string =>
+  text.replaceAll(/\\(.)|%%/g, (whole, escaped: string | undefined) =>
+    escaped === undefined ? '%' : ({ n: '\n', r: '\r', t: '\t' }[escaped] ?? escaped),
+  );
 
 /** The words of an `ExecStart=` line Loom wrote, or undefined for one it did not. */
 function execWords(line: string): string[] | undefined {
@@ -79,7 +86,7 @@ function execWords(line: string): string[] | undefined {
     if (match === null) {
       return undefined;
     }
-    words.push(unescape(match[1] ?? ''));
+    words.push(unescapeWord(match[1] ?? ''));
     if (quotedWord.lastIndex < text.length) {
       if (text[quotedWord.lastIndex] !== ' ') {
         return undefined;
@@ -105,7 +112,7 @@ export function readLoomUnit(text: string): InstalledService | undefined {
   const variables: Record<string, string> = {};
   for (const line of lines.filter((each) => each.startsWith('Environment='))) {
     const quoted = /^Environment="((?:[^"%\\]|\\[\\"nrt]|%%)*)"$/.exec(line)?.[1];
-    const assignment = quoted === undefined ? undefined : unescape(quoted);
+    const assignment = quoted === undefined ? undefined : unescapeVariable(quoted);
     const equals = assignment?.indexOf('=') ?? -1;
     if (assignment === undefined || equals <= 0) {
       return undefined;
