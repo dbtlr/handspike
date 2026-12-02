@@ -61,7 +61,8 @@ describe('a machine identity', () => {
     'fe80::1%lo0',
     '::7f00:1',
     '256.0.0.1',
-    // Letters outside ASCII, two of which lower-case into ASCII: the Kelvin sign and a long s.
+    // Letters outside ASCII, two of which a case-insensitive Unicode pattern takes for ASCII ones:
+    // the Kelvin sign and a long s.
     'node-\u212a.example',
     'node-\u017f.example',
     'n\u00f6de-a.example',

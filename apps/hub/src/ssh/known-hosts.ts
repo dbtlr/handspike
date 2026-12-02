@@ -109,7 +109,10 @@ async function unlessAborted(
  * the file again: when keys were pinned for the name meanwhile, it writes nothing if they are these
  * keys, and rejects with `HostKeyRefusedError` if they differ. Otherwise it writes the file again
  * with the new lines added, through a new file beside it that replaces it, so a reader never sees
- * half a file. The signal stops its wait for the lock at once, and it then pins nothing.
+ * half a file. The signal stops its wait for the lock at once, and it then pins nothing. Once the
+ * lock is held, a pin may still complete after a cancel: the keys it writes are the declared ones
+ * the machine's host key already matched (ADR-0033), so the pin is right whether or not the
+ * caller still wants the connection.
  */
 export async function pinKeys(
   file: string,
@@ -159,7 +162,8 @@ async function pinLocked(
   const lock = `${file}.lock`;
   await takeLock(lock, signal);
   try {
-    // A cancel that came while the lock was being taken pins nothing.
+    // A cancel that came while the lock was being taken pins nothing; one that comes later may not
+    // stop the pin, which records a check that passed.
     signal?.throwIfAborted();
     const before = await readKnownHosts(file);
     const pinned = pinnedKeys(before, name);
