@@ -10,8 +10,8 @@ import { constants } from 'node:os';
 export type SshInput =
   /** A stream the caller writes to as it goes, and ends. */
   | { kind: 'stream' }
-  /** A file's bytes, then the end of input. */
-  | { kind: 'file'; path: string }
+  /** A file's bytes, after `before` when given, then the end of input. */
+  | { kind: 'file'; path: string; before?: string }
   /** These bytes, then the end of input. */
   | { kind: 'bytes'; bytes: string | Uint8Array }
   /** No input: the input is ended at once. */
@@ -118,13 +118,39 @@ async function tailOf(stream: ReadableStream<Uint8Array>): Promise<string> {
   return new TextDecoder().decode(kept);
 }
 
-function stdinOf(input: SshInput): 'pipe' | 'ignore' | Blob {
+/**
+ * The text, then the file's bytes, as one stream. A `Blob` made of a string and a `Bun.file` reaches
+ * a child's input as the string alone, so the file is read as a stream after it.
+ */
+function streamAfter(before: string, path: string): ReadableStream<Uint8Array> {
+  const file = Bun.file(path).stream()[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>({
+    async cancel() {
+      await file.return?.();
+    },
+    async pull(controller) {
+      const next = await file.next();
+      if (next.done === true) {
+        controller.close();
+      } else {
+        controller.enqueue(next.value);
+      }
+    },
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(before));
+    },
+  });
+}
+
+function stdinOf(input: SshInput): 'pipe' | 'ignore' | Blob | ReadableStream<Uint8Array> {
   switch (input.kind) {
     case 'stream': {
       return 'pipe';
     }
     case 'file': {
-      return Bun.file(input.path);
+      return input.before === undefined
+        ? Bun.file(input.path)
+        : streamAfter(input.before, input.path);
     }
     case 'bytes': {
       return new Blob([input.bytes]);

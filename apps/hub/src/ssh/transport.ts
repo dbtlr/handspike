@@ -43,14 +43,7 @@ import {
   sessionArguments,
   sshPathValue,
 } from './options.js';
-import {
-  checkScript,
-  hashProgram,
-  installScript,
-  systemLayout,
-  uploadName,
-  uploadScript,
-} from './programs.js';
+import { checkScript, hashProgram, installScript, systemLayout } from './programs.js';
 import type { InstallLayout } from './programs.js';
 import { shellCommand } from './quote.js';
 import { startSsh } from './spawn.js';
@@ -149,7 +142,7 @@ function installFailure(
 ): string {
   switch (installed.stdout.trim()) {
     case 'mismatch': {
-      return `The Hub did not install its build on ${identity}: the uploaded file was not its build when root copied it, so nothing was installed.`;
+      return `The Hub did not install its build on ${identity}: what root read was not its build, so nothing was installed.`;
     }
     case 'unsafe': {
       return `The Hub did not install its build on ${identity}: ${folder} or a folder above it is a symbolic link, or is not root's alone (${lastLine(installed.stderr)}).`;
@@ -430,7 +423,7 @@ class Transport {
   async #close(): Promise<void> {
     const { master, folder, signal } = this.#parts;
     signal?.removeEventListener('abort', this.#onAbort);
-    // Sessions first, so a setup step that stalls (an upload, a hash read, a sudo check) never
+    // Sessions first, so a setup step that stalls (an install, a hash read, a sudo check) never
     // keeps a running session from its end of input. Ending the master then ends any such step,
     // whose start sees the connection closed.
     for (const session of this.#sessions) {
@@ -574,14 +567,26 @@ class Transport {
   }
 
   /** Runs a command as the account, with the password line ahead of its input when sudo needs it. */
-  async #runAs(as: SshAccount, words: readonly string[]): Promise<Finished> {
+  /**
+   * Runs a program as the account through sudo, with the password line first when sudo asks for
+   * one, then the file given as input, if any.
+   */
+  async #runAs(as: SshAccount, words: readonly string[], file?: string): Promise<Finished> {
     const privilege = await this.#privilege(as);
     const { login } = this.#parts;
+    const passwordLine =
+      privilege.passwordLine && 'password' in login ? `${login.password}\n` : undefined;
+    if (file !== undefined) {
+      return this.#run(
+        [...privilege.prefix, ...words],
+        passwordLine === undefined
+          ? { kind: 'file', path: file }
+          : { before: passwordLine, kind: 'file', path: file },
+      );
+    }
     return this.#run(
       [...privilege.prefix, ...words],
-      privilege.passwordLine && 'password' in login
-        ? { bytes: `${login.password}\n`, kind: 'bytes' }
-        : { kind: 'none' },
+      passwordLine === undefined ? { kind: 'none' } : { bytes: passwordLine, kind: 'bytes' },
     );
   }
 
@@ -623,38 +628,29 @@ class Transport {
     if ((await this.#readInstalled()) === want) {
       return;
     }
-    const upload = await this.#run(['sh', '-c', uploadScript], {
-      kind: 'file',
-      path: build,
-    });
-    const uploaded = upload.stdout.trim();
-    if (upload.code !== 0 || uploaded === '') {
-      throw new SshConnectionError(
-        `The Hub could not upload its build to ${machine.identity}: ${lastLine(upload.stderr)}`,
-      );
-    }
-    try {
-      const system = this.#system();
-      const installed = await this.#runAs('root', [
-        'sh',
+    // The build goes to root on sudo's input, after any password line, so it never sits in a file
+    // the login account could swap before root reads it.
+    const system = this.#system();
+    const installed = await this.#runAs(
+      'root',
+      [
+        '/bin/sh',
         '-c',
         installScript,
         'sh',
-        `${uploaded}/${uploadName}`,
         layout.folder(system),
         layout.name,
         String(layout.owner.uid),
         String(layout.owner.gid),
         want,
         ...hashProgram(system),
-      ]);
-      if (installed.code !== 0) {
-        throw new SshConnectionError(
-          installFailure(machine.identity, layout.folder(system), installed),
-        );
-      }
-    } finally {
-      await this.#run(['rm', '-r', '--', uploaded], { kind: 'none' }).catch(() => undefined);
+      ],
+      build,
+    );
+    if (installed.code !== 0) {
+      throw new SshConnectionError(
+        installFailure(machine.identity, layout.folder(system), installed),
+      );
     }
     const after = await this.#readInstalled();
     if (after !== want) {

@@ -282,12 +282,13 @@ describe('host keys', () => {
   });
 });
 
-/** How many times a build was uploaded. */
+/** How many times a build was sent to root to install. */
 function uploads(): number {
   return standIns
     .records()
     .filter(
-      (record) => record.program === 'ssh' && record.argv.some((word) => word.includes('mktemp')),
+      (record) =>
+        record.program === 'ssh' && record.argv.some((word) => word.includes('cat > "$staged"')),
     ).length;
 }
 

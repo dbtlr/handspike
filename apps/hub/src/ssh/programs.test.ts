@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -35,11 +35,12 @@ beforeEach(() => {
 async function runSh(
   script: string,
   args: readonly string[],
+  input?: string,
 ): Promise<{ code: number; stdout: string }> {
   const child = Bun.spawn(['sh', '-c', script, 'sh', ...args], {
     env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
     stderr: 'ignore',
-    stdin: 'ignore',
+    stdin: input === undefined ? 'ignore' : new Blob([input]),
     stdout: 'pipe',
   });
   const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
@@ -61,24 +62,13 @@ async function check(folder: string, owner = uid): Promise<string> {
 /** Installs the build into the folder as the test's account. */
 async function install(
   folder: string,
-  upload = uploadOf(build),
+  input: string = build,
 ): Promise<{ code: number; stdout: string }> {
-  return runSh(installScript, [
-    upload,
-    folder,
-    'handspike-agent',
-    String(uid),
-    String(gid),
-    buildSha256,
-    ...hashProgram(system),
-  ]);
-}
-
-/** Writes an upload with the content, under a name of its own. */
-function uploadOf(content: string | Uint8Array): string {
-  const upload = join(scratch, `upload-${randomUUID()}`);
-  writeFileSync(upload, content);
-  return upload;
+  return runSh(
+    installScript,
+    [folder, 'handspike-agent', String(uid), String(gid), buildSha256, ...hashProgram(system)],
+    input,
+  );
 }
 
 /** A folder holding the copy, with mode 0755. */
@@ -171,22 +161,12 @@ describe('the check of the installed copy', () => {
 });
 
 describe('the install', () => {
-  test('publishes nothing when the upload is not the build, and leaves no staged copy', async () => {
+  test('publishes nothing when what it reads is not the build, and leaves no staged copy', async () => {
     const folder = join(scratch, 'libexec', 'handspike');
-    expect(await install(folder, uploadOf('#!/bin/sh\necho other\n'))).toEqual({
+    expect(await install(folder, '#!/bin/sh\necho other\n')).toEqual({
       code: 4,
       stdout: 'mismatch',
     });
-    expect(readdirSync(folder)).toEqual([]);
-  });
-
-  test('publishes nothing when the upload was swapped for a link to another file', async () => {
-    const folder = join(scratch, 'libexec', 'handspike');
-    const secret = join(scratch, 'secret');
-    writeFileSync(secret, 'not the build\n', { mode: 0o600 });
-    const upload = join(scratch, 'upload-link');
-    symlinkSync(secret, upload);
-    expect((await install(folder, upload)).code).toBe(4);
     expect(readdirSync(folder)).toEqual([]);
   });
 

@@ -111,40 +111,34 @@ printf '%s\n' "$1"
 `;
 
 /**
- * Receives the build on its input into a new folder only the login account can read. Prints that
- * folder; the build is the file `upload` in it.
- */
-export const uploadScript = String.raw`umask 077
-t=$(mktemp -d) || exit 1
-if cat > "$t/upload"; then printf '%s\n' "$t"; else rm -r -- "$t"; exit 1; fi
-`;
-
-/** The name of the uploaded build in the folder `uploadScript` prints. */
-export const uploadName = 'upload';
-
-/**
- * Installs the uploaded build as root. Arguments: the uploaded file, the folder, the file name, the
- * owner's user ID, the owner's group ID, the build's SHA-256, then the words of the hash program,
- * which reads a file on its input. Checks the folder and every folder above it, from `/` down,
- * making only the missing ones. Then it copies the upload, with mode 0700, beside the old copy
- * under a name of its own run, and checks that copy's SHA-256: only a copy of the build gets mode
- * 0755 and is renamed into place. The login account owns the upload and could swap it for a link
- * to a file only root may read, which `install` would follow; such a copy is removed unread by
- * anyone else. Changes no folder that exists. Prints `unsafe` and exits 3 when a folder is a
- * symbolic link or not root's alone, and `mismatch` and exits 4 when the copy is not the build.
+ * Installs the build, which it reads on its input, as root. Arguments: the folder, the file name,
+ * the owner's user ID, the owner's group ID, the build's SHA-256, then the words of the hash
+ * program, which reads a file on its input. It runs with a fixed `PATH`, so no account's own
+ * `PATH` chooses a program root runs. Checks the folder and every folder above it, from `/` down,
+ * making only the missing ones. Then it writes its input, with mode 0600, to a file of its own run
+ * in the folder, which only root can reach, and checks that file's SHA-256: only the build gets
+ * mode 0755 and is renamed into place. The build never sits in a file another account could swap,
+ * and nothing it did not write is ever published. A file it leaves part way is removed. Changes no
+ * folder that exists. Prints `unsafe` and exits 3 when a folder is a symbolic link or not root's
+ * alone, and `mismatch` and exits 4 when what it read is not the build.
  */
 export const installScript = String.raw`set -f
-src=$1 d=$2 n=$3 owner=$4 group=$5 want=$6
-shift 6
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+d=$1 n=$2 owner=$3 group=$4 want=$5
+shift 5
 ${safetyFunctions}
 umask 077
 if ! chain_safe "$d" make; then echo unsafe; exit 3; fi
 staged=$d/.$n.$$.new
-install -o "$owner" -g "$group" -m 0700 "$src" "$staged" || exit 1
-s=$("$@" < "$staged") || { rm -f -- "$staged"; exit 1; }
+trap 'rm -f -- "$staged"' EXIT HUP INT TERM
+rm -f -- "$staged"
+cat > "$staged" || exit 1
+chown -- "$owner:$group" "$staged" || exit 1
+s=$("$@" < "$staged") || exit 1
 set -- $s
-if [ "$1" != "$want" ]; then rm -f -- "$staged"; echo mismatch; exit 4; fi
-chmod 0755 "$staged" && mv -f -- "$staged" "$d/$n"
+if [ "$1" != "$want" ]; then echo mismatch; exit 4; fi
+chmod 0755 "$staged" && mv -f -- "$staged" "$d/$n" || exit 1
 `;
 
 /** The words of the program that prints the SHA-256 of its input, on each system. */
