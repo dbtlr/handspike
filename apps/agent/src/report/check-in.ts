@@ -242,11 +242,12 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         noAnswer('the Hub found a conflict on the log the Agent had just started');
         return;
       }
-      options.warn(
-        "The Hub's log of this Node and the Agent's have forked, so the Agent moves its log aside and starts a new one.",
-      );
+      const forked = log.identity.identity;
       log = options.moveAside(log, now());
       movedAside = true;
+      options.warn(
+        `The Hub's log of this Node and the Agent's have forked, so the Agent moved log ${forked} aside and started log ${log.identity.identity}.`,
+      );
       stand = { kind: 'known' };
       // oxlint-disable-next-line eslint/no-await-in-loop -- the new log's capture precedes its report.
       await captureIntoLog();

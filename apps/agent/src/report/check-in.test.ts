@@ -241,7 +241,10 @@ test.each([
     expect(report?.log.origin.kind).toBe('moved-aside-conflict');
     expect(report?.entries.map((entry) => entry.sequence)).toEqual([1, 2, 3]);
     expect(hub.held.get(fresh.identity)).toHaveLength(3);
-    expect(warnings).toEqual([expect.stringMatching(/forked/u)]);
+    // The warning names both logs, so the Agent's output alone says which log is current.
+    expect(warnings).toEqual([
+      `The Hub's log of this Node and the Agent's have forked, so the Agent moved log ${old} aside and started log ${fresh.identity}.`,
+    ]);
   },
 );
 
