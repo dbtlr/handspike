@@ -36,8 +36,9 @@ export function captureContext(
 /**
  * Runs each provider in order. A provider that throws is reported as failed; the rest still run.
  * Once the context's signal aborts, its programs are ended and what they returned is no reading of
- * the host: the provider running then is failed, whatever it returned, and every provider after it
- * is failed without being run. A provider that finished before the abort keeps its result.
+ * the host: the provider running then is failed, whatever it returned or threw, and every provider
+ * after it that applies to the host is failed without being run. A provider that finished before
+ * the abort keeps its result, and one that does not apply is skipped as ever.
  */
 export async function capture(
   providers: readonly Provider[],
@@ -45,16 +46,17 @@ export async function capture(
 ): Promise<CaptureOutcome[]> {
   const outcomes: CaptureOutcome[] = [];
   for (const provider of providers) {
-    if (ctx.signal.aborted) {
-      outcomes.push(stopped(provider, `it reached ${provider.id}`, ctx.signal));
-      continue;
-    }
+    // Whether a provider applies reads only the host description, so an abort does not change it.
     if (!provider.appliesTo(ctx.host)) {
       outcomes.push({
         provider: provider.id,
         status: 'skipped',
         summary: `does not apply to ${ctx.host.os}`,
       });
+      continue;
+    }
+    if (ctx.signal.aborted) {
+      outcomes.push(stopped(provider, `it reached ${provider.id}`, ctx.signal));
       continue;
     }
     try {

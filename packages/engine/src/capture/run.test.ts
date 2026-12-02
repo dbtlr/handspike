@@ -85,15 +85,36 @@ test('a capture whose signal aborts fails the provider it stopped and every one 
         summary:
           'The capture was stopped before it reached after: The capture passed its bound of 0.3 s.',
       },
-      {
-        provider: 'elsewhere',
-        status: 'failed',
-        summary:
-          'The capture was stopped before it reached elsewhere: The capture passed its bound of 0.3 s.',
-      },
+      // A provider that does not apply is skipped, abort or not: deciding it runs no program.
+      { provider: 'elsewhere', status: 'skipped', summary: 'does not apply to debian' },
     ]);
     expect(reached).toBe(false);
   } finally {
     rmSync(home, { force: true, recursive: true });
   }
 }, 10_000);
+
+test('a provider that throws once the signal aborts is failed as stopped, not with its own error', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'handspike-capture-'));
+  try {
+    const stop = new AbortController();
+    const providers = [
+      provider('parses', async () => {
+        // As a provider that parses the empty output of a program the abort ended.
+        stop.abort(new Error('The capture passed its bound of 300 s.'));
+        throw new Error('JSON Parse error: Unexpected EOF');
+      }),
+    ];
+    const ctx = captureContext(realHost(home, join(home, 'bin')), node, stop.signal);
+    expect(await capture(providers, ctx)).toEqual([
+      {
+        provider: 'parses',
+        status: 'failed',
+        summary:
+          'The capture was stopped before parses finished: The capture passed its bound of 300 s.',
+      },
+    ]);
+  } finally {
+    rmSync(home, { force: true, recursive: true });
+  }
+});

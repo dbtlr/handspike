@@ -164,7 +164,7 @@ test('the Node is described by its name and its platform, with nothing the layer
   expect(nodeHost('node-b', 'linux').os).toBe('debian');
 });
 
-test('a capture its signal stops logs the provider it cut off, and every one after it, as failed', async () => {
+test('a capture its signal stops logs the provider it cut off, and every one after it that applies, as failed', async () => {
   const home = mkdtempSync(join(tmpdir(), 'handspike-agent-capture-'));
   try {
     // A git that answers its version and then hangs reading the config.
@@ -198,7 +198,11 @@ test('a capture its signal stops logs the provider it cut off, and every one aft
         'The capture was stopped before git finished: The capture passed its bound of 0.5 s.',
     });
     expect(stopped.slice(cut + 1).length).toBeGreaterThan(0);
-    for (const outcome of stopped.slice(cut + 1)) {
+    expect(stopped.find(({ provider }) => provider === 'apps')).toMatchObject({
+      status: 'skipped',
+    });
+    // A provider that does not apply to the Node, such as apps on Linux, is skipped as ever.
+    for (const outcome of stopped.slice(cut + 1).filter(({ status }) => status !== 'skipped')) {
       expect(outcome).toEqual({
         provider: outcome.provider,
         status: 'failed',
