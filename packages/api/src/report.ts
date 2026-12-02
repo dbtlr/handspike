@@ -14,11 +14,41 @@ import { semanticVersionSchema } from './version.js';
 /** The most entries one report carries. An Agent with more reports again at once. */
 export const maxEntriesPerReport = 32;
 
-/** An ISO 8601 instant in UTC with milliseconds, the form `Date.prototype.toISOString` writes. */
+/**
+ * The most bytes of a report's body, as JSON, the Hub reads; it refuses a larger one unread. The
+ * Agent fills a report up to `maxEntriesPerReport` entries and up to this, whichever comes first.
+ */
+export const maxReportBytes = 4 * 1024 * 1024;
+
+/**
+ * The most bytes of one entry's payload, as canonical JSON, the Agent logs, well under
+ * `maxReportBytes`, so every entry fits a report with its facts. A provider result larger than
+ * this is logged as failed, naming its size (ADR-0043).
+ */
+export const maxEntryBytes = 1024 * 1024;
+
+/**
+ * The form of an ISO 8601 instant in UTC with milliseconds and a four-digit year, before the date
+ * itself is checked: what `Date.prototype.toISOString` writes for years 0000 to 9999, and what
+ * the Hub's and the Agent's time columns hold.
+ */
+export const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
+/** An instant in `instantForm`, on a date that exists, as `Date.prototype.toISOString` writes it. */
 export const instantSchema = z.string().refine((value) => {
   const time = Date.parse(value);
-  return !Number.isNaN(time) && new Date(time).toISOString() === value;
+  return instantForm.test(value) && !Number.isNaN(time) && new Date(time).toISOString() === value;
 }, 'Not an ISO 8601 instant in UTC with milliseconds.');
+
+// Whether canonical JSON can write `value`: it cannot write -0, among what JSON text can carry.
+function canonicallyWritable(value: unknown): boolean {
+  try {
+    canonicalJson(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** A SHA-256 digest in lower-case hex. */
 export const digestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
@@ -114,7 +144,7 @@ export const reportEntrySchema = z
     digest: digestSchema,
     kind: z.enum(entryKinds),
     occurredAt: instantSchema,
-    payload: z.json(),
+    payload: z.json().refine(canonicallyWritable, 'Not a value canonical JSON can write.'),
     sequence: sequenceSchema,
   })
   .superRefine((entry, context) => {

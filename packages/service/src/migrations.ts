@@ -18,6 +18,7 @@ import { Database } from 'bun:sqlite';
 import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
+import { instantSchema } from '@handspike/api/report.js';
 import { EX_CONFIG, FatalError } from '@loomcli/core';
 
 export type Migration = {
@@ -41,17 +42,13 @@ export const instant = (column: string): string =>
 export const optionalInstant = (column: string): string =>
   `${column} TEXT CHECK (${column} IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') IS ${column})`;
 
-/** The form an `instant` column holds, before the date itself is checked. */
-export const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
-
 /**
  * Throws `RangeError`, naming the value as `name`, for a time that is not an instant in the form an
  * `instant` column holds: `toISOString` form, a date that exists, years 0000 to 9999. A store calls
  * it before it writes, so a mistake surfaces as a sentence, not as a constraint failure.
  */
 export function assertInstant(name: string, value: string): void {
-  const time = Date.parse(value);
-  if (!instantForm.test(value) || Number.isNaN(time) || new Date(time).toISOString() !== value) {
+  if (!instantSchema.safeParse(value).success) {
     throw new RangeError(
       `${name} must be an ISO 8601 instant in UTC with milliseconds, such as 2026-11-30T23:55:34.434Z, not ${JSON.stringify(value)}.`,
     );

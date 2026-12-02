@@ -94,6 +94,27 @@ test('a value JSON drops, such as an undefined field, is dropped as JSON drops i
   expect(logChanges({ log, occurredAt: later, outcomes: [outcome] })).toEqual([]);
 });
 
+test('a result too large for one entry is logged once as failed, naming its size and the limit', () => {
+  // The result's canonical JSON is 1,100,080 bytes: the blob and 80 bytes around it.
+  const big: CaptureOutcome = {
+    data: { blob: 'x'.repeat(1_100_000) },
+    provider: 'workspaces',
+    status: 'captured',
+    summary: 'big',
+  };
+  const failed = {
+    provider: 'workspaces',
+    status: 'failed',
+    summary:
+      'The result is 1100080 bytes, over the 1048576 bytes one log entry carries, so it is not logged.',
+  };
+  expect(logChanges({ log, occurredAt: at, outcomes: [big] })).toEqual([
+    expect.objectContaining({ payload: failed, sequence: 1 }),
+  ]);
+  expect(logChanges({ log, occurredAt: later, outcomes: [big] })).toEqual([]);
+  expect(log.lastSequence()).toBe(1);
+});
+
 test('the Node is described by its name and its platform, with nothing the layers would add', () => {
   expect(nodeHost('node-a', 'darwin')).toEqual({
     access: 'admin',

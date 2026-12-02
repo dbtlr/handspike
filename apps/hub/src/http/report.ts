@@ -4,12 +4,6 @@ import type { Report } from '@handspike/api/report.js';
 // Reading a report's body at the route (ADR-0043). A body the Hub cannot take is malformed, and
 // the answer names the field in one sentence and never echoes a value the Agent sent.
 
-/**
- * The most bytes of a report's body the route reads. A report carries at most
- * `maxEntriesPerReport` entries, so a few MiB is ample; a larger body is refused unread.
- */
-export const maxReportBytes = 4 * 1024 * 1024;
-
 export type ReadReport =
   | { readonly kind: 'report'; readonly report: Report }
   | { readonly kind: 'malformed'; readonly detail: string };

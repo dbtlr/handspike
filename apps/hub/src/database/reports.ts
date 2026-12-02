@@ -103,7 +103,8 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
        heard_at = excluded.heard_at, instance = excluded.instance,
        agent_version = excluded.agent_version, cli_version = excluded.cli_version,
        interval_seconds = excluded.interval_seconds, formulas = excluded.formulas,
-       completed_attempts = excluded.completed_attempts, problem = excluded.problem`,
+       completed_attempts = excluded.completed_attempts,
+       problem = CASE WHEN ? THEN excluded.problem ELSE node_report.problem END`,
   );
 
   // The last entry the Hub holds from the log, as an answer names it. An entry recorded before
@@ -206,6 +207,8 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       canonicalJson(formulas, 'formulas'),
       canonicalJson(completedAttempts, 'completedAttempts'),
       clockProblem(report, at) ?? null,
+      // A report that carries no entries leaves the last report problem as it was.
+      report.entries.length > 0 ? 1 : 0,
     );
   }
 

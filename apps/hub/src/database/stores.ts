@@ -81,7 +81,10 @@ export type LastReport = Pick<
   readonly node: NodeIdentity;
   /** When the Hub heard the report. */
   readonly heardAt: string;
-  /** The last report problem, such as a clock running ahead, or `undefined` for none. */
+  /**
+   * The last report problem, such as a clock running ahead, or `undefined` for none. A report with
+   * entries sets it; one without leaves it as it was.
+   */
   readonly problem: string | undefined;
 };
 

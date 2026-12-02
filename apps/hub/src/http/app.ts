@@ -1,7 +1,7 @@
 import { credentialCheck } from '@handspike/api/credential-middleware.js';
 import type { Authenticate, CredentialVariables } from '@handspike/api/credential-middleware.js';
 import { apiPrefix, healthPath, reportPath, statusPath } from '@handspike/api/paths.js';
-import { reportAnswerStatuses } from '@handspike/api/report.js';
+import { maxReportBytes, reportAnswerStatuses } from '@handspike/api/report.js';
 import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
@@ -11,7 +11,7 @@ import { bodyLimit } from 'hono/body-limit';
 
 import type { HubCaller } from '../database/credentials.js';
 import type { RecordReport } from '../database/reports.js';
-import { maxReportBytes, readReport } from './report.js';
+import { readReport } from './report.js';
 
 /** Why the Hub cannot serve its API, in one sentence, or `undefined` when it can. */
 export type Readiness = () => string | undefined;

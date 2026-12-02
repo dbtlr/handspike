@@ -354,9 +354,10 @@ test('a report without a CLI version keeps none', () => {
   expect(lastReports(database).get(nodeA)?.versions).toEqual({ agent: '0.1.0' });
 });
 
-test('an entry six minutes ahead is recorded at the Hub’s time and sets the problem; a clean report clears it', () => {
+test('an entry six minutes ahead is recorded at the Hub’s time and sets the problem; a clean report with entries clears it', () => {
   hubTime = t(0);
-  const ahead = agentLog(1, { at: t(minutes(6)) });
+  const entries = agentLog(2, { at: t(minutes(6)) });
+  const ahead = entries.slice(0, 1);
   expect(record(nodeA, report({ entries: ahead }))).toMatchObject({ outcome: 'recorded' });
   expect(stateShiftLog(database).list(nodeA)).toMatchObject([
     { occurredAt: t(minutes(6)), recordedAt: t(0) },
@@ -365,8 +366,21 @@ test('an entry six minutes ahead is recorded at the Hub’s time and sets the pr
   expect(problem).toContain('6 minutes ahead');
 
   hubTime = t(minutes(15));
-  record(nodeA, report({ after: ahead[0] }));
+  record(nodeA, report({ after: ahead[0], entries: entries.slice(1) }));
   expect(lastReports(database).get(nodeA)?.problem).toBeUndefined();
+});
+
+test('a report with no entries leaves the last report problem as it was', () => {
+  hubTime = t(0);
+  const ahead = agentLog(1, { at: t(minutes(6)) });
+  record(nodeA, report({ entries: ahead }));
+  const problem = lastReports(database).get(nodeA)?.problem;
+  expect(problem).toContain('6 minutes ahead');
+
+  hubTime = t(minutes(15));
+  record(nodeA, report({ after: ahead[0] }));
+  record(nodeA, report());
+  expect(lastReports(database).get(nodeA)).toMatchObject({ heardAt: t(minutes(15)), problem });
 });
 
 test('an entry exactly five minutes ahead is no problem', () => {

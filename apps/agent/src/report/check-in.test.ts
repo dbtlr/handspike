@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import type { AgentStatePaths } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
-import { startCheckIns } from './check-in.js';
+import { captureGraceMs, startCheckIns } from './check-in.js';
 import type { CheckInLoop, Timers } from './check-in.js';
 import type { ReportOutcome } from './hub-client.js';
 
@@ -101,10 +101,12 @@ type Send = (report: Report) => Promise<ReportOutcome>;
 
 function start({
   outcomes = () => outcomesOf(3),
+  capture = async () => outcomes(),
   random = () => 0.75,
   wrap = (send) => send,
 }: {
   readonly outcomes?: () => CaptureOutcome[];
+  readonly capture?: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
   readonly random?: () => number;
   readonly wrap?: (send: Send) => Send;
 } = {}) {
@@ -114,10 +116,11 @@ function start({
   let captures = 0;
   let time = Date.parse('2026-12-01T00:00:00.000Z');
   loop = startCheckIns({
-    capture: async () => {
+    capture: async (signal) => {
       captures += 1;
-      return outcomes();
+      return capture(signal);
     },
+    captureBoundMs,
     clock: () => {
       time += 1000;
       return new Date(time);
@@ -143,7 +146,12 @@ function start({
 // The check-in timer waits the interval give or take a tenth; a retry waits a whole number of
 // seconds no longer than the interval. The default random of 0.75 puts check-ins at 1.05 intervals.
 const isCheckIn = (ms: number): boolean => ms === interval * 1.05;
-const isRetry = (ms: number): boolean => !isCheckIn(ms);
+const isRetry = (ms: number): boolean => !isCheckIn(ms) && ms !== captureBoundMs;
+
+// The bound on a capture in these tests, and the timers that pass it and the grace after it.
+const captureBoundMs = 100_000;
+const isCaptureBound = (ms: number): boolean => ms === captureBoundMs;
+const isCaptureGrace = (ms: number): boolean => ms === captureGraceMs;
 
 test('the first report after start names no after and carries no entries, then the entries follow', async () => {
   const { captures, hub, loop: running } = start();
@@ -279,6 +287,66 @@ test('a second conflict in one go is taken as no answer, so the Agent does not c
   expect(warnings.at(-1)).toMatch(/no answer/u);
 });
 
+test('after a report that got no answer, the next report names no after and carries no entries', async () => {
+  let version = 1;
+  const { clock, hub, loop: running } = start({ outcomes: () => outcomesOf(3, version) });
+  await running.idle();
+  version = 2;
+  hub.scripted.push({ kind: 'no-answer', reason: 'the Hub answered HTTP 503' });
+  clock.fire(isCheckIn);
+  await running.idle();
+  expect(hub.reports.at(-1)?.after?.sequence).toBe(3);
+  const before = hub.reports.length;
+  clock.fire(isRetry);
+  await running.idle();
+  const [probe, replay] = hub.reports.slice(before);
+  expect(probe?.after).toBeUndefined();
+  expect(probe?.entries).toEqual([]);
+  expect(replay?.after?.sequence).toBe(3);
+  expect(replay?.entries.map((entry) => entry.sequence)).toEqual([4, 5, 6]);
+});
+
+test('a prompt report the Hub answers while a retry waits cancels that retry', async () => {
+  const { clock, hub, loop: running } = start();
+  hub.scripted.push({ kind: 'no-answer', reason: 'the Hub answered HTTP 503' });
+  await running.idle();
+  expect(clock.live().filter(isRetry)).toEqual([30_000]);
+  running.reportNow();
+  await running.idle();
+  expect(hub.held.get(running.log().identity.identity)).toHaveLength(3);
+  expect(clock.live().filter(isRetry)).toEqual([]);
+});
+
+test('an answer that holds none of the entries sent is no answer, and the Agent waits to retry', async () => {
+  let sends = 0;
+  const {
+    clock,
+    hub,
+    loop: running,
+    warnings,
+  } = start({
+    wrap: (send) => async (report) => {
+      sends += 1;
+      if (sends > 10) {
+        // A loop that resends without waiting would never end; stop it here so the test fails.
+        controller.abort();
+      }
+      // The Hub answers every report, but records none of its entries.
+      if (report.entries.length === 0) {
+        return send(report);
+      }
+      return report.after === undefined
+        ? { kind: 'recorded' }
+        : { kind: 'recorded', last: report.after };
+    },
+  });
+  await running.idle();
+  expect(sends).toBe(2);
+  expect(hub.reports).toHaveLength(1);
+  expect(warnings.at(-1)).toMatch(/recorded none of the entries sent/u);
+  expect(clock.live().filter(isRetry)).toEqual([30_000]);
+});
+
 test('the retry after no answer waits 30 s, doubling each time, up to the interval', async () => {
   const { clock, hub, loop: running } = start();
   for (let count = 0; count < 8; count += 1) {
@@ -292,6 +360,24 @@ test('the retry after no answer waits 30 s, doubling each time, up to the interv
     await running.idle();
   }
   expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 300_000, 300_000]);
+});
+
+test('the backoff keeps doubling while each probe is answered and each report of entries is not', async () => {
+  const { clock, hub, loop: running } = start();
+  for (let count = 0; count < 6; count += 1) {
+    hub.scripted.push(
+      { kind: 'recorded' },
+      { kind: 'no-answer', reason: 'the Hub answered HTTP 413' },
+    );
+  }
+  await running.idle();
+  const waits: number[] = [];
+  for (let count = 0; count < 5; count += 1) {
+    waits.push(clock.fire(isRetry));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each retry follows the last.
+    await running.idle();
+  }
+  expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 300_000]);
 });
 
 test('an answer resets the backoff to 30 s', async () => {
@@ -361,6 +447,67 @@ test('one check-in or report runs at a time', async () => {
   await running.idle();
   expect(most).toBe(1);
   expect(hub.reports.length).toBeGreaterThan(2);
+});
+
+test('a capture past its bound is stopped, and the providers it cut off are logged and reported', async () => {
+  const stopped: CaptureOutcome[] = [{ provider: 'git', status: 'failed', summary: 'stopped' }];
+  const {
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    capture: async (signal) => {
+      const { promise, resolve } = Promise.withResolvers<readonly CaptureOutcome[]>();
+      signal.addEventListener('abort', () => resolve(stopped), { once: true });
+      return promise;
+    },
+  });
+  await expect.poll(() => clock.live().some(isCaptureBound)).toBe(true);
+  clock.fire(isCaptureBound);
+  await running.idle();
+  expect(hub.reports.at(-1)?.entries.map((entry) => entry.payload)).toEqual(stopped);
+});
+
+test('a capture that never returns does not stop the reports, prompt or scheduled', async () => {
+  const {
+    captures,
+    clock,
+    hub,
+    loop: running,
+    warnings,
+  } = start({
+    capture: async () => Promise.withResolvers<never>().promise,
+  });
+  await expect.poll(() => clock.live().some(isCaptureBound)).toBe(true);
+  running.reportNow();
+  clock.fire(isCaptureBound);
+  clock.fire(isCaptureGrace);
+  await running.idle();
+  // The check-in's report, which carries the prompt one asked for during its capture.
+  expect(hub.reports).toHaveLength(1);
+  expect(running.log().lastSequence()).toBe(0);
+  expect(warnings).toEqual([expect.stringMatching(/capture did not return/u)]);
+
+  running.reportNow();
+  await running.idle();
+  expect(hub.reports).toHaveLength(2);
+
+  clock.fire(isCheckIn);
+  await expect.poll(() => captures()).toBe(2);
+  clock.fire(isCaptureBound);
+  clock.fire(isCaptureGrace);
+  await running.idle();
+  expect(hub.reports).toHaveLength(3);
+});
+
+test('stopping the loop does not wait for a capture that never returns', async () => {
+  const { clock, loop: running } = start({
+    capture: async () => Promise.withResolvers<never>().promise,
+  });
+  await expect.poll(() => clock.live().some(isCaptureBound)).toBe(true);
+  controller.abort();
+  await running.idle();
+  expect(clock.live()).toEqual([]);
 });
 
 test('abort stops the loop: no timer stays pending, and nothing more is sent', async () => {

@@ -1,5 +1,6 @@
 import type { JsonValue } from '@handspike/api/json.js';
 import { canonicalJson } from '@handspike/api/json.js';
+import { maxEntryBytes } from '@handspike/api/report.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import type { Host as NodeHost } from '@handspike/engine/fleet/schema.js';
@@ -49,6 +50,8 @@ export async function captureNode({
  * `observed` entry for its provider, holding the whole outcome, and returns the entries appended.
  * A log with no entry for a provider records it, so a new log records every provider. An outcome
  * is taken as JSON writes it, so a field JSON drops, such as one that is `undefined`, is dropped.
+ * An outcome whose canonical JSON passes `maxEntryBytes` is taken as a `failed` outcome naming its
+ * size, so every entry fits a report.
  */
 export function logChanges({
   log,
@@ -62,13 +65,28 @@ export function logChanges({
   const latest = log.latestObserved();
   const appended: LogEntry[] = [];
   for (const outcome of outcomes) {
-    const payload = asJson(outcome);
+    const payload = withinEntryBound(outcome);
     const held = latest.get(outcome.provider);
     if (held === undefined || canonicalJson(held.payload) !== canonicalJson(payload)) {
       appended.push(log.append({ kind: 'observed', occurredAt, payload }));
     }
   }
   return appended;
+}
+
+// The outcome as JSON carries it, or, when that passes `maxEntryBytes` as canonical JSON, a
+// `failed` outcome of its provider naming its size.
+function withinEntryBound(outcome: CaptureOutcome): JsonValue {
+  const payload = asJson(outcome);
+  const bytes = Buffer.byteLength(canonicalJson(payload));
+  if (bytes <= maxEntryBytes) {
+    return payload;
+  }
+  return asJson({
+    provider: outcome.provider,
+    status: 'failed',
+    summary: `The result is ${bytes} bytes, over the ${maxEntryBytes} bytes one log entry carries, so it is not logged.`,
+  });
 }
 
 // The outcome as JSON carries it, dropping what JSON drops. The text `JSON.stringify` writes always

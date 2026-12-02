@@ -144,6 +144,31 @@ describe('reportSchema', () => {
     expect(reportSchema.safeParse(report({ entries: [entry] })).success).toBe(false);
   });
 
+  test.each([
+    ['a year past 9999', '+010000-01-01T00:00:00.000Z'],
+    ['a negative year', '-000001-01-01T00:00:00.000Z'],
+    ['no milliseconds', '2026-12-02T10:00:00Z'],
+    ['a date that does not exist', '2026-02-30T10:00:00.000Z'],
+  ])('refuses a time with %s, in an entry and as the log creation', (_why, time) => {
+    const [entry] = chain(1);
+    expect(
+      reportSchema.safeParse(report({ entries: [{ ...entry, occurredAt: time }] })).success,
+    ).toBe(false);
+    expect(
+      reportSchema.safeParse(
+        report({ log: { createdAt: time, identity: log, origin: { kind: 'first-start' } } }),
+      ).success,
+    ).toBe(false);
+  });
+
+  test('refuses a payload canonical JSON cannot write, such as one holding -0', () => {
+    const [entry] = chain(1);
+    const payload = { data: { n: -0 }, provider: 'p1', status: 'captured' };
+    expect(reportSchema.safeParse(report({ entries: [{ ...entry, payload }] })).success).toBe(
+      false,
+    );
+  });
+
   test('takes a CLI whose version the Agent cannot read yet', () => {
     expect(reportSchema.safeParse(report({ versions: { agent: '0.1.0' } })).success).toBe(true);
   });

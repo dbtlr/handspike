@@ -135,7 +135,14 @@ type Agent = {
   step: number;
 };
 
-function startAgent(hub: LiveHub, paths: AgentStatePaths, clock: () => Date, step = 0): Agent {
+// Starts an Agent on `paths` that reports to `hub`, whose capture finds `outcomesAt` its step.
+function startAgent(
+  hub: LiveHub,
+  paths: AgentStatePaths,
+  clock: () => Date,
+  step = 0,
+  outcomesAt: (step: number) => readonly CaptureOutcome[] = (at) => steps[at] ?? [],
+): Agent {
   const timers = handTimers();
   const controller = new AbortController();
   const agent: Agent = {
@@ -149,7 +156,7 @@ function startAgent(hub: LiveHub, paths: AgentStatePaths, clock: () => Date, ste
   };
   const platform = 'linux';
   const loop = startCheckIns({
-    capture: async () => steps[agent.step] ?? [],
+    capture: async () => outcomesAt(agent.step),
     clock,
     completedAttempts: () => [],
     facts: {
@@ -304,3 +311,48 @@ test('an Agent restored from a snapshot starts a new log, and the Hub records th
     hub.database.close();
   }
 });
+
+// A workspaces-like result of about 300 KiB at each step: sixteen of them pass 4 MiB.
+const workspaces = (step: number): readonly CaptureOutcome[] => [
+  {
+    data: {
+      repos: Array.from({ length: 3000 }, (_unused, index) => ({
+        branch: 'main',
+        dirty: false,
+        head: 'a'.repeat(40),
+        path: `/home/user/workspaces/repo-${index}-${step}`,
+      })),
+    },
+    provider: 'workspaces',
+    status: 'captured',
+    summary: `step ${step}`,
+  },
+];
+
+// A clock that stands still, for a test in which the Hub's times do not matter.
+const stillClock = (): Date => new Date('2026-12-02T10:00:00.000Z');
+
+test('a backlog larger than one report body reaches the Hub in reports that fit it', async () => {
+  const clock = stillClock;
+  const hub = liveHub('hub', clock);
+  await hub.stop();
+  const agent = startAgent(hub, state('agent'), clock, 0, workspaces);
+  try {
+    await agent.loop.idle();
+    for (let step = 1; step < 16; step += 1) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one step after another.
+      await checkInAt(agent, step);
+    }
+    expect(agent.loop.log().lastSequence()).toBe(16);
+    hub.start();
+    agent.timers.fire('retry');
+    await agent.loop.idle();
+    expect(history(hub).map((entry) => entry.sequence)).toEqual(
+      Array.from({ length: 16 }, (_unused, index) => index + 1),
+    );
+  } finally {
+    agent.stop();
+    await hub.stop();
+    hub.database.close();
+  }
+}, 30_000);

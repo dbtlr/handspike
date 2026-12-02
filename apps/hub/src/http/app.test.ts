@@ -251,8 +251,42 @@ function brokenChain(): ReportEntry[] {
     : [first, { ...second, digest: '0'.repeat(64) }];
 }
 
+// One entry, sequence 1, observed at `occurredAt` with `payload`, its digest chained from nothing.
+function oneEntry(occurredAt: string, payload: Record<string, string | number>): ReportEntry[] {
+  const body = { kind: 'observed' as const, occurredAt, payload, sequence: 1 };
+  return [{ ...body, digest: entryDigest(undefined, body) }];
+}
+
 test.each([
   ['not JSON', '{"entries": [', 'body'],
+  [
+    'an entry timed past the year 9999',
+    JSON.stringify(
+      reportBody({
+        entries: oneEntry('+010000-01-01T00:00:00.000Z', { provider: 'git', status: 'absent' }),
+      }),
+    ),
+    '`entries[0].occurredAt`',
+  ],
+  [
+    'a log created past the year 9999',
+    JSON.stringify(
+      reportBody({
+        entries: [],
+        log: { ...(reportBody().log as object), createdAt: '+010000-01-01T00:00:00.000Z' },
+      }),
+    ),
+    '`log.createdAt`',
+  ],
+  [
+    'a payload holding -0',
+    JSON.stringify(
+      reportBody({
+        entries: oneEntry('2026-12-02T11:59:00.000Z', { n: 0, provider: 'git', status: 'absent' }),
+      }),
+    ).replace('"n":0', '"n":-0'),
+    '`entries[0].payload`',
+  ],
   ['an unknown field', JSON.stringify(reportBody({ secretField: 'secret-value' })), 'report'],
   [
     'an unknown field in the log',

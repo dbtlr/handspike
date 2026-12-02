@@ -1,6 +1,6 @@
 import type { AttemptIdentity } from '@handspike/api/identity.js';
-import { maxEntriesPerReport, reportSchema } from '@handspike/api/report.js';
-import type { HeldEntry, Report } from '@handspike/api/report.js';
+import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
+import type { HeldEntry, Report, ReportEntry } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 
 import type { LocalLog } from '../state/log.js';
@@ -12,14 +12,18 @@ import type { ReportOutcome } from './hub-client.js';
 // whose result changed, and reports; a prompt report reports without capturing. One check-in or
 // report runs at a time.
 //
+// A capture is bounded in time: at the bound its signal aborts, so the providers it cuts off end
+// `failed`, and a capture still running `captureGraceMs` later is left behind and logs nothing.
+//
 // Reporting: the first report after start, and after a report that got no answer, names no
 // `after` and carries no entries, and learns where the Hub stands. Each later report sends the
-// entries after the last one the Hub holds, at most `maxEntriesPerReport`, and the Agent reports
-// again at once until the Hub holds them all. Every answer's last entry is checked against the
-// local log: a digest that differs, or a sequence beyond the local log, is a conflict, as is a 409.
-// On a conflict the Agent moves its log aside, starts a new one, captures, and reports. On no
-// answer it tries again after a wait that doubles from 30 s up to the interval, and the scheduled
-// check-ins go on capturing meanwhile, leaving the reports to that retry.
+// entries after the last one the Hub holds, at most `maxEntriesPerReport` and `maxReportBytes`,
+// and the Agent reports again at once until the Hub holds them all. Every answer's last entry is
+// checked against the local log: a digest that differs, or a sequence beyond the local log, is a
+// conflict, as is a 409. On a conflict the Agent moves its log aside, starts a new one, captures,
+// and reports. On no answer it tries again after a wait that doubles from 30 s up to the interval,
+// and returns to 30 s only once the Hub holds every entry; the scheduled check-ins go on capturing
+// meanwhile, leaving the reports to that retry.
 
 /** Timers the loop waits on; tests fire their own. `set` returns what cancels the timer. */
 export type Timers = { readonly set: (ms: number, run: () => void) => () => void };
@@ -34,8 +38,20 @@ export const realTimers: Timers = {
   },
 };
 
-/** The first wait after a report that got no answer. Each later one doubles, up to the interval. */
+/**
+ * The first wait after a report that got no answer. Each later one doubles, up to the interval,
+ * until the Hub holds every entry.
+ */
 export const firstRetryMs = 30_000;
+
+/** How long a capture runs before the Agent stops it, unless `captureBoundMs` says otherwise. */
+export const defaultCaptureBoundMs = 5 * 60_000;
+
+/**
+ * How long past its bound the check-in waits for a capture to return. A capture still running then
+ * is stuck outside the executor's reach; the check-in logs nothing from it and goes on to report.
+ */
+export const captureGraceMs = 10_000;
 
 /** The facts every report names that do not change while the Agent runs. */
 export type ReportFacts = Pick<Report, 'formulas' | 'instance' | 'versions'>;
@@ -45,7 +61,13 @@ export type CheckInOptions = {
   readonly log: LocalLog;
   /** Moves `log` aside for a conflict and gives the new log, as `moveAsideForConflict` does. */
   readonly moveAside: (log: LocalLog, now: string) => LocalLog;
+  /**
+   * Captures the Node. Its signal aborts when the loop stops or the capture passes its bound, and
+   * each provider it then cuts off ends `failed`.
+   */
   readonly capture: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
+  /** How long a capture runs before the Agent stops it; `defaultCaptureBoundMs` when absent. */
+  readonly captureBoundMs?: number;
   readonly send: (report: Report, signal: AbortSignal) => Promise<ReportOutcome>;
   readonly facts: ReportFacts;
   /** The completed update attempts, read when each report is built (ADR-0041). */
@@ -76,6 +98,9 @@ export type CheckInLoop = {
 type HubStand =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'known'; readonly last?: HeldEntry };
+
+// The bytes of `value` as `JSON.stringify` writes it, as a report's body is sent.
+const bodyBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
 
 /** A wait of `ms` varied by up to a tenth either way, by `random` from 0 up to 1. */
 export function jittered(ms: number, random: () => number): number {
@@ -153,9 +178,40 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     await checkIn();
   }
 
+  // Captures under a signal that aborts at the bound or when the loop stops, and logs what changed.
+  // A capture that has not returned `captureGraceMs` past its bound, or by the time the loop stops,
+  // is left behind, and nothing of it is logged.
   async function captureIntoLog(): Promise<void> {
-    const outcomes = await options.capture(signal);
+    const boundMs = options.captureBoundMs ?? defaultCaptureBoundMs;
+    const bound = new AbortController();
+    const { promise: leftBehind, resolve: leaveBehind } = Promise.withResolvers<undefined>();
+    let cancel = timers.set(boundMs, () => {
+      bound.abort(new Error(`The capture passed its bound of ${boundMs / 1000} s.`));
+      cancel = timers.set(captureGraceMs, () => {
+        leaveBehind(undefined);
+      });
+    });
+    const stop = (): void => {
+      leaveBehind(undefined);
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    let outcomes: readonly CaptureOutcome[] | undefined;
+    try {
+      outcomes = await Promise.race([
+        options.capture(AbortSignal.any([signal, bound.signal])),
+        leftBehind,
+      ]);
+    } finally {
+      cancel();
+      signal.removeEventListener('abort', stop);
+    }
     signal.throwIfAborted();
+    if (outcomes === undefined) {
+      options.warn(
+        `The capture did not return within ${(boundMs + captureGraceMs) / 1000} s, so the Agent logs nothing from it and reports without it.`,
+      );
+      return;
+    }
     logChanges({ log, occurredAt: now(), outcomes });
   }
 
@@ -169,28 +225,34 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   }
 
   // The next report, checked against the report schema, so the Agent never sends one the Hub
-  // refuses as malformed.
+  // refuses as malformed, and filled with entries up to `maxEntriesPerReport` and up to
+  // `maxReportBytes` of body, whichever comes first. It always carries the first entry that waits,
+  // which `maxEntryBytes` keeps within the bound.
   function buildReport(): Report {
     const { identity } = log;
     const after = stand.kind === 'known' ? stand.last : undefined;
-    const entries =
-      stand.kind === 'known'
-        ? log.readSince(after?.sequence ?? 0, maxEntriesPerReport).map((entry) => ({
-            digest: entry.digest,
-            kind: entry.kind,
-            occurredAt: entry.occurredAt,
-            payload: entry.payload,
-            sequence: entry.sequence,
-          }))
-        : [];
-    return reportSchema.parse({
+    const waiting =
+      stand.kind === 'known' ? log.readSince(after?.sequence ?? 0, maxEntriesPerReport) : [];
+    const report: Report = {
       ...options.facts,
       ...(after === undefined ? {} : { after }),
       completedAttempts: [...options.completedAttempts()],
-      entries,
+      entries: [],
       intervalSeconds: options.intervalSeconds,
       log: { createdAt: identity.createdAt, identity: identity.identity, origin: identity.origin },
-    });
+    };
+    // The body is the report as `JSON.stringify` writes it: each entry adds itself and a comma.
+    let bytes = bodyBytes(report) - 1;
+    const entries: ReportEntry[] = [];
+    for (const { digest, kind, occurredAt, payload, sequence } of waiting) {
+      const entry = { digest, kind, occurredAt, payload, sequence };
+      bytes += bodyBytes(entry) + 1;
+      if (entries.length > 0 && bytes > maxReportBytes) {
+        break;
+      }
+      entries.push(entry);
+    }
+    return reportSchema.parse({ ...report, entries });
   }
 
   // Whether the Hub's last entry is not the local log's entry at that sequence.
@@ -224,7 +286,6 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         noAnswer(outcome.reason);
         return;
       }
-      failures = 0;
       if (outcome.kind === 'recorded' && !forks(outcome.last)) {
         const sent = report.entries.length > 0;
         if (sent && outcome.last?.sequence === report.after?.sequence) {
@@ -234,6 +295,8 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         stand =
           outcome.last === undefined ? { kind: 'known' } : { kind: 'known', last: outcome.last };
         if (log.lastSequence() <= (outcome.last?.sequence ?? 0)) {
+          // The Hub holds every entry, so the next wait after no answer starts again at 30 s.
+          failures = 0;
           return;
         }
         continue;
