@@ -91,7 +91,10 @@ test('root lists the account’s sudo rights; rules that all ask a password pass
     ok(listing('env_reset, listpw=always', ['(ALL : ALL) ALL', '(root) /usr/bin/apt'])),
   );
   expect((await results)[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
-  expect(executor.calls).toEqual([['sudo', '-l', '-U', 'user']]);
+  expect(executor.calls).toEqual([
+    ['id', '-u', 'user'],
+    ['sudo', '-l', '-U', 'user'],
+  ]);
 });
 
 test('an account with no sudo rights passes', async () => {
@@ -152,4 +155,15 @@ test('a listing sudo cannot give is an unknown shape, which fails', async () => 
     expect(result?.status).toBe('failed');
     expect(result?.detail).toContain('does not know this shape');
   }
+});
+
+test('an account with user ID 0 is root whatever its name, and fails before sudo is asked', async () => {
+  const { executor, results } = runIn(
+    { id: () => ok('0\n'), sudo: () => ok('User toor is not allowed to run sudo on node-a.\n') },
+    operation(accessNoPasswordlessSudo, { account: 'toor' }),
+  );
+  const [result] = await results;
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('it is root');
+  expect(executor.calls.map(([program]) => program)).toEqual(['id']);
 });

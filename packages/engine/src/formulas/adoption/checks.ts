@@ -72,6 +72,14 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
   subject: (inputs) => inputs.account,
   describe: (inputs) => `check that ${inputs.account} has no sudo rule without a password`,
   async probe(ctx, inputs) {
+    // An account with user ID 0 is root, whatever it is named, and needs no sudo rule at all.
+    const id = await ctx.executor.run('id', ['-u', inputs.account]);
+    if (id?.code === 0 && id.stdout.trim() === '0') {
+      return {
+        known: true,
+        found: { passwordless: true, listing: `${inputs.account} has user ID 0: it is root` },
+      };
+    }
     const listed = await ctx.executor.run('sudo', ['-l', '-U', inputs.account]);
     if (
       listed !== undefined &&
@@ -106,6 +114,8 @@ export const accessNoPasswordlessSudo: Formula<AccountInputs, PasswordlessFound>
   check: (_inputs, found) => !found.passwordless,
   apply: async (_ctx, inputs, found) => ({
     ok: false,
-    detail: `${inputs.account} has a sudo rule that runs without a password, which would give the Agent root; remove it, then adopt again. sudo -l -U ${inputs.account} listed: ${found.listing}`,
+    detail: found.listing.endsWith('it is root')
+      ? `${found.listing}, and the Agent never runs as root; declare another account to manage.`
+      : `${inputs.account} has a sudo rule that runs without a password, which would give the Agent root; remove it, then adopt again. sudo -l -U ${inputs.account} listed: ${found.listing}`,
   }),
 };

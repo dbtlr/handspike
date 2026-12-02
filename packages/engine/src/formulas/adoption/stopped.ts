@@ -1,8 +1,10 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import { z } from 'zod';
 
 import type { Executor } from '../../executor/executor.js';
 import type { Formula } from '../../formula/formula.js';
-import { label, managerEnv, waitUntil } from './service.js';
+import { label, managerEnv, startWait, waitUntil } from './service.js';
 import type { Wait } from './service.js';
 import { accountName, mustRun, systemName } from './shared.js';
 
@@ -44,6 +46,24 @@ const downStates = new Set(['inactive', 'failed']);
  * could be up.
  */
 async function unitUp(executor: Executor, uid: string): Promise<boolean | string> {
+  // A user manager still starting, as on a first boot after lingering is turned on, has no bus
+  // yet; its answer is waited for, as long as a start is.
+  let up: boolean | string | 'starting' = 'starting';
+  for (let attempt = 0; attempt < startWait.attempts && up === 'starting'; attempt += 1) {
+    if (attempt > 0) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- the wait between looks.
+      await sleep(startWait.intervalMs);
+    }
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each look waits for the one before.
+    up = await unitUpOnce(executor, uid);
+  }
+  return up === 'starting'
+    ? `the user manager user@${uid}.service was still starting after ${String((startWait.attempts * startWait.intervalMs) / 1000)} seconds`
+    : up;
+}
+
+// One look at the unit, or `starting` while the account's user manager is still starting.
+async function unitUpOnce(executor: Executor, uid: string): Promise<boolean | string | 'starting'> {
   const answer = await executor.run('systemctl', ['--user', 'is-active', `${label}.service`], {
     env: managerEnv(uid),
   });
@@ -65,6 +85,9 @@ async function unitUp(executor: Executor, uid: string): Promise<boolean | string
     const managerState = manager?.stdout.trim() ?? '';
     if (downStates.has(managerState)) {
       return false;
+    }
+    if (managerState === 'activating') {
+      return 'starting';
     }
     return `systemctl --user is-active answered ${String(answer.code)}: ${answer.stderr.trim()}; systemctl is-active user@${uid}.service answered ${String(manager?.code)}: ${managerState || manager?.stderr.trim()}`;
   }

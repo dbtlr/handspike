@@ -163,7 +163,7 @@ test('on a fresh machine, a user manager that does not run, as systemd confirms,
 test('a missing user bus while systemd says the user manager is active could hide a running Agent, so it fails', async () => {
   for (const manager of [
     { code: 0, stdout: 'active\n' },
-    { code: 3, stdout: 'activating\n' },
+    { code: 3, stdout: 'reloading\n' },
   ]) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
     const { result } = await missingUserBus(manager);
@@ -209,4 +209,33 @@ test('a user bus that refuses the account, rather than missing, could hide a run
   );
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('Permission denied');
+});
+
+test('a user manager still starting is waited for, then its answer counts', async () => {
+  const root = makeScratchDirectory('stopped-starting');
+  let userLooks = 0;
+  const executor = rootedExecutor(root, {
+    id: () => ok('1001\n'),
+    systemctl: (args) => {
+      if (args[0] !== '--user') {
+        return { code: 3, stdout: 'activating\n', stderr: '' };
+      }
+      userLooks += 1;
+      return userLooks <= 2
+        ? {
+            code: 1,
+            stdout: '',
+            stderr:
+              'Failed to connect to user scope bus via local transport: No such file or directory',
+          }
+        : { code: 3, stdout: 'inactive\n', stderr: '' };
+    },
+  });
+  const [result] = await runWith(
+    executor,
+    [operation(agentStopped, { account: 'user', stopped: true, system: 'linux' })],
+    join(root, 'backups'),
+  );
+  expect(result).toMatchObject({ detail: 'already holds', status: 'completed' });
+  expect(userLooks).toBe(3);
 });
