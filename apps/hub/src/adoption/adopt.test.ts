@@ -265,6 +265,28 @@ test('a re-pair whose binary cannot be placed leaves the running Agent running',
   expect(h.world.running).toBe(true);
 });
 
+test('a re-pair on Linux whose account cannot linger leaves the running Agent running', async () => {
+  const h = harness();
+  h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const lingering = h.context.formulas.get('agent.lingering');
+  expect(lingering).toBeDefined();
+  const failing: Formula = {
+    ...(lingering as Formula),
+    apply: async () => ({ detail: 'loginctl refused', ok: false }),
+    check: () => false,
+    probe: async () => ({ found: {}, known: true }),
+  };
+  const context = {
+    ...h.context,
+    formulas: new Map([...h.context.formulas, ['agent.lingering', failing]]),
+  };
+  const record = await adopt(context, h.declaration());
+  expect(statusOf(record, 'agent.lingering')?.status).toBe('failed');
+  expect(statusOf(record, 'agent.stopped')?.status).toBe('skipped');
+  expect(h.world.events).toEqual([]);
+  expect(h.world.running).toBe(true);
+});
+
 test('the route is recorded once the machine’s keys are pinned, even when the connection then fails', async () => {
   const pinned = harness({
     connect: async (machine, _login, options) => {

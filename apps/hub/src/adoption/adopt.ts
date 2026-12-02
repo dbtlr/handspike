@@ -356,8 +356,9 @@ function adoptionSteps(
     declaration.account,
     'hub',
     declaration.system === 'macos' ? 'root' : declaration.account,
-    // Only once the Agent's binary is in place, so a run that cannot pair never stops a working Agent.
-    [binary.operation],
+    // Only once the Agent's binary is in place, and on Linux once its account lingers, so a run that
+    // cannot pair or cannot start the service again never stops a working Agent.
+    declaration.system === 'linux' ? [binary.operation, lingering.operation] : [binary.operation],
   );
   const pairing = meta('agent.pairing', declaration.node, 'hub', declaration.account, [
     binary.operation,
