@@ -26,12 +26,13 @@ test('each migration number equals its position', () => {
 });
 
 test('a fresh database migrates to the latest version', () => {
-  expect(migrate(database, migrations)).toEqual([1, 2, 3]);
+  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
     .all();
   expect(tables).toEqual([
+    { name: 'answered_place' },
     { name: 'credential' },
     { name: 'gap' },
     { name: 'hub_credential' },
@@ -39,6 +40,8 @@ test('a fresh database migrates to the latest version', () => {
     { name: 'node_log' },
     { name: 'node_report' },
     { name: 'node_state' },
+    { name: 'run' },
+    { name: 'run_operation' },
     { name: 'state_shift' },
   ]);
 });
@@ -64,7 +67,7 @@ function databaseWithRowsAtMigration2(): void {
 
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
-  expect(migrate(database, migrations)).toEqual([3]);
+  expect(migrate(database, migrations)).toEqual([3, 4]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
   ).toEqual([
@@ -102,4 +105,15 @@ test('after migration 3, an entry without a digest is refused', () => {
       [t(0), t(0)],
     ),
   ).toThrow('digest');
+});
+
+test('migration 4 keeps every paired Node, with no Agent address', () => {
+  migrate(database, migrations.slice(0, 3));
+  database.run(`INSERT INTO node (identity, paired_at, revoked_at) VALUES ('node-a', ?, NULL)`, [
+    t(0),
+  ]);
+  expect(migrate(database, migrations)).toEqual([4]);
+  expect(database.query('SELECT identity, agent_origin FROM node').all()).toEqual([
+    { agent_origin: null, identity: 'node-a' },
+  ]);
 });

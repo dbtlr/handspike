@@ -44,14 +44,26 @@ test('the database, its log files, its folder, and its backups are readable by t
   const folder = join(directory, 'handspike-hub');
   const path = join(folder, 'hub.db');
   const database = opened(path);
-  database.run('INSERT INTO node VALUES (?, ?, NULL)', ['node-a', '2026-11-30T23:55:34.434Z']);
+  database.run('INSERT INTO node (identity, paired_at) VALUES (?, ?)', [
+    'node-a',
+    '2026-11-30T23:55:34.434Z',
+  ]);
   expect(mode(folder)).toBe(0o700);
   for (const file of [path, `${path}-wal`, `${path}-shm`]) {
     expect(mode(file)).toBe(0o600);
   }
 
   database.run('PRAGMA user_version = 0');
-  for (const table of ['node_state', 'gap', 'node_report', 'node_log', 'state_shift']) {
+  for (const table of [
+    'answered_place',
+    'run_operation',
+    'run',
+    'node_state',
+    'gap',
+    'node_report',
+    'node_log',
+    'state_shift',
+  ]) {
     database.run(`DROP TABLE ${table}`);
   }
   database.run('DROP TABLE credential');

@@ -38,6 +38,8 @@ export type PairedNode = {
   readonly pairedAt: string;
   /** When the Hub revoked it, or `undefined` while it is paired. */
   readonly revokedAt: string | undefined;
+  /** The origin at which the Hub reaches its Agent (ADR-0044), or `undefined` when none was given. */
+  readonly agentOrigin: string | undefined;
 };
 
 export type RevokeOutcome = 'revoked' | 'already-revoked';
@@ -46,8 +48,10 @@ export type NodeCredentials = {
   /**
    * Pairs `node` at `now`, in one transaction: records it, or pairs again one already paired or
    * revoked, and replaces all three of its credentials, so the earlier ones stop working at once.
+   * It records `agentOrigin` as the origin of the Node's Agent, replacing any it held; without one,
+   * the Node has no Agent address and the Hub pushes it no run (ADR-0044).
    */
-  pair: (node: NodeIdentity, now: string) => IssuedCredentials;
+  pair: (node: NodeIdentity, now: string, agentOrigin?: string) => IssuedCredentials;
   /**
    * Revokes `node` at `now`: deletes its Agent and CLI credential hashes and its Hub credential,
    * and records when, keeping the Node's state and history. A Node already revoked is
@@ -71,14 +75,20 @@ export class UnknownNodeError extends FatalError {
   }
 }
 
-type NodeRow = { identity: string; paired_at: string; revoked_at: string | null };
+type NodeRow = {
+  identity: string;
+  paired_at: string;
+  revoked_at: string | null;
+  agent_origin: string | null;
+};
 
 export function nodeCredentials(database: Database): NodeCredentials {
   const hub = hubCredentials(database);
   const findNode = database.query<NodeRow, [string]>('SELECT * FROM node WHERE identity = ?');
   const recordNode = database.query(
-    `INSERT INTO node (identity, paired_at, revoked_at) VALUES (?, ?, NULL)
-     ON CONFLICT (identity) DO UPDATE SET paired_at = excluded.paired_at, revoked_at = NULL`,
+    `INSERT INTO node (identity, paired_at, revoked_at, agent_origin) VALUES (?, ?, NULL, ?)
+     ON CONFLICT (identity) DO UPDATE
+       SET paired_at = excluded.paired_at, revoked_at = NULL, agent_origin = excluded.agent_origin`,
   );
   const markRevoked = database.query('UPDATE node SET revoked_at = ? WHERE identity = ?');
   const deleteHashes = database.query('DELETE FROM credential WHERE node = ?');
@@ -89,17 +99,19 @@ export function nodeCredentials(database: Database): NodeCredentials {
     'SELECT node, kind FROM credential WHERE hash = ?',
   );
 
-  const pair = database.transaction((node: NodeIdentity, now: string): IssuedCredentials => {
-    const agentCredential = newCredential('agent');
-    const cliCredential = newCredential('cli');
-    const hubCredential = newCredential('hub');
-    recordNode.run(node, now);
-    deleteHashes.run(node);
-    insertHash.run(credentialHash(agentCredential), node, 'agent', now);
-    insertHash.run(credentialHash(cliCredential), node, 'cli', now);
-    hub.put(node, hubCredential, now);
-    return { agentCredential, cliCredential, hubCredentialSha256: credentialHash(hubCredential) };
-  });
+  const pair = database.transaction(
+    (node: NodeIdentity, now: string, agentOrigin: string | null): IssuedCredentials => {
+      const agentCredential = newCredential('agent');
+      const cliCredential = newCredential('cli');
+      const hubCredential = newCredential('hub');
+      recordNode.run(node, now, agentOrigin);
+      deleteHashes.run(node);
+      insertHash.run(credentialHash(agentCredential), node, 'agent', now);
+      insertHash.run(credentialHash(cliCredential), node, 'cli', now);
+      hub.put(node, hubCredential, now);
+      return { agentCredential, cliCredential, hubCredentialSha256: credentialHash(hubCredential) };
+    },
+  );
 
   const revoke = database.transaction((node: NodeIdentity, now: string): RevokeOutcome => {
     const row = findNode.get(node);
@@ -128,14 +140,15 @@ export function nodeCredentials(database: Database): NodeCredentials {
       return row === null
         ? undefined
         : {
+            agentOrigin: row.agent_origin ?? undefined,
             node: nodeIdentitySchema.parse(row.identity),
             pairedAt: row.paired_at,
             revokedAt: row.revoked_at ?? undefined,
           };
     },
-    pair: (node, now) => {
+    pair: (node, now, agentOrigin) => {
       assertInstant('now', now);
-      return pair.immediate(node, now);
+      return pair.immediate(node, now, agentOrigin ?? null);
     },
     revoke: (node, now) => {
       assertInstant('now', now);

@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { join } from 'node:path';
 
 import { authorizationHeader } from '@handspike/api/credential.js';
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { logIdentitySchema, newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { entryDigest } from '@handspike/api/report.js';
 import { versionHeader } from '@handspike/api/version.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
@@ -17,6 +17,7 @@ import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import { defaultDatabasePath } from './serve.js';
 
@@ -249,5 +250,55 @@ test('serve records an Agent’s report in its database', async () => {
       mock.signals.raise('SIGTERM');
       await running;
     }
+  }
+});
+
+test('serve holds a run whose push recorded no outcome as unanswered', async () => {
+  const database = join(home, 'hub.db');
+  const before = openDatabase(database);
+  const nodeA = nodeIdentitySchema.parse('node-a');
+  const log = logIdentitySchema.parse('0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d');
+  const run = newRunIdentity();
+  const at = new Date().toISOString();
+  try {
+    nodeCredentials(before).pair(nodeA, at, 'http://node-a.example.com:7421');
+    before.run(
+      `INSERT INTO node_log (node, log, created_at, origin, heard_at, heard)
+       VALUES ('node-a', ?, ?, '{"kind":"first-start"}', ?, 1)`,
+      [log, at, at],
+    );
+    runStore(before).recordPending(
+      nodeA,
+      run,
+      log,
+      [
+        {
+          attended: false,
+          barrier: false,
+          formula: 'brew.formula',
+          formulaVersion: 1,
+          id: 'brew:a',
+          inputs: null,
+          requires: [],
+        },
+      ],
+      at,
+    );
+  } finally {
+    before.close();
+  }
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  const after = openDatabase(database);
+  try {
+    expect(runStore(after).get(run)?.outcome).toBe('unanswered');
+  } finally {
+    after.close();
   }
 });

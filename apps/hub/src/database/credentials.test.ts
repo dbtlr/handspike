@@ -49,7 +49,22 @@ test('pairing issues an Agent and a CLI credential, and keeps only the Hub crede
     kind: 'cli',
     node: 'node-a',
   });
-  expect(store.node(nodeA)).toEqual({ node: 'node-a', pairedAt: t(0), revokedAt: undefined });
+  expect(store.node(nodeA)).toEqual({
+    agentOrigin: undefined,
+    node: 'node-a',
+    pairedAt: t(0),
+    revokedAt: undefined,
+  });
+});
+
+test('pairing records the Agent’s address, and pairing again replaces it, or clears it when none is given', () => {
+  const store = nodeCredentials(database);
+  store.pair(nodeA, t(0), 'http://node-a.example.com:7421');
+  expect(store.node(nodeA)?.agentOrigin).toBe('http://node-a.example.com:7421');
+  store.pair(nodeA, t(10), 'https://node-a.example.com');
+  expect(store.node(nodeA)?.agentOrigin).toBe('https://node-a.example.com');
+  store.pair(nodeA, t(20));
+  expect(store.node(nodeA)?.agentOrigin).toBeUndefined();
 });
 
 test('the Hub credential is no credential a caller of the Hub presents', () => {
@@ -115,7 +130,12 @@ test('revoking ends all three credentials and keeps the Node’s recorded state'
   expect(store.callerFor(credentialHash(issued.agentCredential))).toBeUndefined();
   expect(store.callerFor(credentialHash(issued.cliCredential))).toBeUndefined();
   expect(hubCredentials(database).get(nodeA)).toBeUndefined();
-  expect(store.node(nodeA)).toEqual({ node: 'node-a', pairedAt: t(0), revokedAt: t(20) });
+  expect(store.node(nodeA)).toEqual({
+    agentOrigin: undefined,
+    node: 'node-a',
+    pairedAt: t(0),
+    revokedAt: t(20),
+  });
   expect(nodeStateStore(database).get(nodeA)?.state).toEqual({ git: entry.payload });
 
   expect(store.callerFor(credentialHash(other.agentCredential))?.node).toBe('node-b');
@@ -140,7 +160,12 @@ test('pairing a revoked Node pairs it again', () => {
   store.pair(nodeA, t(0));
   store.revoke(nodeA, t(10));
   const issued = store.pair(nodeA, t(20));
-  expect(store.node(nodeA)).toEqual({ node: 'node-a', pairedAt: t(20), revokedAt: undefined });
+  expect(store.node(nodeA)).toEqual({
+    agentOrigin: undefined,
+    node: 'node-a',
+    pairedAt: t(20),
+    revokedAt: undefined,
+  });
   expect(store.callerFor(credentialHash(issued.agentCredential))?.kind).toBe('agent');
   expect(hubCredentials(database).get(nodeA)).toBeDefined();
 });
