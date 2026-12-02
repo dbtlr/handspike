@@ -117,13 +117,21 @@ test('a LaunchDaemon launchd unloads a moment after the bootout still counts as 
   expect(world.running).toBe(false);
 });
 
-test('on a fresh machine, a user manager that does not answer yet runs no Agent, so nothing is stopped', async () => {
+/**
+ * A machine whose user bus socket does not exist, with the system manager's answer for the
+ * account's `user@1001.service` scripted.
+ */
+async function missingUserBus(manager: { code: number; stdout: string }) {
   const root = makeScratchDirectory('stopped-fresh');
   const calls: string[][] = [];
   const executor = rootedExecutor(root, {
     id: () => ok('1001\n'),
     systemctl: (args) => {
       calls.push([...args]);
+      if (args[0] !== '--user') {
+        expect(args).toEqual(['is-active', 'user@1001.service']);
+        return { ...manager, stderr: '' };
+      }
       return {
         code: 1,
         stdout: '',
@@ -137,8 +145,32 @@ test('on a fresh machine, a user manager that does not answer yet runs no Agent,
     [operation(agentStopped, { account: 'user', stopped: true, system: 'linux' })],
     join(root, 'backups'),
   );
-  expect(result).toMatchObject({ detail: 'already holds', status: 'completed' });
-  expect(calls.every((args) => args[1] === 'is-active')).toBe(true);
+  return { calls, result };
+}
+
+test('on a fresh machine, a user manager that does not run, as systemd confirms, runs no Agent, so nothing is stopped', async () => {
+  for (const manager of [
+    { code: 3, stdout: 'inactive\n' },
+    { code: 3, stdout: 'failed\n' },
+  ]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    const { calls, result } = await missingUserBus(manager);
+    expect(result).toMatchObject({ detail: 'already holds', status: 'completed' });
+    expect(calls.every((args) => args.includes('is-active'))).toBe(true);
+  }
+});
+
+test('a missing user bus while systemd says the user manager is active could hide a running Agent, so it fails', async () => {
+  for (const manager of [
+    { code: 0, stdout: 'active\n' },
+    { code: 3, stdout: 'activating\n' },
+  ]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
+    const { result } = await missingUserBus(manager);
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('No such file or directory');
+    expect(result?.detail).toContain(manager.stdout.trim());
+  }
 });
 
 test('an answer systemd gives no state in, other than a user manager with no bus, fails rather than guess', async () => {

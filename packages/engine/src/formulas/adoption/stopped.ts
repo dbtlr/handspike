@@ -38,9 +38,10 @@ const downStates = new Set(['inactive', 'failed']);
 
 /**
  * Whether the systemd user unit is up, asked as the account: true or false from a state systemd
- * names, false when the account's user manager has no bus yet, as just after lingering is turned
- * on, since no Agent runs under it; otherwise, such as on a broken connection to the bus, what
- * systemd said, since the unit could be up.
+ * names; false when the account's user manager has no bus yet, as just after lingering is turned
+ * on, and the system manager confirms that `user@<uid>.service` does not run, since no Agent runs
+ * under it; otherwise, such as on a broken connection to the bus, what systemd said, since the unit
+ * could be up.
  */
 async function unitUp(executor: Executor, uid: string): Promise<boolean | string> {
   const answer = await executor.run('systemctl', ['--user', 'is-active', `${label}.service`], {
@@ -53,12 +54,19 @@ async function unitUp(executor: Executor, uid: string): Promise<boolean | string
   if (upStates.has(state)) {
     return true;
   }
-  // A bus socket that does not exist means the user manager does not run, so no unit of it does.
-  if (
-    downStates.has(state) ||
-    /Failed to connect to (?:user scope )?bus.*No such file or directory/u.test(answer.stderr)
-  ) {
+  if (downStates.has(state)) {
     return false;
+  }
+  // A bus socket that does not exist means the user manager does not run, so no unit of it does,
+  // once the system manager says so too: a manager it calls up has lost its socket, not stopped.
+  if (/Failed to connect to (?:user scope )?bus.*No such file or directory/u.test(answer.stderr)) {
+    const manager = await executor.run('systemctl', ['is-active', `user@${uid}.service`]);
+    // An unknown unit is inactive too.
+    const managerState = manager?.stdout.trim() ?? '';
+    if (downStates.has(managerState)) {
+      return false;
+    }
+    return `systemctl --user is-active answered ${String(answer.code)}: ${answer.stderr.trim()}; systemctl is-active user@${uid}.service answered ${String(manager?.code)}: ${managerState || manager?.stderr.trim()}`;
   }
   return `systemctl --user is-active answered ${String(answer.code)}: ${answer.stderr.trim() || state}`;
 }
