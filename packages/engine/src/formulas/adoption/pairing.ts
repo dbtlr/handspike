@@ -110,7 +110,7 @@ export const agentPairing: Formula<PairingInputs, PairingFound> = {
   version: 1,
   privilege: 'user',
   inputs: pairingInputs,
-  subject: (inputs) => inputs.state,
+  subject: (inputs) => inputs.node,
   describe: (inputs) => `pair the Agent at ${inputs.state} as ${inputs.node}`,
   redact: ({ bundle: _bundle, ...inputs }) => inputs,
   async probe(ctx, inputs) {

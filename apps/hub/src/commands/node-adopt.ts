@@ -1,6 +1,6 @@
 import { Command } from '@loomcli/core';
-import { z } from 'zod';
 import { json } from '@loomcli/plugins/format/views';
+import { z } from 'zod';
 
 import { adoptNode } from '../actions/adopt.js';
 import type { AdoptionResult } from '../actions/adopt.js';

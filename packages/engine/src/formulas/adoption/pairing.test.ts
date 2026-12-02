@@ -58,10 +58,10 @@ function fixture(pair: (input: string) => ReturnType<typeof ok> = () => ok()) {
   return { executor, inputs, paired, run, state };
 }
 
-test('agent.pairing is the managed account’s, named for the state folder', () => {
-  const { inputs, state } = fixture();
+test('agent.pairing is the managed account’s, named for the Node it pairs', () => {
+  const { inputs } = fixture();
   const op = operation(agentPairing, inputs());
-  expect(op.id).toBe(`agent.pairing:${state}`);
+  expect(op.id).toBe(`agent.pairing:${inputs().node}`);
   expect([agentPairing.privilege, agentPairing.version]).toEqual(['user', 1]);
   expect(() => operation(agentPairing, inputs({ agent: 'agent' }))).toThrow();
   expect(() => operation(agentPairing, inputs({ state: '~/state' }))).toThrow();

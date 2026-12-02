@@ -86,7 +86,6 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
       throw new AdoptionUnderWayError(declaration.node);
     }
     try {
-      const now = (): string => new Date().toISOString();
       const ended = hubRunStore(database).endStopped(declaration.node, now());
       if (ended.length > 0) {
         await out.info(
@@ -131,6 +130,11 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
     database.close();
   }
 };
+
+// The Hub's time, in `toISOString` form.
+function now(): string {
+  return new Date().toISOString();
+}
 
 async function readDeclarationFile(file: string) {
   let value: unknown;

@@ -254,7 +254,7 @@ function adoptionSteps(
   const account = meta('access.account', hubAccount, 'bootstrap', 'root', [], { attended: true });
   const keys = meta(
     'access.authorized-keys',
-    hubAccount,
+    '~/.ssh/authorized_keys',
     'bootstrap',
     hubAccount,
     [account.operation],

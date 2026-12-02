@@ -13,7 +13,15 @@ import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
 import { hubApp } from '../http/app.js';
 import { sshConnect } from '../ssh/connect.js';
-import { loginOf, machineOf, rigBuilds, rigHost, rigKinds, rigMachine, rigTarget } from '../ssh/rig.js';
+import {
+  loginOf,
+  machineOf,
+  rigBuilds,
+  rigHost,
+  rigKinds,
+  rigMachine,
+  rigTarget,
+} from '../ssh/rig.js';
 import type { RigMachine } from '../ssh/rig.js';
 import { adopt } from './adopt.js';
 import type { AdoptionContext } from './adopt.js';
@@ -165,7 +173,8 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     const other = makeScratchDirectory(`adopt-rig-${rig.kind}-refused-`);
     const database = openDatabase(join(other, 'state', 'hub.db'));
     try {
-      const wrongKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB';
+      const wrongKey =
+        'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB';
       const record = await adopt(
         await contextOf(other, database),
         await declarationOf(rig, hub.origin, [wrongKey]),
