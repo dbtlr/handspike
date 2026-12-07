@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'vite-plus/test';
 
 import {
+  captureScopeSchema,
   entryDigest,
+  maxCaptureScopeFiles,
   maxEntriesPerReport,
+  maxPathLength,
   reportAnswerSchema,
   reportSchema,
   verifyChain,
@@ -227,5 +230,65 @@ describe('reportAnswerSchema', () => {
       code: 'log_conflict',
       log,
     });
+  });
+});
+
+const parse = (value: unknown) => captureScopeSchema.safeParse(value).success;
+
+describe('the Node facts and the capture scope', () => {
+  const node = { home: '/home/user', platform: 'linux' };
+  const scope = { files: ['~/.zshrc', '~/.gitconfig'], workspaceRoot: '~/work' };
+
+  test('a report reads with and without the Node facts', () => {
+    expect(reportSchema.parse(report({ node })).node).toEqual(node);
+    expect(reportSchema.parse(report()).node).toBeUndefined();
+  });
+
+  test('the home folder must be absolute, and the facts refuse unknown fields', () => {
+    expect(reportSchema.safeParse(report({ node: { ...node, home: 'user' } })).success).toBe(false);
+    expect(reportSchema.safeParse(report({ node: { ...node, extra: 1 } })).success).toBe(false);
+    expect(reportSchema.safeParse(report({ node: { ...node, platform: '' } })).success).toBe(false);
+  });
+
+  test('a recorded answer reads with and without a capture scope', () => {
+    const base = { log, outcome: 'recorded' };
+    expect(reportAnswerSchema.parse({ ...base, captureScope: scope })).toEqual({
+      ...base,
+      captureScope: scope,
+    });
+    expect(reportAnswerSchema.parse(base)).toEqual(base);
+  });
+
+  test('a capture scope ignores a key it does not know', () => {
+    const parsed = reportAnswerSchema.parse({
+      captureScope: { ...scope, later: true },
+      log,
+      outcome: 'recorded',
+    });
+    expect(parsed).toEqual({ captureScope: scope, log, outcome: 'recorded' });
+  });
+
+  test('a capture scope keeps to its bounds', () => {
+    expect(
+      parse({
+        files: Array.from({ length: maxCaptureScopeFiles }, (_, n) => `~/f${n}`),
+        workspaceRoot: '~/w',
+      }),
+    ).toBe(true);
+    expect(
+      parse({
+        files: Array.from({ length: maxCaptureScopeFiles + 1 }, (_, n) => `~/f${n}`),
+        workspaceRoot: '~/w',
+      }),
+    ).toBe(false);
+    expect(parse({ files: ['x'.repeat(maxPathLength + 1)], workspaceRoot: '~/w' })).toBe(false);
+    expect(parse({ files: [], workspaceRoot: 'x'.repeat(maxPathLength + 1) })).toBe(false);
+    expect(parse({ files: [''], workspaceRoot: '~/w' })).toBe(false);
+  });
+
+  test('a capture scope names each file once', () => {
+    expect(
+      captureScopeSchema.safeParse({ files: ['~/a', '~/a'], workspaceRoot: '~/w' }).success,
+    ).toBe(false);
   });
 });

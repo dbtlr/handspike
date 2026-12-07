@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { canonicalJson } from '@handspike/api/json.js';
 import { maxEntryBytes, providerIdPattern } from '@handspike/api/report.js';
+import type { CaptureScope } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { providerIds } from '@handspike/engine/providers/index.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -215,3 +216,22 @@ test('a capture its signal stops logs the provider it cut off, and every one aft
     expect(outcome.summary).not.toContain('stopped');
   }
 }, 10_000);
+
+test('capture within a scope reads the files it names, and without one reads none', async () => {
+  const home = makeScratchDirectory('agent-capture-home');
+  writeFileSync(join(home, '.zshrc'), 'export A=1\n');
+  const host = { cwd: home, env: {}, home, platform: 'linux' } as Partial<Host> as Host;
+  const filesOf = async (scope?: CaptureScope) => {
+    const captured = await captureNode({
+      host,
+      name: 'node-a',
+      scope,
+      signal: new AbortController().signal,
+    });
+    return captured.find(({ provider }) => provider === 'files');
+  };
+  expect(JSON.stringify(await filesOf({ files: ['~/.zshrc'], workspaceRoot: '~/work' }))).toContain(
+    '.zshrc',
+  );
+  expect(JSON.stringify(await filesOf())).not.toContain('.zshrc');
+}, 30_000);

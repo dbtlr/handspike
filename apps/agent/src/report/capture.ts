@@ -1,6 +1,7 @@
 import type { JsonValue } from '@handspike/api/json.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import { maxEntryBytes } from '@handspike/api/report.js';
+import type { CaptureScope } from '@handspike/api/report.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import type { Host as NodeHost } from '@handspike/engine/fleet/schema.js';
@@ -30,19 +31,22 @@ export function nodeHost(name: string, platform: string): NodeHost {
 }
 
 /**
- * Captures the Node with every provider, through the run's host, at the default workspace root and
- * with no owned files. A provider that throws is a `failed` outcome; capture itself does not throw.
+ * Captures the Node with every provider, through the run's host, within `scope`, the capture scope
+ * the Hub last gave the Agent. With none, it captures at the default workspace root and with no
+ * owned files. A provider that throws is a `failed` outcome; capture itself does not throw.
  */
 export async function captureNode({
   host,
   name,
+  scope,
   signal,
 }: {
   readonly host: Host;
   readonly name: string;
+  readonly scope?: CaptureScope | undefined;
   readonly signal: AbortSignal;
 }): Promise<CaptureOutcome[]> {
-  return capture(providers, captureContext(host, nodeHost(name, host.platform), signal));
+  return capture(providers, captureContext(host, nodeHost(name, host.platform), signal, scope));
 }
 
 /**

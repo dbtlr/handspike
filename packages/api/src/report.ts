@@ -235,7 +235,10 @@ export type NodeFacts = z.infer<typeof nodeFactsSchema>;
  */
 export const captureScopeSchema = z.object({
   /** The paths of the files the Fleet configuration owns, in one fixed order, each once. */
-  files: z.array(z.string().min(1).max(maxPathLength)).max(maxCaptureScopeFiles),
+  files: z
+    .array(z.string().min(1).max(maxPathLength))
+    .max(maxCaptureScopeFiles)
+    .refine((files) => new Set(files).size === files.length, 'A file is named more than once.'),
   /** The folder the Node's workspaces sit in. */
   workspaceRoot: z.string().min(1).max(maxPathLength),
 });

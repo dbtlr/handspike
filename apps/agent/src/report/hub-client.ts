@@ -5,7 +5,7 @@ import {
   reportConflictSchema,
   reportRecordedSchema,
 } from '@handspike/api/report.js';
-import type { HeldEntry, Report } from '@handspike/api/report.js';
+import type { CaptureScope, HeldEntry, Report } from '@handspike/api/report.js';
 import { formatParty, versionHeader } from '@handspike/api/version.js';
 
 // The Agent's side of `POST /api/v1/report` (ADR-0043): it sends one report and reads the answer.
@@ -21,6 +21,8 @@ export type ReportOutcome =
       readonly kind: 'recorded';
       /** The last entry the Hub holds from the report's log, absent when it holds none. */
       readonly last?: HeldEntry;
+      /** The Node's capture scope the Hub named, absent when it named none. */
+      readonly captureScope?: CaptureScope;
     }
   | { readonly kind: 'conflict' }
   | {
@@ -106,6 +108,10 @@ function readAnswer(status: number, body: unknown, log: string): ReportOutcome {
   if (!('outcome' in parsed.data)) {
     return { kind: 'conflict' };
   }
-  const { last } = parsed.data;
-  return last === undefined ? { kind: 'recorded' } : { kind: 'recorded', last };
+  const { captureScope, last } = parsed.data;
+  return {
+    kind: 'recorded',
+    ...(last === undefined ? {} : { last }),
+    ...(captureScope === undefined ? {} : { captureScope }),
+  };
 }

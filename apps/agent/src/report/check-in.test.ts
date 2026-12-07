@@ -1,6 +1,6 @@
 import { newAttemptIdentity, newInstanceIdentity } from '@handspike/api/identity.js';
 import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
-import type { Report, ReportEntry } from '@handspike/api/report.js';
+import type { CaptureScope, Report, ReportEntry } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
@@ -103,6 +103,7 @@ function start({
   capture = async () => outcomes(),
   random = () => 0.75,
   wrap = (send) => send,
+  adoptCaptureScope,
   moveAside = (old, now) => moveAsideForConflict(old, { now, paths, platform }),
 }: {
   readonly moveAside?: (old: LocalLog, now: string) => LocalLog;
@@ -110,6 +111,7 @@ function start({
   readonly capture?: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
   readonly random?: () => number;
   readonly wrap?: (send: Send) => Send;
+  readonly adoptCaptureScope?: (scope: CaptureScope) => boolean;
 } = {}) {
   const hub = fakeHub();
   const clock = fakeTimers();
@@ -121,6 +123,7 @@ function start({
       captures += 1;
       return capture(signal);
     },
+    ...(adoptCaptureScope === undefined ? {} : { adoptCaptureScope }),
     captureBoundMs,
     clock: () => {
       time += 1000;
@@ -769,4 +772,40 @@ test('stopping the loop rejects every wait, and a wait asked for after it', asyn
   await expect(gate).rejects.toBeDefined();
   await expect(running.checkInLogged()).rejects.toBeDefined();
   await expect(running.untilHeld(running.log().identity.identity, 1)).rejects.toBeDefined();
+});
+
+// The scope a test's Hub names.
+const named: CaptureScope = { files: ['~/.zshrc'], workspaceRoot: '~/work' };
+
+test('an answer naming a scope the Agent does not hold has the Agent capture and report again at once', async () => {
+  const adopted: CaptureScope[] = [];
+  let held: CaptureScope | undefined;
+  const {
+    captures,
+    hub,
+    loop: running,
+  } = start({
+    adoptCaptureScope: (scope) => {
+      adopted.push(scope);
+      const changed = JSON.stringify(held) !== JSON.stringify(scope);
+      held = scope;
+      return changed;
+    },
+    wrap: (send) => async (report) => {
+      const outcome = await send(report);
+      return outcome.kind === 'recorded' ? { ...outcome, captureScope: named } : outcome;
+    },
+  });
+  await running.idle();
+  // The first check-in learns the scope; one more check-in follows with no timer fired. The
+  // answer to that one names the same scope, so no third check-in follows.
+  expect(captures()).toBe(2);
+  expect(adopted.length).toBeGreaterThan(2);
+  expect(hub.reports.at(-1)?.after?.sequence).toBe(3);
+});
+
+test('an answer that names no scope, or the scope held, asks for no check-in', async () => {
+  const { captures, loop: running } = start({ adoptCaptureScope: () => false });
+  await running.idle();
+  expect(captures()).toBe(1);
 });

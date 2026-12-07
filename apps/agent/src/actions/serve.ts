@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
+import { canonicalJson } from '@handspike/api/json.js';
+import type { CaptureScope } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
@@ -30,6 +32,7 @@ import {
   unitMarkerVariable,
 } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
+import { readCaptureScope, writeCaptureScope } from '../state/capture-scope.js';
 import { pairingOf, readCredentials } from '../state/credentials.js';
 import type { Pairing } from '../state/credentials.js';
 import {
@@ -81,7 +84,10 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     `--check-in-interval`, which checks in at once, and in the same turn the run queue of
  *     `../runs/queue.ts`, which appends those runs' `ended` entries once the capture of that
  *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
- *     promptly too when step 9 completed an attempt now (ADR-0041). An unpaired Agent never checks
+ *     promptly too when step 9 completed an attempt now (ADR-0041). Before it starts, the Agent
+ *     loads the capture scope kept in `capture-scope.json` (`../state/capture-scope.ts`), a file it
+ *     cannot use being a warning and a scope never given. Every capture uses the scope held, and a
+ *     recorded answer that names another one has the loop keep it and check in again (ADR-0043). An unpaired Agent never checks
  *     in and serves no run. Each report that fails or is refused is one warning line naming why,
  *     never a credential.
  * 13. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
@@ -142,11 +148,33 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       const warn = (message: string): void => {
         void out.warn(message);
       };
+      const held = readCaptureScope(paths.captureScope);
+      if (held.warning !== undefined) {
+        warn(held.warning);
+      }
+      // The capture scope the Hub last gave the Agent, which every capture uses (ADR-0043).
+      let heldScope: CaptureScope | undefined = held.scope;
       checkIns = startCheckIns({
-        capture: async (stop) => captureNode({ host, name: pairing.node, signal: stop }),
+        adoptCaptureScope: (scope) => {
+          if (heldScope !== undefined && canonicalJson(heldScope) === canonicalJson(scope)) {
+            return false;
+          }
+          // Held in memory first, so a failed write still captures with it.
+          heldScope = scope;
+          try {
+            writeCaptureScope(paths.captureScope, scope, platform);
+          } catch (error) {
+            warn(
+              `The Agent could not keep its capture scope in ${paths.captureScope}, so it uses it until it stops: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+          return true;
+        },
+        capture: async (stop) =>
+          captureNode({ host, name: pairing.node, scope: heldScope, signal: stop }),
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,
-        facts: reportFacts(instance),
+        facts: reportFacts(instance, host),
         intervalSeconds,
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
@@ -234,12 +262,13 @@ export class CheckInsEndedError extends FatalError {
 }
 
 // The facts each report names that hold while this process runs: its instance identity, the
-// Agent's version, and every built-in formula at its version. The CLI's version is left out until
+// Node's home folder and platform, the Agent's version, and every built-in formula at its version. The CLI's version is left out until
 // the Agent can read it, with the update call (HSPK-67).
-function reportFacts(instance: InstanceIdentity) {
+function reportFacts(instance: InstanceIdentity, host: Pick<Host, 'home' | 'platform'>) {
   return {
     formulas: [...builtInFormulas.values()].map(({ name, version }) => ({ name, version })),
     instance,
+    node: { home: host.home, platform: host.platform },
     versions: { agent: Package.version },
   };
 }
