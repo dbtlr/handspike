@@ -148,3 +148,16 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
     { home: null, platform: null },
   ]);
 });
+
+test('after migration 6, the database refuses a home folder that is not absolute, and takes `/`', () => {
+  migrate(database, migrations);
+  const insert = (home: string) =>
+    database.run(
+      `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts, home, platform)
+       VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]', ?, 'linux')`,
+      [home],
+    );
+  expect(() => insert('user')).toThrow('CHECK');
+  expect(() => insert('')).toThrow('CHECK');
+  expect(() => insert('/')).not.toThrow();
+});

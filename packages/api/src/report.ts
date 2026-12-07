@@ -218,7 +218,7 @@ export const maxCaptureScopeFiles = 1024;
 /** What the Agent finds out about its own Node, named in every report (ADR-0043). */
 export const nodeFactsSchema = z.strictObject({
   /** The home folder of the account the Agent runs in, as an absolute path. */
-  home: z.string().startsWith('/').min(2).max(maxPathLength),
+  home: z.string().startsWith('/').max(maxPathLength),
   /**
    * The platform as the Agent's runtime names it, such as `darwin` or `linux`. It is not the build
    * target an update call names (ADR-0041).

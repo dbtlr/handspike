@@ -407,7 +407,7 @@ export const migrations: readonly Migration[] = [
     // them (ADR-0043). Each report replaces both, with NULL when it names none, as one from an
     // Agent of a version before this one does; so does every row recorded before this migration.
     sql: `
-      ALTER TABLE node_report ADD COLUMN home TEXT CHECK (home IS NULL OR length(home) >= 2);
+      ALTER TABLE node_report ADD COLUMN home TEXT CHECK (home IS NULL OR substr(home, 1, 1) = '/');
       ALTER TABLE node_report ADD COLUMN platform TEXT CHECK (platform IS NULL OR length(platform) >= 1);
     `,
   },

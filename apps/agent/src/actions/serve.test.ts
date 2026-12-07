@@ -1,10 +1,17 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import type { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
-import { newRunIdentity } from '@handspike/api/identity.js';
+import { newInstanceIdentity, newRunIdentity } from '@handspike/api/identity.js';
 import { apiPrefix, healthPath, reportPath, runsPath, updatePath } from '@handspike/api/paths.js';
 import { reportSchema } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
@@ -25,7 +32,7 @@ import { writeCredentials } from '../state/credentials.js';
 import { agentStatePaths, lockStateFolder, prepareStateFolder } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
 import { readUpdateRecord } from '../state/update-record.js';
-import { runningAccount } from './serve.js';
+import { reportFacts, runningAccount } from './serve.js';
 
 // Whether the Agent's LaunchDaemon file reads as installed, which a test cannot make for real, since
 // it sits in /Library/LaunchDaemons.
@@ -629,3 +636,62 @@ test('a paired serve ends at its start the runs its log held, after the capture 
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
 }, 60_000);
+
+// The answer a Hub gives a recorded report: the last entry held, and a capture scope when `scope`.
+function recorded(report: Report, scope?: { files: string[]; workspaceRoot: string }): Response {
+  const last = report.entries.at(-1);
+  return Response.json({
+    ...(scope === undefined ? {} : { captureScope: scope }),
+    ...(last === undefined ? {} : { last: { digest: last.digest, sequence: last.sequence } }),
+    log: report.log.identity,
+    outcome: 'recorded',
+  });
+}
+
+test('a paired serve names its Node in its report, keeps the scope the Hub names, and captures within it', async () => {
+  pairWithFakeHub();
+  const home = join(scratch, 'home');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, '.zshrc'), 'export A=1\n');
+  hub.answer = (report) => recorded(report, { files: ['~/.zshrc'], workspaceRoot: '~/workspaces' });
+  const { mock, running } = await startServe();
+  // The first check-in learns the scope, a second follows at once, and the third is the next
+  // interval's, so it never comes within this test.
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  expect(hub.received[0]?.report.node).toEqual({ home, platform: process.platform });
+  await expect.poll(() => existsSync(agentStatePaths(state).captureScope)).toBe(true);
+  const observed = hub.received
+    .flatMap(({ report }) => report.entries)
+    .map((entry) => entry.payload)
+    .filter((payload) => JSON.stringify(payload).includes('"provider":"files"'));
+  expect(JSON.stringify(observed)).toContain('~/.zshrc');
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  expect(JSON.parse(readFileSync(agentStatePaths(state).captureScope, 'utf8'))).toEqual({
+    files: ['~/.zshrc'],
+    workspaceRoot: '~/workspaces',
+  });
+});
+
+test('a Node whose home folder is the root folder reports it', async () => {
+  pairWithFakeHub();
+  const { mock, running } = await startServe({ home: '/' });
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  expect(hub.received[0]?.report.node).toEqual({ home: '/', platform: process.platform });
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test('report facts leave the Node out, with one warning, when the runtime names no absolute home folder', () => {
+  const warnings: string[] = [];
+  const facts = reportFacts(newInstanceIdentity(), { home: '', platform: 'linux' }, (message) =>
+    warnings.push(message),
+  );
+  expect(facts.node).toBeUndefined();
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('home folder');
+  const named = reportFacts(newInstanceIdentity(), { home: '/', platform: 'linux' }, () => {
+    throw new Error('no warning for a usable home');
+  });
+  expect(named.node).toEqual({ home: '/', platform: 'linux' });
+});

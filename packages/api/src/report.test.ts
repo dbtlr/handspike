@@ -250,6 +250,10 @@ describe('the Node facts and the capture scope', () => {
     expect(reportSchema.safeParse(report({ node: { ...node, platform: '' } })).success).toBe(false);
   });
 
+  test('the home folder may be the root folder', () => {
+    expect(reportSchema.safeParse(report({ node: { ...node, home: '/' } })).success).toBe(true);
+  });
+
   test('a recorded answer reads with and without a capture scope', () => {
     const base = { log, outcome: 'recorded' };
     expect(reportAnswerSchema.parse({ ...base, captureScope: scope })).toEqual({

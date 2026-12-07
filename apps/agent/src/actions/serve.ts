@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
+import { nodeFactsSchema } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
@@ -154,7 +155,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
           captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop }),
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,
-        facts: reportFacts(instance, host),
+        facts: reportFacts(instance, host, warn),
         intervalSeconds,
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
@@ -241,14 +242,28 @@ export class CheckInsEndedError extends FatalError {
   }
 }
 
-// The facts each report names that hold while this process runs: its instance identity, the
-// Node's home folder and platform, the Agent's version, and every built-in formula at its version. The CLI's version is left out until
-// the Agent can read it, with the update call (HSPK-67).
-function reportFacts(instance: InstanceIdentity, host: Pick<Host, 'home' | 'platform'>) {
+/**
+ * The facts each report names that hold while this process runs: its instance identity, the Node's
+ * home folder and platform, the Agent's version, and every built-in formula at its version. The
+ * CLI's version is left out until the Agent can read it, with the update call (HSPK-67). When the
+ * runtime names no home folder `nodeFactsSchema` accepts, the Node's facts are left out, with one
+ * warning, so the Agent still reports (ADR-0043).
+ */
+export function reportFacts(
+  instance: InstanceIdentity,
+  host: Pick<Host, 'home' | 'platform'>,
+  warn: (message: string) => void,
+) {
+  const node = nodeFactsSchema.safeParse({ home: host.home, platform: host.platform });
+  if (!node.success) {
+    warn(
+      `The Agent reports no home folder or platform for its Node, since its runtime names no absolute home folder (${JSON.stringify(host.home)}).`,
+    );
+  }
   return {
     formulas: [...builtInFormulas.values()].map(({ name, version }) => ({ name, version })),
     instance,
-    node: { home: host.home, platform: host.platform },
+    ...(node.success ? { node: node.data } : {}),
     versions: { agent: Package.version },
   };
 }
