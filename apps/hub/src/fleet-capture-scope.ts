@@ -16,9 +16,10 @@ export type NodeCaptureScope =
 /**
  * Composes the configuration of the Node named `node`, the entry of that name under `fleet/hosts`
  * in the checkout at `checkout`, and gives its capture scope with the files in one fixed order, so
- * one configuration always gives one scope. Gives no scope, with the reason, when the checkout
- * does not declare the Node, when reading or composing fails, or when the scope passes the bounds
- * of `captureScopeSchema`. Never throws.
+ * one configuration always gives one scope. It reads and checks the whole Fleet configuration
+ * first, so a file it cannot read, another Node's included, gives no Node a scope (ADR-0043).
+ * Gives no scope, with the reason, when the checkout does not declare the Node, when reading or
+ * composing fails, or when the scope passes the bounds of `captureScopeSchema`. Never throws.
  */
 export async function nodeCaptureScope(node: string, checkout: string): Promise<NodeCaptureScope> {
   try {
@@ -78,7 +79,9 @@ export function captureScopeSource({
   };
 }
 
-// `lookup`'s answer, or none naming the bound when it has not come within `boundMs`.
+// `lookup`'s answer, or none naming the bound when it has not come within `boundMs`. The bound ends
+// the wait, not the read: a read that never ends, such as of a named pipe, stays open, and enough
+// of them hold every read of the Hub's until it restarts.
 async function withinBound(
   lookup: Promise<NodeCaptureScope>,
   boundMs: number,

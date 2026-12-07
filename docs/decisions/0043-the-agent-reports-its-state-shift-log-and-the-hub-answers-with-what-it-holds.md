@@ -77,7 +77,7 @@ The Agent keeps the capture scope it was last given in its state folder, and eve
 - A provider whose result carries something that changes on every capture logs an entry on every check-in.
 - The Agent's log grows with every change for as long as the Agent runs.
 - An entry does not say which capture scope it was captured with. After the Fleet configuration changes a Node's capture scope, the Node's state follows one check-in later, at the capture the Agent makes on learning the new one.
-- The Hub reads its checkout of the Fleet configuration to answer a report. A checkout it cannot read costs every Node its capture scope, never a report: each Agent keeps capturing with the capture scope it holds.
+- The Hub reads its checkout of the Fleet configuration to answer a report. A checkout it cannot read costs every Node its capture scope, never a report: each Agent keeps capturing with the capture scope it holds. The bound of time ends the Hub's wait for a read, not the read: a read that never ends, such as of a named pipe in the checkout, is left open, and once enough are open the Hub reads no configuration until it restarts.
 - Drift, from the desired state the Agent keeps ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)), joins the report as a field when it is built. The runs the Agent holds and their statuses travel as entries ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)).
 
 ## Changelog
