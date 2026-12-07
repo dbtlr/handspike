@@ -101,13 +101,14 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
   );
   const writeFacts = database.query(
     `INSERT INTO node_report (node, heard_at, instance, agent_version, cli_version,
-       interval_seconds, formulas, completed_attempts, problem)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       interval_seconds, formulas, completed_attempts, problem, home, platform)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (node) DO UPDATE SET
        heard_at = excluded.heard_at, instance = excluded.instance,
        agent_version = excluded.agent_version, cli_version = excluded.cli_version,
        interval_seconds = excluded.interval_seconds, formulas = excluded.formulas,
        completed_attempts = excluded.completed_attempts,
+       home = excluded.home, platform = excluded.platform,
        problem = CASE WHEN ? THEN excluded.problem ELSE node_report.problem END`,
   );
 
@@ -231,6 +232,8 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       canonicalJson(formulas, 'formulas'),
       canonicalJson(completedAttempts, 'completedAttempts'),
       clockProblem(report, at) ?? null,
+      report.node?.home ?? null,
+      report.node?.platform ?? null,
       // A report that carries no entries leaves the last report problem as it was.
       report.entries.length > 0 ? 1 : 0,
     );

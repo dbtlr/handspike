@@ -12,5 +12,11 @@ export const serveCommand = new Command('serve', {
     env: 'HANDSPIKE_HUB_LISTEN',
     type: 'string',
   })
+  .option('fleet', {
+    description:
+      'The checkout of the Fleet configuration, a folder holding fleet/hosts. The Hub names each Node its capture scope from it. Without it, the Hub names none.',
+    env: 'HANDSPIKE_HUB_FLEET',
+    type: 'string',
+  })
   .options(databaseOption)
   .action(serveHub);

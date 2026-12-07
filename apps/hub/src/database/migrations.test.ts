@@ -26,7 +26,7 @@ test('each migration number equals its position', () => {
 });
 
 test('a fresh database migrates to the latest version', () => {
-  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4, 5]);
+  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4, 5, 6]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
@@ -70,7 +70,7 @@ function databaseWithRowsAtMigration2(): void {
 
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
-  expect(migrate(database, migrations)).toEqual([3, 4, 5]);
+  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
   ).toEqual([
@@ -115,7 +115,7 @@ test('migration 4 keeps every paired Node, with no Agent address', () => {
   database.run(`INSERT INTO node (identity, paired_at, revoked_at) VALUES ('node-a', ?, NULL)`, [
     t(0),
   ]);
-  expect(migrate(database, migrations)).toEqual([4, 5]);
+  expect(migrate(database, migrations)).toEqual([4, 5, 6]);
   expect(database.query('SELECT identity, agent_origin FROM node').all()).toEqual([
     { agent_origin: null, identity: 'node-a' },
   ]);
@@ -135,4 +135,16 @@ test('after migration 5, a Hub run operation refuses detail while it is pending'
       [t(0)],
     ),
   ).toThrow('CHECK');
+});
+
+test('migration 6 adds the Node facts to a report row held before it, as NULL', () => {
+  migrate(database, migrations.slice(0, 5));
+  database.run(
+    `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
+     VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
+  );
+  expect(migrate(database, migrations)).toEqual([6]);
+  expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
+    { home: null, platform: null },
+  ]);
 });

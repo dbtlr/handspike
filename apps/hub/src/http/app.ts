@@ -1,7 +1,9 @@
 import { credentialCheck } from '@handspike/api/credential-middleware.js';
 import type { Authenticate, CredentialVariables } from '@handspike/api/credential-middleware.js';
+import type { NodeIdentity } from '@handspike/api/identity.js';
 import { apiPrefix, healthPath, reportPath, statusPath } from '@handspike/api/paths.js';
 import { maxReportBytes, reportAnswerStatuses } from '@handspike/api/report.js';
+import type { CaptureScope } from '@handspike/api/report.js';
 import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
@@ -27,6 +29,12 @@ export type HubAppSettings = {
   readonly authenticate: Authenticate<HubCaller>;
   /** Records an Agent's report for its Node and gives the answer (ADR-0043). */
   readonly recordReport: RecordReport;
+  /**
+   * The capture scope the Hub names for a Node in its answer to a recorded report, or `undefined`
+   * for none. Absent when the Hub has no checkout of the Fleet configuration. It never throws and
+   * runs outside the transaction that records the report (ADR-0043).
+   */
+  readonly captureScopeFor?: (node: NodeIdentity) => Promise<CaptureScope | undefined>;
 };
 
 const notFound = (context: Context) => context.json({ code: 'not_found' } as const, 404);
@@ -40,12 +48,13 @@ const notFound = (context: Context) => context.json({ code: 'not_found' } as con
  *
  * The report route takes reports from an Agent only; to a CLI caller it does not exist. It reads
  * at most `maxReportBytes` of the body, refusing a larger one 413, and answers a body it cannot
- * take 400 `malformed`, a recorded report 200, and a report whose log forked from the Hub's 409.
+ * take 400 `malformed`, a recorded report 200 with the Node's capture scope when the Hub has one, and a report whose log forked from the Hub's 409.
  */
 export function hubApp({
   authenticate,
   readiness,
   recordReport,
+  captureScopeFor,
   version,
 }: HubAppSettings): Hono<{ Variables: CredentialVariables<HubCaller> }> {
   const app = new Hono<{ Variables: CredentialVariables<HubCaller> }>();
@@ -74,10 +83,17 @@ export function hubApp({
       if (read.kind === 'malformed') {
         return context.json({ code: 'malformed', detail: read.detail } as const, 400);
       }
-      const answer = recordReport(context.get('caller').node, read.report);
-      return 'outcome' in answer
-        ? context.json(answer, reportAnswerStatuses.recorded)
-        : context.json(answer, reportAnswerStatuses.conflict);
+      const { node } = context.get('caller');
+      const answer = recordReport(node, read.report);
+      if (!('outcome' in answer)) {
+        return context.json(answer, reportAnswerStatuses.conflict);
+      }
+      // Composed after the report is recorded, so the checkout can never change how it is.
+      const captureScope = await captureScopeFor?.(node).catch(() => undefined);
+      return context.json(
+        captureScope === undefined ? answer : { ...answer, captureScope },
+        reportAnswerStatuses.recorded,
+      );
     },
   );
   app.all(`${apiPrefix}/*`, notFound);

@@ -308,3 +308,29 @@ test('serve holds a run whose push recorded no outcome as unanswered', async () 
     after.close();
   }
 });
+
+test('serve takes --fleet and HANDSPIKE_HUB_FLEET, a relative one from the working folder', async () => {
+  mkdirSync(join(home, 'checkout', 'fleet', 'hosts'), { recursive: true });
+  expect(await serveFromHome(['serve', '--fleet', 'checkout'], {})).toContain(
+    `Fleet configuration ${join(home, 'checkout')}.`,
+  );
+  expect(await serveFromHome(['serve'], { HANDSPIKE_HUB_FLEET: 'checkout' })).toContain(
+    `Fleet configuration ${join(home, 'checkout')}.`,
+  );
+  expect(await serveFromHome(['serve'], {})).not.toContain('Fleet configuration');
+});
+
+test('serve fails at start for a --fleet folder with no fleet/hosts, and opens no database', async () => {
+  mkdirSync(join(home, 'empty'));
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--fleet', 'empty', '--database', 'hub.db'],
+    cwd: home,
+    env: { HOME: home },
+  });
+  expect(await hub.run({ process: mock })).toBe(78);
+  expect(mock.stderr.text).toContain(
+    `${join(home, 'empty')} is not a Fleet configuration checkout`,
+  );
+  expect(mock.stderr.text).toContain('fleet/hosts');
+  expect(existsSync(join(home, 'hub.db'))).toBe(false);
+});

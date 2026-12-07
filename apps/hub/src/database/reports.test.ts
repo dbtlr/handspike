@@ -73,6 +73,7 @@ type ReportShape = {
   readonly origin?: LogOrigin;
   readonly after?: ReportEntry | undefined;
   readonly entries?: readonly ReportEntry[];
+  readonly node?: { readonly home: string; readonly platform: string };
 };
 
 // A report under `log` after the entry `after`, carrying `entries`, parsed as the route parses it.
@@ -81,6 +82,7 @@ function report({
   entries = [],
   log = logOne,
   origin = { kind: 'first-start' },
+  node,
 }: ReportShape = {}): Report {
   return reportSchema.parse({
     after: after === undefined ? undefined : { digest: after.digest, sequence: after.sequence },
@@ -90,6 +92,7 @@ function report({
     instance,
     intervalSeconds: 900,
     log: { createdAt: t(-minutes(60)), identity: log, origin },
+    node,
     versions: { agent: '0.1.0', cli: '0.1.0' },
   });
 }
@@ -443,4 +446,21 @@ test('every report under a log whose last held entry has no digest, the empty pr
   expect({ history: history(nodeA), state: nodeStateStore(database).get(nodeA) }).toEqual(before);
   // The report is under the Node's current log, so its facts are kept (ADR-0043).
   expect(lastReports(database).get(nodeA)?.heardAt).toBe(t(minutes(10)));
+});
+
+test('the Hub keeps the Node facts of the last report, replaces them, and clears them for a report without', () => {
+  record(nodeA, report());
+  expect(lastReports(database).get(nodeA)).toMatchObject({ home: undefined, platform: undefined });
+  record(nodeA, report({ node: { home: '/home/user', platform: 'linux' } }));
+  expect(lastReports(database).get(nodeA)).toMatchObject({
+    home: '/home/user',
+    platform: 'linux',
+  });
+  record(nodeA, report({ node: { home: '/Users/user', platform: 'darwin' } }));
+  expect(lastReports(database).get(nodeA)).toMatchObject({
+    home: '/Users/user',
+    platform: 'darwin',
+  });
+  record(nodeA, report());
+  expect(lastReports(database).get(nodeA)).toMatchObject({ home: undefined, platform: undefined });
 });

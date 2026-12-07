@@ -86,6 +86,10 @@ export type LastReport = Pick<
    * entries sets it; one without leaves it as it was.
    */
   readonly problem: string | undefined;
+  /** The Node's home folder as the last report named it, or `undefined` when it named none. */
+  readonly home: string | undefined;
+  /** The Node's platform as the last report named it, or `undefined` when it named none. */
+  readonly platform: string | undefined;
 };
 
 export type LastReports = {
@@ -203,6 +207,8 @@ type LastReportRow = {
   formulas: string;
   completed_attempts: string;
   problem: string | null;
+  home: string | null;
+  platform: string | null;
 };
 
 export function lastReports(database: Database): LastReports {
@@ -218,9 +224,11 @@ export function lastReports(database: Database): LastReports {
         completedAttempts: attemptIdentitySchema.array().parse(readJson(row.completed_attempts)),
         formulas: heldFormulaSchema.array().parse(readJson(row.formulas)),
         heardAt: row.heard_at,
+        home: row.home ?? undefined,
         instance: instanceIdentitySchema.parse(row.instance),
         intervalSeconds: row.interval_seconds,
         node,
+        platform: row.platform ?? undefined,
         problem: row.problem ?? undefined,
         versions:
           row.cli_version === null
