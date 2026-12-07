@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 
@@ -333,4 +333,83 @@ test('serve fails at start for a --fleet folder with no fleet/hosts, and opens n
   );
   expect(mock.stderr.text).toContain('fleet/hosts');
   expect(existsSync(join(home, 'hub.db'))).toBe(false);
+});
+
+test('serve fails at start for a --fleet folder whose fleet/hosts is a plain file', async () => {
+  mkdirSync(join(home, 'plain', 'fleet'), { recursive: true });
+  writeFileSync(join(home, 'plain', 'fleet', 'hosts'), 'not a folder\n');
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--fleet', 'plain', '--database', 'hub.db'],
+    cwd: home,
+    env: { HOME: home },
+  });
+  expect(await hub.run({ process: mock })).toBe(78);
+  expect(mock.stderr.text).toContain('is not a Fleet configuration checkout');
+  expect(existsSync(join(home, 'hub.db'))).toBe(false);
+});
+
+test('serve with --fleet answers an Agent’s report with the capture scope its checkout declares', async () => {
+  mkdirSync(join(home, 'checkout', 'fleet', 'hosts'), { recursive: true });
+  writeFileSync(
+    join(home, 'checkout', 'fleet', 'hosts', 'node-a.yaml'),
+    'name: node-a\nos: debian\n',
+  );
+  mkdirSync(join(home, 'checkout', 'layers', 'base', 'files'), { recursive: true });
+  writeFileSync(join(home, 'checkout', 'layers', 'base', 'files', '.zshrc'), 'export A=1\n');
+  const database = join(home, 'hub.db');
+  const mock = mockProcess({
+    argv: [
+      'serve',
+      '--listen',
+      '127.0.0.1:0',
+      '--database',
+      database,
+      '--fleet',
+      join(home, 'checkout'),
+    ],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  try {
+    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+    const operator = openDatabase(database);
+    let agentCredential = '';
+    try {
+      agentCredential = nodeCredentials(operator).pair(
+        nodeIdentitySchema.parse('node-a'),
+        new Date().toISOString(),
+      ).agentCredential;
+    } finally {
+      operator.close();
+    }
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
+      body: JSON.stringify({
+        completedAttempts: [],
+        entries: [],
+        formulas: [],
+        instance: '1c4e8d63-7b4f-4d2f-8e66-3a1a7b2c9d5e',
+        intervalSeconds: 900,
+        log: {
+          createdAt: new Date().toISOString(),
+          identity: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
+          origin: { kind: 'first-start' },
+        },
+        versions: { agent: Package.version },
+      }),
+      headers: {
+        Authorization: authorizationHeader(agentCredential),
+        'Content-Type': 'application/json',
+        [versionHeader]: `agent/${Package.version}`,
+      },
+      method: 'POST',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      captureScope: { files: ['~/.zshrc'], workspaceRoot: '~/workspaces' },
+    });
+  } finally {
+    mock.signals.raise('SIGTERM');
+    await running;
+  }
 });

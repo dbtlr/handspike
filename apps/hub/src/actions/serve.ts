@@ -1,7 +1,8 @@
 import { once } from 'node:events';
-import { access, chmod } from 'node:fs/promises';
+import { chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
+import { isRepo } from '@handspike/engine/fleet/repo.js';
 import { parseListen } from '@handspike/service/listen.js';
 import { defaultStateFolder } from '@handspike/service/state-folder.js';
 import { EX_CONFIG, FatalError } from '@loomcli/core';
@@ -64,9 +65,7 @@ export async function fleetCheckoutFrom(
     return undefined;
   }
   const folder = resolve(host.cwd, given);
-  try {
-    await access(join(folder, 'fleet', 'hosts'));
-  } catch {
+  if (!isRepo(folder)) {
     throw new FleetCheckoutError(folder);
   }
   return folder;

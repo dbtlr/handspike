@@ -39,23 +39,31 @@ export async function nodeCaptureScope(node: string, checkout: string): Promise<
   }
 }
 
+/** How long the Hub gives the lookup of one Node's scope before it names none, in milliseconds. */
+export const captureScopeBoundMs = 5000;
+
 /**
  * The capture scope of each Node from the checkout at `checkout`, as the report route asks for it.
  * Gives `undefined` for a Node with none, and says why through `warn`, once for each reason a Node
  * has: a Node whose reason has not changed since the last one said is not said again, so a steady
  * state does not warn on every report. A Node that gets a scope again is said afresh the next time
- * it gets none.
+ * it gets none. A lookup that takes longer than `boundMs`, as when a file in the checkout never
+ * finishes reading, is given up as none, with a reason that names the bound.
  */
 export function captureScopeSource({
+  boundMs = captureScopeBoundMs,
   checkout,
+  lookup = nodeCaptureScope,
   warn,
 }: {
+  readonly boundMs?: number;
   readonly checkout: string;
+  readonly lookup?: (node: string, checkout: string) => Promise<NodeCaptureScope>;
   readonly warn: (message: string) => void;
 }): (node: NodeIdentity) => Promise<CaptureScope | undefined> {
   const said = new Map<string, string>();
   return async (node) => {
-    const found = await nodeCaptureScope(node, checkout);
+    const found = await withinBound(lookup(node, checkout), boundMs);
     if (found.kind === 'scope') {
       said.delete(node);
       return found.scope;
@@ -68,4 +76,23 @@ export function captureScopeSource({
     }
     return undefined;
   };
+}
+
+// `lookup`'s answer, or none naming the bound when it has not come within `boundMs`.
+async function withinBound(
+  lookup: Promise<NodeCaptureScope>,
+  boundMs: number,
+): Promise<NodeCaptureScope> {
+  const late = Promise.withResolvers<NodeCaptureScope>();
+  const timer = setTimeout(() => {
+    late.resolve({
+      kind: 'none',
+      reason: `reading the Fleet configuration took longer than ${boundMs} ms`,
+    });
+  }, boundMs);
+  try {
+    return await Promise.race([lookup, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

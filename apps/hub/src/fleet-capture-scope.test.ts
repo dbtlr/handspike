@@ -98,3 +98,43 @@ test('the source says why a Node has no scope once for each reason, and not agai
   expect(await source(nodeIdentitySchema.parse('node-a'))).toBeUndefined();
   expect(warnings).toHaveLength(3);
 });
+
+test('a lookup that does not settle within the bound gives no scope, says why once, and the next one is asked afresh', async () => {
+  const warnings: string[] = [];
+  let asked = 0;
+  const source = captureScopeSource({
+    boundMs: 20,
+    checkout: '/unused',
+    lookup: async () => {
+      asked += 1;
+      return Promise.withResolvers<never>().promise;
+    },
+    warn: (message) => warnings.push(message),
+  });
+  const nodeId = nodeIdentitySchema.parse('node-a');
+  expect(await source(nodeId)).toBeUndefined();
+  expect(await source(nodeId)).toBeUndefined();
+  expect(asked).toBe(2);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('node-a');
+  expect(warnings[0]).toContain('20 ms');
+});
+
+test('a Node warned once and then given a scope is warned afresh when the same reason returns', async () => {
+  const warnings: string[] = [];
+  const answers: Awaited<ReturnType<typeof nodeCaptureScope>>[] = [
+    { kind: 'none', reason: 'broken' },
+    { kind: 'scope', scope: { files: [], workspaceRoot: '~/w' } },
+    { kind: 'none', reason: 'broken' },
+  ];
+  const source = captureScopeSource({
+    checkout: '/unused',
+    lookup: async () => answers.shift() ?? { kind: 'none', reason: 'broken' },
+    warn: (message) => warnings.push(message),
+  });
+  const nodeId = nodeIdentitySchema.parse('node-a');
+  await source(nodeId);
+  await source(nodeId);
+  await source(nodeId);
+  expect(warnings).toHaveLength(2);
+});

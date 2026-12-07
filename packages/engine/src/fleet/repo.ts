@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 
@@ -43,9 +43,13 @@ export class HostNotFoundError extends FatalError {
   }
 }
 
-/** A repository is any directory holding `fleet/hosts`. */
-function isRepo(dir: string): boolean {
-  return existsSync(join(dir, 'fleet', 'hosts'));
+/** A repository is any directory holding a `fleet/hosts` folder. */
+export function isRepo(dir: string): boolean {
+  try {
+    return statSync(join(dir, 'fleet', 'hosts')).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** The repository root: the explicit path when given, else the nearest ancestor of `cwd` that is one. */
