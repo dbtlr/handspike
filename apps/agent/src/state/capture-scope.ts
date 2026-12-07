@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 
+import { canonicalJson } from '@handspike/api/json.js';
 import { captureScopeSchema } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
 
@@ -75,4 +76,52 @@ export function writeCaptureScope(
     JSON.stringify({ files: scope.files, workspaceRoot: scope.workspaceRoot }),
     platform,
   );
+}
+
+/** The capture scope the Agent holds while it runs, which every capture uses. */
+export type CaptureScopeHolder = {
+  /** The scope held, or `undefined` for one never given. */
+  readonly current: () => CaptureScope | undefined;
+  /**
+   * Holds `scope` and keeps it in the file, and says whether it differs from the one held. A
+   * failed write is a warning; the scope is held in memory all the same.
+   */
+  readonly adopt: (scope: CaptureScope) => boolean;
+};
+
+/**
+ * Loads the scope kept at `path`, warning when the file cannot be used, and holds it. Two scopes
+ * are the same when their canonical JSON is.
+ */
+export function holdCaptureScope({
+  path,
+  platform,
+  warn,
+}: {
+  readonly path: string;
+  readonly platform: NodeJS.Platform;
+  readonly warn: (message: string) => void;
+}): CaptureScopeHolder {
+  const loaded = readCaptureScope(path);
+  if (loaded.warning !== undefined) {
+    warn(loaded.warning);
+  }
+  let held = loaded.scope;
+  return {
+    adopt: (scope) => {
+      if (held !== undefined && canonicalJson(held) === canonicalJson(scope)) {
+        return false;
+      }
+      held = scope;
+      try {
+        writeCaptureScope(path, scope, platform);
+      } catch (error) {
+        warn(
+          `The Agent could not keep its capture scope in ${path}, so it uses it until it stops: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return true;
+    },
+    current: () => held,
+  };
 }

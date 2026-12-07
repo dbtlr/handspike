@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { readCaptureScope, writeCaptureScope } from './capture-scope.js';
+import { holdCaptureScope, readCaptureScope, writeCaptureScope } from './capture-scope.js';
 
 const platform = process.platform;
 let folder = '';
@@ -60,4 +60,31 @@ test('a write that fails throws, leaving the old file', () => {
   }).toThrow();
   chmodSync(folder, 0o700);
   expect(readCaptureScope(path)).toEqual({ scope });
+});
+
+test('a holder loads the kept scope, adopts a different one, and keeps it in memory when the write fails', () => {
+  writeCaptureScope(path, scope, platform);
+  const warnings: string[] = [];
+  const holder = holdCaptureScope({ path, platform, warn: (message) => warnings.push(message) });
+  expect(holder.current()).toEqual(scope);
+  expect(holder.adopt({ files: [...scope.files], workspaceRoot: scope.workspaceRoot })).toBe(false);
+  const other = { files: [], workspaceRoot: '~/other' };
+  expect(holder.adopt(other)).toBe(true);
+  expect(readCaptureScope(path)).toEqual({ scope: other });
+  chmodSync(folder, 0o500);
+  const last = { files: ['~/a'], workspaceRoot: '~/last' };
+  expect(holder.adopt(last)).toBe(true);
+  chmodSync(folder, 0o700);
+  expect(holder.current()).toEqual(last);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain(path);
+  expect(readCaptureScope(path)).toEqual({ scope: other });
+});
+
+test('a holder over a file it cannot use warns and holds none', () => {
+  writeFileSync(path, 'not json');
+  const warnings: string[] = [];
+  const holder = holdCaptureScope({ path, platform, warn: (message) => warnings.push(message) });
+  expect(holder.current()).toBeUndefined();
+  expect(warnings).toHaveLength(1);
 });

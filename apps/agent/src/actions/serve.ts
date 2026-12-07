@@ -4,8 +4,6 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
-import { canonicalJson } from '@handspike/api/json.js';
-import type { CaptureScope } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
@@ -32,7 +30,7 @@ import {
   unitMarkerVariable,
 } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
-import { readCaptureScope, writeCaptureScope } from '../state/capture-scope.js';
+import { holdCaptureScope } from '../state/capture-scope.js';
 import { pairingOf, readCredentials } from '../state/credentials.js';
 import type { Pairing } from '../state/credentials.js';
 import {
@@ -148,30 +146,12 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       const warn = (message: string): void => {
         void out.warn(message);
       };
-      const held = readCaptureScope(paths.captureScope);
-      if (held.warning !== undefined) {
-        warn(held.warning);
-      }
       // The capture scope the Hub last gave the Agent, which every capture uses (ADR-0043).
-      let heldScope: CaptureScope | undefined = held.scope;
+      const scope = holdCaptureScope({ path: paths.captureScope, platform, warn });
       checkIns = startCheckIns({
-        adoptCaptureScope: (scope) => {
-          if (heldScope !== undefined && canonicalJson(heldScope) === canonicalJson(scope)) {
-            return false;
-          }
-          // Held in memory first, so a failed write still captures with it.
-          heldScope = scope;
-          try {
-            writeCaptureScope(paths.captureScope, scope, platform);
-          } catch (error) {
-            warn(
-              `The Agent could not keep its capture scope in ${paths.captureScope}, so it uses it until it stops: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-          return true;
-        },
+        adoptCaptureScope: scope.adopt,
         capture: async (stop) =>
-          captureNode({ host, name: pairing.node, scope: heldScope, signal: stop }),
+          captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop }),
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,
         facts: reportFacts(instance, host),

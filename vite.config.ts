@@ -223,6 +223,7 @@ export default defineConfig({
           'apps/agent/src/actions/pair-round-trip.test.ts',
           'apps/agent/src/report/capture.test.ts',
           'apps/agent/src/report/report-round-trip.test.ts',
+          'apps/agent/src/report/capture-scope-round-trip.test.ts',
           'apps/agent/src/runs/run-round-trip.test.ts',
           'apps/agent/src/service.test.ts',
         ],

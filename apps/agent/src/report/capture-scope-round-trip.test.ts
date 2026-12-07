@@ -1,0 +1,204 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { nodeIdentitySchema, newInstanceIdentity } from '@handspike/api/identity.js';
+import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
+import { openDatabase } from '@handspike/hub/src/database/open.js';
+import { reportRecorder } from '@handspike/hub/src/database/reports.js';
+import { lastReports, nodeStateStore } from '@handspike/hub/src/database/stores.js';
+import { captureScopeSource } from '@handspike/hub/src/fleet-capture-scope.js';
+import { hubApp } from '@handspike/hub/src/http/app.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import type { Host } from '@loomcli/core';
+import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { z } from 'zod';
+
+import { holdCaptureScope, readCaptureScope } from '../state/capture-scope.js';
+import { prepareStateFolder } from '../state/folder.js';
+import { moveAsideForConflict, openLocalLog } from '../state/log.js';
+import { captureNode } from './capture.js';
+import { startCheckIns } from './check-in.js';
+import type { CheckInLoop, Timers } from './check-in.js';
+import { sendReport } from './hub-client.js';
+
+// The capture scope between the Hub and the Agent, in one process over HTTP on the loopback
+// (ADR-0043): the Hub names the scope its Fleet configuration checkout declares, the Agent
+// captures with it and checks in again at once when it changes, and the Hub keeps the Node's
+// home folder and platform.
+
+const version = '0.5.2';
+const node = nodeIdentitySchema.parse('node-a');
+const uid = process.getuid?.() ?? 0;
+const platform = 'linux';
+
+let scratch = '';
+let home = '';
+let checkout = '';
+
+function write(root: string, path: string, text: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+}
+
+beforeEach(() => {
+  scratch = makeScratchDirectory('agent-scope-round-trip');
+  home = join(scratch, 'home');
+  checkout = join(scratch, 'checkout');
+  write(home, '.zshrc', 'export A=1\n');
+  write(home, '.gitconfig', '[user]\n');
+  write(checkout, 'fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\n');
+  write(checkout, 'layers/base/files/.zshrc', 'export A=1\n');
+});
+
+type Scenario = {
+  readonly loop: CheckInLoop;
+  readonly database: ReturnType<typeof openDatabase>;
+  readonly captures: () => number;
+  readonly checkIn: () => Promise<void>;
+  readonly statePath: string;
+  readonly stop: () => Promise<void>;
+};
+
+// A Hub that names the capture scope of `checkout` unless `withCheckout` says it has none, and an
+// Agent paired to it, started and idle after its first check-in.
+async function start(
+  { withCheckout = true, state = 'state' } = {},
+  hubSays: { scope: boolean } = { scope: true },
+): Promise<Scenario> {
+  const database = openDatabase(join(scratch, 'hub.db'));
+  const { agentCredential } = nodeCredentials(database).pair(node, new Date().toISOString());
+  const source = captureScopeSource({ checkout, warn: () => {} });
+  const app = hubApp({
+    authenticate: authenticateWith(nodeCredentials(database)),
+    ...(withCheckout
+      ? { captureScopeFor: async (name) => (hubSays.scope ? source(name) : undefined) }
+      : {}),
+    readiness: () => undefined,
+    recordReport: reportRecorder(database, () => new Date().toISOString()),
+    version,
+  });
+  const server = Bun.serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
+  const paths = prepareStateFolder(join(scratch, state), uid, platform, () => {});
+  const host = { cwd: home, env: {}, home, platform } as Partial<Host> as Host;
+  const scope = holdCaptureScope({ path: paths.captureScope, platform, warn: () => {} });
+  const check: { run?: () => void } = {};
+  const timers: Timers = {
+    set: (ms, run) => {
+      if (ms >= 900_000) {
+        check.run = run;
+      }
+      return () => {};
+    },
+  };
+  const controller = new AbortController();
+  let captures = 0;
+  const loop = startCheckIns({
+    adoptCaptureScope: scope.adopt,
+    capture: async (signal) => {
+      captures += 1;
+      return captureNode({ host, name: node, scope: scope.current(), signal });
+    },
+    clock: () => new Date(),
+    completedAttempts: () => [],
+    facts: {
+      formulas: [],
+      instance: newInstanceIdentity(),
+      node: { home, platform },
+      versions: { agent: version },
+    },
+    intervalSeconds: 900,
+    log: openLocalLog({ now: new Date().toISOString(), paths, platform }),
+    moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),
+    random: () => 0.5,
+    send: async (report, signal) =>
+      sendReport({
+        credential: agentCredential,
+        fetch: async (url, init) => fetch(url, init),
+        hubOrigin: `http://127.0.0.1:${server.port}`,
+        report,
+        signal,
+        version,
+      }),
+    signal: controller.signal,
+    timers,
+    warn: () => {},
+  });
+  await loop.idle();
+  return {
+    captures: () => captures,
+    checkIn: async () => {
+      check.run?.();
+      await loop.idle();
+    },
+    database,
+    loop,
+    statePath: paths.captureScope,
+    stop: async () => {
+      controller.abort();
+      await loop.idle();
+      loop.log().close();
+      await server.stop(true);
+      database.close();
+    },
+  };
+}
+
+const filesStateSchema = z.object({
+  data: z.object({ files: z.array(z.object({ path: z.string() })) }),
+});
+
+// The paths the Hub's Node state lists for the `files` provider.
+function filesHeld(database: Scenario['database']): string[] | undefined {
+  const parsed = filesStateSchema.safeParse(nodeStateStore(database).get(node)?.state.files);
+  return parsed.success ? parsed.data.data.files.map((file) => file.path) : undefined;
+}
+
+let running: Scenario | undefined;
+
+afterEach(async () => {
+  await running?.stop();
+  running = undefined;
+});
+
+test('the Hub names the declared scope, the Agent captures with it at once, and the Hub holds the Node facts', async () => {
+  running = await start();
+  // The first check-in learns the scope, and the Agent checks in again without waiting.
+  expect(running.captures()).toBe(2);
+  expect(filesHeld(running.database)).toEqual(['~/.zshrc']);
+  expect(readCaptureScope(running.statePath).scope).toEqual({
+    files: ['~/.zshrc'],
+    workspaceRoot: '~/workspaces',
+  });
+  expect(lastReports(running.database).get(node)).toMatchObject({ home, platform });
+});
+
+test('a changed checkout reaches the Agent, which checks in again at once', async () => {
+  running = await start();
+  write(checkout, 'layers/base/files/.gitconfig', '[user]\n');
+  write(checkout, 'layers/base/workspaces.yaml', 'root: ~/work\n');
+  const before = running.captures();
+  await running.checkIn();
+  // The check-in learns the new scope from its report, then captures once more.
+  expect(running.captures()).toBe(before + 2);
+  expect(filesHeld(running.database)).toEqual(['~/.gitconfig', '~/.zshrc']);
+  expect(readCaptureScope(running.statePath).scope?.workspaceRoot).toBe('~/work');
+});
+
+test('a Hub with no checkout names no scope, and the Agent captures as before', async () => {
+  running = await start({ withCheckout: false });
+  expect(running.captures()).toBe(1);
+  expect(filesHeld(running.database)).toEqual([]);
+  expect(readCaptureScope(running.statePath)).toEqual({});
+});
+
+test('an Agent that holds a scope keeps it when an answer names none', async () => {
+  const hubSays = { scope: true };
+  running = await start({}, hubSays);
+  expect(filesHeld(running.database)).toEqual(['~/.zshrc']);
+  hubSays.scope = false;
+  const before = running.captures();
+  await running.checkIn();
+  expect(running.captures()).toBe(before + 1);
+  expect(filesHeld(running.database)).toEqual(['~/.zshrc']);
+  expect(readCaptureScope(running.statePath).scope?.files).toEqual(['~/.zshrc']);
+});
