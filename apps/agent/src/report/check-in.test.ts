@@ -804,8 +804,33 @@ test('an answer naming a scope the Agent does not hold has the Agent capture and
   expect(hub.reports.at(-1)?.after?.sequence).toBe(3);
 });
 
-test('an answer that names no scope, or the scope held, asks for no check-in', async () => {
-  const { captures, loop: running } = start({ adoptCaptureScope: () => false });
+test('an answer that names the scope held asks for no check-in', async () => {
+  const adopted: CaptureScope[] = [];
+  const { captures, loop: running } = start({
+    adoptCaptureScope: (scope) => {
+      adopted.push(scope);
+      return false;
+    },
+    wrap: (send) => async (report) => {
+      const outcome = await send(report);
+      return outcome.kind === 'recorded' ? { ...outcome, captureScope: named } : outcome;
+    },
+  });
   await running.idle();
+  expect(adopted.length).toBeGreaterThan(0);
+  expect(adopted.every((scope) => scope === named)).toBe(true);
+  expect(captures()).toBe(1);
+});
+
+test('an answer that names no scope asks for no check-in', async () => {
+  const adopted: CaptureScope[] = [];
+  const { captures, loop: running } = start({
+    adoptCaptureScope: (scope) => {
+      adopted.push(scope);
+      return true;
+    },
+  });
+  await running.idle();
+  expect(adopted).toEqual([]);
   expect(captures()).toBe(1);
 });

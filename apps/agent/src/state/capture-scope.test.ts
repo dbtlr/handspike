@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -28,6 +28,18 @@ test('a scope written reads back, in a file only its owner reads', () => {
 
 test('a missing file is a scope never given, without a warning', () => {
   expect(readCaptureScope(path)).toEqual({});
+});
+
+test('a capture scope file that is a link or not a regular file is never given, with a warning', () => {
+  const real = join(folder, 'real.json');
+  writeCaptureScope(real, scope, platform);
+  symlinkSync(real, path);
+  expect(readCaptureScope(path).scope).toBeUndefined();
+  expect(readCaptureScope(path).warning).toContain(path);
+  const asFolder = join(folder, 'folder-scope.json');
+  mkdirSync(asFolder);
+  expect(readCaptureScope(asFolder).scope).toBeUndefined();
+  expect(readCaptureScope(asFolder).warning).toContain('not a file');
 });
 
 test('a file that is not JSON or not a scope is never given, with a warning', () => {

@@ -247,13 +247,21 @@ test('a recorded answer names the capture scope the Hub has for the Node, and a 
   expect(asked).toEqual([nodeA]);
 });
 
-test('a Hub whose scope source fails or names none still records the report, naming no scope', async () => {
+test('a Hub whose scope source fails still records the report, naming no scope', async () => {
   scopeFor = async () => {
     throw new Error('the checkout is gone');
   };
   const failed = await sendReport(JSON.stringify(reportBody()));
   expect(failed.status).toBe(200);
   expect(await failed.json()).not.toHaveProperty('captureScope');
+  expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
+});
+
+test('a Hub whose scope source names none still records the report, naming no scope', async () => {
+  scopeFor = async () => undefined;
+  const none = await sendReport(JSON.stringify(reportBody()));
+  expect(none.status).toBe(200);
+  expect(await none.json()).not.toHaveProperty('captureScope');
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
 });
 
