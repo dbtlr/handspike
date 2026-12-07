@@ -206,16 +206,23 @@ export const heldFormulaSchema = z.strictObject({
 });
 
 /** The longest path a report or an answer carries, in characters. */
-export const maxPathLength = 4096;
+export const maxPathLength = 1024;
 
-/** The most declared files a capture scope names. */
-export const maxCaptureScopeFiles = 4096;
+/**
+ * The most declared files a capture scope names. With `maxPathLength` it bounds the capture scope
+ * to about 1 MiB of an answer. The Hub names no capture scope for a Node whose own passes these
+ * bounds, so an answer the Hub sends always parses.
+ */
+export const maxCaptureScopeFiles = 1024;
 
 /** What the Agent finds out about its own Node, named in every report (ADR-0043). */
 export const nodeFactsSchema = z.strictObject({
   /** The home folder of the account the Agent runs in, as an absolute path. */
   home: z.string().startsWith('/').min(2).max(maxPathLength),
-  /** The platform as the Agent's runtime names it, such as `darwin` or `linux`. */
+  /**
+   * The platform as the Agent's runtime names it, such as `darwin` or `linux`. It is not the build
+   * target an update call names (ADR-0041).
+   */
   platform: z.string().min(1).max(64),
 });
 

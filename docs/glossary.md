@@ -118,7 +118,7 @@ _Avoid_: Foreign, unknown
 A difference between a Node's observed state and its desired state.
 
 **Capture scope**:
-What the Fleet configuration has an Agent look at when it captures its Node: the workspace root, and the paths of the files the configuration owns. The Hub names it in its answer to each report. It is not a Scope, which is a level of the configuration.
+What the Fleet configuration has an Agent look at when it captures its Node: the workspace root, and the paths of the files the configuration owns. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
 
 **Silent**:
 Said of a Node whose Agent has not reported for three of its check-in intervals. Whether the Hub can reach the Node is a separate question.
