@@ -278,9 +278,21 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
   let followed: FollowResult | { readonly kind: 'stopped'; readonly record?: RunRecord };
   // The record last read, which a stop within a read gives as the following's last.
   let last: RunRecord | undefined;
+  // Thrown in place of a read's failure when the stop cut the read, or the wait to read it again,
+  // short, so only that ends the following as stopped, and any other failure still surfaces.
+  const stoppedWithinRead = Symbol('stopped within a read');
   try {
     followed = await followRun(
-      { get: async (run) => (last = await readRun(client, run, signal)) },
+      {
+        get: async (run) => {
+          try {
+            last = await readRun(client, run, signal);
+            return last;
+          } catch (error) {
+            throw signal.aborted ? stoppedWithinRead : error;
+          }
+        },
+      },
       answer.run,
       {
         changed: async (operation) => out.info(describeOperationChange(operation, descriptions)),
@@ -289,7 +301,7 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
       },
     );
   } catch (error) {
-    if (!signal.aborted) {
+    if (error !== stoppedWithinRead) {
       if (!(error instanceof HubRequestError)) {
         throw error;
       }
