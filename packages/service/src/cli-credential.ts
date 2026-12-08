@@ -5,7 +5,7 @@ import { credentialSchema, hubOriginSchema } from '@handspike/api/credential.js'
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { z } from 'zod';
 
-import { defaultStateFolder } from './state-folder.js';
+import { NoStateFolderError, usable } from './state-folder.js';
 
 // The CLI's credential file of ADR-0042 and ADR-0046: `credential.json` in `.local/state/handspike`
 // under the managed account's home. The Agent's `pair` command writes it, mode 0600, from the pairing bundle, and the CLI
@@ -33,7 +33,11 @@ export type CliCredentialFile = z.infer<typeof cliCredentialFileSchema>;
 export function defaultCliCredentialPath(
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  return join(defaultStateFolder({ HOME: env.HOME }, { folder: 'handspike' }), 'credential.json');
+  const { HOME: home } = env;
+  if (!usable(home)) {
+    throw new NoStateFolderError(undefined, true);
+  }
+  return join(home, '.local', 'state', 'handspike', 'credential.json');
 }
 
 /**

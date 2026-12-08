@@ -3,22 +3,23 @@ import { isAbsolute, join } from 'node:path';
 import { EX_CONFIG, FatalError } from '@loomcli/core';
 
 /**
- * Neither `XDG_STATE_HOME` nor `HOME` names a folder to keep a program's state in. The message
- * names `option`, when there is one, the command-line option that names the state's place instead,
- * such as `--state`.
+ * Neither `XDG_STATE_HOME` nor `HOME` names a folder to keep a program's state in, or, for a place
+ * that only `HOME` names (`homeOnly`), `HOME` does not. The message names `option`, when there is
+ * one, the command-line option that names the state's place instead, such as `--state`.
  */
 export class NoStateFolderError extends FatalError {
   static override readonly code = 'no-state-folder';
   static override readonly exitCode = EX_CONFIG;
 
-  constructor(option: string | undefined) {
+  constructor(option: string | undefined, homeOnly = false) {
     const instead =
       option === undefined
         ? ''
         : `, or ${option.startsWith('-') ? `pass ${option}` : `set ${option} to the state folder`}`;
-    super(
-      `No folder to keep state in: XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them${instead}.`,
-    );
+    const unset = homeOnly
+      ? 'HOME is unset or not an absolute path. Set it'
+      : 'XDG_STATE_HOME and HOME are both unset or not absolute paths. Set one of them';
+    super(`No folder to keep state in: ${unset}${instead}.`);
     this.name = 'NoStateFolderError';
   }
 }
@@ -32,7 +33,8 @@ export const agentStateFolder = 'handspike-agent/state';
  */
 export const agentStateUnderHome = `.local/state/${agentStateFolder}`;
 
-const usable = (value: string | undefined): value is string =>
+/** Whether a state variable's `value` names a folder: it is set, not empty, and an absolute path. */
+export const usable = (value: string | undefined): value is string =>
   value !== undefined && value !== '' && isAbsolute(value);
 
 /**

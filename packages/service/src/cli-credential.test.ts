@@ -36,6 +36,14 @@ test('the file is credential.json in .local/state/handspike under the home, what
   );
 });
 
+test('without a usable HOME, the failure names HOME alone, since XDG_STATE_HOME cannot help', () => {
+  for (const env of [{}, { HOME: 'home', XDG_STATE_HOME: '/state' }]) {
+    expect(() => defaultCliCredentialPath(env)).toThrow(
+      'No folder to keep state in: HOME is unset or not an absolute path. Set it.',
+    );
+  }
+});
+
 test('a file reads as its fields, ignoring a field it does not know', () => {
   writeFileSync(path, JSON.stringify({ ...file, later: { a: 1 } }));
   expect(readCliCredentialFile(path)).toEqual(file);
