@@ -38,4 +38,4 @@ Grants decide what a Node may ask. They do not decide when a person must confirm
 
 ## Changelog
 
-- 2026-12-08: Until scopes exist, a Node's grants are a list in its file under `fleet/hosts`, and `apply` is the only grant. A missing grant is answered 403 naming it ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
+- 2026-12-08: Until scopes exist, a Node's grants are a list in its file under `fleet/hosts`, and `apply` is the only grant. A missing grant is answered 403 naming it. A request that changes nothing and answers only about the Node that sent it, such as its plan, its runs, or its state, needs no grant, so a new kind of request needs a grant name only when it changes something ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).

@@ -4,7 +4,7 @@ title: "ADR-0001 - A fleet has one Hub and an Agent on every Node"
 description: "Each fleet has exactly one Hub service. Every Node has a stable identity and runs an Agent service. The Hub pushes work to the Agent's API, and the Agent reports to the Hub's API and checks in on a schedule."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-07
+modified: 2026-12-08
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 
@@ -67,3 +67,4 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 - 2026-12-07: The Agent also receives its Node's capture scope, in the Hub's answers to its reports, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
 - 2026-12-07: Planning and applying to a Node are commands of the Hub's own command line, `node plan` and `node apply`, until a request carries them ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 - 2026-12-07: The report that ends a run pushes nothing; what the run left is pushed at a report at least half a check-in interval later, from [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md).
+- 2026-12-08: The CLI's `plan` and `apply` are requests to the Hub ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)). `node plan` and `node apply` stay beside them, for an operator on the Hub's machine, who can apply to any paired Node.

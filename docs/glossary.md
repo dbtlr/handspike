@@ -94,7 +94,7 @@ One proposed change to the Fleet configuration, isolated from every other change
 _Avoid_: Change set, session
 
 **Plan**:
-The statement of what a proposed change would do on every Node, shown before the change is released.
+The statement of what a change would do: on every Node for a proposed change, shown before it is released, or on one Node for an apply, shown before the Hub pushes it.
 _Avoid_: Diff, preview, dry run
 
 **Release**:
