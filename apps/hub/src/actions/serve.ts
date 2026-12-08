@@ -121,10 +121,10 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
  * database. Without it the Hub names none and finishes no apply. It serves the CLI's requests
  * (ADR-0046) over the same database, checkout, push locks, and pusher; without a checkout it
- * answers plan and apply that it has no Fleet configuration. Stopping
- * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, before it
- * closes the database, and closes every open connection at once, so a request that never finishes arriving cannot hold the
- * Hub past its shutdown budget.
+ * answers plan and apply that it has no Fleet configuration. Stopping takes no new connection and
+ * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, letting open
+ * connections finish meanwhile and for 50 ms more, then closes the rest and the database, so a
+ * request that never finishes arriving cannot hold the Hub past its shutdown budget.
  */
 export const serveHub: ActionHandler<typeof serveCommand> = async ({
   host,
