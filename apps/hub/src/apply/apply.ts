@@ -124,7 +124,7 @@ function behindDetail(refusal: ApplyRefusal): string {
       return `The Agent reports version ${refusal.agentVersion ?? 'none'}, not the Hub's.`;
     }
     case 'agent-refused': {
-      return `The Agent refused run ${refusal.run} with ${refusal.refusal}.`;
+      return `Run ${refusal.run} was not accepted: ${refusal.refusal}.`;
     }
     case 'no-answer': {
       return `The push of run ${refusal.run} got no answer.`;
@@ -258,7 +258,7 @@ export function describeApplyRefusal(
       return `The state of ${node} changed since the plan was made; apply again to plan from its new state.`;
     }
     case 'agent-refused': {
-      return `The Agent of ${node} refused run ${refusal.run} with ${refusal.refusal}; none of it ran. ${node} is behind.`;
+      return `The Agent of ${node} did not accept run ${refusal.run}: ${refusal.refusal}; none of it ran. ${node} is behind.`;
     }
     case 'no-answer': {
       return refusal.outcome === 'withdrawn'

@@ -113,7 +113,7 @@ const behind = () => {
 
 test('node apply --yes prints the plan, pushes, follows each operation, and clears the Node', async () => {
   const { code, mock } = await apply(nodeACheckout({ '.zshrc': 'export A=1\n' }), '--yes');
-  expect(mock.stderr.text).toContain('Would send 1 operation');
+  expect(mock.stderr.text).toContain('Operations to send (1)');
   expect(mock.stderr.text).toContain('✓ completed');
   expect(code).toBe(0);
   expect(pushes).toBe(1);

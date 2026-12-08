@@ -2,12 +2,7 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
-import {
-  describeHoldReason,
-  describePlanRefusal,
-  nothingLeftToDo,
-  planNode,
-} from '../apply/plan.js';
+import { describeHoldReason, describePlanRefusal, planNode } from '../apply/plan.js';
 import type { NodePlan, PlanRefusal, PlannedOperation } from '../apply/plan.js';
 import type { nodePlanCommand } from '../commands/node-plan.js';
 import { behindStore } from '../database/behind.js';
@@ -71,28 +66,32 @@ export function planView(plan: NodePlan): PlanView {
 const row = (each: NodePlan['changes'][number]): string =>
   `  ${each.action} ${each.provider} ${each.item}: ${each.detail}`;
 
-/** The plan as lines for a person: the changes, what cannot be applied, what would be sent, what is held. */
+/**
+ * The plan as lines for a person: the changes that have an operation, the items it reports and
+ * does not apply, such as an unmanaged item, the operations to send, and what is held. Both
+ * `node plan` and `node apply` print it, so it says what the plan holds, not what will happen.
+ */
 export function describePlan(plan: NodePlan): string[] {
-  if (nothingLeftToDo(plan) && plan.changes.length === 0) {
-    return [`${plan.node} matches its configuration; there is nothing to do.`];
-  }
-  const lines = [
-    `${plan.node}: ${String(plan.changes.length)} change(s).`,
-    ...plan.changes.map(row),
-  ];
+  const notApplied = new Set(plan.cannotApply.map(row));
+  const applied = plan.changes.map(row).filter((line) => !notApplied.has(line));
+  const lines =
+    applied.length === 0
+      ? [`${plan.node} matches its configuration; there is nothing to do.`]
+      : [`${plan.node}: ${String(applied.length)} change(s) to apply.`, ...applied];
   if (plan.cannotApply.length > 0) {
-    lines.push('The Hub cannot apply:', ...plan.cannotApply.map(row));
+    lines.push(
+      `Reported, not applied (${String(plan.cannotApply.length)}):`,
+      ...plan.cannotApply.map(row),
+    );
   }
   if (plan.run.length > 0) {
     lines.push(
-      `Would send ${String(plan.run.length)} operation(s):`,
+      `Operations to send (${String(plan.run.length)}):`,
       ...plan.run.map(
         ({ description, operation }) =>
           `  ${description}${operation.attended ? ' (attended)' : ''}`,
       ),
     );
-  } else if (plan.held.length === 0) {
-    lines.push('There is nothing to do: no operation is needed.');
   }
   if (plan.held.length > 0) {
     lines.push(

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newLogIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
@@ -10,6 +10,7 @@ import { at, nodeACheckout, nodeReporter } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { describePlan } from './node-plan.js';
 
 let database = '';
 const nodeA = nodeIdentitySchema.parse('node-a');
@@ -32,7 +33,7 @@ test('node plan prints each change and the operations it would send, and changes
   const { code, mock } = await run(['node', 'plan', 'node-a', '--fleet', checkout]);
   expect(code).toBe(0);
   expect(mock.stderr.text).toContain('~/.zshrc');
-  expect(mock.stderr.text).toContain('Would send 1 operation');
+  expect(mock.stderr.text).toContain('Operations to send (1)');
   const opened = openDatabase(database);
   try {
     expect(opened.query('SELECT count(*) AS n FROM run').get()).toEqual({ n: 0 });
@@ -126,4 +127,25 @@ test('node plan leaves a behind record as it was', async () => {
   } finally {
     after.close();
   }
+});
+
+test('a plan whose only changes have no operation reads as nothing to do, and lists them apart', () => {
+  const unmanaged = {
+    action: 'unmanaged' as const,
+    detail: 'not declared',
+    item: '~/.profile',
+    provider: 'shell',
+  };
+  const lines = describePlan({
+    basis: { log: newLogIdentity(), sequence: 1 },
+    cannotApply: [unmanaged],
+    changes: [unmanaged],
+    held: [],
+    node: nodeA,
+    plannedAt: at(0),
+    run: [],
+  });
+  expect(lines[0]).toBe('node-a matches its configuration; there is nothing to do.');
+  expect(lines).toContain('Reported, not applied (1):');
+  expect(lines.join('\n')).not.toContain('change(s)');
 });
