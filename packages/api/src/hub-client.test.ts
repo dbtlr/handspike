@@ -108,6 +108,7 @@ test.each([
   [403, { code: 'not_granted', grant: 'apply' }, { grant: 'apply', kind: 'not-granted' }],
   [404, { code: 'not_found' }, { kind: 'not-found' }],
   [503, { code: 'no_fleet_configuration' }, { kind: 'no-fleet-configuration' }],
+  [503, { code: 'stopping' }, { kind: 'stopping' }],
   [503, { code: 'other' }, { kind: 'unexpected', status: 503 }],
   [500, { code: 'whatever' }, { kind: 'unexpected', status: 500 }],
   [302, {}, { kind: 'unexpected', status: 302 }],

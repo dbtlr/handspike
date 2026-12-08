@@ -9,6 +9,7 @@ import {
   planAnswerSchema,
   runRecordSchema,
   stateAnswerSchema,
+  stoppingSchema,
 } from './requests.js';
 import { formatParty, versionHeader, versionUnsupportedSchema } from './version.js';
 import type { VersionUnsupported } from './version.js';
@@ -35,6 +36,8 @@ export type HubRequestProblem =
   | { readonly kind: 'version-unsupported'; readonly answer: VersionUnsupported }
   /** HTTP 503: the Hub has no Fleet configuration checkout it can read. */
   | { readonly kind: 'no-fleet-configuration' }
+  /** HTTP 503: the Hub is stopping, so it took on nothing. */
+  | { readonly kind: 'stopping' }
   /** Any other status, or a body its schema does not read. */
   | { readonly kind: 'unexpected'; readonly status: number };
 
@@ -145,6 +148,9 @@ export function hubClient({
           : fail({ kind: 'unexpected', status });
       }
       case 503: {
+        if (stoppingSchema.safeParse(read).success) {
+          return fail({ kind: 'stopping' });
+        }
         return noFleetConfigurationSchema.safeParse(read).success
           ? fail({ kind: 'no-fleet-configuration' })
           : fail({ kind: 'unexpected', status });

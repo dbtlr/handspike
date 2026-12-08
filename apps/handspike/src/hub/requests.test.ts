@@ -13,6 +13,7 @@ import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
+import type { ServedRequests } from '@handspike/hub/src/requests/requests.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
@@ -44,9 +45,11 @@ let pushes: string[] = [];
 // What the stand-in Agent's reports say after it accepts a push: `none` leaves the run working.
 let reports: 'complete' | 'none' = 'complete';
 // Runs before the Hub serves the next apply request, as a change that lands between plan and apply.
-let beforeApply: (() => void) | undefined;
+let beforeApply: (() => void | Promise<void>) | undefined;
 // How many of the next run reads the Hub fails with HTTP 500, as a Hub that fails for a while.
 let failedRunReads = 0;
+// The requests the Hub last served.
+let served: ServedRequests;
 
 // node-a's file under fleet/hosts, with `grants`, and the text of the file it owns, `~/.zshrc`.
 const writeFleet = (grants: readonly string[], zshrc = 'export A=1\n'): void => {
@@ -88,30 +91,33 @@ const serve = (forCheckout: string | undefined): Server<undefined> => {
     pusher: runPusher({ database, now, version: Package.version }),
     warn: () => undefined,
   });
+  served = requests;
+  const app = hubApp({
+    authenticate: authenticateWith(nodeCredentials(database)),
+    readiness: () => undefined,
+    recordReport: () => {
+      throw new Error('The stand-in Agent reports straight into the database.');
+    },
+    requests: {
+      ...requests,
+      apply: async (node: NodeIdentity, body: string) => {
+        const before = beforeApply;
+        beforeApply = undefined;
+        await before?.();
+        return requests.apply(node, body);
+      },
+      run: (node: NodeIdentity, run: string) => {
+        if (failedRunReads > 0) {
+          failedRunReads -= 1;
+          return Response.json({ code: 'internal' }, { status: 500 });
+        }
+        return requests.run(node, run);
+      },
+    },
+    version: Package.version,
+  });
   return Bun.serve({
-    fetch: hubApp({
-      authenticate: authenticateWith(nodeCredentials(database)),
-      readiness: () => undefined,
-      recordReport: () => {
-        throw new Error('The stand-in Agent reports straight into the database.');
-      },
-      requests: {
-        ...requests,
-        apply: async (node: NodeIdentity, body: string) => {
-          beforeApply?.();
-          beforeApply = undefined;
-          return requests.apply(node, body);
-        },
-        run: (node: NodeIdentity, run: string) => {
-          if (failedRunReads > 0) {
-            failedRunReads -= 1;
-            return Response.json({ code: 'internal' }, { status: 500 });
-          }
-          return requests.run(node, run);
-        },
-      },
-      version: Package.version,
-    }).fetch,
+    fetch: app.fetch,
     hostname: '127.0.0.1',
     port: 0,
   });
@@ -288,6 +294,16 @@ test('stopping apply while it follows stops only the following: the run goes on'
     `Stopped following run ${pushes[0] ?? ''}; it goes on on node-a.`,
   );
   expect(runStore(database).inProgress(nodeA)?.run).toBe(pushes[0]);
+});
+
+test('an apply the Hub takes while it stops pushes nothing, and says to try again', async () => {
+  writeFleet(['apply']);
+  beforeApply = async () => served.stop();
+  const { code, mock } = await cli(['apply', '--yes']);
+  expect(code).toBe(EX_UNAVAILABLE);
+  expect(mock.stderr.text).toContain('is stopping, so it took on nothing. Try again');
+  expect(pushes).toEqual([]);
+  expect(runStore(database).list(nodeA)).toEqual([]);
 });
 
 test('a run read the Hub fails is read again, and the run is followed to its end', async () => {

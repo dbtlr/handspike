@@ -45,6 +45,11 @@ export const notGrantedSchema = z.object({ code: z.literal('not_granted'), grant
 /** The Hub has no Fleet configuration checkout it can read, so it makes no plan. HTTP 503. */
 export const noFleetConfigurationSchema = z.object({ code: z.literal('no_fleet_configuration') });
 
+/** The Hub is stopping, so it took on nothing: try again once it serves again. HTTP 503. */
+export const stoppingSchema = z.object({ code: z.literal('stopping') });
+
+export type Stopping = z.infer<typeof stoppingSchema>;
+
 /** A run of another Node, or one the Hub does not hold, or a path the caller cannot reach. HTTP 404. */
 export const notFoundSchema = z.object({ code: z.literal('not_found') });
 

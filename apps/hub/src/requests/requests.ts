@@ -4,7 +4,13 @@ import { runIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { readBody } from '@handspike/api/read-body.js';
 import { applyRequestSchema, planRequestSchema, stateRunsLimit } from '@handspike/api/requests.js';
-import type { ApplyAnswer, PlanAnswer, RunRecord, StateAnswer } from '@handspike/api/requests.js';
+import type {
+  ApplyAnswer,
+  PlanAnswer,
+  RunRecord,
+  StateAnswer,
+  Stopping,
+} from '@handspike/api/requests.js';
 import { isRepo, loadFleet } from '@handspike/engine/fleet/repo.js';
 import type { GrantName } from '@handspike/engine/fleet/schema.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
@@ -56,7 +62,8 @@ export type RequestHandlers = {
 export type ServedRequests = RequestHandlers & {
   /**
    * Waits for each apply in flight to end, for at most the finisher's stop bound, so a push that
-   * ends in time records its outcome before the database closes.
+   * ends in time records its outcome before the database closes. An apply that reaches the push
+   * after this is called pushes nothing and answers 503 `stopping`.
    */
   readonly stop: () => Promise<void>;
 };
@@ -69,6 +76,8 @@ export const notDeclaredDetail = 'no file under fleet/hosts declares it.';
 
 const noFleetConfiguration = () =>
   Response.json({ code: 'no_fleet_configuration' }, { status: 503 });
+
+const stopping = () => Response.json({ code: 'stopping' } satisfies Stopping, { status: 503 });
 
 const notGranted = (grant: GrantName) =>
   Response.json({ code: 'not_granted', grant }, { status: 403 });
@@ -112,11 +121,14 @@ async function readGrants(
  * Node's state moves before the push; either answers the plan as it is now. The push is the
  * Hub's: it is never given a signal of the request, so a caller that goes away does not stop it.
  * The run read answers 404 for a run of another Node, and for one the Hub does not hold. `stop`
- * waits for the applies in flight, as the finisher's `stop` does.
+ * waits for the applies in flight, as the finisher's `stop` does, and an apply that reaches the
+ * push after it pushes nothing and answers 503 `stopping`.
  */
 export function requestHandlers(settings: RequestSettings): ServedRequests {
   const { checkout, database, now, pushLocks, pusher } = settings;
   const inFlight = new Set<Promise<Response>>();
+  // Set by `stop`: an apply pushes nothing after it, since the database may close under the push.
+  let stopped = false;
   const behindOf = (node: NodeIdentity) => behindStore(database).get(node) ?? null;
 
   // Plans for `node`, which the caller has checked the Hub can plan for.
@@ -137,6 +149,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
   };
 
   const apply = async (node: NodeIdentity, text: string): Promise<Response> => {
+    if (stopped) {
+      return stopping();
+    }
     const grants = await readGrants(checkout, settings.warn);
     if (checkout === undefined || grants === undefined) {
       return noFleetConfiguration();
@@ -166,6 +181,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
         behind: behindOf(node),
         outcome: 'plan-changed',
       } satisfies ApplyAnswer);
+    }
+    if (stopped) {
+      return stopping();
     }
     const context: ApplyContext = {
       checkout,
@@ -299,6 +317,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     },
 
     stop: async () => {
+      stopped = true;
       // An apply that does not end in time is left: it fails against the closed database, and the
       // Hub holds its pending run as unanswered when it next starts.
       await within(Promise.allSettled(inFlight), defaultStopBoundMs);

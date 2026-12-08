@@ -455,3 +455,25 @@ test('stop waits for an apply in flight only for its bound', async () => {
       .map((each) => each.outcome),
   ).toEqual(['pending']);
 });
+
+test('an apply that reaches the push after stop pushes nothing, records nothing, and answers 503 stopping', async () => {
+  const handlers = handlersFor(checkoutWith(['apply']));
+  // The apply is still reading the checkout when the Hub starts to stop.
+  const applying = handlers.apply(nodeA, '{}');
+  await handlers.stop();
+  const response = await applying;
+  expect(response.status).toBe(503);
+  expect(await response.text()).toBe('{"code":"stopping"}');
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+});
+
+test('an apply handed in after stop pushes nothing and answers 503 stopping', async () => {
+  const handlers = handlersFor(checkoutWith(['apply']));
+  await handlers.stop();
+  const response = await handlers.apply(nodeA, '{}');
+  expect(response.status).toBe(503);
+  expect(await response.text()).toBe('{"code":"stopping"}');
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+});

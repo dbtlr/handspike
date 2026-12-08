@@ -51,7 +51,7 @@ export class NotPairedError extends FatalError {
   }
 }
 
-/** The Hub could not be reached, or failed to answer: HTTP 500 or above. */
+/** The Hub could not be reached, failed to answer (HTTP 500 or above), or is stopping. */
 export class HubUnreachableError extends FatalError {
   static override readonly code = 'hub-unreachable';
   static override readonly exitCode = EX_UNAVAILABLE;
@@ -155,6 +155,11 @@ export function requestFailure(error: HubRequestError): FatalError {
     case 'no-fleet-configuration': {
       return new NoFleetConfigurationError(
         `${hub} makes no plan: it serves without a Fleet configuration, or cannot read the one it serves with. Serve the Hub with --fleet, or, when it has one, fix the checkout as the Hub's log says.`,
+      );
+    }
+    case 'stopping': {
+      return new HubUnreachableError(
+        `${hub} is stopping, so it took on nothing. Try again once it serves again.`,
       );
     }
     case 'not-found': {
