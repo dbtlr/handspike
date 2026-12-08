@@ -45,6 +45,8 @@ let pushes: string[] = [];
 let reports: 'complete' | 'none' = 'complete';
 // Runs before the Hub serves the next apply request, as a change that lands between plan and apply.
 let beforeApply: (() => void) | undefined;
+// How many of the next run reads the Hub fails with HTTP 500, as a Hub that fails for a while.
+let failedRunReads = 0;
 
 // node-a's file under fleet/hosts, with `grants`, and the text of the file it owns, `~/.zshrc`.
 const writeFleet = (grants: readonly string[], zshrc = 'export A=1\n'): void => {
@@ -100,6 +102,13 @@ const serve = (forCheckout: string | undefined): Server<undefined> => {
           beforeApply = undefined;
           return requests.apply(node, body);
         },
+        run: (node: NodeIdentity, run: string) => {
+          if (failedRunReads > 0) {
+            failedRunReads -= 1;
+            return Response.json({ code: 'internal' }, { status: 500 });
+          }
+          return requests.run(node, run);
+        },
       },
       version: Package.version,
     }).fetch,
@@ -116,6 +125,7 @@ beforeEach(() => {
   pushes = [];
   reports = 'complete';
   beforeApply = undefined;
+  failedRunReads = 0;
   agent = Bun.serve({
     fetch: async (request) => {
       const { run } = (await request.json()) as { run: string };
@@ -278,6 +288,29 @@ test('stopping apply while it follows stops only the following: the run goes on'
     `Stopped following run ${pushes[0] ?? ''}; it goes on on node-a.`,
   );
   expect(runStore(database).inProgress(nodeA)?.run).toBe(pushes[0]);
+});
+
+test('a run read the Hub fails is read again, and the run is followed to its end', async () => {
+  writeFleet(['apply']);
+  failedRunReads = 2;
+  const { code, mock } = await cli(['apply', '--yes']);
+  expect(mock.stderr.text).toContain('ended: 1 completed, 0 failed, 0 skipped.');
+  expect(code).toBe(0);
+  expect(failedRunReads).toBe(0);
+});
+
+test('when the run cannot be read, apply names the pushed run, which goes on on the Node', async () => {
+  writeFleet(['apply']);
+  reports = 'none';
+  failedRunReads = 100;
+  const { code, mock } = await cli(['apply', '--yes']);
+  const run = pushes[0] ?? '';
+  expect(code).toBe(EX_UNAVAILABLE);
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({ outcome: 'pushed', run });
+  expect(mock.stderr.text).toContain('failed to answer (HTTP 500)');
+  expect(mock.stderr.text).toContain(`Run ${run} was pushed and goes on on node-a`);
+  expect(mock.stderr.text).toContain(`handspike state --run ${run}`);
+  expect(mock.stderr.text).not.toContain("Bring this CLI to the Hub's version");
 });
 
 test('invoked by name, apply without yes answers the plan and pushes nothing, and with yes answers the pushed run at once', async () => {

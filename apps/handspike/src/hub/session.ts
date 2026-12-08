@@ -51,7 +51,7 @@ export class NotPairedError extends FatalError {
   }
 }
 
-/** The Hub could not be reached, or gave an answer the CLI cannot read. */
+/** The Hub could not be reached, or failed to answer: HTTP 500 or above. */
 export class HubUnreachableError extends FatalError {
   static override readonly code = 'hub-unreachable';
   static override readonly exitCode = EX_UNAVAILABLE;
@@ -128,6 +128,11 @@ export function requestFailure(error: HubRequestError): FatalError {
       );
     }
     case 'unexpected': {
+      if (problem.status >= 500) {
+        return new HubUnreachableError(
+          `${hub} failed to answer (HTTP ${String(problem.status)}). Check the Hub's log, and try again.`,
+        );
+      }
       return new HubAnswerError(
         `${hub} gave an answer this CLI cannot read (HTTP ${String(problem.status)}). Bring this CLI to the Hub's version.`,
       );
