@@ -4,7 +4,7 @@ title: "ADR-0015 - Grants set what a Node may ask"
 description: "A grant is a named ability declared at a scope. It decides which requests a Node may send. A request acts only on the Node that sent it, except under the grant to manage the Fleet configuration."
 status: proposed
 created: 2026-11-25
-modified: 2026-11-25
+modified: 2026-12-08
 ---
 # ADR-0015 - Grants set what a Node may ask
 
@@ -35,3 +35,7 @@ Grants decide what a Node may ask. They do not decide when a person must confirm
 - A new kind of request needs a grant name before any Node can send it.
 - An extension that adds a request also names the grant that allows it ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)).
 - The Hub checks every request against the grants of the Node that sent it.
+
+## Changelog
+
+- 2026-12-08: Until scopes exist, a Node's grants are a list in its file under `fleet/hosts`, and `apply` is the only grant. A missing grant is answered 403 naming it ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
