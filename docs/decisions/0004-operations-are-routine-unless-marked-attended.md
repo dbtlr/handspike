@@ -16,7 +16,7 @@ A release approves a plan, and Nodes then apply it without anyone watching ([ADR
 
 Approving a release covers everything in its plan. Operations are **routine** by default: they apply in any run, including one the Hub pushes on its own when a Node that is behind reports ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 
-An operation kind can be marked **attended**. An attended operation runs only in a run that someone started, whether the Agent or the Hub carries it out: the run the Hub pushes at once when an operator applies. It never runs in one the Hub pushes on its own after a Node's report, to finish a change that is owed. Until then it is not carried out, the operations that depend on it wait with it, and the Node stays behind for them ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
+An operation kind can be marked **attended**. An attended operation runs only in a run that someone started and follows, whether the Agent or the Hub carries it out: the run the Hub pushes at once when an operator applies, for example, or the run that makes a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). It never runs in one the Hub pushes on its own after a Node's report, to finish a change that is owed. Until then it is not carried out, the operations that depend on it wait with it, and the Node stays behind for them ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 
 Attended is for lock-out risk: changes to access, firewall, the tailnet, SSH, and privilege. A declaration can also mark a service or a whole Node attended. An operation that needs more privilege than its Node's Agent has is attended too ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 
@@ -27,4 +27,4 @@ Attended is for lock-out risk: changes to access, firewall, the tailnet, SSH, an
 
 ## Changelog
 
-- 2026-12-07: A run someone started is the run pushed at once when an operator applies; a run the Hub pushes on its own after a report carries no attended operation, from [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md).
+- 2026-12-07: A run someone started is one an operator starts and follows, such as the run pushed at once when an operator applies; a run the Hub pushes on its own after a report carries no attended operation, from [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md).

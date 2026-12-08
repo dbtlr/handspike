@@ -156,7 +156,7 @@ An Agent's message to the Hub carrying its state-shift log: what it observed, th
 The Hub sending an Agent the operations of a run that the Agent carries out.
 
 **Pull**:
-An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind.
+An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind, unless the check-in's report ends a run.
 _Avoid_: Sync, poll
 
 **Status call**:
@@ -194,7 +194,7 @@ An operation whose failure stops the rest of its run.
 An operation that may run with nobody watching, in any run.
 
 **Attended operation**:
-An operation that runs only in a run someone started.
+An operation that runs only in a run someone started and follows, such as the run pushed at once when an operator applies, or the run that makes a machine a Node.
 _Avoid_: Manual, privileged
 
 ## Workspaces
