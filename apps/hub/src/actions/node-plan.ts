@@ -72,8 +72,17 @@ const row = (each: NodePlan['changes'][number]): string =>
  * `node plan` and `node apply` print it, so it says what the plan holds, not what will happen.
  */
 export function describePlan(plan: NodePlan): string[] {
-  const notApplied = new Set(plan.cannotApply.map(row));
-  const applied = plan.changes.map(row).filter((line) => !notApplied.has(line));
+  // Each row the plan cannot apply is also one of its changes: take each out once, so a change
+  // with an operation that reads the same as one without stays among those to apply.
+  const notApplied = plan.cannotApply.map(row);
+  const applied = plan.changes.map(row).filter((line) => {
+    const found = notApplied.indexOf(line);
+    if (found === -1) {
+      return true;
+    }
+    notApplied.splice(found, 1);
+    return false;
+  });
   const lines =
     applied.length === 0
       ? [`${plan.node} matches its configuration; there is nothing to do.`]

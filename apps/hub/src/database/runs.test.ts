@@ -668,3 +668,34 @@ test('the latest run end of a Node is its own, though another Node’s run ended
   expect(runs.lastEnded(nodeA)).toMatchObject({ endedAt: t(5), run: own });
   expect(runs.lastEnded(nodeB)).toMatchObject({ endedAt: t(9), run: other });
 });
+
+test('the latest run end of a Node is its own, though a run the Hub carried out on another Node ended later', () => {
+  const hubRuns = hubRunStore(database);
+  const carriedOut = (node: NodeIdentity, endedAt: string) => {
+    const run = newRunIdentity();
+    hubRuns.record(
+      node,
+      run,
+      [
+        {
+          account: 'root',
+          attended: false,
+          barrier: false,
+          formula: 'adoption.user',
+          formulaVersion: 1,
+          login: 'bootstrap',
+          operation: 'one',
+          requires: [],
+        },
+      ],
+      t(0),
+    );
+    hubRuns.working(run, 'one', t(1));
+    hubRuns.decided(run, 'one', 'completed', 'done', t(2));
+    hubRuns.end(run, endedAt);
+    return run;
+  };
+  const own = carriedOut(nodeA, t(5));
+  carriedOut(nodeB, t(9));
+  expect(runs.lastEnded(nodeA)).toMatchObject({ endedAt: t(5), run: own });
+});
