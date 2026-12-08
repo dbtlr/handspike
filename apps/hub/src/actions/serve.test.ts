@@ -442,46 +442,49 @@ test('serve with --fleet pushes to a Node that is behind when its report arrives
     hostname: '127.0.0.1',
     port: 0,
   });
-  const operator = openDatabase(database);
-  let agentCredential = '';
   try {
-    agentCredential = nodeCredentials(operator).pair(
-      nodeA,
-      new Date().toISOString(),
-      `http://127.0.0.1:${agent.port}`,
-    ).agentCredential;
-    behindStore(operator).mark(
-      nodeA,
-      'unreached',
-      'The Agent did not answer.',
-      undefined,
-      '2020-01-01T00:00:00.000Z',
-    );
-  } finally {
-    operator.close();
-  }
-  const mock = mockProcess({
-    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
-    env: {},
-  });
-  const running = hub.run({ process: mock });
-  try {
-    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
-    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
-      body: JSON.stringify(sent),
-      headers: {
-        Authorization: authorizationHeader(agentCredential),
-        'Content-Type': 'application/json',
-        [versionHeader]: `agent/${Package.version}`,
-      },
-      method: 'POST',
+    const operator = openDatabase(database);
+    let agentCredential = '';
+    try {
+      agentCredential = nodeCredentials(operator).pair(
+        nodeA,
+        new Date().toISOString(),
+        `http://127.0.0.1:${agent.port}`,
+      ).agentCredential;
+      behindStore(operator).mark(
+        nodeA,
+        'unreached',
+        'The Agent did not answer.',
+        undefined,
+        '2020-01-01T00:00:00.000Z',
+      );
+    } finally {
+      operator.close();
+    }
+    const mock = mockProcess({
+      argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
+      env: {},
     });
-    expect(response.status).toBe(200);
-    await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
+    const running = hub.run({ process: mock });
+    try {
+      await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+      const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+      const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
+        body: JSON.stringify(sent),
+        headers: {
+          Authorization: authorizationHeader(agentCredential),
+          'Content-Type': 'application/json',
+          [versionHeader]: `agent/${Package.version}`,
+        },
+        method: 'POST',
+      });
+      expect(response.status).toBe(200);
+      await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
+    } finally {
+      mock.signals.raise('SIGTERM');
+      await running;
+    }
   } finally {
-    mock.signals.raise('SIGTERM');
-    await running;
     await agent.stop(true);
   }
 });
