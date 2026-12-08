@@ -295,7 +295,7 @@ test('a CLI with no credential file is not paired, and says the Hub pairs this N
   const { code, mock } = await cli(['plan'], { env: { HOME: join(folder, 'elsewhere') } });
   expect(code).toBe(EX_CONFIG);
   expect(mock.stderr.text).toContain('not paired');
-  expect(mock.stderr.text).toContain('The Hub pairs this Node');
+  expect(mock.stderr.text).toContain('The Hub pairs this Node with handspike-hub node adopt');
 });
 
 test('a Hub without a Fleet configuration answers that it makes no plan, and still answers state', async () => {

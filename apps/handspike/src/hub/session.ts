@@ -45,7 +45,7 @@ export class NotPairedError extends FatalError {
 
   constructor(path: string) {
     super(
-      `This Node's CLI is not paired: ${escapeControlCharacters(path)} is missing or holds no valid credential. The Hub pairs this Node, with handspike-hub node pair on the Hub's machine.`,
+      `This Node's CLI is not paired: ${escapeControlCharacters(path)} is missing or holds no valid credential. The Hub pairs this Node with handspike-hub node adopt, or by piping the bundle of handspike-hub node pair into the Agent's pair on this Node.`,
     );
     this.name = 'NotPairedError';
   }
@@ -134,7 +134,7 @@ export function requestFailure(error: HubRequestError): FatalError {
     }
     case 'unauthenticated': {
       return new HubRefusedError(
-        `${hub} does not accept this Node's CLI credential: the Hub revoked it, or paired this Node again. The Hub pairs this Node, with handspike-hub node pair.`,
+        `${hub} does not accept this Node's CLI credential: the Hub revoked it, or paired this Node again. The Hub pairs this Node with handspike-hub node adopt, or by piping the bundle of handspike-hub node pair into the Agent's pair on this Node.`,
       );
     }
     case 'version-unsupported': {
