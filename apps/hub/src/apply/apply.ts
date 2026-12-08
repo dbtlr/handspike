@@ -17,6 +17,8 @@ export type ApplyContext = PlanContext & {
   readonly pusher: RunPusher;
   /** The folder of the Nodes' push locks. */
   readonly pushLocks: string;
+  /** The push's `admit` check: when it answers false, the apply pushes and records nothing. */
+  readonly admit?: () => boolean;
 };
 
 /** Why the apply pushed nothing, or why what it pushed did not get to run. */
@@ -46,7 +48,9 @@ export type ApplyResult =
   | { readonly kind: 'all-held'; readonly held: readonly HeldOperation[] }
   | { readonly kind: 'pushed'; readonly run: RunIdentity; readonly held: readonly HeldOperation[] }
   /** `behind` says whether the Node is marked behind after the apply. */
-  | { readonly kind: 'not-pushed'; readonly refusal: ApplyRefusal; readonly behind: boolean };
+  | { readonly kind: 'not-pushed'; readonly refusal: ApplyRefusal; readonly behind: boolean }
+  /** The context's `admit` check said no just before the push, which recorded nothing. */
+  | { readonly kind: 'not-admitted' };
 
 /**
  * Settles the runs of `node` under its push lock, which the caller holds, and gives the run that
@@ -175,11 +179,15 @@ export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<Appl
     node,
     plan.run.map(({ operation }) => operation),
     {
+      ...(c.admit === undefined ? {} : { admit: c.admit }),
       onRecording: (run) => {
         behind.mark(node, 'applying', `Run ${run} is being pushed.`, run, c.now());
       },
     },
   );
+  if (result.kind === 'not-admitted') {
+    return result;
+  }
   if (result.kind === 'not-pushed') {
     return refusedPush(c, node, result.reason);
   }

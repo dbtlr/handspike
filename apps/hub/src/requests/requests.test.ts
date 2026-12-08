@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { authorizationHeader } from '@handspike/api/credential.js';
 import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
-import { applyPath, hubRunPath, planPath, statePath } from '@handspike/api/paths.js';
+import { applyPath, hubRunPath, planPath, statePath, withdrawPath } from '@handspike/api/paths.js';
 import {
   applyAnswerSchema,
   planAnswerSchema,
@@ -41,6 +41,9 @@ let others: IssuedCredentials;
 let pushes = 0;
 // Holds the stand-in Agent's answer to each push until it resolves, when set.
 let agentAnswers: Promise<void> | undefined;
+let withdrawals = 0;
+// Holds the stand-in Agent's answer to each withdrawal until it resolves, when set.
+let withdrawalAnswers: Promise<void> | undefined;
 let warnings: string[] = [];
 let reporter: ReturnType<typeof nodeReporter>;
 
@@ -53,6 +56,8 @@ beforeEach(() => {
   reporter.report({ version });
   pushes = 0;
   agentAnswers = undefined;
+  withdrawals = 0;
+  withdrawalAnswers = undefined;
   warnings = [];
 });
 
@@ -72,6 +77,16 @@ const pusherFor = () =>
   runPusher({
     database,
     fetch: async (url, init) => {
+      if (new URL(url).pathname === withdrawPath) {
+        withdrawals += 1;
+        await withdrawalAnswers;
+        const { run } = (await new Request(url, init).json()) as { run: string };
+        return Response.json({
+          entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
+          outcome: 'withdrawn',
+          run,
+        });
+      }
       pushes += 1;
       await agentAnswers;
       const { run } = (await new Request(url, init).json()) as { run: string };
@@ -478,6 +493,44 @@ test('an apply that reaches the push after stop pushes nothing, records nothing,
   expect(await response.text()).toBe('{"code":"stopping"}');
   expect(pushes).toBe(0);
   expect(runStore(database).list(nodeA)).toEqual([]);
+});
+
+test('an apply that waits on a withdrawal when stop is called pushes nothing, records no run, and answers 503 stopping', async () => {
+  const stale = newRunIdentity();
+  runStore(database).recordPending(
+    nodeA,
+    stale,
+    reporter.log,
+    [
+      {
+        attended: false,
+        barrier: false,
+        formula: 'files.file',
+        formulaVersion: 2,
+        id: 'files.file:old',
+        inputs: { path: 'old' },
+        requires: [],
+      },
+    ],
+    at(1),
+  );
+  const agent = Promise.withResolvers<void>();
+  withdrawalAnswers = agent.promise;
+  const handlers = handlersFor(checkoutWith(['apply']));
+  const applying = handlers.apply(nodeA, '{}');
+  await expect.poll(() => withdrawals).toBe(1);
+  const stopping = handlers.stop();
+  agent.resolve();
+  await stopping;
+  const response = await applying;
+  expect(response.status).toBe(503);
+  expect(await response.text()).toBe('{"code":"stopping"}');
+  expect(pushes).toBe(0);
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => [each.run, each.outcome]),
+  ).toEqual([[stale, 'withdrawn']]);
 });
 
 test('an apply handed in after stop pushes nothing and answers 503 stopping', async () => {

@@ -33,6 +33,8 @@ export type PushRefusal =
 /** What a push came to. */
 export type PushResult =
   | { readonly kind: 'not-pushed'; readonly reason: PushRefusal }
+  /** The caller's `admit` check said no just before the push: nothing was recorded or called. */
+  | { readonly kind: 'not-admitted' }
   | {
       readonly kind: 'pushed';
       readonly run: RunIdentity;
@@ -62,6 +64,12 @@ export type PushOptions = {
    * (ADR-0031). Never called when nothing is pushed.
    */
   readonly onRecording?: (run: RunIdentity) => void;
+  /**
+   * Asked once the push is found ready, just before `onRecording`: when it answers false, the Hub
+   * records nothing and calls nothing, since the caller can no longer see the push through, as a
+   * Hub that started to stop cannot.
+   */
+  readonly admit?: () => boolean;
 };
 
 export type RunPusher = {
@@ -239,6 +247,9 @@ export function runPusher({
         return { kind: 'not-pushed', reason: ready };
       }
       const { push } = ready;
+      if (options.admit?.() === false) {
+        return { kind: 'not-admitted' };
+      }
       options.onRecording?.(push.run);
       runs.recordPending(node, push.run, push.log, push.operations, now());
       const outcome = await pushToAgent(target, push);

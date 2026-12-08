@@ -196,6 +196,8 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       return stopping();
     }
     const context: ApplyContext = {
+      // Asked again just before the push: `stop` may come while the Hub withdraws an unanswered run.
+      admit: () => !stopped,
       checkout,
       database,
       now,
@@ -222,6 +224,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       );
     }
     switch (result.kind) {
+      case 'not-admitted': {
+        return stopping();
+      }
       case 'nothing-to-do': {
         return Response.json({
           ...shown,
