@@ -1,114 +1,254 @@
-import { capture, captureContext } from '@handspike/engine/capture/run.js';
-import { backupDirFor } from '@handspike/engine/executor/backup.js';
-import { localExecutor } from '@handspike/engine/executor/local.js';
-import { loadFleet, locateRepo } from '@handspike/engine/fleet/repo.js';
-import { targetHost } from '@handspike/engine/fleet/target.js';
-import { describeOperation, runOperations } from '@handspike/engine/formula/run.js';
-import { builtInFormulas } from '@handspike/engine/formulas/index.js';
-import { compose } from '@handspike/engine/layers/compose.js';
-import { captureScope } from '@handspike/engine/layers/root.js';
-import { plan } from '@handspike/engine/plan/index.js';
-import { planRun } from '@handspike/engine/plan/run.js';
-import { providers } from '@handspike/engine/providers/index.js';
-import { writeCapture } from '@handspike/engine/state/store.js';
+import {
+  describeNotPushed,
+  describeOperationChange,
+  describePlan,
+  describePlanRefusal,
+  describeRunEnding,
+} from '@handspike/api/describe.js';
+import { followRun } from '@handspike/api/follow.js';
+import type {
+  ApplyAnswer,
+  ApplyRefusal,
+  BehindRecord,
+  PlanAnswer,
+  PlanRefusal,
+  PlanView,
+  RunRecord,
+} from '@handspike/api/requests.js';
+import { EX_DATAERR, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
-import { table } from '@loomcli/plugins/table';
 import { confirm } from '@loomcli/prompts';
 
-import Package from '../../package.json' with { type: 'json' };
 import type { applyCommand } from '../commands/apply.js';
-import type { PlanRow } from '../commands/plan.js';
+import { PlanRefusedError } from './plan.js';
 
-const planTable = table<PlanRow>({
-  columns: [
-    { key: 'provider', header: 'PROVIDER' },
-    { key: 'action', header: 'ACTION' },
-    { key: 'item', header: 'ITEM' },
-    { key: 'detail', header: 'DETAIL' },
-  ],
-});
+// `handspike apply`: asks the Hub for this Node's plan, shows it, asks, and has the Hub push the
+// plan it showed, then follows the run by reading it (ADR-0046). It mirrors the Hub's own
+// `node apply`, through the Hub's requests.
 
-export const applyHost: ActionHandler<typeof applyCommand> = async (context) => {
-  const { host, options, out, signal } = context;
-  const fleet = await loadFleet(locateRepo(options.repo, host.cwd));
-  const target = await targetHost(fleet, options.host, host.home);
-  if (!target.local) {
-    return out.fatal(
-      `${target.host.name} is not this Node. Handspike applies only on the Node it runs on for now; run handspike apply on ${target.host.name}.`,
-    );
+/** How often `apply` reads the run it follows, in milliseconds. */
+const followPollMs = 1000;
+
+/** What `apply` writes to stdout. */
+export type ApplyResult = {
+  readonly node: string;
+  readonly outcome:
+    | 'refused'
+    | 'planned'
+    | 'declined'
+    | 'plan-changed'
+    | 'nothing-to-do'
+    | 'held'
+    | 'not-pushed'
+    | 'pushed'
+    | 'ended'
+    | 'stopped';
+  readonly behind: BehindRecord | null;
+  /** The plan last shown, without any operation's inputs. */
+  readonly plan?: PlanView;
+  /** The digest of `plan`, which `--digest` takes. */
+  readonly digest?: string;
+  readonly planRefusal?: PlanRefusal;
+  readonly refusal?: ApplyRefusal;
+  /** The identity of the run the Hub pushed. */
+  readonly run?: string;
+  /** The run's record when the command followed it, without any operation's inputs. */
+  readonly record?: RunRecord;
+};
+
+/**
+ * The plan's held operations were not sent, so the Node is behind: either every operation was held
+ * and nothing was pushed, or the run that was pushed completed without them.
+ */
+export class ApplyHeldError extends FatalError {
+  static override readonly code = 'apply-held';
+  static override readonly exitCode = EX_TEMPFAIL;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApplyHeldError';
   }
-  // A fresh context per capture, so the capture after apply does not reuse reads from before it.
-  const composed = await compose(fleet.repo, target.host);
-  const fresh = () => captureContext(host, target.host, signal, captureScope(composed));
-  const recapture = async () => {
-    const outcomes = await capture(providers, fresh());
-    await writeCapture(
-      fleet.repo,
-      {
-        host: target.host.name,
-        capturedAt: new Date().toISOString(),
-        handspikeVersion: Package.version,
-      },
-      outcomes,
-    );
-    return new Map(outcomes.map((o) => [o.provider, o]));
-  };
+}
 
-  const changes = await plan(composed, await recapture(), options.only, host.home);
-  const applicable = changes.filter((c) => c.op !== undefined);
-  const later = changes.filter((c) => c.op === undefined && c.action !== 'unmanaged');
-  if (later.length > 0) {
+/** The Hub pushed nothing: the Agent could not be reached, or a run already holds the Node. */
+export class ApplyNotPushedError extends FatalError {
+  static override readonly code = 'apply-not-pushed';
+  static override readonly exitCode = EX_TEMPFAIL;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApplyNotPushedError';
+  }
+}
+
+/** The run ended with an operation that failed or was skipped, or was lost. */
+export class RunNotCompletedError extends FatalError {
+  static override readonly code = 'run-not-completed';
+  static override readonly exitCode = EX_DATAERR;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'RunNotCompletedError';
+  }
+}
+
+/** The plan changed between the plan the command showed, or the digest it was given, and the apply. */
+export class PlanChangedError extends FatalError {
+  static override readonly code = 'plan-changed';
+  static override readonly exitCode = EX_TEMPFAIL;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PlanChangedError';
+  }
+}
+
+type Shown = Extract<PlanAnswer, { outcome: 'planned' }>;
+
+/**
+ * Plans, shows the plan, and, unless `--yes` is given, asks before it has the Hub push it, sending
+ * the digest of the plan it showed, or the one `--digest` names. A plan with nothing to send is
+ * applied without asking, as the Hub's `node apply` does. A plan that changed before the apply is
+ * shown and asked about again at a terminal; with `--yes`, `--digest`, or nobody to ask, it fails
+ * with `PlanChangedError` and nothing pushed. Invoked by name, as an MCP tool call is, it never
+ * asks: without `--yes` it gives the plan and its digest and pushes nothing, and with it, it gives
+ * the run as soon as it is pushed, without following it. Otherwise it follows the run until its
+ * record ends; the run's signal stops only the following.
+ */
+export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) => {
+  const { options, out, provided, signal } = context;
+  const { client, invokedBy } = provided.hub;
+  const byName = invokedBy === 'name';
+
+  const planned = await client.plan();
+  if (planned.outcome === 'refused') {
+    await out.results({
+      behind: planned.behind,
+      node: planned.node,
+      outcome: 'refused',
+      planRefusal: planned.refusal,
+    });
+    throw new PlanRefusedError(describePlanRefusal(planned.refusal, planned.node));
+  }
+  await out.info(describePlan(planned.plan).join('\n'));
+  if (byName && !options.yes) {
+    await out.results({ ...shownOf(planned), outcome: 'planned' });
+    return;
+  }
+
+  let shown: Shown = planned;
+  let answer: ApplyAnswer;
+  for (;;) {
+    const node = shown.node;
+    if (shown.plan.run.length > 0 && !options.yes) {
+      const go = await confirm(context, {
+        default: false,
+        message: `Push ${String(shown.plan.run.length)} operation(s) to ${node}?`,
+        option: 'yes',
+      });
+      if (!go) {
+        await out.info('Nothing was pushed.');
+        await out.results({ ...shownOf(shown), outcome: 'declined' });
+        return;
+      }
+    }
+    // The request's signal is not given: an operator who stops waiting does not stop the push.
+    answer = await client.apply(options.digest ?? shown.digest);
+    if (answer.outcome !== 'plan-changed') {
+      break;
+    }
     await out.info(
-      `${later.length} planned changes cannot be applied yet: ${later.map((c) => c.item).join(', ')}.`,
+      [
+        `The plan for ${node} changed since it was shown; nothing was pushed. The plan now:`,
+        ...describePlan(answer.plan),
+      ].join('\n'),
     );
-  }
-  if (applicable.length === 0) {
-    await out.info(`${target.host.name} has nothing to apply.`);
-    return out.results([]);
+    if (options.yes || options.digest !== undefined || byName || !context.interactive) {
+      await out.results({ ...shownOf(answer), outcome: 'plan-changed' });
+      throw new PlanChangedError(
+        `The plan for ${node} changed between the plan and the apply, so the Hub pushed nothing. Check the plan now, and apply it with its digest, ${answer.digest}.`,
+      );
+    }
+    shown = { ...answer, outcome: 'planned' };
   }
 
-  await out.render(
-    applicable.map(({ file: _f, op: _o, ...row }) => row),
-    planTable,
+  const node = answer.node;
+  if (answer.outcome === 'refused') {
+    await out.results({
+      behind: answer.behind,
+      node,
+      outcome: 'refused',
+      planRefusal: answer.refusal,
+    });
+    throw new PlanRefusedError(describePlanRefusal(answer.refusal, node));
+  }
+  const result = shownOf(answer);
+  switch (answer.outcome) {
+    case 'nothing-to-do': {
+      await out.info(
+        answer.behind === null
+          ? `${node} matches its configuration; nothing pushed.`
+          : `${node} matches its configuration; nothing pushed. It stays behind: a run or a newer record holds it.`,
+      );
+      await out.results({ ...result, outcome: 'nothing-to-do' });
+      return;
+    }
+    case 'held': {
+      await out.info(
+        `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
+      );
+      await out.results({ ...result, outcome: 'held' });
+      throw new ApplyHeldError(`Every operation for ${node} is held back; none was sent.`);
+    }
+    case 'not-pushed': {
+      await out.results({ ...result, outcome: 'not-pushed', refusal: answer.refusal });
+      throw new ApplyNotPushedError(describeNotPushed(answer.refusal, node, answer.behind));
+    }
+    case 'pushed': {
+      break;
+    }
+    default: {
+      return answer satisfies never;
+    }
+  }
+
+  await out.info(`Pushed run ${answer.run} to ${node}.`);
+  if (byName) {
+    await out.results({ ...result, outcome: 'pushed', run: answer.run });
+    return;
+  }
+  const descriptions = new Map(
+    answer.plan.run.map(({ description, operation }) => [operation.id, description]),
   );
-  const ops = planRun(applicable, options.only);
-  await out.info(
-    `This runs, in order:\n${ops.map((op, i) => `${i + 1}. ${describeOperation(builtInFormulas, op)}`).join('\n')}`,
-  );
-  const go = await confirm(context, {
-    message: `Apply ${ops.length} operations to ${target.host.name}?`,
-    default: false,
-    option: 'yes',
+  const followed = await followRun({ get: async (run) => client.run(run) }, answer.run, {
+    changed: async (operation) => out.info(describeOperationChange(operation, descriptions)),
+    pollMs: followPollMs,
+    signal,
   });
-  if (!go) {
-    await out.info('Nothing was changed.');
-    return out.results([]);
+  await out.results({
+    ...result,
+    outcome: followed.kind,
+    record: followed.record,
+    run: answer.run,
+  });
+  if (followed.kind === 'stopped') {
+    await out.info(`Stopped following run ${answer.run}; it goes on on ${node}.`);
+    return;
   }
-
-  const results = await runOperations(
-    {
-      executor: localExecutor(host, signal),
-      formulas: builtInFormulas,
-      backupDir: backupDirFor(host.home, new Date()),
-      secrets: [],
-      starting: (_id, description) => out.info(`→ ${description}`),
-    },
-    ops,
-  );
-  await out.results(results);
-
-  const after = await plan(composed, await recapture(), options.only, host.home);
-  const remaining = after.filter((c) => c.op !== undefined).length;
-  await out.info(
-    remaining === 0
-      ? `${target.host.name} now matches its layers${options.only.length > 0 ? ` for ${options.only.join(', ')}` : ''}. State recaptured.`
-      : `${remaining} changes still pending; run handspike plan to see them. State recaptured.`,
-  );
-  const failed = results.filter((r) => r.status === 'failed').length;
-  const skipped = results.filter((r) => r.status === 'skipped').length;
-  if (failed > 0) {
-    out.fatal(
-      `${failed} operations failed${skipped > 0 ? `, and ${skipped} that need them were skipped` : ''}; see the table for why. The others completed.`,
-    );
+  const ending = describeRunEnding(followed.record, node, answer.held.length);
+  await out.info(ending.lines.join('\n'));
+  if (ending.failure?.kind === 'not-completed') {
+    throw new RunNotCompletedError(ending.failure.message);
+  }
+  if (ending.failure?.kind === 'held') {
+    throw new ApplyHeldError(ending.failure.message);
   }
 };
+
+// The fields of the result every planned outcome carries.
+const shownOf = ({
+  behind,
+  digest,
+  node,
+  plan,
+}: Pick<Shown, 'behind' | 'digest' | 'node' | 'plan'>) => ({ behind, digest, node, plan });

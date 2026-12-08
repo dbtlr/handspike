@@ -1,34 +1,25 @@
-import type { OperationResult } from '@handspike/engine/formula/formula.js';
-import { providerIds } from '@handspike/engine/providers/index.js';
+import { planDigestSchema } from '@handspike/api/requests.js';
 import { Command } from '@loomcli/core';
-import { table } from '@loomcli/plugins/table';
-import { oneOf } from '@loomcli/validators';
+import { json } from '@loomcli/plugins/format/views';
+import { mcpCommand } from '@loomcli/plugins/mcp/extension';
 
-import { applyHost } from '../actions/apply.js';
+import { applyOnHub } from '../actions/apply.js';
+import type { ApplyResult } from '../actions/apply.js';
+import { hubSession } from '../hub/session.js';
 
 export const applyCommand = new Command('apply', {
-  description: 'Change a host to match its layers. Shows the plan and asks first.',
+  description:
+    "Apply the Hub's plan to this Node: show the plan, ask, have the Hub push it to this Node's Agent, and follow the run until it ends. It needs the apply grant. The Hub pushes only the plan that was shown, or the one --digest names, and answers a plan that changed meanwhile without pushing anything. Stopping the command stops only the following: the run goes on. As an MCP tool, without yes it answers the plan and its digest and pushes nothing, and with yes it answers as soon as the run is pushed, naming it, to follow with state.",
+  extensions: [
+    mcpCommand({ annotations: { destructive: true, idempotent: false, openWorld: true } }),
+  ],
+  uses: [hubSession],
 })
-  .option('host', {
+  .option('yes', { description: 'Push without asking.', short: 'y', type: 'boolean' })
+  .option('digest', {
+    description: 'Push only the plan with this digest, which plan gave.',
     type: 'string',
-    description: 'The host to apply to. Defaults to this machine.',
+    validate: planDigestSchema,
   })
-  .option('only', {
-    type: 'string',
-    multiple: true,
-    validate: oneOf(providerIds),
-    description: 'Apply only this provider. Repeat for several.',
-  })
-  .option('yes', { type: 'boolean', short: 'y', description: 'Apply without asking.' })
-  .rows<OperationResult>({
-    views: {
-      table: table({
-        columns: [
-          { key: 'status', header: 'RESULT' },
-          { key: 'operation', header: 'OPERATION' },
-          { key: 'detail', header: 'DETAIL' },
-        ],
-      }),
-    },
-  })
-  .action(applyHost);
+  .result<ApplyResult>({ views: { json: json() } })
+  .action(applyOnHub);

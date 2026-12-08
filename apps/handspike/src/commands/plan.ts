@@ -1,42 +1,16 @@
-import type { Change } from '@handspike/engine/plan/types.js';
-import { providerIds } from '@handspike/engine/providers/index.js';
+import type { PlanAnswer } from '@handspike/api/requests.js';
 import { Command } from '@loomcli/core';
-import { table } from '@loomcli/plugins/table';
-import { oneOf } from '@loomcli/validators';
+import { json } from '@loomcli/plugins/format/views';
+import { mcpCommand } from '@loomcli/plugins/mcp/extension';
 
-import { planHost } from '../actions/plan.js';
-
-/** A change as plan shows it: without its file's text or its operation, whose inputs can hold a declared secret. */
-export type PlanRow = Omit<Change, 'file' | 'op'>;
+import { planOnHub } from '../actions/plan.js';
+import { hubSession } from '../hub/session.js';
 
 export const planCommand = new Command('plan', {
-  description: 'Show what apply would change on a host. Changes nothing.',
+  description:
+    "Show the Hub's plan for this Node: each change its Fleet configuration makes, what the Hub cannot apply, the operations it would send, and the operations it holds back, with why. It changes nothing and needs no grant. The plan, without any operation's inputs, and its digest, which apply takes to push only this plan, are written to stdout as JSON.",
+  extensions: [mcpCommand({ annotations: { openWorld: true, readOnly: true } })],
+  uses: [hubSession],
 })
-  .option('host', { type: 'string', description: 'The host to plan. Defaults to this machine.' })
-  .option('only', {
-    type: 'string',
-    multiple: true,
-    validate: oneOf(providerIds),
-    description: 'Plan only this provider. Repeat for several.',
-  })
-  .option('from-state', {
-    type: 'boolean',
-    description: 'Plan against the last capture in state/ instead of observing the host now.',
-  })
-  .option('diff', {
-    type: 'boolean',
-    description: 'Also print a diff for every owned file that would change.',
-  })
-  .rows<PlanRow>({
-    views: {
-      table: table({
-        columns: [
-          { key: 'provider', header: 'PROVIDER' },
-          { key: 'action', header: 'ACTION' },
-          { key: 'item', header: 'ITEM' },
-          { key: 'detail', header: 'DETAIL' },
-        ],
-      }),
-    },
-  })
-  .action(planHost);
+  .result<PlanAnswer>({ views: { json: json() } })
+  .action(planOnHub);
