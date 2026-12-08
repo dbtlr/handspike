@@ -23,8 +23,8 @@ export const defaultPlanBoundMs = 30_000;
 /** How long `stop` waits for the work in flight. Loom ends a signalled action after 500 ms. */
 export const defaultStopBoundMs = 200;
 
-// The result of `work`, or `undefined` when `ms` pass first.
-async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+/** The result of `work`, or `undefined` when `ms` pass first. */
+export async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   const timer = Promise.withResolvers<undefined>();
   const handle = setTimeout(() => {
     timer.resolve(undefined);

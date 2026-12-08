@@ -24,6 +24,7 @@ import { runStore } from '../database/runs.js';
 import { hubApp } from '../http/app.js';
 import { runPusher } from '../runs/push.js';
 import { requestHandlers } from './requests.js';
+import type { RequestSettings } from './requests.js';
 
 // The CLI's requests of ADR-0046 through the Hub's HTTP application, over a real database, a
 // Fleet configuration checkout, and a pusher whose Agent accepts every push.
@@ -38,6 +39,8 @@ let folder = '';
 let credentials: IssuedCredentials;
 let others: IssuedCredentials;
 let pushes = 0;
+// Holds the stand-in Agent's answer to each push until it resolves, when set.
+let agentAnswers: Promise<void> | undefined;
 let reporter: ReturnType<typeof nodeReporter>;
 
 beforeEach(() => {
@@ -48,6 +51,7 @@ beforeEach(() => {
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version });
   pushes = 0;
+  agentAnswers = undefined;
 });
 
 afterEach(() => {
@@ -62,36 +66,44 @@ const checkoutWith = (grants: string[], text = 'export A=1\n'): string =>
     'layers/base/files/.zshrc': text,
   });
 
-const appFor = (checkout: string | undefined) =>
+const pusherFor = () =>
+  runPusher({
+    database,
+    fetch: async (url, init) => {
+      pushes += 1;
+      await agentAnswers;
+      const { run } = (await new Request(url, init).json()) as { run: string };
+      return Response.json(
+        {
+          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          outcome: 'accepted',
+          run,
+        },
+        { status: 202 },
+      );
+    },
+    now,
+    version,
+  });
+
+const handlersFor = (checkout: string | undefined, settings: Partial<RequestSettings> = {}) =>
+  requestHandlers({
+    checkout,
+    database,
+    now,
+    pushLocks: join(folder, 'push'),
+    pusher: pusherFor(),
+    ...settings,
+  });
+
+const appFor = (checkout: string | undefined, settings: Partial<RequestSettings> = {}) =>
   hubApp({
     authenticate: authenticateWith(nodeCredentials(database)),
     readiness: () => undefined,
     recordReport: () => {
       throw new Error('No report is sent in these tests.');
     },
-    requests: requestHandlers({
-      checkout,
-      database,
-      now,
-      pushLocks: join(folder, 'push'),
-      pusher: runPusher({
-        database,
-        fetch: async (url, init) => {
-          pushes += 1;
-          const { run } = (await new Request(url, init).json()) as { run: string };
-          return Response.json(
-            {
-              entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
-              outcome: 'accepted',
-              run,
-            },
-            { status: 202 },
-          );
-        },
-        now,
-        version,
-      }),
-    }),
+    requests: handlersFor(checkout, settings),
     version,
   });
 
@@ -343,4 +355,36 @@ test('the checks run in order: version 426, credential 401, then grant 403', asy
   ).toBe(426);
   expect((await send(app, 'POST', applyPath, { credential: 'nope' })).status).toBe(401);
   expect((await send(app, 'POST', applyPath)).status).toBe(403);
+});
+
+test('stop waits for an apply in flight, so its push records its outcome before the database closes', async () => {
+  const agent = Promise.withResolvers<void>();
+  agentAnswers = agent.promise;
+  const handlers = handlersFor(checkoutWith(['apply']));
+  const applying = handlers.apply(nodeA, '{}');
+  await expect.poll(() => pushes).toBe(1);
+  const stopping = handlers.stop();
+  const early = await Promise.race([stopping, Bun.sleep(20).then(() => 'waiting')]);
+  expect(early).toBe('waiting');
+  agent.resolve();
+  await stopping;
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => each.outcome),
+  ).toEqual(['accepted']);
+  expect(applyAnswerSchema.parse(await (await applying).json()).outcome).toBe('pushed');
+});
+
+test('stop waits for an apply in flight only for its bound', async () => {
+  agentAnswers = Promise.withResolvers<void>().promise;
+  const handlers = handlersFor(checkoutWith(['apply']));
+  void handlers.apply(nodeA, '{}');
+  await expect.poll(() => pushes).toBe(1);
+  await handlers.stop();
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => each.outcome),
+  ).toEqual(['pending']);
 });

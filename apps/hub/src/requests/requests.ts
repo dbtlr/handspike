@@ -12,6 +12,7 @@ import type { Formula } from '@handspike/engine/formula/formula.js';
 import { applyPlan } from '../apply/apply.js';
 import type { ApplyContext } from '../apply/apply.js';
 import { planDigest } from '../apply/digest.js';
+import { defaultStopBoundMs, within } from '../apply/finisher.js';
 import { providerOutcomes } from '../apply/observations.js';
 import { planNode, planView } from '../apply/plan.js';
 import { behindStore } from '../database/behind.js';
@@ -49,6 +50,15 @@ export type RequestHandlers = {
   readonly state: (node: NodeIdentity) => Response;
 };
 
+/** The requests, and the wait for the applies in flight that the Hub does before it stops. */
+export type ServedRequests = RequestHandlers & {
+  /**
+   * Waits for each apply in flight to end, for at most the finisher's stop bound, so a push that
+   * ends in time records its outcome before the database closes.
+   */
+  readonly stop: () => Promise<void>;
+};
+
 const noFleetConfiguration = () =>
   Response.json({ code: 'no_fleet_configuration' }, { status: 503 });
 
@@ -84,10 +94,12 @@ async function readGrants(
  * not declare the `apply` grant, and 400 `malformed` to a body it cannot take. Apply plans again,
  * and pushes nothing when the request names a digest the new plan does not have. The push is the
  * Hub's: it is never given a signal of the request, so a caller that goes away does not stop it.
- * The run read answers 404 for a run of another Node, and for one the Hub does not hold.
+ * The run read answers 404 for a run of another Node, and for one the Hub does not hold. `stop`
+ * waits for the applies in flight, as the finisher's `stop` does.
  */
-export function requestHandlers(settings: RequestSettings): RequestHandlers {
+export function requestHandlers(settings: RequestSettings): ServedRequests {
   const { checkout, database, now, pushLocks, pusher } = settings;
+  const inFlight = new Set<Promise<Response>>();
   const behindOf = (node: NodeIdentity) => behindStore(database).get(node) ?? null;
 
   // Plans for `node`, which the caller has checked the Hub can plan for.
@@ -103,89 +115,94 @@ export function requestHandlers(settings: RequestSettings): RequestHandlers {
       'operator',
     );
 
-  return {
-    apply: async (node, text) => {
-      const grants = await readGrants(checkout);
-      if (checkout === undefined || grants === undefined) {
-        return noFleetConfiguration();
-      }
-      if (!grants(node).includes('apply')) {
-        return notGranted('apply');
-      }
-      const body = readBody(
-        text === '' ? '{}' : text,
-        applyRequestSchema,
-        'The request',
-        'the Hub',
-      );
-      if (body.kind === 'malformed') {
-        return malformed(body.detail);
-      }
-      const planned = await planFor(node, checkout);
-      if (planned.kind === 'refused') {
-        return Response.json({
-          behind: behindOf(node),
-          node,
-          outcome: 'refused',
-          refusal: planned.refusal,
-        } satisfies ApplyAnswer);
-      }
-      const { plan } = planned;
-      const digest = planDigest(plan);
-      const shown = { digest, node, plan: planView(plan) };
-      if (body.value.digest !== undefined && body.value.digest !== digest) {
+  const apply = async (node: NodeIdentity, text: string): Promise<Response> => {
+    const grants = await readGrants(checkout);
+    if (checkout === undefined || grants === undefined) {
+      return noFleetConfiguration();
+    }
+    if (!grants(node).includes('apply')) {
+      return notGranted('apply');
+    }
+    const body = readBody(text === '' ? '{}' : text, applyRequestSchema, 'The request', 'the Hub');
+    if (body.kind === 'malformed') {
+      return malformed(body.detail);
+    }
+    const planned = await planFor(node, checkout);
+    if (planned.kind === 'refused') {
+      return Response.json({
+        behind: behindOf(node),
+        node,
+        outcome: 'refused',
+        refusal: planned.refusal,
+      } satisfies ApplyAnswer);
+    }
+    const { plan } = planned;
+    const digest = planDigest(plan);
+    const shown = { digest, node, plan: planView(plan) };
+    if (body.value.digest !== undefined && body.value.digest !== digest) {
+      return Response.json({
+        ...shown,
+        behind: behindOf(node),
+        outcome: 'plan-changed',
+      } satisfies ApplyAnswer);
+    }
+    const context: ApplyContext = {
+      checkout,
+      database,
+      now,
+      pushLocks,
+      pusher,
+      ...(settings.formulas === undefined ? {} : { formulas: settings.formulas }),
+    };
+    const result = await applyPlan(context, plan);
+    const behind = behindOf(node);
+    switch (result.kind) {
+      case 'nothing-to-do': {
         return Response.json({
           ...shown,
-          behind: behindOf(node),
-          outcome: 'plan-changed',
+          behind,
+          outcome: 'nothing-to-do',
         } satisfies ApplyAnswer);
       }
-      const context: ApplyContext = {
-        checkout,
-        database,
-        now,
-        pushLocks,
-        pusher,
-        ...(settings.formulas === undefined ? {} : { formulas: settings.formulas }),
-      };
-      const result = await applyPlan(context, plan);
-      const behind = behindOf(node);
-      switch (result.kind) {
-        case 'nothing-to-do': {
-          return Response.json({
-            ...shown,
-            behind,
-            outcome: 'nothing-to-do',
-          } satisfies ApplyAnswer);
-        }
-        case 'all-held': {
-          return Response.json({
-            ...shown,
-            behind,
-            held: result.held,
-            outcome: 'held',
-          } satisfies ApplyAnswer);
-        }
-        case 'pushed': {
-          return Response.json({
-            ...shown,
-            behind,
-            held: result.held,
-            outcome: 'pushed',
-            run: result.run,
-          } satisfies ApplyAnswer);
-        }
-        case 'not-pushed': {
-          return Response.json({
-            ...shown,
-            behind,
-            outcome: 'not-pushed',
-            refusal: result.refusal,
-          } satisfies ApplyAnswer);
-        }
-        default: {
-          return result satisfies never;
-        }
+      case 'all-held': {
+        return Response.json({
+          ...shown,
+          behind,
+          held: result.held,
+          outcome: 'held',
+        } satisfies ApplyAnswer);
+      }
+      case 'pushed': {
+        return Response.json({
+          ...shown,
+          behind,
+          held: result.held,
+          outcome: 'pushed',
+          run: result.run,
+        } satisfies ApplyAnswer);
+      }
+      case 'not-pushed': {
+        return Response.json({
+          ...shown,
+          behind,
+          outcome: 'not-pushed',
+          refusal: result.refusal,
+        } satisfies ApplyAnswer);
+      }
+      default: {
+        return result satisfies never;
+      }
+    }
+  };
+
+  return {
+    apply: async (node, text) => {
+      const work = apply(node, text);
+      inFlight.add(work);
+      try {
+        return await work;
+      } finally {
+        inFlight.delete(work);
       }
     },
 
@@ -242,6 +259,12 @@ export function requestHandlers(settings: RequestSettings): RequestHandlers {
         providers: providerOutcomes(stored?.state ?? {}),
         runs: runStore(database).latest(node, stateRunsLimit),
       } satisfies StateAnswer);
+    },
+
+    stop: async () => {
+      // An apply that does not end in time is left: it fails against the closed database, and the
+      // Hub holds its pending run as unanswered when it next starts.
+      await within(Promise.allSettled(inFlight), defaultStopBoundMs);
     },
   };
 }

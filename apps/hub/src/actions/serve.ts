@@ -165,11 +165,12 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
               void out.warn(message);
             },
           });
+    const requests = requestHandlers({ checkout, database, now, pushLocks, pusher });
     const app = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
       recordReport: reportRecorder(database, now),
-      requests: requestHandlers({ checkout, database, now, pushLocks, pusher }),
+      requests,
       ...(finisher === undefined
         ? {}
         : {
@@ -196,8 +197,9 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       await untilAborted(signal);
     } finally {
       await server.stop(true);
-      // The finisher's work in flight still writes to the database; `stop` waits for it only so long.
-      await finisher?.stop();
+      // The applies and the finisher's work in flight still write to the database; each `stop` waits
+      // for its own only so long.
+      await Promise.all([requests.stop(), finisher?.stop()]);
     }
   } finally {
     database.close();
