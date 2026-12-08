@@ -156,7 +156,7 @@ An Agent's message to the Hub carrying its state-shift log: what it observed, th
 The Hub sending an Agent the operations of a run that the Agent carries out.
 
 **Pull**:
-An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind, unless the check-in's report ends a run.
+An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind, unless a run of its has just ended.
 _Avoid_: Sync, poll
 
 **Status call**:
