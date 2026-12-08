@@ -1,0 +1,114 @@
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import { EX_DATAERR, FatalError } from '@loomcli/core';
+import type { ActionHandler } from '@loomcli/core';
+
+import {
+  describeHoldReason,
+  describePlanRefusal,
+  nothingLeftToDo,
+  planNode,
+} from '../apply/plan.js';
+import type { NodePlan, PlanRefusal, PlannedOperation } from '../apply/plan.js';
+import type { nodePlanCommand } from '../commands/node-plan.js';
+import { openExistingDatabase } from '../database/open.js';
+import { databasePathFrom, requiredFleetCheckout } from './serve.js';
+
+// `handspike-hub node plan`: the Hub's plan for a Node, printed and given as a structured result.
+// It changes nothing in the database.
+
+/** A plan as `node plan` gives it: its operations carry no inputs, which can hold secret values. */
+export type PlanView = Omit<NodePlan, 'run'> & {
+  readonly run: readonly {
+    readonly operation: Omit<PlannedOperation['operation'], 'inputs'>;
+    readonly description: string;
+  }[];
+};
+
+/** What `node plan` writes to stdout: the plan, or why the Hub made none. */
+export type NodePlanResult =
+  | { readonly node: NodeIdentity; readonly outcome: 'planned'; readonly plan: PlanView }
+  | { readonly node: NodeIdentity; readonly outcome: 'refused'; readonly refusal: PlanRefusal };
+
+/** The Hub made no plan for the Node. */
+export class PlanRefusedError extends FatalError {
+  static override readonly code = 'plan-refused';
+  static override readonly exitCode = EX_DATAERR;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PlanRefusedError';
+  }
+}
+
+/** The plan without the inputs of its operations. */
+export function planView(plan: NodePlan): PlanView {
+  return {
+    ...plan,
+    run: plan.run.map(({ description, operation: { inputs: _inputs, ...operation } }) => ({
+      description,
+      operation,
+    })),
+  };
+}
+
+const row = (each: NodePlan['changes'][number]): string =>
+  `  ${each.action} ${each.provider} ${each.item}: ${each.detail}`;
+
+/** The plan as lines for a person: the changes, what cannot be applied, what would be sent, what is held. */
+export function describePlan(plan: NodePlan): string[] {
+  if (nothingLeftToDo(plan) && plan.changes.length === 0) {
+    return [`${plan.node} matches its configuration; there is nothing to do.`];
+  }
+  const lines = [
+    `${plan.node}: ${String(plan.changes.length)} change(s).`,
+    ...plan.changes.map(row),
+  ];
+  if (plan.cannotApply.length > 0) {
+    lines.push('The Hub cannot apply:', ...plan.cannotApply.map(row));
+  }
+  if (plan.run.length > 0) {
+    lines.push(
+      `Would send ${String(plan.run.length)} operation(s):`,
+      ...plan.run.map(
+        ({ description, operation }) =>
+          `  ${description}${operation.attended ? ' (attended)' : ''}`,
+      ),
+    );
+  } else if (plan.held.length === 0) {
+    lines.push('There is nothing to do: no operation is needed.');
+  }
+  if (plan.held.length > 0) {
+    lines.push(
+      `Held, not sent (${String(plan.held.length)}):`,
+      ...plan.held.map(
+        ({ description, reason }) => `  ${description}: ${describeHoldReason(reason)}`,
+      ),
+    );
+  }
+  return lines;
+}
+
+export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
+  args,
+  host,
+  options,
+  out,
+}) => {
+  const checkout = await requiredFleetCheckout(host, options.fleet);
+  const database = openExistingDatabase(databasePathFrom(host, options.database));
+  try {
+    const outcome = await planNode(
+      { checkout, database, now: () => new Date().toISOString() },
+      args.node,
+      'operator',
+    );
+    if (outcome.kind === 'refused') {
+      await out.results({ node: args.node, outcome: 'refused', refusal: outcome.refusal });
+      throw new PlanRefusedError(describePlanRefusal(outcome.refusal, args.node));
+    }
+    await out.results({ node: args.node, outcome: 'planned', plan: planView(outcome.plan) });
+    await out.info(describePlan(outcome.plan).join('\n'));
+  } finally {
+    database.close();
+  }
+};

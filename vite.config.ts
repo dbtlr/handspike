@@ -145,6 +145,17 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off' },
       },
       {
+        // The Hub's plan and apply write a checkout of the Fleet configuration for their tests, and
+        // take the per-Node push lock, a lock file in a folder only the Hub's account can enter, with
+        // the platform's fs and path modules.
+        files: [
+          'apps/hub/src/apply/**',
+          'apps/hub/src/fleet-node.test.ts',
+          'apps/hub/src/actions/node-plan.test.ts',
+        ],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         // Loom 0.20's `host.spawn` cannot stream a running child's input (Loom seed LM-s110), so
         // this one file starts `ssh` with Bun's own spawn until it can.
         files: ['apps/hub/src/ssh/spawn.ts'],

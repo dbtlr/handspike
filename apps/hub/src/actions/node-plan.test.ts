@@ -1,0 +1,97 @@
+import { join } from 'node:path';
+
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { mockProcess } from '@loomcli/testing';
+import { beforeEach, expect, test } from 'vite-plus/test';
+
+import { hub } from '../application.js';
+import { at, nodeACheckout, nodeReporter } from '../apply/fixture.js';
+import { nodeCredentials } from '../database/credentials.js';
+import { openDatabase } from '../database/open.js';
+
+let database = '';
+const nodeA = nodeIdentitySchema.parse('node-a');
+
+beforeEach(() => {
+  database = join(makeScratchDirectory('hub-node-plan'), 'hub.db');
+  const opened = openDatabase(database);
+  nodeCredentials(opened).pair(nodeA, at(0));
+  nodeReporter(opened, nodeA).report();
+  opened.close();
+});
+
+const run = async (argv: string[], env: Record<string, string> = {}) => {
+  const mock = mockProcess({ argv, env: { HANDSPIKE_HUB_DATABASE: database, ...env } });
+  return { code: await hub.run({ process: mock }), mock };
+};
+
+test('node plan prints each change and the operations it would send, and changes nothing', async () => {
+  const checkout = nodeACheckout({ '.zshrc': 'export A=1\n' });
+  const { code, mock } = await run(['node', 'plan', 'node-a', '--fleet', checkout]);
+  expect(code).toBe(0);
+  expect(mock.stderr.text).toContain('~/.zshrc');
+  expect(mock.stderr.text).toContain('Would send 1 operation');
+  const opened = openDatabase(database);
+  try {
+    expect(opened.query('SELECT count(*) AS n FROM run').get()).toEqual({ n: 0 });
+  } finally {
+    opened.close();
+  }
+});
+
+test('node plan writes the plan as the structured result, without operation inputs', async () => {
+  const checkout = nodeACheckout({ '.zshrc': 'export SECRET_MARKER=1\n' });
+  const { mock } = await run(['node', 'plan', 'node-a', '--fleet', checkout]);
+  const result = JSON.parse(mock.stdout.text);
+  expect(result.outcome).toBe('planned');
+  expect(result.plan.run).toHaveLength(1);
+  expect(mock.stdout.text).not.toContain('SECRET_MARKER');
+  expect(mock.stderr.text).not.toContain('SECRET_MARKER');
+});
+
+test('node plan says when the Node matches its configuration', async () => {
+  const opened = openDatabase(database);
+  nodeReporter(opened, nodeA).report();
+  opened.close();
+  const { code, mock } = await run(['node', 'plan', 'node-a', '--fleet', nodeACheckout()]);
+  expect(code).toBe(0);
+  expect(mock.stderr.text).toContain('nothing to do');
+});
+
+test('node plan names the formula an operation is held on, with its reason', async () => {
+  const opened = openDatabase(database);
+  opened.close();
+  const other = join(makeScratchDirectory('hub-node-plan-held'), 'hub.db');
+  const second = openDatabase(other);
+  nodeCredentials(second).pair(nodeA, at(0));
+  nodeReporter(second, nodeA).report({ formulas: [] });
+  second.close();
+  const { mock } = await run(
+    ['node', 'plan', 'node-a', '--fleet', nodeACheckout({ '.zshrc': 'a\n' })],
+    {
+      HANDSPIKE_HUB_DATABASE: other,
+    },
+  );
+  expect(mock.stderr.text).toContain('files.file');
+  expect(mock.stderr.text).toContain('Held');
+});
+
+test('node plan prints the refusal, and fails', async () => {
+  const { code, mock } = await run(['node', 'plan', 'node-b', '--fleet', nodeACheckout()]);
+  expect(code).not.toBe(0);
+  expect(mock.stderr.text).toContain('node-b');
+});
+
+test('node plan without --fleet fails naming the option', async () => {
+  const { code, mock } = await run(['node', 'plan', 'node-a']);
+  expect(code).not.toBe(0);
+  expect(mock.stderr.text).toContain('--fleet');
+});
+
+test('node plan takes the checkout from HANDSPIKE_HUB_FLEET', async () => {
+  const { code } = await run(['node', 'plan', 'node-a'], {
+    HANDSPIKE_HUB_FLEET: nodeACheckout(),
+  });
+  expect(code).toBe(0);
+});

@@ -2,6 +2,7 @@ import { Command } from '@loomcli/core';
 
 import { nodeAdoptCommand } from './node-adopt.js';
 import { nodePairCommand } from './node-pair.js';
+import { nodePlanCommand } from './node-plan.js';
 import { nodeRevokeCommand } from './node-revoke.js';
 
 /**
@@ -13,4 +14,5 @@ export const nodeCommand = new Command('node', {
 })
   .command(nodeAdoptCommand)
   .command(nodePairCommand)
+  .command(nodePlanCommand)
   .command(nodeRevokeCommand);

@@ -1,9 +1,9 @@
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { captureScopeSchema } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
-import { findHost, loadFleet } from '@handspike/engine/fleet/repo.js';
-import { compose } from '@handspike/engine/layers/compose.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
+
+import { composeNode } from './fleet-node.js';
 
 // What the Hub names in its answer to a report (ADR-0043): the capture scope the Fleet
 // configuration declares for the Node, read from the Hub's checkout of it.
@@ -23,8 +23,7 @@ export type NodeCaptureScope =
  */
 export async function nodeCaptureScope(node: string, checkout: string): Promise<NodeCaptureScope> {
   try {
-    const host = findHost(await loadFleet(checkout), node);
-    const declared = captureScope(await compose(checkout, host));
+    const declared = captureScope(await composeNode(checkout, node));
     const parsed = captureScopeSchema.safeParse({
       files: [...(declared.files ?? [])].toSorted(),
       workspaceRoot: declared.workspaceRoot,
