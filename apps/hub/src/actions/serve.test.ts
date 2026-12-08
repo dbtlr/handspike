@@ -5,8 +5,15 @@ import { connect } from 'node:net';
 import { join } from 'node:path';
 
 import { authorizationHeader } from '@handspike/api/credential.js';
-import { logIdentitySchema, newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
+import {
+  logIdentitySchema,
+  newRunIdentity,
+  nodeIdentitySchema,
+  runIdentitySchema,
+} from '@handspike/api/identity.js';
+import { applyPath } from '@handspike/api/paths.js';
 import { entryDigest } from '@handspike/api/report.js';
+import { applyAnswerSchema } from '@handspike/api/requests.js';
 import { versionHeader } from '@handspike/api/version.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -15,7 +22,7 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
-import { nodeACheckout, nodeReporter } from '../apply/fixture.js';
+import { nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
@@ -527,6 +534,87 @@ test('serve with --fleet pushes to a Node that is behind when its report arrives
       await running;
     }
   } finally {
+    await agent.stop(true);
+  }
+});
+
+test('serve stopped while a CLI apply waits on the Agent still answers it when the Agent answers within the stop bound', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ngrants: [apply]\n',
+    'layers/base/files/.zshrc': 'export A=1\n',
+  });
+  const database = join(home, 'hub.db');
+  const nodeA = nodeIdentitySchema.parse('node-a');
+  const gate = Promise.withResolvers<void>();
+  const pushed: string[] = [];
+  const agent = Bun.serve({
+    fetch: async (request) => {
+      const body = (await request.json()) as { run: string };
+      pushed.push(body.run);
+      await gate.promise;
+      return Response.json(
+        {
+          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          outcome: 'accepted',
+          run: body.run,
+        },
+        { status: 202 },
+      );
+    },
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  const operator = openDatabase(database);
+  const reporter = nodeReporter(operator, nodeA, () => new Date().toISOString());
+  let cliCredential = '';
+  try {
+    cliCredential = nodeCredentials(operator).pair(
+      nodeA,
+      new Date().toISOString(),
+      `http://127.0.0.1:${agent.port}`,
+    ).cliCredential;
+    reporter.report({ version: Package.version });
+  } finally {
+    operator.close();
+  }
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  try {
+    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+    const applying = fetch(`http://127.0.0.1:${port}${applyPath}`, {
+      body: '{}',
+      headers: {
+        Authorization: authorizationHeader(cliCredential),
+        'Content-Type': 'application/json',
+        [versionHeader]: `cli/${Package.version}`,
+      },
+      method: 'POST',
+    });
+    await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
+
+    mock.signals.raise('SIGTERM');
+    await Bun.sleep(20);
+    gate.resolve();
+
+    const response = await applying;
+    expect(response.status).toBe(200);
+    const answer = applyAnswerSchema.parse(await response.json());
+    expect(answer).toMatchObject({ node: 'node-a', outcome: 'pushed', run: pushed[0] });
+    expect(await running).toBe(143);
+    const after = openDatabase(database);
+    try {
+      expect(runStore(after).get(runIdentitySchema.parse(pushed[0]))?.outcome).toBe('accepted');
+    } finally {
+      after.close();
+    }
+  } finally {
+    gate.resolve();
+    mock.signals.raise('SIGTERM');
+    await running;
     await agent.stop(true);
   }
 });

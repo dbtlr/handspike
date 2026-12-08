@@ -16,7 +16,7 @@
 ```sh
 handspike apply --host node-a --only files --yes
 handspike plan
-handspike apply --digest <digest>
+handspike apply --digest <digest> --yes
 ```
 
 **Steps.**

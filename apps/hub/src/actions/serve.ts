@@ -205,10 +205,14 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       );
       await untilAborted(signal);
     } finally {
-      await server.stop(true);
-      // The applies and the finisher's work in flight still write to the database; each `stop` waits
-      // for its own only so long.
+      // Stop taking connections, but let the ones open finish, so a CLI apply that ends within its
+      // bound gets its answer. The applies and the finisher's work in flight still write to the
+      // database; each `stop` waits for its own only so long. A short wait lets the last answers
+      // finish sending before every connection left is closed.
+      const graceful = server.stop(false);
       await Promise.all([requests.stop(), finisher?.stop()]);
+      await Promise.race([graceful, Bun.sleep(50)]);
+      await server.stop(true);
     }
   } finally {
     database.close();
