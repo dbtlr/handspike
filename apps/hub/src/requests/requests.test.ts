@@ -23,7 +23,7 @@ import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
 import { hubApp } from '../http/app.js';
 import { runPusher } from '../runs/push.js';
-import { notDeclaredDetail, requestHandlers } from './requests.js';
+import { notDeclaredDetail, planningFailedDetail, requestHandlers } from './requests.js';
 import type { RequestSettings } from './requests.js';
 
 // The CLI's requests of ADR-0046 through the Hub's HTTP application, over a real database, a
@@ -203,6 +203,18 @@ test('a plan for a Node the checkout does not declare names no other Node', asyn
   });
   expect(text).not.toContain('node-a');
   expect(text).not.toContain('node-b');
+});
+
+test('a plan the Hub fails to make answers a fixed detail, and the Hub warns with the cause', async () => {
+  const checkout = checkoutWith([]);
+  writeFileSync(join(checkout, 'layers/base/harnesses.yaml'), 'unclosed: [layer-text-12345\n');
+  const text = await (await send(appFor(checkout), 'POST', planPath)).text();
+  expect(planAnswerSchema.parse(JSON.parse(text))).toMatchObject({
+    outcome: 'refused',
+    refusal: { detail: planningFailedDetail, kind: 'planning-failed' },
+  });
+  expect(text).not.toContain('layer-text-12345');
+  expect(warnings.join('\n')).toContain('node-a');
 });
 
 test('apply with the grant pushes the plan when the digest is the plan’s, or when none is named', async () => {

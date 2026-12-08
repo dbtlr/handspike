@@ -74,6 +74,12 @@ export type ServedRequests = RequestHandlers & {
  */
 export const notDeclaredDetail = 'no file under fleet/hosts declares it.';
 
+/**
+ * The detail a CLI gets for a plan the Hub failed to make. The cause can quote the Fleet
+ * configuration's text, which the request does not answer, so the Hub warns with it instead.
+ */
+export const planningFailedDetail = "the Hub failed to make it; the Hub's log says why.";
+
 const noFleetConfiguration = () =>
   Response.json({ code: 'no_fleet_configuration' }, { status: 503 });
 
@@ -143,6 +149,10 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       node,
       'operator',
     );
+    if (planned.kind === 'refused' && planned.refusal.kind === 'planning-failed') {
+      settings.warn(`The Hub could not plan for ${node}: ${planned.refusal.detail}`);
+      return { ...planned, refusal: { ...planned.refusal, detail: planningFailedDetail } };
+    }
     return planned.kind === 'refused' && planned.refusal.kind === 'not-declared'
       ? { ...planned, refusal: { ...planned.refusal, detail: notDeclaredDetail } }
       : planned;
