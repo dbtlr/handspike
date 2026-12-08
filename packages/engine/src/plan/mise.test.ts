@@ -24,6 +24,7 @@ const host: Host = {
   lifecycle: 'long-lived',
   harnesses: ['codex'],
   tags: [],
+  grants: [],
 };
 
 /** The home folder of the Node a test plans for. */

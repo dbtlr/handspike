@@ -28,6 +28,7 @@ function context(dir: string, programs: Record<string, ScriptedProgram>): Captur
       lifecycle: 'long-lived',
       harnesses: [],
       tags: [],
+      grants: [],
     },
     home: dir,
     env: {},

@@ -19,6 +19,7 @@ const node: Host = {
   os: 'debian',
   roles: [],
   tags: [],
+  grants: [],
 };
 
 /** Loom's host over real programs, with only `bin` on the PATH. */

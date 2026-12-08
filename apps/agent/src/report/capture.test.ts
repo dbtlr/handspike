@@ -158,6 +158,7 @@ test('the entry bound counts bytes, not characters', () => {
 test('the Node is described by its name and its platform, with nothing the layers would add', () => {
   expect(nodeHost('node-a', 'darwin')).toEqual({
     access: 'admin',
+    grants: [],
     harnesses: [],
     lifecycle: 'long-lived',
     name: 'node-a',

@@ -15,6 +15,7 @@ const host: Host = {
   lifecycle: 'long-lived',
   harnesses: [],
   tags: [],
+  grants: [],
 };
 
 function repo(files: Record<string, string>): string {

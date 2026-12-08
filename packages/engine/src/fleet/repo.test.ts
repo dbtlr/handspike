@@ -42,8 +42,19 @@ test('loadFleet applies host defaults', async () => {
       ssh: 'me@box',
       harnesses: [],
       tags: [],
+      grants: [],
     },
   ]);
+});
+
+test('loadFleet reads the grants a host declares, and rejects a grant name the Hub does not know', async () => {
+  const fleet = await loadFleet(
+    repo({ 'fleet/hosts/box.yaml': 'name: box\nos: debian\ngrants: [apply]\n' }),
+  );
+  expect(fleet.hosts[0]?.grants).toEqual(['apply']);
+  await expect(
+    loadFleet(repo({ 'fleet/hosts/box.yaml': 'name: box\nos: debian\ngrants: [manage]\n' })),
+  ).rejects.toThrow(InvalidFleetFileError);
 });
 
 test('loadFleet rejects an undeclared role, a mismatched name, and an unknown key', async () => {
