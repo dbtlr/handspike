@@ -395,8 +395,9 @@ test('a run that ends while an earlier report waits on a withdrawal is not pushe
     .query(
       "UPDATE run_operation SET status = 'failed', detail = 'boom', status_at = ? WHERE run = ?",
     )
-    .run(at(5), run);
-  database.query('UPDATE run SET ended_at = ? WHERE identity = ?').run(at(5), run);
+    .run(at(15), run);
+  // The end is recorded after the first report was heard (at(10)): the wait must not ignore it.
+  database.query('UPDATE run SET ended_at = ? WHERE identity = ?').run(at(15), run);
   await f.afterReport(nodeA, reportOf());
   opened.resolve();
   await first;
