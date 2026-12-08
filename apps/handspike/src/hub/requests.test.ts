@@ -234,11 +234,25 @@ test('apply with the digest of an earlier plan pushes nothing when the checkout 
   writeFleet(['apply'], 'export A=2\n');
   const { code, mock } = await cli(['apply', '--yes', '--digest', digest]);
   expect(code).toBe(EX_TEMPFAIL);
-  expect(mock.stderr.text).toContain('changed between the plan and the apply');
+  expect(mock.stderr.text).toContain(`not the one with digest ${digest}`);
   expect(JSON.parse(mock.stdout.text)).toMatchObject({ outcome: 'plan-changed' });
   expect(JSON.parse(mock.stdout.text).digest).not.toBe(digest);
   expect(pushes).toEqual([]);
   expect(runStore(database).list(nodeA)).toEqual([]);
+});
+
+test('apply with a digest the plan no longer has fails without asking, and pushes nothing', async () => {
+  writeFleet(['apply']);
+  const { digest } = JSON.parse((await cli(['plan'])).mock.stdout.text);
+  writeFleet(['apply'], 'export A=2\n');
+  const { code, mock } = await cli(['apply', '--digest', digest], answerYes);
+  expect(code).toBe(EX_TEMPFAIL);
+  expect(mock.stderr.text).not.toContain('Push 1 operation(s)');
+  expect(mock.stderr.text).toContain(`not the one with digest ${digest}`);
+  const result = JSON.parse(mock.stdout.text);
+  expect(result).toMatchObject({ outcome: 'plan-changed' });
+  expect(result.digest).not.toBe(digest);
+  expect(pushes).toEqual([]);
 });
 
 test('at a terminal, a plan that changed before the apply is shown and asked about again', async () => {

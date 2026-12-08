@@ -108,8 +108,9 @@ type Shown = Extract<PlanAnswer, { outcome: 'planned' }>;
 /**
  * Plans, shows the plan, and, unless `--yes` is given, asks before it has the Hub push it, sending
  * the digest of the plan it showed, or the one `--digest` names. A plan with nothing to send is
- * applied without asking, as the Hub's `node apply` does. A plan that changed before the apply is
- * shown and asked about again at a terminal; with `--yes`, `--digest`, or nobody to ask, it fails
+ * applied without asking, as the Hub's `node apply` does. A plan whose digest is not the one
+ * `--digest` names fails with `PlanChangedError` before it asks. A plan that changed before the
+ * apply is shown and asked about again at a terminal; with `--yes`, `--digest`, or nobody to ask, it fails
  * with `PlanChangedError` and nothing pushed. Invoked by name, as an MCP tool call is, it never
  * asks: without `--yes` it gives the plan and its digest and pushes nothing, and with it, it gives
  * the run as soon as it is pushed, without following it. Otherwise it follows the run until its
@@ -134,6 +135,14 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
   if (byName && !options.yes) {
     await out.results({ ...shownOf(planned), outcome: 'planned' });
     return;
+  }
+
+  if (options.digest !== undefined && options.digest !== planned.digest) {
+    // Asking would be about a plan the Hub would refuse to push.
+    await out.results({ ...shownOf(planned), outcome: 'plan-changed' });
+    throw new PlanChangedError(
+      `The plan for ${planned.node} is not the one with digest ${options.digest}, so nothing was pushed. Check the plan now, and apply it with its digest, ${planned.digest}.`,
+    );
   }
 
   let shown: Shown = planned;
