@@ -151,7 +151,10 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
           `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
         );
         await out.results({ behind: behindNow(), node, outcome: 'held', plan: view });
-        return;
+        // Nothing was pushed and the Node is behind: fail like a push the Agent did not accept.
+        throw new ApplyNotPushedError(
+          `Nothing was pushed: every operation is held back. ${node} is behind.`,
+        );
       }
       if (result.kind !== 'not-pushed') {
         throw new Error(`Unexpected apply result ${result.kind}.`);
@@ -236,6 +239,13 @@ async function finish(
     );
     throw new RunNotCompletedError(
       `${String(failed)} operation(s) failed and ${String(skipped)} were skipped on ${node}.`,
+    );
+  }
+  if (held > 0) {
+    // Every pushed operation completed, but the Node is still behind by what was held.
+    await out.info(`${node} is behind: ${String(held)} operation(s) were not sent.`);
+    throw new ApplyNotPushedError(
+      `${String(held)} operation(s) were held back and not sent; ${node} is behind.`,
     );
   }
 }

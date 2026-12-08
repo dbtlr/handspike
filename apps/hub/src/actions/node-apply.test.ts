@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -159,11 +160,24 @@ test('a plan whose every operation is held pushes nothing, says so, and marks th
   nodeReporter(opened, nodeA).report({ formulas: [], version: Package.version });
   opened.close();
   const { code, mock } = await apply(nodeACheckout({ '.zshrc': 'a\n' }), '--yes');
-  expect(code).toBe(0);
+  // Nothing was pushed and the Node is behind, so a script reads the exit as a failure.
+  expect(code).not.toBe(0);
   expect(mock.stderr.text).toContain('every operation is held back');
   expect(JSON.parse(mock.stdout.text)).toMatchObject({ node: 'node-a', outcome: 'held' });
   expect(pushes).toBe(0);
   expect(behind()?.reason).toBe('held');
+});
+
+test('a plan that pushes some operations and holds others exits non-zero after the run completes', async () => {
+  const checkout = nodeACheckout({ '.zshrc': 'a\n' });
+  writeFileSync(join(checkout, 'layers/base/mise.yaml'), 'tools:\n  node: latest\n');
+  // The Agent reports only the files formula, so the mise operations are held.
+  const { code, mock } = await apply(checkout, '--yes');
+  expect(pushes).toBe(1);
+  expect(mock.stderr.text).toContain('✓ completed');
+  expect(mock.stderr.text).toMatch(/\d+ operation\(s\) (were|was) held back and not sent/u);
+  expect(mock.stderr.text).toContain('node-a is behind');
+  expect(code).not.toBe(0);
 });
 
 test('a plan with nothing to do says so, pushes nothing, and clears the behind record', async () => {
