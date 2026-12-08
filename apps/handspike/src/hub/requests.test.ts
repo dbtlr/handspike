@@ -84,6 +84,7 @@ const serve = (forCheckout: string | undefined): Server<undefined> => {
     now,
     pushLocks: join(folder, 'push'),
     pusher: runPusher({ database, now, version: Package.version }),
+    warn: () => undefined,
   });
   return Bun.serve({
     fetch: hubApp({
@@ -303,7 +304,8 @@ test('a Hub without a Fleet configuration answers that it makes no plan, and sti
   pair(hub);
   const plan = await cli(['plan']);
   expect(plan.code).toBe(EX_UNAVAILABLE);
-  expect(plan.mock.stderr.text).toContain('without a Fleet configuration');
+  expect(plan.mock.stderr.text).toContain('without a Fleet configuration, or cannot read');
+  expect(plan.mock.stderr.text).toContain("as the Hub's log says");
   expect((await cli(['state'])).code).toBe(0);
 });
 

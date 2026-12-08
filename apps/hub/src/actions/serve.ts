@@ -165,7 +165,16 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
               void out.warn(message);
             },
           });
-    const requests = requestHandlers({ checkout, database, now, pushLocks, pusher });
+    const requests = requestHandlers({
+      checkout,
+      database,
+      now,
+      pushLocks,
+      pusher,
+      warn: (message) => {
+        void out.warn(message);
+      },
+    });
     const app = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),

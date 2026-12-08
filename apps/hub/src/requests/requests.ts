@@ -36,6 +36,8 @@ export type RequestSettings = {
   readonly pusher: RunPusher;
   /** The formulas the Hub describes and classifies operations by; the engine's by default. */
   readonly formulas?: ReadonlyMap<string, Formula>;
+  /** Warns the Hub's operator, as of a checkout the Hub cannot read. */
+  readonly warn: (message: string) => void;
 };
 
 /** The requests, each for the Node `node` whose CLI credential the request carried. */
@@ -77,25 +79,33 @@ const malformed = (detail: string) => Response.json({ code: 'malformed', detail 
 
 /**
  * The grants each Node declares in the checkout as it stands now, or `undefined` when the Hub has
- * no checkout or cannot read it. A Node the checkout does not declare holds none.
+ * no checkout or cannot read it, which it warns of. A Node the checkout does not declare holds none.
  */
 async function readGrants(
   checkout: string | undefined,
+  warn: (message: string) => void,
 ): Promise<((node: NodeIdentity) => readonly GrantName[]) | undefined> {
-  if (checkout === undefined || !isRepo(checkout)) {
+  if (checkout === undefined) {
     return undefined;
   }
   try {
+    if (!isRepo(checkout)) {
+      throw new Error('it holds no fleet/hosts folder.');
+    }
     const fleet = await loadFleet(checkout);
     return (node) => fleet.hosts.find((host) => host.name === node)?.grants ?? [];
-  } catch {
+  } catch (error) {
+    warn(
+      `The Hub cannot read its Fleet configuration at ${checkout}, so it answers the CLI's plan and apply that it has none: ${error instanceof Error ? error.message : String(error)}`,
+    );
     return undefined;
   }
 }
 
 /**
  * The CLI's requests over the Hub's database and its checkout of the Fleet configuration. Plan and
- * apply answer 503 `no_fleet_configuration` when the Hub has no checkout or cannot read it, before
+ * apply answer 503 `no_fleet_configuration` when the Hub has no checkout or cannot read it, which
+ * it warns of, before
  * any grant check; apply then answers 403 `not_granted` to a Node whose file in the checkout does
  * not declare the `apply` grant, and 400 `malformed` to a body it cannot take. Apply plans again,
  * and pushes nothing when the request names a digest the new plan does not have, or when the
@@ -127,7 +137,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
   };
 
   const apply = async (node: NodeIdentity, text: string): Promise<Response> => {
-    const grants = await readGrants(checkout);
+    const grants = await readGrants(checkout, settings.warn);
     if (checkout === undefined || grants === undefined) {
       return noFleetConfiguration();
     }
@@ -234,7 +244,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     },
 
     plan: async (node, text) => {
-      const grants = await readGrants(checkout);
+      const grants = await readGrants(checkout, settings.warn);
       if (checkout === undefined || grants === undefined) {
         return noFleetConfiguration();
       }

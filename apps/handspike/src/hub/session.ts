@@ -149,7 +149,7 @@ export function requestFailure(error: HubRequestError): FatalError {
     }
     case 'no-fleet-configuration': {
       return new NoFleetConfigurationError(
-        `${hub} serves without a Fleet configuration checkout it can read, so it makes no plan. Serve the Hub with --fleet, and check its checkout reads.`,
+        `${hub} makes no plan: it serves without a Fleet configuration, or cannot read the one it serves with. Serve the Hub with --fleet, or, when it has one, fix the checkout as the Hub's log says.`,
       );
     }
     case 'not-found': {

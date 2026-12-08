@@ -41,6 +41,7 @@ let others: IssuedCredentials;
 let pushes = 0;
 // Holds the stand-in Agent's answer to each push until it resolves, when set.
 let agentAnswers: Promise<void> | undefined;
+let warnings: string[] = [];
 let reporter: ReturnType<typeof nodeReporter>;
 
 beforeEach(() => {
@@ -52,6 +53,7 @@ beforeEach(() => {
   reporter.report({ version });
   pushes = 0;
   agentAnswers = undefined;
+  warnings = [];
 });
 
 afterEach(() => {
@@ -93,6 +95,9 @@ const handlersFor = (checkout: string | undefined, settings: Partial<RequestSett
     now,
     pushLocks: join(folder, 'push'),
     pusher: pusherFor(),
+    warn: (message) => {
+      warnings.push(message);
+    },
     ...settings,
   });
 
@@ -321,6 +326,10 @@ test('without a checkout, or with one the Hub cannot read, plan and apply answer
     noFleet,
   ]);
   expect(pushes).toBe(0);
+  // Only the checkout the Hub cannot read is warned of, once for each plan and apply.
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain(`The Hub cannot read its Fleet configuration at ${unreadable}`);
+  expect(warnings[0]).toContain('fleet/hosts/node-a.yaml is invalid');
 });
 
 test('the run read answers a run of the caller’s Node without inputs, and 404 for any other', async () => {
