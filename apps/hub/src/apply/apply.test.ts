@@ -323,6 +323,25 @@ test('a state that moved since the plan gives state-moved, and records nothing',
   expect(calls).toEqual([]);
 });
 
+test('a plan of an older state with nothing to do or only held operations leaves the behind record alone', async () => {
+  behindStore(database).mark(nodeA, 'unreached', 'The Agent did not answer.', undefined, at(1));
+  const nothing = planOf([]);
+  const onlyHeld = planOf([], [heldOp]);
+  reporter.report({
+    observed: {
+      files: { data: { files: [] }, provider: 'files', status: 'captured', summary: 's' },
+    },
+    version: hubVersion,
+  });
+  const before = behind();
+  const refused = { behind: true, kind: 'not-pushed', refusal: { kind: 'state-moved' } };
+  expect(await applyPlan(context(), nothing)).toEqual(refused);
+  expect(behind()).toEqual(before);
+  expect(await applyPlan(context(), onlyHeld)).toEqual(refused);
+  expect(behind()).toEqual(before);
+  expect(calls).toEqual([]);
+});
+
 test('a state reported in another log since the plan gives state-moved', async () => {
   const plan = planOf([operation('files.file:a')]);
   const sequence = nodeStateStore(database).get(nodeA)?.sequence;

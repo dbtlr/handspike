@@ -4,7 +4,7 @@ import type { Report } from '@handspike/api/report.js';
 import { behindStore } from '../database/behind.js';
 import { runStore } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
-import { applyLocked, settleRuns } from './apply.js';
+import { applyLocked, settleRuns, stateMoved } from './apply.js';
 import type { ApplyContext } from './apply.js';
 import { describePlanRefusal, nothingLeftToDo, planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
@@ -13,12 +13,38 @@ import { takePushLock } from './push-lock.js';
 // behind, it finishes the apply. It holds the Node's push lock from the check that no run is in
 // progress until it has cleared, marked, or pushed, and reads when runs ended only from its own run
 // records, never from the report. After any run of the Node ends, it pushes nothing until half the
-// Node's check-in interval has passed since the Hub recorded that end.
+// Node's check-in interval has passed since the Hub recorded that end, counted to the time it heard
+// the report.
+
+/** How long the finisher waits for a plan before it lets go of the Node's lock. */
+export const defaultPlanBoundMs = 30_000;
+
+/** How long `stop` waits for the work in flight. Loom ends a signalled action after 500 ms. */
+export const defaultStopBoundMs = 200;
+
+// The result of `work`, or `undefined` when `ms` pass first.
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  const timer = Promise.withResolvers<undefined>();
+  const handle = setTimeout(() => {
+    timer.resolve(undefined);
+  }, ms);
+  try {
+    return await Promise.race([work, timer.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
 
 export type FinisherContext = ApplyContext & {
   /** The Hub's own version: it pushes only to an Agent whose last report names it. */
   readonly version: string;
   readonly warn: (message: string) => void;
+  /** Tests give a shorter bound for a plan; `defaultPlanBoundMs` otherwise. */
+  readonly planBoundMs?: number;
+  /** Tests give a plan that never returns; `planNode` otherwise. */
+  readonly planNode?: typeof planNode;
+  /** Tests give a shorter bound for `stop`; `defaultStopBoundMs` otherwise. */
+  readonly stopBoundMs?: number;
 };
 
 export type Finisher = {
@@ -28,7 +54,10 @@ export type Finisher = {
    * as it is.
    */
   afterReport: (node: NodeIdentity, report: Report) => Promise<void>;
-  /** Waits for the work in flight to end; a report handed in after this does nothing. */
+  /**
+   * Waits for the work in flight to end, for at most the stop bound; a report handed in after this
+   * does nothing.
+   */
   stop: () => Promise<void>;
 };
 
@@ -41,18 +70,37 @@ export function applyFinisher(c: FinisherContext): Finisher {
   const inFlight = new Set<Promise<void>>();
   let stopped = false;
 
+  function warnOnce(node: NodeIdentity, message: string): void {
+    if (warned.get(node) !== message) {
+      warned.set(node, message);
+      c.warn(message);
+    }
+  }
+
   // Whether the latest end of a run of `node` was recorded less than half of `report`'s check-in
-  // interval ago, and the run, when it was.
-  function inWait(node: NodeIdentity, report: Report) {
+  // interval before `heardAt`, when the Hub heard the report, and the run, when it was.
+  function inWait(node: NodeIdentity, report: Report, heardAt: number) {
     const last = runs.lastEnded(node);
     const waitMs = report.intervalSeconds * 500;
-    return last !== undefined && Date.parse(c.now()) - Date.parse(last.endedAt) < waitMs
-      ? last
-      : undefined;
+    return last !== undefined && heardAt - Date.parse(last.endedAt) < waitMs ? last : undefined;
+  }
+
+  // The plan for `node`, or `undefined` when it does not return in time: the caller then lets go
+  // of the lock, and the Node is warned of once until a plan for it returns.
+  async function planWithin(node: NodeIdentity) {
+    const bound = c.planBoundMs ?? defaultPlanBoundMs;
+    const planned = await within((c.planNode ?? planNode)(c, node, 'report'), bound);
+    if (planned === undefined) {
+      warnOnce(
+        node,
+        `The Hub gave up planning for Node ${node} after ${String(bound)} ms, and finishes no apply for it until a plan returns.`,
+      );
+    }
+    return planned;
   }
 
   // Under the Node's push lock, which the caller holds.
-  async function finishLocked(node: NodeIdentity, report: Report): Promise<void> {
+  async function finishLocked(node: NodeIdentity, report: Report, heardAt: number): Promise<void> {
     if ((await settleRuns(c, node)) !== undefined || behind.get(node) === undefined) {
       return;
     }
@@ -61,32 +109,34 @@ export function applyFinisher(c: FinisherContext): Finisher {
     if (reports.get(node)?.versions.agent !== c.version) {
       return;
     }
-    const planned = await planNode(c, node, 'report');
+    const planned = await planWithin(node);
+    if (planned === undefined) {
+      return;
+    }
     if (planned.kind === 'refused') {
-      const message = `The Hub cannot finish the apply for Node ${node}: ${describePlanRefusal(planned.refusal, node)}`;
-      if (warned.get(node) !== message) {
-        warned.set(node, message);
-        c.warn(message);
-      }
+      warnOnce(
+        node,
+        `The Hub cannot finish the apply for Node ${node}: ${describePlanRefusal(planned.refusal, node)}`,
+      );
       return;
     }
     warned.delete(node);
     const { plan } = planned;
+    // A plan of a state the Node has left decides nothing: the next report plans again.
+    if (stateMoved(c, plan)) {
+      return;
+    }
     if (nothingLeftToDo(plan)) {
       behind.clear(node, plan.plannedAt);
       return;
     }
-    const ended = inWait(node, report);
+    const ended = inWait(node, report, heardAt);
     if (ended !== undefined) {
-      if (ended.lacking > 0) {
-        behind.mark(
-          node,
-          'incomplete',
-          `Run ${ended.run} ended with ${String(ended.lacking)} operation(s) failed or skipped.`,
-          ended.run,
-          c.now(),
-        );
-      }
+      const left =
+        ended.lacking > 0
+          ? `ended with ${String(ended.lacking)} operation(s) failed or skipped`
+          : 'ended with every operation completed, and changes remain';
+      behind.mark(node, 'incomplete', `Run ${ended.run} ${left}.`, ended.run, c.now());
       return;
     }
     await applyLocked(c, plan);
@@ -94,6 +144,7 @@ export function applyFinisher(c: FinisherContext): Finisher {
 
   async function finish(node: NodeIdentity, report: Report): Promise<void> {
     try {
+      const heardAt = Date.parse(c.now());
       if (behind.get(node) === undefined) {
         // Read before the lock, so a report from a Node that is not behind never holds it.
         return;
@@ -103,7 +154,7 @@ export function applyFinisher(c: FinisherContext): Finisher {
         return;
       }
       try {
-        await finishLocked(node, report);
+        await finishLocked(node, report, heardAt);
       } finally {
         lock.release();
       }
@@ -130,7 +181,8 @@ export function applyFinisher(c: FinisherContext): Finisher {
     },
     stop: async () => {
       stopped = true;
-      await Promise.all(inFlight);
+      // Work that does not end in time is left: it fails against a closed database as a warning.
+      await within(Promise.all(inFlight), c.stopBoundMs ?? defaultStopBoundMs);
     },
   };
 }

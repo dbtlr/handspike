@@ -19,6 +19,7 @@ import { runStore } from '../database/runs.js';
 import { runPusher } from '../runs/push.js';
 import { applyFinisher } from './finisher.js';
 import { at, nodeACheckout, nodeReporter } from './fixture.js';
+import { planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
 // The report path of the apply (ADR-0031): what the Hub does after it records a report from a
@@ -97,7 +98,11 @@ afterEach(async () => {
   database.close();
 });
 
-const finisher = (checkout: string, formulas?: ReadonlyMap<string, Formula>) =>
+const finisher = (
+  checkout: string,
+  formulas?: ReadonlyMap<string, Formula>,
+  more: Partial<Parameters<typeof applyFinisher>[0]> = {},
+) =>
   applyFinisher({
     checkout,
     database,
@@ -107,6 +112,7 @@ const finisher = (checkout: string, formulas?: ReadonlyMap<string, Formula>) =>
     version,
     warn: (message) => warnings.push(message),
     ...(formulas === undefined ? {} : { formulas }),
+    ...more,
   });
 
 const behind = () => behindStore(database).get(nodeA);
@@ -288,7 +294,7 @@ test('the wait holds after a run that completed every operation but left work', 
   const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
   await f.afterReport(nodeA, reportOf());
   expect(pushes).toBe(0);
-  expect(behind()?.reason).toBe('unreached');
+  expect(behind()?.reason).toBe('incomplete');
   clock = at(4 + halfInterval);
   await f.afterReport(nodeA, reportOf());
   expect(pushes).toBe(1);
@@ -439,6 +445,97 @@ test('a plan the Hub cannot make warns once for each reason', async () => {
   expect(pushes).toBe(1);
 });
 
+// A plan after which the Node reports again, a new state, so the plan is of the old one.
+const late: typeof planNode = async (...args) => {
+  const plan = await planNode(...args);
+  reporter.report({
+    observed: {
+      files: { data: { files: [] }, provider: 'files', status: 'captured', summary: 's' },
+    },
+    version,
+  });
+  return plan;
+};
+
+// A plan that never settles.
+const neverPlan: typeof planNode = () => Promise.withResolvers<never>().promise;
+
+// A run the Hub carries out itself, with no operation, that has not ended.
+const recordHubRun = (at_: string) =>
+  hubRunStore(database).record(nodeA, newRunIdentity(), [], at_);
+
+test('a run the Hub carries out itself, recorded while the plan is made, stops the push', async () => {
+  markBehind();
+  let calls = 0;
+  // `now` is read when the report is heard, when the lock is settled, and when planning begins.
+  const now = () => {
+    calls += 1;
+    if (calls === 3) {
+      recordHubRun(at(11));
+    }
+    return clock;
+  };
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' }), undefined, { now }).afterReport(
+    nodeA,
+    reportOf(),
+  );
+  expect(pushes).toBe(0);
+});
+
+test('a plan of an older state with nothing to do leaves the behind record alone', async () => {
+  markBehind();
+  const before = behind();
+  await finisher(nodeACheckout(), undefined, { planNode: late }).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()).toEqual(before);
+});
+
+test('the wait after a run ends is judged at the time the report was heard', async () => {
+  markBehind();
+  endedRun('failed');
+  clock = at(4 + halfInterval - 1);
+  let calls = 0;
+  // Planning crosses the boundary: the clock reads half the interval after the end by then.
+  const now = () => {
+    calls += 1;
+    if (calls === 3) {
+      clock = at(4 + halfInterval);
+    }
+    return clock;
+  };
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' }), undefined, { now }).afterReport(
+    nodeA,
+    reportOf(),
+  );
+  expect(pushes).toBe(0);
+});
+
+test('the behind record names the run that ended and what it left', async () => {
+  markBehind();
+  const run = endedRun('completed');
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(behind()).toMatchObject({ reason: 'incomplete', run });
+  expect(behind()?.detail).toContain(run);
+  expect(behind()?.detail).toContain('changes remain');
+});
+
+test('a plan that never returns frees the Node’s lock, writes nothing, and warns once', async () => {
+  markBehind();
+  const before = behind();
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }), undefined, {
+    planBoundMs: 20,
+    planNode: neverPlan,
+  });
+  await f.afterReport(nodeA, reportOf());
+  const lock = takePushLock(locks, nodeA);
+  expect(lock).toBeDefined();
+  lock?.release();
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()).toEqual(before);
+  expect(warnings).toHaveLength(1);
+});
+
 test('a failure inside the finisher is a warning, and stop waits for work in flight', async () => {
   markBehind();
   const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
@@ -460,4 +557,16 @@ test('a failure inside the finisher is a warning, and stop waits for work in fli
   });
   await expect(broken.afterReport(nodeA, reportOf())).resolves.toBeUndefined();
   expect(warnings.at(-1)).toContain('could not finish the apply for Node node-a');
+});
+
+test('stop gives up on work that never ends once its bound passes', async () => {
+  markBehind();
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }), undefined, {
+    planBoundMs: 60_000,
+    planNode: neverPlan,
+    stopBoundMs: 20,
+  });
+  void f.afterReport(nodeA, reportOf());
+  await f.stop();
+  expect(pushes).toBe(0);
 });

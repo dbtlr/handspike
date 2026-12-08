@@ -119,7 +119,8 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
  * database. Without it the Hub names none and finishes no apply. Stopping
- * waits for the apply work in flight before it closes the database, and closes every open connection at once, so a request that never finishes arriving cannot hold the
+ * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, before it
+ * closes the database, and closes every open connection at once, so a request that never finishes arriving cannot hold the
  * Hub past its shutdown budget.
  */
 export const serveHub: ActionHandler<typeof serveCommand> = async ({
@@ -189,7 +190,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       await untilAborted(signal);
     } finally {
       await server.stop(true);
-      // The finisher's work in flight still writes to the database.
+      // The finisher's work in flight still writes to the database; `stop` waits for it only so long.
       await finisher?.stop();
     }
   } finally {

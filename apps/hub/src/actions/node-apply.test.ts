@@ -161,6 +161,7 @@ test('a plan whose every operation is held pushes nothing, says so, and marks th
   const { code, mock } = await apply(nodeACheckout({ '.zshrc': 'a\n' }), '--yes');
   expect(code).toBe(0);
   expect(mock.stderr.text).toContain('every operation is held back');
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({ node: 'node-a', outcome: 'held' });
   expect(pushes).toBe(0);
   expect(behind()?.reason).toBe('held');
 });

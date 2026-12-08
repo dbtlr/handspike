@@ -648,3 +648,23 @@ test('a report that sends again an entry the Hub holds, at a place an answer nam
   expect(agent.send(0)).toMatchObject({ ...conflict, last: { sequence: 1 } });
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(1);
 });
+
+test('the latest run end of a Node is its own, though another Node’s run ended later', () => {
+  const own = pushed(logOne, nodeA);
+  const other = pushed(logOne, nodeB);
+  const place = (node: NodeIdentity, run: RunIdentity) =>
+    runs.recordAccepted(
+      node,
+      run,
+      { digest: 'e'.repeat(64), log: logOne, sequence: 900 },
+      'push',
+      t(3),
+    );
+  place(nodeA, own);
+  place(nodeB, other);
+  const end = database.query('UPDATE run SET ended_at = ? WHERE identity = ?');
+  end.run(t(5), own);
+  end.run(t(9), other);
+  expect(runs.lastEnded(nodeA)).toMatchObject({ endedAt: t(5), run: own });
+  expect(runs.lastEnded(nodeB)).toMatchObject({ endedAt: t(9), run: other });
+});

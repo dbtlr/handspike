@@ -43,6 +43,14 @@ test('the push locks live in a folder beside the database, the same through a sy
   expect(pushLockFolder(join(link, 'hub.db'))).toBe(pushLockFolder(join(directory, 'hub.db')));
 });
 
+test('the push locks folder is the same for a symbolic link to the database file itself', () => {
+  const elsewhere = makeScratchDirectory('hub-push-lock-file-link');
+  symlinkSync(join(directory, 'hub.db'), join(elsewhere, 'alias.db'));
+  expect(pushLockFolder(join(elsewhere, 'alias.db'))).toBe(
+    pushLockFolder(join(directory, 'hub.db')),
+  );
+});
+
 test('a Node’s push lock is taken once, in a folder only its owner can enter, and again after release', () => {
   const folder = pushLockFolder(join(directory, 'hub.db'));
   const lock = takePushLock(folder, nodeA);

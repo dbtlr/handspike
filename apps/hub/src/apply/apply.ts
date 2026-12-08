@@ -135,16 +135,30 @@ function behindDetail(refusal: ApplyRefusal): string {
   }
 }
 
+/** Whether the Node's stored state is no longer the one `plan` was made from. */
+export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): boolean {
+  const state = nodeStateStore(c.database).get(plan.node);
+  return state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence;
+}
+
 /**
  * Applies `plan` under the Node's push lock, which the caller holds after `settleRuns` found no run
- * in progress. A plan with nothing left to do clears the Node; one that only holds operations
- * marks it `held`. Otherwise it refuses when the Node's state moved since the plan, and pushes
- * the run. The Node is marked `applying` just before the run is recorded, and `unreached` when the
- * Agent refuses the push or gives no answer.
+ * in progress. A plan of a state the Node has left changes nothing. Otherwise a plan with nothing
+ * left to do clears the Node, and one that only holds operations marks it `held`. Otherwise it
+ * reads the Node's runs once more, which a run the Hub carries out itself may have joined since
+ * `settleRuns`, and pushes the run. The Node is marked `applying` just before the run is recorded,
+ * and `unreached` when the Agent refuses the push or gives no answer.
  */
 export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<ApplyResult> {
   const { node } = plan;
   const behind = behindStore(c.database);
+  if (stateMoved(c, plan)) {
+    return {
+      behind: behind.get(node) !== undefined,
+      kind: 'not-pushed',
+      refusal: { kind: 'state-moved' },
+    };
+  }
   if (nothingLeftToDo(plan)) {
     return { behind: behind.clear(node, plan.plannedAt), kind: 'nothing-to-do' };
   }
@@ -152,13 +166,10 @@ export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<Appl
     behind.mark(node, 'held', heldDetail(plan.held), undefined, c.now());
     return { held: plan.held, kind: 'all-held' };
   }
-  const state = nodeStateStore(c.database).get(node);
-  if (state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence) {
-    return {
-      behind: behind.get(node) !== undefined,
-      kind: 'not-pushed',
-      refusal: { kind: 'state-moved' },
-    };
+  const carried = runStore(c.database).inProgress(node);
+  if (carried !== undefined) {
+    const refusal: ApplyRefusal = { kind: 'run-in-progress', ...carried };
+    return notPushed(c, node, refusal, refusal.kind, refusal.run);
   }
   const result = await c.pusher.pushRun(
     node,

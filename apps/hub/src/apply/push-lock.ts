@@ -13,12 +13,13 @@ import { runStore } from '../database/runs.js';
 // that died. The kernel releases the lock when its holder dies.
 
 /**
- * The folder of the push locks: beside the database, in the Hub's own state folder. The database's
- * folder, which must exist, is resolved to its real path, so a command and the service that reach
- * the database through different symbolic links take the same locks.
+ * The folder of the push locks: beside the database, in the Hub's own state folder. The database
+ * file, which must exist, is resolved to its real path before its folder is taken, so a command and
+ * the service that reach the database through different symbolic links, of its folders or of the
+ * file itself, take the same locks.
  */
 export const pushLockFolder = (databasePath: string): string =>
-  join(realpathSync(dirname(databasePath)), 'push');
+  join(dirname(realpathSync(databasePath)), 'push');
 
 /**
  * Takes the push lock of `node`, in `folder`, at once or not at all: `undefined` when another
