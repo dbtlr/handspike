@@ -47,15 +47,18 @@ beforeEach(() => {
 afterEach(() => {
   database.close();
   scopeFor = undefined;
+  recordedHook = undefined;
 });
 
 let scopeFor: HubAppSettings['captureScopeFor'];
+let recordedHook: HubAppSettings['reportRecorded'];
 
 const hubApp = (settings: Omit<HubAppSettings, 'authenticate' | 'recordReport'>) =>
   makeHubApp({
     authenticate,
     recordReport: reportRecorder(database, () => '2026-12-02T12:00:00.000Z'),
     ...(scopeFor === undefined ? {} : { captureScopeFor: scopeFor }),
+    ...(recordedHook === undefined ? {} : { reportRecorded: recordedHook }),
     ...settings,
   });
 
@@ -263,6 +266,48 @@ test('a Hub whose scope source names none still records the report, naming no sc
   expect(none.status).toBe(200);
   expect(await none.json()).not.toHaveProperty('captureScope');
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
+});
+
+test('a recorded report is handed to the hook with its Node, once', async () => {
+  const heard: { node: string; entries: number }[] = [];
+  recordedHook = (node, report) => {
+    heard.push({ entries: report.entries.length, node });
+  };
+  const response = await sendReport(JSON.stringify(reportBody()));
+  expect(response.status).toBe(200);
+  expect(heard).toEqual([{ entries: 2, node: nodeA }]);
+});
+
+test('a hook that throws changes nothing in the answer', async () => {
+  recordedHook = () => {
+    throw new Error('the finisher broke');
+  };
+  const response = await sendReport(JSON.stringify(reportBody()));
+  expect(response.status).toBe(200);
+  expect(reportRecordedSchema.parse(await response.json()).outcome).toBe('recorded');
+});
+
+test('the answer does not wait for the hook', async () => {
+  const never = Promise.withResolvers<void>();
+  recordedHook = () => {
+    void never.promise;
+  };
+  const response = await sendReport(JSON.stringify(reportBody()));
+  expect(response.status).toBe(200);
+  never.resolve();
+});
+
+test('a conflict is not handed to the hook', async () => {
+  const heard: string[] = [];
+  recordedHook = (node) => {
+    heard.push(node);
+  };
+  const entries = agentLog(2);
+  await sendReport(JSON.stringify(reportBody({ entries })));
+  heard.length = 0;
+  const forked = { digest: 'f'.repeat(64), sequence: 2 };
+  await sendReport(JSON.stringify(reportBody({ after: forked, entries: [] })));
+  expect(heard).toEqual([]);
 });
 
 test('a report whose log forked from the Hub’s is answered 409 with the last entry held', async () => {

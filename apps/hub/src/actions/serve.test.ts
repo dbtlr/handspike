@@ -15,6 +15,8 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
+import { nodeACheckout, nodeReporter } from '../apply/fixture.js';
+import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
@@ -411,5 +413,75 @@ test('serve with --fleet answers an Agent’s report with the capture scope its 
   } finally {
     mock.signals.raise('SIGTERM');
     await running;
+  }
+});
+
+test('serve with --fleet pushes to a Node that is behind when its report arrives', async () => {
+  const checkout = nodeACheckout({ '.zshrc': 'export A=1\n' });
+  const database = join(home, 'hub.db');
+  const nodeA = nodeIdentitySchema.parse('node-a');
+  // The Node's report, built over a database of its own, as its Agent would send it.
+  const elsewhere = openDatabase(join(home, 'elsewhere.db'));
+  const reporter = nodeReporter(elsewhere, nodeA);
+  const { sent } = reporter.report({ version: Package.version });
+  elsewhere.close();
+  const pushed: string[] = [];
+  const agent = Bun.serve({
+    fetch: async (request) => {
+      const body = (await request.json()) as { run: string };
+      pushed.push(body.run);
+      return Response.json(
+        {
+          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          outcome: 'accepted',
+          run: body.run,
+        },
+        { status: 202 },
+      );
+    },
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  const operator = openDatabase(database);
+  let agentCredential = '';
+  try {
+    agentCredential = nodeCredentials(operator).pair(
+      nodeA,
+      new Date().toISOString(),
+      `http://127.0.0.1:${agent.port}`,
+    ).agentCredential;
+    behindStore(operator).mark(
+      nodeA,
+      'unreached',
+      'The Agent did not answer.',
+      undefined,
+      '2020-01-01T00:00:00.000Z',
+    );
+  } finally {
+    operator.close();
+  }
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  try {
+    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
+      body: JSON.stringify(sent),
+      headers: {
+        Authorization: authorizationHeader(agentCredential),
+        'Content-Type': 'application/json',
+        [versionHeader]: `agent/${Package.version}`,
+      },
+      method: 'POST',
+    });
+    expect(response.status).toBe(200);
+    await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
+  } finally {
+    mock.signals.raise('SIGTERM');
+    await running;
+    await agent.stop(true);
   }
 });
