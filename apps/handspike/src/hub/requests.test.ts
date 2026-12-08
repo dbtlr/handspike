@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
+import { runsPath } from '@handspike/api/paths.js';
 // The Hub's own modules are imported here alone: this test proves the CLI and the Hub fit together,
 // so it serves a real Hub (AGENTS.md). Nothing the CLI runs imports them.
 import { at, nodeReporter, writeCheckout } from '@handspike/hub/src/apply/fixture.js';
@@ -48,6 +49,9 @@ let reports: 'complete' | 'none' = 'complete';
 let beforeApply: (() => void | Promise<void>) | undefined;
 // How many of the next run reads the Hub fails with HTTP 500, as a Hub that fails for a while.
 let failedRunReads = 0;
+// Whether the Hub never answers a run read, and how many it has left unanswered.
+let hangRunReads = false;
+let hungRunReads = 0;
 // The requests the Hub last served.
 let served: ServedRequests;
 
@@ -117,7 +121,13 @@ const serve = (forCheckout: string | undefined): Server<undefined> => {
     version: Package.version,
   });
   return Bun.serve({
-    fetch: app.fetch,
+    fetch: async (request) => {
+      if (hangRunReads && new URL(request.url).pathname.startsWith(`${runsPath}/`)) {
+        hungRunReads += 1;
+        return Promise.withResolvers<Response>().promise;
+      }
+      return app.fetch(request);
+    },
     hostname: '127.0.0.1',
     port: 0,
   });
@@ -132,6 +142,8 @@ beforeEach(() => {
   reports = 'complete';
   beforeApply = undefined;
   failedRunReads = 0;
+  hangRunReads = false;
+  hungRunReads = 0;
   agent = Bun.serve({
     fetch: async (request) => {
       const { run } = (await request.json()) as { run: string };
@@ -294,6 +306,38 @@ test('stopping apply while it follows stops only the following: the run goes on'
     `Stopped following run ${pushes[0] ?? ''}; it goes on on node-a.`,
   );
   expect(runStore(database).inProgress(nodeA)?.run).toBe(pushes[0]);
+});
+
+test('stopping apply while the Hub leaves a run read unanswered stops the following: the run goes on', async () => {
+  writeFleet(['apply']);
+  reports = 'none';
+  hangRunReads = true;
+  const mock = mockProcess({ argv: ['apply', '--yes'], env: { HOME: home } });
+  const running = handspike.run({ process: mock });
+  await expect.poll(() => hungRunReads).toBe(1);
+  mock.signals.raise('SIGINT');
+  expect(await running).toBe(130);
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({ outcome: 'stopped', run: pushes[0] });
+  expect(mock.stderr.text).toContain(
+    `Stopped following run ${pushes[0] ?? ''}; it goes on on node-a.`,
+  );
+  expect(runStore(database).inProgress(nodeA)?.run).toBe(pushes[0]);
+});
+
+test('stopping apply while it waits to read a run the Hub failed stops the following', async () => {
+  writeFleet(['apply']);
+  reports = 'none';
+  failedRunReads = 100;
+  const mock = mockProcess({ argv: ['apply', '--yes'], env: { HOME: home } });
+  const running = handspike.run({ process: mock });
+  await expect.poll(() => failedRunReads).toBe(99);
+  mock.signals.raise('SIGINT');
+  expect(await running).toBe(130);
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({ outcome: 'stopped', run: pushes[0] });
+  expect(mock.stderr.text).toContain(
+    `Stopped following run ${pushes[0] ?? ''}; it goes on on node-a.`,
+  );
+  expect(failedRunReads).toBe(99);
 });
 
 test('an apply the Hub takes while it stops pushes nothing, and says to try again', async () => {

@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import {
   describeNotPushed,
   describeOperationChange,
@@ -6,6 +8,7 @@ import {
   describeRunEnding,
 } from '@handspike/api/describe.js';
 import { followRun } from '@handspike/api/follow.js';
+import type { FollowResult } from '@handspike/api/follow.js';
 import { HubRequestError } from '@handspike/api/hub-client.js';
 import type { HubClient } from '@handspike/api/hub-client.js';
 import type {
@@ -127,18 +130,19 @@ const mayAnswerLater = (error: unknown): boolean =>
     (error.problem.kind === 'unexpected' && error.problem.status >= 500));
 
 // Reads `run`, trying again a poll later while the Hub may answer later, up to `runReadAttempts`.
-async function readRun(client: HubClient, run: string): Promise<RunRecord> {
+// `signal` cuts short both the read and the wait before the next attempt, which then throw.
+async function readRun(client: HubClient, run: string, signal: AbortSignal): Promise<RunRecord> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one attempt after another.
-      return await client.run(run);
+      return await client.run(run, { signal });
     } catch (error) {
       if (attempt >= runReadAttempts || !mayAnswerLater(error)) {
         throw error;
       }
     }
     // oxlint-disable-next-line eslint/no-await-in-loop -- one attempt after another.
-    await Bun.sleep(followPollMs);
+    await sleep(followPollMs, undefined, { signal });
   }
 }
 
@@ -153,7 +157,8 @@ type Shown = Extract<PlanAnswer, { outcome: 'planned' }>;
  * with `PlanChangedError` and nothing pushed. Invoked by name, as an MCP tool call is, it never
  * asks: without `--yes` it gives the plan and its digest and pushes nothing, and with it, it gives
  * the run as soon as it is pushed, without following it. Otherwise it follows the run until its
- * record ends; the run's signal stops only the following. A read of the run that the Hub could not
+ * record ends; the run's signal stops only the following, even within a read of the run or the wait
+ * before it is tried again. A read of the run that the Hub could not
  * answer is tried again; when it still fails, `apply` gives the pushed run and fails with
  * `RunUnreadError`, as the run goes on on the Node.
  */
@@ -270,26 +275,36 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
   const descriptions = new Map(
     answer.plan.run.map(({ description, operation }) => [operation.id, description]),
   );
-  let followed;
+  let followed: FollowResult | { readonly kind: 'stopped'; readonly record?: RunRecord };
+  // The record last read, which a stop within a read gives as the following's last.
+  let last: RunRecord | undefined;
   try {
-    followed = await followRun({ get: async (run) => readRun(client, run) }, answer.run, {
-      changed: async (operation) => out.info(describeOperationChange(operation, descriptions)),
-      pollMs: followPollMs,
-      signal,
-    });
-  } catch (error) {
-    if (!(error instanceof HubRequestError)) {
-      throw error;
-    }
-    await out.results({ ...result, outcome: 'pushed', run: answer.run });
-    throw new RunUnreadError(
-      `${requestFailure(error).message} Run ${answer.run} was pushed and goes on on ${node}; read it with handspike state --run ${answer.run}.`,
+    followed = await followRun(
+      { get: async (run) => (last = await readRun(client, run, signal)) },
+      answer.run,
+      {
+        changed: async (operation) => out.info(describeOperationChange(operation, descriptions)),
+        pollMs: followPollMs,
+        signal,
+      },
     );
+  } catch (error) {
+    if (!signal.aborted) {
+      if (!(error instanceof HubRequestError)) {
+        throw error;
+      }
+      await out.results({ ...result, outcome: 'pushed', run: answer.run });
+      throw new RunUnreadError(
+        `${requestFailure(error).message} Run ${answer.run} was pushed and goes on on ${node}; read it with handspike state --run ${answer.run}.`,
+      );
+    }
+    // A stop within a read of the run, or the wait to read it again, is a stop between reads.
+    followed = { kind: 'stopped', ...(last === undefined ? {} : { record: last }) };
   }
   await out.results({
     ...result,
     outcome: followed.kind,
-    record: followed.record,
+    ...(followed.record === undefined ? {} : { record: followed.record }),
     run: answer.run,
   });
   if (followed.kind === 'stopped') {
