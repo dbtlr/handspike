@@ -547,6 +547,8 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
   const nodeA = nodeIdentitySchema.parse('node-a');
   const gate = Promise.withResolvers<void>();
   const pushed: string[] = [];
+  // Made once the database is open; the Agent answers no push before then.
+  let reporter: ReturnType<typeof nodeReporter> | undefined;
   const agent = Bun.serve({
     fetch: async (request) => {
       const body = (await request.json()) as { run: string };
@@ -554,7 +556,7 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
       await gate.promise;
       return Response.json(
         {
-          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          entry: { digest: 'c'.repeat(64), log: reporter?.log, sequence: 1000 },
           outcome: 'accepted',
           run: body.run,
         },
@@ -564,57 +566,60 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
     hostname: '127.0.0.1',
     port: 0,
   });
-  const operator = openDatabase(database);
-  const reporter = nodeReporter(operator, nodeA, () => new Date().toISOString());
-  let cliCredential = '';
   try {
-    cliCredential = nodeCredentials(operator).pair(
-      nodeA,
-      new Date().toISOString(),
-      `http://127.0.0.1:${agent.port}`,
-    ).cliCredential;
-    reporter.report({ version: Package.version });
-  } finally {
-    operator.close();
-  }
-  const mock = mockProcess({
-    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
-    env: {},
-  });
-  const running = hub.run({ process: mock });
-  try {
-    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
-    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-    const applying = fetch(`http://127.0.0.1:${port}${applyPath}`, {
-      body: '{}',
-      headers: {
-        Authorization: authorizationHeader(cliCredential),
-        'Content-Type': 'application/json',
-        [versionHeader]: `cli/${Package.version}`,
-      },
-      method: 'POST',
-    });
-    await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
-
-    mock.signals.raise('SIGTERM');
-    await Bun.sleep(20);
-    gate.resolve();
-
-    const response = await applying;
-    expect(response.status).toBe(200);
-    const answer = applyAnswerSchema.parse(await response.json());
-    expect(answer).toMatchObject({ node: 'node-a', outcome: 'pushed', run: pushed[0] });
-    expect(await running).toBe(143);
-    const after = openDatabase(database);
+    const operator = openDatabase(database);
+    let cliCredential = '';
     try {
-      expect(runStore(after).get(runIdentitySchema.parse(pushed[0]))?.outcome).toBe('accepted');
+      cliCredential = nodeCredentials(operator).pair(
+        nodeA,
+        new Date().toISOString(),
+        `http://127.0.0.1:${agent.port}`,
+      ).cliCredential;
+      reporter = nodeReporter(operator, nodeA, () => new Date().toISOString());
+      reporter.report({ version: Package.version });
     } finally {
-      after.close();
+      operator.close();
+    }
+    const mock = mockProcess({
+      argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
+      env: {},
+    });
+    const running = hub.run({ process: mock });
+    try {
+      await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+      const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+      const applying = fetch(`http://127.0.0.1:${port}${applyPath}`, {
+        body: '{}',
+        headers: {
+          Authorization: authorizationHeader(cliCredential),
+          'Content-Type': 'application/json',
+          [versionHeader]: `cli/${Package.version}`,
+        },
+        method: 'POST',
+      });
+      await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
+
+      mock.signals.raise('SIGTERM');
+      await Bun.sleep(20);
+      gate.resolve();
+
+      const response = await applying;
+      expect(response.status).toBe(200);
+      const answer = applyAnswerSchema.parse(await response.json());
+      expect(answer).toMatchObject({ node: 'node-a', outcome: 'pushed', run: pushed[0] });
+      expect(await running).toBe(143);
+      const after = openDatabase(database);
+      try {
+        expect(runStore(after).get(runIdentitySchema.parse(pushed[0]))?.outcome).toBe('accepted');
+      } finally {
+        after.close();
+      }
+    } finally {
+      gate.resolve();
+      mock.signals.raise('SIGTERM');
+      await running;
     }
   } finally {
-    gate.resolve();
-    mock.signals.raise('SIGTERM');
-    await running;
     await agent.stop(true);
   }
 });
