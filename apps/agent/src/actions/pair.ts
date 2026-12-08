@@ -31,8 +31,8 @@ export class PairingBundleError extends FatalError {
  * 1. Refuses root, as `serve` does.
  * 2. Reads the bundle from stdin, and fails with `PairingBundleError` naming the first field that is
  *    missing or not valid, before anything is touched.
- * 3. Resolves the CLI's credential file in the account's `handspike` state folder, so an account
- *    with neither `XDG_STATE_HOME` nor `HOME` fails before anything is touched.
+ * 3. Resolves the CLI's credential file in `.local/state/handspike` under the account's home,
+ *    whatever `XDG_STATE_HOME` says, so an account without `HOME` fails before anything is touched.
  * 4. Resolves the state folder as `expect-attempt` does, from `--state` or the installed unit, and
  *    checks and locks it as `serve` does, so it fails at once with `StateFolderLockedError` while
  *    the Agent runs.
