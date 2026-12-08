@@ -96,13 +96,13 @@ test('pair keeps every other key of the credential store, and replaces the pairi
   });
 });
 
-test('pair under XDG_STATE_HOME writes the CLI credential file there', async () => {
+test('pair under XDG_STATE_HOME still writes the CLI credential file under the home, where the CLI reads it', async () => {
   const xdg = join(scratch, 'xdg');
   expect(
     (await run(JSON.stringify(bundle), { env: { HOME: home, XDG_STATE_HOME: xdg } })).code,
   ).toBe(0);
-  expect(existsSync(join(xdg, 'handspike', 'credential.json'))).toBe(true);
-  expect(existsSync(cliFile)).toBe(false);
+  expect(existsSync(cliFile)).toBe(true);
+  expect(existsSync(join(xdg, 'handspike', 'credential.json'))).toBe(false);
 });
 
 test.each([

@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 
 import { logIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
+import type { PlanView } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
@@ -254,54 +255,13 @@ async function planFor(
   };
 }
 
-/** The sentence that says why the Hub makes no plan for `node`. */
-export function describePlanRefusal(refusal: PlanRefusal, node: NodeIdentity): string {
-  switch (refusal.kind) {
-    case 'not-declared': {
-      return `The Fleet configuration does not declare ${node}, so the Hub makes no plan for it: ${refusal.detail}`;
-    }
-    case 'never-reported': {
-      return `${node} has never reported, so the Hub does not know its state and makes no plan for it.`;
-    }
-    case 'no-home': {
-      return `${node} has reported no home folder, so the Hub cannot compare its state with its configuration and makes no plan for it.`;
-    }
-    case 'platform-mismatch': {
-      const platform = refusal.reported === undefined ? 'no platform' : refusal.reported;
-      return `${node} reports ${platform}, declares ${refusal.declared}: the Hub makes no plan for a Node that is not the machine its configuration describes.`;
-    }
-    case 'state-incomplete': {
-      return `${node}'s current log has not yet reported ${refusal.missing.join(', ')}, so the Hub makes no plan for it until its Agent has reported every provider.`;
-    }
-    case 'capture-failed': {
-      return `${node}'s latest capture of ${refusal.providers.join(', ')} failed, so the Hub makes no plan for it: what they cover would read as missing. The Hub plans again once a capture of them succeeds.`;
-    }
-    case 'state-unreadable': {
-      return `The state the Hub holds for ${node} cannot be read (${refusal.detail}), so the Hub makes no plan for it.`;
-    }
-    case 'planning-failed': {
-      return `The Hub could not plan for ${node}: ${refusal.detail}`;
-    }
-    default: {
-      return refusal satisfies never;
-    }
-  }
-}
-
-/** The clause that says why an operation is held back. */
-export function describeHoldReason(reason: HoldReason): string {
-  switch (reason.kind) {
-    case 'attended': {
-      return 'it is attended, and a report never starts an attended operation';
-    }
-    case 'formula-not-held': {
-      return `the Agent does not hold formula ${reason.formula} at version ${String(reason.version)}`;
-    }
-    case 'requires-held': {
-      return `it requires ${reason.operation}, which is held`;
-    }
-    default: {
-      return reason satisfies never;
-    }
-  }
+/** The plan without the inputs of its operations, as `node plan` and the plan request give it. */
+export function planView(nodePlan: NodePlan): PlanView {
+  return {
+    ...nodePlan,
+    run: nodePlan.run.map(({ description, operation: { inputs: _inputs, ...operation } }) => ({
+      description,
+      operation,
+    })),
+  };
 }

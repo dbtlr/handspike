@@ -15,8 +15,7 @@ import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import { runPusher } from '../runs/push.js';
-import { describeApplyRefusal, applyPlan } from './apply.js';
-import type { ApplyRefusal } from './apply.js';
+import { applyPlan } from './apply.js';
 import { at, nodeReporter } from './fixture.js';
 import type { HeldOperation, NodePlan } from './plan.js';
 import { takePushLock } from './push-lock.js';
@@ -418,35 +417,4 @@ test('a push the Agent does not answer leaves the Node unreached', async () => {
     refusal: { kind: 'no-answer', outcome: 'unanswered' },
   });
   expect(behind()).toMatchObject({ reason: 'unreached' });
-});
-
-test('every refusal has a sentence naming the Node', () => {
-  const run = newRunIdentity();
-  const refusals: ApplyRefusal[] = [
-    { kind: 'not-paired' },
-    { kind: 'no-agent-address' },
-    { agentVersion: '0.3.0', kind: 'not-at-hub-version' },
-    { kind: 'unanswered-run', run },
-    { detail: 'too big', kind: 'malformed' },
-    { kind: 'push-under-way' },
-    { carriedBy: 'agent', kind: 'run-in-progress', run },
-    { carriedBy: 'hub', kind: 'run-in-progress', run },
-    { kind: 'state-moved' },
-    { kind: 'agent-refused', refusal: 'too_many_runs', run },
-    { kind: 'no-answer', outcome: 'unanswered', run },
-    { kind: 'no-answer', outcome: 'withdrawn', run },
-  ];
-  for (const refusal of refusals) {
-    expect(describeApplyRefusal(refusal, nodeA, hubVersion)).toContain('node-a');
-  }
-  expect(
-    describeApplyRefusal({ agentVersion: '0.3.0', kind: 'not-at-hub-version' }, nodeA, hubVersion),
-  ).toContain('0.3.0');
-  expect(
-    describeApplyRefusal({ agentVersion: '0.3.0', kind: 'not-at-hub-version' }, nodeA, hubVersion),
-  ).toContain(hubVersion);
-  expect(
-    describeApplyRefusal({ carriedBy: 'hub', kind: 'run-in-progress', run }, nodeA, hubVersion),
-  ).toContain('node adopt');
-  expect(describeApplyRefusal({ kind: 'state-moved' }, nodeA, hubVersion)).toContain('apply again');
 });

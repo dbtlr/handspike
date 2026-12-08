@@ -148,9 +148,10 @@ export default defineConfig({
       {
         // The Hub's plan and apply write a checkout of the Fleet configuration for their tests, and
         // take the per-Node push lock, a lock file in a folder only the Hub's account can enter, with
-        // the platform's fs and path modules.
+        // the platform's fs and path modules. The tests of the CLI's requests change that checkout.
         files: [
           'apps/hub/src/apply/*.test.ts',
+          'apps/hub/src/requests/*.test.ts',
           'apps/hub/src/apply/fixture.ts',
           'apps/hub/src/apply/push-lock.ts',
           'apps/hub/src/fleet-node.test.ts',

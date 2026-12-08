@@ -38,3 +38,24 @@ export const runsPath = `${apiPrefix}/runs`;
  * checks as the run call.
  */
 export const withdrawPath = `${apiPrefix}/runs/withdraw`;
+
+// The CLI's requests to the Hub (ADR-0046), served by the Hub behind the version check and a CLI's
+// credential. Each acts on the Node the credential belongs to; none names a Node.
+
+/** The Hub's plan request: plans the caller's Node and answers the plan, changing nothing. */
+export const planPath = `${apiPrefix}/plan`;
+
+/** The Hub's apply request: plans the caller's Node again and pushes the plan when its digest matches. */
+export const applyPath = `${apiPrefix}/apply`;
+
+/** The Hub's state request: what the Hub holds about the caller's Node, as a summary. */
+export const statePath = `${apiPrefix}/state`;
+
+/**
+ * The Hub's route of the run read, `GET /api/v1/runs/<run>`: one run of the caller's Node. It sits
+ * under the same prefix as the Agent's run call, `runsPath`, but on the Hub's server, not an Agent's.
+ */
+export const hubRunRoute = `${runsPath}/:run`;
+
+/** The path of the Hub's run read for `run`, which `hubRunRoute` serves. */
+export const hubRunPath = (run: string): string => `${runsPath}/${encodeURIComponent(run)}`;

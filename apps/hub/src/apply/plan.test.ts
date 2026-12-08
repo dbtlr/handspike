@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { describePlanRefusal } from '@handspike/api/describe.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
@@ -12,14 +13,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
-import {
-  describePlanRefusal,
-  holdBack,
-  hubPlannedProviders,
-  isAttended,
-  nothingLeftToDo,
-  planNode,
-} from './plan.js';
+import { holdBack, hubPlannedProviders, isAttended, nothingLeftToDo, planNode } from './plan.js';
 import type { HoldReason, NodePlan, PlanOutcome } from './plan.js';
 
 const nodeA = nodeIdentitySchema.parse('node-a');

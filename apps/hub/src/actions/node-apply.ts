@@ -1,13 +1,21 @@
+import {
+  describeNotPushed,
+  describeOperationChange,
+  describePlan,
+  describePlanRefusal,
+  describeRunEnding,
+} from '@handspike/api/describe.js';
+import { followRun } from '@handspike/api/follow.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
+import type { PlanView, RunRecord } from '@handspike/api/requests.js';
 import { EX_DATAERR, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 import { confirm } from '@loomcli/prompts';
 
 import Package from '../../package.json' with { type: 'json' };
-import { applyPlan, describeApplyRefusal } from '../apply/apply.js';
+import { applyPlan } from '../apply/apply.js';
 import type { ApplyRefusal, ApplyResult } from '../apply/apply.js';
-import { followRun } from '../apply/follow.js';
-import { describePlanRefusal, nothingLeftToDo, planNode } from '../apply/plan.js';
+import { nothingLeftToDo, planNode, planView } from '../apply/plan.js';
 import type { PlanRefusal } from '../apply/plan.js';
 import { pushLockFolder } from '../apply/push-lock.js';
 import type { nodeApplyCommand } from '../commands/node-apply.js';
@@ -15,10 +23,8 @@ import { behindStore } from '../database/behind.js';
 import type { BehindRecord } from '../database/behind.js';
 import { openExistingDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
-import type { RecordedOperation, RunRecord } from '../database/runs.js';
 import { runPusher } from '../runs/push.js';
-import { describeBehind, describePlan, planView, PlanRefusedError } from './node-plan.js';
-import type { PlanView } from './node-plan.js';
+import { PlanRefusedError } from './node-plan.js';
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 
 // `handspike-hub node apply`: plans for a Node, asks, pushes the plan to its Agent, and follows the
@@ -80,26 +86,6 @@ export class RunNotCompletedError extends FatalError {
   }
 }
 
-const marks = { completed: '✓ completed', failed: '✗ failed', skipped: '– skipped' } as const;
-
-function describeChange(operation: RecordedOperation, descriptions: ReadonlyMap<string, string>) {
-  const what = descriptions.get(operation.id) ?? operation.id;
-  switch (operation.status) {
-    case 'working': {
-      return `→ working ${what}`;
-    }
-    case 'completed':
-    case 'failed':
-    case 'skipped': {
-      const detail = operation.detail === undefined ? '' : `: ${operation.detail}`;
-      return `${marks[operation.status]} ${what}${detail}`;
-    }
-    default: {
-      return `${operation.status} ${what}`;
-    }
-  }
-}
-
 const now = (): string => new Date().toISOString();
 
 export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (context) => {
@@ -135,7 +121,6 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
     const notPushed = async (
       result: Extract<ApplyResult, { kind: 'not-pushed' }>,
     ): Promise<never> => {
-      const message = describeApplyRefusal(result.refusal, node, Package.version);
       await out.results({
         behind: behindNow(),
         node,
@@ -143,11 +128,14 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
         plan: view,
         refusal: result.refusal,
       });
-      const record = behindNow();
-      if (result.behind && record !== null && !message.includes(' is behind')) {
-        throw new ApplyNotPushedError(`${message}\n${describeBehind(record)}`);
-      }
-      throw new ApplyNotPushedError(message);
+      throw new ApplyNotPushedError(
+        describeNotPushed(
+          result.refusal,
+          node,
+          result.behind ? behindNow() : null,
+          Package.version,
+        ),
+      );
     };
 
     if (nothingLeftToDo(plan) || plan.run.length === 0) {
@@ -201,7 +189,7 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
     );
     await out.info(`Pushed run ${result.run} to ${node}.`);
     const followed = await followRun(runStore(database), result.run, {
-      changed: async (operation) => out.info(describeChange(operation, descriptions)),
+      changed: async (operation) => out.info(describeOperationChange(operation, descriptions)),
       signal,
     });
     await out.results({
@@ -228,36 +216,12 @@ async function finish(
   record: RunRecord,
   held: number,
 ): Promise<void> {
-  const count = (status: RecordedOperation['status']) =>
-    record.operations.filter((operation) => operation.status === status).length;
-  const [completed, failed, skipped] = [count('completed'), count('failed'), count('skipped')];
-  await out.info(
-    `Run ${record.run} ended: ${String(completed)} completed, ${String(failed)} failed, ${String(skipped)} skipped.`,
-  );
-  if (held > 0) {
-    await out.info(`${String(held)} operation(s) were held back and not sent.`);
+  const ending = describeRunEnding(record, node, held);
+  await out.info(ending.lines.join('\n'));
+  if (ending.failure?.kind === 'not-completed') {
+    throw new RunNotCompletedError(ending.failure.message);
   }
-  if (record.outcome === 'lost') {
-    // The operations the loss decided carry its reason, and took their status when the run ended.
-    const lost = record.operations.find(
-      (operation) => operation.statusAt === record.endedAt && operation.detail !== undefined,
-    );
-    throw new RunNotCompletedError(
-      `Run ${record.run} was lost; ${node} is behind.${lost?.detail === undefined ? '' : ` ${lost.detail}`}`,
-    );
-  }
-  if (failed > 0 || skipped > 0) {
-    await out.info(
-      `${node} is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.`,
-    );
-    throw new RunNotCompletedError(
-      `${String(failed)} operation(s) failed and ${String(skipped)} were skipped on ${node}.`,
-    );
-  }
-  if (held > 0) {
-    // Every pushed operation completed, but the Node is still behind by what was held.
-    throw new ApplyHeldError(
-      `${node} is behind: ${String(held)} operation(s) were held back and not sent.`,
-    );
+  if (ending.failure?.kind === 'held') {
+    throw new ApplyHeldError(ending.failure.message);
   }
 }

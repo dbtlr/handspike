@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { observationsFromState } from './observations.js';
+import { observationsFromState, providerOutcomes } from './observations.js';
 
 const captured = (provider: string) => ({
   data: { value: provider },
@@ -93,4 +93,24 @@ test('an empty state, as a new log leaves it, is incomplete for every engine pro
   const result = observationsFromState({});
   expect(result.kind).toBe('incomplete');
   expect(result.kind === 'incomplete' && result.missing).toContain('files');
+});
+
+test("each provider's latest capture reads as ok, failed, missing, or unreadable, in the order given", () => {
+  expect(
+    providerOutcomes(
+      {
+        apps: { provider: 'apps', status: 'skipped', summary: 'not macOS' },
+        brew: captured('brew'),
+        git: { provider: 'git', status: 'failed', summary: 'git failed' },
+        mise: { provider: 'other', status: 'absent', summary: 'no mise' },
+      },
+      ['brew', 'git', 'apps', 'mise', 'shell'],
+    ),
+  ).toEqual([
+    { outcome: 'ok', provider: 'brew' },
+    { outcome: 'failed', provider: 'git' },
+    { outcome: 'ok', provider: 'apps' },
+    { outcome: 'unreadable', provider: 'mise' },
+    { outcome: 'missing', provider: 'shell' },
+  ]);
 });

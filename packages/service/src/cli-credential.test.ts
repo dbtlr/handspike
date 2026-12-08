@@ -23,14 +23,25 @@ const file = {
   node: 'node-a',
 };
 
-test('the file is credential.json in the handspike state folder', () => {
-  expect(defaultCliCredentialPath({ HOME: '/home/user', XDG_STATE_HOME: '/state' })).toBe(
-    '/state/handspike/credential.json',
-  );
+test('the file is credential.json in .local/state/handspike under the home, whatever XDG_STATE_HOME says', () => {
   expect(defaultCliCredentialPath({ HOME: '/home/user' })).toBe(
     '/home/user/.local/state/handspike/credential.json',
   );
+  expect(defaultCliCredentialPath({ HOME: '/home/user', XDG_STATE_HOME: '/state' })).toBe(
+    '/home/user/.local/state/handspike/credential.json',
+  );
   expect(() => defaultCliCredentialPath({})).toThrow(NoStateFolderError);
+  expect(() => defaultCliCredentialPath({ HOME: 'home', XDG_STATE_HOME: '/state' })).toThrow(
+    NoStateFolderError,
+  );
+});
+
+test('without a usable HOME, the failure names HOME alone, since XDG_STATE_HOME cannot help', () => {
+  for (const env of [{}, { HOME: 'home', XDG_STATE_HOME: '/state' }]) {
+    expect(() => defaultCliCredentialPath(env)).toThrow(
+      'No folder to keep state in: HOME is unset or not an absolute path. Set it.',
+    );
+  }
 });
 
 test('a file reads as its fields, ignoring a field it does not know', () => {

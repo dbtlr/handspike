@@ -4,7 +4,7 @@ title: "ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, a
 description: "Each call between the Hub and an Agent, and each request from a CLI to the Hub, carries a bearer credential of a named kind, which the receiver checks by its SHA-256 hash after the version check. The Hub pairs a Node by making its three credentials and handing the Node its part in one bundle, and revokes a Node by ending them, without touching SSH trust, and leaves a revoked Node out of its work. Every refusal is one fixed 401 answer. The Agent's status call confirms that it accepts the Hub's credential."
 status: proposed
 created: 2026-12-01
-modified: 2026-12-01
+modified: 2026-12-08
 ---
 
 # ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, and the Hub pairs and revokes a Node
@@ -91,3 +91,7 @@ Revocation never touches SSH trust ([ADR-0010](0010-the-hub-pairs-an-agent-over-
 - Whoever can reach an API at its address can tell a refused credential from a refused version, but not why a credential was refused.
 - Moving the Hub to a new origin means pairing every Node again.
 - The `Authorization` header, the `Bearer` form, the three prefixes, and the 401 answer join the `Handspike-Version` header and the 426 answer as a contract with every version.
+
+## Changelog
+
+- 2026-12-08: The managed account's state folder for the CLI's credential file is `.local/state/handspike` under its home folder, whatever `XDG_STATE_HOME` says, because pairing over SSH does not see the variable an operator sets in their shell's startup files ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).

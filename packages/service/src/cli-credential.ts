@@ -5,10 +5,10 @@ import { credentialSchema, hubOriginSchema } from '@handspike/api/credential.js'
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { z } from 'zod';
 
-import { defaultStateFolder } from './state-folder.js';
+import { NoStateFolderError, usable } from './state-folder.js';
 
-// The CLI's credential file of ADR-0042: `credential.json` in the managed account's `handspike`
-// state folder. The Agent's `pair` command writes it, mode 0600, from the pairing bundle, and the CLI
+// The CLI's credential file of ADR-0042 and ADR-0046: `credential.json` in `.local/state/handspike`
+// under the managed account's home. The Agent's `pair` command writes it, mode 0600, from the pairing bundle, and the CLI
 // reads it to send requests to the Hub. Every version reads it, so its form changes only by adding
 // fields, and a reader ignores a field it does not know.
 
@@ -25,13 +25,19 @@ export const cliCredentialFileSchema = z.object({
 export type CliCredentialFile = z.infer<typeof cliCredentialFileSchema>;
 
 /**
- * Where the file is: `credential.json` in the `handspike` state folder, under `XDG_STATE_HOME`, else
- * under `HOME/.local/state`. Throws `NoStateFolderError` when neither is usable.
+ * Where the file is: `credential.json` in `HOME/.local/state/handspike`. It ignores
+ * `XDG_STATE_HOME` (ADR-0046): pairing runs over SSH in a shell that reads none of the startup
+ * files an operator sets it in, so the Agent's `pair` and the CLI would disagree on the place.
+ * Throws `NoStateFolderError` when `HOME` is unset or not an absolute path.
  */
 export function defaultCliCredentialPath(
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  return join(defaultStateFolder(env, { folder: 'handspike' }), 'credential.json');
+  const { HOME: home } = env;
+  if (!usable(home)) {
+    throw new NoStateFolderError(undefined, true);
+  }
+  return join(home, '.local', 'state', 'handspike', 'credential.json');
 }
 
 /**

@@ -40,6 +40,7 @@ function context(
       lifecycle: 'long-lived',
       harnesses,
       tags: [],
+      grants: [],
     },
     home,
     env: { SHELL: '/bin/zsh' },

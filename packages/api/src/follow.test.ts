@@ -1,13 +1,17 @@
-import { newLogIdentity, newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { expect, test } from 'vite-plus/test';
 
-import type { OperationStatus, RecordedOperation, RunRecord } from '../database/runs.js';
 import { followRun } from './follow.js';
+import { newLogIdentity, newRunIdentity, nodeIdentitySchema } from './identity.js';
+import type { RecordedOperation, RunRecord } from './requests.js';
 
 const node = nodeIdentitySchema.parse('node-a');
 const run = newRunIdentity();
 
-const op = (id: string, status: OperationStatus, statusAt: string): RecordedOperation => ({
+const op = (
+  id: string,
+  status: RecordedOperation['status'],
+  statusAt: string,
+): RecordedOperation => ({
   attended: false,
   barrier: false,
   detail: status === 'failed' ? 'it broke' : undefined,
@@ -129,6 +133,20 @@ test('an abort stops the follower and leaves the run as it was', async () => {
   });
   expect(result.kind).toBe('stopped');
   expect(result.record.endedAt).toBeUndefined();
+});
+
+test('a reader that answers later is awaited', async () => {
+  const done = record([op('a', 'completed', t(1))], { endedAt: t(1) });
+  const seen: string[] = [];
+  const result = await followRun({ get: async () => done }, run, {
+    changed: async (each) => {
+      seen.push(`${each.id} ${each.status}`);
+    },
+    pollMs: 1,
+    signal: new AbortController().signal,
+  });
+  expect(result.kind).toBe('ended');
+  expect(seen).toEqual(['a completed']);
 });
 
 test('a run the Hub does not hold is an error', async () => {

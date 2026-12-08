@@ -61,6 +61,21 @@ export type RunRecord = {
   readonly operations: readonly RecordedOperation[];
 };
 
+/** A run in a Node's list of latest runs: how it ended, with how many operations ended each way. */
+export type RunSummary = {
+  readonly run: RunIdentity;
+  readonly outcome: RunOutcome;
+  readonly recordedAt: string;
+  readonly endedAt: string | undefined;
+  /** `other` counts the operations that have not ended: pending or working. */
+  readonly counts: {
+    readonly completed: number;
+    readonly failed: number;
+    readonly skipped: number;
+    readonly other: number;
+  };
+};
+
 /** How an answer to a push or a withdrawal left the run's record. */
 export type AnswerRecorded = 'recorded' | 'kept-place-only';
 
@@ -131,6 +146,8 @@ export type RunStore = {
   get: (run: RunIdentity) => RunRecord | undefined;
   /** A Node's runs, in the order the Hub recorded them. */
   list: (node: NodeIdentity) => readonly RunRecord[];
+  /** A Node's latest `limit` runs, newest first. */
+  latest: (node: NodeIdentity, limit: number) => readonly RunSummary[];
 };
 
 type RunRow = {
@@ -334,6 +351,27 @@ export function runStore(database: Database): RunStore {
   const nodeRuns = database.query<RunRow, [string]>(
     'SELECT * FROM run WHERE node = ? ORDER BY recorded',
   );
+  const latestRuns = database.query<
+    {
+      identity: string;
+      outcome: RunOutcome;
+      recorded_at: string;
+      ended_at: string | null;
+      completed: number;
+      failed: number;
+      skipped: number;
+      other: number;
+    },
+    [string, number]
+  >(
+    `SELECT identity, outcome, recorded_at, ended_at,
+       (SELECT COUNT(*) FROM run_operation WHERE run = run.identity AND status = 'completed') AS completed,
+       (SELECT COUNT(*) FROM run_operation WHERE run = run.identity AND status = 'failed') AS failed,
+       (SELECT COUNT(*) FROM run_operation WHERE run = run.identity AND status = 'skipped') AS skipped,
+       (SELECT COUNT(*) FROM run_operation
+         WHERE run = run.identity AND status IN ('pending', 'working')) AS other
+     FROM run WHERE node = ? ORDER BY recorded DESC LIMIT ?`,
+  );
   const runOperations = database.query<OperationRow, [string]>(
     'SELECT * FROM run_operation WHERE run = ? ORDER BY position',
   );
@@ -494,6 +532,19 @@ export function runStore(database: Database): RunStore {
             run: runIdentitySchema.parse(row.identity),
           };
     },
+    latest: (node, limit) =>
+      latestRuns.all(node, limit).map((row) => ({
+        counts: {
+          completed: row.completed,
+          failed: row.failed,
+          other: row.other,
+          skipped: row.skipped,
+        },
+        endedAt: row.ended_at ?? undefined,
+        outcome: row.outcome,
+        recordedAt: row.recorded_at,
+        run: runIdentitySchema.parse(row.identity),
+      })),
     list: (node) => nodeRuns.all(node).map(readRun),
     nodesWithPendingRun: () => pendingNodes.all().map((row) => nodeIdentitySchema.parse(row.node)),
     recordAccepted: (node, run, place, answerTo, at) => {

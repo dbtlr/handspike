@@ -1,0 +1,544 @@
+import type { Database } from 'bun:sqlite';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { authorizationHeader } from '@handspike/api/credential.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
+import { applyPath, hubRunPath, planPath, statePath, withdrawPath } from '@handspike/api/paths.js';
+import {
+  applyAnswerSchema,
+  planAnswerSchema,
+  runRecordSchema,
+  stateAnswerSchema,
+} from '@handspike/api/requests.js';
+import { formatParty, versionHeader } from '@handspike/api/version.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+
+import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
+import { behindStore } from '../database/behind.js';
+import { authenticateWith, nodeCredentials } from '../database/credentials.js';
+import type { IssuedCredentials } from '../database/credentials.js';
+import { openDatabase } from '../database/open.js';
+import { runStore } from '../database/runs.js';
+import { hubApp } from '../http/app.js';
+import { runPusher } from '../runs/push.js';
+import { notDeclaredDetail, planningFailedDetail, requestHandlers } from './requests.js';
+import type { RequestSettings } from './requests.js';
+
+// The CLI's requests of ADR-0046 through the Hub's HTTP application, over a real database, a
+// Fleet configuration checkout, and a pusher whose Agent accepts every push.
+
+const version = '0.4.0';
+const nodeA = nodeIdentitySchema.parse('node-a');
+const nodeB = nodeIdentitySchema.parse('node-b');
+const now = () => at(10);
+
+let database: Database;
+let folder = '';
+let credentials: IssuedCredentials;
+let others: IssuedCredentials;
+let pushes = 0;
+// Holds the stand-in Agent's answer to each push until it resolves, when set.
+let agentAnswers: Promise<void> | undefined;
+let withdrawals = 0;
+// Holds the stand-in Agent's answer to each withdrawal until it resolves, when set.
+let withdrawalAnswers: Promise<void> | undefined;
+let warnings: string[] = [];
+let reporter: ReturnType<typeof nodeReporter>;
+
+beforeEach(() => {
+  folder = makeScratchDirectory('hub-requests');
+  database = openDatabase(join(folder, 'hub.db'));
+  credentials = nodeCredentials(database).pair(nodeA, at(0), 'http://node-a.example.com:7421');
+  others = nodeCredentials(database).pair(nodeB, at(0), 'http://node-b.example.com:7421');
+  reporter = nodeReporter(database, nodeA);
+  reporter.report({ version });
+  pushes = 0;
+  agentAnswers = undefined;
+  withdrawals = 0;
+  withdrawalAnswers = undefined;
+  warnings = [];
+});
+
+afterEach(() => {
+  database.close();
+});
+
+// node-a's checkout, owning `.zshrc`, and declaring `grants` for node-a.
+const checkoutWith = (grants: string[], text = 'export A=1\n'): string =>
+  writeCheckout({
+    'fleet/hosts/node-a.yaml': `name: node-a\nos: debian\ngrants: [${grants.join(', ')}]\n`,
+    'fleet/hosts/node-b.yaml': 'name: node-b\nos: debian\n',
+    'layers/base/files/.zshrc': text,
+  });
+
+const pusherFor = () =>
+  runPusher({
+    database,
+    fetch: async (url, init) => {
+      if (new URL(url).pathname === withdrawPath) {
+        withdrawals += 1;
+        await withdrawalAnswers;
+        const { run } = (await new Request(url, init).json()) as { run: string };
+        return Response.json({
+          entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
+          outcome: 'withdrawn',
+          run,
+        });
+      }
+      pushes += 1;
+      await agentAnswers;
+      const { run } = (await new Request(url, init).json()) as { run: string };
+      return Response.json(
+        {
+          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          outcome: 'accepted',
+          run,
+        },
+        { status: 202 },
+      );
+    },
+    now,
+    version,
+  });
+
+const handlersFor = (checkout: string | undefined, settings: Partial<RequestSettings> = {}) =>
+  requestHandlers({
+    checkout,
+    database,
+    now,
+    pushLocks: join(folder, 'push'),
+    pusher: pusherFor(),
+    warn: (message) => {
+      warnings.push(message);
+    },
+    ...settings,
+  });
+
+const appFor = (checkout: string | undefined, settings: Partial<RequestSettings> = {}) =>
+  hubApp({
+    authenticate: authenticateWith(nodeCredentials(database)),
+    readiness: () => undefined,
+    recordReport: () => {
+      throw new Error('No report is sent in these tests.');
+    },
+    requests: handlersFor(checkout, settings),
+    version,
+  });
+
+type Send = {
+  readonly credential?: string;
+  readonly party?: string;
+  readonly body?: unknown;
+};
+
+const send = (
+  app: ReturnType<typeof appFor>,
+  method: 'GET' | 'POST',
+  path: string,
+  {
+    body,
+    credential = credentials.cliCredential,
+    party = formatParty({ program: 'cli', version }),
+  }: Send = {},
+) =>
+  app.request(path, {
+    headers: { Authorization: authorizationHeader(credential), [versionHeader]: party },
+    method,
+    ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+  });
+
+// The status and the body text of a request's answer.
+const answered = async (...args: Parameters<typeof send>) => {
+  const response = await send(...args);
+  return { body: await response.text(), status: response.status };
+};
+
+test('plan needs no grant, and answers the plan with its digest and no operation inputs', async () => {
+  const response = await send(
+    appFor(checkoutWith([], 'export SECRET_MARKER=1\n')),
+    'POST',
+    planPath,
+  );
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text).not.toContain('SECRET_MARKER');
+  const answer = planAnswerSchema.parse(JSON.parse(text));
+  expect(answer.outcome).toBe('planned');
+  if (answer.outcome === 'planned') {
+    expect(answer.digest).toMatch(/^[0-9a-f]{64}$/u);
+    expect(answer.plan.run.map(({ operation }) => operation.formula)).toEqual(['files.file']);
+    expect(JSON.parse(text).plan.run[0].operation).not.toHaveProperty('inputs');
+  }
+  expect(pushes).toBe(0);
+});
+
+test('a plan the Hub refuses to make is an answer, not an error', async () => {
+  const answer = planAnswerSchema.parse(
+    await (
+      await send(appFor(checkoutWith([])), 'POST', planPath, { credential: others.cliCredential })
+    ).json(),
+  );
+  expect(answer).toMatchObject({
+    node: 'node-b',
+    outcome: 'refused',
+    refusal: { kind: 'never-reported' },
+  });
+});
+
+test('apply without the apply grant is refused 403, and nothing is pushed or recorded', async () => {
+  const response = await send(appFor(checkoutWith([])), 'POST', applyPath);
+  expect(response.status).toBe(403);
+  expect(await response.text()).toBe('{"code":"not_granted","grant":"apply"}');
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+  expect(behindStore(database).get(nodeA)).toBeUndefined();
+});
+
+test('a Node the checkout does not declare holds no grant', async () => {
+  const response = await send(appFor(nodeACheckout()), 'POST', applyPath, {
+    credential: nodeCredentials(database).pair(nodeIdentitySchema.parse('node-c'), at(0))
+      .cliCredential,
+  });
+  expect(response.status).toBe(403);
+});
+
+test('a plan for a Node the checkout does not declare names no other Node', async () => {
+  const text = await (
+    await send(appFor(checkoutWith([])), 'POST', planPath, {
+      credential: nodeCredentials(database).pair(nodeIdentitySchema.parse('node-c'), at(0))
+        .cliCredential,
+    })
+  ).text();
+  expect(planAnswerSchema.parse(JSON.parse(text))).toMatchObject({
+    node: 'node-c',
+    outcome: 'refused',
+    refusal: { detail: notDeclaredDetail, kind: 'not-declared' },
+  });
+  expect(text).not.toContain('node-a');
+  expect(text).not.toContain('node-b');
+});
+
+test('a plan the Hub fails to make answers a fixed detail, and the Hub warns with the cause', async () => {
+  const checkout = checkoutWith([]);
+  writeFileSync(join(checkout, 'layers/base/harnesses.yaml'), 'unclosed: [layer-text-12345\n');
+  const text = await (await send(appFor(checkout), 'POST', planPath)).text();
+  expect(planAnswerSchema.parse(JSON.parse(text))).toMatchObject({
+    outcome: 'refused',
+    refusal: { detail: planningFailedDetail, kind: 'planning-failed' },
+  });
+  expect(text).not.toContain('layer-text-12345');
+  expect(warnings.join('\n')).toContain('node-a');
+});
+
+test('apply with the grant pushes the plan when the digest is the plan’s, or when none is named', async () => {
+  const app = appFor(checkoutWith(['apply']));
+  const planned = planAnswerSchema.parse(await (await send(app, 'POST', planPath)).json());
+  if (planned.outcome !== 'planned') {
+    throw new Error('Not planned.');
+  }
+  const response = await send(app, 'POST', applyPath, { body: { digest: planned.digest } });
+  expect(response.status).toBe(200);
+  const answer = applyAnswerSchema.parse(await response.json());
+  expect(answer).toMatchObject({
+    digest: planned.digest,
+    held: [],
+    node: 'node-a',
+    outcome: 'pushed',
+  });
+  expect(pushes).toBe(1);
+  const run = answer.outcome === 'pushed' ? answer.run : undefined;
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => each.run),
+  ).toEqual([run]);
+});
+
+test('apply pushes nothing and changes nothing when the plan changed since the digest it names', async () => {
+  const before = planAnswerSchema.parse(
+    await (await send(appFor(checkoutWith(['apply'])), 'POST', planPath)).json(),
+  );
+  // The checkout changed between the plan and the apply.
+  const app = appFor(checkoutWith(['apply'], 'export A=2\n'));
+  const digest = before.outcome === 'planned' ? before.digest : '';
+  const answer = applyAnswerSchema.parse(
+    await (await send(app, 'POST', applyPath, { body: { digest } })).json(),
+  );
+  expect(answer.outcome).toBe('plan-changed');
+  expect(answer.outcome === 'plan-changed' ? answer.digest : digest).not.toBe(digest);
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+  expect(behindStore(database).get(nodeA)).toBeUndefined();
+});
+
+test('a report between the plan and the apply changes the plan, and nothing is pushed', async () => {
+  const app = appFor(checkoutWith(['apply']));
+  const before = planAnswerSchema.parse(await (await send(app, 'POST', planPath)).json());
+  reporter.report({
+    observed: { git: { provider: 'git', status: 'absent', summary: 'still' } },
+    version,
+  });
+  const digest = before.outcome === 'planned' ? before.digest : '';
+  const answer = applyAnswerSchema.parse(
+    await (await send(app, 'POST', applyPath, { body: { digest } })).json(),
+  );
+  expect(answer.outcome).toBe('plan-changed');
+  expect(pushes).toBe(0);
+});
+
+test('a report that lands after the digest check, before the push, answers the new plan, and nothing is pushed', async () => {
+  const checkout = checkoutWith(['apply']);
+  const before = planAnswerSchema.parse(
+    await (await send(appFor(checkout), 'POST', planPath)).json(),
+  );
+  const pusher = pusherFor();
+  // The pusher's withdrawal runs after the Hub compared the digest and before it checks the state.
+  const app = appFor(checkout, {
+    pusher: {
+      ...pusher,
+      withdrawUnanswered: async (node) => {
+        reporter.report({
+          observed: { git: { provider: 'git', status: 'absent', summary: 'still' } },
+          version,
+        });
+        await pusher.withdrawUnanswered(node);
+      },
+    },
+  });
+  const digest = before.outcome === 'planned' ? before.digest : '';
+  const answer = applyAnswerSchema.parse(
+    await (await send(app, 'POST', applyPath, { body: { digest } })).json(),
+  );
+  expect(answer.outcome).toBe('plan-changed');
+  expect(answer.outcome === 'plan-changed' ? answer.digest : digest).not.toBe(digest);
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+});
+
+test('a grant removed from the checkout is refused at the next request', async () => {
+  const checkout = checkoutWith(['apply']);
+  const app = appFor(checkout);
+  writeFileSync(join(checkout, 'fleet/hosts/node-a.yaml'), 'name: node-a\nos: debian\n');
+  expect((await send(app, 'POST', applyPath)).status).toBe(403);
+});
+
+test('an apply body the Hub cannot take is malformed', async () => {
+  const response = await send(appFor(checkoutWith(['apply'])), 'POST', applyPath, {
+    body: { digest: 'a'.repeat(64), node: 'node-b' },
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ code: 'malformed' });
+  expect(pushes).toBe(0);
+});
+
+test('without a checkout, or with one the Hub cannot read, plan and apply answer 503 before any grant check', async () => {
+  const unreadable = writeCheckout({ 'fleet/hosts/node-a.yaml': 'name: node-a\nos: plan9\n' });
+  const noFleet = { body: '{"code":"no_fleet_configuration"}', status: 503 };
+  const apps = [appFor(undefined), appFor(unreadable)];
+  const answers = await Promise.all(
+    apps.flatMap((app) => [
+      answered(app, 'POST', planPath),
+      answered(app, 'POST', applyPath),
+      answered(app, 'GET', statePath),
+      answered(app, 'GET', hubRunPath(newRunIdentity())),
+    ]),
+  );
+  expect(answers.map(({ status }) => status)).toEqual([503, 503, 200, 404, 503, 503, 200, 404]);
+  expect(answers.filter(({ status }) => status === 503)).toEqual([
+    noFleet,
+    noFleet,
+    noFleet,
+    noFleet,
+  ]);
+  expect(pushes).toBe(0);
+  // Only the checkout the Hub cannot read is warned of, once for each plan and apply.
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain(`The Hub cannot read its Fleet configuration at ${unreadable}`);
+  expect(warnings[0]).toContain('fleet/hosts/node-a.yaml is invalid');
+});
+
+test('the run read answers a run of the caller’s Node without inputs, and 404 for any other', async () => {
+  const app = appFor(checkoutWith(['apply']));
+  const applied = applyAnswerSchema.parse(await (await send(app, 'POST', applyPath)).json());
+  const run = applied.outcome === 'pushed' ? applied.run : newRunIdentity();
+  const response = await send(app, 'GET', hubRunPath(run));
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text).not.toContain('inputs');
+  expect(runRecordSchema.parse(JSON.parse(text))).toMatchObject({ node: 'node-a', run });
+
+  const refused = await Promise.all([
+    answered(app, 'GET', hubRunPath(run), { credential: others.cliCredential }),
+    answered(app, 'GET', hubRunPath(newRunIdentity())),
+    answered(app, 'GET', hubRunPath('not-a-run')),
+  ]);
+  const notFound = { body: '{"code":"not_found"}', status: 404 };
+  expect(refused).toEqual([notFound, notFound, notFound]);
+});
+
+test('state answers the last report, each provider’s capture, the behind record, and the latest runs', async () => {
+  const app = appFor(checkoutWith(['apply']));
+  const applied = applyAnswerSchema.parse(await (await send(app, 'POST', applyPath)).json());
+  const response = await send(app, 'GET', statePath);
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text).not.toContain('is absent');
+  const answer = stateAnswerSchema.parse(JSON.parse(text));
+  expect(answer.node).toBe('node-a');
+  expect(answer.lastReport).toMatchObject({
+    home: '/home/user',
+    intervalSeconds: 900,
+    platform: 'linux',
+    versions: { agent: version },
+  });
+  expect(answer.providers.length).toBeGreaterThan(0);
+  expect(answer.providers.every(({ outcome }) => outcome === 'ok')).toBe(true);
+  expect(answer.behind).toMatchObject({ reason: 'applying' });
+  expect(answer.runs).toEqual([
+    expect.objectContaining({
+      counts: { completed: 0, failed: 0, other: 1, skipped: 0 },
+      run: applied.outcome === 'pushed' ? applied.run : undefined,
+    }),
+  ]);
+});
+
+test('state for a Node that never reported has no last report and every provider missing', async () => {
+  const answer = stateAnswerSchema.parse(
+    await (
+      await send(appFor(undefined), 'GET', statePath, { credential: others.cliCredential })
+    ).json(),
+  );
+  expect(answer).toMatchObject({ behind: null, lastReport: null, node: 'node-b', runs: [] });
+  expect(answer.providers.every(({ outcome }) => outcome === 'missing')).toBe(true);
+});
+
+test('to an Agent credential every request is a path that does not exist', async () => {
+  const app = appFor(checkoutWith(['apply']));
+  const party = formatParty({ program: 'agent', version });
+  const asAgent = { credential: credentials.agentCredential, party };
+  const answers = await Promise.all([
+    answered(app, 'POST', planPath, asAgent),
+    answered(app, 'POST', applyPath, asAgent),
+    answered(app, 'GET', statePath, asAgent),
+    answered(app, 'GET', hubRunPath(newRunIdentity()), asAgent),
+  ]);
+  const notFound = { body: '{"code":"not_found"}', status: 404 };
+  expect(answers).toEqual([notFound, notFound, notFound, notFound]);
+  expect(pushes).toBe(0);
+});
+
+test('the checks run in order: version 426, credential 401, Fleet configuration 503, grant 403, then body 400', async () => {
+  const malformedBody = { body: { node: 'node-b' } };
+  const app = appFor(checkoutWith([]));
+  expect(
+    (
+      await send(app, 'POST', applyPath, {
+        ...malformedBody,
+        credential: 'nope',
+        party: 'cli/0.0.1',
+      })
+    ).status,
+  ).toBe(426);
+  expect(
+    (await send(app, 'POST', applyPath, { ...malformedBody, credential: 'nope' })).status,
+  ).toBe(401);
+  expect((await send(appFor(undefined), 'POST', applyPath, malformedBody)).status).toBe(503);
+  expect((await send(app, 'POST', applyPath, malformedBody)).status).toBe(403);
+  expect(
+    (await send(appFor(checkoutWith(['apply'])), 'POST', applyPath, malformedBody)).status,
+  ).toBe(400);
+});
+
+test('stop waits for an apply in flight, so its push records its outcome before the database closes', async () => {
+  const agent = Promise.withResolvers<void>();
+  agentAnswers = agent.promise;
+  const handlers = handlersFor(checkoutWith(['apply']));
+  const applying = handlers.apply(nodeA, '{}');
+  await expect.poll(() => pushes).toBe(1);
+  const stopping = handlers.stop();
+  const early = await Promise.race([stopping, Bun.sleep(20).then(() => 'waiting')]);
+  expect(early).toBe('waiting');
+  agent.resolve();
+  await stopping;
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => each.outcome),
+  ).toEqual(['accepted']);
+  expect(applyAnswerSchema.parse(await (await applying).json()).outcome).toBe('pushed');
+});
+
+test('stop waits for an apply in flight only for its bound', async () => {
+  agentAnswers = Promise.withResolvers<void>().promise;
+  const handlers = handlersFor(checkoutWith(['apply']));
+  void handlers.apply(nodeA, '{}');
+  await expect.poll(() => pushes).toBe(1);
+  await handlers.stop();
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => each.outcome),
+  ).toEqual(['pending']);
+});
+
+test('an apply that reaches the push after stop pushes nothing, records nothing, and answers 503 stopping', async () => {
+  const handlers = handlersFor(checkoutWith(['apply']));
+  // The apply is still reading the checkout when the Hub starts to stop.
+  const applying = handlers.apply(nodeA, '{}');
+  await handlers.stop();
+  const response = await applying;
+  expect(response.status).toBe(503);
+  expect(await response.text()).toBe('{"code":"stopping"}');
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+});
+
+test('an apply that waits on a withdrawal when stop is called pushes nothing, records no run, and answers 503 stopping', async () => {
+  const stale = newRunIdentity();
+  runStore(database).recordPending(
+    nodeA,
+    stale,
+    reporter.log,
+    [
+      {
+        attended: false,
+        barrier: false,
+        formula: 'files.file',
+        formulaVersion: 2,
+        id: 'files.file:old',
+        inputs: { path: 'old' },
+        requires: [],
+      },
+    ],
+    at(1),
+  );
+  const agent = Promise.withResolvers<void>();
+  withdrawalAnswers = agent.promise;
+  const handlers = handlersFor(checkoutWith(['apply']));
+  const applying = handlers.apply(nodeA, '{}');
+  await expect.poll(() => withdrawals).toBe(1);
+  const stopping = handlers.stop();
+  agent.resolve();
+  await stopping;
+  const response = await applying;
+  expect(response.status).toBe(503);
+  expect(await response.text()).toBe('{"code":"stopping"}');
+  expect(pushes).toBe(0);
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => [each.run, each.outcome]),
+  ).toEqual([[stale, 'withdrawn']]);
+});
+
+test('an apply handed in after stop pushes nothing and answers 503 stopping', async () => {
+  const handlers = handlersFor(checkoutWith(['apply']));
+  await handlers.stop();
+  const response = await handlers.apply(nodeA, '{}');
+  expect(response.status).toBe(503);
+  expect(await response.text()).toBe('{"code":"stopping"}');
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+});

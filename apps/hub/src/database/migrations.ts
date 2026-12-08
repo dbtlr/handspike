@@ -433,6 +433,16 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    name: "A Node's runs in recorded order",
+    number: 8,
+    // An index of each Node's runs in the order the Hub recorded them, so the latest runs of a
+    // Node that the state request answers are read newest first and the read stops at its limit,
+    // with no sort of every run the Node has.
+    sql: `
+      CREATE INDEX run_in_recorded_order ON run (node, recorded);
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

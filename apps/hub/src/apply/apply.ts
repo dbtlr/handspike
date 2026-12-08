@@ -17,6 +17,8 @@ export type ApplyContext = PlanContext & {
   readonly pusher: RunPusher;
   /** The folder of the Nodes' push locks. */
   readonly pushLocks: string;
+  /** The push's `admit` check: when it answers false, the apply pushes and records nothing. */
+  readonly admit?: () => boolean;
 };
 
 /** Why the apply pushed nothing, or why what it pushed did not get to run. */
@@ -46,7 +48,9 @@ export type ApplyResult =
   | { readonly kind: 'all-held'; readonly held: readonly HeldOperation[] }
   | { readonly kind: 'pushed'; readonly run: RunIdentity; readonly held: readonly HeldOperation[] }
   /** `behind` says whether the Node is marked behind after the apply. */
-  | { readonly kind: 'not-pushed'; readonly refusal: ApplyRefusal; readonly behind: boolean };
+  | { readonly kind: 'not-pushed'; readonly refusal: ApplyRefusal; readonly behind: boolean }
+  /** The context's `admit` check said no just before the push, which recorded nothing. */
+  | { readonly kind: 'not-admitted' };
 
 /**
  * Settles the runs of `node` under its push lock, which the caller holds, and gives the run that
@@ -175,11 +179,15 @@ export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<Appl
     node,
     plan.run.map(({ operation }) => operation),
     {
+      ...(c.admit === undefined ? {} : { admit: c.admit }),
       onRecording: (run) => {
         behind.mark(node, 'applying', `Run ${run} is being pushed.`, run, c.now());
       },
     },
   );
+  if (result.kind === 'not-admitted') {
+    return result;
+  }
   if (result.kind === 'not-pushed') {
     return refusedPush(c, node, result.reason);
   }
@@ -215,58 +223,6 @@ function refusedPush(c: ApplyContext, node: NodeIdentity, reason: PushRefusal): 
         kind: 'not-pushed',
         refusal: reason,
       };
-    }
-  }
-}
-
-/**
- * The sentence that says why the apply pushed nothing to `node`. `hubVersion`, the Hub's own
- * version, lets it name both versions when the Agent is not at the Hub's.
- */
-export function describeApplyRefusal(
-  refusal: ApplyRefusal,
-  node: NodeIdentity,
-  hubVersion?: string,
-): string {
-  switch (refusal.kind) {
-    case 'not-paired': {
-      return `${node} is not paired with the Hub, or its pairing was revoked, so the Hub cannot reach its Agent.`;
-    }
-    case 'no-agent-address': {
-      return `The Hub has no address for the Agent of ${node}, so it pushes it no run.`;
-    }
-    case 'not-at-hub-version': {
-      const agent = refusal.agentVersion ?? 'no version';
-      const hub = hubVersion === undefined ? 'the Hub’s' : `the Hub’s ${hubVersion}`;
-      return `The Agent of ${node} reports ${agent}, not ${hub}; the Hub pushes it no run until it has brought it to its version. ${node} is behind.`;
-    }
-    case 'unanswered-run': {
-      return `A run for ${node} is already pending or working (${refusal.run}): its push got no answer. ${node} is behind, and the change follows once the run is settled.`;
-    }
-    case 'malformed': {
-      return `The Hub cannot push this plan to ${node}: ${refusal.detail}`;
-    }
-    case 'push-under-way': {
-      return `Another push to ${node} is under way, so the Hub pushed nothing; apply again once it has ended.`;
-    }
-    case 'run-in-progress': {
-      return refusal.carriedBy === 'hub'
-        ? `A run the Hub carries out itself for ${node} has not ended (${refusal.run}); node adopt ends it. ${node} is behind.`
-        : `A run for ${node} is already pending or working (${refusal.run}). ${node} is behind, and the change follows once it has ended.`;
-    }
-    case 'state-moved': {
-      return `The state of ${node} changed since the plan was made; apply again to plan from its new state.`;
-    }
-    case 'agent-refused': {
-      return `The Agent of ${node} did not accept run ${refusal.run}: ${refusal.refusal}; none of it ran. ${node} is behind.`;
-    }
-    case 'no-answer': {
-      return refusal.outcome === 'withdrawn'
-        ? `The push of run ${refusal.run} to ${node} got no answer and was withdrawn; none of it ran. ${node} is behind.`
-        : `The push of run ${refusal.run} to ${node} got no answer, so the Hub cannot tell whether it arrived; it withdraws the run before it pushes again. ${node} is behind.`;
-    }
-    default: {
-      return refusal satisfies never;
     }
   }
 }
