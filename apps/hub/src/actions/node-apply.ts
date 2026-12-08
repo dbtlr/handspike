@@ -43,6 +43,21 @@ export type NodeApplyResult = {
   readonly behind: BehindRecord | null;
 };
 
+/**
+ * The plan's held operations were not sent, so the Node is behind: either every operation was held
+ * and nothing was pushed, or the run that was pushed completed without them. It exits as
+ * `ApplyNotPushedError` does, since the Node is behind in both cases, under its own code.
+ */
+export class ApplyHeldError extends FatalError {
+  static override readonly code = 'apply-held';
+  static override readonly exitCode = EX_TEMPFAIL;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApplyHeldError';
+  }
+}
+
 /** The Hub pushed nothing: the Agent could not be reached, or a run already holds the Node. */
 export class ApplyNotPushedError extends FatalError {
   static override readonly code = 'apply-not-pushed';
@@ -151,10 +166,8 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
           `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
         );
         await out.results({ behind: behindNow(), node, outcome: 'held', plan: view });
-        // Nothing was pushed and the Node is behind: fail like a push the Agent did not accept.
-        throw new ApplyNotPushedError(
-          `Nothing was pushed: every operation is held back. ${node} is behind.`,
-        );
+        // Nothing was pushed and the Node is behind: exit as for a push the Agent did not accept.
+        throw new ApplyHeldError(`Every operation for ${node} is held back; none was sent.`);
       }
       if (result.kind !== 'not-pushed') {
         throw new Error(`Unexpected apply result ${result.kind}.`);
@@ -243,9 +256,8 @@ async function finish(
   }
   if (held > 0) {
     // Every pushed operation completed, but the Node is still behind by what was held.
-    await out.info(`${node} is behind: ${String(held)} operation(s) were not sent.`);
-    throw new ApplyNotPushedError(
-      `${String(held)} operation(s) were held back and not sent; ${node} is behind.`,
+    throw new ApplyHeldError(
+      `${node} is behind: ${String(held)} operation(s) were held back and not sent.`,
     );
   }
 }

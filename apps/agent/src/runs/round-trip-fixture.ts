@@ -396,8 +396,12 @@ export async function startRoundTrip(
     return trip;
   } catch (error) {
     for (const close of closers.toReversed()) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- each closes after the one opened later.
-      await close();
+      try {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each closes after the one opened later.
+        await close();
+      } catch {
+        // The failure that brought us here is the one to report; the other closers still run.
+      }
     }
     await agentServer.stop(true);
     throw error;
@@ -406,8 +410,15 @@ export async function startRoundTrip(
 
 /** Stops the Agent, if it runs, the Hub and its finisher, and closes the Hub's database. */
 export async function stopRoundTrip({ hub, stopAgent, stopFinisher }: RoundTrip): Promise<void> {
-  await stopAgent();
-  await hub.stop();
-  await stopFinisher();
-  hub.database.close();
+  // Each step runs whatever the one before it did, so a failed stop never leaves the database open.
+  try {
+    await stopAgent();
+  } finally {
+    try {
+      await hub.stop();
+      await stopFinisher();
+    } finally {
+      hub.database.close();
+    }
+  }
 }
