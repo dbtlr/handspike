@@ -23,7 +23,7 @@ import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
 import { hubApp } from '../http/app.js';
 import { runPusher } from '../runs/push.js';
-import { requestHandlers } from './requests.js';
+import { notDeclaredDetail, requestHandlers } from './requests.js';
 import type { RequestSettings } from './requests.js';
 
 // The CLI's requests of ADR-0046 through the Hub's HTTP application, over a real database, a
@@ -182,6 +182,22 @@ test('a Node the checkout does not declare holds no grant', async () => {
       .cliCredential,
   });
   expect(response.status).toBe(403);
+});
+
+test('a plan for a Node the checkout does not declare names no other Node', async () => {
+  const text = await (
+    await send(appFor(checkoutWith([])), 'POST', planPath, {
+      credential: nodeCredentials(database).pair(nodeIdentitySchema.parse('node-c'), at(0))
+        .cliCredential,
+    })
+  ).text();
+  expect(planAnswerSchema.parse(JSON.parse(text))).toMatchObject({
+    node: 'node-c',
+    outcome: 'refused',
+    refusal: { detail: notDeclaredDetail, kind: 'not-declared' },
+  });
+  expect(text).not.toContain('node-a');
+  expect(text).not.toContain('node-b');
 });
 
 test('apply with the grant pushes the plan when the digest is the plan’s, or when none is named', async () => {

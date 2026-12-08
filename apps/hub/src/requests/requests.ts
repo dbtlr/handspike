@@ -59,6 +59,12 @@ export type ServedRequests = RequestHandlers & {
   readonly stop: () => Promise<void>;
 };
 
+/**
+ * What a request is told of a Node the checkout does not declare: unlike the Hub's own `node plan`,
+ * it names no other Node, since a request answers only about the Node that sent it.
+ */
+export const notDeclaredDetail = 'no file under fleet/hosts declares it.';
+
 const noFleetConfiguration = () =>
   Response.json({ code: 'no_fleet_configuration' }, { status: 503 });
 
@@ -103,8 +109,8 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
   const behindOf = (node: NodeIdentity) => behindStore(database).get(node) ?? null;
 
   // Plans for `node`, which the caller has checked the Hub can plan for.
-  const planFor = (node: NodeIdentity, from: string) =>
-    planNode(
+  const planFor = async (node: NodeIdentity, from: string) => {
+    const planned = await planNode(
       {
         checkout: from,
         database,
@@ -114,6 +120,10 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       node,
       'operator',
     );
+    return planned.kind === 'refused' && planned.refusal.kind === 'not-declared'
+      ? { ...planned, refusal: { ...planned.refusal, detail: notDeclaredDetail } }
+      : planned;
+  };
 
   const apply = async (node: NodeIdentity, text: string): Promise<Response> => {
     const grants = await readGrants(checkout);
