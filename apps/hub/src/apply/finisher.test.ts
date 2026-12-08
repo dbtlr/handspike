@@ -31,6 +31,7 @@ let server: Server<undefined> | undefined;
 let pushes = 0;
 let reporter: ReturnType<typeof nodeReporter>;
 let warnings: string[] = [];
+let clock = at(10);
 
 beforeEach(() => {
   const directory = makeScratchDirectory('hub-finisher');
@@ -38,6 +39,7 @@ beforeEach(() => {
   locks = join(directory, 'push');
   pushes = 0;
   warnings = [];
+  clock = at(10);
   server = Bun.serve({
     fetch: async (request) => {
       const body = (await request.json()) as { run: string };
@@ -69,9 +71,9 @@ const finisher = (checkout: string, formulas?: ReadonlyMap<string, Formula>) =>
   applyFinisher({
     checkout,
     database,
-    now: () => at(10),
+    now: () => clock,
     pushLocks: locks,
-    pusher: runPusher({ database, now: () => at(10), sleep: async () => {}, version }),
+    pusher: runPusher({ database, now: () => clock, sleep: async () => {}, version }),
     version,
     warn: (message) => warnings.push(message),
     ...(formulas === undefined ? {} : { formulas }),
@@ -213,13 +215,17 @@ test('a report that ends a completed run clears the Node when nothing is left', 
   expect(behind()).toBeUndefined();
 });
 
-test('a failed operation is pushed again at a later report, not the one that ended its run', async () => {
+test('a failed operation is not pushed again at once, but at a later report', async () => {
   markBehind();
   const run = endedRun('failed');
-  const checkout = nodeACheckout({ '.zshrc': 'a\n' });
-  const f = finisher(checkout);
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
   await f.afterReport(nodeA, reportOf({ extra: ended(run) }));
   expect(pushes).toBe(0);
+  // The report an Agent sends at once after its run's end is part of the end.
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  // The next scheduled check-in is half its interval or more later.
+  clock = at(10 + 450_000);
   await f.afterReport(nodeA, reportOf());
   expect(pushes).toBe(1);
 });

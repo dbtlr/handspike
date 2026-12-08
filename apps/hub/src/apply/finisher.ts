@@ -47,8 +47,10 @@ export function applyFinisher(c: FinisherContext): Finisher {
   // The reason each Node was last warned of, so a steady refusal warns once, not at every report.
   const warned = new Map<NodeIdentity, string>();
 
-  // Whether the Hub may plan for `node` now: it is behind, idle, and at the Agent's version. Holds
-  // the push lock while it settles the runs a dead pusher left, then lets it go for `applyPlan`.
+  // Whether the Hub may plan for `node` now: it is behind, idle, and at the Agent's version. It
+  // looks at the Node's runs before it waits for anything, so a report that came while a run was
+  // working is judged by that run, not by an end a later report records while this one waits. It
+  // holds the push lock while it settles the runs a dead pusher left, then lets it go for `applyPlan`.
   async function ready(node: NodeIdentity): Promise<boolean> {
     if (behind.get(node) === undefined) {
       return false;
@@ -58,9 +60,18 @@ export function applyFinisher(c: FinisherContext): Finisher {
       return false;
     }
     try {
-      runs.holdPendingAsUnanswered(node, c.now());
-      await c.pusher.withdrawUnanswered(node);
-      return runs.inProgress(node) === undefined && reports.get(node)?.versions.agent === c.version;
+      if (runs.awaiting(node).length === 0) {
+        if (runs.inProgress(node) !== undefined) {
+          return false;
+        }
+      } else {
+        runs.holdPendingAsUnanswered(node, c.now());
+        await c.pusher.withdrawUnanswered(node);
+        if (runs.inProgress(node) !== undefined) {
+          return false;
+        }
+      }
+      return reports.get(node)?.versions.agent === c.version;
     } finally {
       lock.release();
     }
@@ -85,6 +96,15 @@ export function applyFinisher(c: FinisherContext): Finisher {
     }
   }
 
+  // Whether `node` was marked incomplete less than half of `report`'s interval ago.
+  function tooSoon(node: NodeIdentity, report: Report): boolean {
+    const record = behind.get(node);
+    return (
+      record?.reason === 'incomplete' &&
+      Date.parse(c.now()) - Date.parse(record.recordedAt) < report.intervalSeconds * 500
+    );
+  }
+
   async function finish(node: NodeIdentity, report: Report): Promise<void> {
     if (!(await ready(node))) {
       return;
@@ -102,8 +122,10 @@ export function applyFinisher(c: FinisherContext): Finisher {
     }
     warned.delete(node);
     const { plan } = planned;
-    // The end of a run plans only to clear: a failed operation waits for a later report.
-    if (ended.length > 0 && !nothingLeftToDo(plan)) {
+    // The end of a run plans only to clear: a failed operation waits for a later report. So does
+    // the report an Agent sends at once after its run's end, which is part of the same end: a Node
+    // marked incomplete is pushed again only at a report heard half its reporting interval later.
+    if (!nothingLeftToDo(plan) && (ended.length > 0 || tooSoon(node, report))) {
       return;
     }
     await applyPlan(c, plan);

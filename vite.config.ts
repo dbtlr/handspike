@@ -78,7 +78,8 @@ const FROM_HQ_RELAXED = {
 const FROM_HQ = ['apps/handspike/**', 'packages/engine/**'];
 
 // Tests are named `<module>.test.ts`.
-const TEST_FILES = ['**/*.test.ts'];
+// The round trips' shared fixture is test code that no test file names: it is held to the tests' rules.
+const TEST_FILES = ['**/*.test.ts', 'apps/agent/src/runs/round-trip-fixture.ts'];
 
 export default defineConfig({
   fmt: {
@@ -188,6 +189,12 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The round trips' shared fixture reads the test run's user id for the Agent's state folder,
+        // as the test files that used it did.
+        files: ['apps/agent/src/runs/round-trip-fixture.ts'],
+        rules: { '@loomcli/host-bypass': 'off' },
+      },
+      {
         // The rig tests' shared support reads whether to run, and where the test rig keeps its
         // state, from the test run's environment, as a test file does, and passes it to the Agent
         // build it runs.
@@ -227,7 +234,8 @@ export default defineConfig({
         // service test removes the folders it writes unit files into. The report round trip copies
         // a log folder to restore it as a snapshot would. The capture test writes a program that
         // hangs into a temporary folder, to stop a real capture. The run round trip makes a home
-        // folder for the formulas to write in, and checks which files they wrote.
+        // folder for the formulas to write in, and checks which files they wrote; the apply round trip
+        // does the same and puts a folder where a file belongs. Their shared fixture makes the home.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
@@ -237,6 +245,8 @@ export default defineConfig({
           'apps/agent/src/report/report-round-trip.test.ts',
           'apps/agent/src/report/capture-scope-round-trip.test.ts',
           'apps/agent/src/runs/run-round-trip.test.ts',
+          'apps/agent/src/runs/apply-round-trip.test.ts',
+          'apps/agent/src/runs/round-trip-fixture.ts',
           'apps/agent/src/service.test.ts',
         ],
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
