@@ -11,6 +11,7 @@ import { takePushLock } from './push-lock.js';
 
 // Pushing a plan to a Node (ADR-0031): one pusher at a time, the Node recorded as behind before
 // any run of the apply is recorded, and a run pushed only when no run of the Node is in progress.
+// Every write to the Node's behind record happens under its push lock, after that check.
 
 export type ApplyContext = PlanContext & {
   readonly pusher: RunPusher;
@@ -24,7 +25,7 @@ export type ApplyRefusal =
   /** Another pusher holds the Node's push lock. */
   | { readonly kind: 'push-under-way' }
   /** A run of the Node has not ended: the Agent's, or one the Hub carries out itself. */
-  | { readonly kind: 'run-in-progress'; readonly run: string; readonly carriedBy: 'agent' | 'hub' }
+  | RunInProgress
   /** The Node's state changed since the plan, so the plan no longer describes it. */
   | { readonly kind: 'state-moved' }
   | { readonly kind: 'agent-refused'; readonly run: RunIdentity; readonly refusal: string }
@@ -34,6 +35,12 @@ export type ApplyRefusal =
       readonly outcome: 'unanswered' | 'withdrawn';
     };
 
+type RunInProgress = {
+  readonly kind: 'run-in-progress';
+  readonly run: RunIdentity;
+  readonly carriedBy: 'agent' | 'hub';
+};
+
 export type ApplyResult =
   | { readonly kind: 'nothing-to-do'; readonly behind: 'cleared' | 'kept' }
   | { readonly kind: 'all-held'; readonly held: readonly HeldOperation[] }
@@ -42,29 +49,49 @@ export type ApplyResult =
   | { readonly kind: 'not-pushed'; readonly refusal: ApplyRefusal; readonly behind: boolean };
 
 /**
- * Applies `plan`. A plan with nothing left to do clears the Node; one that only holds operations
- * marks it `held`. Otherwise it takes the Node's push lock and, holding it, holds any pending run
- * as unanswered, withdraws every unanswered run, refuses while a run of the Node has not ended or
- * when the Node's state moved since the plan, and pushes the run. The Node is marked `applying`
- * just before the run is recorded, and `unreached` when the Agent refuses the push or gives no
- * answer. Never throws for a refusal; the result says why nothing was pushed.
+ * Settles the runs of `node` under its push lock, which the caller holds, and gives the run that
+ * keeps the Hub from pushing, or `undefined` when there is none. Every pusher holds the lock while
+ * its run is pending, so a pending run found now was left by a pusher that died: it is held as
+ * unanswered, and every unanswered run is withdrawn (ADR-0044). A run whose withdrawal got no
+ * answer is still a run in progress.
+ */
+export async function settleRuns(
+  c: Pick<ApplyContext, 'database' | 'now' | 'pusher'>,
+  node: NodeIdentity,
+): Promise<Extract<ApplyRefusal, { kind: 'unanswered-run' }> | RunInProgress | undefined> {
+  const runs = runStore(c.database);
+  runs.holdPendingAsUnanswered(node, c.now());
+  await c.pusher.withdrawUnanswered(node);
+  const [waiting] = runs.awaiting(node);
+  if (waiting !== undefined) {
+    return { kind: 'unanswered-run', run: waiting.run };
+  }
+  const carried = runs.inProgress(node);
+  return carried === undefined ? undefined : { kind: 'run-in-progress', ...carried };
+}
+
+/**
+ * Applies `plan`, the operator's way: it takes the Node's push lock and, holding it, settles the
+ * Node's runs and refuses while one has not ended, then applies the plan as `applyLocked` does.
+ * When another pusher holds the lock, it writes nothing: that pusher marks the Node itself. Never
+ * throws for a refusal; the result says why nothing was pushed.
  */
 export async function applyPlan(c: ApplyContext, plan: NodePlan): Promise<ApplyResult> {
-  const behind = behindStore(c.database);
   const { node } = plan;
-  if (nothingLeftToDo(plan)) {
-    return { behind: behind.clear(node, plan.plannedAt), kind: 'nothing-to-do' };
-  }
-  if (plan.run.length === 0) {
-    behind.mark(node, 'held', heldDetail(plan.held), undefined, c.now());
-    return { held: plan.held, kind: 'all-held' };
-  }
   const lock = takePushLock(c.pushLocks, node);
   if (lock === undefined) {
-    return notPushed(c, node, { kind: 'push-under-way' }, 'run-in-progress', undefined);
+    return {
+      behind: behindStore(c.database).get(node) !== undefined,
+      kind: 'not-pushed',
+      refusal: { kind: 'push-under-way' },
+    };
   }
   try {
-    return await pushLocked(c, plan);
+    const unsettled = await settleRuns(c, node);
+    if (unsettled !== undefined) {
+      return notPushed(c, node, unsettled, unsettled.kind, unsettled.run);
+    }
+    return await applyLocked(c, plan);
   } finally {
     lock.release();
   }
@@ -87,9 +114,6 @@ function notPushed(
 
 function behindDetail(refusal: ApplyRefusal): string {
   switch (refusal.kind) {
-    case 'push-under-way': {
-      return 'Another push to the Node is under way.';
-    }
     case 'run-in-progress': {
       return `Run ${refusal.run} has not ended.`;
     }
@@ -111,41 +135,31 @@ function behindDetail(refusal: ApplyRefusal): string {
   }
 }
 
-async function pushLocked(c: ApplyContext, plan: NodePlan): Promise<ApplyResult> {
+/**
+ * Applies `plan` under the Node's push lock, which the caller holds after `settleRuns` found no run
+ * in progress. A plan with nothing left to do clears the Node; one that only holds operations
+ * marks it `held`. Otherwise it refuses when the Node's state moved since the plan, and pushes
+ * the run. The Node is marked `applying` just before the run is recorded, and `unreached` when the
+ * Agent refuses the push or gives no answer.
+ */
+export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<ApplyResult> {
   const { node } = plan;
-  const runs = runStore(c.database);
-  // Every pusher holds the lock while its run is pending, so a pending run found now has no live pusher.
-  runs.holdPendingAsUnanswered(node, c.now());
-  await c.pusher.withdrawUnanswered(node);
-  const [waiting] = runs.awaiting(node);
-  if (waiting !== undefined) {
-    return notPushed(
-      c,
-      node,
-      { kind: 'unanswered-run', run: waiting.run },
-      'unanswered-run',
-      waiting.run,
-    );
+  const behind = behindStore(c.database);
+  if (nothingLeftToDo(plan)) {
+    return { behind: behind.clear(node, plan.plannedAt), kind: 'nothing-to-do' };
   }
-  const carried = runs.inProgress(node);
-  if (carried !== undefined) {
-    return notPushed(
-      c,
-      node,
-      { carriedBy: carried.carriedBy, kind: 'run-in-progress', run: carried.run },
-      'run-in-progress',
-      undefined,
-    );
+  if (plan.run.length === 0) {
+    behind.mark(node, 'held', heldDetail(plan.held), undefined, c.now());
+    return { held: plan.held, kind: 'all-held' };
   }
   const state = nodeStateStore(c.database).get(node);
   if (state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence) {
     return {
-      behind: behindStore(c.database).get(node) !== undefined,
+      behind: behind.get(node) !== undefined,
       kind: 'not-pushed',
       refusal: { kind: 'state-moved' },
     };
   }
-  const behind = behindStore(c.database);
   const result = await c.pusher.pushRun(
     node,
     plan.run.map(({ operation }) => operation),
@@ -160,7 +174,7 @@ async function pushLocked(c: ApplyContext, plan: NodePlan): Promise<ApplyResult>
   }
   const { outcome, run } = result;
   if (outcome === 'refused') {
-    const refusal = runs.get(run)?.refusal ?? 'refused';
+    const refusal = runStore(c.database).get(run)?.refusal ?? 'refused';
     return notPushed(c, node, { kind: 'agent-refused', refusal, run }, 'unreached', run);
   }
   if (outcome === 'unanswered' || outcome === 'withdrawn' || outcome === 'pending') {
@@ -222,7 +236,7 @@ export function describeApplyRefusal(
       return `The Hub cannot push this plan to ${node}: ${refusal.detail}`;
     }
     case 'push-under-way': {
-      return `A run for ${node} is already pending or working: another push to it is under way. ${node} is behind, and the change follows once it has ended.`;
+      return `Another push to ${node} is under way, so the Hub pushed nothing; apply again once it has ended.`;
     }
     case 'run-in-progress': {
       return refusal.carriedBy === 'hub'

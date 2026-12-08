@@ -115,7 +115,15 @@ export type RunStore = {
    * pending, unanswered, or accepted without an end, which the Agent carries, or a run the Hub
    * carries out itself without an end.
    */
-  inProgress: (node: NodeIdentity) => { run: string; carriedBy: 'agent' | 'hub' } | undefined;
+  inProgress: (node: NodeIdentity) => { run: RunIdentity; carriedBy: 'agent' | 'hub' } | undefined;
+  /**
+   * The run of `node` whose end the Hub recorded last, a pushed run or one the Hub carries out
+   * itself, with when the Hub recorded the end and how many of its operations failed or were
+   * skipped; `undefined` when no run of the Node has ended. A lost run's end counts.
+   */
+  lastEnded: (
+    node: NodeIdentity,
+  ) => { run: RunIdentity; endedAt: string; lacking: number } | undefined;
   /** A Node's runs whose call is pending or unanswered, oldest first. */
   awaiting: (
     node: NodeIdentity,
@@ -306,6 +314,19 @@ export function runStore(database: Database): RunStore {
   const hubRunInProgress = database.query<{ identity: string }, [string]>(
     'SELECT identity FROM hub_run WHERE node = ? AND ended_at IS NULL ORDER BY recorded LIMIT 1',
   );
+  const lastEndedRun = database.query<
+    { identity: string; ended_at: string; lacking: number },
+    [string]
+  >(
+    `SELECT identity, ended_at, (SELECT COUNT(*) FROM run_operation
+       WHERE run = run.identity AND status IN ('failed', 'skipped')) AS lacking
+     FROM run WHERE node = ?1 AND ended_at IS NOT NULL
+     UNION ALL
+     SELECT identity, ended_at, (SELECT COUNT(*) FROM hub_run_operation
+       WHERE run = hub_run.identity AND status IN ('failed', 'skipped')) AS lacking
+     FROM hub_run WHERE node = ?1 AND ended_at IS NOT NULL
+     ORDER BY ended_at DESC LIMIT 1`,
+  );
   const awaitingRuns = database.query<{ identity: string; outcome: RunOutcome }, [string]>(
     `SELECT identity, outcome FROM run WHERE node = ? AND outcome IN ('pending', 'unanswered')
      ORDER BY recorded`,
@@ -456,10 +477,22 @@ export function runStore(database: Database): RunStore {
     inProgress: (node) => {
       const agent = agentRunInProgress.get(node);
       if (agent !== null) {
-        return { carriedBy: 'agent', run: agent.identity };
+        return { carriedBy: 'agent', run: runIdentitySchema.parse(agent.identity) };
       }
       const hub = hubRunInProgress.get(node);
-      return hub === null ? undefined : { carriedBy: 'hub', run: hub.identity };
+      return hub === null
+        ? undefined
+        : { carriedBy: 'hub', run: runIdentitySchema.parse(hub.identity) };
+    },
+    lastEnded: (node) => {
+      const row = lastEndedRun.get(node);
+      return row === null
+        ? undefined
+        : {
+            endedAt: row.ended_at,
+            lacking: row.lacking,
+            run: runIdentitySchema.parse(row.identity),
+          };
     },
     list: (node) => nodeRuns.all(node).map(readRun),
     nodesWithPendingRun: () => pendingNodes.all().map((row) => nodeIdentitySchema.parse(row.node)),

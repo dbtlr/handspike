@@ -45,6 +45,20 @@ test('captured without data is unreadable', () => {
   expect(result.kind).toBe('unreadable');
 });
 
+test.each([null, 'text', 3, ['a']])(
+  'captured with data %j, not an object, is unreadable',
+  (data) => {
+    const result = observationsFromState(
+      { brew: { data, provider: 'brew', status: 'captured', summary: 's' } },
+      [],
+    );
+    expect(result).toEqual({
+      detail: 'brew is captured with data that is not an object',
+      kind: 'unreadable',
+    });
+  },
+);
+
 test('data on a status that is not captured is unreadable', () => {
   const result = observationsFromState(
     { brew: { data: 1, provider: 'brew', status: 'absent', summary: 's' } },

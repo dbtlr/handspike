@@ -149,24 +149,65 @@ test('a plan that only holds operations marks the Node held and pushes nothing',
 });
 
 test('a push marks the Node applying, naming the run, before the run is recorded', async () => {
+  // What the Hub held when the Agent got the push, the run being recorded by then.
+  let heldAtPush: { behind: unknown; recorded: boolean } | undefined;
+  answers[runsPath] = (body) => {
+    heldAtPush = {
+      behind: behind(),
+      recorded: runStore(database).list(nodeA).length === 1,
+    };
+    return accept(body);
+  };
   const result = await applyPlan(context(), planOf([operation('files.file:a')], [heldOp]));
   expect(result.kind).toBe('pushed');
   if (result.kind !== 'pushed') {
     return;
   }
   expect(result.held).toEqual([heldOp]);
+  expect(heldAtPush).toEqual({
+    behind: expect.objectContaining({ reason: 'applying', run: result.run }),
+    recorded: true,
+  });
   expect(behind()).toMatchObject({ reason: 'applying', run: result.run, since: at(10) });
   expect(runStore(database).get(result.run)?.outcome).toBe('accepted');
   expect(calls.map((call) => call.path)).toEqual([runsPath]);
 });
 
-test('a held push lock gives push-under-way, marks the Node, and calls nothing', async () => {
+test('a held push lock gives push-under-way, and writes nothing and calls nothing', async () => {
+  behindStore(database).mark(nodeA, 'applying', 'Pushing.', undefined, at(1));
+  const before = behind();
   const lock = takePushLock(locks, nodeA);
-  const result = await applyPlan(context(), planOf([operation('files.file:a')]));
+  const pushing = await applyPlan(context(), planOf([operation('files.file:a')]));
+  const clearing = await applyPlan(context(), planOf([]));
+  const holding = await applyPlan(context(), planOf([], [heldOp]));
   lock?.release();
-  expect(result).toEqual({ behind: true, kind: 'not-pushed', refusal: { kind: 'push-under-way' } });
-  expect(behind()).toMatchObject({ reason: 'run-in-progress' });
+  for (const result of [pushing, clearing, holding]) {
+    expect(result).toEqual({
+      behind: true,
+      kind: 'not-pushed',
+      refusal: { kind: 'push-under-way' },
+    });
+  }
+  expect(behind()).toEqual(before);
   expect(calls).toEqual([]);
+});
+
+test('an all-held plan while a run is in progress leaves that run’s record alone', async () => {
+  const run = newRunIdentity();
+  const store = runStore(database);
+  behindStore(database).mark(nodeA, 'applying', `Run ${run} is being pushed.`, run, at(1));
+  store.recordPending(nodeA, run, reporter.log, [operation('files.file:old')], at(1));
+  store.recordAccepted(
+    nodeA,
+    run,
+    { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+    'push',
+    at(2),
+  );
+  const result = await applyPlan(context(), planOf([], [heldOp]));
+  expect(result).toMatchObject({ kind: 'not-pushed', refusal: { kind: 'run-in-progress', run } });
+  expect(behind()).toMatchObject({ run, since: at(1) });
+  expect(behind()?.reason).not.toBe('held');
 });
 
 test('the push lock is released after the apply', async () => {
@@ -235,7 +276,7 @@ test('a run the Agent still carries is a run in progress, and nothing is pushed'
     kind: 'not-pushed',
     refusal: { carriedBy: 'agent', kind: 'run-in-progress', run },
   });
-  expect(behind()).toMatchObject({ reason: 'run-in-progress' });
+  expect(behind()).toMatchObject({ reason: 'run-in-progress', run });
   expect(calls).toEqual([]);
 });
 
@@ -280,6 +321,40 @@ test('a state that moved since the plan gives state-moved, and records nothing',
   });
   expect(behind()).toBeUndefined();
   expect(calls).toEqual([]);
+});
+
+test('a state reported in another log since the plan gives state-moved', async () => {
+  const plan = planOf([operation('files.file:a')]);
+  const sequence = nodeStateStore(database).get(nodeA)?.sequence;
+  // The Node starts a new log, reporting as many entries as the plan's basis holds.
+  const other = nodeReporter(database, nodeA);
+  other.report({ version: hubVersion });
+  expect(nodeStateStore(database).get(nodeA)?.sequence).toBe(sequence);
+  expect(await applyPlan(context(), plan)).toMatchObject({
+    kind: 'not-pushed',
+    refusal: { kind: 'state-moved' },
+  });
+  expect(calls).toEqual([]);
+});
+
+test('a push withdrawn after it got no answer is not reported as pushed', async () => {
+  answers[runsPath] = 'hang';
+  answers[withdrawPath] = (body) =>
+    Response.json(
+      {
+        entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
+        outcome: 'withdrawn',
+        run: body.run,
+      },
+      { status: 200 },
+    );
+  const result = await applyPlan(context(50), planOf([operation('files.file:a')]));
+  expect(result).toMatchObject({
+    behind: true,
+    kind: 'not-pushed',
+    refusal: { kind: 'no-answer', outcome: 'withdrawn' },
+  });
+  expect(behind()).toMatchObject({ reason: 'unreached' });
 });
 
 test('an Agent that is not at the Hub’s version gets no push, and the Node is behind', async () => {

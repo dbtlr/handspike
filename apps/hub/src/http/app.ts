@@ -36,11 +36,11 @@ export type HubAppSettings = {
    */
   readonly captureScopeFor?: (node: NodeIdentity) => Promise<CaptureScope | undefined>;
   /**
-   * Told of each report the Hub recorded, after the answer is decided and before the capture scope
-   * is looked up, so the Hub can finish an apply for the Node (ADR-0031). It is not waited for: a
-   * throw, or a rejection, is ignored, and it never changes or delays the answer.
+   * Told of each report the Hub recorded, so the Hub can finish an apply for the Node (ADR-0031).
+   * It is called only after the answer is returned, so none of its work delays the answer, and is
+   * not waited for: a throw, or a rejection, is ignored.
    */
-  readonly reportRecorded?: (node: NodeIdentity, report: Report) => void;
+  readonly reportRecorded?: (node: NodeIdentity, report: Report) => unknown;
 };
 
 const notFound = (context: Context) => context.json({ code: 'not_found' } as const, 404);
@@ -95,13 +95,21 @@ export function hubApp({
       if (!('outcome' in answer)) {
         return context.json(answer, reportAnswerStatuses.conflict);
       }
-      try {
-        reportRecorded?.(node, read.report);
-      } catch {
-        // The answer is the Agent's; what the Hub does after the report is not.
-      }
       // Composed after the report is recorded, so the checkout can never change how it is.
       const captureScope = await captureScopeFor?.(node).catch(() => undefined);
+      if (reportRecorded !== undefined) {
+        // The answer is the Agent's; what the Hub does after the report is not, so it starts
+        // after the answer is returned, and neither a throw nor a rejection escapes it.
+        setTimeout(() => {
+          void (async () => {
+            try {
+              await reportRecorded(node, read.report);
+            } catch {
+              // Ignored: the hook warns of its own failures.
+            }
+          })();
+        }, 0);
+      }
       return context.json(
         captureScope === undefined ? answer : { ...answer, captureScope },
         reportAnswerStatuses.recorded,

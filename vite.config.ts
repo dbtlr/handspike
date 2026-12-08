@@ -150,7 +150,9 @@ export default defineConfig({
         // take the per-Node push lock, a lock file in a folder only the Hub's account can enter, with
         // the platform's fs and path modules.
         files: [
-          'apps/hub/src/apply/**',
+          'apps/hub/src/apply/*.test.ts',
+          'apps/hub/src/apply/fixture.ts',
+          'apps/hub/src/apply/push-lock.ts',
           'apps/hub/src/fleet-node.test.ts',
           'apps/hub/src/actions/node-plan.test.ts',
           'apps/hub/src/actions/node-apply.test.ts',

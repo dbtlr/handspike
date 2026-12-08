@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { NodeIdentity } from '@handspike/api/identity.js';
@@ -12,8 +12,13 @@ import { runStore } from '../database/runs.js';
 // its run is pending, so a pending run whose pusher no longer holds the lock was left by a pusher
 // that died. The kernel releases the lock when its holder dies.
 
-/** The folder of the push locks: beside the database, in the Hub's own state folder. */
-export const pushLockFolder = (databasePath: string): string => join(dirname(databasePath), 'push');
+/**
+ * The folder of the push locks: beside the database, in the Hub's own state folder. The database's
+ * folder, which must exist, is resolved to its real path, so a command and the service that reach
+ * the database through different symbolic links take the same locks.
+ */
+export const pushLockFolder = (databasePath: string): string =>
+  join(realpathSync(dirname(databasePath)), 'push');
 
 /**
  * Takes the push lock of `node`, in `folder`, at once or not at all: `undefined` when another

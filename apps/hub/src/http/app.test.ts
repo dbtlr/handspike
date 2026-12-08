@@ -268,14 +268,42 @@ test('a Hub whose scope source names none still records the report, naming no sc
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
 });
 
-test('a recorded report is handed to the hook with its Node, once', async () => {
+test('a recorded report is handed to the hook with its Node, once, after the answer', async () => {
   const heard: { node: string; entries: number }[] = [];
+  const called = Promise.withResolvers<void>();
   recordedHook = (node, report) => {
     heard.push({ entries: report.entries.length, node });
+    called.resolve();
   };
   const response = await sendReport(JSON.stringify(reportBody()));
   expect(response.status).toBe(200);
+  // None of the hook's work, synchronous work included, runs before the answer is returned.
+  expect(heard).toEqual([]);
+  await called.promise;
   expect(heard).toEqual([{ entries: 2, node: nodeA }]);
+});
+
+test('a hook that rejects changes nothing in the answer and leaves no unhandled rejection', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const called = Promise.withResolvers<void>();
+    recordedHook = async () => {
+      called.resolve();
+      await Promise.resolve();
+      throw new Error('the finisher broke');
+    };
+    const response = await sendReport(JSON.stringify(reportBody()));
+    expect(response.status).toBe(200);
+    await called.promise;
+    await Bun.sleep(20);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 });
 
 test('a hook that throws changes nothing in the answer', async () => {

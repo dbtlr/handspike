@@ -20,7 +20,7 @@ import { runStore } from '../database/runs.js';
 
 let database = '';
 let server: Server<undefined> | undefined;
-let finish: 'completed' | 'failed' | 'nothing' = 'completed';
+let finish: 'completed' | 'failed' | 'skipped' | 'lost' | 'nothing' = 'completed';
 let pushes = 0;
 const nodeA = nodeIdentitySchema.parse('node-a');
 
@@ -60,11 +60,29 @@ afterEach(async () => {
 
 let reporter: ReturnType<typeof nodeReporter>;
 
-// What the Agent's reports would do: every operation ends as `finish` says, and the run ends.
+// What the Agent's reports would do: every operation ends as `finish` says, and the run ends. A
+// lost run has its first operation completed earlier, with its own detail, and the rest failed by
+// the loss.
 function endRun(run: string): void {
   const opened = openDatabase(database);
   try {
     const when = new Date().toISOString();
+    if (finish === 'lost') {
+      opened
+        .query(
+          "UPDATE run_operation SET status = 'completed', detail = 'wrote it', status_at = ? WHERE run = ? AND position = 0",
+        )
+        .run(at(1), run);
+      opened
+        .query(
+          "UPDATE run_operation SET status = 'failed', detail = 'The run was lost: the Node left its log.', status_at = ? WHERE run = ? AND status = 'pending'",
+        )
+        .run(when, run);
+      opened
+        .query("UPDATE run SET outcome = 'lost', settled_at = ?, ended_at = ? WHERE identity = ?")
+        .run(when, when, run);
+      return;
+    }
     opened
       .query(
         "UPDATE run_operation SET status = ?, detail = ?, status_at = ? WHERE run = ? AND status = 'pending'",
@@ -114,8 +132,37 @@ test('a failed operation exits non-zero and says the Hub pushes it again at a la
   expect(mock.stderr.text).toContain('✗ failed');
   expect(mock.stderr.text).toContain('bash -n rejected it');
   expect(mock.stderr.text).toContain(
-    'node-a is behind; the Hub pushes these again at a later report.',
+    'node-a is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report',
   );
+});
+
+test('a run with only skipped operations exits non-zero', async () => {
+  finish = 'skipped';
+  const { code, mock } = await apply(nodeACheckout({ '.zshrc': 'export A=1\n' }), '--yes');
+  expect(code).not.toBe(0);
+  expect(mock.stderr.text).toContain('0 failed, 1 skipped');
+});
+
+test('a lost run exits non-zero, quoting why it was lost', async () => {
+  finish = 'lost';
+  const { code, mock } = await apply(
+    nodeACheckout({ '.bashrc': 'export B=1\n', '.zshrc': 'export A=1\n' }),
+    '--yes',
+  );
+  expect(code).not.toBe(0);
+  expect(mock.stderr.text).toMatch(/was lost; node-a is behind\. The run was lost: the Node left/u);
+});
+
+test('a plan whose every operation is held pushes nothing, says so, and marks the Node held', async () => {
+  const opened = openDatabase(database);
+  // The Agent reports no formula, so the operation is held for the one it lacks.
+  nodeReporter(opened, nodeA).report({ formulas: [], version: Package.version });
+  opened.close();
+  const { code, mock } = await apply(nodeACheckout({ '.zshrc': 'a\n' }), '--yes');
+  expect(code).toBe(0);
+  expect(mock.stderr.text).toContain('every operation is held back');
+  expect(pushes).toBe(0);
+  expect(behind()?.reason).toBe('held');
 });
 
 test('a plan with nothing to do says so, pushes nothing, and clears the behind record', async () => {

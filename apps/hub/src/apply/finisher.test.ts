@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { RunIdentity } from '@handspike/api/identity.js';
+import { withdrawPath } from '@handspike/api/paths.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
@@ -12,6 +13,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
+import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
 import { runPusher } from '../runs/push.js';
@@ -29,6 +31,13 @@ let database: Database;
 let locks = '';
 let server: Server<undefined> | undefined;
 let pushes = 0;
+let withdrawals = 0;
+// What the fake Agent answers a push with; a withdrawal waits for `gate`, then answers `withdrawal`.
+let pushAnswer: 'accept' | 'refuse' = 'accept';
+let withdrawal: 'accepted' | 'withdrawn' = 'withdrawn';
+let gate: Promise<void> = Promise.resolve();
+// Resolved when a withdrawal reaches the fake Agent.
+let withdrawArrived = Promise.withResolvers<void>();
 let reporter: ReturnType<typeof nodeReporter>;
 let warnings: string[] = [];
 let clock = at(10);
@@ -38,12 +47,33 @@ beforeEach(() => {
   database = openDatabase(join(directory, 'hub.db'));
   locks = join(directory, 'push');
   pushes = 0;
+  withdrawals = 0;
+  pushAnswer = 'accept';
+  withdrawal = 'withdrawn';
+  gate = Promise.resolve();
+  withdrawArrived = Promise.withResolvers<void>();
   warnings = [];
   clock = at(10);
   server = Bun.serve({
     fetch: async (request) => {
       const body = (await request.json()) as { run: string };
+      if (new URL(request.url).pathname === withdrawPath) {
+        withdrawals += 1;
+        withdrawArrived.resolve();
+        await gate;
+        return Response.json(
+          {
+            entry: { digest: 'e'.repeat(64), log: reporter.log, sequence: 900 },
+            outcome: withdrawal,
+            run: body.run,
+          },
+          { status: 200 },
+        );
+      }
       pushes += 1;
+      if (pushAnswer === 'refuse') {
+        return Response.json({ code: 'too_many_runs' }, { status: 503 });
+      }
       return Response.json(
         {
           entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
@@ -94,18 +124,20 @@ const sudoFiles: ReadonlyMap<string, Formula> = new Map(
   ]),
 );
 
-// A run of the Node that the Agent accepted and ended, with one operation in `status`.
-function endedRun(status: 'completed' | 'failed'): RunIdentity {
+const operation: RunOperation = {
+  attended: false,
+  barrier: false,
+  formula: 'files.file',
+  formulaVersion: 2,
+  id: 'files.file:~/.zshrc',
+  inputs: {},
+  requires: [],
+};
+
+// A run of the Node that the Agent accepted, and whose end the Hub recorded at `endedAt`, with its
+// one operation in `status`.
+function endedRun(status: 'completed' | 'failed' | 'skipped', endedAt = at(4)): RunIdentity {
   const run = newRunIdentity();
-  const operation: RunOperation = {
-    attended: false,
-    barrier: false,
-    formula: 'files.file',
-    formulaVersion: 2,
-    id: 'files.file:~/.zshrc',
-    inputs: {},
-    requires: [],
-  };
   const runs = runStore(database);
   runs.recordPending(nodeA, run, reporter.log, [operation], at(2));
   runs.recordAccepted(
@@ -117,12 +149,13 @@ function endedRun(status: 'completed' | 'failed'): RunIdentity {
   );
   database
     .query("UPDATE run_operation SET status = ?, detail = 'done', status_at = ? WHERE run = ?")
-    .run(status, at(4), run);
-  database.query('UPDATE run SET ended_at = ? WHERE identity = ?').run(at(4), run);
+    .run(status, endedAt, run);
+  database.query('UPDATE run SET ended_at = ? WHERE identity = ?').run(endedAt, run);
   return run;
 }
 
-const ended = (run: RunIdentity) => [{ kind: 'run' as const, payload: { event: 'ended', run } }];
+// Half the check-in interval the fixture's reports name, 900 seconds.
+const halfInterval = 450_000;
 
 test('a report from a Node that is not behind pushes nothing and records nothing', async () => {
   const report = reportOf();
@@ -155,7 +188,7 @@ test('a Node that matches its configuration is cleared', async () => {
   expect(behind()).toBeUndefined();
 });
 
-test('a report while a run of the Node is working pushes nothing', async () => {
+test('a report while a run of the Node is working pushes nothing and writes nothing', async () => {
   markBehind();
   const run = newRunIdentity();
   const runs = runStore(database);
@@ -167,26 +200,41 @@ test('a report while a run of the Node is working pushes nothing', async () => {
     'push',
     at(3),
   );
+  const before = behind();
   const report = reportOf();
   await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, report);
   expect(pushes).toBe(0);
-  expect(behind()?.reason).toBe('unreached');
+  expect(behind()).toEqual(before);
 });
 
-test('a report from an Agent not at the Hub’s version pushes nothing', async () => {
+test('a pending run a dead pusher left is held as unanswered and withdrawn, then the plan is pushed', async () => {
   markBehind();
+  const stale = newRunIdentity();
+  runStore(database).recordPending(nodeA, stale, reporter.log, [operation], at(2));
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(withdrawals).toBe(1);
+  expect(runStore(database).get(stale)?.outcome).toBe('withdrawn');
+  expect(pushes).toBe(1);
+});
+
+test('a report from an Agent not at the Hub’s version pushes nothing and writes nothing', async () => {
+  markBehind();
+  const before = behind();
   const report = reportOf({ version: '0.3.0' });
   await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, report);
   expect(pushes).toBe(0);
+  expect(behind()).toEqual(before);
 });
 
-test('a report held by another pusher pushes nothing', async () => {
+test('a report held by another pusher pushes nothing and writes nothing', async () => {
   markBehind();
+  const before = behind();
   const report = reportOf();
   const lock = takePushLock(locks, nodeA);
-  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, report);
+  await finisher(nodeACheckout()).afterReport(nodeA, report);
   lock?.release();
   expect(pushes).toBe(0);
+  expect(behind()).toEqual(before);
 });
 
 test('two quick reports push once', async () => {
@@ -198,36 +246,185 @@ test('two quick reports push once', async () => {
   expect(pushes).toBe(1);
 });
 
-test('a report that ends a run with a failed operation marks the Node incomplete and pushes nothing', async () => {
+test('two overlapping reports push once even when the Agent refuses the push', async () => {
+  pushAnswer = 'refuse';
+  markBehind();
+  const first = reportOf();
+  const second = reportOf();
+  const one = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  const firstDone = one.afterReport(nodeA, first);
+  await Promise.resolve();
+  await Promise.all([firstDone, one.afterReport(nodeA, second)]);
+  expect(pushes).toBe(1);
+  expect(behind()?.reason).toBe('unreached');
+});
+
+test('after a run ends with a failed operation the Node is marked incomplete and nothing is pushed', async () => {
   markBehind();
   const run = endedRun('failed');
-  const report = reportOf({ extra: ended(run) });
-  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, report);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
   expect(pushes).toBe(0);
   expect(behind()).toMatchObject({ reason: 'incomplete', run });
 });
 
-test('a report that ends a completed run clears the Node when nothing is left', async () => {
+test('a run that ended with only a skipped operation leaves the Node incomplete', async () => {
+  markBehind();
+  const run = endedRun('skipped');
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()).toMatchObject({ reason: 'incomplete', run });
+});
+
+test('a failed run whose end leaves nothing to do clears the Node in the same report', async () => {
   behindStore(database).mark(nodeA, 'applying', 'Pushing.', undefined, at(1));
-  const run = endedRun('completed');
-  const report = reportOf({ extra: ended(run) });
-  await finisher(nodeACheckout()).afterReport(nodeA, report);
+  endedRun('failed');
+  await finisher(nodeACheckout()).afterReport(nodeA, reportOf());
   expect(behind()).toBeUndefined();
 });
 
-test('a failed operation is not pushed again at once, but at a later report', async () => {
+test('the wait holds after a run that completed every operation but left work', async () => {
   markBehind();
-  const run = endedRun('failed');
+  endedRun('completed');
   const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
-  await f.afterReport(nodeA, reportOf({ extra: ended(run) }));
-  expect(pushes).toBe(0);
-  // The report an Agent sends at once after its run's end is part of the end.
   await f.afterReport(nodeA, reportOf());
   expect(pushes).toBe(0);
-  // The next scheduled check-in is half its interval or more later.
-  clock = at(10 + 450_000);
+  expect(behind()?.reason).toBe('unreached');
+  clock = at(4 + halfInterval);
   await f.afterReport(nodeA, reportOf());
   expect(pushes).toBe(1);
+});
+
+test('what a run left is pushed at the first report half the interval after the Hub recorded its end', async () => {
+  markBehind();
+  endedRun('failed');
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  clock = at(4 + halfInterval - 1);
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  // A later mark does not move the wait: it counts from the run's end.
+  expect(behind()?.recordedAt).toBe(clock);
+  clock = at(4 + halfInterval);
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+});
+
+test('the end of a run the Hub carries out itself starts the wait too', async () => {
+  markBehind();
+  const run = newRunIdentity();
+  const hubRuns = hubRunStore(database);
+  hubRuns.record(
+    nodeA,
+    run,
+    [
+      {
+        account: 'root',
+        attended: false,
+        barrier: false,
+        formula: 'adoption.user',
+        formulaVersion: 1,
+        login: 'bootstrap',
+        operation: 'one',
+        requires: [],
+      },
+    ],
+    at(2),
+  );
+  database
+    .query(
+      "UPDATE hub_run_operation SET status = 'completed', detail = 'done', status_at = ? WHERE run = ?",
+    )
+    .run(at(5), run);
+  database.query('UPDATE hub_run SET ended_at = ? WHERE identity = ?').run(at(5), run);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+});
+
+test('the report that loses a run pushes nothing, and the wait applies', async () => {
+  const run = newRunIdentity();
+  const runs = runStore(database);
+  behindStore(database).mark(nodeA, 'applying', 'Pushing.', run, at(1));
+  runs.recordPending(nodeA, run, reporter.log, [operation], at(2));
+  runs.recordAccepted(
+    nodeA,
+    run,
+    { digest: 'e'.repeat(64), log: reporter.log, sequence: 900 },
+    'push',
+    at(3),
+  );
+  database
+    .query("UPDATE run_operation SET status = 'working', status_at = ? WHERE run = ?")
+    .run(at(4), run);
+  // The Node comes back on a new log, as after a restore: the run is lost when the Hub records it.
+  reporter = nodeReporter(database, nodeA, () => clock);
+  const report = reporter.report({ version }).sent;
+  expect(runStore(database).get(run)?.outcome).toBe('lost');
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  await f.afterReport(nodeA, report);
+  expect(pushes).toBe(0);
+  expect(behind()).toMatchObject({ reason: 'incomplete', run });
+  clock = at(10 + halfInterval);
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+});
+
+test('a run that ends while an earlier report waits on a withdrawal is not pushed again at once', async () => {
+  markBehind();
+  const opened = Promise.withResolvers<void>();
+  gate = opened.promise;
+  withdrawal = 'accepted';
+  const runs = runStore(database);
+  const run = newRunIdentity();
+  runs.recordPending(nodeA, run, reporter.log, [operation], at(2));
+  runs.recordUnanswered(run, at(3));
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  // The first report withdraws the unanswered run, and waits for the answer.
+  const first = f.afterReport(nodeA, reportOf());
+  await withdrawArrived.promise;
+  expect(withdrawals).toBe(1);
+  // Meanwhile a report tells the Hub the Agent accepted the run, and that it ended with its
+  // operation failed.
+  const place = { digest: 'e'.repeat(64), log: reporter.log, sequence: 900 };
+  runs.recordAccepted(nodeA, run, place, 'withdrawal', at(4));
+  database
+    .query(
+      "UPDATE run_operation SET status = 'failed', detail = 'boom', status_at = ? WHERE run = ?",
+    )
+    .run(at(5), run);
+  database.query('UPDATE run SET ended_at = ? WHERE identity = ?').run(at(5), run);
+  await f.afterReport(nodeA, reportOf());
+  opened.resolve();
+  await first;
+  expect(pushes).toBe(0);
+  expect(behind()).toMatchObject({ reason: 'incomplete', run });
+});
+
+test('the report’s own entries never decide the wait: a replayed end, or another Node’s run', async () => {
+  markBehind();
+  const nodeB = nodeIdentitySchema.parse('node-b');
+  nodeCredentials(database).pair(nodeB, at(0));
+  const otherReporter = nodeReporter(database, nodeB);
+  otherReporter.report({ version });
+  const runB = newRunIdentity();
+  runStore(database).recordPending(nodeB, runB, otherReporter.log, [operation], at(2));
+  const run = endedRun('failed');
+  clock = at(4 + halfInterval);
+  const endedEntries = (ended: RunIdentity) => [
+    {
+      digest: 'f'.repeat(64),
+      kind: 'run' as const,
+      occurredAt: clock,
+      payload: { event: 'ended', run: ended },
+      sequence: 10_000,
+    },
+  ];
+  const report = reportOf();
+  // Neither the replayed end of this Node's run nor the end of another Node's run starts a wait.
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, {
+    ...report,
+    entries: [...report.entries, ...endedEntries(run), ...endedEntries(runB)],
+  });
+  expect(pushes).toBe(1);
+  expect(behind()?.run).not.toBe(runB);
 });
 
 test('a plan the Hub cannot make warns once for each reason', async () => {
@@ -240,4 +437,27 @@ test('a plan the Hub cannot make warns once for each reason', async () => {
   expect(warnings[0]).toContain('node-a');
   await f.afterReport(nodeA, reportOf());
   expect(pushes).toBe(1);
+});
+
+test('a failure inside the finisher is a warning, and stop waits for work in flight', async () => {
+  markBehind();
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  const working = f.afterReport(nodeA, reportOf());
+  await f.stop();
+  expect(pushes).toBe(1);
+  await working;
+  // A report handed in after the stop does nothing.
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+  const broken = applyFinisher({
+    checkout: nodeACheckout(),
+    database,
+    now: () => 'not an instant',
+    pushLocks: locks,
+    pusher: runPusher({ database, now: () => clock, version }),
+    version,
+    warn: (message) => warnings.push(message),
+  });
+  await expect(broken.afterReport(nodeA, reportOf())).resolves.toBeUndefined();
+  expect(warnings.at(-1)).toContain('could not finish the apply for Node node-a');
 });

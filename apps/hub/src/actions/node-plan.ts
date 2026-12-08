@@ -16,7 +16,8 @@ import { openExistingDatabase } from '../database/open.js';
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 
 // `handspike-hub node plan`: the Hub's plan for a Node, printed and given as a structured result.
-// It changes nothing in the database.
+// It pushes nothing and records nothing about the Node; opening the database, as every Hub command
+// does, brings an older one to the current schema.
 
 /** A plan as `node plan` gives it: its operations carry no inputs, which can hold secret values. */
 export type PlanView = Omit<NodePlan, 'run'> & {

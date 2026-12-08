@@ -5,7 +5,7 @@ import { confirm } from '@loomcli/prompts';
 
 import Package from '../../package.json' with { type: 'json' };
 import { applyPlan, describeApplyRefusal } from '../apply/apply.js';
-import type { ApplyRefusal } from '../apply/apply.js';
+import type { ApplyRefusal, ApplyResult } from '../apply/apply.js';
 import { followRun } from '../apply/follow.js';
 import { describePlanRefusal, nothingLeftToDo, planNode } from '../apply/plan.js';
 import type { PlanRefusal } from '../apply/plan.js';
@@ -116,6 +116,25 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
       pusher: runPusher({ database, now, version: Package.version }),
     };
 
+    // Reports an apply that pushed nothing, and fails.
+    const notPushed = async (
+      result: Extract<ApplyResult, { kind: 'not-pushed' }>,
+    ): Promise<never> => {
+      const message = describeApplyRefusal(result.refusal, node, Package.version);
+      await out.results({
+        behind: behindNow(),
+        node,
+        outcome: 'not-pushed',
+        plan: view,
+        refusal: result.refusal,
+      });
+      const record = behindNow();
+      if (result.behind && record !== null && !message.includes(' is behind')) {
+        throw new ApplyNotPushedError(`${message}\n${describeBehind(record)}`);
+      }
+      throw new ApplyNotPushedError(message);
+    };
+
     if (nothingLeftToDo(plan) || plan.run.length === 0) {
       const result = await applyPlan(apply, plan);
       if (result.kind === 'nothing-to-do') {
@@ -127,10 +146,17 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
         await out.results({ behind: behindNow(), node, outcome: 'nothing-to-do', plan: view });
         return;
       }
-      await out.info(
-        `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
-      );
-      await out.results({ behind: behindNow(), node, outcome: 'held', plan: view });
+      if (result.kind === 'all-held') {
+        await out.info(
+          `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
+        );
+        await out.results({ behind: behindNow(), node, outcome: 'held', plan: view });
+        return;
+      }
+      if (result.kind !== 'not-pushed') {
+        throw new Error(`Unexpected apply result ${result.kind}.`);
+      }
+      await notPushed(result);
       return;
     }
 
@@ -147,23 +173,11 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
 
     // The abort signal is never given to the push: an abort stops only the follower.
     const result = await applyPlan(apply, plan);
+    if (result.kind === 'not-pushed') {
+      await notPushed(result);
+    }
     if (result.kind !== 'pushed') {
-      if (result.kind !== 'not-pushed') {
-        throw new Error(`Unexpected apply result ${result.kind}.`);
-      }
-      const message = describeApplyRefusal(result.refusal, node, Package.version);
-      await out.results({
-        behind: behindNow(),
-        node,
-        outcome: 'not-pushed',
-        plan: view,
-        refusal: result.refusal,
-      });
-      const record = behindNow();
-      if (result.behind && record !== null && !message.includes(' is behind')) {
-        throw new ApplyNotPushedError(`${message}\n${describeBehind(record)}`);
-      }
-      throw new ApplyNotPushedError(message);
+      throw new Error(`Unexpected apply result ${result.kind}.`);
     }
 
     const descriptions = new Map(
@@ -208,13 +222,18 @@ async function finish(
     await out.info(`${String(held)} operation(s) were held back and not sent.`);
   }
   if (record.outcome === 'lost') {
-    const lost = record.operations.find((operation) => operation.detail !== undefined);
+    // The operations the loss decided carry its reason, and took their status when the run ended.
+    const lost = record.operations.find(
+      (operation) => operation.statusAt === record.endedAt && operation.detail !== undefined,
+    );
     throw new RunNotCompletedError(
       `Run ${record.run} was lost; ${node} is behind.${lost?.detail === undefined ? '' : ` ${lost.detail}`}`,
     );
   }
   if (failed > 0 || skipped > 0) {
-    await out.info(`${node} is behind; the Hub pushes these again at a later report.`);
+    await out.info(
+      `${node} is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.`,
+    );
     throw new RunNotCompletedError(
       `${String(failed)} operation(s) failed and ${String(skipped)} were skipped on ${node}.`,
     );

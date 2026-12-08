@@ -72,6 +72,8 @@ export type PlanRefusal =
       readonly reported: string | undefined;
     }
   | { readonly kind: 'state-incomplete'; readonly missing: readonly string[] }
+  /** The Node's latest capture of these providers failed, so what they cover would read as missing. */
+  | { readonly kind: 'capture-failed'; readonly providers: readonly string[] }
   | { readonly kind: 'state-unreadable'; readonly detail: string }
   | { readonly kind: 'planning-failed'; readonly detail: string };
 
@@ -105,7 +107,7 @@ const rowOf = ({ action, detail, item, provider }: Change): PlanRow => ({
 });
 
 /** Whether an operation needs a person: its formula wants more than the user account, or it says so. */
-function isAttended(op: Operation, formulas: ReadonlyMap<string, Formula>): boolean {
+export function isAttended(op: Operation, formulas: ReadonlyMap<string, Formula>): boolean {
   const privilege = formulas.get(op.formula)?.privilege;
   return op.attended === true || privilege !== 'user';
 }
@@ -155,7 +157,7 @@ const refused = (refusal: PlanRefusal): PlanOutcome => ({ kind: 'refused', refus
  * platform its last report named (ADR-0031). Refuses, with the reason, for a Node the
  * configuration does not declare, one that never reported or named no home, one whose platform is
  * not its declared operating system, one whose state lacks a provider's result or cannot be read,
- * and a configuration the planners cannot plan. Changes nothing. For a plan `startedBy` a report,
+ * one whose latest capture of a provider failed, and a configuration the planners cannot plan. Changes nothing. For a plan `startedBy` a report,
  * every attended operation is held; for an operator's, it is sent.
  */
 export async function planNode(
@@ -209,6 +211,12 @@ async function planFor(
   }
   if (observed.kind === 'unreadable') {
     return refused({ detail: observed.detail, kind: 'state-unreadable' });
+  }
+  const failed = [...observed.observations.values()]
+    .filter((outcome) => outcome.status === 'failed')
+    .map((outcome) => outcome.provider);
+  if (failed.length > 0) {
+    return refused({ kind: 'capture-failed', providers: failed });
   }
   const changes = await plan(composed, observed.observations, hubPlannedProviders, reported.home);
   const operations = planRun(changes, hubPlannedProviders);
@@ -264,6 +272,9 @@ export function describePlanRefusal(refusal: PlanRefusal, node: NodeIdentity): s
     }
     case 'state-incomplete': {
       return `${node}'s current log has not yet reported ${refusal.missing.join(', ')}, so the Hub makes no plan for it until its Agent has reported every provider.`;
+    }
+    case 'capture-failed': {
+      return `${node}'s latest capture of ${refusal.providers.join(', ')} failed, so the Hub makes no plan for it: what they cover would read as missing. The Hub plans again once a capture of them succeeds.`;
     }
     case 'state-unreadable': {
       return `The state the Hub holds for ${node} cannot be read (${refusal.detail}), so the Hub makes no plan for it.`;

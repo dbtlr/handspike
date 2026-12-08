@@ -11,11 +11,12 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
-import { at, nodeACheckout, nodeReporter } from './fixture.js';
+import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
 import {
   describePlanRefusal,
   holdBack,
   hubPlannedProviders,
+  isAttended,
   nothingLeftToDo,
   planNode,
 } from './plan.js';
@@ -230,4 +231,56 @@ test('holdBack finds a dependent that comes before what it requires', () => {
   );
   expect(result.run).toEqual([]);
   expect(result.held.map((each) => each.id).toSorted()).toEqual(['a', 'b']);
+});
+
+test('holdBack holds a chain listed in reverse order', () => {
+  const result = holdBack([op('c', ['b']), op('b', ['a']), op('a'), op('d')], (each) =>
+    each.id === 'a' ? { kind: 'attended' } : undefined,
+  );
+  expect(result.run.map((each) => each.id)).toEqual(['d']);
+  expect(result.held).toEqual([
+    { id: 'c', reason: { kind: 'requires-held', operation: 'b' } },
+    { id: 'b', reason: { kind: 'requires-held', operation: 'a' } },
+    { id: 'a', reason: { kind: 'attended' } },
+  ]);
+});
+
+test('holdBack holds an operation whose held requirement is not its first', () => {
+  const result = holdBack([op('a'), op('b'), op('c', ['a', 'b'])], (each) =>
+    each.id === 'b' ? { kind: 'attended' } : undefined,
+  );
+  expect(result.run.map((each) => each.id)).toEqual(['a']);
+  expect(result.held).toContainEqual({
+    id: 'c',
+    reason: { kind: 'requires-held', operation: 'b' },
+  });
+});
+
+test('an operation already marked attended is attended whatever its formula’s privilege', () => {
+  const marked = { ...op('a'), attended: true };
+  expect(isAttended(marked, builtInFormulas)).toBe(true);
+  expect(isAttended(op('a'), builtInFormulas)).toBe(false);
+});
+
+test('a darwin Node plans', async () => {
+  nodeReporter(database, nodeA).report({ home: '/Users/user', platform: 'darwin' });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: darwin\n',
+    'layers/base/files/.zshrc': 'a\n',
+  });
+  const result = await planned(checkout);
+  expect(result.run.map(({ operation }) => operation.id)).toEqual(['files.file:~/.zshrc']);
+});
+
+test('a provider whose latest capture failed is a plan refusal, naming it', async () => {
+  const reporter = nodeReporter(database, nodeA);
+  reporter.report();
+  reporter.report({
+    observed: { files: { provider: 'files', status: 'failed', summary: 'permission denied' } },
+  });
+  const refused = await refusal(nodeACheckout({ '.zshrc': 'a\n' }));
+  expect(refused).toEqual({ kind: 'capture-failed', providers: ['files'] });
+  if (refused !== undefined) {
+    expect(describePlanRefusal(refused, nodeA)).toContain('once a capture of them succeeds');
+  }
 });

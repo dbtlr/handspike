@@ -32,6 +32,9 @@ function outcomeOf(key: string, value: JsonValue): CaptureOutcome | string {
   }
   switch (status) {
     case 'captured': {
+      if (!isObject(data)) {
+        return `${key} is captured with data that is not an object`;
+      }
       return { data, provider: key, status, summary };
     }
     case 'absent': {

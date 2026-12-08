@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -36,8 +36,11 @@ function pending(node: typeof nodeA) {
   return run;
 }
 
-test('the push locks live in a folder beside the database', () => {
-  expect(pushLockFolder('/state/hub.db')).toBe('/state/push');
+test('the push locks live in a folder beside the database, the same through a symbolic link', () => {
+  const link = join(makeScratchDirectory('hub-push-lock-link'), 'state');
+  symlinkSync(directory, link);
+  expect(pushLockFolder(join(directory, 'hub.db'))).toBe(join(realpathSync(directory), 'push'));
+  expect(pushLockFolder(join(link, 'hub.db'))).toBe(pushLockFolder(join(directory, 'hub.db')));
 });
 
 test('a Node’s push lock is taken once, in a folder only its owner can enter, and again after release', () => {
