@@ -562,12 +562,21 @@ test('a failure inside the finisher is a warning, and stop waits for work in fli
 
 test('stop gives up on work that never ends once its bound passes', async () => {
   markBehind();
+  const release = Promise.withResolvers<void>();
+  // A plan that waits for the test, so the timer and the push lock are released before the end.
+  const slowPlan: typeof planNode = async (...args) => {
+    await release.promise;
+    return planNode(...args);
+  };
   const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }), undefined, {
     planBoundMs: 60_000,
-    planNode: neverPlan,
+    planNode: slowPlan,
     stopBoundMs: 20,
   });
-  void f.afterReport(nodeA, reportOf());
+  const after = f.afterReport(nodeA, reportOf());
+  // `stop` returns while the plan is still pending.
   await f.stop();
   expect(pushes).toBe(0);
+  release.resolve();
+  await after;
 });
