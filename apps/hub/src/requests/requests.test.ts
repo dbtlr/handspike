@@ -402,13 +402,26 @@ test('to an Agent credential every request is a path that does not exist', async
   expect(pushes).toBe(0);
 });
 
-test('the checks run in order: version 426, credential 401, then grant 403', async () => {
+test('the checks run in order: version 426, credential 401, Fleet configuration 503, grant 403, then body 400', async () => {
+  const malformedBody = { body: { node: 'node-b' } };
   const app = appFor(checkoutWith([]));
   expect(
-    (await send(app, 'POST', applyPath, { credential: 'nope', party: 'cli/0.0.1' })).status,
+    (
+      await send(app, 'POST', applyPath, {
+        ...malformedBody,
+        credential: 'nope',
+        party: 'cli/0.0.1',
+      })
+    ).status,
   ).toBe(426);
-  expect((await send(app, 'POST', applyPath, { credential: 'nope' })).status).toBe(401);
-  expect((await send(app, 'POST', applyPath)).status).toBe(403);
+  expect(
+    (await send(app, 'POST', applyPath, { ...malformedBody, credential: 'nope' })).status,
+  ).toBe(401);
+  expect((await send(appFor(undefined), 'POST', applyPath, malformedBody)).status).toBe(503);
+  expect((await send(app, 'POST', applyPath, malformedBody)).status).toBe(403);
+  expect(
+    (await send(appFor(checkoutWith(['apply'])), 'POST', applyPath, malformedBody)).status,
+  ).toBe(400);
 });
 
 test('stop waits for an apply in flight, so its push records its outcome before the database closes', async () => {
