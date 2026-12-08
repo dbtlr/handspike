@@ -11,6 +11,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from './credentials.js';
+import { hubRunStore } from './hub-runs.js';
 import { openDatabase } from './open.js';
 import { reportRecorder } from './reports.js';
 import { runStore } from './runs.js';
@@ -208,14 +209,76 @@ test('a refused push skips every operation, naming why', () => {
   );
 });
 
-test('a push with no answer is unanswered, and a Hub starting holds a pending run as unanswered', () => {
+test('a push with no answer is unanswered, and holding a Node’s pending runs changes only that Node’s', () => {
   const first = pushed();
   runs.recordUnanswered(first, t(1));
   const second = pushed(logOne, nodeB);
-  expect(runs.holdPendingAsUnanswered(t(2))).toBe(1);
+  expect(runs.nodesWithPendingRun()).toEqual([nodeB]);
+  expect(runs.holdPendingAsUnanswered(nodeA, t(2))).toBe(0);
+  expect(runs.get(second)).toMatchObject({ outcome: 'pending', settledAt: undefined });
+  expect(runs.holdPendingAsUnanswered(nodeB, t(3))).toBe(1);
   expect(runs.get(first)).toMatchObject({ outcome: 'unanswered', settledAt: t(1) });
-  expect(runs.get(second)).toMatchObject({ outcome: 'unanswered', settledAt: t(2) });
+  expect(runs.get(second)).toMatchObject({ outcome: 'unanswered', settledAt: t(3) });
   expect(runs.awaiting(nodeA)).toEqual([{ outcome: 'unanswered', run: first }]);
+  expect(runs.nodesWithPendingRun()).toEqual([]);
+});
+
+test('a run is in progress while it is pending, unanswered, or accepted and not ended', () => {
+  expect(runs.inProgress(nodeA)).toBeUndefined();
+  const pending = pushed();
+  expect(runs.inProgress(nodeA)).toEqual({ carriedBy: 'agent', run: pending });
+  runs.recordUnanswered(pending, t(1));
+  expect(runs.inProgress(nodeA)).toEqual({ carriedBy: 'agent', run: pending });
+  expect(runs.inProgress(nodeB)).toBeUndefined();
+  runs.holdPendingAsUnanswered(nodeA, t(2));
+  const acceptance = agent.append('run', accepted(pending));
+  runs.recordAccepted(nodeA, pending, agent.place(acceptance), 'withdrawal', t(3));
+  expect(runs.get(pending)?.outcome).toBe('accepted');
+  expect(runs.inProgress(nodeA)).toEqual({ carriedBy: 'agent', run: pending });
+});
+
+test('a run that ended, was refused, or was withdrawn is not in progress', () => {
+  const refused = pushed();
+  runs.recordRefused(refused, 'too_many_runs', 'refused', t(1));
+  expect(runs.inProgress(nodeA)).toBeUndefined();
+  const run = pushed();
+  const acceptance = agent.append('run', accepted(run));
+  runs.recordAccepted(nodeA, run, agent.place(acceptance), 'push', t(2));
+  agent.append('operation', working(run, 'brew:a'));
+  for (const id of ['brew:a', 'brew:b', 'brew:c']) {
+    agent.append('operation', ended(run, id, 'completed'));
+  }
+  agent.append('run', { event: 'ended', run });
+  agent.send(0);
+  expect(runs.get(run)?.endedAt).toBeDefined();
+  expect(runs.inProgress(nodeA)).toBeUndefined();
+});
+
+test('a run the Hub carries out itself is in progress until it ends', () => {
+  const hubRuns = hubRunStore(database);
+  const run = newRunIdentity();
+  hubRuns.record(
+    nodeA,
+    run,
+    [
+      {
+        account: 'root',
+        attended: false,
+        barrier: false,
+        formula: 'adoption.user',
+        formulaVersion: 1,
+        login: 'bootstrap',
+        operation: 'one',
+        requires: [],
+      },
+    ],
+    t(0),
+  );
+  expect(runs.inProgress(nodeA)).toEqual({ carriedBy: 'hub', run });
+  hubRuns.working(run, 'one', t(1));
+  hubRuns.decided(run, 'one', 'completed', 'done', t(2));
+  hubRuns.end(run, t(3));
+  expect(runs.inProgress(nodeA)).toBeUndefined();
 });
 
 test('an acceptance a report delivered first stands against a late push answer or timeout', () => {

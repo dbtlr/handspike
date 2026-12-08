@@ -55,6 +55,15 @@ export type RunPusherSettings = {
   readonly sleep?: (ms: number) => Promise<void>;
 };
 
+export type PushOptions = {
+  /**
+   * Called with the run's identity once the push is found ready and before the run is recorded
+   * pending, so a caller can record that the Node is behind before any run of the push exists
+   * (ADR-0031). Never called when nothing is pushed.
+   */
+  readonly onRecording?: (run: RunIdentity) => void;
+};
+
 export type RunPusher = {
   /**
    * Pushes `operations` to `node` as a new run, once. First it withdraws every run of the Node
@@ -62,7 +71,11 @@ export type RunPusher = {
    * report names the Hub's version, and which has no run whose push awaits an answer; otherwise it
    * gives the reason and records nothing.
    */
-  pushRun: (node: NodeIdentity, operations: readonly RunOperation[]) => Promise<PushResult>;
+  pushRun: (
+    node: NodeIdentity,
+    operations: readonly RunOperation[],
+    options?: PushOptions,
+  ) => Promise<PushResult>;
   /** Withdraws each run of `node` whose push is unanswered, once each, and records the answers. */
   withdrawUnanswered: (node: NodeIdentity) => Promise<void>;
 };
@@ -209,7 +222,7 @@ export function runPusher({
   }
 
   return {
-    pushRun: async (node, operations) => {
+    pushRun: async (node, operations, options = {}) => {
       const reachable = targetFor(node);
       if ('kind' in reachable) {
         return { kind: 'not-pushed', reason: reachable };
@@ -226,6 +239,7 @@ export function runPusher({
         return { kind: 'not-pushed', reason: ready };
       }
       const { push } = ready;
+      options.onRecording?.(push.run);
       runs.recordPending(node, push.run, push.log, push.operations, now());
       const outcome = await pushToAgent(target, push);
       switch (outcome.kind) {

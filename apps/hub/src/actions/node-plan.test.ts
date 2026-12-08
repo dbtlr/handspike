@@ -7,6 +7,7 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
 import { at, nodeACheckout, nodeReporter } from '../apply/fixture.js';
+import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
 
@@ -94,4 +95,35 @@ test('node plan takes the checkout from HANDSPIKE_HUB_FLEET', async () => {
     HANDSPIKE_HUB_FLEET: nodeACheckout(),
   });
   expect(code).toBe(0);
+});
+
+test('node plan prints the Node’s behind record, and gives it in the result', async () => {
+  const opened = openDatabase(database);
+  behindStore(opened).mark(nodeA, 'unreached', 'The Agent did not answer.', undefined, at(1));
+  opened.close();
+  const { mock } = await run([
+    'node',
+    'plan',
+    'node-a',
+    '--fleet',
+    nodeACheckout({ '.zshrc': 'a\n' }),
+  ]);
+  expect(mock.stderr.text).toContain('node-a is behind');
+  expect(mock.stderr.text).toContain('unreached');
+  expect(mock.stderr.text).toContain('The Agent did not answer.');
+  expect(mock.stderr.text).toContain(at(1));
+  expect(JSON.parse(mock.stdout.text).behind).toMatchObject({ reason: 'unreached', since: at(1) });
+});
+
+test('node plan leaves a behind record as it was', async () => {
+  const opened = openDatabase(database);
+  behindStore(opened).mark(nodeA, 'held', 'Held.', undefined, at(1));
+  opened.close();
+  await run(['node', 'plan', 'node-a', '--fleet', nodeACheckout()]);
+  const after = openDatabase(database);
+  try {
+    expect(behindStore(after).get(nodeA)).toMatchObject({ reason: 'held', recordedAt: at(1) });
+  } finally {
+    after.close();
+  }
 });

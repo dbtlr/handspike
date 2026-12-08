@@ -10,6 +10,8 @@ import {
 } from '../apply/plan.js';
 import type { NodePlan, PlanRefusal, PlannedOperation } from '../apply/plan.js';
 import type { nodePlanCommand } from '../commands/node-plan.js';
+import { behindStore } from '../database/behind.js';
+import type { BehindRecord } from '../database/behind.js';
 import { openExistingDatabase } from '../database/open.js';
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 
@@ -26,8 +28,18 @@ export type PlanView = Omit<NodePlan, 'run'> & {
 
 /** What `node plan` writes to stdout: the plan, or why the Hub made none. */
 export type NodePlanResult =
-  | { readonly node: NodeIdentity; readonly outcome: 'planned'; readonly plan: PlanView }
-  | { readonly node: NodeIdentity; readonly outcome: 'refused'; readonly refusal: PlanRefusal };
+  | {
+      readonly node: NodeIdentity;
+      readonly outcome: 'planned';
+      readonly plan: PlanView;
+      readonly behind: BehindRecord | null;
+    }
+  | {
+      readonly node: NodeIdentity;
+      readonly outcome: 'refused';
+      readonly refusal: PlanRefusal;
+      readonly behind: BehindRecord | null;
+    };
 
 /** The Hub made no plan for the Node. */
 export class PlanRefusedError extends FatalError {
@@ -39,6 +51,10 @@ export class PlanRefusedError extends FatalError {
     this.name = 'PlanRefusedError';
   }
 }
+
+/** The sentence that says the Node is behind, why, and since when. */
+export const describeBehind = (record: BehindRecord): string =>
+  `${record.node} is behind (${record.reason}) since ${record.since}: ${record.detail}`;
 
 /** The plan without the inputs of its operations. */
 export function planView(plan: NodePlan): PlanView {
@@ -102,12 +118,22 @@ export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
       args.node,
       'operator',
     );
+    const behind = behindStore(database).get(args.node) ?? null;
+    const behindLine = behind === null ? [] : [describeBehind(behind)];
     if (outcome.kind === 'refused') {
-      await out.results({ node: args.node, outcome: 'refused', refusal: outcome.refusal });
+      await out.results({ behind, node: args.node, outcome: 'refused', refusal: outcome.refusal });
+      if (behindLine.length > 0) {
+        await out.info(behindLine.join('\n'));
+      }
       throw new PlanRefusedError(describePlanRefusal(outcome.refusal, args.node));
     }
-    await out.results({ node: args.node, outcome: 'planned', plan: planView(outcome.plan) });
-    await out.info(describePlan(outcome.plan).join('\n'));
+    await out.results({
+      behind,
+      node: args.node,
+      outcome: 'planned',
+      plan: planView(outcome.plan),
+    });
+    await out.info([...describePlan(outcome.plan), ...behindLine].join('\n'));
   } finally {
     database.close();
   }

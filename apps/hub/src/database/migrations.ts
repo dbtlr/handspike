@@ -411,6 +411,28 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE node_report ADD COLUMN platform TEXT CHECK (platform IS NULL OR length(platform) >= 1);
     `,
   },
+  {
+    name: 'The Nodes that are behind',
+    number: 7,
+    // `node_behind` holds a row for each Node that has planned changes not known to have completed
+    // (ADR-0031): why it is behind, one sentence for the operator, the run the reason is about, and
+    // since when. A mark keeps `since` and moves `recorded_at` forward, so a plan that started
+    // before the latest mark never clears it. `run` names a run the Hub is about to record, so it
+    // has no foreign key: the mark comes first (ADR-0031).
+    sql: `
+      CREATE TABLE node_behind (
+        node TEXT PRIMARY KEY REFERENCES node (identity),
+        reason TEXT NOT NULL CHECK (
+          reason IN ('applying', 'unreached', 'run-in-progress', 'unanswered-run', 'not-at-hub-version', 'held', 'incomplete')
+        ),
+        detail TEXT NOT NULL CHECK (length(detail) >= 1),
+        run TEXT CHECK (run IS NULL OR length(run) >= 1),
+        ${instant('since')},
+        ${instant('recorded_at')},
+        CHECK (recorded_at >= since)
+      ) STRICT;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

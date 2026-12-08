@@ -9,11 +9,11 @@ import { EX_CONFIG, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
+import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
 import type { serveCommand } from '../commands/serve.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
-import { runStore } from '../database/runs.js';
 import { captureScopeSource } from '../fleet-capture-scope.js';
 import { hubApp } from '../http/app.js';
 
@@ -107,8 +107,8 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Opens the database, which migrates it, holds every run whose push has no recorded outcome as
- * unanswered, serves the Hub's HTTP API over it, and stops both when
+ * Opens the database, which migrates it, holds as unanswered each pending run, one whose push has no recorded
+ * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. A relative `--database` or `--fleet` is read from the run's working
  * folder. With `--fleet`, the Hub names each Node its capture scope from that checkout of the Fleet
  * configuration, and fails at start when the folder holds no `fleet/hosts`, before it opens the
@@ -135,7 +135,8 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     }
     // A run recorded before a push that never recorded its outcome may have reached the Agent, so
     // the Hub holds it as unanswered and withdraws it before it next pushes to that Node (ADR-0044).
-    runStore(database).holdPendingAsUnanswered(new Date().toISOString());
+    // A Node whose push lock is held has a live pusher, which records its own answer.
+    holdStalePending(database, pushLockFolder(databasePath), new Date().toISOString());
     const app = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
