@@ -317,25 +317,38 @@ test('a hook that throws changes nothing in the answer', async () => {
 
 test('the answer does not wait for the hook', async () => {
   const never = Promise.withResolvers<void>();
+  const called = Promise.withResolvers<void>();
+  // The hook returns a promise that stays pending: an answer that waited for it would never arrive.
   recordedHook = () => {
-    void never.promise;
+    called.resolve();
+    return never.promise;
   };
-  const response = await sendReport(JSON.stringify(reportBody()));
-  expect(response.status).toBe(200);
-  never.resolve();
+  try {
+    const response = await sendReport(JSON.stringify(reportBody()));
+    expect(response.status).toBe(200);
+    await called.promise;
+  } finally {
+    never.resolve();
+  }
 });
 
 test('a conflict is not handed to the hook', async () => {
   const heard: string[] = [];
+  const first = Promise.withResolvers<void>();
   recordedHook = (node) => {
     heard.push(node);
+    first.resolve();
   };
   const entries = agentLog(2);
   await sendReport(JSON.stringify(reportBody({ entries })));
-  heard.length = 0;
+  // The first report's hook runs after its answer; wait for it before the conflicting report.
+  await first.promise;
   const forked = { digest: 'f'.repeat(64), sequence: 2 };
-  await sendReport(JSON.stringify(reportBody({ after: forked, entries: [] })));
-  expect(heard).toEqual([]);
+  const response = await sendReport(JSON.stringify(reportBody({ after: forked, entries: [] })));
+  expect(response.status).toBe(409);
+  // Let any deferred callback of the conflicting report run before counting.
+  await Bun.sleep(20);
+  expect(heard).toEqual([nodeA]);
 });
 
 test('a report whose log forked from the Hub’s is answered 409 with the last entry held', async () => {
