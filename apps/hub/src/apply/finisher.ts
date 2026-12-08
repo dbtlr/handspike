@@ -1,3 +1,4 @@
+import { describePlanRefusal } from '@handspike/api/describe.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { Report } from '@handspike/api/report.js';
 
@@ -6,7 +7,7 @@ import { runStore } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import { applyLocked, settleRuns, stateMoved } from './apply.js';
 import type { ApplyContext } from './apply.js';
-import { describePlanRefusal, nothingLeftToDo, planNode } from './plan.js';
+import { nothingLeftToDo, planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
 // The report path of the apply (ADR-0031): after the Hub records a report from a Node that is

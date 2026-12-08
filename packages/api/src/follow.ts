@@ -1,9 +1,13 @@
-import type { RunIdentity } from '@handspike/api/identity.js';
+import type { RecordedOperation, RunRecord } from './requests.js';
 
-import type { RecordedOperation, RunRecord, RunStore } from '../database/runs.js';
+// Following a pushed run (ADR-0031, ADR-0044, ADR-0046): the follower polls the Hub's record of the
+// run, which the report path folds each status into. The Hub's `node apply` reads the record from
+// its database; the CLI's `apply` reads it through the run read.
 
-// Following a pushed run through the database the service writes (ADR-0031, ADR-0044): the
-// command polls the Hub's record of the run, which the report path folds each status into.
+/** Where the follower reads a run's record: `undefined` when the Hub holds no such run. */
+export type RunReader<Run extends string> = {
+  readonly get: (run: Run) => RunRecord | undefined | Promise<RunRecord | undefined>;
+};
 
 /** How often the follower reads the run's record, in milliseconds. */
 export const defaultFollowPollMs = 500;
@@ -40,15 +44,16 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
  * Polls the record of `run` until it ends, reporting each operation's change of status once. An
  * operation still pending when first seen is not reported. Throws when the Hub holds no such run.
  */
-export async function followRun(
-  runs: Pick<RunStore, 'get'>,
-  run: RunIdentity,
+export async function followRun<Run extends string>(
+  runs: RunReader<Run>,
+  run: Run,
   { changed, pollMs = defaultFollowPollMs, signal }: FollowSettings,
 ): Promise<FollowResult> {
   const seen = new Map<string, string>();
   let first = true;
   for (;;) {
-    const record = runs.get(run);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one poll after another.
+    const record = await runs.get(run);
     if (record === undefined) {
       throw new Error(`The Hub holds no run ${run}.`);
     }

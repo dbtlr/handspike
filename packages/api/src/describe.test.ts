@@ -1,0 +1,148 @@
+import { expect, test } from 'vite-plus/test';
+
+import {
+  describeApplyRefusal,
+  describeNotPushed,
+  describeOperationChange,
+  describePlan,
+  describeRunEnding,
+} from './describe.js';
+import { newLogIdentity, newRunIdentity, nodeIdentitySchema } from './identity.js';
+import type { ApplyRefusal, BehindRecord, RecordedOperation, RunRecord } from './requests.js';
+
+const nodeA = nodeIdentitySchema.parse('node-a');
+const hubVersion = '0.4.0';
+const run = newRunIdentity();
+const at = '2026-12-07T12:00:00.000Z';
+
+test('every apply refusal has a sentence naming the Node', () => {
+  const refusals: ApplyRefusal[] = [
+    { kind: 'not-paired' },
+    { kind: 'no-agent-address' },
+    { agentVersion: '0.3.0', kind: 'not-at-hub-version' },
+    { kind: 'unanswered-run', run },
+    { detail: 'too big', kind: 'malformed' },
+    { kind: 'push-under-way' },
+    { carriedBy: 'agent', kind: 'run-in-progress', run },
+    { carriedBy: 'hub', kind: 'run-in-progress', run },
+    { kind: 'state-moved' },
+    { kind: 'agent-refused', refusal: 'too_many_runs', run },
+    { kind: 'no-answer', outcome: 'unanswered', run },
+    { kind: 'no-answer', outcome: 'withdrawn', run },
+  ];
+  for (const refusal of refusals) {
+    expect(describeApplyRefusal(refusal, nodeA, hubVersion)).toContain('node-a');
+  }
+  expect(
+    describeApplyRefusal({ agentVersion: '0.3.0', kind: 'not-at-hub-version' }, nodeA, hubVersion),
+  ).toContain('0.3.0');
+  expect(
+    describeApplyRefusal({ agentVersion: '0.3.0', kind: 'not-at-hub-version' }, nodeA, hubVersion),
+  ).toContain(hubVersion);
+  expect(
+    describeApplyRefusal({ carriedBy: 'hub', kind: 'run-in-progress', run }, nodeA, hubVersion),
+  ).toContain('node adopt');
+  expect(describeApplyRefusal({ kind: 'state-moved' }, nodeA, hubVersion)).toContain('apply again');
+});
+
+test('an apply that pushed nothing adds the behind record only when the reason does not say it', () => {
+  const behind: BehindRecord = {
+    detail: 'Another push is under way.',
+    node: nodeA,
+    reason: 'unreached',
+    recordedAt: at,
+    since: at,
+  };
+  expect(describeNotPushed({ kind: 'push-under-way' }, nodeA, behind)).toContain(
+    '\nnode-a is behind (unreached)',
+  );
+  expect(describeNotPushed({ kind: 'push-under-way' }, nodeA, null)).not.toContain('\n');
+  expect(
+    describeNotPushed({ kind: 'no-answer', outcome: 'withdrawn', run }, nodeA, behind),
+  ).not.toContain('\n');
+});
+
+test('a plan whose only changes have no operation reads as nothing to do, and lists them apart', () => {
+  const unmanaged = {
+    action: 'unmanaged',
+    detail: 'not declared',
+    item: '~/.profile',
+    provider: 'shell',
+  };
+  const lines = describePlan({
+    basis: { log: newLogIdentity(), sequence: 1 },
+    cannotApply: [unmanaged],
+    changes: [unmanaged],
+    held: [],
+    node: nodeA,
+    plannedAt: at,
+    run: [],
+  });
+  expect(lines[0]).toBe('node-a matches its configuration; there is nothing to do.');
+  expect(lines).toContain('Reported, not applied (1):');
+  expect(lines.join('\n')).not.toContain('change(s)');
+});
+
+const op = (
+  status: RecordedOperation['status'],
+  more: Partial<RecordedOperation> = {},
+): RecordedOperation => ({
+  attended: false,
+  barrier: false,
+  formula: 'files.file',
+  formulaVersion: 2,
+  id: 'files.file:~/.zshrc',
+  neverRan: false,
+  outcomeUnknown: false,
+  requires: [],
+  status,
+  statusAt: at,
+  ...more,
+});
+
+test('an operation change reads with the description the plan gave it', () => {
+  const descriptions = new Map([['files.file:~/.zshrc', 'write ~/.zshrc']]);
+  expect(describeOperationChange(op('working'), descriptions)).toBe('→ working write ~/.zshrc');
+  expect(describeOperationChange(op('failed', { detail: 'it broke' }), descriptions)).toBe(
+    '✗ failed write ~/.zshrc: it broke',
+  );
+  expect(describeOperationChange(op('completed'), new Map())).toBe(
+    '✓ completed files.file:~/.zshrc',
+  );
+});
+
+const ended = (operations: RecordedOperation[], more: Partial<RunRecord> = {}): RunRecord => ({
+  endedAt: at,
+  log: newLogIdentity(),
+  node: nodeA,
+  operations,
+  outcome: 'accepted',
+  recordedAt: at,
+  run,
+  ...more,
+});
+
+test('a run that completed ends without a failure, unless the plan held operations back', () => {
+  expect(describeRunEnding(ended([op('completed')]), nodeA, 0)).toEqual({
+    lines: [`Run ${run} ended: 1 completed, 0 failed, 0 skipped.`],
+  });
+  expect(describeRunEnding(ended([op('completed')]), nodeA, 2).failure).toEqual({
+    kind: 'held',
+    message: 'node-a is behind: 2 operation(s) were held back and not sent.',
+  });
+});
+
+test('a run with a failed or skipped operation, or a lost run, has not completed', () => {
+  const failed = describeRunEnding(ended([op('failed')]), nodeA, 0);
+  expect(failed.failure?.kind).toBe('not-completed');
+  expect(failed.lines.at(-1)).toContain('node-a is behind');
+  const lost = describeRunEnding(
+    ended([op('failed', { detail: 'the Node left the log' })], { outcome: 'lost' }),
+    nodeA,
+    0,
+  );
+  expect(lost.failure).toEqual({
+    kind: 'not-completed',
+    message: `Run ${run} was lost; node-a is behind. the Node left the log`,
+  });
+});
