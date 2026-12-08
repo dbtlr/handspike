@@ -205,6 +205,46 @@ export const heldFormulaSchema = z.strictObject({
   version: z.number().int().min(1),
 });
 
+/** The longest path a report or an answer carries, in characters. */
+export const maxPathLength = 1024;
+
+/**
+ * The most declared files a capture scope names. With `maxPathLength` it bounds the capture scope
+ * to about 1 MiB of an answer. The Hub names no capture scope for a Node whose own passes these
+ * bounds, so an answer the Hub sends always parses.
+ */
+export const maxCaptureScopeFiles = 1024;
+
+/** What the Agent finds out about its own Node, named in every report (ADR-0043). */
+export const nodeFactsSchema = z.strictObject({
+  /** The home folder of the account the Agent runs in, as an absolute path. */
+  home: z.string().startsWith('/').max(maxPathLength),
+  /**
+   * The platform as the Agent's runtime names it, such as `darwin` or `linux`. It is not the build
+   * target an update call names (ADR-0041).
+   */
+  platform: z.string().min(1).max(64),
+});
+
+export type NodeFacts = z.infer<typeof nodeFactsSchema>;
+
+/**
+ * A Node's capture scope (ADR-0043): what the Fleet configuration has the Agent look at when it
+ * captures. Each path is as the configuration declares it, so one under the home folder starts
+ * with `~/`. It is part of an answer, so the Agent ignores a field of it that it does not know.
+ */
+export const captureScopeSchema = z.object({
+  /** The paths of the files the Fleet configuration owns, in one fixed order, each once. */
+  files: z
+    .array(z.string().min(1).max(maxPathLength))
+    .max(maxCaptureScopeFiles)
+    .refine((files) => new Set(files).size === files.length, 'A file is named more than once.'),
+  /** The folder the Node's workspaces sit in. */
+  workspaceRoot: z.string().min(1).max(maxPathLength),
+});
+
+export type CaptureScope = z.infer<typeof captureScopeSchema>;
+
 /** A report from the Agent to the Hub. */
 export const reportSchema = z
   .strictObject({
@@ -224,6 +264,12 @@ export const reportSchema = z
       identity: logIdentitySchema,
       origin: logOriginSchema,
     }),
+    /**
+     * The Node's home folder and platform. An Agent at this version always names them; the field
+     * is optional because a report grows only by adding fields, so the Hub also reads a report
+     * from an Agent of a version before it.
+     */
+    node: nodeFactsSchema.optional(),
     /** The running Agent's version, and the Node's CLI's when the Agent can read it. */
     versions: z.strictObject({
       agent: semanticVersionSchema,
@@ -249,6 +295,11 @@ export type Report = z.infer<typeof reportSchema>;
 
 /** The Hub recorded the report, answered with HTTP 200. */
 export const reportRecordedSchema = z.object({
+  /**
+   * The Node's capture scope, or absent when the Hub has none for the Node. The Agent keeps the
+   * last one it was given, and an answer that names none leaves it as it is.
+   */
+  captureScope: captureScopeSchema.optional(),
   /** The last entry the Hub holds from `log`, or absent when it holds none. */
   last: answeredEntrySchema.optional(),
   log: logIdentitySchema,

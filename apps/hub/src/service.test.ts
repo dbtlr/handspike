@@ -45,6 +45,15 @@ test('the unit carries a relative database as an absolute path from the installi
   ).toEqual({ HANDSPIKE_HUB_DATABASE: '/srv/hub.db' });
 });
 
+test('the unit carries a relative Fleet checkout as an absolute path from the installing folder', () => {
+  expect(
+    serviceEnvironment({ cwd: '/work', env: { HANDSPIKE_HUB_FLEET: 'fleet-checkout' } }),
+  ).toEqual({ HANDSPIKE_HUB_FLEET: '/work/fleet-checkout' });
+  expect(serviceEnvironment({ cwd: '/work', env: { HANDSPIKE_HUB_FLEET: '/srv/fleet' } })).toEqual({
+    HANDSPIKE_HUB_FLEET: '/srv/fleet',
+  });
+});
+
 test('the probe reports a ready Hub as an ok health row', async () => {
   const server = Bun.serve({
     fetch: hubApp({

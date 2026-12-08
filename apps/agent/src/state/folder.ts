@@ -181,6 +181,8 @@ export type AgentStatePaths = {
   readonly nextLogFolder: string;
   /** Where log folders this version cannot read are moved, one folder per move. */
   readonly movedAside: string;
+  /** The capture scope the Hub last gave the Agent (`capture-scope.ts`). */
+  readonly captureScope: string;
   /** The credential store. */
   readonly credentials: string;
   /** The update record: the attempt expected, and the attempts completed most recently. */
@@ -198,6 +200,7 @@ export type AgentStatePaths = {
 export function agentStatePaths(folder: string): AgentStatePaths {
   const logFolder = join(folder, 'log');
   return {
+    captureScope: join(folder, 'capture-scope.json'),
     credentials: join(folder, 'credentials.json'),
     folder,
     incoming: join(folder, 'incoming'),
@@ -397,12 +400,12 @@ export function lockStateFolder(paths: AgentStatePaths): StateLock {
 }
 
 /**
- * Removes the temporary files a crash may leave beside the credential store and the update record,
+ * Removes the temporary files a crash may leave beside the credential store, the update record, and the capture scope,
  * `<name>.tmp-<random>`, under the lock and before either file is read. A leftover `log.next/` is not this function's:
  * `openLocalLog` either finishes the swap it belongs to or removes it.
  */
 export function removeLeftovers(paths: AgentStatePaths): void {
-  const prefixes = [paths.credentials, paths.update].map(
+  const prefixes = [paths.credentials, paths.update, paths.captureScope].map(
     (path) => `${basename(path)}${temporarySuffix}`,
   );
   for (const name of readdirSync(paths.folder)) {

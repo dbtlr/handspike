@@ -147,3 +147,18 @@ test('a redirect is no answer, and the report goes nowhere else', async () => {
     await Promise.all([hub.stop(true), other.stop(true)]);
   }
 });
+
+test('a recorded answer gives the capture scope it names, ignoring a key of it that is not known', async () => {
+  const scope = { files: ['~/.zshrc'], workspaceRoot: '~/work' };
+  expect(
+    await send(
+      answering(200, {
+        captureScope: { ...scope, later: 1 },
+        last: held,
+        log,
+        outcome: 'recorded',
+      }),
+    ),
+  ).toEqual({ captureScope: scope, kind: 'recorded', last: held });
+  expect(await send(answering(200, { log, outcome: 'recorded' }))).toEqual({ kind: 'recorded' });
+});

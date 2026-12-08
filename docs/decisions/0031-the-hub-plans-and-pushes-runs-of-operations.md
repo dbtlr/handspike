@@ -4,7 +4,7 @@ title: "ADR-0031 - The Hub plans each change and pushes it to the Agent as a run
 description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent, or the Hub over SSH, works the run as a queue and reports each operation's status, with redacted detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-02
+modified: 2026-12-07
 ---
 # ADR-0031 - The Hub plans each change and pushes it to the Agent as a run of operations
 
@@ -18,7 +18,7 @@ The Hub holds the Fleet configuration and the recorded state of every Node ([ADR
 
 **Each operation has one executor.** The Node's Agent carries out the operations its privilege covers, and those a person authorizes beyond it. The Hub carries out over SSH the operations on SSH access (accounts, their keys, their sudo rules, and the SSH service) and the lockdown that ends making a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Both kinds can sit in one run, under the same statuses and rules.
 
-The Agent never sees the Fleet configuration. It receives operations, which state the desired state of one thing each, or a declared action's command.
+The Agent never sees the Fleet configuration. It receives operations, which state the desired state of one thing each, or a declared action's command, and its Node's capture scope, which tells it what to capture ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)).
 
 **The planner gives each operation its prerequisites.** A prerequisite names another operation in the same run: linking a workspace, for example, requires the operation that installs mise.
 
@@ -68,3 +68,4 @@ Every status can carry detail. Today that is the output of the programs the form
 - 2026-12-01: The Hub plans and pushes no run to a revoked Node until it is paired again ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)).
 - 2026-12-02: Statuses travel in the Agent's state-shift log, the Agent ends the runs it held at every start, a lost run is one whose acceptance is no longer in the Node's log, and the Node's state is captured when a run ends, from [ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md).
 - 2026-12-02: As built, a status carries detail once the operation ends in it: completed, failed, or skipped. A pending or working status carries none ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)).
+- 2026-12-07: The Agent also receives its Node's capture scope, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).

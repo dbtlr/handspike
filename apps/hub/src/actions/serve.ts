@@ -2,8 +2,10 @@ import { once } from 'node:events';
 import { chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
+import { isRepo } from '@handspike/engine/fleet/repo.js';
 import { parseListen } from '@handspike/service/listen.js';
 import { defaultStateFolder } from '@handspike/service/state-folder.js';
+import { EX_CONFIG, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
@@ -12,6 +14,7 @@ import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
 import { runStore } from '../database/runs.js';
+import { captureScopeSource } from '../fleet-capture-scope.js';
 import { hubApp } from '../http/app.js';
 
 /** The address the Hub listens on when neither `--listen` nor `HANDSPIKE_HUB_LISTEN` is given. */
@@ -36,6 +39,38 @@ export function databasePathFrom(
   return given === undefined ? defaultDatabasePath(host.env) : resolve(host.cwd, given);
 }
 
+/** `--fleet` names a folder that does not hold `fleet/hosts`, so it is not a Fleet configuration checkout. */
+export class FleetCheckoutError extends FatalError {
+  static override readonly code = 'fleet-checkout-invalid';
+  static override readonly exitCode = EX_CONFIG;
+
+  constructor(folder: string) {
+    super(
+      `${folder} is not a Fleet configuration checkout: it holds no fleet/hosts folder. Give --fleet (or HANDSPIKE_HUB_FLEET) the folder that holds fleet/hosts, or leave it out to run without capture scopes.`,
+    );
+    this.name = 'FleetCheckoutError';
+  }
+}
+
+/**
+ * The Fleet configuration checkout a command reads: `given`, the `--fleet` value, read from the
+ * run's working folder when relative, or `undefined` when none is given. Throws
+ * `FleetCheckoutError` for a folder that does not hold `fleet/hosts`.
+ */
+export async function fleetCheckoutFrom(
+  host: Readonly<{ cwd: string }>,
+  given: string | undefined,
+): Promise<string | undefined> {
+  if (given === undefined) {
+    return undefined;
+  }
+  const folder = resolve(host.cwd, given);
+  if (!isRepo(folder)) {
+    throw new FleetCheckoutError(folder);
+  }
+  return folder;
+}
+
 // Resolves when the run is told to stop.
 async function untilAborted(signal: AbortSignal): Promise<void> {
   if (!signal.aborted) {
@@ -46,7 +81,10 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 /**
  * Opens the database, which migrates it, holds every run whose push has no recorded outcome as
  * unanswered, serves the Hub's HTTP API over it, and stops both when
- * the run's signal aborts. A relative `--database` is read from the run's working folder. Stopping
+ * the run's signal aborts. A relative `--database` or `--fleet` is read from the run's working
+ * folder. With `--fleet`, the Hub names each Node its capture scope from that checkout of the Fleet
+ * configuration, and fails at start when the folder holds no `fleet/hosts`, before it opens the
+ * database. Without it the Hub names none. Stopping
  * closes every open connection at once, so a request that never finishes arriving cannot hold the
  * Hub past its shutdown budget.
  */
@@ -58,6 +96,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
 }) => {
   const { hostname, port } = parseListen(options.listen);
   const databasePath = databasePathFrom(host, options.database);
+  const checkout = await fleetCheckoutFrom(host, options.fleet);
   const database = openDatabase(databasePath);
   try {
     if (options.database === undefined) {
@@ -73,11 +112,24 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
       recordReport: reportRecorder(database, () => new Date().toISOString()),
+      ...(checkout === undefined
+        ? {}
+        : {
+            captureScopeFor: captureScopeSource({
+              checkout,
+              warn: (message) => {
+                void out.warn(message);
+              },
+            }),
+          }),
       version: Package.version,
     });
     const server = Bun.serve({ fetch: app.fetch, hostname, port });
     try {
-      await out.info(`Listening on ${server.hostname}:${server.port}, database ${databasePath}.`);
+      const fleet = checkout === undefined ? '' : `, Fleet configuration ${checkout}`;
+      await out.info(
+        `Listening on ${server.hostname}:${server.port}, database ${databasePath}${fleet}.`,
+      );
       await untilAborted(signal);
     } finally {
       await server.stop(true);

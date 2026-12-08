@@ -46,12 +46,16 @@ beforeEach(() => {
 
 afterEach(() => {
   database.close();
+  scopeFor = undefined;
 });
+
+let scopeFor: HubAppSettings['captureScopeFor'];
 
 const hubApp = (settings: Omit<HubAppSettings, 'authenticate' | 'recordReport'>) =>
   makeHubApp({
     authenticate,
     recordReport: reportRecorder(database, () => '2026-12-02T12:00:00.000Z'),
+    ...(scopeFor === undefined ? {} : { captureScopeFor: scopeFor }),
     ...settings,
   });
 
@@ -220,6 +224,44 @@ test('an Agent’s report is recorded and answered 200 with the last entry the H
     log,
     outcome: 'recorded',
   });
+  expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
+});
+
+test('a recorded answer names the capture scope the Hub has for the Node, and a conflict names none', async () => {
+  const scope = { files: ['~/.zshrc'], workspaceRoot: '~/work' };
+  const asked: string[] = [];
+  scopeFor = async (node) => {
+    asked.push(node);
+    return scope;
+  };
+  const entries = agentLog(2);
+  const recorded = reportRecordedSchema.parse(
+    await (await sendReport(JSON.stringify(reportBody({ entries })))).json(),
+  );
+  expect(recorded.captureScope).toEqual(scope);
+  expect(asked).toEqual([nodeA]);
+  const forked = { digest: 'f'.repeat(64), sequence: 2 };
+  const conflict = await sendReport(JSON.stringify(reportBody({ after: forked, entries: [] })));
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).not.toHaveProperty('captureScope');
+  expect(asked).toEqual([nodeA]);
+});
+
+test('a Hub whose scope source fails still records the report, naming no scope', async () => {
+  scopeFor = async () => {
+    throw new Error('the checkout is gone');
+  };
+  const failed = await sendReport(JSON.stringify(reportBody()));
+  expect(failed.status).toBe(200);
+  expect(await failed.json()).not.toHaveProperty('captureScope');
+  expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
+});
+
+test('a Hub whose scope source names none still records the report, naming no scope', async () => {
+  scopeFor = async () => undefined;
+  const none = await sendReport(JSON.stringify(reportBody()));
+  expect(none.status).toBe(200);
+  expect(await none.json()).not.toHaveProperty('captureScope');
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
 });
 

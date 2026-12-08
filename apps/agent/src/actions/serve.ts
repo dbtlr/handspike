@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
+import { nodeFactsSchema } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
@@ -30,6 +31,7 @@ import {
   unitMarkerVariable,
 } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
+import { holdCaptureScope } from '../state/capture-scope.js';
 import { pairingOf, readCredentials } from '../state/credentials.js';
 import type { Pairing } from '../state/credentials.js';
 import {
@@ -81,7 +83,10 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     `--check-in-interval`, which checks in at once, and in the same turn the run queue of
  *     `../runs/queue.ts`, which appends those runs' `ended` entries once the capture of that
  *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
- *     promptly too when step 9 completed an attempt now (ADR-0041). An unpaired Agent never checks
+ *     promptly too when step 9 completed an attempt now (ADR-0041). Before it starts, the Agent
+ *     loads the capture scope kept in `capture-scope.json` (`../state/capture-scope.ts`), a file it
+ *     cannot use being a warning and a scope never given. Every capture uses the scope held, and a
+ *     recorded answer that names another one has the loop keep it and check in again (ADR-0043). An unpaired Agent never checks
  *     in and serves no run. Each report that fails or is refused is one warning line naming why,
  *     never a credential.
  * 13. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
@@ -142,11 +147,15 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       const warn = (message: string): void => {
         void out.warn(message);
       };
+      // The capture scope the Hub last gave the Agent, which every capture uses (ADR-0043).
+      const scope = holdCaptureScope({ path: paths.captureScope, platform, warn });
       checkIns = startCheckIns({
-        capture: async (stop) => captureNode({ host, name: pairing.node, signal: stop }),
+        adoptCaptureScope: scope.adopt,
+        capture: async (stop) =>
+          captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop }),
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,
-        facts: reportFacts(instance),
+        facts: reportFacts(instance, host, warn),
         intervalSeconds,
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
@@ -233,13 +242,28 @@ export class CheckInsEndedError extends FatalError {
   }
 }
 
-// The facts each report names that hold while this process runs: its instance identity, the
-// Agent's version, and every built-in formula at its version. The CLI's version is left out until
-// the Agent can read it, with the update call (HSPK-67).
-function reportFacts(instance: InstanceIdentity) {
+/**
+ * The facts each report names that hold while this process runs: its instance identity, the Node's
+ * home folder and platform, the Agent's version, and every built-in formula at its version. The
+ * CLI's version is left out until the Agent can read it, with the update call (HSPK-67). When the
+ * runtime names no home folder `nodeFactsSchema` accepts, the Node's facts are left out, with one
+ * warning, so the Agent still reports (ADR-0043).
+ */
+export function reportFacts(
+  instance: InstanceIdentity,
+  host: Pick<Host, 'home' | 'platform'>,
+  warn: (message: string) => void,
+) {
+  const node = nodeFactsSchema.safeParse({ home: host.home, platform: host.platform });
+  if (!node.success) {
+    warn(
+      `The Agent reports no home folder or platform for its Node, since its runtime names no absolute home folder (${JSON.stringify(host.home)}).`,
+    );
+  }
   return {
     formulas: [...builtInFormulas.values()].map(({ name, version }) => ({ name, version })),
     instance,
+    ...(node.success ? { node: node.data } : {}),
     versions: { agent: Package.version },
   };
 }

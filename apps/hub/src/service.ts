@@ -19,14 +19,15 @@ const serviceOutput = '.local/state/handspike-hub/hub.log';
 const passedVariables = [
   'HANDSPIKE_HUB_LISTEN',
   'HANDSPIKE_HUB_DATABASE',
+  'HANDSPIKE_HUB_FLEET',
   'XDG_STATE_HOME',
   'HOME',
 ];
 
 /**
  * The unit's environment: the installing host's value of each variable `serve` reads, when set. A
- * relative `HANDSPIKE_HUB_DATABASE` is made absolute from the installing host's working folder,
- * since the unit runs from another.
+ * relative `HANDSPIKE_HUB_DATABASE` or `HANDSPIKE_HUB_FLEET` is made absolute from the installing
+ * host's working folder, since the unit runs from another.
  */
 export function serviceEnvironment(host: Pick<Host, 'cwd' | 'env'>): Record<string, string> {
   const environment: Record<string, string> = {};
@@ -36,8 +37,11 @@ export function serviceEnvironment(host: Pick<Host, 'cwd' | 'env'>): Record<stri
       environment[name] = value;
     }
   }
-  if (environment.HANDSPIKE_HUB_DATABASE !== undefined) {
-    environment.HANDSPIKE_HUB_DATABASE = resolve(host.cwd, environment.HANDSPIKE_HUB_DATABASE);
+  for (const name of ['HANDSPIKE_HUB_DATABASE', 'HANDSPIKE_HUB_FLEET']) {
+    const value = environment[name];
+    if (value !== undefined) {
+      environment[name] = resolve(host.cwd, value);
+    }
   }
   return environment;
 }

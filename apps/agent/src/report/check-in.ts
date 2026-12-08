@@ -1,6 +1,6 @@
 import type { AttemptIdentity, LogIdentity } from '@handspike/api/identity.js';
 import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
-import type { HeldEntry, Report, ReportEntry } from '@handspike/api/report.js';
+import type { CaptureScope, HeldEntry, Report, ReportEntry } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 
 import type { LocalLog } from '../state/log.js';
@@ -10,7 +10,8 @@ import type { ReportOutcome } from './hub-client.js';
 // The Agent's check-in loop (ADR-0043). It checks in as soon as it starts and then every interval,
 // each wait varied by up to a tenth either way. A check-in captures the Node, logs each provider
 // whose result changed, and reports; a prompt report reports without capturing. One check-in or
-// report runs at a time.
+// report runs at a time. A recorded answer that names a capture scope other than the one held
+// asks for one more check-in, which follows the report in progress (ADR-0043).
 //
 // A capture is bounded in time: at the bound its signal aborts, so the providers it cuts off end
 // `failed`, and a capture still running `captureGraceMs` later is left behind and logs nothing.
@@ -61,7 +62,7 @@ export const defaultCaptureBoundMs = 5 * 60_000;
 export const captureGraceMs = 10_000;
 
 /** The facts every report names that do not change while the Agent runs. */
-export type ReportFacts = Pick<Report, 'formulas' | 'instance' | 'versions'>;
+export type ReportFacts = Pick<Report, 'formulas' | 'instance' | 'node' | 'versions'>;
 
 export type CheckInOptions = {
   /** The open log. A conflict closes it, and `log()` then gives the one that replaced it. */
@@ -76,6 +77,13 @@ export type CheckInOptions = {
   /** How long a capture runs before the Agent stops it; `defaultCaptureBoundMs` when absent. */
   readonly captureBoundMs?: number;
   readonly send: (report: Report, signal: AbortSignal) => Promise<ReportOutcome>;
+  /**
+   * Called with the capture scope a recorded answer names. It holds the scope for every capture
+   * from then on and says whether it differs from the one held, in which case the loop checks in
+   * again at once so the Hub soon holds state captured with it. Absent, answers are not read for
+   * a scope.
+   */
+  readonly adoptCaptureScope?: (scope: CaptureScope) => boolean;
   readonly facts: ReportFacts;
   /** The completed update attempts, read when each report is built (ADR-0041). */
   readonly completedAttempts: () => readonly AttemptIdentity[];
@@ -406,6 +414,13 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         stand =
           outcome.last === undefined ? { kind: 'known' } : { kind: 'known', last: outcome.last };
         releaseHeld(outcome.last);
+        if (
+          outcome.captureScope !== undefined &&
+          options.adoptCaptureScope?.(outcome.captureScope)
+        ) {
+          // After this report ends, by the one-at-a-time rule; a run being worked is not interrupted.
+          request('check-in');
+        }
         if (log.lastSequence() <= (outcome.last?.sequence ?? 0)) {
           // The Hub holds every entry, so the next wait after no answer starts again at 30 s.
           failures = 0;

@@ -198,12 +198,13 @@ test('a second process is refused the lock on a lock file a previous run left', 
   expect(await lockFromAnotherProcess(paths.folder)).toBe('locked');
 });
 
-test('leftover temporary files of the credential store and the update record are removed', () => {
+test('leftover temporary files of the credential store, the update record, and the capture scope are removed', () => {
   const paths = prepareStateFolder(join(scratch, 'state'), uid, platform, warn);
   for (const name of [
     'credentials.json',
     'credentials.json.tmp-0123abcd',
     'update.json.tmp-89ef',
+    'capture-scope.json.tmp-4d2c',
     'other.tmp-1',
   ]) {
     writeFileSync(join(paths.folder, name), '{}');
@@ -213,4 +214,5 @@ test('leftover temporary files of the credential store and the update record are
   expect(existsSync(join(paths.folder, 'other.tmp-1'))).toBe(true);
   expect(existsSync(join(paths.folder, 'credentials.json.tmp-0123abcd'))).toBe(false);
   expect(existsSync(join(paths.folder, 'update.json.tmp-89ef'))).toBe(false);
+  expect(existsSync(join(paths.folder, 'capture-scope.json.tmp-4d2c'))).toBe(false);
 });
