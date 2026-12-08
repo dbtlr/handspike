@@ -152,6 +152,7 @@ export default defineConfig({
           'apps/hub/src/apply/**',
           'apps/hub/src/fleet-node.test.ts',
           'apps/hub/src/actions/node-plan.test.ts',
+          'apps/hub/src/actions/node-apply.test.ts',
         ],
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
