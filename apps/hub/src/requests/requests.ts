@@ -1,0 +1,247 @@
+import type { Database } from 'bun:sqlite';
+
+import { runIdentitySchema } from '@handspike/api/identity.js';
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import { readBody } from '@handspike/api/read-body.js';
+import { applyRequestSchema, planRequestSchema, stateRunsLimit } from '@handspike/api/requests.js';
+import type { ApplyAnswer, PlanAnswer, RunRecord, StateAnswer } from '@handspike/api/requests.js';
+import { isRepo, loadFleet } from '@handspike/engine/fleet/repo.js';
+import type { GrantName } from '@handspike/engine/fleet/schema.js';
+import type { Formula } from '@handspike/engine/formula/formula.js';
+
+import { applyPlan } from '../apply/apply.js';
+import type { ApplyContext } from '../apply/apply.js';
+import { planDigest } from '../apply/digest.js';
+import { providerOutcomes } from '../apply/observations.js';
+import { planNode, planView } from '../apply/plan.js';
+import { behindStore } from '../database/behind.js';
+import { runStore } from '../database/runs.js';
+import { lastReports, nodeStateStore } from '../database/stores.js';
+import type { RunPusher } from '../runs/push.js';
+
+// The CLI's requests to the Hub (ADR-0046): plan, apply, the run read, and state, each for the
+// caller's own Node. The HTTP application routes them here after the version check and the
+// credential check have accepted a CLI's credential; each answers with its status and body.
+
+/** What the Hub's requests act through: the same database, checkout, and pusher as `node apply`. */
+export type RequestSettings = {
+  readonly database: Database;
+  /** The Hub's checkout of the Fleet configuration, or `undefined` when it serves without one. */
+  readonly checkout: string | undefined;
+  /** The Hub's time, an instant in `toISOString` form. */
+  readonly now: () => string;
+  /** The folder of the Nodes' push locks. */
+  readonly pushLocks: string;
+  readonly pusher: RunPusher;
+  /** The formulas the Hub describes and classifies operations by; the engine's by default. */
+  readonly formulas?: ReadonlyMap<string, Formula>;
+};
+
+/** The requests, each for the Node `node` whose CLI credential the request carried. */
+export type RequestHandlers = {
+  /** `POST /api/v1/plan`, with the request's body as text. */
+  readonly plan: (node: NodeIdentity, body: string) => Promise<Response>;
+  /** `POST /api/v1/apply`, with the request's body as text. */
+  readonly apply: (node: NodeIdentity, body: string) => Promise<Response>;
+  /** `GET /api/v1/runs/<run>`, with the path's run as it was sent. */
+  readonly run: (node: NodeIdentity, run: string) => Response;
+  /** `GET /api/v1/state`. */
+  readonly state: (node: NodeIdentity) => Response;
+};
+
+const noFleetConfiguration = () =>
+  Response.json({ code: 'no_fleet_configuration' }, { status: 503 });
+
+const notGranted = (grant: GrantName) =>
+  Response.json({ code: 'not_granted', grant }, { status: 403 });
+
+const notFound = () => Response.json({ code: 'not_found' }, { status: 404 });
+
+const malformed = (detail: string) => Response.json({ code: 'malformed', detail }, { status: 400 });
+
+/**
+ * The grants each Node declares in the checkout as it stands now, or `undefined` when the Hub has
+ * no checkout or cannot read it. A Node the checkout does not declare holds none.
+ */
+async function readGrants(
+  checkout: string | undefined,
+): Promise<((node: NodeIdentity) => readonly GrantName[]) | undefined> {
+  if (checkout === undefined || !isRepo(checkout)) {
+    return undefined;
+  }
+  try {
+    const fleet = await loadFleet(checkout);
+    return (node) => fleet.hosts.find((host) => host.name === node)?.grants ?? [];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The CLI's requests over the Hub's database and its checkout of the Fleet configuration. Plan and
+ * apply answer 503 `no_fleet_configuration` when the Hub has no checkout or cannot read it, before
+ * any grant check; apply then answers 403 `not_granted` to a Node whose file in the checkout does
+ * not declare the `apply` grant, and 400 `malformed` to a body it cannot take. Apply plans again,
+ * and pushes nothing when the request names a digest the new plan does not have. The push is the
+ * Hub's: it is never given a signal of the request, so a caller that goes away does not stop it.
+ * The run read answers 404 for a run of another Node, and for one the Hub does not hold.
+ */
+export function requestHandlers(settings: RequestSettings): RequestHandlers {
+  const { checkout, database, now, pushLocks, pusher } = settings;
+  const behindOf = (node: NodeIdentity) => behindStore(database).get(node) ?? null;
+
+  // Plans for `node`, which the caller has checked the Hub can plan for.
+  const planFor = (node: NodeIdentity, from: string) =>
+    planNode(
+      {
+        checkout: from,
+        database,
+        now,
+        ...(settings.formulas === undefined ? {} : { formulas: settings.formulas }),
+      },
+      node,
+      'operator',
+    );
+
+  return {
+    apply: async (node, text) => {
+      const grants = await readGrants(checkout);
+      if (checkout === undefined || grants === undefined) {
+        return noFleetConfiguration();
+      }
+      if (!grants(node).includes('apply')) {
+        return notGranted('apply');
+      }
+      const body = readBody(
+        text === '' ? '{}' : text,
+        applyRequestSchema,
+        'The request',
+        'the Hub',
+      );
+      if (body.kind === 'malformed') {
+        return malformed(body.detail);
+      }
+      const planned = await planFor(node, checkout);
+      if (planned.kind === 'refused') {
+        return Response.json({
+          behind: behindOf(node),
+          node,
+          outcome: 'refused',
+          refusal: planned.refusal,
+        } satisfies ApplyAnswer);
+      }
+      const { plan } = planned;
+      const digest = planDigest(plan);
+      const shown = { digest, node, plan: planView(plan) };
+      if (body.value.digest !== undefined && body.value.digest !== digest) {
+        return Response.json({
+          ...shown,
+          behind: behindOf(node),
+          outcome: 'plan-changed',
+        } satisfies ApplyAnswer);
+      }
+      const context: ApplyContext = {
+        checkout,
+        database,
+        now,
+        pushLocks,
+        pusher,
+        ...(settings.formulas === undefined ? {} : { formulas: settings.formulas }),
+      };
+      const result = await applyPlan(context, plan);
+      const behind = behindOf(node);
+      switch (result.kind) {
+        case 'nothing-to-do': {
+          return Response.json({
+            ...shown,
+            behind,
+            outcome: 'nothing-to-do',
+          } satisfies ApplyAnswer);
+        }
+        case 'all-held': {
+          return Response.json({
+            ...shown,
+            behind,
+            held: result.held,
+            outcome: 'held',
+          } satisfies ApplyAnswer);
+        }
+        case 'pushed': {
+          return Response.json({
+            ...shown,
+            behind,
+            held: result.held,
+            outcome: 'pushed',
+            run: result.run,
+          } satisfies ApplyAnswer);
+        }
+        case 'not-pushed': {
+          return Response.json({
+            ...shown,
+            behind,
+            outcome: 'not-pushed',
+            refusal: result.refusal,
+          } satisfies ApplyAnswer);
+        }
+        default: {
+          return result satisfies never;
+        }
+      }
+    },
+
+    plan: async (node, text) => {
+      const grants = await readGrants(checkout);
+      if (checkout === undefined || grants === undefined) {
+        return noFleetConfiguration();
+      }
+      const body = readBody(text === '' ? '{}' : text, planRequestSchema, 'The request', 'the Hub');
+      if (body.kind === 'malformed') {
+        return malformed(body.detail);
+      }
+      const planned = await planFor(node, checkout);
+      const behind = behindOf(node);
+      return Response.json(
+        planned.kind === 'refused'
+          ? ({ behind, node, outcome: 'refused', refusal: planned.refusal } satisfies PlanAnswer)
+          : ({
+              behind,
+              digest: planDigest(planned.plan),
+              node,
+              outcome: 'planned',
+              plan: planView(planned.plan),
+            } satisfies PlanAnswer),
+      );
+    },
+
+    run: (node, text) => {
+      const run = runIdentitySchema.safeParse(text);
+      const record = run.success ? runStore(database).get(run.data) : undefined;
+      if (record?.node !== node) {
+        return notFound();
+      }
+      return Response.json(record satisfies RunRecord);
+    },
+
+    state: (node) => {
+      const report = lastReports(database).get(node);
+      const stored = nodeStateStore(database).get(node);
+      return Response.json({
+        behind: behindOf(node),
+        lastReport:
+          report === undefined
+            ? null
+            : {
+                heardAt: report.heardAt,
+                home: report.home,
+                intervalSeconds: report.intervalSeconds,
+                platform: report.platform,
+                problem: report.problem,
+                versions: report.versions,
+              },
+        node,
+        providers: providerOutcomes(stored?.state ?? {}),
+        runs: runStore(database).latest(node, stateRunsLimit),
+      } satisfies StateAnswer);
+    },
+  };
+}

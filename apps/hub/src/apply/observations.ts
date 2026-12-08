@@ -79,3 +79,32 @@ export function observationsFromState(
     ? { kind: 'incomplete', missing }
     : { kind: 'observations', observations };
 }
+
+/** A provider's latest capture as the Hub holds it, as the state request answers it (ADR-0046). */
+export type ProviderOutcome = {
+  readonly provider: string;
+  readonly outcome: 'ok' | 'failed' | 'missing' | 'unreadable';
+};
+
+/**
+ * The latest capture outcome of each provider in `expected`, by default every provider the engine
+ * has, in that order, from a Node's stored state: `missing` when the state holds no result for it,
+ * `unreadable` when the result is not the shape of a capture outcome, `failed` for a failed
+ * capture, and `ok` for any other.
+ */
+export function providerOutcomes(
+  state: Readonly<Record<string, JsonValue>>,
+  expected: readonly string[] = providerIds,
+): ProviderOutcome[] {
+  return expected.map((provider) => {
+    const value = Object.hasOwn(state, provider) ? state[provider] : undefined;
+    if (value === undefined) {
+      return { outcome: 'missing', provider };
+    }
+    const outcome = outcomeOf(provider, value);
+    if (typeof outcome === 'string') {
+      return { outcome: 'unreadable', provider };
+    }
+    return { outcome: outcome.status === 'failed' ? 'failed' : 'ok', provider };
+  });
+}

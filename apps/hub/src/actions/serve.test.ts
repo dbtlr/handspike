@@ -196,6 +196,48 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
   }
 });
 
+test('serve answers the CLI’s requests: without --fleet, plan says there is no Fleet configuration and state answers', async () => {
+  const database = join(home, 'hub.db');
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  let stopped = false;
+  try {
+    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+    const operator = openDatabase(database);
+    const { cliCredential } = nodeCredentials(operator).pair(
+      nodeIdentitySchema.parse('node-a'),
+      new Date().toISOString(),
+    );
+    operator.close();
+    const headers = {
+      Authorization: authorizationHeader(cliCredential),
+      [versionHeader]: `cli/${Package.version}`,
+    };
+    const plan = await fetch(`http://127.0.0.1:${port}/api/v1/plan`, {
+      body: '{}',
+      headers,
+      method: 'POST',
+    });
+    expect(plan.status).toBe(503);
+    expect(await plan.json()).toEqual({ code: 'no_fleet_configuration' });
+    const state = await fetch(`http://127.0.0.1:${port}/api/v1/state`, { headers });
+    expect(state.status).toBe(200);
+    expect(await state.json()).toMatchObject({ lastReport: null, node: 'node-a' });
+    mock.signals.raise('SIGTERM');
+    stopped = true;
+    expect(await running).toBe(143);
+  } finally {
+    if (!stopped) {
+      mock.signals.raise('SIGTERM');
+      await running;
+    }
+  }
+});
+
 test('serve records an Agent’s report in its database', async () => {
   const database = join(home, 'hub.db');
   const mock = mockProcess({

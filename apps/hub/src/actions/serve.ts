@@ -17,6 +17,7 @@ import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
 import { captureScopeSource } from '../fleet-capture-scope.js';
 import { hubApp } from '../http/app.js';
+import { requestHandlers } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
 
 // The Hub's time, an instant in `toISOString` form.
@@ -118,7 +119,9 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * folder. With `--fleet`, the Hub names each Node its capture scope from that checkout of the Fleet
  * configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
- * database. Without it the Hub names none and finishes no apply. Stopping
+ * database. Without it the Hub names none and finishes no apply. It serves the CLI's requests
+ * (ADR-0046) over the same database, checkout, push locks, and pusher; without a checkout it
+ * answers plan and apply that it has no Fleet configuration. Stopping
  * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, before it
  * closes the database, and closes every open connection at once, so a request that never finishes arriving cannot hold the
  * Hub past its shutdown budget.
@@ -143,7 +146,9 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     // A run recorded before a push that never recorded its outcome may have reached the Agent, so
     // the Hub holds it as unanswered and withdraws it before it next pushes to that Node (ADR-0044).
     // A Node whose push lock is held has a live pusher, which records its own answer.
-    holdStalePending(database, pushLockFolder(databasePath), now());
+    const pushLocks = pushLockFolder(databasePath);
+    holdStalePending(database, pushLocks, now());
+    const pusher = runPusher({ database, now, version: Package.version });
     // With the Fleet configuration, the Hub finishes the apply of a Node that is behind at the
     // Node's next report (ADR-0031).
     const finisher =
@@ -153,8 +158,8 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
             checkout,
             database,
             now,
-            pushLocks: pushLockFolder(databasePath),
-            pusher: runPusher({ database, now, version: Package.version }),
+            pushLocks,
+            pusher,
             version: Package.version,
             warn: (message) => {
               void out.warn(message);
@@ -164,6 +169,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
       recordReport: reportRecorder(database, now),
+      requests: requestHandlers({ checkout, database, now, pushLocks, pusher }),
       ...(finisher === undefined
         ? {}
         : {

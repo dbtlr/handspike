@@ -178,6 +178,36 @@ test('runs recorded at the same instant come back in the order they were recorde
   expect(runs.awaiting(nodeA).map((each) => each.run)).toEqual([first, second]);
 });
 
+test("a Node's latest runs come newest first, at most the limit, with how many operations ended each way", () => {
+  const older = pushed();
+  runs.recordRefused(older, 'too_many_runs', 'The Agent refused the run.', t(1));
+  const other = pushed(logOne, nodeB);
+  const newer = pushed();
+  const acceptance = agent.append('run', accepted(newer));
+  runs.recordAccepted(nodeA, newer, agent.place(acceptance), 'push', t(2));
+  agent.append('operation', ended(newer, 'brew:a', 'completed'));
+  agent.append('operation', ended(newer, 'brew:b', 'failed'));
+  agent.send(0);
+  expect(runs.latest(nodeA, 10)).toEqual([
+    {
+      counts: { completed: 1, failed: 1, other: 1, skipped: 0 },
+      endedAt: undefined,
+      outcome: 'accepted',
+      recordedAt: hubTime,
+      run: newer,
+    },
+    {
+      counts: { completed: 0, failed: 0, other: 0, skipped: 3 },
+      endedAt: undefined,
+      outcome: 'refused',
+      recordedAt: hubTime,
+      run: older,
+    },
+  ]);
+  expect(runs.latest(nodeA, 1).map((each) => each.run)).toEqual([newer]);
+  expect(runs.latest(nodeB, 10).map((each) => each.run)).toEqual([other]);
+});
+
 test('a push answered accepted is accepted at the place named, and the place is kept', () => {
   const run = pushed();
   const acceptance = agent.append('run', accepted(run));
