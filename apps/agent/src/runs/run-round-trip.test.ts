@@ -1,309 +1,26 @@
-import type { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { RunIdentity } from '@handspike/api/identity.js';
 import type { RunOperation } from '@handspike/api/run.js';
-import { localExecutor } from '@handspike/engine/executor/local.js';
-import { builtInFormulas } from '@handspike/engine/formulas/index.js';
-import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
-import { openDatabase } from '@handspike/hub/src/database/open.js';
-import { reportRecorder } from '@handspike/hub/src/database/reports.js';
-import { runStore } from '@handspike/hub/src/database/runs.js';
-import type { RunRecord } from '@handspike/hub/src/database/runs.js';
 import { stateShiftLog } from '@handspike/hub/src/database/stores.js';
-import { hubApp } from '@handspike/hub/src/http/app.js';
-import { runPusher } from '@handspike/hub/src/runs/push.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { processHandle } from '@loomcli/core';
-import type { Host } from '@loomcli/core';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
-import { agentApp } from '../http/app.js';
-import { captureGraceMs, defaultCaptureBoundMs, startCheckIns } from '../report/check-in.js';
-import type { CheckInLoop, Timers } from '../report/check-in.js';
-import { sendReport } from '../report/hub-client.js';
-import { prepareStateFolder } from '../state/folder.js';
-import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
-import { settleRunsAtStart } from './at-start.js';
-import { startRunQueue } from './queue.js';
-import type { RunQueue } from './queue.js';
+import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
+import type { LiveHub } from './round-trip-fixture.js';
 
 // Runs of operations between the real Hub and the real Agent, over HTTP on the loopback
 // (ADR-0044): the Hub's `pushRun` calls the Agent's run call, the Agent works the run with the
 // built-in formulas through the local executor in a scratch home, logs each status, and its
 // check-in loop reports them to the Hub, which folds them into its record of the run.
 
-const uid = process.getuid?.() ?? 0;
-const version = '0.5.2';
-const node = nodeIdentitySchema.parse('node-a');
-const intervalSeconds = 900;
-const platform = 'linux';
-
 let scratch = '';
 
 beforeEach(() => {
   scratch = makeScratchDirectory('agent-run-round-trip');
 });
-
-// Timers the test fires by hand. A check-in waits the interval exactly (`random` is 0.5); a
-// capture's bound and grace are never fired; every other timer is a retry after no answer.
-type HandTimers = Timers & {
-  readonly fire: (kind: 'check-in' | 'retry') => void;
-  readonly has: (kind: 'check-in' | 'retry') => boolean;
-};
-
-function timerKind(ms: number): 'check-in' | 'retry' | 'capture' {
-  if (ms === intervalSeconds * 1000) {
-    return 'check-in';
-  }
-  return ms === defaultCaptureBoundMs || ms === captureGraceMs ? 'capture' : 'retry';
-}
-
-function handTimers(): HandTimers {
-  const pending = new Set<{ readonly ms: number; readonly run: () => void }>();
-  const find = (kind: 'check-in' | 'retry') =>
-    [...pending].find(({ ms }) => timerKind(ms) === kind);
-  return {
-    fire: (kind) => {
-      const due = find(kind);
-      if (due === undefined) {
-        throw new Error(`No ${kind} timer is set.`);
-      }
-      pending.delete(due);
-      due.run();
-    },
-    has: (kind) => find(kind) !== undefined,
-    set: (ms, run) => {
-      const timer = { ms, run };
-      pending.add(timer);
-      return () => {
-        pending.delete(timer);
-      };
-    },
-  };
-}
-
-// Polls `condition` on the loopback's own pace until it holds, failing after `timeoutMs`.
-async function until(condition: () => boolean, what: string, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting until ${what}.`);
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- bounded polling on loopback I/O.
-    await Bun.sleep(5);
-  }
-}
-
-// A real host whose programs run with a plain PATH, for the local executor in a scratch home.
-function scratchHost(home: string): Host {
-  const handle = processHandle();
-  return {
-    env: { HOME: home, PATH: '/usr/bin:/bin' },
-    home,
-    platform,
-    spawn: (command, args, options) =>
-      handle.spawn(command, args, {
-        ...options,
-        cwd: options?.cwd ?? '/',
-        env: options?.env ?? {},
-      }),
-  } as Partial<Host> as Host;
-}
-
-// The Hub over its own database, served on the loopback, that can be stopped and started again on
-// the same port, with the Node paired at the Agent's origin and the Hub's real `pushRun`.
-type LiveHub = {
-  readonly database: Database;
-  readonly push: (operations: readonly RunOperation[]) => Promise<RunIdentity>;
-  readonly record: (run: RunIdentity) => RunRecord;
-  origin: string;
-  readonly stop: () => Promise<void>;
-  readonly start: () => void;
-};
-
-// The Agent: its HTTP app, check-in loop, and run queue on a real state folder.
-type LiveAgent = {
-  readonly loop: CheckInLoop;
-  readonly queue: RunQueue;
-  readonly timers: HandTimers;
-  readonly home: string;
-  readonly stop: () => Promise<void>;
-};
-
-type RoundTrip = { readonly hub: LiveHub; readonly agent: LiveAgent };
-
-const now = (): string => new Date().toISOString();
-
-async function startRoundTrip(): Promise<RoundTrip> {
-  // The Agent serves first, so the Hub can pair the Node at its real origin; its app is set once
-  // the pairing exists.
-  const serving: { app?: ReturnType<typeof agentApp> } = {};
-  const agentServer = Bun.serve({
-    fetch: async (request) =>
-      serving.app === undefined
-        ? new Response('not ready', { status: 503 })
-        : serving.app.fetch(request),
-    hostname: '127.0.0.1',
-    port: 0,
-  });
-  const agentOrigin = `http://127.0.0.1:${agentServer.port}`;
-
-  // What is opened so far, closed in reverse when a later step throws, so nothing leaks.
-  const closers: (() => Promise<void> | void)[] = [async () => agentServer.stop(true)];
-  try {
-    const database = openDatabase(join(scratch, 'hub.db'));
-    closers.push(() => database.close());
-    const issued = nodeCredentials(database).pair(node, now(), agentOrigin);
-    const hubServe = hubApp({
-      authenticate: authenticateWith(nodeCredentials(database)),
-      readiness: () => undefined,
-      recordReport: reportRecorder(database, now),
-      version,
-    });
-    let hubServer: ReturnType<typeof Bun.serve> | undefined;
-    let hubPort = 0;
-    const pusher = runPusher({ database, now, version });
-    const runs = runStore(database);
-    const hub: LiveHub = {
-      database,
-      origin: '',
-      push: async (operations) => {
-        const result = await pusher.pushRun(node, operations);
-        if (result.kind !== 'pushed' || result.outcome !== 'accepted') {
-          throw new Error(`The push was not accepted: ${JSON.stringify(result)}`);
-        }
-        return result.run;
-      },
-      record: (run) => {
-        const record = runs.get(run);
-        if (record === undefined) {
-          throw new Error(`The Hub holds no run ${run}.`);
-        }
-        return record;
-      },
-      start: () => {
-        hubServer = Bun.serve({ fetch: hubServe.fetch, hostname: '127.0.0.1', port: hubPort });
-        hubPort = hubServer.port ?? 0;
-        hub.origin = `http://127.0.0.1:${hubPort}`;
-      },
-      stop: async () => {
-        await hubServer?.stop(true);
-        hubServer = undefined;
-      },
-    };
-    hub.start();
-    closers.push(async () => hub.stop());
-
-    const paths = prepareStateFolder(join(scratch, 'agent'), uid, platform, () => {});
-    const home = join(scratch, 'home');
-    mkdirSync(home);
-    const timers = handTimers();
-    const controller = new AbortController();
-    let captures = 0;
-    const log = openLocalLog({ now: now(), paths, platform });
-    let openLog = (): LocalLog => log;
-    closers.push(() => openLog().close());
-    const endAtStart = settleRunsAtStart(log, now());
-    const loop = startCheckIns({
-      // Each capture finds something new, so each logs one `observed` entry.
-      capture: async () => {
-        captures += 1;
-        return [
-          { data: { capture: captures }, provider: 'probe', status: 'captured', summary: '' },
-        ];
-      },
-      clock: () => new Date(),
-      completedAttempts: () => [],
-      facts: {
-        formulas: [...builtInFormulas.values()].map(({ name, version: at }) => ({
-          name,
-          version: at,
-        })),
-        instance: newInstanceIdentity(),
-        versions: { agent: version },
-      },
-      intervalSeconds,
-      log,
-      moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
-      random: () => 0.5,
-      send: async (report, signal) =>
-        sendReport({
-          credential: issued.agentCredential,
-          fetch: async (url, init) => fetch(url, init),
-          hubOrigin: hub.origin,
-          report,
-          signal,
-          version,
-        }),
-      signal: controller.signal,
-      timers,
-      warn: () => {},
-    });
-    openLog = () => loop.log();
-    closers.push(async () => {
-      controller.abort();
-      await loop.idle();
-    });
-    const queue = startRunQueue({
-      backupDir: () => join(scratch, 'backups'),
-      clock: () => new Date(),
-      endAtStart,
-      executor: localExecutor(scratchHost(home), new AbortController().signal),
-      formulas: builtInFormulas,
-      loop,
-      signal: controller.signal,
-      warn: () => {},
-    });
-    closers.push(async () => {
-      controller.abort();
-      await queue.idle();
-    });
-    serving.app = agentApp({
-      instance: newInstanceIdentity(),
-      pairing: {
-        agentCredential: issued.agentCredential,
-        hubCredentialSha256: issued.hubCredentialSha256,
-        hubOrigin: hub.origin,
-        node,
-      },
-      readiness: () => loop.log().readiness(),
-      runs: queue,
-      version,
-    });
-    const agent: LiveAgent = {
-      home,
-      loop,
-      queue,
-      stop: async () => {
-        controller.abort();
-        await queue.idle();
-        await loop.idle();
-        loop.log().close();
-        await agentServer.stop(true);
-      },
-      timers,
-    };
-    // The check-in at start reports, so the Hub holds the Node's log and its Agent's version.
-    await loop.idle();
-    return { agent, hub };
-  } catch (error) {
-    for (const close of closers.toReversed()) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- each closes after the one opened later.
-      await close();
-    }
-    throw error;
-  }
-}
-
-async function stopRoundTrip({ agent, hub }: RoundTrip): Promise<void> {
-  await agent.stop();
-  await hub.stop();
-  hub.database.close();
-}
 
 // The identity of the `files.file` operation that writes `~/<name>`: its formula and subject.
 const idOf = (name: string): string => `files.file:~/${name}`;
@@ -380,7 +97,7 @@ const ended = (hub: LiveHub, run: RunIdentity) => (): boolean =>
   hub.record(run).endedAt !== undefined;
 
 test('a run of ten whose fourth fails skips what requires it, completes the rest, and ends on the Hub', async () => {
-  const trip = await startRoundTrip();
+  const trip = await startRoundTrip(scratch);
   const { agent, hub } = trip;
   try {
     const run = await hub.push(tenOperations);
@@ -466,7 +183,7 @@ test('a run of ten whose fourth fails skips what requires it, completes the rest
 // ADR-0044: an operation skipped because it requires the failed one through another names the
 // failed one too.
 test('an operation that requires the failed one through another names the failed one', async () => {
-  const trip = await startRoundTrip();
+  const trip = await startRoundTrip(scratch);
   const { hub } = trip;
   try {
     const run = await hub.push([
@@ -484,7 +201,7 @@ test('an operation that requires the failed one through another names the failed
 }, 60_000);
 
 test('a run waits while the Hub cannot hold its working entry, and its statuses arrive in order once it can', async () => {
-  const trip = await startRoundTrip();
+  const trip = await startRoundTrip(scratch);
   const { agent, hub } = trip;
   try {
     // The Hub stops serving reports; the push, which the Hub makes itself, still reaches the Agent.
@@ -557,7 +274,7 @@ test('a run waits while the Hub cannot hold its working entry, and its statuses 
 }, 60_000);
 
 test('a run pushed while another is working waits behind it', async () => {
-  const trip = await startRoundTrip();
+  const trip = await startRoundTrip(scratch);
   const { agent, hub } = trip;
   try {
     // The Hub stops serving reports, so the first run holds at its first operation's gate.

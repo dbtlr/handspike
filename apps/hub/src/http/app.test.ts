@@ -47,15 +47,18 @@ beforeEach(() => {
 afterEach(() => {
   database.close();
   scopeFor = undefined;
+  recordedHook = undefined;
 });
 
 let scopeFor: HubAppSettings['captureScopeFor'];
+let recordedHook: HubAppSettings['reportRecorded'];
 
 const hubApp = (settings: Omit<HubAppSettings, 'authenticate' | 'recordReport'>) =>
   makeHubApp({
     authenticate,
     recordReport: reportRecorder(database, () => '2026-12-02T12:00:00.000Z'),
     ...(scopeFor === undefined ? {} : { captureScopeFor: scopeFor }),
+    ...(recordedHook === undefined ? {} : { reportRecorded: recordedHook }),
     ...settings,
   });
 
@@ -263,6 +266,89 @@ test('a Hub whose scope source names none still records the report, naming no sc
   expect(none.status).toBe(200);
   expect(await none.json()).not.toHaveProperty('captureScope');
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
+});
+
+test('a recorded report is handed to the hook with its Node, once, after the answer', async () => {
+  const heard: { node: string; entries: number }[] = [];
+  const called = Promise.withResolvers<void>();
+  recordedHook = (node, report) => {
+    heard.push({ entries: report.entries.length, node });
+    called.resolve();
+  };
+  const response = await sendReport(JSON.stringify(reportBody()));
+  expect(response.status).toBe(200);
+  // None of the hook's work, synchronous work included, runs before the answer is returned.
+  expect(heard).toEqual([]);
+  await called.promise;
+  expect(heard).toEqual([{ entries: 2, node: nodeA }]);
+});
+
+test('a hook that rejects changes nothing in the answer and leaves no unhandled rejection', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const called = Promise.withResolvers<void>();
+    recordedHook = async () => {
+      called.resolve();
+      await Promise.resolve();
+      throw new Error('the finisher broke');
+    };
+    const response = await sendReport(JSON.stringify(reportBody()));
+    expect(response.status).toBe(200);
+    await called.promise;
+    await Bun.sleep(20);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('a hook that throws changes nothing in the answer', async () => {
+  recordedHook = () => {
+    throw new Error('the finisher broke');
+  };
+  const response = await sendReport(JSON.stringify(reportBody()));
+  expect(response.status).toBe(200);
+  expect(reportRecordedSchema.parse(await response.json()).outcome).toBe('recorded');
+});
+
+test('the answer does not wait for the hook', async () => {
+  const never = Promise.withResolvers<void>();
+  const called = Promise.withResolvers<void>();
+  // The hook returns a promise that stays pending: an answer that waited for it would never arrive.
+  recordedHook = () => {
+    called.resolve();
+    return never.promise;
+  };
+  try {
+    const response = await sendReport(JSON.stringify(reportBody()));
+    expect(response.status).toBe(200);
+    await called.promise;
+  } finally {
+    never.resolve();
+  }
+});
+
+test('a conflict is not handed to the hook', async () => {
+  const heard: string[] = [];
+  const first = Promise.withResolvers<void>();
+  recordedHook = (node) => {
+    heard.push(node);
+    first.resolve();
+  };
+  const entries = agentLog(2);
+  await sendReport(JSON.stringify(reportBody({ entries })));
+  // The first report's hook runs after its answer; wait for it before the conflicting report.
+  await first.promise;
+  const forked = { digest: 'f'.repeat(64), sequence: 2 };
+  const response = await sendReport(JSON.stringify(reportBody({ after: forked, entries: [] })));
+  expect(response.status).toBe(409);
+  // Let any deferred callback of the conflicting report run before counting.
+  await Bun.sleep(20);
+  expect(heard).toEqual([nodeA]);
 });
 
 test('a report whose log forked from the Hub’s is answered 409 with the last entry held', async () => {

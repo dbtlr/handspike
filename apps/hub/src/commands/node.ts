@@ -1,7 +1,9 @@
 import { Command } from '@loomcli/core';
 
 import { nodeAdoptCommand } from './node-adopt.js';
+import { nodeApplyCommand } from './node-apply.js';
 import { nodePairCommand } from './node-pair.js';
+import { nodePlanCommand } from './node-plan.js';
 import { nodeRevokeCommand } from './node-revoke.js';
 
 /**
@@ -12,5 +14,7 @@ export const nodeCommand = new Command('node', {
   description: 'Adopt, pair, and revoke the Nodes the Hub trusts.',
 })
   .command(nodeAdoptCommand)
+  .command(nodeApplyCommand)
   .command(nodePairCommand)
+  .command(nodePlanCommand)
   .command(nodeRevokeCommand);

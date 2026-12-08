@@ -57,6 +57,7 @@ test('the database, its log files, its folder, and its backups are readable by t
   for (const table of [
     'hub_run_operation',
     'hub_run',
+    'node_behind',
     'ssh_route',
     'answered_place',
     'run_operation',

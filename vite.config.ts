@@ -78,7 +78,8 @@ const FROM_HQ_RELAXED = {
 const FROM_HQ = ['apps/handspike/**', 'packages/engine/**'];
 
 // Tests are named `<module>.test.ts`.
-const TEST_FILES = ['**/*.test.ts'];
+// The round trips' shared fixture is test code that no test file names: it is held to the tests' rules.
+const TEST_FILES = ['**/*.test.ts', 'apps/agent/src/runs/round-trip-fixture.ts'];
 
 export default defineConfig({
   fmt: {
@@ -145,6 +146,20 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off' },
       },
       {
+        // The Hub's plan and apply write a checkout of the Fleet configuration for their tests, and
+        // take the per-Node push lock, a lock file in a folder only the Hub's account can enter, with
+        // the platform's fs and path modules.
+        files: [
+          'apps/hub/src/apply/*.test.ts',
+          'apps/hub/src/apply/fixture.ts',
+          'apps/hub/src/apply/push-lock.ts',
+          'apps/hub/src/fleet-node.test.ts',
+          'apps/hub/src/actions/node-plan.test.ts',
+          'apps/hub/src/actions/node-apply.test.ts',
+        ],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         // Loom 0.20's `host.spawn` cannot stream a running child's input (Loom seed LM-s110), so
         // this one file starts `ssh` with Bun's own spawn until it can.
         files: ['apps/hub/src/ssh/spawn.ts'],
@@ -174,6 +189,12 @@ export default defineConfig({
           'apps/hub/src/adoption/*.test.ts',
         ],
         rules: { 'node/no-sync': 'off' },
+      },
+      {
+        // The round trips' shared fixture reads the test run's user id for the Agent's state folder,
+        // as the test files that used it did.
+        files: ['apps/agent/src/runs/round-trip-fixture.ts'],
+        rules: { '@loomcli/host-bypass': 'off' },
       },
       {
         // The rig tests' shared support reads whether to run, and where the test rig keeps its
@@ -215,7 +236,8 @@ export default defineConfig({
         // service test removes the folders it writes unit files into. The report round trip copies
         // a log folder to restore it as a snapshot would. The capture test writes a program that
         // hangs into a temporary folder, to stop a real capture. The run round trip makes a home
-        // folder for the formulas to write in, and checks which files they wrote.
+        // folder for the formulas to write in, and checks which files they wrote; the apply round trip
+        // does the same and puts a folder where a file belongs. Their shared fixture makes the home.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
@@ -225,6 +247,8 @@ export default defineConfig({
           'apps/agent/src/report/report-round-trip.test.ts',
           'apps/agent/src/report/capture-scope-round-trip.test.ts',
           'apps/agent/src/runs/run-round-trip.test.ts',
+          'apps/agent/src/runs/apply-round-trip.test.ts',
+          'apps/agent/src/runs/round-trip-fixture.ts',
           'apps/agent/src/service.test.ts',
         ],
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },

@@ -9,13 +9,18 @@ import { EX_CONFIG, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
+import { applyFinisher } from '../apply/finisher.js';
+import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
 import type { serveCommand } from '../commands/serve.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
-import { runStore } from '../database/runs.js';
 import { captureScopeSource } from '../fleet-capture-scope.js';
 import { hubApp } from '../http/app.js';
+import { runPusher } from '../runs/push.js';
+
+// The Hub's time, an instant in `toISOString` form.
+const now = (): string => new Date().toISOString();
 
 /** The address the Hub listens on when neither `--listen` nor `HANDSPIKE_HUB_LISTEN` is given. */
 export const defaultListen = '127.0.0.1:7420';
@@ -71,6 +76,34 @@ export async function fleetCheckoutFrom(
   return folder;
 }
 
+/** A command that plans from the Fleet configuration got no `--fleet` and no `HANDSPIKE_HUB_FLEET`. */
+export class FleetRequiredError extends FatalError {
+  static override readonly code = 'fleet-required';
+  static override readonly exitCode = EX_CONFIG;
+
+  constructor() {
+    super(
+      'This command plans from the Fleet configuration, so it needs --fleet (or HANDSPIKE_HUB_FLEET): the folder that holds fleet/hosts.',
+    );
+    this.name = 'FleetRequiredError';
+  }
+}
+
+/**
+ * The Fleet configuration checkout a command that plans reads: as `fleetCheckoutFrom`, but throws
+ * `FleetRequiredError` when none is given.
+ */
+export async function requiredFleetCheckout(
+  host: Readonly<{ cwd: string }>,
+  given: string | undefined,
+): Promise<string> {
+  const checkout = await fleetCheckoutFrom(host, given);
+  if (checkout === undefined) {
+    throw new FleetRequiredError();
+  }
+  return checkout;
+}
+
 // Resolves when the run is told to stop.
 async function untilAborted(signal: AbortSignal): Promise<void> {
   if (!signal.aborted) {
@@ -79,13 +112,15 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Opens the database, which migrates it, holds every run whose push has no recorded outcome as
- * unanswered, serves the Hub's HTTP API over it, and stops both when
+ * Opens the database, which migrates it, holds as unanswered each pending run, one whose push has no recorded
+ * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. A relative `--database` or `--fleet` is read from the run's working
  * folder. With `--fleet`, the Hub names each Node its capture scope from that checkout of the Fleet
- * configuration, and fails at start when the folder holds no `fleet/hosts`, before it opens the
- * database. Without it the Hub names none. Stopping
- * closes every open connection at once, so a request that never finishes arriving cannot hold the
+ * configuration, and finishes the apply of a Node that is behind when the Node's next report is
+ * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
+ * database. Without it the Hub names none and finishes no apply. Stopping
+ * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, before it
+ * closes the database, and closes every open connection at once, so a request that never finishes arriving cannot hold the
  * Hub past its shutdown budget.
  */
 export const serveHub: ActionHandler<typeof serveCommand> = async ({
@@ -107,11 +142,33 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     }
     // A run recorded before a push that never recorded its outcome may have reached the Agent, so
     // the Hub holds it as unanswered and withdraws it before it next pushes to that Node (ADR-0044).
-    runStore(database).holdPendingAsUnanswered(new Date().toISOString());
+    // A Node whose push lock is held has a live pusher, which records its own answer.
+    holdStalePending(database, pushLockFolder(databasePath), now());
+    // With the Fleet configuration, the Hub finishes the apply of a Node that is behind at the
+    // Node's next report (ADR-0031).
+    const finisher =
+      checkout === undefined
+        ? undefined
+        : applyFinisher({
+            checkout,
+            database,
+            now,
+            pushLocks: pushLockFolder(databasePath),
+            pusher: runPusher({ database, now, version: Package.version }),
+            version: Package.version,
+            warn: (message) => {
+              void out.warn(message);
+            },
+          });
     const app = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
-      recordReport: reportRecorder(database, () => new Date().toISOString()),
+      recordReport: reportRecorder(database, now),
+      ...(finisher === undefined
+        ? {}
+        : {
+            reportRecorded: finisher.afterReport,
+          }),
       ...(checkout === undefined
         ? {}
         : {
@@ -133,6 +190,8 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       await untilAborted(signal);
     } finally {
       await server.stop(true);
+      // The finisher's work in flight still writes to the database; `stop` waits for it only so long.
+      await finisher?.stop();
     }
   } finally {
     database.close();

@@ -125,7 +125,7 @@ Said of a Node whose Agent has not reported for three of its check-in intervals.
 _Avoid_: Offline, down, dead
 
 **Behind**:
-Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
+Said of a Node whose planned changes have not all completed, because the Hub could not reach it, its run has not ended, or some of its operations did not complete or were held back. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
 
 **State-shift log**:
 The append-only record of every change to a Node's state, and of the statuses the Agent gives each run's operations. Each Agent keeps its own log and replays it to the Hub, which keeps the log of every Node. A Node's history is what its log records; the log itself is not called a history.
@@ -156,7 +156,7 @@ An Agent's message to the Hub carrying its state-shift log: what it observed, th
 The Hub sending an Agent the operations of a run that the Agent carries out.
 
 **Pull**:
-An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind.
+An Agent's check-in with the Hub, on its schedule or when it comes back, after which the Hub pushes to its Node if the Node is behind, unless a run of its has just ended.
 _Avoid_: Sync, poll
 
 **Status call**:
@@ -194,7 +194,7 @@ An operation whose failure stops the rest of its run.
 An operation that may run with nobody watching, in any run.
 
 **Attended operation**:
-An operation that runs only in a run someone started.
+An operation that runs only in a run someone started and follows, such as the run pushed at once when an operator applies, or the run that makes a machine a Node.
 _Avoid_: Manual, privileged
 
 ## Workspaces

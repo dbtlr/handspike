@@ -1,0 +1,114 @@
+import type { Database } from 'bun:sqlite';
+
+import { nodeIdentitySchema, runIdentitySchema } from '@handspike/api/identity.js';
+import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { assertInstant } from '@handspike/service/migrations.js';
+
+import { runStore } from './runs.js';
+
+// The Hub's record of the Nodes that are behind (ADR-0031): a Node with planned changes that are
+// not known to have completed. A Node is behind from before any run of an apply is recorded until
+// a plan that started after the last mark finds nothing left to do, with no run in progress.
+
+/** Why a Node is behind. */
+export type BehindReason =
+  | 'applying'
+  | 'unreached'
+  | 'run-in-progress'
+  | 'unanswered-run'
+  | 'not-at-hub-version'
+  | 'held'
+  | 'incomplete';
+
+export type BehindRecord = {
+  readonly node: NodeIdentity;
+  readonly reason: BehindReason;
+  /** One sentence for the operator. */
+  readonly detail: string;
+  /** The run the reason is about, when there is one. */
+  readonly run: RunIdentity | undefined;
+  /** When the Node first fell behind, kept across marks until it is cleared. */
+  readonly since: string;
+  /** When the latest mark was made. */
+  readonly recordedAt: string;
+};
+
+export type BehindStore = {
+  /** Marks `node` behind at `at`: it keeps `since`, and moves `recordedAt` forward, never back. */
+  mark: (
+    node: NodeIdentity,
+    reason: BehindReason,
+    detail: string,
+    run: RunIdentity | undefined,
+    at: string,
+  ) => void;
+  /**
+   * Ends the mark of `node` after a plan that started at `plannedAt` found nothing left to do, in
+   * one transaction. Keeps it when it was marked at or after `plannedAt`, or when a run of the Node
+   * is in progress.
+   */
+  clear: (node: NodeIdentity, plannedAt: string) => 'cleared' | 'kept';
+  get: (node: NodeIdentity) => BehindRecord | undefined;
+};
+
+type BehindRow = {
+  node: string;
+  reason: BehindReason;
+  detail: string;
+  run: string | null;
+  since: string;
+  recorded_at: string;
+};
+
+export function behindStore(database: Database): BehindStore {
+  const runs = runStore(database);
+  const upsert = database.query(
+    `INSERT INTO node_behind (node, reason, detail, run, since, recorded_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+     ON CONFLICT (node) DO UPDATE SET
+       reason = excluded.reason,
+       detail = excluded.detail,
+       run = excluded.run,
+       recorded_at = MAX(recorded_at, excluded.recorded_at)`,
+  );
+  const find = database.query<BehindRow, [string]>('SELECT * FROM node_behind WHERE node = ?');
+  const remove = database.query('DELETE FROM node_behind WHERE node = ?');
+
+  const clear = database.transaction(
+    (node: NodeIdentity, plannedAt: string): 'cleared' | 'kept' => {
+      const row = find.get(node);
+      if (row === null) {
+        return 'cleared';
+      }
+      if (row.recorded_at >= plannedAt || runs.inProgress(node) !== undefined) {
+        return 'kept';
+      }
+      remove.run(node);
+      return 'cleared';
+    },
+  );
+
+  return {
+    clear: (node, plannedAt) => {
+      assertInstant('plannedAt', plannedAt);
+      return clear.immediate(node, plannedAt);
+    },
+    get: (node) => {
+      const row = find.get(node);
+      return row === null
+        ? undefined
+        : {
+            detail: row.detail,
+            node: nodeIdentitySchema.parse(row.node),
+            reason: row.reason,
+            recordedAt: row.recorded_at,
+            run: row.run === null ? undefined : runIdentitySchema.parse(row.run),
+            since: row.since,
+          };
+    },
+    mark: (node, reason, detail, run, at) => {
+      assertInstant('at', at);
+      upsert.run(node, reason, detail, run ?? null, at);
+    },
+  };
+}

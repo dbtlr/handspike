@@ -5,7 +5,7 @@ import {
   nodeIdentitySchema,
   runIdentitySchema,
 } from '@handspike/api/identity.js';
-import type { LogIdentity } from '@handspike/api/identity.js';
+import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { runsPath, withdrawPath } from '@handspike/api/paths.js';
 import { reportSchema } from '@handspike/api/report.js';
 import { maxRunOperations, runPushSchema, runWithdrawSchema } from '@handspike/api/run.js';
@@ -322,7 +322,7 @@ test('a run left pending by a Hub that stopped mid-push is withdrawn before the 
   });
   expect(calls).toEqual([]);
 
-  store.holdPendingAsUnanswered(t(1));
+  store.holdPendingAsUnanswered(nodeA, t(1));
   answers[withdrawPath] = [
     { body: { entry: { ...place, sequence: 9 }, outcome: 'withdrawn', run: left }, status: 200 },
   ];
@@ -438,4 +438,33 @@ test.each([
   expect(result).toMatchObject({ kind: 'not-pushed', reason: { kind: 'malformed' } });
   expect(calls).toEqual([]);
   expect(runs().list(nodeA)).toEqual([]);
+});
+
+test('onRecording runs once the push is ready, before the run is recorded, with the run it will record', async () => {
+  answers[runsPath] = [{ body: { code: 'too_many_runs' }, status: 503 }];
+  const seen: { run: RunIdentity; recorded: boolean }[] = [];
+  const result = await pusher().pushRun(nodeA, operations, {
+    onRecording: (run) => seen.push({ recorded: runs().get(run) !== undefined, run }),
+  });
+  if (result.kind !== 'pushed') {
+    throw new Error('Nothing was pushed.');
+  }
+  expect(seen).toEqual([{ recorded: false, run: result.run }]);
+  expect(runs().get(result.run)).toBeDefined();
+});
+
+test('onRecording is not called when nothing is pushed', async () => {
+  runs().recordPending(
+    nodeA,
+    runIdentitySchema.parse('9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'),
+    logOne,
+    operations,
+    t(0),
+  );
+  const seen: string[] = [];
+  const result = await pusher().pushRun(nodeA, operations, {
+    onRecording: (run) => seen.push(run),
+  });
+  expect(result.kind).toBe('not-pushed');
+  expect(seen).toEqual([]);
 });

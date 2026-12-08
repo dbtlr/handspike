@@ -3,7 +3,7 @@ import type { Authenticate, CredentialVariables } from '@handspike/api/credentia
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { apiPrefix, healthPath, reportPath, statusPath } from '@handspike/api/paths.js';
 import { maxReportBytes, reportAnswerStatuses } from '@handspike/api/report.js';
-import type { CaptureScope } from '@handspike/api/report.js';
+import type { CaptureScope, Report } from '@handspike/api/report.js';
 import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
@@ -35,6 +35,12 @@ export type HubAppSettings = {
    * runs outside the transaction that records the report (ADR-0043).
    */
   readonly captureScopeFor?: (node: NodeIdentity) => Promise<CaptureScope | undefined>;
+  /**
+   * Told of each report the Hub recorded, so the Hub can finish an apply for the Node (ADR-0031).
+   * It is called only after the answer is returned, so none of its work delays the answer, and is
+   * not waited for: a throw, or a rejection, is ignored.
+   */
+  readonly reportRecorded?: (node: NodeIdentity, report: Report) => unknown;
 };
 
 const notFound = (context: Context) => context.json({ code: 'not_found' } as const, 404);
@@ -55,6 +61,7 @@ export function hubApp({
   readiness,
   recordReport,
   captureScopeFor,
+  reportRecorded,
   version,
 }: HubAppSettings): Hono<{ Variables: CredentialVariables<HubCaller> }> {
   const app = new Hono<{ Variables: CredentialVariables<HubCaller> }>();
@@ -90,6 +97,19 @@ export function hubApp({
       }
       // Composed after the report is recorded, so the checkout can never change how it is.
       const captureScope = await captureScopeFor?.(node).catch(() => undefined);
+      if (reportRecorded !== undefined) {
+        // The answer is the Agent's; what the Hub does after the report is not, so it starts
+        // after the answer is returned, and neither a throw nor a rejection escapes it.
+        setTimeout(() => {
+          void (async () => {
+            try {
+              await reportRecorded(node, read.report);
+            } catch {
+              // Ignored: the hook warns of its own failures.
+            }
+          })();
+        }, 0);
+      }
       return context.json(
         captureScope === undefined ? answer : { ...answer, captureScope },
         reportAnswerStatuses.recorded,
