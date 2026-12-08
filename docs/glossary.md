@@ -125,7 +125,7 @@ Said of a Node whose Agent has not reported for three of its check-in intervals.
 _Avoid_: Offline, down, dead
 
 **Behind**:
-Said of a Node whose planned changes have not all completed, because the Hub could not reach it or some of its operations did not complete. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
+Said of a Node whose planned changes have not all completed, because the Hub could not reach it, its run has not ended, or some of its operations did not complete or were held back. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
 
 **State-shift log**:
 The append-only record of every change to a Node's state, and of the statuses the Agent gives each run's operations. Each Agent keeps its own log and replays it to the Hub, which keeps the log of every Node. A Node's history is what its log records; the log itself is not called a history.
