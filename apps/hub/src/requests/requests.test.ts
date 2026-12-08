@@ -256,6 +256,35 @@ test('a report between the plan and the apply changes the plan, and nothing is p
   expect(pushes).toBe(0);
 });
 
+test('a report that lands after the digest check, before the push, answers the new plan, and nothing is pushed', async () => {
+  const checkout = checkoutWith(['apply']);
+  const before = planAnswerSchema.parse(
+    await (await send(appFor(checkout), 'POST', planPath)).json(),
+  );
+  const pusher = pusherFor();
+  // The pusher's withdrawal runs after the Hub compared the digest and before it checks the state.
+  const app = appFor(checkout, {
+    pusher: {
+      ...pusher,
+      withdrawUnanswered: async (node) => {
+        reporter.report({
+          observed: { git: { provider: 'git', status: 'absent', summary: 'still' } },
+          version,
+        });
+        await pusher.withdrawUnanswered(node);
+      },
+    },
+  });
+  const digest = before.outcome === 'planned' ? before.digest : '';
+  const answer = applyAnswerSchema.parse(
+    await (await send(app, 'POST', applyPath, { body: { digest } })).json(),
+  );
+  expect(answer.outcome).toBe('plan-changed');
+  expect(answer.outcome === 'plan-changed' ? answer.digest : digest).not.toBe(digest);
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+});
+
 test('a grant removed from the checkout is refused at the next request', async () => {
   const checkout = checkoutWith(['apply']);
   const app = appFor(checkout);

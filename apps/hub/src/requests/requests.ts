@@ -98,7 +98,8 @@ async function readGrants(
  * apply answer 503 `no_fleet_configuration` when the Hub has no checkout or cannot read it, before
  * any grant check; apply then answers 403 `not_granted` to a Node whose file in the checkout does
  * not declare the `apply` grant, and 400 `malformed` to a body it cannot take. Apply plans again,
- * and pushes nothing when the request names a digest the new plan does not have. The push is the
+ * and pushes nothing when the request names a digest the new plan does not have, or when the
+ * Node's state moves before the push; either answers the plan as it is now. The push is the
  * Hub's: it is never given a signal of the request, so a caller that goes away does not stop it.
  * The run read answers 404 for a run of another Node, and for one the Hub does not hold. `stop`
  * waits for the applies in flight, as the finisher's `stop` does.
@@ -166,6 +167,22 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     };
     const result = await applyPlan(context, plan);
     const behind = behindOf(node);
+    if (result.kind === 'not-pushed' && result.refusal.kind === 'state-moved') {
+      // A report landed after the digest check, so the plan compared is no longer the Node's: the
+      // caller is shown the new one, as for a digest that differs, and nothing was pushed.
+      const again = await planFor(node, checkout);
+      return Response.json(
+        again.kind === 'refused'
+          ? ({ behind, node, outcome: 'refused', refusal: again.refusal } satisfies ApplyAnswer)
+          : ({
+              behind,
+              digest: planDigest(again.plan),
+              node,
+              outcome: 'plan-changed',
+              plan: planView(again.plan),
+            } satisfies ApplyAnswer),
+      );
+    }
     switch (result.kind) {
       case 'nothing-to-do': {
         return Response.json({
