@@ -9,6 +9,7 @@ import { expect, test } from 'vite-plus/test';
 import type { Executor, RunResult } from '../executor/executor.js';
 import { localExecutor } from '../executor/local.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
@@ -179,4 +180,18 @@ test('mise --version right after the installer runs is found on PATH through ~/.
   expect(result?.status).toBe('completed');
   expect(result?.detail).toContain('ran');
   expect((await executor.run('mise', ['--version']))?.stdout).toContain('2026.1.0');
+});
+
+test('the re-check of a kept installer.tool runs its program offline and never installing', async () => {
+  const envs: (Record<string, string> | undefined)[] = [];
+  const executor = scriptedExecutor(home(), {
+    mise: (_args, options) => {
+      envs.push(options?.env);
+      return { code: 0, stdout: 'mise 2026.12.0\n', stderr: '' };
+    },
+  });
+  const recorded = recordOf(installerTool, { tool: 'mise' }, { installed: true });
+  expect((await recheckOf(installerTool, executor, recorded)).outcome).toBe('holds');
+  expect(executor.calls).toEqual([['mise', '--version']]);
+  expect(envs).toEqual([expect.objectContaining({ MISE_OFFLINE: '1', MISE_AUTO_INSTALL: '0' })]);
 });
