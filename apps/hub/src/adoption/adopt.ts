@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { credentialHash } from '@handspike/api/credential.js';
 import { newRunIdentity } from '@handspike/api/identity.js';
@@ -26,6 +26,7 @@ import type {
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
+import { updateStore } from '../database/updates.js';
 import type { SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
 import {
   knownHostsName,
@@ -35,6 +36,7 @@ import {
   sameKeys,
 } from '../ssh/known-hosts.js';
 import { canonicalIdentity } from '../ssh/options.js';
+import type { Builds } from '../update/builds.js';
 import { carryOutHubRun } from './carry-out.js';
 import type { HubRunStep } from './carry-out.js';
 import { hubAccount } from './declaration.js';
@@ -50,6 +52,12 @@ import type { HubKey } from './hub-key.js';
 /** Where the Agent's binary goes in the account it manages, where its update call replaces it. */
 export const agentBinaryPath = '~/.local/bin/handspike-agent';
 
+/**
+ * Where the Node's CLI goes: the file named `handspike` beside the Agent's own binary (ADR-0041),
+ * which the update call and the reinstall of ADR-0040 step 2 place. Nothing puts it on `PATH`.
+ */
+export const cliBinaryPath = '~/.local/bin/handspike';
+
 /** What adoption needs from the Hub around it. */
 export type AdoptionContext = {
   readonly database: Database;
@@ -62,6 +70,8 @@ export type AdoptionContext = {
   readonly connectionsFolder: string;
   /** The Hub's version, which the far `executor` command must answer with. */
   readonly version: string;
+  /** The Hub's builds at its version, of which adoption places the Agent's for the machine. */
+  readonly builds: Builds;
   readonly now: () => string;
 };
 
@@ -152,6 +162,24 @@ export async function adopt(
 }
 
 /**
+ * The folder of the adoption locks, beside the Hub's database: one per Node, `<node>.lock`, and one
+ * per machine, `machineLockName`. `node adopt` and the reinstall of ADR-0040's step 2 both take
+ * them, so the Hub carries out one run at a time on a machine (ADR-0044).
+ */
+export const adoptionLockFolder = (databasePath: string): string =>
+  join(dirname(databasePath), 'adoption');
+
+/**
+ * The name of a machine's lock file in the adoption folder: the SHA-256 of its canonical address
+ * and port, so it is one per machine and short for any address, behind a `@` that no Node identity
+ * holds, so it is never a Node's lock file.
+ */
+export function machineLockName(address: string, port: number): string {
+  const digest = new Bun.CryptoHasher('sha256').update(`${address}:${String(port)}`).digest('hex');
+  return `machine@${digest}.lock`;
+}
+
+/**
  * The declared address as the Hub pins and records it (`canonicalIdentity`). Throws
  * `AdoptionRefusedError` for one `ssh` could read as another destination.
  */
@@ -188,7 +216,7 @@ function openLogins(
           ? declaration.bootstrap
           : { account: hubAccount, keyFile: context.hubKey.keyFile },
         {
-          build: (buildTarget) => declaration.builds[buildTarget],
+          build: (buildTarget) => context.builds.present('agent', buildTarget),
           folder,
           knownHostsFile: context.knownHostsFile,
           version: context.version,
@@ -204,6 +232,13 @@ function openLogins(
         throw error;
       }
     }
+    // The machine's build target, which the update call's binaries are chosen by (ADR-0041).
+    updateStore(context.database).recordTarget(
+      declaration.node,
+      opened.target,
+      'ssh',
+      context.now(),
+    );
     const system = opened.target.startsWith('darwin-') ? 'macos' : 'linux';
     if (system !== declaration.system) {
       await opened.close();
@@ -412,14 +447,16 @@ function adoptionSteps(
         // The Hub's checked copy on the machine is its build for the machine's target, so the
         // Agent's copy is made from it, and checked against the build's hash.
         const opened = await logins.hubConnection();
-        const build = declaration.builds[opened.target];
+        const build = await context.builds.file('agent', opened.target);
         if (build === undefined) {
-          throw new Error(`The Hub has no Agent build for ${opened.target}.`);
+          throw new Error(
+            `The Hub has no Agent build for ${opened.target} at ${context.version} in ${context.builds.folder}.`,
+          );
         }
         return {
           mode: 0o755,
           path: agentBinaryPath,
-          sha256: new Bun.CryptoHasher('sha256').update(await readFile(build)).digest('hex'),
+          sha256: build.sha256,
           source: opened.installed,
         };
       },
@@ -509,6 +546,10 @@ function adoptionSteps(
       meta: pairing,
     },
     {
+      // The account the Agent runs as, which the reinstall of ADR-0040 step 2 acts as, is recorded
+      // only once the service runs the Agent as it, so a failed adoption leaves the earlier one.
+      completed: async () =>
+        sshRoutes(context.database).recordManagedAccount(declaration.node, declaration.account),
       executor: async () =>
         logins.executor('hub', declaration.system === 'macos' ? 'root' : managed),
       inputs: async () => {
@@ -531,8 +572,8 @@ function adoptionSteps(
   return steps;
 }
 
-// The Agent's binary and state folder under the managed account's home, as its executor reports it.
-function agentPaths(executor: Executor): { agent: string; state: string } {
+/** The Agent's binary and state folder under the managed account's home, as its executor reports it. */
+export function agentPaths(executor: Executor): { agent: string; state: string } {
   return {
     agent: resolvePath(executor, agentBinaryPath),
     state: childPath(executor.home, agentStateUnderHome),

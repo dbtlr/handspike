@@ -167,6 +167,14 @@ _Avoid_: Health, ping, whoami
 The Agent's call through which the Hub brings the Agent and the Node's CLI to the Hub's version of handspike.
 _Avoid_: Upgrade, self-update, deploy
 
+**Reinstall**:
+The Hub putting the Agent's and the CLI's binaries at its version in place over its own SSH key, and starting the Agent's service again, when the update call did not bring the Node to its version. It keeps the Agent's pairing and state.
+_Avoid_: Re-adoption, repair, redeploy
+
+**Builds folder**:
+The Hub's folder of the Agent's and the CLI's binaries at its version, one of each for every build target, which the update call and the reinstall place; adoption places only the Agent's.
+_Avoid_: Release folder, artifacts, dist
+
 **Run**:
 The operations the Hub has carried out on one Node or Satellite together, each with its prerequisites.
 _Avoid_: Job, batch

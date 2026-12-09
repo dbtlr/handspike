@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { adoptNode } from '../actions/adopt.js';
 import type { AdoptionResult } from '../actions/adopt.js';
+import { buildsOption } from './builds-option.js';
 import { databaseOption } from './database-option.js';
 
 const secondsSchema = z
@@ -30,5 +31,6 @@ export const nodeAdoptCommand = new Command('adopt', {
     validate: secondsSchema,
   })
   .options(databaseOption)
+  .options(buildsOption)
   .result<AdoptionResult>({ views: { json: json() } })
   .action(adoptNode);

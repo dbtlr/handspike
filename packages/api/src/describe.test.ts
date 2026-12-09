@@ -39,6 +39,16 @@ test('every apply refusal has a sentence naming the Node', () => {
   expect(
     describeApplyRefusal({ agentVersion: '0.3.0', kind: 'not-at-hub-version' }, nodeA, hubVersion),
   ).toContain(hubVersion);
+  const underWay = `The Hub is bringing it to ${hubVersion}: step 1, the update call, is under way.`;
+  expect(
+    describeApplyRefusal(
+      { agentVersion: hubVersion, kind: 'not-at-hub-version', update: underWay },
+      nodeA,
+      hubVersion,
+    ),
+  ).toBe(
+    `The Agent of node-a reports ${hubVersion}; the Hub pushes it no run until it has brought it to its version. ${underWay} node-a is behind.`,
+  );
   expect(
     describeApplyRefusal({ carriedBy: 'hub', kind: 'run-in-progress', run }, nodeA, hubVersion),
   ).toContain('node adopt');

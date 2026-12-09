@@ -14,7 +14,7 @@ import { readJsonObject } from './stores.js';
 // Recording the Agent's reports (ADR-0043). Each report is recorded in one transaction: its
 // entries, the Node state its `observed` entries fold into, the run records its `run` and
 // `operation` entries fold into (ADR-0044, `./runs.ts`), a gap when it brings a new log, with the
-// runs that log change loses, and the facts of the Node's last report. The reads of all of these
+// runs that log change loses, the facts of the Node's last report, and the build target it names. The reads of all of these
 // are in `./stores.ts` and `./runs.ts`. A report that is recorded without a conflict and carries
 // drift replaces the Node's drift snapshot with it (ADR-0043); drift plans and pushes nothing.
 
@@ -112,6 +112,14 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
        completed_attempts = excluded.completed_attempts,
        home = excluded.home, platform = excluded.platform,
        problem = CASE WHEN ? THEN excluded.problem ELSE node_report.problem END`,
+  );
+
+  // The Node's build target, when the report names one (migration 11): the update call's binaries
+  // are chosen by it.
+  const writeTarget = database.query(
+    `INSERT INTO node_target (node, target, source, recorded_at) VALUES (?, ?, 'report', ?)
+     ON CONFLICT (node) DO UPDATE SET
+       target = excluded.target, source = excluded.source, recorded_at = excluded.recorded_at`,
   );
 
   const heldDriftThings = database.query<
@@ -277,6 +285,9 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       // A report that carries no entries leaves the last report problem as it was.
       report.entries.length > 0 ? 1 : 0,
     );
+    if (versions.target !== undefined) {
+      writeTarget.run(node, versions.target, at);
+    }
   }
 
   const record = database.transaction((node: NodeIdentity, report: Report): ReportAnswer => {

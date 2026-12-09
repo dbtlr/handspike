@@ -27,6 +27,7 @@ import { behindStore } from './database/behind.js';
 import { openExistingDatabase } from './database/open.js';
 import { runStore } from './database/runs.js';
 import { gapLog, lastReports, stateShiftLog } from './database/stores.js';
+import { updateStore } from './database/updates.js';
 import {
   loginOf,
   openRigShell,
@@ -125,6 +126,7 @@ function hubEnv(home: string): Record<string, string> {
  */
 function hubProcess({
   binary,
+  buildsFolder,
   database,
   fleet,
   gateway,
@@ -132,6 +134,7 @@ function hubProcess({
   log,
 }: {
   binary: string;
+  buildsFolder: string;
   database: string;
   fleet: string;
   gateway: string;
@@ -155,7 +158,16 @@ function hubProcess({
       const out = openSync(log, 'a');
       try {
         child = Bun.spawn(
-          [binary, 'serve', '--listen', `${gateway}:${String(port)}`, '--fleet', fleet],
+          [
+            binary,
+            'serve',
+            '--listen',
+            `${gateway}:${String(port)}`,
+            '--fleet',
+            fleet,
+            '--builds',
+            buildsFolder,
+          ],
           {
             env: { ...hubEnv(home), HANDSPIKE_HUB_DATABASE: database },
             stderr: out,
@@ -184,6 +196,10 @@ function hubProcess({
     },
   };
 }
+
+// A binary's SHA-256, compared in place of its bytes, which a deep comparison walks slowly.
+const sha256 = (bytes: Uint8Array): string =>
+  new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 
 /** Runs the compiled Hub once with `args`, and answers how it ended. */
 async function hubCommand(binary: string, home: string, args: string[]): Promise<RigScriptResult> {
@@ -269,7 +285,9 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
 
   /** Runs the Node's CLI on the machine as the managed account. */
   const cli = async (...args: string[]): Promise<RigScriptResult> => {
-    const ran = await (await theShell().executor('login')).run('handspike', args);
+    // The Node's CLI is the file beside the Agent's binary, which nothing puts on PATH (ADR-0041).
+    const login = await theShell().executor('login');
+    const ran = await login.run(resolvePath(login, '~/.local/bin/handspike'), args);
     if (ran === undefined) {
       throw new Error('The CLI is not on the machine.');
     }
@@ -369,6 +387,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     writeFleet(checkout, rig, node, []);
     hub = hubProcess({
       binary: hubBinary,
+      buildsFolder: builds.folder(),
       database,
       fleet: checkout,
       gateway: rigGateway(rig),
@@ -400,7 +419,6 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       account: rig.user,
       address: rig.address,
       bootstrap: loginOf(rig),
-      builds: { [target]: await builds.build(target, 'agent') },
       host_keys: rig.hostKeys,
       hub_url: theHub().origin,
       node,
@@ -415,6 +433,8 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       declaration,
       '--database',
       database,
+      '--builds',
+      builds.folder(),
     ]);
     expect(ran.code, `${ran.stderr}\n${readFileSync(theHub().log, 'utf8')}`).toBe(0);
     const result = parsed(adoptionResultSchema, ran);
@@ -425,12 +445,22 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
   });
 
   test("the Node's CLI reaches the Hub, and the Agent runs at the interval its file sets", async () => {
-    // Stands in for HSPK-67's update call (ADR-0040), which will place the CLI on the Node: the
-    // test copies the CLI built at the Hub's version for the machine's target. Pairing already
-    // wrote the CLI's credential file.
-    const bytes = await Bun.file(await builds.build(target, 'cli')).bytes();
+    // The Agent reported no CLI beside it, so the Hub brought the Node to its version through the
+    // update call, which placed the CLI alone (ADR-0040, ADR-0041). Pairing already wrote the CLI's
+    // credential file.
+    const update = await until(
+      "the Hub brings the Node's CLI to its version",
+      () => fromHub((opened) => updateStore(opened).get(node)),
+      (seen) => seen?.state === 'current',
+    );
+    expect(update?.version).toBe(builds.version);
+    const placed = fromHub((opened) => updateStore(opened).attempts(node));
+    expect(placed.map((each) => [each.step, each.ended?.outcome])).toEqual([[1, 'succeeded']]);
     const login = await theShell().executor('login');
-    await login.writeFile(resolvePath(login, '~/.local/bin/handspike'), bytes, 0o755);
+    const cliBytes = await login.readFile(resolvePath(login, '~/.local/bin/handspike'));
+    expect(cliBytes === null ? null : sha256(cliBytes)).toBe(
+      sha256(await Bun.file(await builds.build(target, 'cli')).bytes()),
+    );
 
     const answer = await until(
       `the Agent reports running at ${String(checkInInterval)} s`,

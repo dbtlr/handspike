@@ -5,9 +5,10 @@ import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { machineLockName } from '../adoption/adopt.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
-import { machineLockName, readDeclarationFile, reportUnderPairing } from './adopt.js';
+import { readDeclarationFile, reportUnderPairing } from './adopt.js';
 
 // How `node adopt` tells that the Agent reports: a report the Hub heard under the pairing it holds.
 

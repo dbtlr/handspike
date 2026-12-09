@@ -144,7 +144,12 @@ export type PlanRefusal = WireOf<typeof planRefusalSchema>;
 export const applyRefusalSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('not-paired') }),
   z.object({ kind: z.literal('no-agent-address') }),
-  z.object({ agentVersion: z.string().optional(), kind: z.literal('not-at-hub-version') }),
+  z.object({
+    agentVersion: z.string().optional(),
+    kind: z.literal('not-at-hub-version'),
+    /** Where the steps that bring the Node to the Hub's version stand, when they say anything. */
+    update: z.string().optional(),
+  }),
   z.object({ kind: z.literal('unanswered-run'), run: runIdentitySchema }),
   z.object({ detail: z.string(), kind: z.literal('malformed') }),
   z.object({ kind: z.literal('push-under-way') }),

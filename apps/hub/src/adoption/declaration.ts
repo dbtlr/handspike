@@ -1,10 +1,7 @@
 import { hubOriginOf, hubUrlSchema } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
-import { buildTargets } from '@handspike/api/update.js';
 import { z } from 'zod';
-
-import type { BuildTarget } from '../ssh/connection.js';
 
 // The declaration `node adopt` reads: one machine, as a JSON file the operator writes (ADR-0033's
 // changelog of 2026-12-02). It stands in for the Fleet configuration's declaration of a machine and
@@ -29,8 +26,6 @@ export type System = (typeof systems)[number];
 
 const port = z.number().int().min(1).max(65535);
 
-const absolutePath = z.string().startsWith('/');
-
 export const declarationSchema = z.strictObject({
   /** The account the Agent runs as and manages. It must already exist on the machine. */
   account: z.string().min(1),
@@ -51,8 +46,6 @@ export const declarationSchema = z.strictObject({
         'must be at least 8 characters, since it is removed by value from every record the Hub keeps',
       ),
   }),
-  /** The Hub's Agent build for each build target it can adopt, as an absolute path on the Hub. */
-  builds: z.partialRecord(z.enum(buildTargets), absolutePath),
   /** The machine's host keys, each `<type> <base64>` as in a known_hosts line. */
   host_keys: z.array(z.string().min(1)).min(1),
   /** The origin at which the Agent and the Node's CLI reach the Hub, such as `http://hub.example.com:7420`. */
@@ -78,7 +71,6 @@ export type Declaration = {
   /** The Hub's origin, as `hubOriginOf` writes it. */
   readonly hubOrigin: string;
   readonly agentPort: number;
-  readonly builds: Readonly<Partial<Record<BuildTarget, string>>>;
   readonly system: System;
 };
 
@@ -116,7 +108,6 @@ export function readDeclaration(
       address: json.address,
       agentPort: json.agent_port,
       bootstrap: json.bootstrap,
-      builds: json.builds,
       hostKeys: json.host_keys,
       hubOrigin,
       node: json.node,

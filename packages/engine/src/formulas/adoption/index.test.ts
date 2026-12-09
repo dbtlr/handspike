@@ -14,6 +14,7 @@ test('the adoption formulas are the Hub’s, at version 1, and none is the Agent
     ['agent.stopped', 1, 'sudo'],
     ['agent.pairing', 1, 'user'],
     ['agent.service', 1, 'sudo'],
+    ['agent.expected-attempt', 1, 'user'],
   ]);
   for (const name of adoptionFormulas.keys()) {
     expect(builtInFormulas.has(name)).toBe(false);
