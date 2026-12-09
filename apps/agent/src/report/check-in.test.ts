@@ -114,7 +114,9 @@ function start({
   startSeconds = intervalSeconds,
   drift,
   moveAside = (old, now) => moveAsideForConflict(old, { now, paths, platform }),
+  log = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
 }: {
+  readonly log?: LocalLog;
   readonly adoptCheckInInterval?: (interval: number | null) => number;
   readonly startSeconds?: number;
   readonly drift?: CheckInOptions['drift'];
@@ -150,7 +152,7 @@ function start({
       versions: { agent: '0.4.0' },
     },
     intervalSeconds: startSeconds,
-    log: openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
+    log,
     moveAside,
     random,
     send: wrap(hub.send),
@@ -331,6 +333,43 @@ test('a move aside that fails ends the loop with its error, and nothing more sta
   await running.idle();
   expect(hub.reports).toHaveLength(sent);
   expect(captures()).toBe(1);
+});
+
+test('a capture whose result cannot be logged ends the loop with the error, and nothing more starts', async () => {
+  const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const {
+    captures,
+    clock,
+    hub,
+    loop: running,
+    warnings,
+  } = start({
+    log: {
+      ...opened,
+      append: () => {
+        throw new Error('the disk is full');
+      },
+    },
+  });
+  const failure = await running.failure;
+  expect(failure.message).toMatch(/could not log .*the disk is full/u);
+  await running.idle();
+  // It is the Agent's exit, not one more warning.
+  expect(warnings).toEqual([]);
+  expect(clock.live()).toEqual([]);
+  running.reportNow();
+  await running.idle();
+  expect(hub.reports).toHaveLength(0);
+  expect(captures()).toBe(1);
+});
+
+test('fail ends the loop with the error it is given, and a second call changes nothing', async () => {
+  const { clock, loop: running } = start();
+  await running.idle();
+  running.fail(new Error('first'));
+  running.fail(new Error('second'));
+  expect((await running.failure).message).toBe('first');
+  expect(clock.live()).toEqual([]);
 });
 
 test('after a report that got no answer, the next report names no after and carries no entries', async () => {

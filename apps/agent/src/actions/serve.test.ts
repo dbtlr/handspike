@@ -25,6 +25,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 import Package from '../../package.json' with { type: 'json' };
 import { agent } from '../application.js';
 import { daemonPath } from '../launch-daemon/plist.js';
+import type { logChanges } from '../report/capture.js';
 import { interruptedDetail, stoppedAtStartDetail } from '../runs/at-start.js';
 import { NoUserIdsError, RunsAsRootError } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
@@ -47,6 +48,22 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (!daemon.installed || args[0] !== daemonPath(serviceLabel)) {
         await fs.access(...args);
       }
+    },
+  };
+});
+
+// Whether the capture's logging fails, as an append to a full disk would.
+const logging = vi.hoisted(() => ({ fails: false }));
+
+vi.mock('../report/capture.js', async (importOriginal) => {
+  const capture = await importOriginal<{ readonly logChanges: typeof logChanges }>();
+  return {
+    ...capture,
+    logChanges: (...args: Parameters<typeof logChanges>) => {
+      if (logging.fails) {
+        throw new Error('the disk is full');
+      }
+      return capture.logChanges(...args);
     },
   };
 });
@@ -118,6 +135,7 @@ afterEach(async () => {
   }
   await Promise.allSettled(stopping.map(async ({ running }) => running));
   daemon.installed = false;
+  logging.fails = false;
   await hub.stop();
 });
 
@@ -302,6 +320,23 @@ test('serve exits with an error when it cannot move its log aside for a conflict
   expect(mock.stderr.text).toMatch(/could not move log .* aside/u);
   chmodSync(movedAside, 0o700);
   hub.answer = undefined;
+  const again = await startServe();
+  expect(logIdentityOf(again.mock.stderr.text)).toBe(identity);
+  again.mock.signals.raise('SIGTERM');
+  expect(await again.running).toBe(143);
+});
+
+test('serve exits with an error when an entry cannot be appended to its log, and the next start serves', async () => {
+  pairWithFakeHub();
+  logging.fails = true;
+  const { mock, running } = await startServe();
+  const identity = logIdentityOf(mock.stderr.text);
+  const code = await running;
+  expect(code).not.toBe(0);
+  expect(code).not.toBe(143);
+  expect(mock.stderr.text).toContain('the disk is full');
+  // It stopped cleanly: the lock is free and the log is the one the next start recovers.
+  logging.fails = false;
   const again = await startServe();
   expect(logIdentityOf(again.mock.stderr.text)).toBe(identity);
   again.mock.signals.raise('SIGTERM');

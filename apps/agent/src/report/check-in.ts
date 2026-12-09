@@ -32,7 +32,9 @@ import type { ReportOutcome } from './hub-client.js';
 // and returns to 30 s only once the Hub holds every entry; the scheduled check-ins go on capturing
 // meanwhile, leaving the reports to that retry. A move aside that fails ends the loop: the old log
 // is closed by then, so the loop cannot go on, and the Agent exits for its service manager to start
-// it again, where `openLocalLog` recovers the half-made move.
+// it again, where `openLocalLog` recovers the half-made move. So does an append to the log that
+// fails, in a capture's logging or, through `fail`, in the run queue: what the log holds is then
+// the record, and the next start settles from it.
 //
 // Runs (ADR-0044) hang on the loop in three places: `untilHeld`, the gate an operation waits at
 // until an answer shows the Hub holds its `working` entry; `checkInLogged`, the capture a run's
@@ -169,9 +171,16 @@ export type CheckInLoop = {
   readonly idle: () => Promise<void>;
   /**
    * Resolves with the error that ended the loop when moving the log aside for a conflict failed,
-   * and never otherwise. The loop then starts nothing more, and the Agent must exit with an error.
+   * or when `fail` was called, and never otherwise. The loop then starts nothing more, and the
+   * Agent must exit with an error.
    */
   readonly failure: Promise<Error>;
+  /**
+   * Ends the loop for good after `error`, as a failed move aside does: the Agent could not append
+   * to its log or keep its desired state, so it stops and its next start recovers from the durable
+   * log. The run queue calls it for every such failure. A second call changes nothing.
+   */
+  readonly fail: (error: Error) => void;
 };
 
 // Where the Agent takes the Hub to stand on the open log: unknown after start and after a report
@@ -200,6 +209,9 @@ type HeldWaiter = {
 };
 
 type Settler = { readonly resolve: () => void; readonly reject: (error: unknown) => void };
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 /** A wait of `ms` varied by up to a tenth either way, by `random` from 0 up to 1. */
 export function jittered(ms: number, random: () => number): number {
@@ -308,7 +320,8 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         // oxlint-disable-next-line eslint/no-await-in-loop -- one check-in or report at a time.
         await (wantReport ? takeReport() : takeCheckIn());
       } catch (error) {
-        if (!signal.aborted) {
+        // A failure that ended the loop is the Agent's exit, not a warning.
+        if (!stopped()) {
           options.warn(
             `The check-in failed: ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -380,7 +393,16 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       );
       return;
     }
-    logChanges({ log, occurredAt: now(), outcomes });
+    try {
+      logChanges({ log, occurredAt: now(), outcomes });
+    } catch (error) {
+      end(
+        new Error(`The Agent could not log what its capture found: ${messageOf(error)}`, {
+          cause: error,
+        }),
+      );
+      throw error;
+    }
   }
 
   // Captures, re-checks for drift, then reports, unless a retry after no answer is waiting, which
@@ -626,6 +648,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       driftDrops += 1;
       drift = undefined;
     },
+    fail: end,
     failure,
     idle: async () => {
       await draining;

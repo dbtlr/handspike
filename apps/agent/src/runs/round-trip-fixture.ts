@@ -407,7 +407,6 @@ export async function startRoundTrip(
           kept: store ?? { apply: () => {} },
           loop,
           signal: controller.signal,
-          warn: () => {},
         });
         started.queue = queue;
         serving.app = agentApp({
