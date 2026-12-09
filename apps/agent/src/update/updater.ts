@@ -1,0 +1,267 @@
+import { readdirSync, renameSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
+
+import type { AttemptIdentity, InstanceIdentity } from '@handspike/api/identity.js';
+import type { BinaryName, UpdateAnswer } from '@handspike/api/update.js';
+
+import { syncFolder } from '../state/durable.js';
+import { errorCodeText } from '../state/file-system.js';
+import type { AgentStatePaths } from '../state/folder.js';
+import { cliBeside } from '../state/installed-programs.js';
+import {
+  completeAttempt,
+  discardExpected,
+  expectAttempt,
+  readUpdateRecord,
+} from '../state/update-record.js';
+import type { InstalledVersions } from '../state/update-record.js';
+import { placeFile } from './place.js';
+import { agentAt, cliAt, readUpdateCall } from './read-call.js';
+import type { Refusal } from './read-call.js';
+
+// The Agent's side of the update call (ADR-0040, ADR-0041): it checks each call, stages what
+// differs, and answers at once; then it puts the staged set in place.
+//
+// The Updater is in one of three phases:
+//
+// - `idle`: nothing is staged to place.
+// - `stopping`: a call staged the Agent's own binary, and the Agent is stopping on purpose to
+//   restart: it lets the operation it is working on finish, starts nothing more, and leaves its runs
+//   to its next start (ADR-0044). Calls are still taken: one may supersede the staged set, or answer
+//   `current` and discard it. The Agent restarts in any case once its work has stopped, placing
+//   whatever is staged then, even nothing, since its next start completes or discards the attempt.
+// - `placing`: the Agent is putting a set in place, the CLI alone or before it restarts. A call is
+//   refused `update_under_way` (step 5).
+//
+// A call that stages the CLI alone, from `idle`, puts it in place at once, without a restart and
+// without stopping any run: it then asks the CLI beside the Agent for its version, completes the
+// expected attempt when the Agent and the CLI are both at its version or discards it otherwise, and
+// reports promptly.
+//
+// Staging is one synchronous step, so two calls read at the same time are accepted one after the
+// other, the later superseding the earlier: the call's folder moves from `incoming/` into
+// `staged/`, the update record names its attempt as `expected`, and only then is any earlier set
+// in `staged/` removed. A failure before the record is written leaves the earlier set and its
+// attempt as they were, and refuses the call `staging_failed`.
+
+/** The answer to an update call with its HTTP status (ADR-0041). */
+export type UpdateCallAnswer = { readonly status: 200 | 202 | 422; readonly body: UpdateAnswer };
+
+export type UpdaterOptions = {
+  readonly instance: InstanceIdentity;
+  readonly paths: Pick<AgentStatePaths, 'incoming' | 'staged' | 'update'>;
+  readonly platform: NodeJS.Platform;
+  /** The Agent's own binary, or `undefined` when it runs through a runtime and a script. */
+  readonly ownBinary: string | undefined;
+  /** The Agent's own build target, or `undefined` when it was not built for a release target. */
+  readonly target: string | undefined;
+  /**
+   * The versions that decide what is at a call's version: the ones read at start, with the CLI's as
+   * last read. `serve` holds them, and every report names the same CLI version.
+   */
+  readonly versions: () => InstalledVersions;
+  /**
+   * Asks the CLI beside the Agent's binary for its version again, as each check-in does, so that
+   * `versions` and the next report name it unless a read that started later has, and gives what
+   * this read found.
+   */
+  readonly refreshCliVersion: () => Promise<string | undefined>;
+  /** Asks the check-in loop for a prompt report. */
+  readonly reportNow: () => void;
+  /** Asks `serve` to stop on purpose and then call `placeForRestart`. Called once at most. */
+  readonly restart: () => void;
+  readonly warn: (message: string) => void;
+};
+
+export type Updater = {
+  /** Answers an update call whose `Handspike-Version` header named `senderVersion`. */
+  readonly call: (request: Request, senderVersion: string) => Promise<UpdateCallAnswer>;
+  /**
+   * Puts the staged set in place, the CLI first and then the Agent, once `serve` has stopped its
+   * work; the Agent then exits for its service manager to start it again. A binary that cannot be
+   * put in place is a warning, and leaves the rest unplaced.
+   */
+  readonly placeForRestart: () => Promise<void>;
+  /** Resolves when no CLI is being put in place alone. */
+  readonly idle: () => Promise<void>;
+};
+
+// The set staged now, as the update record's `expected` names it.
+type StagedSet = {
+  readonly attempt: AttemptIdentity;
+  readonly version: string;
+  readonly binaries: readonly BinaryName[];
+  /** Its folder in `staged/`. */
+  readonly folder: string;
+};
+
+// Where a binary goes: the Agent's own over its binary, the CLI beside it (ADR-0041).
+const targetOf = (name: BinaryName, ownBinary: string): string =>
+  name === 'agent' ? ownBinary : cliBeside(ownBinary);
+
+// The order binaries are put in place: the CLI first, so the Agent that starts next finds it.
+const placingOrder: readonly BinaryName[] = ['cli', 'agent'];
+
+/** Starts the Updater over the state folder's `incoming/`, `staged/`, and update record. */
+export function startUpdater(options: UpdaterOptions): Updater {
+  const { instance, paths, platform } = options;
+  let phase: 'idle' | 'stopping' | 'placing' = 'idle';
+  let staged: StagedSet | undefined;
+  let placingAlone: Promise<void> | undefined;
+
+  // Removes every set in `staged/` but `keep`.
+  const clearStaged = (keep?: string): void => {
+    for (const name of readdirSync(paths.staged)) {
+      if (name !== keep) {
+        rmSync(join(paths.staged, name), { force: true, recursive: true });
+      }
+    }
+  };
+
+  // Discards the staged set and the attempt the record expects.
+  const discard = (): void => {
+    clearStaged();
+    staged = undefined;
+    discardExpected(paths.update, platform);
+  };
+
+  // Moves the call's folder into `staged/` and records its attempt, superseding any earlier set.
+  const stage = (
+    folder: string,
+    attempt: AttemptIdentity,
+    version: string,
+    binaries: readonly BinaryName[],
+  ): Refusal | undefined => {
+    const name = basename(folder);
+    const into = join(paths.staged, name);
+    try {
+      renameSync(folder, into);
+      syncFolder(paths.staged, platform);
+      expectAttempt(paths.update, { attempt, version }, platform);
+    } catch (error) {
+      rmSync(folder, { force: true, recursive: true });
+      rmSync(into, { force: true, recursive: true });
+      return {
+        detail: `The Agent could not stage the binaries (${errorCodeText(error)}).`,
+        kind: 'refused',
+        reason: 'staging_failed',
+      };
+    }
+    clearStaged(name);
+    staged = { attempt, binaries, folder: into, version };
+    return undefined;
+  };
+
+  // Puts the CLI alone in place, then completes or discards the attempt and reports.
+  const placeCliAlone = async (set: StagedSet, ownBinary: string): Promise<void> => {
+    const cli = cliBeside(ownBinary);
+    try {
+      await placeFile(join(set.folder, 'cli'), cli, platform);
+    } catch (error) {
+      options.warn(
+        `The Agent could not put the CLI in place at ${cli}: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    // The version this read gave, which a check-in's read that started later may not yet have set.
+    const versions = { ...options.versions(), cli: await options.refreshCliVersion() };
+    const { expected } = readUpdateRecord(paths.update);
+    if (expected !== undefined) {
+      if (agentAt(versions, expected.version) && cliAt(versions, expected.version)) {
+        completeAttempt(paths.update, expected.attempt, platform);
+      } else {
+        discardExpected(paths.update, platform);
+      }
+    }
+    clearStaged();
+    staged = undefined;
+    phase = 'idle';
+    options.reportNow();
+  };
+
+  const refused = (refusal: Refusal): UpdateCallAnswer => ({
+    body: { detail: refusal.detail, instance, outcome: 'refused', reason: refusal.reason },
+    status: 422,
+  });
+
+  return {
+    call: async (request, senderVersion) => {
+      const reading = await readUpdateCall(request, {
+        discardOtherVersion: (version) => {
+          const { expected } = readUpdateRecord(paths.update);
+          if (
+            (expected !== undefined && expected.version !== version) ||
+            (staged !== undefined && staged.version !== version)
+          ) {
+            discard();
+          }
+        },
+        incoming: paths.incoming,
+        senderVersion,
+        target: options.ownBinary === undefined ? undefined : options.target,
+        underWay: () => phase === 'placing',
+        versions: options.versions,
+      });
+      if (reading.kind === 'refused') {
+        return refused(reading);
+      }
+      const { attempt, version } = reading.manifest;
+      // The phase may have moved on while the body was read.
+      if (phase === 'placing') {
+        if (reading.kind === 'staged') {
+          rmSync(reading.folder, { force: true, recursive: true });
+        }
+        return refused({
+          detail: 'The Agent is putting a set in place or restarting; call again within the step.',
+          kind: 'refused',
+          reason: 'update_under_way',
+        });
+      }
+      if (reading.kind === 'current') {
+        discard();
+        completeAttempt(paths.update, attempt, platform);
+        options.reportNow();
+        return { body: { attempt, instance, outcome: 'current', version }, status: 200 };
+      }
+      const refusal = stage(reading.folder, attempt, version, reading.staged);
+      if (refusal !== undefined) {
+        return refused(refusal);
+      }
+      if (phase === 'idle') {
+        if (reading.staged.includes('agent')) {
+          phase = 'stopping';
+          options.restart();
+        } else {
+          phase = 'placing';
+          placingAlone = placeCliAlone(staged!, options.ownBinary!);
+        }
+      }
+      return {
+        body: { attempt, instance, outcome: 'accepted', staged: [...reading.staged], version },
+        status: 202,
+      };
+    },
+    idle: async () => {
+      await placingAlone;
+    },
+    placeForRestart: async () => {
+      phase = 'placing';
+      const set = staged;
+      const own = options.ownBinary;
+      if (set === undefined || own === undefined) {
+        return;
+      }
+      for (const name of placingOrder.filter((each) => set.binaries.includes(each))) {
+        const target = targetOf(name, own);
+        try {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one binary at a time, in order.
+          await placeFile(join(set.folder, name), target, platform);
+        } catch (error) {
+          options.warn(
+            `The Agent could not put ${name === 'agent' ? 'its own binary' : 'the CLI'} in place at ${target}: ${error instanceof Error ? error.message : String(error)}.`,
+          );
+          return;
+        }
+      }
+    },
+  };
+}

@@ -6,10 +6,11 @@ import { maxRunBytes } from '@handspike/api/run.js';
 import type { RunPush, RunWithdraw } from '@handspike/api/run.js';
 import { agentStatusSchema } from '@handspike/api/status.js';
 import { versionHeader, versionUnsupportedSchema } from '@handspike/api/version.js';
-import { expect, test } from 'vite-plus/test';
+import { describe, expect, test } from 'vite-plus/test';
 
 import type { RunQueue } from '../runs/queue.js';
 import type { Pairing } from '../state/credentials.js';
+import type { Updater } from '../update/updater.js';
 import { agentApp } from './app.js';
 import type { Readiness } from './app.js';
 
@@ -125,7 +126,7 @@ test.each([undefined, 'cli/0.5.2', 'agent/0.5.2'])(
 );
 
 test.each(['hub/0.5.2', 'hub/0.1.0', 'hub/9.0.0', 'hub/0.6.0-rc.1'])(
-  'the update path takes %s, and answers 404 until the call is built',
+  'the update path takes %s, and answers 404 when the Agent serves no update call',
   async (header) => {
     const response = await ask('/api/v1/update', header, 'POST');
     expect(response.status).toBe(404);
@@ -216,6 +217,85 @@ test('the version check answers 426 before the credential is looked at', async (
     (await askWith({ ...without, header: 'cli/0.5.2', method: 'POST', path: '/api/v1/update' }))
       .status,
   ).toBe(426);
+});
+
+// An update call stand-in that keeps the sender version and body of each call and answers refused.
+function stubUpdate() {
+  const calls: { sender: string; body: string }[] = [];
+  const update: Pick<Updater, 'call'> = {
+    call: async (request, sender) => {
+      calls.push({ body: await request.text(), sender });
+      return {
+        body: { detail: 'Scripted.', instance, outcome: 'refused', reason: 'malformed' },
+        status: 422,
+      };
+    },
+  };
+  return { calls, update };
+}
+
+const askUpdate = (
+  update: Pick<Updater, 'call'>,
+  {
+    authorization = authorizationHeader(hubCredential),
+    header = 'hub/0.5.2',
+    method = 'POST',
+  } = {},
+) =>
+  agentApp({ instance, pairing, readiness: ready, update, version: '0.5.2' }).request(
+    '/api/v1/update',
+    {
+      body: method === 'GET' ? null : 'the body',
+      headers: {
+        Authorization: authorization,
+        'Content-Type': 'multipart/form-data; boundary=b',
+        [versionHeader]: header,
+      },
+      method,
+    },
+  );
+
+describe('the update call', () => {
+  test.each(['hub/0.5.2', 'hub/0.1.0', 'hub/9.0.0'])(
+    'takes the Hub credential from a Hub at %s, and answers what the call answers',
+    async (header) => {
+      const { calls, update } = stubUpdate();
+      const response = await askUpdate(update, { header });
+      expect(response.status).toBe(422);
+      expect(await response.json()).toEqual({
+        detail: 'Scripted.',
+        instance,
+        outcome: 'refused',
+        reason: 'malformed',
+      });
+      expect(calls).toEqual([{ body: 'the body', sender: header.slice('hub/'.length) }]);
+    },
+  );
+
+  test('step 1: a refused Handspike-Version header is answered 426 before the body is read', async () => {
+    const { calls, update } = stubUpdate();
+    expect((await askUpdate(update, { header: 'cli/0.5.2' })).status).toBe(426);
+    expect(calls).toEqual([]);
+  });
+
+  test.each([
+    ['another Hub credential', authorizationHeader(newCredential('hub'))],
+    ['an Agent credential', authorizationHeader(pairing.agentCredential)],
+    ['malformed', 'Bearer hs_hub_short'],
+  ])(
+    'step 2: a credential that is %s gets the fixed 401 before the body is read',
+    async (_why, authorization) => {
+      const { calls, update } = stubUpdate();
+      await expectRefused(await askUpdate(update, { authorization, header: 'hub/0.1.0' }));
+      expect(calls).toEqual([]);
+    },
+  );
+
+  test('another method on the update path answers 404', async () => {
+    const { calls, update } = stubUpdate();
+    expect((await askUpdate(update, { method: 'GET' })).status).toBe(404);
+    expect(calls).toEqual([]);
+  });
 });
 
 // A run queue that keeps what it is asked and answers as scripted.

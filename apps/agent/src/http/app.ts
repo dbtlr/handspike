@@ -22,6 +22,7 @@ import type { z } from 'zod';
 
 import type { RunAnswer, RunQueue } from '../runs/queue.js';
 import type { Pairing } from '../state/credentials.js';
+import type { Updater } from '../update/updater.js';
 
 // The answer to an API path that serves nothing yet, once both checks have passed.
 const notFound = (context: Context) => context.json({ code: 'not_found' }, 404);
@@ -45,6 +46,11 @@ export type AgentAppSettings = {
    * with its check-in loop before it serves. Absent, the run call and the withdrawal answer 404.
    */
   readonly runs?: Pick<RunQueue, 'push' | 'withdraw'> | undefined;
+  /**
+   * What answers the update call (ADR-0041), which a paired Agent starts before it serves. Absent,
+   * the update path answers 404 behind both checks.
+   */
+  readonly update?: Pick<Updater, 'call'> | undefined;
 };
 
 /**
@@ -73,7 +79,10 @@ export function hubCredentialCheck(pairing: Pairing | undefined): Authenticate<A
  *   `versionCheck(agentUpdatePolicy(version))`, which accepts the Hub at any version, then the
  *   credential check. It is registered before the general checks so they never see it: Hono runs
  *   handlers in the order they are added, and the update handler answers without calling the next
- *   one. Until the update call is built, the path answers 404 `not_found` behind both checks.
+ *   one. A `POST` there is the update call, answered as `update` answers it: the version check
+ *   (step 1) and the credential check (step 2) of ADR-0041's order come first, so a refused call
+ *   is answered before its body is read. Any other method, or an Agent with no `update`, answers
+ *   404 `not_found` behind both checks.
  * - Every other path under the API prefix sits behind `versionCheck(agentPolicy(version))`, which
  *   accepts only the Hub at the Agent's exact version, then the credential check. The status call
  *   answers the Agent's version, its Node, and its instance; any other path answers 404
@@ -92,6 +101,7 @@ export function agentApp({
   pairing,
   readiness,
   runs,
+  update,
   version,
 }: AgentAppSettings): Hono<{ Variables: CredentialVariables<AgentCaller> }> {
   const app = new Hono<{ Variables: CredentialVariables<AgentCaller> }>();
@@ -105,6 +115,12 @@ export function agentApp({
   });
 
   app.use(updatePath, versionCheck(agentUpdatePolicy(version)), credentials);
+  if (update !== undefined) {
+    app.post(updatePath, async (context) => {
+      const { body, status } = await update.call(context.req.raw, context.get('sender').version);
+      return context.json(body, status);
+    });
+  }
   app.all(updatePath, notFound);
 
   app.use(`${apiPrefix}/*`, versionCheck(agentPolicy(version)), credentials);

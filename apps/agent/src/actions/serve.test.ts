@@ -867,3 +867,332 @@ test('report facts leave the Node out, with one warning, when the runtime names 
   );
   expect(named.node).toEqual({ home: '/', platform: 'linux' });
 });
+
+// The update call's body: the manifest for `version`, then each binary given, by name.
+function updateBody(
+  attempt: string,
+  version: string,
+  binaries: Partial<Record<'agent' | 'cli', string>>,
+): { body: string; contentType: string } {
+  const boundary = 'serveUpdateBoundary';
+  const listed = Object.fromEntries(
+    Object.entries(binaries).map(([name, bytes]) => [
+      name,
+      {
+        sha256: new Bun.CryptoHasher('sha256').update(bytes).digest('hex'),
+        size: Buffer.byteLength(bytes),
+      },
+    ]),
+  );
+  const manifest = JSON.stringify({ attempt, binaries: listed, target: 'linux-x64', version });
+  const parts = [
+    `Content-Disposition: form-data; name="manifest"\r\n\r\n${manifest}`,
+    ...Object.entries(binaries).map(
+      ([name, bytes]) =>
+        `Content-Disposition: form-data; name="${name}"; filename="${name}"\r\n\r\n${bytes}`,
+    ),
+  ];
+  return {
+    body: `${parts.map((part) => `--${boundary}\r\n${part}\r\n`).join('')}--${boundary}--\r\n`,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+// A binary's `--version` script: the bytes placed there are the version it states, and the bytes
+// `old` state `old`.
+const states = (path: string, name: string, old: string) => () => {
+  const bytes = readFileSync(path, 'utf8');
+  return { stdout: `${name} v${bytes === 'old' ? old : bytes}\n` };
+};
+
+// A Node whose Agent binary and CLI sit in the scratch folder, built for `linux-x64`. Before the
+// update call replaces its bytes, the Agent binary states `Package.version` and the CLI
+// `cliVersion`; a placed binary's bytes are the version it states.
+function nodeLayout(cliVersion = Package.version) {
+  const bin = join(scratch, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const own = join(bin, 'handspike-agent');
+  const cli = join(bin, 'handspike');
+  writeFileSync(own, 'old', { mode: 0o755 });
+  writeFileSync(cli, 'old', { mode: 0o755 });
+
+  return {
+    cli,
+    fields: {
+      program: [own],
+      programs: {
+        [cli]: states(cli, 'handspike', cliVersion),
+        [own]: states(own, 'handspike-agent', Package.version),
+      },
+      release: {
+        build: 'distributed',
+        release: {
+          asset: 'handspike-agent-linux-x64',
+          channel: 'stable',
+          repository: 'example/handspike',
+          version: Package.version,
+        },
+      },
+    } satisfies Partial<MockFields>,
+    own,
+  };
+}
+
+const callUpdate = async (
+  port: number,
+  hubCredential: string,
+  version: string,
+  { body, contentType }: { body: string; contentType: string },
+) =>
+  fetch(`http://127.0.0.1:${port}${updatePath}`, {
+    body,
+    headers: {
+      Authorization: authorizationHeader(hubCredential),
+      'Content-Type': contentType,
+      [versionHeader]: `hub/${version}`,
+    },
+    method: 'POST',
+  });
+
+test('an update call that stages the CLI alone puts it in place, reports its version and the attempt, and does not restart', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  const layout = nodeLayout('0.0.1-old');
+  const { mock, port, running } = await startServe(layout.fields);
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  expect(hub.received[0]?.report.versions.cli).toBe('0.0.1-old');
+  const attempt = crypto.randomUUID();
+  const response = await callUpdate(
+    port,
+    hubCredential,
+    Package.version,
+    updateBody(attempt, Package.version, { cli: Package.version }),
+  );
+  expect(response.status).toBe(202);
+  expect(await response.json()).toMatchObject({ attempt, outcome: 'accepted', staged: ['cli'] });
+  // A prompt report names the attempt completed and the CLI at its new version.
+  await expect
+    .poll(() =>
+      hub.received.some(
+        ({ report }) =>
+          report.completedAttempts.includes(attempt as never) &&
+          report.versions.cli === Package.version,
+      ),
+    )
+    .toBe(true);
+  expect(readFileSync(layout.cli, 'utf8')).toBe(Package.version);
+  expect(await within(running, 200)).toBe('timed out');
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+});
+
+test('a check-in that asked the old CLI before a CLI-alone placement does not overwrite the new version', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  const layout = nodeLayout('0.0.1-old');
+  // The CLI's second `--version` is the first check-in's capture: it reads the bytes it was
+  // started with, then waits until the test lets it answer.
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  let held = false;
+  const { mock, port, running } = await startServe({
+    ...layout.fields,
+    programs: {
+      ...layout.fields.programs,
+      [layout.cli]: async () => {
+        calls += 1;
+        const bytes = readFileSync(layout.cli, 'utf8');
+        if (calls === 2) {
+          held = true;
+          await gate.promise;
+        }
+        return { stdout: `handspike v${bytes === 'old' ? '0.0.1-old' : bytes}\n` };
+      },
+    },
+  });
+  await expect.poll(() => held).toBe(true);
+  const attempt = crypto.randomUUID();
+  const response = await callUpdate(
+    port,
+    hubCredential,
+    Package.version,
+    updateBody(attempt, Package.version, { cli: Package.version }),
+  );
+  expect(response.status).toBe(202);
+  await expect
+    .poll(() =>
+      readUpdateRecord(agentStatePaths(state).update).completed.includes(attempt as never),
+    )
+    .toBe(true);
+  gate.resolve();
+  await expect
+    .poll(() =>
+      hub.received.some(
+        ({ report }) =>
+          report.completedAttempts.includes(attempt as never) &&
+          report.versions.cli === Package.version,
+      ),
+    )
+    .toBe(true);
+  mock.signals.raise('SIGTERM');
+  await running;
+}, 30_000);
+
+test('a CLI-alone placement completes on the version its own read gives, though a check-in asked the CLI after it began', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  const layout = nodeLayout('0.0.1-old');
+  const update = agentStatePaths(state).update;
+  // The placement's read waits until a check-in's read has started, then answers first; the
+  // check-in's read answers only once the placement has completed or discarded the attempt.
+  const checkInAsked = Promise.withResolvers<void>();
+  let placementAsked = false;
+  let placementAnswered = false;
+  const { mock, port, running } = await startServe({
+    ...layout.fields,
+    argv: ['serve', '--listen', '127.0.0.1:0', '--state', state, '--check-in-interval', '1'],
+    programs: {
+      ...layout.fields.programs,
+      [layout.cli]: async () => {
+        const bytes = readFileSync(layout.cli, 'utf8');
+        if (bytes !== 'old' && !placementAsked) {
+          placementAsked = true;
+          await checkInAsked.promise;
+          placementAnswered = true;
+        } else if (placementAsked && !placementAnswered) {
+          checkInAsked.resolve();
+          while (readUpdateRecord(update).expected !== undefined) {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- waits for the placement to settle.
+            await Bun.sleep(10);
+          }
+        }
+        return { stdout: `handspike v${bytes === 'old' ? '0.0.1-old' : bytes}\n` };
+      },
+    },
+  });
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  const attempt = crypto.randomUUID();
+  const response = await callUpdate(
+    port,
+    hubCredential,
+    Package.version,
+    updateBody(attempt, Package.version, { cli: Package.version }),
+  );
+  expect(response.status).toBe(202);
+  await expect.poll(() => readUpdateRecord(update).expected, { timeout: 10_000 }).toBeUndefined();
+  expect(readUpdateRecord(update).completed).toContain(attempt);
+  await expect
+    .poll(() =>
+      hub.received.some(
+        ({ report }) =>
+          report.completedAttempts.includes(attempt as never) &&
+          report.versions.cli === Package.version,
+      ),
+    )
+    .toBe(true);
+  mock.signals.raise('SIGTERM');
+  await running;
+}, 30_000);
+
+test('an update call that stages the Agent answers at once, lets the working operation finish, puts both binaries in place, and exits for a restart', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  const layout = nodeLayout();
+  // Once armed, the operation's probe asks `printenv` first, which answers only when the test lets
+  // it; the capture at start runs programs too, answered at once.
+  const gate = Promise.withResolvers<void>();
+  let armed = false;
+  let probing = false;
+  const { mock, port, running } = await startServe({
+    ...layout.fields,
+    programs: {
+      ...layout.fields.programs,
+      git: () => ({ code: 1, stderr: 'no git here' }),
+      printenv: async (call) => {
+        if (armed && call.args[0] === 'GIT_CONFIG_GLOBAL') {
+          probing = true;
+          await gate.promise;
+        }
+        return { code: 1 };
+      },
+    },
+  });
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  armed = true;
+  const log = hub.received[0]?.report.log.identity;
+  const run = newRunIdentity();
+  const pushed = await fetch(`http://127.0.0.1:${port}${runsPath}`, {
+    body: JSON.stringify({
+      log,
+      operations: [
+        {
+          attended: false,
+          barrier: false,
+          formula: 'git.config',
+          formulaVersion: 2,
+          id: 'git.config:init.defaultbranch',
+          inputs: { key: 'init.defaultbranch', value: 'main' },
+          requires: [],
+        },
+      ],
+      run,
+    }),
+    headers: {
+      Authorization: authorizationHeader(hubCredential),
+      [versionHeader]: `hub/${Package.version}`,
+    },
+    method: 'POST',
+  });
+  expect(pushed.status).toBe(202);
+  await expect.poll(() => probing, { timeout: 10_000 }).toBe(true);
+  expect(sentStory()).toContain('operation git.config:init.defaultbranch working');
+
+  const attempt = crypto.randomUUID();
+  const response = await callUpdate(
+    port,
+    hubCredential,
+    '9.9.9',
+    updateBody(attempt, '9.9.9', { agent: '9.9.9', cli: '9.9.9' }),
+  );
+  expect(response.status).toBe(202);
+  expect(await response.json()).toMatchObject({
+    attempt,
+    outcome: 'accepted',
+    staged: ['agent', 'cli'],
+  });
+  // Nothing is in place while the operation works, and the Agent waits for it.
+  expect(await within(running, 200)).toBe('timed out');
+  expect([readFileSync(layout.own, 'utf8'), readFileSync(layout.cli, 'utf8')]).toEqual([
+    'old',
+    'old',
+  ]);
+  gate.resolve();
+  // A clean exit, which every unit the Agent installs restarts.
+  expect(await running).toBe(0);
+  expect(mock.stderr.text).toContain('start again');
+  expect([readFileSync(layout.own, 'utf8'), readFileSync(layout.cli, 'utf8')]).toEqual([
+    '9.9.9',
+    '9.9.9',
+  ]);
+  const paths = agentStatePaths(state);
+  expect(readUpdateRecord(paths.update)).toEqual({
+    completed: [],
+    expected: { attempt, version: '9.9.9' },
+  });
+  // The operation that was working finished and was logged before the Agent exited.
+  const reopened = openLocalLog({
+    now: new Date().toISOString(),
+    paths,
+    platform: process.platform,
+  });
+  try {
+    const statuses = reopened
+      .readSince(0, 1000)
+      .filter((entry) => entry.kind === 'operation')
+      .map((entry) => (entry.payload as { status: string }).status);
+    expect(statuses[0]).toBe('working');
+    expect(statuses).toHaveLength(2);
+  } finally {
+    reopened.close();
+  }
+}, 60_000);

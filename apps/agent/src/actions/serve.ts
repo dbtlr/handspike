@@ -46,6 +46,7 @@ import {
 import type { AgentStatePaths, StateLock } from '../state/folder.js';
 import {
   buildTargetOf,
+  ownBinaryOf,
   readCliVersion,
   readInstalledVersions,
 } from '../state/installed-programs.js';
@@ -55,6 +56,8 @@ import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { readUpdateRecord, settleAtStart } from '../state/update-record.js';
 import type { InstalledVersions } from '../state/update-record.js';
+import { startUpdater } from '../update/updater.js';
+import type { Updater } from '../update/updater.js';
 
 /**
  * Serves the Agent until the run's signal aborts, in the Hub's shape (`apps/hub/src/actions/serve.ts`),
@@ -105,14 +108,17 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     Each check-in made while no run is held re-checks the kept desired state through the
  *     executor runs use, and its report carries the drift snapshot (ADR-0032); each operation that
  *     ends keeps what it reached there first. An unpaired Agent never checks in and serves no run. Each report that fails or is refused is one warning line naming why,
- *     never a credential.
+ *     never a credential. Last, it starts the Updater of `../update/updater.ts`, which answers the
+ *     update call (ADR-0041) from the versions of step 9, with the CLI's as last read, and asks the
+ *     CLI again through the same `readCliVersion` after it puts the CLI alone in place.
  * 13. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
  *     the update call bounds its body by its manifest (`@handspike/api/update.js`) and every other
  *     path that reads a body bounds its own. It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
  * 14. On abort, stops the check-in loop and the run queue and waits for what they run, the
- *     operation that is working included, which finishes and is logged (ADR-0044), then stops the
+ *     operation that is working included, which finishes and is logged (ADR-0044), and for a CLI
+ *     the update call is putting in place alone, then stops the
  *     server, closing every open connection at once, then closes the log, which a conflict may have
  *     replaced, and the kept desired state, and releases the lock. The runs left held are ended at the next start.
  * 15. When the check-in loop ends because it could not move its log aside for a conflict, or
@@ -122,6 +128,13 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     again: step 10 opens or recovers the log, and step 12 ends the runs left unended. A log
  *     that failed as corrupt is moved aside at step 10, and its runs are not ended there; the Hub
  *     records them as lost (ADR-0044). Every unit the Agent installs restarts it when it exits.
+ * 16. When an update call stages the Agent's own binary, stops on purpose as in step 14, the
+ *     operation that is working finishing first, then puts the staged set in place with
+ *     `placeForRestart`, the CLI before the Agent, each file renamed into place, and exits with
+ *     status 0. Every unit the Agent installs restarts it on any exit: the systemd user unit with
+ *     `Restart=always`, and the LaunchDaemon and the login-session agent with `KeepAlive` true. The
+ *     next start's step 9 completes the attempt when both programs state its version, and discards
+ *     it otherwise; step 12 ends the runs left held.
  */
 export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   host,
@@ -147,15 +160,19 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   let checkIns: CheckInLoop | undefined;
   let runs: RunQueue | undefined;
   let kept: KeptStore | undefined;
+  let update: Updater | undefined;
+  // Resolved when an update call staged the Agent's own binary, so the Agent stops to restart.
+  const restart = Promise.withResolvers<'restart'>();
   const openLog = (): LocalLog | undefined => checkIns?.log() ?? log;
   // Stops the check-in loop and the run queue on abort, or when `serve` ends for another cause.
   const halt = new AbortController();
   const running = AbortSignal.any([signal, halt.signal]);
-  // Stops the loop and the queue and waits for what they run.
+  // Stops the loop and the queue and waits for what they run, and for a CLI being put in place.
   const stopWork = async (): Promise<void> => {
     halt.abort();
     await checkIns?.idle();
     await runs?.idle();
+    await update?.idle();
   };
   try {
     const pairing = pairingOf(readCredentials(paths.credentials));
@@ -187,12 +204,27 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       // The facts each report names; the CLI's version is asked again at each check-in.
       const facts = reportFacts(instance, host, installed, warn);
       let cli = installed.cli;
+      // Each read of the CLI's version takes a number and gives its caller what it read. It sets
+      // `cli` only when no read started after it has set it already, so a check-in that asked the
+      // old CLI never overwrites what a placement read after.
+      let cliReads = 0;
+      let cliPublished = 0;
+      const readCli = async (): Promise<string | undefined> => {
+        cliReads += 1;
+        const mine = cliReads;
+        const read = await readCliVersion(host);
+        if (mine > cliPublished) {
+          cliPublished = mine;
+          cli = read;
+        }
+        return read;
+      };
       checkIns = startCheckIns({
         adoptCaptureScope: scope.adopt,
         adoptCheckInInterval: interval.adopt,
         capture: async (stop) => {
           // A CLI placed or replaced while the Agent runs reaches the next report (ADR-0041).
-          cli = await readCliVersion(host);
+          await readCli();
           return captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop });
         },
         clock: () => new Date(),
@@ -236,12 +268,27 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       if (completedNow) {
         checkIns.reportNow();
       }
+      const loop = checkIns;
+      update = startUpdater({
+        instance,
+        ownBinary: ownBinaryOf(host),
+        paths,
+        platform,
+        // Through the same CLI version every check-in reads again and every report names.
+        refreshCliVersion: async () => readCli(),
+        reportNow: () => loop.reportNow(),
+        restart: () => restart.resolve('restart'),
+        target: buildTargetOf(host),
+        versions: () => ({ ...installed, cli }),
+        warn,
+      });
     }
     const app = agentApp({
       instance,
       pairing,
       readiness: () => (checkIns?.log() ?? opened).readiness(),
       runs,
+      update,
       version: Package.version,
     });
     const server = Bun.serve({
@@ -263,13 +310,20 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       await out.info(
         `Listening on ${server.hostname}:${server.port}, state folder ${paths.folder}, ${paired}, instance ${instance}, log ${identity.identity}${moved}.`,
       );
-      const failure = await Promise.race([
-        untilAborted(signal).then(() => undefined),
+      const ended = await Promise.race([
+        untilAborted(signal).then(() => 'aborted' as const),
+        restart.promise,
         ...(checkIns === undefined ? [] : [checkIns.failure]),
       ]);
       await stopWork();
-      if (failure !== undefined) {
-        throw new CheckInsEndedError(failure);
+      if (ended instanceof Error) {
+        throw new CheckInsEndedError(ended);
+      }
+      if (ended === 'restart' && update !== undefined) {
+        await update.placeForRestart();
+        await out.info(
+          'The Agent stops to start again with the binaries the update call staged; its service manager starts it.',
+        );
       }
     } finally {
       await server.stop(true);
