@@ -161,6 +161,13 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
+        // The phase 1 rig test writes the Hub's checkout of the Fleet configuration and its
+        // declaration file, appends the Hub process's output to a log, and copies the Agent's log
+        // database to read it, with the platform's fs and path modules.
+        files: ['apps/hub/src/phase-one.rig.test.ts'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         // Loom 0.20's `host.spawn` cannot stream a running child's input (Loom seed LM-s110), so
         // this one file starts `ssh` with Bun's own spawn until it can.
         files: ['apps/hub/src/ssh/spawn.ts'],

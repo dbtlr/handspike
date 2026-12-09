@@ -1,0 +1,603 @@
+import { Database, SQLiteError } from 'bun:sqlite';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import { healthPath } from '@handspike/api/paths.js';
+import { planAnswerSchema, runRecordSchema, stateAnswerSchema } from '@handspike/api/requests.js';
+import type { StateAnswer } from '@handspike/api/requests.js';
+import { resolvePath } from '@handspike/engine/executor/executor.js';
+import { agentStateUnderHome } from '@handspike/service/state-folder.js';
+import { scratchRoot } from '@handspike/testing/scratch.js';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
+import { z } from 'zod';
+
+import type { DeclarationJson } from './adoption/declaration.js';
+import { behindStore } from './database/behind.js';
+import { openExistingDatabase } from './database/open.js';
+import { runStore } from './database/runs.js';
+import { gapLog, lastReports, stateShiftLog } from './database/stores.js';
+import {
+  loginOf,
+  openRigShell,
+  rigBuilds,
+  rigCleanupScript,
+  rigGateway,
+  rigKinds,
+  rigMachine,
+  rigTarget,
+} from './ssh/rig.js';
+import type { RigMachine, RigScriptResult, RigShell } from './ssh/rig.js';
+
+// Phase 1's done-state on each machine of the test rig (ssh/rig.ts), which must run, with
+// HANDSPIKE_RIG=1: the compiled Hub, serving in a child process at the Mac's address on the rig's
+// network, makes the machine a Node; an apply from the Node's own CLI is checked against the Node's
+// grants and becomes operations its Agent applies and reports; and after a lost connection, either
+// way, the Agent replays what changed and the Hub finishes what it owes (ADR-0031, ADR-0033,
+// ADR-0043, ADR-0044, ADR-0046). Stopping the Hub's process and starting it again on the same
+// database and port is the Hub lost to the Agent; stopping the Agent's service is the Agent lost to
+// the Hub. The tests of a machine run in order, each from where the one before left it. When the
+// file ends, it removes what adoption and the test made, so the file can run again on the same rig.
+// Run the rig test files one at a time.
+
+vi.setConfig({ hookTimeout: 600_000, testTimeout: 600_000 });
+
+const builds = rigBuilds();
+afterAll(() => {
+  builds.remove();
+});
+
+/** The Node's check-in interval, in seconds, as its file in the Fleet configuration sets it. */
+const checkInInterval = 20;
+
+/** The file the Fleet configuration declares for the Node, relative to its home. */
+const declaredPath = '.handspike-rig-proof';
+const declaredText = 'declared by the Fleet configuration\n';
+const handEdited = 'changed by hand\n';
+const fileOperation = `files.file:~/${declaredPath}`;
+
+/** Polls `read` until `holds` accepts what it gives, failing with `what` after `timeoutMs`. */
+async function until<T>(
+  what: string,
+  read: () => Promise<T> | T,
+  holds: (value: T) => boolean,
+  timeoutMs = 120_000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- polling the rig until the deadline.
+    const value = await read();
+    if (holds(value)) {
+      return value;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting until ${what}; last seen: ${JSON.stringify(value)}`);
+    }
+    // oxlint-disable-next-line eslint/no-await-in-loop -- polling the rig until the deadline.
+    await Bun.sleep(1000);
+  }
+}
+
+/** Writes the Fleet configuration checkout: the Node's file, with `grants`, and the file it owns. */
+function writeFleet(checkout: string, rig: RigMachine, node: NodeIdentity, grants: string[]) {
+  const files: Record<string, string> = {
+    [`fleet/hosts/${node}.yaml`]: [
+      `name: ${node}`,
+      `os: ${rig.kind === 'linux' ? 'debian' : 'darwin'}`,
+      `checkInInterval: ${String(checkInInterval)}`,
+      `grants: [${grants.join(', ')}]`,
+      '',
+    ].join('\n'),
+    [`layers/base/files/${declaredPath}`]: declaredText,
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    writeFileSync(join(checkout, path), text);
+  }
+}
+
+/** A port free at `hostname` now, for a Hub that must come back at the same origin. */
+function freePort(hostname: string): number {
+  const probe = Bun.serve({ fetch: () => new Response(), hostname, port: 0 });
+  const port = probe.port ?? 0;
+  void probe.stop(true);
+  return port;
+}
+
+/** The environment of the Hub's processes: a plain PATH, where `ssh` is, and a scratch home. */
+function hubEnv(home: string): Record<string, string> {
+  return { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' };
+}
+
+/**
+ * The compiled Hub serving in a child process, over `database` and the checkout `fleet`, at
+ * `origin`, which `start` brings back after `stop`. Its output goes to `log`, appended.
+ */
+function hubProcess({
+  binary,
+  database,
+  fleet,
+  gateway,
+  home,
+  log,
+}: {
+  binary: string;
+  database: string;
+  fleet: string;
+  gateway: string;
+  home: string;
+  log: string;
+}) {
+  const port = freePort(gateway);
+  const origin = `http://${gateway}:${String(port)}`;
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  const healthy = async (): Promise<boolean> => {
+    try {
+      return (await fetch(`${origin}${healthPath}`)).ok;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    log,
+    origin,
+    start: async () => {
+      const out = openSync(log, 'a');
+      try {
+        child = Bun.spawn(
+          [binary, 'serve', '--listen', `${gateway}:${String(port)}`, '--fleet', fleet],
+          {
+            env: { ...hubEnv(home), HANDSPIKE_HUB_DATABASE: database },
+            stderr: out,
+            stdin: 'ignore',
+            stdout: out,
+          },
+        );
+      } finally {
+        closeSync(out);
+      }
+      await until('the Hub answers its health check', healthy, (up) => up, 30_000);
+    },
+    stop: async () => {
+      if (child === undefined) {
+        return;
+      }
+      const stopping = child;
+      child = undefined;
+      stopping.kill('SIGTERM');
+      const ended = await Promise.race([stopping.exited, Bun.sleep(30_000).then(() => 'late')]);
+      if (ended === 'late') {
+        stopping.kill('SIGKILL');
+        await stopping.exited;
+        throw new Error('The Hub did not stop within 30 seconds of SIGTERM.');
+      }
+    },
+  };
+}
+
+/** Runs the compiled Hub once with `args`, and answers how it ended. */
+async function hubCommand(binary: string, home: string, args: string[]): Promise<RigScriptResult> {
+  const child = Bun.spawn([binary, ...args], {
+    env: hubEnv(home),
+    stderr: 'pipe',
+    stdin: 'ignore',
+    stdout: 'pipe',
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { code, stderr, stdout };
+}
+
+const adoptionResultSchema = z.object({
+  operations: z.array(
+    z.object({ detail: z.string().nullable(), operation: z.string(), status: z.string() }),
+  ),
+  reportedAt: z.string().nullable(),
+});
+
+/** What `handspike apply` writes to stdout, as far as the test reads it. */
+const applyResultSchema = z.object({
+  outcome: z.string(),
+  record: runRecordSchema.optional(),
+  run: z.string().optional(),
+});
+
+/** Reads stdout as JSON with `schema`, failing with everything the command printed. */
+function parsed<T>(schema: z.ZodType<T>, ran: RigScriptResult): T {
+  try {
+    return schema.parse(JSON.parse(ran.stdout));
+  } catch (error) {
+    throw new Error(
+      `Could not read the output (exit ${String(ran.code)}): ${String(error)}\nstdout: ${ran.stdout}\nstderr: ${ran.stderr}`,
+      { cause: error },
+    );
+  }
+}
+
+describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s', (_kind, rig) => {
+  if (rig === undefined) {
+    test.skip('the rig runs no such machine', () => {});
+    return;
+  }
+  const node = nodeIdentitySchema.parse(`rig-${rig.kind}`);
+  const target = rigTarget(rig);
+  // The file's own scratch folder, which outlives each test: the Hub's state, its checkout, its home.
+  mkdirSync(scratchRoot, { recursive: true });
+  const scratch = mkdtempSync(join(scratchRoot, `phase-one-rig-${rig.kind}-`));
+  const checkout = join(scratch, 'fleet');
+  const home = join(scratch, 'home');
+  const database = join(scratch, 'state', 'hub.db');
+  let hubBinary = '';
+  let hub: ReturnType<typeof hubProcess> | undefined;
+  let shell: RigShell | undefined;
+
+  const theHub = () => {
+    if (hub === undefined) {
+      throw new Error('The Hub was not started.');
+    }
+    return hub;
+  };
+  const theShell = () => {
+    if (shell === undefined) {
+      throw new Error('The connection to the machine was not opened.');
+    }
+    return shell;
+  };
+
+  /** Reads the Hub's database, which its process holds open, in a connection of the test's. */
+  const fromHub = <T>(read: (opened: Database) => T): T => {
+    const opened = openExistingDatabase(database);
+    try {
+      return read(opened);
+    } finally {
+      opened.close();
+    }
+  };
+
+  /** Runs the Node's CLI on the machine as the managed account. */
+  const cli = async (...args: string[]): Promise<RigScriptResult> => {
+    const ran = await (await theShell().executor('login')).run('handspike', args);
+    if (ran === undefined) {
+      throw new Error('The CLI is not on the machine.');
+    }
+    return { code: ran.code, stderr: ran.stderr, stdout: ran.stdout };
+  };
+
+  const state = async (): Promise<StateAnswer> => {
+    const ran = await cli('state', '--format', 'json');
+    expect(ran.code, ran.stderr).toBe(0);
+    return parsed(stateAnswerSchema, ran);
+  };
+
+  /** The declared file's text on the machine, or null when it is not there. */
+  const declaredFile = async (): Promise<string | null> => {
+    const login = await theShell().executor('login');
+    const bytes = await login.readFile(resolvePath(login, `~/${declaredPath}`));
+    return bytes === null ? null : new TextDecoder().decode(bytes);
+  };
+
+  /**
+   * The Agent's own log on the machine: its identity and its last sequence, read from a copy of its
+   * database and write-ahead log, or undefined when the copy is torn, as when the Agent
+   * checkpointed between the two reads.
+   */
+  let copies = 0;
+  const agentLog = async (): Promise<{ identity: string; sequence: number } | undefined> => {
+    const login = await theShell().executor('login');
+    copies += 1;
+    const folder = join(scratch, `agent-log-${String(copies)}`);
+    mkdirSync(folder);
+    const logFolder = resolvePath(login, `~/${agentStateUnderHome}/log`);
+    for (const suffix of ['', '-wal']) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- the database before its write-ahead log.
+      const bytes = await login.readFile(join(logFolder, `agent.db${suffix}`));
+      if (bytes !== null) {
+        writeFileSync(join(folder, `agent.db${suffix}`), bytes);
+      }
+    }
+    if (!existsSync(join(folder, 'agent.db'))) {
+      throw new Error(
+        `The Agent's log is not at ${logFolder}, which holds ${JSON.stringify(await login.list(logFolder))}.`,
+      );
+    }
+    const copy = new Database(join(folder, 'agent.db'));
+    try {
+      const identity = copy
+        .query<{ identity: string }, []>('SELECT identity FROM log_identity')
+        .get();
+      const last = copy
+        .query<{ sequence: number | null }, []>('SELECT MAX(sequence) AS sequence FROM log_entry')
+        .get();
+      return identity === null
+        ? undefined
+        : { identity: identity.identity, sequence: last?.sequence ?? 0 };
+    } catch (error) {
+      if (error instanceof SQLiteError) {
+        return undefined;
+      }
+      throw error;
+    } finally {
+      copy.close();
+      rmSync(folder, { force: true, recursive: true });
+    }
+  };
+
+  /** Stops or starts the Agent's service, as its platform runs it. */
+  const agentService = async (action: 'stop' | 'start'): Promise<void> => {
+    // A systemd user unit, with lingering, on Linux; a LaunchDaemon, which root boots, on macOS.
+    const launchd = {
+      start: 'launchctl bootstrap system /Library/LaunchDaemons/dev.handspike.agent.plist',
+      stop: 'launchctl bootout system/dev.handspike.agent',
+    };
+    const script =
+      rig.kind === 'linux'
+        ? `sudo -u ${rig.user} XDG_RUNTIME_DIR=/run/user/$(id -u ${rig.user}) systemctl --user ${action} dev.handspike.agent.service`
+        : launchd[action];
+    const ran = await theShell().run('root', script);
+    expect(ran.code, ran.stderr).toBe(0);
+  };
+
+  const agentAnswers = async (): Promise<boolean> => {
+    try {
+      return (await fetch(`http://${rig.address}:7421${healthPath}`)).ok;
+    } catch {
+      return false;
+    }
+  };
+
+  beforeAll(async () => {
+    const [hubBuild] = await Promise.all([
+      builds.build('darwin-arm64', 'hub'),
+      builds.build(target, 'agent'),
+      builds.build(target, 'cli'),
+    ]);
+    hubBinary = hubBuild;
+    mkdirSync(home, { recursive: true });
+    writeFleet(checkout, rig, node, []);
+    hub = hubProcess({
+      binary: hubBinary,
+      database,
+      fleet: checkout,
+      gateway: rigGateway(rig),
+      home,
+      log: join(scratch, 'hub.log'),
+    });
+    await hub.start();
+    shell = await openRigShell({ builds, folder: scratch, rig });
+  });
+
+  afterAll(async () => {
+    try {
+      try {
+        if (shell !== undefined) {
+          await shell.run('root', `${rigCleanupScript(rig)}\nrm -f ~${rig.user}/${declaredPath}`);
+          await shell.close();
+        }
+      } finally {
+        await hub?.stop();
+      }
+    } finally {
+      rmSync(scratch, { force: true, recursive: true });
+    }
+  });
+
+  test('the compiled Hub makes the machine a Node, and its Agent reports', async () => {
+    const declaration = join(scratch, 'declaration.json');
+    const json = {
+      account: rig.user,
+      address: rig.address,
+      bootstrap: loginOf(rig),
+      builds: { [target]: await builds.build(target, 'agent') },
+      host_keys: rig.hostKeys,
+      hub_url: theHub().origin,
+      node,
+      port: rig.port,
+      system: rig.kind,
+    } satisfies DeclarationJson;
+    writeFileSync(declaration, JSON.stringify(json), { mode: 0o600 });
+    const ran = await hubCommand(hubBinary, home, [
+      'node',
+      'adopt',
+      '--declaration',
+      declaration,
+      '--database',
+      database,
+    ]);
+    expect(ran.code, `${ran.stderr}\n${readFileSync(theHub().log, 'utf8')}`).toBe(0);
+    const result = parsed(adoptionResultSchema, ran);
+    expect(result.operations.map(({ operation, status }) => [operation, status])).toEqual(
+      result.operations.map(({ operation }) => [operation, 'completed']),
+    );
+    expect(result.reportedAt).not.toBeNull();
+  });
+
+  test("the Node's CLI reaches the Hub, and the Agent runs at the interval its file sets", async () => {
+    // Stands in for HSPK-67's update call (ADR-0040), which will place the CLI on the Node: the
+    // test copies the CLI built at the Hub's version for the machine's target. Pairing already
+    // wrote the CLI's credential file.
+    const bytes = await Bun.file(await builds.build(target, 'cli')).bytes();
+    const login = await theShell().executor('login');
+    await login.writeFile(resolvePath(login, '~/.local/bin/handspike'), bytes, 0o755);
+
+    const answer = await until(
+      `the Agent reports running at ${String(checkInInterval)} s`,
+      state,
+      (seen) => seen.lastReport?.intervalSeconds === checkInInterval,
+    );
+    expect(answer.node).toBe(node);
+    expect(answer.behind).toBeNull();
+  });
+
+  test('without the apply grant, an apply from the CLI is refused and nothing is pushed', async () => {
+    const ran = await cli('apply', '--yes', '--format', 'json');
+    // EX_NOPERM, the exit of NotGrantedError.
+    expect(ran.code, `${ran.stdout}\n${ran.stderr}`).toBe(77);
+    expect(ran.stderr).toContain('apply grant');
+    expect(fromHub((opened) => runStore(opened).list(node))).toEqual([]);
+    expect(await declaredFile()).toBeNull();
+  });
+
+  test('with the apply grant, plan then apply from the CLI places the declared file', async () => {
+    // The Hub reads its checkout as it stands at each request, so the grant needs no restart.
+    writeFleet(checkout, rig, node, ['apply']);
+
+    const planned = await cli('plan', '--format', 'json');
+    expect(planned.code, planned.stderr).toBe(0);
+    const plan = parsed(planAnswerSchema, planned);
+    if (plan.outcome !== 'planned') {
+      throw new Error(`The Hub made no plan: ${JSON.stringify(plan.refusal)}`);
+    }
+    expect(plan.plan.run.map(({ operation }) => operation.id)).toContain(fileOperation);
+
+    const applied = await cli('apply', '--yes', '--format', 'json');
+    expect(applied.code, `${applied.stdout}\n${applied.stderr}`).toBe(0);
+    const result = parsed(applyResultSchema, applied);
+    expect(result.outcome).toBe('ended');
+    expect(result.record?.operations.map(({ id, status }) => [id, status])).toEqual(
+      plan.plan.run.map(({ operation }) => [operation.id, 'completed']),
+    );
+
+    expect(await declaredFile()).toBe(declaredText);
+    const run = z.string().parse(result.run);
+    const recorded = fromHub((opened) => runStore(opened).list(node));
+    expect(recorded.map((each) => each.run)).toEqual([run]);
+    expect(recorded[0]?.endedAt).toBeDefined();
+    expect(recorded[0]?.operations.every(({ status }) => status === 'completed')).toBe(true);
+    // The Hub plans again when the run ends, finds nothing left, and clears the Node.
+    await until(
+      'the Hub no longer holds the Node as behind',
+      () => fromHub((opened) => behindStore(opened).get(node)),
+      (behind) => behind === undefined,
+      60_000,
+    );
+  });
+
+  test('with the Hub down, the Agent logs a hand edit, and replays it with no gap once the Hub is back', async () => {
+    const hubLog = () => fromHub((opened) => stateShiftLog(opened).list(node));
+    const before = hubLog();
+    const logs = [...new Set(before.map((entry) => entry.log))];
+    expect(logs).toHaveLength(1);
+    const heldBefore = before.at(-1)?.sequence ?? 0;
+
+    await theHub().stop();
+    const stoppedAt = new Date().toISOString();
+    let logged: { identity: string; sequence: number } | undefined;
+    try {
+      const login = await theShell().executor('login');
+      await login.writeFile(resolvePath(login, `~/${declaredPath}`), handEdited, 0o644);
+
+      // At least one check-in passes with the Hub down: the Agent captures the edit and logs it.
+      logged = await until(
+        'the Agent logs entries the Hub does not hold',
+        agentLog,
+        (log) => log !== undefined && log.sequence > heldBefore,
+        (checkInInterval * 1.1 + 60) * 1000,
+      );
+    } finally {
+      // The Hub comes back whatever happened, so the tests after this one find it serving.
+      await theHub().start();
+    }
+    if (logged === undefined) {
+      throw new Error("The Agent's log could not be read.");
+    }
+    const loggedSequence = logged.sequence;
+    expect(logged.identity).toBe(logs[0]);
+    const startedAt = new Date().toISOString();
+    const after = await until(
+      "the Hub holds the Agent's entries",
+      hubLog,
+      (entries) => (entries.at(-1)?.sequence ?? 0) >= loggedSequence,
+    );
+    // One log, every sequence from 1 with none missing, and no gap recorded.
+    expect([...new Set(after.map((entry) => entry.log))]).toEqual(logs);
+    expect(after.map((entry) => entry.sequence)).toEqual(after.map((_, at) => at + 1));
+    expect(fromHub((opened) => gapLog(opened).list(node))).toEqual([]);
+    // What the Agent logged while the Hub was down reached the Hub only after it came back.
+    const replayed = after.filter(
+      (entry) => entry.sequence > heldBefore && entry.sequence <= loggedSequence,
+    );
+    expect(replayed.length).toBeGreaterThan(0);
+    for (const entry of replayed) {
+      expect(entry.occurredAt >= stoppedAt && entry.occurredAt < startedAt).toBe(true);
+      expect(entry.recordedAt >= startedAt).toBe(true);
+    }
+    expect(replayed.some((entry) => entry.kind === 'observed')).toBe(true);
+
+    // The Agent's next scheduled check-in re-checks what it keeps, and the CLI shows the drift.
+    const drifted = await until(
+      'the Hub holds the declared file as drifted',
+      state,
+      (seen) =>
+        seen.drift?.things.some(
+          ({ outcome, thing }) => thing === fileOperation && outcome === 'drifted',
+        ) === true,
+    );
+    expect(drifted.behind).toBeNull();
+    expect(await declaredFile()).toBe(handEdited);
+  });
+
+  test('with the Agent down, an apply leaves the Node behind, and the Hub finishes it once the Agent returns', async () => {
+    await agentService('stop');
+    await until('the Agent stops answering', agentAnswers, (up) => !up, 60_000);
+    const runsBefore = fromHub((opened) => runStore(opened).list(node)).length;
+
+    const applied = await cli('apply', '--yes', '--format', 'json');
+    // EX_TEMPFAIL, the exit of ApplyNotPushedError.
+    expect(applied.code, `${applied.stdout}\n${applied.stderr}`).toBe(75);
+    expect(parsed(applyResultSchema, applied).outcome).toBe('not-pushed');
+    expect(fromHub((opened) => behindStore(opened).get(node)?.reason)).toBe('unreached');
+    // The Hub records the run before it pushes; a push that never reached the Agent ends it
+    // refused, with nothing carried out.
+    const unreached = fromHub((opened) => runStore(opened).list(node)).slice(runsBefore);
+    expect(unreached.map(({ outcome }) => outcome)).toEqual(['refused']);
+    expect(unreached[0]?.operations.some(({ status }) => status === 'completed')).toBe(false);
+    expect(await declaredFile()).toBe(handEdited);
+
+    // No further command: the Agent's check-in at its start lets the Hub push the apply it owes.
+    const restartedAt = new Date().toISOString();
+    await agentService('start');
+    await until(
+      'the Hub finishes the apply and clears the Node',
+      () =>
+        fromHub((opened) => ({
+          behind: behindStore(opened).get(node),
+          runs: runStore(opened).list(node),
+        })),
+      ({ behind, runs }) =>
+        behind === undefined &&
+        runs.length > runsBefore + unreached.length &&
+        runs.at(-1)?.endedAt !== undefined,
+    );
+    const finished = fromHub((opened) => runStore(opened).list(node)).at(-1);
+    expect(finished?.outcome).toBe('accepted');
+    expect(finished?.recordedAt !== undefined && finished.recordedAt >= restartedAt).toBe(true);
+    expect(finished?.operations.map(({ id, status }) => [id, status])).toEqual([
+      [fileOperation, 'completed'],
+    ]);
+    expect(await declaredFile()).toBe(declaredText);
+
+    // The next scheduled check-in finds everything the Agent keeps holding again.
+    const settled = await until(
+      'the Hub holds no drift for the Node',
+      state,
+      (seen) => seen.drift !== undefined && seen.drift.things.length === 0,
+    );
+    expect(settled.behind).toBeNull();
+    expect(fromHub((opened) => lastReports(opened).get(node)?.intervalSeconds)).toBe(
+      checkInInterval,
+    );
+  });
+});
