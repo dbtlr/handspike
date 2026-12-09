@@ -31,6 +31,11 @@ export const hostSchema = z.strictObject({
   tags: z.array(fleetName).default([]),
   /** The grants the Node holds, until scopes carry them (ADR-0046). A name outside `grantNames` is invalid. */
   grants: z.array(z.enum(grantNames)).default([]),
+  /**
+   * Seconds between the Agent's check-ins, which the Hub names to the Agent (ADR-0043); omitted for
+   * the interval of the Agent's service command. The Hub names none outside 10 seconds to one day.
+   */
+  checkInInterval: z.number().int().positive().optional(),
   notes: z.string().optional(),
 });
 

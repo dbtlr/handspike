@@ -149,7 +149,19 @@ export function findHost(fleet: Fleet, name: string): Host {
 /** Writes a host file, omitting keys that hold their default so files stay short. */
 export async function writeHost(repo: string, host: Host): Promise<string> {
   const path = join(repo, 'fleet', 'hosts', `${host.name}.yaml`);
-  const { name, os, roles, access, lifecycle, ssh, harnesses, tags, grants, notes } = host;
+  const {
+    name,
+    os,
+    roles,
+    access,
+    lifecycle,
+    ssh,
+    harnesses,
+    tags,
+    grants,
+    checkInInterval,
+    notes,
+  } = host;
   const document: Record<string, unknown> = { name, os, roles, access, lifecycle };
   if (ssh !== undefined) {
     document.ssh = ssh;
@@ -160,6 +172,9 @@ export async function writeHost(repo: string, host: Host): Promise<string> {
   }
   if (grants.length > 0) {
     document.grants = grants;
+  }
+  if (checkInInterval !== undefined) {
+    document.checkInInterval = checkInInterval;
   }
   if (notes !== undefined) {
     document.notes = notes;

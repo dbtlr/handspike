@@ -236,6 +236,23 @@ export const captureScopeSchema = z.object({
 
 export type CaptureScope = z.infer<typeof captureScopeSchema>;
 
+/** The shortest check-in interval the Fleet configuration can set for a Node, in seconds. */
+export const minCheckInIntervalSeconds = 10;
+
+/** The longest check-in interval the Fleet configuration can set for a Node, in seconds: one day. */
+export const maxCheckInIntervalSeconds = 86_400;
+
+/**
+ * A check-in interval the Fleet configuration sets for a Node (ADR-0043), in whole seconds. The Hub
+ * names no interval for a Node whose file sets one outside these bounds, so an answer the Hub sends
+ * always parses.
+ */
+export const checkInIntervalSchema = z
+  .number()
+  .int()
+  .min(minCheckInIntervalSeconds)
+  .max(maxCheckInIntervalSeconds);
+
 /** A report from the Agent to the Hub. */
 export const reportSchema = z
   .strictObject({
@@ -296,6 +313,14 @@ export const reportRecordedSchema = z.object({
    * last one it was given, and an answer that names none leaves it as it is.
    */
   captureScope: captureScopeSchema.optional(),
+  /**
+   * The Node's check-in interval (ADR-0043): the seconds its file in the Fleet configuration sets,
+   * `null` when the file sets none, or absent whenever `captureScope` is, and when the file sets
+   * one outside `checkInIntervalSchema`'s bounds. The Agent runs at the interval it was last given
+   * in place of its service command's, returns to its service command's on `null`, and keeps what
+   * it holds when the field is absent.
+   */
+  checkInInterval: checkInIntervalSchema.nullable().optional(),
   /** The last entry the Hub holds from `log`, or absent when it holds none. */
   last: answeredEntrySchema.optional(),
   log: logIdentitySchema,
