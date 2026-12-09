@@ -278,6 +278,30 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
+        // Capture reads a machine through its executor and the path rule (ADR-0034), so what it
+        // sees is that machine's tree, near or far. The `node:fs` modules read the host's own, so
+        // capture code does not import them. The Fleet configuration repository, a folder on the
+        // machine handspike runs on, is read through `fleet/disk.ts`. The override for test files
+        // below replaces this one, so a test makes its fixtures with `node:fs`.
+        files: [
+          'packages/engine/src/capture/**',
+          'packages/engine/src/providers/**',
+          'packages/engine/src/harness/**',
+        ],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: ['node:fs', 'node:fs/promises', 'fs', 'fs/promises'].map((name) => ({
+                message:
+                  'Capture reads files through the executor (ADR-0034), not the host filesystem.',
+                name,
+              })),
+            },
+          ],
+        },
+      },
+      {
         files: TEST_FILES,
         rules: {
           // A test keeps its files in a folder from `makeScratchDirectory` of @handspike/testing,

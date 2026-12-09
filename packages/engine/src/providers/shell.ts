@@ -1,7 +1,6 @@
-import { join } from 'node:path';
-
 import { captureFile } from '../capture/files.js';
 import type { Provider } from '../capture/types.js';
+import { childPath } from '../executor/path.js';
 
 /** Every startup file zsh and bash read, in the order a login shell reads them. */
 const startupFiles = [
@@ -20,14 +19,14 @@ export const shell: Provider = {
   appliesTo: () => true,
   async capture(ctx) {
     const files = await Promise.all(
-      startupFiles.map((name) => captureFile(ctx.home, join(ctx.home, name))),
+      startupFiles.map((name) => captureFile(ctx.executor, childPath('~', name))),
     );
     const present = files.filter((f) => f.exists);
     const local = await Promise.all(
       ['.zprofile.local', '.zshrc.local', '.bash_profile.local', '.bashrc.local'].map(
         async (name) => ({
           path: `~/${name}`,
-          exists: (await captureFile(ctx.home, join(ctx.home, name))).exists,
+          exists: (await captureFile(ctx.executor, childPath('~', name))).exists,
         }),
       ),
     );

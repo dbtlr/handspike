@@ -6,6 +6,7 @@ import { expect, test } from 'vite-plus/test';
 
 import type { CaptureContext, CaptureOutcome } from '../capture/types.js';
 import type { RunResult } from '../executor/executor.js';
+import { scriptedExecutor } from '../executor/scripted.js';
 import type { Host } from '../fleet/schema.js';
 import { skillsCommand } from '../formulas/skills.js';
 import { compose } from '../layers/compose.js';
@@ -70,6 +71,7 @@ async function capture(lock: Record<string, string>, check: RunResult) {
   const outcome = await skillsProvider.capture({
     host,
     home,
+    executor: scriptedExecutor(home),
     env: {},
     run: async (program: string, args: readonly string[], options: unknown) => {
       calls.push([program, args, options]);

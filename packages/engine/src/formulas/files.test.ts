@@ -274,7 +274,7 @@ test('a file that is not valid UTF-8 is the file the plan saw, by the hash captu
   // `caf\u00e9` as Latin-1: its last letter is one byte, 233, which is not valid UTF-8.
   const latin1 = Buffer.from([99, 97, 102, 233, 10]);
   writeFileSync(join(dir, '.zshrc'), latin1);
-  const seen = await captureFile(dir, join(dir, '.zshrc'));
+  const seen = await captureFile(scriptedExecutor(dir), '~/.zshrc');
   const { results } = run(dir, [
     write({ path: '~/.zshrc', content: 'new\n', replaces: seen.sha256 ?? null }),
   ]);

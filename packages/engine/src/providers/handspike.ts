@@ -1,9 +1,6 @@
-import { lstatSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
 import { sha256 } from '../capture/files.js';
 import type { Provider } from '../capture/types.js';
+import { resolvePath } from '../executor/executor.js';
 
 /** Where handspike installs its own compiled binary: first on PATH, beside the standalone mise. */
 export const handspikeBinaryPath = '~/.local/bin/handspike';
@@ -17,20 +14,24 @@ export const handspike: Provider = {
   description: "handspike's own compiled binary in ~/.local/bin.",
   appliesTo: () => true,
   async capture(ctx) {
-    const path = join(ctx.home, '.local', 'bin', 'handspike');
+    const path = resolvePath(ctx.executor, handspikeBinaryPath);
     // Not followed through a link, as the formula's probe is not: a link or a folder there is
     // recorded with no hash, so the plan proposes the install and the formula reports the shape.
-    const info = lstatSync(path, { throwIfNoEntry: false });
-    if (info === undefined) {
+    const info = await ctx.executor.stat(path);
+    if (info === null) {
       return { status: 'captured', summary: 'not installed', data: { exists: false } };
     }
-    if (!info.isFile()) {
+    if (info.type !== 'file') {
       return { status: 'captured', summary: 'not a file', data: { exists: true } };
+    }
+    const bytes = await ctx.executor.readFile(path);
+    if (bytes === null) {
+      return { status: 'captured', summary: 'not installed', data: { exists: false } };
     }
     return {
       status: 'captured',
       summary: 'installed',
-      data: { exists: true, sha256: sha256(await readFile(path)), mode: info.mode & 0o7777 },
+      data: { exists: true, sha256: sha256(bytes), mode: info.mode & 0o7777 },
     };
   },
 };

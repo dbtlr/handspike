@@ -19,6 +19,7 @@ const home = () => realpathSync(makeScratchDirectory('workspaces'));
 
 /** A capture context over a temporary home, with programs scripted by name. */
 function context(dir: string, programs: Record<string, ScriptedProgram>): CaptureContext {
+  const executor = scriptedExecutor(dir, programs);
   return {
     host: {
       name: 'node-a',
@@ -34,10 +35,9 @@ function context(dir: string, programs: Record<string, ScriptedProgram>): Captur
     env: {},
     workspaceRoot: '~/code',
     files: [],
-    executor: scriptedExecutor(dir),
+    executor,
     signal: new AbortController().signal,
-    run: async (program, args, options) =>
-      Object.hasOwn(programs, program) ? programs[program]?.(args, options) : undefined,
+    run: executor.run,
     memo: (_key, read) => read(),
   };
 }

@@ -5,6 +5,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { readJson } from '../capture/files.js';
+import { scriptedExecutor } from '../executor/scripted.js';
 import { readCapture, writeCapture } from './store.js';
 
 const meta = (capturedAt: string) => ({ host: 'box', capturedAt, handspikeVersion: '0' });
@@ -25,7 +26,7 @@ test('a capture of some providers keeps the others the last capture recorded', a
 });
 
 test('an empty JSON file reads as absent', async () => {
-  const path = join(makeScratchDirectory('json'), 'mcp_config.json');
-  writeFileSync(path, '');
-  expect(await readJson(path)).toBeUndefined();
+  const dir = makeScratchDirectory('json');
+  writeFileSync(join(dir, 'mcp_config.json'), '');
+  expect(await readJson(scriptedExecutor(dir), '~/mcp_config.json')).toBeUndefined();
 });

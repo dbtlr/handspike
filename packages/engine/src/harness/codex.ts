@@ -1,9 +1,7 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-
-import { captureFile, readText, tilde } from '../capture/files.js';
+import { captureFile, readText } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
+import { childPath } from '../executor/path.js';
 import { captureSkills, parseCapturedToml, versionOf } from './adapter.js';
 import type { EntryStore, HarnessAdapter } from './adapter.js';
 
@@ -99,11 +97,12 @@ export const codex: HarnessAdapter = {
     return appMcpServers.has(key);
   },
   needsInstall: (observed) => observed?.extras.cliOnPath !== true,
-  home: (ctx) => join(ctx.home, '.codex'),
+  home: '~/.codex',
   async capture(ctx) {
-    const root = join(ctx.home, '.codex');
-    const configFile = join(root, 'config.toml');
-    const text = await readText(configFile);
+    const { executor } = ctx;
+    const root = '~/.codex';
+    const configFile = childPath(root, 'config.toml');
+    const text = await readText(executor, configFile);
     const config = asObject(
       redactValue(
         homeRelative(
@@ -118,15 +117,21 @@ export const codex: HarnessAdapter = {
     const { plugins, marketplaces, mcp_servers: mcpServers, ...settings } = config;
 
     const cli = await versionOf(ctx, 'codex');
-    const app = bundlingApps.find((path) => existsSync(path));
+    let app: string | undefined;
+    for (const path of bundlingApps) {
+      if ((await executor.stat(path, { follow: true })) !== null) {
+        app = path;
+        break;
+      }
+    }
     return {
       version: cli ?? (app === undefined ? null : `bundled with ${app.split('/').pop()}`),
-      settings: { path: tilde(ctx.home, configFile), exists: text !== undefined, values: settings },
-      instructions: await captureFile(ctx.home, join(root, 'AGENTS.md')),
+      settings: { path: configFile, exists: text !== undefined, values: settings },
+      instructions: await captureFile(executor, childPath(root, 'AGENTS.md')),
       // Codex reads its own skills folder and the shared ~/.agents/skills, where the skills CLI installs.
       skills: [
-        ...(await captureSkills(ctx, join(root, 'skills'))),
-        ...(await captureSkills(ctx, join(ctx.home, '.agents', 'skills'))),
+        ...(await captureSkills(ctx, childPath(root, 'skills'))),
+        ...(await captureSkills(ctx, '~/.agents/skills')),
       ],
       marketplaces: asObject(marketplaces),
       plugins: asObject(plugins),

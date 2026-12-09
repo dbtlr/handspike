@@ -1,8 +1,7 @@
-import { join } from 'node:path';
-
-import { captureFile, readJson, tilde } from '../capture/files.js';
+import { captureFile, readJson } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
+import { childPath } from '../executor/path.js';
 import {
   asObject,
   captureSkills,
@@ -72,21 +71,22 @@ export const antigravity: HarnessAdapter = {
   instructionsPath: '~/.gemini/GEMINI.md',
   isAppManaged: () => false,
   needsInstall: (observed) => observed?.version == null,
-  home: (ctx) => join(ctx.home, '.gemini'),
+  home: '~/.gemini',
   async capture(ctx) {
-    const root = join(ctx.home, '.gemini');
-    const settingsFile = join(root, 'antigravity-cli', 'settings.json');
-    const settings = await readJson(settingsFile);
-    const mcp = asObject(await readJson(join(root, 'config', 'mcp_config.json')));
+    const { executor } = ctx;
+    const root = '~/.gemini';
+    const settingsFile = childPath(root, 'antigravity-cli/settings.json');
+    const settings = await readJson(executor, settingsFile);
+    const mcp = asObject(await readJson(executor, childPath(root, 'config/mcp_config.json')));
     return {
       version: await versionOf(ctx, 'agy'),
       settings: {
-        path: tilde(ctx.home, settingsFile),
+        path: settingsFile,
         exists: settings !== undefined,
         values: asObject(redactValue(homeRelative(settings ?? {}, ctx.home))),
       },
-      instructions: await captureFile(ctx.home, join(root, 'GEMINI.md')),
-      skills: await captureSkills(ctx, join(root, 'config', 'skills')),
+      instructions: await captureFile(executor, childPath(root, 'GEMINI.md')),
+      skills: await captureSkills(ctx, childPath(root, 'config/skills')),
       marketplaces: {},
       plugins: {},
       mcpServers: asObject(redactValue(homeRelative(mcp.mcpServers ?? {}, ctx.home))),

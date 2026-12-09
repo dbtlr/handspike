@@ -1,8 +1,8 @@
-import { join } from 'node:path';
-
-import { captureFile, entries, readJson, tilde } from '../capture/files.js';
+import { captureFile, entries, readJson } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
+import type { Executor } from '../executor/executor.js';
+import { childPath } from '../executor/path.js';
 import { captureSkills, versionOf } from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
 
@@ -11,8 +11,8 @@ const asObject = (value: unknown): Json =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
 
 /** Markdown files in a folder, by name without the extension. */
-async function markdownNames(dir: string): Promise<string[]> {
-  return (await entries(dir)).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3));
+async function markdownNames(executor: Executor, dir: string): Promise<string[]> {
+  return (await entries(executor, dir)).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3));
 }
 
 const isObject = (v: unknown): v is Json =>
@@ -76,14 +76,17 @@ export const claude: HarnessAdapter = {
   isAppManaged: (section, key) =>
     section === 'settings' && (key === 'enabledPlugins' || key === 'extraKnownMarketplaces'),
   needsInstall: (observed) => observed?.version == null,
-  home: (ctx) => join(ctx.home, '.claude'),
+  home: '~/.claude',
   async capture(ctx) {
-    const root = join(ctx.home, '.claude');
-    const settingsFile = join(root, 'settings.json');
-    const settings = await readJson(settingsFile);
+    const { executor } = ctx;
+    const root = '~/.claude';
+    const settingsFile = childPath(root, 'settings.json');
+    const settings = await readJson(executor, settingsFile);
 
     // Marketplaces: keep where each comes from, not where it is cached or when it last refreshed.
-    const known = asObject(await readJson(join(root, 'plugins', 'known_marketplaces.json')));
+    const known = asObject(
+      await readJson(executor, childPath(root, 'plugins/known_marketplaces.json')),
+    );
     const marketplaces = Object.fromEntries(
       Object.entries(known)
         .toSorted(([a], [b]) => a.localeCompare(b))
@@ -95,7 +98,7 @@ export const claude: HarnessAdapter = {
 
     // Installed plugins, by id, with the version and scope Claude Code recorded.
     const installed = asObject(
-      asObject(await readJson(join(root, 'plugins', 'installed_plugins.json'))).plugins,
+      asObject(await readJson(executor, childPath(root, 'plugins/installed_plugins.json'))).plugins,
     );
     const plugins = Object.fromEntries(
       Object.entries(installed)
@@ -112,26 +115,26 @@ export const claude: HarnessAdapter = {
     // User-scope MCP servers live in ~/.claude.json, beside a lot of state handspike does not record.
     const mcpServers = asObject(
       redactValue(
-        homeRelative(asObject(await readJson(join(ctx.home, '.claude.json'))).mcpServers, ctx.home),
+        homeRelative(asObject(await readJson(executor, '~/.claude.json')).mcpServers, ctx.home),
       ),
     );
 
     return {
       version: await versionOf(ctx, 'claude'),
       settings: {
-        path: tilde(ctx.home, settingsFile),
+        path: settingsFile,
         exists: settings !== undefined,
         values: asObject(redactValue(homeRelative(settings ?? {}, ctx.home))),
       },
-      instructions: await captureFile(ctx.home, join(root, 'CLAUDE.md')),
-      skills: await captureSkills(ctx, join(root, 'skills')),
+      instructions: await captureFile(executor, childPath(root, 'CLAUDE.md')),
+      skills: await captureSkills(ctx, childPath(root, 'skills')),
       marketplaces,
       plugins,
       mcpServers,
       extras: {
-        agents: await markdownNames(join(root, 'agents')),
-        commands: await markdownNames(join(root, 'commands')),
-        keybindings: (await readJson(join(root, 'keybindings.json'))) !== undefined,
+        agents: await markdownNames(executor, childPath(root, 'agents')),
+        commands: await markdownNames(executor, childPath(root, 'commands')),
+        keybindings: (await readJson(executor, childPath(root, 'keybindings.json'))) !== undefined,
       },
     };
   },

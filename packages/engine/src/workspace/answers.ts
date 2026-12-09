@@ -1,6 +1,7 @@
 import { FatalError } from '@loomcli/core';
 
 import { resolvePath } from '../executor/executor.js';
+import { createLocalExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
 import { visibilities } from '../plan/schemas.js';
 import { ghLogin, ghProtocol, propertySchema } from './github.js';
@@ -233,7 +234,7 @@ export async function resolveAnswers(given: Given, ctx: ResolveContext): Promise
       repo: repoFull,
     },
   });
-  const program = t3Program(ctx.home);
+  const program = await t3Program(createLocalExecutor(ctx.home, ctx.run));
   const t3 = program === null ? null : resolvePath(ctx, program);
   const absoluteDir =
     given.name === undefined ? null : resolvePath(ctx, childPath(ctx.root, given.name));

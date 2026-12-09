@@ -1,8 +1,7 @@
-import { join } from 'node:path';
-
-import { captureFile, readText, tilde } from '../capture/files.js';
+import { captureFile, readText } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
+import { childPath } from '../executor/path.js';
 import {
   asObject,
   captureSkills,
@@ -79,11 +78,12 @@ export const grok: HarnessAdapter = {
   instructionsPath: '~/.grok/rules/AGENTS.md',
   isAppManaged: () => false,
   needsInstall: (observed) => observed?.version == null,
-  home: (ctx) => join(ctx.home, '.grok'),
+  home: '~/.grok',
   async capture(ctx) {
-    const root = join(ctx.home, '.grok');
-    const configFile = join(root, 'config.toml');
-    const text = await readText(configFile);
+    const { executor } = ctx;
+    const root = '~/.grok';
+    const configFile = childPath(root, 'config.toml');
+    const text = await readText(executor, configFile);
     const config = asObject(
       redactValue(
         homeRelative(
@@ -96,9 +96,9 @@ export const grok: HarnessAdapter = {
     const { mcp_servers: mcpServers, ...settings } = config;
     return {
       version: await versionOf(ctx, 'grok'),
-      settings: { path: tilde(ctx.home, configFile), exists: text !== undefined, values: settings },
-      instructions: await captureFile(ctx.home, join(root, 'rules', 'AGENTS.md')),
-      skills: await captureSkills(ctx, join(root, 'skills')),
+      settings: { path: configFile, exists: text !== undefined, values: settings },
+      instructions: await captureFile(executor, childPath(root, 'rules/AGENTS.md')),
+      skills: await captureSkills(ctx, childPath(root, 'skills')),
       marketplaces: {},
       plugins: {},
       mcpServers: asObject(mcpServers),

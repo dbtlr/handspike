@@ -1,16 +1,17 @@
-import { existsSync } from 'node:fs';
-
 import type { CaptureContext } from '../capture/types.js';
-import { childPath } from '../executor/path.js';
+import { resolvePath } from '../executor/executor.js';
+import type { Executor } from '../executor/executor.js';
 
 type Run = CaptureContext['run'];
 
 /** Where the T3 Code app installs its CLI, home-relative. */
 export const t3Path = '~/.t3/bin/t3';
 
-/** T3 Code's CLI as a home-relative path, or null when this host has none. */
-export function t3Program(home: string): string | null {
-  return existsSync(childPath(home, '.t3/bin/t3')) ? t3Path : null;
+/** T3 Code's CLI as a home-relative path, or null when the machine has none. */
+export async function t3Program(executor: Pick<Executor, 'home' | 'stat'>): Promise<string | null> {
+  return (await executor.stat(resolvePath(executor, t3Path), { follow: true })) === null
+    ? null
+    : t3Path;
 }
 
 /**
