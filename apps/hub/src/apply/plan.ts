@@ -1,19 +1,23 @@
 import type { Database } from 'bun:sqlite';
 
+import type { DriftReason } from '@handspike/api/drift.js';
 import { logIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import type { PlanView } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
+import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import type { Composed } from '@handspike/engine/layers/compose.js';
+import type { BrewObservation } from '@handspike/engine/plan/brew.js';
 import { plan, planners } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
-import type { Change } from '@handspike/engine/plan/types.js';
+import type { Change, Observations } from '@handspike/engine/plan/types.js';
 
-import { lastReports, nodeStateStore } from '../database/stores.js';
+import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
 
@@ -33,6 +37,8 @@ export type PlanRow = {
 };
 
 export type PlannedOperation = {
+  /** Why the plan sends an operation the Node's state does not call for (ADR-0040). */
+  readonly again?: DriftReason | undefined;
   readonly operation: RunOperation;
   /** What the formula says the operation does, redacted. */
   readonly description: string;
@@ -219,7 +225,10 @@ async function planFor(
   if (failed.length > 0) {
     return refused({ kind: 'capture-failed', providers: failed });
   }
-  const changes = await plan(composed, observed.observations, hubPlannedProviders, reported.home);
+  const found = await plan(composed, observed.observations, hubPlannedProviders, reported.home);
+  const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
+  const again = await againChanges(composed, reported.home, found, lost.things);
+  const changes = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
   const operations = planRun(changes, hubPlannedProviders);
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
   const described = new Map(operations.map((op) => [op.id, describeOperation(formulas, op)]));
@@ -248,6 +257,7 @@ async function planFor(
       node,
       plannedAt,
       run: split.run.map((operation) => ({
+        again: again.ids.has(operation.id) ? ('formula-version-lost' as const) : undefined,
         description: descriptionOf(operation.id),
         operation,
       })),
@@ -255,13 +265,119 @@ async function planFor(
   };
 }
 
+type LostThings = {
+  /** Each thing, with its formula. */
+  readonly things: ReadonlyMap<string, string>;
+  /** How many more things the snapshot left out, when every thing it names is lost: some may be. */
+  readonly leftOut: number;
+};
+
+const unreported: LostThings = { leftOut: 0, things: new Map() };
+
+// The things of the Node's latest drift that the Agent dropped for a formula version it no longer
+// holds (ADR-0040), each with its formula. The Hub plans from no other drift. The Agent names lost
+// things first, so a snapshot cut while it names only lost things may have left more out.
+function versionLostThings(database: Database, node: NodeIdentity): LostThings {
+  const drift = driftStore(database).get(node);
+  const named = drift?.things ?? [];
+  const lost = named.filter(
+    (each) => each.outcome === 'unchecked' && each.reason === 'formula-version-lost',
+  );
+  return {
+    leftOut: lost.length > 0 && lost.length === named.length ? (drift?.omitted ?? 0) : 0,
+    things: new Map(lost.map((each) => [each.thing, each.formula])),
+  };
+}
+
+// A change the plan shows and does not apply, when the Agent's report may have left out things
+// whose formula version it no longer holds: they are planned again by a later plan.
+function lostLeftOut(leftOut: number): Change[] {
+  return leftOut === 0
+    ? []
+    : [
+        {
+          action: 'update',
+          detail: `the Agent's report left out ${leftOut} more things that did not hold, some of which may have lost their formula version; plan again after this apply to plan those`,
+          item: 'drift',
+          provider: 'drift',
+        },
+      ];
+}
+
+// What planning from nothing observes. A planner plans each declared thing as not there when its
+// provider has no capture, except that the brew planner plans no package without a capture of
+// Homebrew, and the mise planner installs mise only when its provider found it absent.
+const nothingObserved: Observations = new Map<string, CaptureOutcome>([
+  [
+    'packages.brew',
+    {
+      data: { casks: [], formulae: [], taps: [] } satisfies BrewObservation,
+      provider: 'packages.brew',
+      status: 'captured',
+      summary: 'nothing installed',
+    },
+  ],
+  ['mise', { provider: 'mise', status: 'absent', summary: 'not installed' }],
+]);
+
+// The changes that plan again each of `lost` that `changes` does not already plan. A planner plans
+// only what differs from the observed state, so the changes come from planning against nothing
+// observed, and each keeps only its own operation: what the check of the operation finds is what
+// the formula then does. A requirement on an operation outside the run is dropped, whether the
+// Node's state shows it already true or the plan cannot apply it. A lost thing that gets no
+// operation, because the configuration no longer declares it or its planner builds none from
+// nothing, is a change with no operation, so the plan shows it and does not apply it.
+async function againChanges(
+  composed: Composed,
+  home: string | undefined,
+  changes: readonly Change[],
+  lost: ReadonlyMap<string, string>,
+): Promise<{ changes: Change[]; ids: Set<string> }> {
+  const planned = new Set(changes.flatMap(({ op }) => (op === undefined ? [] : [op.id])));
+  const wanted = [...lost.keys()].filter((id) => !planned.has(id));
+  if (wanted.length === 0) {
+    return { changes: [], ids: new Set() };
+  }
+  const fromNothing = await plan(composed, nothingObserved, hubPlannedProviders, home);
+  const opOf = (id: string) => fromNothing.find(({ op }) => op?.id === id);
+  const inRun = new Set([...planned, ...wanted.filter((id) => opOf(id) !== undefined)]);
+  const again = wanted.map((id): Change => {
+    const found = opOf(id);
+    if (found?.op === undefined) {
+      return {
+        action: 'update',
+        detail:
+          'its formula version is no longer held, and no operation could be planned again for it: the configuration no longer declares it, or it cannot be planned from nothing observed',
+        item: id,
+        provider: lost.get(id) ?? id,
+      };
+    }
+    const { op, provider } = found;
+    return {
+      action: 'update',
+      detail: 'planned again: its formula version is no longer held',
+      item: id,
+      op,
+      provider,
+      satisfied: op.requires.filter((each) => !inRun.has(each)),
+    };
+  });
+  return {
+    changes: again,
+    ids: new Set(again.flatMap(({ op }) => (op === undefined ? [] : [op.id]))),
+  };
+}
+
 /** The plan without the inputs of its operations, as `node plan` and the plan request give it. */
 export function planView(nodePlan: NodePlan): PlanView {
   return {
     ...nodePlan,
-    run: nodePlan.run.map(({ description, operation: { inputs: _inputs, ...operation } }) => ({
-      description,
-      operation,
-    })),
+    run: nodePlan.run.map(
+      ({ again, description, operation: { inputs: _inputs, ...operation } }) => ({
+        again,
+        description,
+        operation,
+      }),
+    ),
   };
 }

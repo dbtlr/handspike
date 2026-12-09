@@ -102,8 +102,10 @@ export function describePlan(plan: PlanView): string[] {
     lines.push(
       `Operations to send (${String(plan.run.length)}):`,
       ...plan.run.map(
-        ({ description, operation }) =>
-          `  ${description}${operation.attended ? ' (attended)' : ''}`,
+        ({ again, description, operation }) =>
+          `  ${description}${operation.attended ? ' (attended)' : ''}${
+            again === undefined ? '' : ' (planned again: its formula version is no longer held)'
+          }`,
       ),
     );
   }

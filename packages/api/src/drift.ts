@@ -24,6 +24,17 @@ export const driftOutcomeSchema = z.enum(['drifted', 'unrecognized', 'unchecked'
 
 export type DriftOutcome = z.infer<typeof driftOutcomeSchema>;
 
+/**
+ * Why a thing could not be checked, when the Hub acts on it: `formula-version-lost` means the
+ * Agent dropped the kept record because it no longer holds the formula version that reached the
+ * thing (ADR-0040), so the Hub plans the thing again in the next plan an operator asks for, or
+ * shows it there as not applied when it can plan no operation for it. A thing with no reason, or
+ * one a Hub does not know, is only reported.
+ */
+export const driftReasonSchema = z.enum(['formula-version-lost']);
+
+export type DriftReason = z.infer<typeof driftReasonSchema>;
+
 /** One thing that does not hold, as the Agent reports it. */
 export const driftedThingSchema = z.strictObject({
   /** What was found, or why it could not be checked, redacted (ADR-0028) and cut to fit. */
@@ -32,6 +43,8 @@ export const driftedThingSchema = z.strictObject({
   /** The version of the formula that reached the thing. */
   formulaVersion: z.number().int().min(1),
   outcome: driftOutcomeSchema,
+  /** Optional, so an Agent that does not send it still validates (ADR-0040). */
+  reason: driftReasonSchema.optional(),
   /** When the Agent first saw the thing with this outcome, by its own clock. */
   since: instantSchema,
   /** The operation id that names the thing, `<formula>:<subject>` (ADR-0031). */
@@ -68,6 +81,7 @@ export const driftStateSchema = z.object({
   formulaVersion: z.number().int(),
   heardAt: z.string(),
   outcome: driftOutcomeSchema,
+  reason: driftReasonSchema.optional(),
   since: z.string(),
   thing: z.string(),
 });

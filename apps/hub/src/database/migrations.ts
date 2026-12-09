@@ -476,6 +476,16 @@ export const migrations: readonly Migration[] = [
       ) STRICT, WITHOUT ROWID;
     `,
   },
+  {
+    name: 'Why a drifted thing could not be checked',
+    number: 10,
+    // The typed reason of a drifted thing, which the Hub plans from (ADR-0040): NULL for a thing
+    // an older Agent reported or one with no reason the Hub acts on.
+    sql: `
+      ALTER TABLE node_drift_thing
+        ADD COLUMN reason TEXT CHECK (reason IS NULL OR reason IN ('formula-version-lost'));
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

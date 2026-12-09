@@ -108,14 +108,31 @@ test('a thing whose formula version is no longer held becomes a marker, which ho
       unchecked: reason,
     },
   ]);
-  expect(snapshot.things.map(({ detail, outcome }) => ({ detail, outcome }))).toEqual([
-    { detail: reason, outcome: 'unchecked' },
-  ]);
+  expect(
+    snapshot.things.map(({ detail, outcome, reason: why }) => ({ detail, outcome, reason: why })),
+  ).toEqual([{ detail: reason, outcome: 'unchecked', reason: 'formula-version-lost' }]);
   await passOf(recheck, formulasAt(1))();
   expect(given[1]?.[0]?.recorded).toBeNull();
   keep('a', 1);
   await passOf(recheck, formulasAt(1))();
   expect(given[2]?.[0]?.recorded).toEqual({ name: 'a' });
+});
+
+test('a marker for a refused recorded form carries no reason the Hub plans from', async () => {
+  store.apply(
+    'test.step:a',
+    {
+      formula: 'test.step',
+      formulaVersion: 1,
+      kind: 'refused',
+      reason: 'its inputs hold a secret',
+    },
+    keptAt,
+  );
+  const snapshot = await passOf(recheckWith().recheck)();
+  expect(snapshot.things).toHaveLength(1);
+  expect(snapshot.things[0]?.outcome).toBe('unchecked');
+  expect(snapshot.things[0]).not.toHaveProperty('reason');
 });
 
 test('a thing whose formula the Agent no longer holds at all becomes a marker', async () => {
@@ -161,6 +178,22 @@ test('the snapshot names at most the bound, ordered by thing, and counts the res
   expect(things[0]).toBe('test.step:t0001');
   expect(things.at(-1)).toBe(`test.step:t${String(maxDriftThings).padStart(4, '0')}`);
   expect(driftSnapshotSchema.safeParse(snapshot).success).toBe(true);
+});
+
+test('things whose formula version is no longer held come first, so the bound never cuts one for other drift', async () => {
+  const outcomes: Record<string, Rechecked['outcome']> = {};
+  for (let index = 0; index < maxDriftThings; index += 1) {
+    const name = `a${String(index).padStart(4, '0')}`;
+    keep(name, 2);
+    outcomes[`test.step:${name}`] = 'drifted';
+  }
+  keep('z-lost', 1);
+  const snapshot = await passOf(recheckWith(outcomes).recheck, formulasAt(2))();
+  expect(snapshot.omitted).toBe(1);
+  expect(snapshot.things[0]).toMatchObject({
+    reason: 'formula-version-lost',
+    thing: 'test.step:z-lost',
+  });
 });
 
 test('the re-check cuts each detail to what a report takes', async () => {

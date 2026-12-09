@@ -1,0 +1,1 @@
+- Change `handspike node plan` and `node apply` to plan again each thing the Agent dropped its kept record for, because it no longer holds the formula version that reached it, so the formula's check re-establishes the record; the plan marks the operation as planned again, and shows a thing it can plan no operation for as not applied.

@@ -510,6 +510,13 @@ test('a report with drift keeps it, stamped with the Hub’s time beside the Age
   });
 });
 
+test('a drifted thing keeps the reason the Agent gave, and one without has none', () => {
+  const lost = { ...drifted('files.file:a', 'unchecked'), reason: 'formula-version-lost' as const };
+  record(nodeA, report({ drift: snapshot([lost, drifted('files.file:b')]) }));
+  const things = driftStore(database).get(nodeA)?.things;
+  expect(things?.map(({ reason }) => reason)).toEqual(['formula-version-lost', undefined]);
+});
+
 test('a Node that never reported drift has none, and so has another Node', () => {
   record(nodeA, report({ drift: snapshot([]) }));
   expect(driftStore(database).get(nodeB)).toBeUndefined();

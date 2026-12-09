@@ -125,8 +125,8 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
        heard_at = excluded.heard_at, checked_at = excluded.checked_at, omitted = excluded.omitted`,
   );
   const insertDriftThing = database.query(
-    `INSERT INTO node_drift_thing (node, thing, formula, formula_version, outcome, detail, since, heard_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO node_drift_thing (node, thing, formula, formula_version, outcome, detail, since, heard_at, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   // Replaces the Node's drift with the report's snapshot. A thing keeps the time the Hub first
@@ -147,6 +147,7 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
         each.detail,
         each.since,
         previous?.outcome === each.outcome ? previous.heard_at : at,
+        each.reason ?? null,
       );
     }
   }
