@@ -83,7 +83,7 @@ async function perform(executor: Executor, call: Call): Promise<Value> {
         : { code: result.code, stdout: result.stdout, stderr: result.stderr };
     }
     case 'readFile': {
-      const bytes = await executor.readFile(call.path);
+      const bytes = await executor.readFile(call.path, call.options);
       return bytes === null ? null : { base64: base64(bytes) };
     }
     case 'stat': {

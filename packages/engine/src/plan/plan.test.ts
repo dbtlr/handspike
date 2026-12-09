@@ -7,6 +7,7 @@ import { expect, test } from 'vite-plus/test';
 import { sha256 } from '../capture/files.js';
 import { capture } from '../capture/run.js';
 import type { CaptureOutcome } from '../capture/types.js';
+import { scriptedExecutor } from '../executor/scripted.js';
 import type { Host } from '../fleet/schema.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
@@ -20,6 +21,7 @@ import { skillsCliSkill } from '../formulas/skills.js';
 import { t3Project } from '../formulas/t3.js';
 import { workspaceClone } from '../formulas/workspace.js';
 import { compose } from '../layers/compose.js';
+import { maxFileBytes, maxTotalBytes } from '../providers/files.js';
 import { git as gitProvider } from '../providers/git.js';
 import { plan } from './index.js';
 import { renderMiseConfig } from './mise.js';
@@ -727,6 +729,71 @@ test('files: copies keep their bytes, .toml.yaml data merges across layers, and 
   expect(starship).toContain('fg = "#fbf1c7"');
 });
 
+test('files: a folder, a link, or a file too long to read at an owned path is reported, not written over', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/files/.config/a.conf': 'a\n',
+      'layers/base/files/.config/b.conf': 'b\n',
+      'layers/base/files/.config/c.conf': 'c\n',
+    }),
+    host,
+  );
+  const observations = new Map([
+    captured('files', {
+      files: [
+        { path: '~/.config/a.conf', exists: true, type: 'directory' },
+        { path: '~/.config/b.conf', exists: true, type: 'symlink', linkTarget: 'elsewhere' },
+        { path: '~/.config/c.conf', exists: true, size: 5_000_000 },
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['files'], nodeHome);
+  expect(changes.map((c) => [c.action, c.item, c.op])).toEqual([
+    ['missing', '~/.config/a.conf', undefined],
+    ['missing', '~/.config/b.conf', undefined],
+    ['missing', '~/.config/c.conf', undefined],
+  ]);
+  expect(changes[0]?.detail).toBe(
+    'a directory is at ~/.config/a.conf, not a file; handspike will not replace it',
+  );
+  expect(changes[1]?.detail).toContain('a link to elsewhere is at ~/.config/b.conf');
+  expect(changes[2]?.detail).toContain('5000000 bytes');
+});
+
+test('files: a layer file over the bound capture reads is refused, never installed, so it is never left unreadable', async () => {
+  const big = `${'a'.repeat(maxFileBytes)}\n`;
+  const composed = await compose(repo({ 'layers/base/files/.config/big.conf': big }), host);
+  const first = await plan(
+    composed,
+    new Map([captured('files', { files: [{ path: '~/.config/big.conf', exists: false }] })]),
+    ['files'],
+    nodeHome,
+  );
+  expect(first.map((c) => [c.action, c.item, c.op])).toEqual([
+    ['missing', '~/.config/big.conf', undefined],
+  ]);
+  expect(first[0]?.detail).toBe(
+    `base/files/.config/big.conf is over the ${maxFileBytes} bytes handspike reads back of one file, so it will not write it`,
+  );
+});
+
+test('files: a small file capture did not read for its total budget is reported as such, not as too long', async () => {
+  const composed = await compose(repo({ 'layers/base/files/z.conf': 'z\n' }), host);
+  const changes = await plan(
+    composed,
+    new Map([captured('files', { files: [{ path: '~/z.conf', exists: true, size: 7 }] })]),
+    ['files'],
+    nodeHome,
+  );
+  expect(changes.map((c) => [c.action, c.item, c.detail])).toEqual([
+    [
+      'missing',
+      '~/z.conf',
+      `~/z.conf was not read, as capture reads at most ${maxTotalBytes} bytes of the owned files in all; handspike will not replace it`,
+    ],
+  ]);
+});
+
 test('git: declared keys are set by git name, matching ones plan nothing, and credential helpers are left to gh', async () => {
   const composed = await compose(
     repo({
@@ -788,6 +855,7 @@ test('a git path under a secret-like key name, captured redacted, matches its ~/
     }),
     workspaceRoot: '~/workspaces',
     files: [],
+    executor: scriptedExecutor(nodeHome),
     signal: new AbortController().signal,
     memo: (_key, read) => read(),
   });

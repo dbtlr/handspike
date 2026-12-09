@@ -1,3 +1,4 @@
+import { declaredPath } from '@handspike/engine/executor/path.js';
 import { z } from 'zod';
 
 import { driftSnapshotSchema } from './drift.js';
@@ -219,15 +220,34 @@ export const nodeFactsSchema = z.strictObject({
 
 export type NodeFacts = z.infer<typeof nodeFactsSchema>;
 
+/** Whether the executor's path rule (ADR-0034) accepts the path as a declared one. */
+function isDeclaredPath(path: string): boolean {
+  try {
+    declaredPath(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A Node's capture scope (ADR-0043): what the Fleet configuration has the Agent look at when it
  * captures. Each path is as the configuration declares it, so one under the home folder starts
  * with `~/`. It is part of an answer, so the Agent ignores a field of it that it does not know.
  */
 export const captureScopeSchema = z.object({
-  /** The paths of the files the Fleet configuration owns, in one fixed order, each once. */
+  /**
+   * The paths of the files the Fleet configuration owns, in one fixed order, each once. Each is one
+   * the path rule accepts (`declaredPath`): absolute, or starting with `~/`, with no `..` part.
+   */
   files: z
-    .array(z.string().min(1).max(maxPathLength))
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(maxPathLength)
+        .refine(isDeclaredPath, 'A file path must be absolute or start with ~/, with no .. part.'),
+    )
     .max(maxCaptureScopeFiles)
     .refine((files) => new Set(files).size === files.length, 'A file is named more than once.'),
   /** The folder the Node's workspaces sit in. */

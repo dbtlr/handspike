@@ -11,6 +11,7 @@
     "test": "bun --bun vp test"
   },
   "dependencies": {
+    "@handspike/engine": "workspace:*",
     "hono": "^4.13.23",
     "zod": "^4.6.7"
   },

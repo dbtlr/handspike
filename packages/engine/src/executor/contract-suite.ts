@@ -225,6 +225,27 @@ export function describeExecutorContract(
         expect(await executor.list(at('none'))).toBeNull();
       });
 
+      test("stat reports a file's size in bytes", async () => {
+        const s = await subject();
+        await s.file('a.txt', 'abcd');
+        expect(await s.executor.stat(s.at('a.txt'))).toMatchObject({ type: 'file', size: 4 });
+        await s.file('empty', '');
+        expect((await s.executor.stat(s.at('empty')))?.size).toBe(0);
+      });
+
+      test('a read within the bound gives the bytes, and one past it rejects with EFBIG', async () => {
+        const s = await subject();
+        await s.file('a.txt', 'abcd');
+        expect(await readText(s.executor, s.at('a.txt'))).toBe('abcd');
+        expect(await s.executor.readFile(s.at('a.txt'), { maxBytes: 4 })).toEqual(
+          new TextEncoder().encode('abcd'),
+        );
+        await expect(s.executor.readFile(s.at('a.txt'), { maxBytes: 3 })).rejects.toMatchObject({
+          code: 'EFBIG',
+        });
+        expect(await s.executor.readFile(s.at('none'), { maxBytes: 3 })).toBeNull();
+      });
+
       test('reading a folder and listing a file reject', async () => {
         const s = await subject();
         await s.file('dir/a.txt', 'a');
@@ -412,6 +433,7 @@ export function describeExecutorContract(
         expect(await s.executor.stat(s.at('cfg/app/token'), { follow: true })).toEqual({
           type: 'file',
           mode: 0o600,
+          size: 4,
           linkTarget: null,
         });
         expect((await s.executor.stat(s.at('cfg'), { follow: false }))?.type).toBe('symlink');

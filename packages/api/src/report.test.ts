@@ -234,6 +234,7 @@ describe('reportAnswerSchema', () => {
 });
 
 const parse = (value: unknown) => captureScopeSchema.safeParse(value).success;
+const scoped = (file: string) => parse({ files: [file], workspaceRoot: '~/w' });
 
 describe('the Node facts and the capture scope', () => {
   const node = { home: '/home/user', platform: 'linux' };
@@ -288,6 +289,17 @@ describe('the Node facts and the capture scope', () => {
     expect(parse({ files: ['x'.repeat(maxPathLength + 1)], workspaceRoot: '~/w' })).toBe(false);
     expect(parse({ files: [], workspaceRoot: 'x'.repeat(maxPathLength + 1) })).toBe(false);
     expect(parse({ files: [''], workspaceRoot: '~/w' })).toBe(false);
+  });
+
+  test('a capture scope refuses a file path the executor path rule refuses', () => {
+    expect(scoped('~/../secret')).toBe(false);
+    expect(scoped('~/a/../../b')).toBe(false);
+    expect(scoped('/etc/../passwd')).toBe(false);
+    expect(scoped('.zshrc')).toBe(false);
+    expect(scoped('~user/a')).toBe(false);
+    expect(scoped('~/a\0b')).toBe(false);
+    expect(scoped('~/.config/tmux/tmux.conf')).toBe(true);
+    expect(scoped('/etc/hosts')).toBe(true);
   });
 
   test('a capture scope names each file once', () => {

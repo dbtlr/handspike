@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { canonicalJson } from '@handspike/api/json.js';
 import { maxEntryBytes, providerIdPattern } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
+import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
+import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
+import { files, maxFileBytes, maxTotalBytes } from '@handspike/engine/providers/files.js';
 import { providerIds } from '@handspike/engine/providers/index.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
@@ -236,3 +239,37 @@ test('capture within a scope reads the files it names, and without one reads non
   );
   expect(JSON.stringify(await filesOf())).not.toContain('.zshrc');
 }, 30_000);
+
+// The files provider's outcome over `sizes`, one file of that many bytes each, read through a
+// scripted executor under a scratch home, as one log entry records it.
+async function filesEntry(sizes: readonly number[]) {
+  const home = makeScratchDirectory('agent-capture-files');
+  const paths = sizes.map((size, i) => {
+    writeFileSync(join(home, `f${i}.conf`), 'a'.repeat(size));
+    return `~/f${i}.conf`;
+  });
+  const host = { cwd: home, env: {}, home, platform: 'linux' } as Partial<Host> as Host;
+  const ctx = captureContext(host, nodeHost('node-a', 'linux'), new AbortController().signal, {
+    files: paths,
+  });
+  const [entry] = logChanges({
+    log,
+    occurredAt: at,
+    outcomes: await capture([files], { ...ctx, executor: scriptedExecutor(home) }),
+  });
+  return entry?.payload;
+}
+
+test('the files provider with its largest file under the bound is logged as captured, not failed', async () => {
+  const payload = await filesEntry([maxFileBytes]);
+  expect(payload).toMatchObject({ provider: 'files', status: 'captured' });
+  expect(payload).toMatchObject({ data: { files: [{ size: maxFileBytes }] } });
+  expect(JSON.stringify(payload)).toContain('a'.repeat(maxFileBytes));
+});
+
+test('the files provider with files past its total budget is logged as captured, within one entry', async () => {
+  const count = Math.ceil(maxTotalBytes / maxFileBytes) + 2;
+  const payload = await filesEntry(Array.from({ length: count }, () => maxFileBytes));
+  expect(payload).toMatchObject({ provider: 'files', status: 'captured' });
+  expect(Buffer.byteLength(canonicalJson(payload))).toBeLessThanOrEqual(maxEntryBytes);
+});

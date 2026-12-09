@@ -79,9 +79,11 @@ export type Executor = {
   /**
    * The file's bytes, following a symbolic link, or null when nothing is at the path or a link
    * there leads to nothing. Anything there that is not a file, such as a folder or a FIFO, is an
-   * error.
+   * error. With `options.maxBytes`, a file longer than that rejects with the error code `EFBIG`
+   * before more than `maxBytes` plus one read's worth of it is held, so a caller reads a file it
+   * does not trust to be small without holding all of it. Absent reads the whole file.
    */
-  readFile(path: string): Promise<Uint8Array | null>;
+  readFile(path: string, options?: ReadOptions): Promise<Uint8Array | null>;
   /**
    * What is at the path, or null when nothing is. A symbolic link on the way is followed, and the
    * last one is not, unless `options.follow`: then every link is followed as the filesystem does,
@@ -169,10 +171,17 @@ export type RunResult = {
   stderr: string;
 };
 
+export type ReadOptions = {
+  /** The most bytes to return: a longer file rejects with the error code `EFBIG`. */
+  maxBytes?: number | undefined;
+};
+
 export type FileInfo = {
   type: 'file' | 'directory' | 'symlink' | 'other';
   /** The permission bits, such as 0o644. */
   mode: number;
+  /** The size in bytes: of the link itself for a link not followed, else of what is there. */
+  size: number;
   /** Where a symbolic link points, as it is written and read as UTF-8; null for anything else. */
   linkTarget: string | null;
 };

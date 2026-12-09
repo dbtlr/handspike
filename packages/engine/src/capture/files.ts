@@ -111,6 +111,19 @@ export type CapturedFile = {
 };
 
 /**
+ * A config file the layers own, as the files provider records it. A file carries its `size`, and
+ * its `sha256` and `content` unless it is past the provider's bound, when it has only `size`. What
+ * is not a file is recorded by `type`: `directory`, `symlink` (with its `linkTarget`, unfollowed),
+ * or `other`. A record with no `type` is a file.
+ */
+export type CapturedOwnedFile = CapturedFile & {
+  size?: number;
+  type?: 'directory' | 'symlink' | 'other';
+  linkTarget?: string;
+  executable?: boolean;
+};
+
+/**
  * The hash is of the bytes on disk, which is what a formula's probe of the file hashes, so a file
  * that is not valid UTF-8 has one hash in the plan and in the run. Only the content shown is
  * decoded as text.

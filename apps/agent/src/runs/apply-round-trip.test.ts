@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { applyPlan } from '@handspike/hub/src/apply/apply.js';
@@ -99,11 +99,13 @@ test('a failed operation is pushed again at a later report, and not by the repor
   const trip = await startRoundTrip(scratch, { fleet: checkout });
   const target = join(trip.agent.home, '.zshrc');
   try {
-    // A folder where the file belongs: its operation fails, and the Agent reports it so.
-    mkdirSync(target);
+    // The plan is made over one file, and someone changes it before the apply: the operation
+    // refuses a file it did not plan over, fails, and the Agent reports it so.
+    writeFileSync(target, 'one text\n');
     await trip.agent.loop.checkInLogged();
     const plan = await planned(trip, checkout);
     expect(plan.run).toHaveLength(1);
+    writeFileSync(target, 'another text\n');
     expect((await applyPlan(applyContext(trip, checkout), plan)).kind).toBe('pushed');
 
     await until(() => behindOf(trip)?.reason === 'incomplete', 'the Node is marked incomplete');
@@ -112,8 +114,7 @@ test('a failed operation is pushed again at a later report, and not by the repor
     expect(runsOf(trip)).toHaveLength(1);
     expect(runsOf(trip)[0]?.operations[0]?.status).toBe('failed');
 
-    // The folder is gone; the Agent's next check-in captures that, and the Hub pushes again.
-    rmSync(target, { recursive: true });
+    // The Agent's next check-in captures the file as it now is, and the Hub plans over that and pushes again.
     // Half the Agent's reporting interval has passed on the Hub's clock, as it has by the next check-in.
     trip.hub.advanceClock(450_000);
     trip.agent.timers.fire('check-in');

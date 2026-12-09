@@ -4,12 +4,13 @@ import { readFile } from 'node:fs/promises';
 import { stringify } from 'smol-toml';
 
 import { sha256 } from '../capture/files.js';
-import type { CapturedFile } from '../capture/files.js';
+import type { CapturedOwnedFile } from '../capture/files.js';
 import { childPath } from '../executor/path.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { operation } from '../formula/formula.js';
 import { filesFile } from '../formulas/files.js';
 import type { Composed } from '../layers/compose.js';
+import { maxFileBytes, maxTotalBytes } from '../providers/files.js';
 import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -95,8 +96,29 @@ export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
   return rendered;
 }
 
+/**
+ * Why handspike will not write the file, or null when it can: a folder, a link, or a file capture
+ * did not read, for being over its bound of one file or past its bound of all of them together.
+ */
+function whatStandsInTheWay(path: string, now: CapturedOwnedFile | undefined): string | null {
+  if (now?.exists !== true) {
+    return null;
+  }
+  if (now.type !== undefined) {
+    const target = now.linkTarget === undefined ? '' : ` to ${now.linkTarget}`;
+    return `${now.type === 'symlink' ? 'a link' : `a ${now.type}`}${target} is at ${path}, not a file; handspike will not replace it`;
+  }
+  if (now.sha256 === undefined && now.size !== undefined && now.size <= maxFileBytes) {
+    return `${path} was not read, as capture reads at most ${maxTotalBytes} bytes of the owned files in all; handspike will not replace it`;
+  }
+  if (now.sha256 === undefined) {
+    return `${path} is ${now.size ?? 'too many'} bytes, too long for handspike to read; it will not replace it`;
+  }
+  return null;
+}
+
 type FilesObservation = {
-  files: (CapturedFile & { executable?: boolean })[];
+  files: CapturedOwnedFile[];
 };
 
 export const filesPlanner: Planner = {
@@ -117,7 +139,26 @@ export const filesPlanner: Planner = {
         });
         continue;
       }
+      if (Buffer.byteLength(file.content) > maxFileBytes) {
+        // Reported and never written: capture would not read it back, so no later plan could
+        // compare it or guard a write over it.
+        changes.push({
+          provider: 'files',
+          action: 'missing',
+          item: file.path,
+          detail: `${file.source} is over the ${maxFileBytes} bytes handspike reads back of one file, so it will not write it`,
+        });
+        continue;
+      }
       const now = current.get(file.path);
+      const blocked = whatStandsInTheWay(file.path, now);
+      if (blocked !== null) {
+        // Reported and never written: a folder, a link, or another non-file is a shape `files.file`
+        // refuses, and a file capture did not read has no hash for `replaces`, so the plan could
+        // not guard the write.
+        changes.push({ provider: 'files', action: 'missing', item: file.path, detail: blocked });
+        continue;
+      }
       const modeMatches = now?.executable === undefined || now.executable === file.executable;
       if (now?.exists === true && now.sha256 === sha256(file.content) && modeMatches) {
         continue;

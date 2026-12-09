@@ -274,8 +274,15 @@ export async function openRemoteExecutor(
       );
       return result ?? undefined;
     },
-    readFile: async (path) => {
-      const bytes = await request({ method: 'readFile', path }, valueSchemas.readFile);
+    readFile: async (path, options) => {
+      const bytes = await request(
+        {
+          method: 'readFile',
+          path,
+          ...(options?.maxBytes === undefined ? {} : { options: { maxBytes: options.maxBytes } }),
+        },
+        valueSchemas.readFile,
+      );
       return bytes === null ? null : bytesOf(bytes.base64);
     },
     stat: async (path, options) =>
