@@ -85,6 +85,7 @@
       "name": "@handspike/api",
       "version": "0.0.0",
       "dependencies": {
+        "@handspike/engine": "workspace:*",
         "hono": "^4.13.23",
         "zod": "^4.6.7",
       },

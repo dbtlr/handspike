@@ -7,6 +7,7 @@ import { expect, test } from 'vite-plus/test';
 import { sha256 } from '../capture/files.js';
 import { capture } from '../capture/run.js';
 import type { CaptureContext, RunResult } from '../capture/types.js';
+import { scriptedExecutor } from '../executor/scripted.js';
 import type { Host } from '../fleet/schema.js';
 import { harnessProvider, SKILL_MARKER } from '../harness/adapter.js';
 import type { CapturedSkill } from '../harness/adapter.js';
@@ -16,7 +17,7 @@ import { codex } from '../harness/codex.js';
 import { grok } from '../harness/grok.js';
 import { opencode } from '../harness/opencode.js';
 import { brew } from './brew.js';
-import { files } from './files.js';
+import { files, maxFileBytes, maxTotalBytes } from './files.js';
 import { git, parseGitConfig } from './git.js';
 import { handspike } from './handspike.js';
 import { shell } from './shell.js';
@@ -46,6 +47,7 @@ function context(
     env: { SHELL: '/bin/zsh' },
     workspaceRoot: '~/workspaces',
     files: [],
+    executor: scriptedExecutor(home),
     signal: new AbortController().signal,
     run: async (command, args) => programs[command]?.(args),
     memo: <T>(key: string, read: () => Promise<T>) => {
@@ -290,6 +292,93 @@ test('files reads only the paths the controller names', async () => {
     ['~/.config/tmux/tmux.conf', true],
     ['~/.config/starship.toml', false],
   ]);
+});
+
+type CapturedEntry = {
+  path: string;
+  exists: boolean;
+  type?: string;
+  linkTarget?: string;
+  size?: number;
+  sha256?: string;
+  content?: string;
+};
+
+/** What the files provider records for `paths`, read through `ctx`. */
+async function filesCaptured(ctx: CaptureContext, paths: string[]): Promise<CapturedEntry[]> {
+  const [outcome] = await capture([files], { ...ctx, files: paths });
+  if (outcome?.status !== 'captured') {
+    throw new Error(`the files provider did not capture: ${JSON.stringify(outcome)}`);
+  }
+  return (outcome.data as { files: CapturedEntry[] }).files;
+}
+
+test('files records a link at a declared path as a link, and does not follow it', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'real.conf'), 'secret=1\n');
+  symlinkSync('real.conf', join(dir, 'link.conf'));
+  const [entry] = await filesCaptured(context(dir), ['~/link.conf']);
+  expect(entry).toEqual({
+    path: '~/link.conf',
+    exists: true,
+    type: 'symlink',
+    linkTarget: 'real.conf',
+  });
+});
+
+test('files records a folder at a declared path as a folder, not as missing', async () => {
+  const dir = home();
+  mkdirSync(join(dir, '.config', 'x.conf'), { recursive: true });
+  const [entry] = await filesCaptured(context(dir), ['~/.config/x.conf']);
+  expect(entry).toEqual({ path: '~/.config/x.conf', exists: true, type: 'directory' });
+});
+
+test('files records a file over the bound as present with its size and no content', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'big.log'), Buffer.alloc(maxFileBytes + 1, 0x61));
+  writeFileSync(join(dir, 'exact.log'), Buffer.alloc(maxFileBytes, 0x61));
+  const [big, exact] = await filesCaptured(context(dir), ['~/big.log', '~/exact.log']);
+  expect(big).toEqual({ path: '~/big.log', exists: true, size: maxFileBytes + 1 });
+  expect(exact?.size).toBe(maxFileBytes);
+  expect(exact?.content).toHaveLength(maxFileBytes);
+});
+
+test('files holds no more than a total budget of content across the files it reads', async () => {
+  const dir = home();
+  const paths: string[] = [];
+  const each = maxFileBytes;
+  const count = Math.floor(maxTotalBytes / each) + 2;
+  for (let i = 0; i < count; i += 1) {
+    writeFileSync(join(dir, `f${i}`), Buffer.alloc(each, 0x61));
+    paths.push(`~/f${i}`);
+  }
+  const entries = await filesCaptured(context(dir), paths);
+  const held = entries.reduce(
+    (sum, entry) =>
+      sum + (entry.content === undefined ? 0 : Buffer.byteLength(JSON.stringify(entry.content))),
+    0,
+  );
+  expect(held).toBeLessThanOrEqual(maxTotalBytes);
+  expect(entries.at(-1)).toEqual({ path: `~/f${count - 1}`, exists: true, size: each });
+});
+
+test('files reads only through the executor, so a scratch home differing from the host home is the only tree it sees', async () => {
+  const hostHome = home();
+  const executorHome = home();
+  writeFileSync(join(hostHome, '.zshrc'), 'from the host home\n');
+  writeFileSync(join(executorHome, '.zshrc'), 'from the executor home\n');
+  const ctx = { ...context(hostHome), executor: scriptedExecutor(executorHome) };
+  const [entry] = await filesCaptured(ctx, ['~/.zshrc']);
+  expect(entry?.content).toBe('from the executor home\n');
+});
+
+test('files refuses a declared path that holds a .. part, without reading', async () => {
+  const dir = home();
+  const outside = home();
+  writeFileSync(join(outside, 'secret'), 'x');
+  const ctx = context(dir);
+  const [outcome] = await capture([files], { ...ctx, files: ['~/../secret'] });
+  expect(outcome).toMatchObject({ status: 'failed' });
 });
 
 test('OpenCode reports mcp.servers as MCP servers and the rest of opencode.json as settings', async () => {

@@ -21,6 +21,7 @@ export function captureContext(
     workspaceRoot: scope.workspaceRoot ?? '~/workspaces',
     files: scope.files ?? [],
     signal,
+    executor,
     run: executor.run,
     memo<T>(key: string, read: () => Promise<T>): Promise<T> {
       let pending = memos.get(key) as Promise<T> | undefined;

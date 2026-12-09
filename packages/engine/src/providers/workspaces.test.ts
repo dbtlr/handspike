@@ -34,6 +34,7 @@ function context(dir: string, programs: Record<string, ScriptedProgram>): Captur
     env: {},
     workspaceRoot: '~/code',
     files: [],
+    executor: scriptedExecutor(dir),
     signal: new AbortController().signal,
     run: async (program, args, options) =>
       Object.hasOwn(programs, program) ? programs[program]?.(args, options) : undefined,

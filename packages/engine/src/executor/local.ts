@@ -15,12 +15,13 @@ import {
   stat as statFollowing,
   writeFile,
 } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
 import { commandEnv } from './env.js';
-import type { Executor, FileInfo } from './executor.js';
+import type { Executor, FileInfo, ReadOptions } from './executor.js';
 import { changeablePath, childPath, executorPath } from './path.js';
 
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
@@ -56,6 +57,7 @@ async function stat(path: string, options?: { follow?: boolean }): Promise<FileI
   return {
     type,
     mode: info.mode & 0o7777,
+    size: info.size,
     linkTarget: type === 'symlink' ? await readlink(at) : null,
   };
 }
@@ -64,7 +66,7 @@ async function stat(path: string, options?: { follow?: boolean }): Promise<FileI
  * The file's bytes. Opened without blocking, so a FIFO is found to be no file before anything
  * waits for a writer, and judged by what was opened, so nothing can swap the entry in between.
  */
-async function readFileOnly(path: string): Promise<Uint8Array | null> {
+async function readFileOnly(path: string, options?: ReadOptions): Promise<Uint8Array | null> {
   const at = executorPath(path);
   const handle = await orNull(() => open(at, constants.O_RDONLY | constants.O_NONBLOCK));
   if (handle === null) {
@@ -74,9 +76,38 @@ async function readFileOnly(path: string): Promise<Uint8Array | null> {
     if (!(await handle.stat()).isFile()) {
       throw new Error(`EINVAL: ${JSON.stringify(path)} is not a file`);
     }
-    return new Uint8Array(await handle.readFile());
+    const maxBytes = options?.maxBytes;
+    return maxBytes === undefined
+      ? new Uint8Array(await handle.readFile())
+      : await readBounded(handle, maxBytes, path);
   } finally {
     await handle.close();
+  }
+}
+
+/** Reads to the end of the file, rejecting `EFBIG` as soon as it holds more than `maxBytes`. */
+async function readBounded(
+  handle: FileHandle,
+  maxBytes: number,
+  path: string,
+): Promise<Uint8Array> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    // One byte past the bound is enough to know the file is too long.
+    const chunk = Buffer.alloc(Math.min(65_536, maxBytes + 1 - total));
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+    if (bytesRead === 0) {
+      return new Uint8Array(Buffer.concat(chunks, total));
+    }
+    chunks.push(chunk.subarray(0, bytesRead));
+    total += bytesRead;
+    if (total > maxBytes) {
+      throw Object.assign(
+        new Error(`EFBIG: ${JSON.stringify(path)} is longer than ${maxBytes} bytes`),
+        { code: 'EFBIG' },
+      );
+    }
   }
 }
 

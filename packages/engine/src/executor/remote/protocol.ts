@@ -64,7 +64,12 @@ export const callSchema = z.discriminatedUnion('method', [
       })
       .optional(),
   }),
-  z.strictObject({ id, method: z.literal('readFile'), path: z.string() }),
+  z.strictObject({
+    id,
+    method: z.literal('readFile'),
+    path: z.string(),
+    options: z.strictObject({ maxBytes: z.number().int().nonnegative().optional() }).optional(),
+  }),
   z.strictObject({ id, method: z.literal('stat'), path: z.string(), options: followSchema }),
   z.strictObject({ id, method: z.literal('list'), path: z.string() }),
   z.strictObject({
@@ -91,6 +96,7 @@ export type Call = z.infer<typeof callSchema>;
 const fileInfoSchema = z.object({
   type: z.enum(['file', 'directory', 'symlink', 'other']),
   mode: z.number().int().nonnegative(),
+  size: z.number().int().nonnegative(),
   linkTarget: z.string().nullable(),
 });
 

@@ -1,4 +1,4 @@
-import type { RunOptions, RunResult } from '../executor/executor.js';
+import type { Executor, RunOptions, RunResult } from '../executor/executor.js';
 import type { Host } from '../fleet/schema.js';
 
 export type { RunResult } from '../executor/executor.js';
@@ -26,6 +26,12 @@ export type CaptureContext = {
   workspaceRoot: string;
   /** The home-relative config files the layers own (`files/`), which capture reads; the controller passes them in. */
   files: readonly string[];
+  /**
+   * The executor over the machine being captured. A provider that reads files reads them through
+   * it and the path rule (ADR-0034), never through `node:fs`, so what it sees is that machine's
+   * tree under the executor's home. Providers not yet converted still read `home` directly.
+   */
+  executor: Executor;
   /** Aborts when the capture must stop, such as at its time bound; `run` ends its program then. */
   signal: AbortSignal;
   /** Shares one expensive read, such as `brew info`, between providers in the same capture. */

@@ -1007,6 +1007,7 @@ async function captureClaude(home: string): Promise<Map<string, CaptureOutcome>>
     run: async () => undefined,
     workspaceRoot: '~/workspaces',
     files: [],
+    executor: scriptedExecutor(home),
     signal: new AbortController().signal,
     memo: (_key, read) => read(),
   });
