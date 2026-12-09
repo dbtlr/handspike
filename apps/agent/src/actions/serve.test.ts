@@ -32,6 +32,7 @@ import { serviceLabel } from '../service.js';
 import { readCheckInInterval, writeCheckInInterval } from '../state/check-in-interval.js';
 import { writeCredentials } from '../state/credentials.js';
 import { agentStatePaths, lockStateFolder, prepareStateFolder } from '../state/folder.js';
+import type { AgentStatePaths } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
 import { readUpdateRecord } from '../state/update-record.js';
 import { reportFacts, runningAccount } from './serve.js';
@@ -471,31 +472,123 @@ test('an unreadable credential store stops the start before the log is opened', 
   expect(existsSync(join(state, 'log'))).toBe(false);
 });
 
-test('serve discards an expected attempt and clears staged binaries at start, asking no binary its version', async () => {
+// Writes an update record expecting `version`, and a staged file the start is to clear.
+function expectVersion(version: string): { attempt: string; paths: AgentStatePaths } {
   const paths = agentStatePaths(state);
+  const attempt = crypto.randomUUID();
   mkdirSync(join(paths.staged, 'attempt'), { mode: 0o700, recursive: true });
   writeFileSync(join(paths.staged, 'attempt', 'agent'), 'binary');
-  writeFileSync(
-    paths.update,
-    JSON.stringify({
-      completed: [],
-      expected: { attempt: crypto.randomUUID(), version: '99.0.0' },
-    }),
-  );
-  const asked: string[][] = [];
+  writeFileSync(paths.update, JSON.stringify({ completed: [], expected: { attempt, version } }));
+  return { attempt, paths };
+}
+
+const agentBinary = '/opt/bin/handspike-agent';
+const cliBinary = '/opt/bin/handspike';
+const versionOf = (name: string, version: string) => () => ({ stdout: `${name} v${version}\n` });
+
+test('serve completes an expected attempt at start when the Agent and the CLI beside it state its version', async () => {
+  const { attempt, paths } = expectVersion(Package.version);
+  const asked: string[] = [];
   const { mock, running } = await startServe({
-    program: ['/opt/handspike-agent'],
+    program: [agentBinary],
     programs: {
-      '/opt/handspike-agent': ({ args }) => {
-        asked.push([...args]);
-        return { stdout: 'handspike-agent v99.0.0\n' };
+      [agentBinary]: (call) => (
+        asked.push(call.command),
+        versionOf('handspike-agent', Package.version)()
+      ),
+      [cliBinary]: (call) => (asked.push(call.command), versionOf('handspike', Package.version)()),
+    },
+  });
+  expect(asked.toSorted()).toEqual([cliBinary, agentBinary].toSorted());
+  expect(readdirSync(paths.staged)).toEqual([]);
+  expect(readUpdateRecord(paths.update)).toEqual({ completed: [attempt] });
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test.each([
+  ['the CLI is missing', { [agentBinary]: versionOf('handspike-agent', Package.version) }],
+  [
+    'the CLI is at another version',
+    {
+      [agentBinary]: versionOf('handspike-agent', Package.version),
+      [cliBinary]: versionOf('handspike', '0.0.1-other'),
+    },
+  ],
+])('serve discards an expected attempt at start when %s', async (_name, programs) => {
+  const { paths } = expectVersion(Package.version);
+  const { mock, running } = await startServe({ program: [agentBinary], programs });
+  expect(readdirSync(paths.staged)).toEqual([]);
+  expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test('serve discards an expected attempt, asking no binary, when it has no binary of its own', async () => {
+  const { paths } = expectVersion(Package.version);
+  const { mock, running } = await startServe({ program: ['/usr/bin/bun', '/work/main.ts'] });
+  expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test('a report names the CLI beside the Agent and the build target its asset names', async () => {
+  pairWithFakeHub();
+  const { mock, running } = await startServe({
+    program: [agentBinary],
+    programs: {
+      [agentBinary]: versionOf('handspike-agent', Package.version),
+      [cliBinary]: versionOf('handspike', Package.version),
+    },
+    release: {
+      build: 'distributed',
+      release: {
+        asset: 'handspike-agent-linux-x64-musl',
+        channel: 'stable',
+        repository: 'example/handspike',
+        version: Package.version,
       },
     },
   });
-  // The installed CLI's version cannot be read yet, so asking the Agent binary buys nothing.
-  expect(asked).toEqual([]);
-  expect(readdirSync(paths.staged)).toEqual([]);
-  expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  expect(hub.received[0]?.report.versions).toEqual({
+    agent: Package.version,
+    cli: Package.version,
+    target: 'linux-x64-musl',
+  });
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test('a CLI placed while the Agent runs is named by the report after the next check-in', async () => {
+  pairWithFakeHub();
+  let placed = false;
+  hub.answer = (report) => {
+    const first = !placed;
+    placed = true;
+    // A new capture scope makes the Agent check in again at once.
+    return recorded(report, first ? { files: [], workspaceRoot: 'workspaces' } : undefined);
+  };
+  const { mock, running } = await startServe({
+    program: [agentBinary],
+    programs: {
+      [agentBinary]: versionOf('handspike-agent', Package.version),
+      [cliBinary]: () => (placed ? { stdout: `handspike v${Package.version}\n` } : { code: 127 }),
+    },
+  });
+  await expect
+    .poll(() => hub.received.some(({ report }) => report.versions.cli === Package.version))
+    .toBe(true);
+  expect(hub.received[0]?.report.versions).toEqual({ agent: Package.version });
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test('a report names no CLI version and no target when none is known', async () => {
+  pairWithFakeHub();
+  const { mock, running } = await startServe();
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  expect(hub.received[0]?.report.versions).toEqual({ agent: Package.version });
   mock.signals.raise('SIGTERM');
   await running;
 });
@@ -751,16 +844,26 @@ test('a Node whose home folder is the root folder reports it', async () => {
   await running;
 });
 
+const noRelease = { release: { build: 'source' } } as const;
+
 test('report facts leave the Node out, with one warning, when the runtime names no absolute home folder', () => {
   const warnings: string[] = [];
-  const facts = reportFacts(newInstanceIdentity(), { home: '', platform: 'linux' }, (message) =>
-    warnings.push(message),
+  const facts = reportFacts(
+    newInstanceIdentity(),
+    { ...noRelease, home: '', platform: 'linux' },
+    { cli: undefined },
+    (message) => warnings.push(message),
   );
   expect(facts.node).toBeUndefined();
   expect(warnings).toHaveLength(1);
   expect(warnings[0]).toContain('home folder');
-  const named = reportFacts(newInstanceIdentity(), { home: '/', platform: 'linux' }, () => {
-    throw new Error('no warning for a usable home');
-  });
+  const named = reportFacts(
+    newInstanceIdentity(),
+    { ...noRelease, home: '/', platform: 'linux' },
+    { cli: undefined },
+    () => {
+      throw new Error('no warning for a usable home');
+    },
+  );
   expect(named.node).toEqual({ home: '/', platform: 'linux' });
 });

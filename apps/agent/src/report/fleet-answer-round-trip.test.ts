@@ -115,12 +115,12 @@ async function start(
     },
     clock: () => new Date(),
     completedAttempts: () => [],
-    facts: {
+    facts: ((instance) => () => ({
       formulas: [],
-      instance: newInstanceIdentity(),
+      instance,
       node: { home, platform },
       versions: { agent: version },
-    },
+    }))(newInstanceIdentity()),
     intervalSeconds: interval.current(),
     log: openLocalLog({ now: new Date().toISOString(), paths, platform }),
     moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),

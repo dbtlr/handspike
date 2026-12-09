@@ -303,10 +303,15 @@ export const reportSchema = z
      * from an Agent of a version before it.
      */
     node: nodeFactsSchema.optional(),
-    /** The running Agent's version, and the Node's CLI's when the Agent can read it. */
+    /**
+     * The running Agent's version, the Node's CLI's when the Agent can read it, and the build
+     * target the Agent was built for when its build names one (ADR-0041), such as `linux-x64-musl`.
+     * `target` is optional because a report grows only by adding fields.
+     */
     versions: z.strictObject({
       agent: semanticVersionSchema,
       cli: semanticVersionSchema.optional(),
+      target: z.string().min(1).max(64).optional(),
     }),
   })
   .superRefine((report, context) => {

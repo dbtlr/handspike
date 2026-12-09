@@ -178,7 +178,7 @@ function start({
     },
     clock,
     completedAttempts: () => [],
-    facts: { formulas: [], instance, versions: { agent: '0.4.0' } },
+    facts: () => ({ formulas: [], instance, versions: { agent: '0.4.0' } }),
     intervalSeconds: 300,
     log: log ?? openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
     moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),

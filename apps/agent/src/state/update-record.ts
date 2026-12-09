@@ -14,7 +14,7 @@ import { attemptIdentitySchema } from '@handspike/api/identity.js';
 import type { AttemptIdentity } from '@handspike/api/identity.js';
 import { completedAttemptsKept } from '@handspike/api/report.js';
 import { isSemanticVersion, semanticVersionSchema } from '@handspike/api/version.js';
-import type { Host } from '@loomcli/core';
+import type { Child, Host } from '@loomcli/core';
 import { z } from 'zod';
 
 import { writeFileDurably } from './durable.js';
@@ -164,10 +164,9 @@ export const versionQueryTimeoutMs = 10_000;
 
 /**
  * The versions `settleAtStart` compares. The Agent is at a version only when both `running` and
- * `installedAgent` are; the CLI is at it when `cli` is (ADR-0041). `serve` asks no installed binary
- * yet: until the Agent can find the installed CLI (HSPK-67) it gives `cli` and `installedAgent` as
- * `undefined`, so every expected attempt is discarded. `queryVersion` is how the binaries will be
- * asked, each within `versionQueryTimeoutMs`.
+ * `installedAgent` are; the CLI is at it when `cli` is (ADR-0041). `readInstalledVersions` of
+ * `installed-programs.ts` asks the Agent binary and the CLI beside it with `queryVersion`, each
+ * within `versionQueryTimeoutMs`.
  */
 export type InstalledVersions = {
   /** The running Agent's own version. */
@@ -235,7 +234,12 @@ export async function queryVersion(
   timeoutMs = versionQueryTimeoutMs,
 ): Promise<string | undefined> {
   const [program, ...words] = command;
-  const child = host.spawn(program, [...words, '--version'], { stderr: 'ignore' });
+  let child: Child;
+  try {
+    child = host.spawn(program, [...words, '--version'], { stderr: 'ignore' });
+  } catch {
+    return undefined;
+  }
   const deadline = setTimeout(() => {
     child.kill('SIGKILL');
     child.abandon();

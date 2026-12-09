@@ -44,11 +44,11 @@ test('it records the attempt as expected, with the binary own version, and relea
   lockStateFolder(agentStatePaths(state)).release();
 });
 
-test('it says the next start discards the attempt, since the CLI version cannot be read yet', async () => {
+test('it says the next start completes the attempt or discards it, and not that it discards it', async () => {
   const { mock } = await run([attempt, '--state', state]);
   expect(mock.stderr.text).toContain(`Recorded attempt ${attempt}`);
-  expect(mock.stderr.text).toContain('discards it');
-  expect(mock.stderr.text).not.toContain('completes attempt');
+  expect(mock.stderr.text).toContain('completes it when the Agent and the CLI beside it');
+  expect(mock.stderr.text).not.toContain('cannot read');
 });
 
 test('it refuses root and touches nothing', async () => {

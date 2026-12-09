@@ -44,6 +44,11 @@ import {
   stateFolderFrom,
 } from '../state/folder.js';
 import type { AgentStatePaths, StateLock } from '../state/folder.js';
+import {
+  buildTargetOf,
+  readCliVersion,
+  readInstalledVersions,
+} from '../state/installed-programs.js';
 import { openKeptStore } from '../state/kept.js';
 import type { KeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
@@ -75,10 +80,9 @@ import type { InstalledVersions } from '../state/update-record.js';
  *    anything is moved aside. The pairing it holds, or none, decides which Hub credential the
  *    Agent accepts until it stops: pairing again takes effect at the next start (ADR-0042).
  * 9. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
- *    says whether an attempt completed now. It asks no installed binary its version yet:
- *    where the Agent finds the installed CLI is settled with the update call (HSPK-67), and until
- *    then the CLI states no version, so every expected attempt is discarded, never completed.
- *    Asking the Agent binary could not change that, so it is not asked either.
+ *    says whether an attempt completed now. The versions it compares come from
+ *    `readInstalledVersions`: the Agent's own binary and the file named `handspike` beside it are
+ *    each asked for their version (ADR-0040), and the CLI's version goes into every report.
  * 10. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
  *     and start a new one with a new log identity.
  * 11. Picks a new instance identity for this process.
@@ -155,7 +159,8 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   };
   try {
     const pairing = pairingOf(readCredentials(paths.credentials));
-    const { completedNow } = settleAtStart(paths, installedVersions, platform);
+    const installed = await readInstalledVersions(host, Package.version);
+    const { completedNow } = settleAtStart(paths, installed, platform);
     const now = new Date().toISOString();
     const opened = openLocalLog({ now, paths, platform });
     log = opened;
@@ -179,11 +184,17 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       // The runs' executor, never cancelled: when the Agent stops, the program call that is working
       // finishes.
       const executor = localExecutor(host, new AbortController().signal);
+      // The facts each report names; the CLI's version is asked again at each check-in.
+      const facts = reportFacts(instance, host, installed, warn);
+      let cli = installed.cli;
       checkIns = startCheckIns({
         adoptCaptureScope: scope.adopt,
         adoptCheckInInterval: interval.adopt,
-        capture: async (stop) =>
-          captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop }),
+        capture: async (stop) => {
+          // A CLI placed or replaced while the Agent runs reaches the next report (ADR-0041).
+          cli = await readCliVersion(host);
+          return captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop });
+        },
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,
         drift: {
@@ -202,7 +213,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
             ),
           runsHeld: () => runs?.held() ?? 0,
         },
-        facts: reportFacts(instance, host, warn),
+        facts: () => withCli(facts, cli),
         intervalSeconds: interval.current(),
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
@@ -294,18 +305,21 @@ export class CheckInsEndedError extends FatalError {
 }
 
 /**
- * The facts each report names that hold while this process runs: its instance identity, the Node's
- * home folder and platform, the Agent's version, and every built-in formula at its version. The
- * CLI's version is left out until the Agent can read it, with the update call (HSPK-67). When the
+ * The facts each report names: its instance identity, the Node's home folder and platform, the
+ * Agent's version, and every built-in formula at its version, which hold while this process runs,
+ * and the CLI's version as read at start, which `withCli` replaces with the one read at each
+ * check-in. The CLI's version and the Agent's build target are left out when unknown. When the
  * runtime names no home folder `nodeFactsSchema` accepts, the Node's facts are left out, with one
  * warning, so the Agent still reports (ADR-0043).
  */
 export function reportFacts(
   instance: InstanceIdentity,
-  host: Pick<Host, 'home' | 'platform'>,
+  host: Pick<Host, 'home' | 'platform' | 'release'>,
+  installed: Pick<InstalledVersions, 'cli'>,
   warn: (message: string) => void,
 ) {
   const node = nodeFactsSchema.safeParse({ home: host.home, platform: host.platform });
+  const target = buildTargetOf(host);
   if (!node.success) {
     warn(
       `The Agent reports no home folder or platform for its Node, since its runtime names no absolute home folder (${JSON.stringify(host.home)}).`,
@@ -315,8 +329,18 @@ export function reportFacts(
     formulas: [...builtInFormulas.values()].map(({ name, version }) => ({ name, version })),
     instance,
     ...(node.success ? { node: node.data } : {}),
-    versions: { agent: Package.version },
+    versions: {
+      agent: Package.version,
+      ...(installed.cli === undefined ? {} : { cli: installed.cli }),
+      ...(target === undefined ? {} : { target }),
+    },
   };
+}
+
+/** `facts` naming `cli` as the CLI's version, or no CLI version when it is unknown. */
+export function withCli(facts: ReturnType<typeof reportFacts>, cli: string | undefined) {
+  const { cli: _old, ...versions } = facts.versions;
+  return { ...facts, versions: cli === undefined ? versions : { ...versions, cli } };
 }
 
 // Where and as whom the Agent reports: the pairing's Hub origin and Agent credential.
@@ -397,12 +421,3 @@ export async function takeStateFolder({
   }
   return { lock, paths };
 }
-
-// The versions `settleAtStart` compares. Where the Agent finds its installed CLI is settled with
-// the update call (HSPK-67); until then the CLI states no version, so every expected attempt is
-// discarded, and the installed Agent binary is not asked either, since its answer changes nothing.
-const installedVersions: InstalledVersions = {
-  cli: undefined,
-  installedAgent: undefined,
-  running: Package.version,
-};

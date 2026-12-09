@@ -155,11 +155,11 @@ function startAgent(
     capture: async () => outcomesAt(agent.step),
     clock,
     completedAttempts: () => [],
-    facts: {
+    facts: ((instance) => () => ({
       formulas: [{ name: 'git.config', version: 1 }],
-      instance: newInstanceIdentity(),
+      instance,
       versions: { agent: version },
-    },
+    }))(newInstanceIdentity()),
     intervalSeconds,
     log: openLocalLog({ now: clock().toISOString(), paths, platform }),
     moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),
