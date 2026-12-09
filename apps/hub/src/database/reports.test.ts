@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 
+import type { DriftSnapshot } from '@handspike/api/drift.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { entryDigest, maxEntriesPerReport, reportSchema } from '@handspike/api/report.js';
@@ -12,7 +13,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { migrations } from './migrations.js';
 import { openDatabase } from './open.js';
 import { reportRecorder } from './reports.js';
-import { gapLog, lastReports, nodeStateStore, stateShiftLog } from './stores.js';
+import { driftStore, gapLog, lastReports, nodeStateStore, stateShiftLog } from './stores.js';
 
 let directory = '';
 let database: Database;
@@ -74,6 +75,7 @@ type ReportShape = {
   readonly after?: ReportEntry | undefined;
   readonly entries?: readonly ReportEntry[];
   readonly node?: { readonly home: string; readonly platform: string };
+  readonly drift?: DriftSnapshot;
 };
 
 // A report under `log` after the entry `after`, carrying `entries`, parsed as the route parses it.
@@ -83,10 +85,12 @@ function report({
   log = logOne,
   origin = { kind: 'first-start' },
   node,
+  drift,
 }: ReportShape = {}): Report {
   return reportSchema.parse({
     after: after === undefined ? undefined : { digest: after.digest, sequence: after.sequence },
     completedAttempts: [attempt],
+    drift,
     entries,
     formulas: [{ name: 'brew.formula', version: 1 }],
     instance,
@@ -463,4 +467,127 @@ test('the Hub keeps the Node facts of the last report, replaces them, and clears
   });
   record(nodeA, report());
   expect(lastReports(database).get(nodeA)).toMatchObject({ home: undefined, platform: undefined });
+});
+
+// A drifted thing as an Agent reports it, `since` by the Agent's clock.
+const drifted = (
+  thing: string,
+  outcome: 'drifted' | 'unrecognized' | 'unchecked' = 'drifted',
+  since = t(-minutes(30)),
+) => ({
+  detail: `${thing} differs`,
+  formula: 'files.file',
+  formulaVersion: 2,
+  outcome,
+  since,
+  thing,
+});
+
+const snapshot = (
+  things: ReturnType<typeof drifted>[],
+  { checkedAt = t(-minutes(1)), omitted = 0 } = {},
+): DriftSnapshot => ({ checkedAt, omitted, things });
+
+test('a report with drift keeps it, stamped with the Hub’s time beside the Agent’s', () => {
+  hubTime = t(5);
+  const sent = snapshot([drifted('files.file:a'), drifted('files.file:b', 'unchecked')], {
+    omitted: 3,
+  });
+  record(nodeA, report({ drift: sent }));
+  expect(driftStore(database).get(nodeA)).toEqual({
+    checkedAt: sent.checkedAt,
+    heardAt: t(5),
+    omitted: 3,
+    things: sent.things.map((thing) => ({
+      detail: thing.detail,
+      formula: thing.formula,
+      formulaVersion: thing.formulaVersion,
+      heardAt: t(5),
+      outcome: thing.outcome,
+      since: thing.since,
+      thing: thing.thing,
+    })),
+  });
+});
+
+test('a Node that never reported drift has none, and so has another Node', () => {
+  record(nodeA, report({ drift: snapshot([]) }));
+  expect(driftStore(database).get(nodeB)).toBeUndefined();
+});
+
+test('an empty snapshot is kept as everything holding', () => {
+  record(nodeA, report({ drift: snapshot([]) }));
+  expect(driftStore(database).get(nodeA)).toMatchObject({ omitted: 0, things: [] });
+});
+
+test('a report without drift leaves the Node’s drift as it was', () => {
+  hubTime = t(5);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a')]) }));
+  hubTime = t(10);
+  record(nodeA, report());
+  expect(driftStore(database).get(nodeA)).toMatchObject({
+    heardAt: t(5),
+    things: [{ thing: 'files.file:a' }],
+  });
+});
+
+test('a new snapshot replaces the one before it, dropping a thing that holds again', () => {
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a'), drifted('files.file:b')]) }));
+  hubTime = t(10);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:b')], { omitted: 1 }) }));
+  const kept = driftStore(database).get(nodeA);
+  expect(kept?.things.map(({ thing }) => thing)).toEqual(['files.file:b']);
+  expect(kept).toMatchObject({ heardAt: t(10), omitted: 1 });
+});
+
+test('a thing keeps the time the Hub first heard it while its outcome stays the same', () => {
+  hubTime = t(5);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a')]) }));
+  hubTime = t(10);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a', 'drifted', t(-minutes(5)))]) }));
+  expect(driftStore(database).get(nodeA)?.things).toMatchObject([
+    { heardAt: t(5), since: t(-minutes(5)) },
+  ]);
+});
+
+test('a thing that changes outcome starts a new heard time', () => {
+  hubTime = t(5);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a')]) }));
+  hubTime = t(10);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a', 'unchecked')]) }));
+  expect(driftStore(database).get(nodeA)?.things).toMatchObject([
+    { heardAt: t(10), outcome: 'unchecked' },
+  ]);
+});
+
+test('a thing that reappears after it held or was omitted starts a new heard time', () => {
+  hubTime = t(5);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a')]) }));
+  hubTime = t(10);
+  record(nodeA, report({ drift: snapshot([], { omitted: 1 }) }));
+  hubTime = t(15);
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a')]) }));
+  expect(driftStore(database).get(nodeA)?.things).toMatchObject([{ heardAt: t(15) }]);
+});
+
+test('a report answered as a conflict records no drift', () => {
+  const entries = agentLog(2);
+  record(nodeA, report({ entries }));
+  const restored = agentLog(3, { salt: 'restored' });
+  const answer = record(
+    nodeA,
+    report({
+      after: restored[1],
+      drift: snapshot([drifted('files.file:a')]),
+      entries: restored.slice(2),
+    }),
+  );
+  expect(answer).toMatchObject({ code: 'log_conflict' });
+  expect(driftStore(database).get(nodeA)).toBeUndefined();
+});
+
+test('drift of one Node does not touch another’s', () => {
+  record(nodeA, report({ drift: snapshot([drifted('files.file:a')]) }));
+  record(nodeB, report({ drift: snapshot([]) }));
+  expect(driftStore(database).get(nodeA)?.things).toHaveLength(1);
 });

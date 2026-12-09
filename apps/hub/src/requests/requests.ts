@@ -23,7 +23,7 @@ import { providerOutcomes } from '../apply/observations.js';
 import { planNode, planView } from '../apply/plan.js';
 import { behindStore } from '../database/behind.js';
 import { runStore } from '../database/runs.js';
-import { lastReports, nodeStateStore } from '../database/stores.js';
+import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import type { RunPusher } from '../runs/push.js';
 
 // The CLI's requests to the Hub (ADR-0046): plan, apply, the run read, and state, each for the
@@ -312,8 +312,10 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     state: (node) => {
       const report = lastReports(database).get(node);
       const stored = nodeStateStore(database).get(node);
+      const drift = driftStore(database).get(node);
       return Response.json({
         behind: behindOf(node),
+        ...(drift === undefined ? {} : { drift }),
         lastReport:
           report === undefined
             ? null

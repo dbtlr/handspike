@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
+import type { DriftSnapshot } from '@handspike/api/drift.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { JsonValue } from '@handspike/api/json.js';
@@ -14,7 +15,8 @@ import { readJsonObject } from './stores.js';
 // entries, the Node state its `observed` entries fold into, the run records its `run` and
 // `operation` entries fold into (ADR-0044, `./runs.ts`), a gap when it brings a new log, with the
 // runs that log change loses, and the facts of the Node's last report. The reads of all of these
-// are in `./stores.ts` and `./runs.ts`.
+// are in `./stores.ts` and `./runs.ts`. A report that is recorded without a conflict and carries
+// drift replaces the Node's drift snapshot with it (ADR-0043); drift plans and pushes nothing.
 
 /** How far ahead of the Hub's time, in milliseconds, an entry's own time may be without a problem. */
 export const allowedClockSkew = 5 * 60 * 1000;
@@ -111,6 +113,43 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
        home = excluded.home, platform = excluded.platform,
        problem = CASE WHEN ? THEN excluded.problem ELSE node_report.problem END`,
   );
+
+  const heldDriftThings = database.query<
+    { thing: string; outcome: string; heard_at: string },
+    [string]
+  >('SELECT thing, outcome, heard_at FROM node_drift_thing WHERE node = ?');
+  const clearDriftThings = database.query('DELETE FROM node_drift_thing WHERE node = ?');
+  const writeDrift = database.query(
+    `INSERT INTO node_drift (node, heard_at, checked_at, omitted) VALUES (?, ?, ?, ?)
+     ON CONFLICT (node) DO UPDATE SET
+       heard_at = excluded.heard_at, checked_at = excluded.checked_at, omitted = excluded.omitted`,
+  );
+  const insertDriftThing = database.query(
+    `INSERT INTO node_drift_thing (node, thing, formula, formula_version, outcome, detail, since, heard_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  // Replaces the Node's drift with the report's snapshot. A thing keeps the time the Hub first
+  // heard it while it is in the snapshot before with the same outcome; any other thing, one that
+  // changed outcome or was absent or omitted before, is heard now.
+  function keepDrift(node: NodeIdentity, snapshot: DriftSnapshot, at: string): void {
+    const before = new Map(heldDriftThings.all(node).map((row) => [row.thing, row] as const));
+    clearDriftThings.run(node);
+    writeDrift.run(node, at, snapshot.checkedAt, snapshot.omitted);
+    for (const each of snapshot.things) {
+      const previous = before.get(each.thing);
+      insertDriftThing.run(
+        node,
+        each.thing,
+        each.formula,
+        each.formulaVersion,
+        each.outcome,
+        each.detail,
+        each.since,
+        previous?.outcome === each.outcome ? previous.heard_at : at,
+      );
+    }
+  }
 
   // The last entry the Hub holds from the log, as an answer names it. An entry recorded before
   // digests existed has none to name, so the answer names none; `record` answers every report
@@ -259,7 +298,11 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       // shows the Agent's log continues it. No entry is recorded, and the Agent starts a new log.
       return answer(node, report, 'conflict');
     }
-    return answer(node, report, recordEntries(node, report, at));
+    const outcome = recordEntries(node, report, at);
+    if (outcome === 'recorded' && report.drift !== undefined) {
+      keepDrift(node, report.drift, at);
+    }
+    return answer(node, report, outcome);
   });
 
   return (node, report) => {

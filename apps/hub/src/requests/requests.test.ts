@@ -414,6 +414,45 @@ test('state for a Node that never reported has no last report and every provider
   expect(answer.providers.every(({ outcome }) => outcome === 'missing')).toBe(true);
 });
 
+test('state answers the Node’s latest drift snapshot, and leaves it out when there is none', async () => {
+  const app = appFor(undefined);
+  const before = stateAnswerSchema.parse(await (await send(app, 'GET', statePath)).json());
+  expect(before.drift).toBeUndefined();
+  reporter.report({
+    drift: {
+      checkedAt: at(-1000),
+      omitted: 2,
+      things: [
+        {
+          detail: 'the file differs',
+          formula: 'files.file',
+          formulaVersion: 2,
+          outcome: 'drifted',
+          since: at(-5000),
+          thing: 'files.file:.zshrc',
+        },
+      ],
+    },
+  });
+  const after = stateAnswerSchema.parse(await (await send(app, 'GET', statePath)).json());
+  expect(after.drift).toEqual({
+    checkedAt: at(-1000),
+    heardAt: at(0),
+    omitted: 2,
+    things: [
+      {
+        detail: 'the file differs',
+        formula: 'files.file',
+        formulaVersion: 2,
+        heardAt: at(0),
+        outcome: 'drifted',
+        since: at(-5000),
+        thing: 'files.file:.zshrc',
+      },
+    ],
+  });
+});
+
 test('to an Agent credential every request is a path that does not exist', async () => {
   const app = appFor(checkoutWith(['apply']));
   const party = formatParty({ program: 'agent', version });
