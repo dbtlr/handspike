@@ -23,7 +23,10 @@ export type Kept =
 /**
  * One thing the Agent keeps: the operation id that names it, the formula and version that reached
  * it, and its recorded form, or null for a marker, which records why the thing cannot be checked:
- * the recorded form was refused, or the Agent no longer holds the formula version (ADR-0040).
+ * the recorded form was refused, or the Agent no longer holds the formula version (ADR-0040). When
+ * the Agent finds it no longer holds the version, it replaces the recorded form with a marker, which
+ * stays until a later operation on the thing replaces it: holding the version again does not bring
+ * the recorded form back.
  */
 export type KeptThing = {
   thing: string;
@@ -48,7 +51,8 @@ export type Rechecked = {
  * What a completed operation keeps: the formula's recorded form of its inputs and what its last
  * probe found (`Drift.record`), or the inputs themselves for a formula that states no drift. A
  * recorded form that the recorded schema rejects, or that capture's redaction would change, is
- * refused, never kept.
+ * refused, never kept, and so are inputs kept as they are that the formula's own `redact` would
+ * change.
  */
 export function keep(_formula: Formula, _inputs: unknown, _found: unknown): Kept {
   throw new Error('not built yet');

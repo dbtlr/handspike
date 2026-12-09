@@ -44,7 +44,7 @@ A plan the Hub refuses to make is an answer, not an error: `plan` and `apply` an
 
 **The CLI follows a run by reading it.** After a pushed apply, the CLI reads the run about once a second and shows each operation's status as it changes, until the run ends. Stopping the CLI stops only the reading: the run goes on, and the Hub finishes the apply on its own as [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) sets. A run's answer holds each operation's status and its detail, never its inputs.
 
-**State is the Hub's summary of the Node.** It answers when the Hub last heard from the Node and what the report named, each provider's latest capture outcome, whether the Node is behind and why, and its latest runs with how each ended. `state` given a run answers that run, through the run read. It does not give the observed contents of the Node's state: reading them is a later request.
+**State is the Hub's summary of the Node.** It answers when the Hub last heard from the Node and what the report named, each provider's latest capture outcome, whether the Node is behind and why, its latest runs with how each ended, and its latest drift snapshot ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). `state` given a run answers that run, through the run read. It does not give the observed contents of the Node's state: reading them is a later request.
 
 **Each answer grows only by adding fields,** and a reader ignores a field it does not know, as [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) sets for the API.
 
@@ -72,3 +72,7 @@ A plan the Hub refuses to make is an answer, not an error: `plan` and `apply` an
 - An apply that names the digest of the plan it showed, and races a report or a change to the Hub's checkout, is refused and shown again, never pushed unseen. What the Hub pushes later to finish the apply is planned afresh.
 - The CLI keeps no work of its own for these requests, and a person, a script, and an AI operator reach the same requests.
 - The digest is a contract between the CLI and the Hub within the two minor versions the Hub serves: a Hub that changes what the digest covers refuses older plans as changed, which costs an operator one more question.
+
+## Changelog
+
+- 2026-12-08: State also answers the Node's latest drift snapshot, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).

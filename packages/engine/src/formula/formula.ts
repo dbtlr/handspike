@@ -175,8 +175,11 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /**
    * How the desired state an operation reached is kept and checked again for drift (ADR-0032).
    * Absent, the formula keeps its inputs as they are and re-checks them with its own probe and
-   * check. `'none'` keeps nothing, for a formula with no state of its own to hold, such as one
-   * that only follows upstream releases.
+   * check, and refuses to keep them when its own `redact` would change them. `'none'` keeps
+   * nothing, for a formula whose operations reach no state of their own, such as one that only
+   * moves things other operations keep to their latest release; its operation leaves what was
+   * kept for its thing as it was. A formula that installs something that follows its latest
+   * release keeps a recorded form of what was installed, never `'none'`.
    */
   drift?: Drift<Inputs, Found, any> | 'none';
 };
@@ -188,7 +191,8 @@ export type Formula<Inputs = unknown, Found = unknown> = {
  *
  * The recorded form holds every secret value, and every credential capture redacts, only as its
  * fingerprint (ADR-0028), and holds no large content, such as a whole file, only its hash. A
- * recorded form that redaction would still change is not kept. It holds what was reached, never
+ * recorded form that capture's redaction, or the formula's own `redact` where it keeps its inputs
+ * as they are, would still change is not kept. It holds what was reached, never
  * what the Node follows: for a thing that tracks its latest release, it names the release that was
  * installed, so a newer release is not drift.
  *
