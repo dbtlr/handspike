@@ -5,7 +5,7 @@ import { withoutUserInfo, withoutUserInfoOf } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
-import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 
 const cloneInputs = z.strictObject({
   /** The folder the clone is, home-relative as `~/…` or absolute. */
@@ -167,6 +167,14 @@ export const workspaceClone: Formula<CloneInputs, CloneFound> = {
     return { known: true, found: { cloned: true } };
   },
   check: (_inputs, found) => found.cloned,
+  // The remote without the user or token it can hold, which the probe leaves out too; the branch
+  // is used only to clone, so it is not kept.
+  drift: {
+    recorded: cloneInputs,
+    record: (inputs) => ({ dir: inputs.dir, remote: withoutUserInfo(inputs.remote), branch: null }),
+    probe: (ctx, recorded) => workspaceClone.probe(ctx, recorded),
+    holds: (recorded, found, home) => workspaceClone.check(recorded, found, home),
+  } satisfies Drift<CloneInputs, CloneFound, CloneInputs>,
   async apply(ctx, inputs) {
     const dir = resolvePath(ctx.executor, inputs.dir);
     // The remote is named `origin`, which is what the probe reads, whatever

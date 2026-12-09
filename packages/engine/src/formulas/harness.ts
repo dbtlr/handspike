@@ -5,7 +5,7 @@ import { redacted, redactValue, secretForms } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import { harnessNames } from '../fleet/schema.js';
-import type { Formula, FormulaContext } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext } from '../formula/formula.js';
 import type { CliArgs, CliSection, EntryStore, HarnessAdapter } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
 import { readSettingsFile, sameValue, valueAt } from './settings.js';
@@ -26,6 +26,9 @@ const entryInputs = z.strictObject({
 });
 
 export type EntryInputs = z.infer<typeof entryInputs>;
+
+/** The recorded form of an entry (ADR-0032): what it must hold, with every secret as its fingerprint. */
+const entryRecorded = entryInputs.omit({ add: true, remove: true });
 
 /** What the harness's own file holds under the key: nothing, or the live entry, unredacted. */
 export type EntryFound = { present: false } | { present: true; value: unknown };
@@ -284,6 +287,41 @@ export const harnessEntry: Formula<EntryInputs, EntryFound> = {
   check: (inputs, found, home) =>
     found.present &&
     declaredMatches(homeRelative(inputs.declared, home), homeRelative(found.value, home)),
+  // The declaration with each secret as its fingerprint, and the live entry read the same way; the
+  // CLI's arguments are not kept, since re-checking runs no CLI.
+  drift: {
+    recorded: entryRecorded,
+    record: (inputs) => ({
+      harness: inputs.harness,
+      section: inputs.section,
+      key: inputs.key,
+      declared: redactValue(inputs.declared) as EntryInputs['declared'],
+    }),
+    async probe(ctx, recorded) {
+      const adapter = adapterOf(recorded.harness);
+      if (adapter.entryStores[recorded.section] === undefined) {
+        return {
+          known: false,
+          reason: `handspike cannot read ${adapter.label} ${labels[recorded.section]}s back`,
+          findings: { harness: recorded.harness, section: recorded.section },
+        };
+      }
+      const sections = await ctx.memo(`harness:${recorded.harness}:${ctx.executor.home}`, () =>
+        readStores(ctx, adapter),
+      );
+      const section = sections.get(recorded.section)!;
+      if (!section.ok) {
+        return { known: false, reason: section.reason, findings: section.findings };
+      }
+      if (!Object.hasOwn(section.entries, recorded.key)) {
+        return { known: true, found: { present: false } };
+      }
+      const live = homeRelative(section.entries[recorded.key], ctx.executor.home);
+      return { known: true, found: { present: true, value: redactValue(live) } };
+    },
+    holds: (recorded, found, home) =>
+      found.present && declaredMatches(homeRelative(recorded.declared, home), found.value),
+  } satisfies Drift<EntryInputs, EntryFound, z.infer<typeof entryRecorded>>,
   async apply(ctx, inputs, found) {
     const adapter = adapterOf(inputs.harness);
     if (found.present && inputs.remove === undefined) {

@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 import { redacted } from '../capture/redact.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import type { Kept } from './drift.js';
 import { operation } from './formula.js';
 import type { Formula, Operation } from './formula.js';
 import { combineOperations, describeOperation, runOperations } from './run.js';
@@ -881,6 +882,107 @@ test('an operation that fails before it starts is handed to `ended` without `sta
   });
   await runOperations(ctx, [{ ...op('t.set', 'a'), formulaVersion: 2 }]);
   expect(seen).toEqual(['failed t.set:a']);
+});
+
+/**
+ * A formula over the machine whose recorded form names what the probe that decided it found, and
+ * a context that collects what each operation keeps, by id.
+ */
+function keeping(state: Record<string, string> = {}) {
+  const m = machine(state);
+  // Each probe finds the value and how many probes came before, so a test sees which probe it was.
+  let probes = 0;
+  const recording = (name: string, overrides: Partial<Formula<Inputs, string | null>> = {}) =>
+    m.formula(name, {
+      async probe(_ctx, i) {
+        probes += 1;
+        return { known: true, found: state[i.key] ?? null };
+      },
+      drift: {
+        recorded: z.strictObject({
+          key: z.string(),
+          found: z.string().nullable(),
+          probe: z.number(),
+        }),
+        record: (i, found) => ({ key: i.key, found, probe: probes }),
+        probe: async () => ({ known: true, found: null }),
+        holds: () => true,
+      },
+      ...overrides,
+    });
+  const kept: Record<string, Kept> = {};
+  const collect = {
+    ended: (result: { id: string }, _index: number, k: Kept) => void (kept[result.id] = k),
+  };
+  return { ...m, recording, kept, collect };
+}
+
+test('an operation found already true keeps a recorded form of what its first probe found', async () => {
+  const { recording, kept, collect } = keeping({ a: 'v' });
+  await runOperations(context([recording('t.set')], collect), [op('t.set', 'a')]);
+  expect(kept['t.set:a']).toEqual({
+    kind: 'record',
+    formula: 't.set',
+    formulaVersion: 1,
+    recorded: { key: 'a', found: 'v', probe: 1 },
+  });
+});
+
+test('an applied operation keeps a recorded form of what its verify probe found', async () => {
+  const { recording, kept, collect } = keeping();
+  await runOperations(context([recording('t.set')], collect), [op('t.set', 'a')]);
+  expect(kept['t.set:a']).toMatchObject({
+    kind: 'record',
+    recorded: { key: 'a', found: 'v', probe: 2 },
+  });
+});
+
+test('each operation applied in an applyMany keeps what its own verify probe found', async () => {
+  const { state, recording, kept, collect } = keeping({ c: 'v' });
+  const batched = recording('t.set', {
+    async applyMany(_ctx, items) {
+      for (const { inputs: i } of items) {
+        state[i.key] = i.value;
+      }
+      return { ok: true, detail: 'set together' };
+    },
+  });
+  await runOperations(context([batched], collect), [
+    op('t.set', 'a', 'x'),
+    op('t.set', 'b', 'y'),
+    op('t.set', 'c'),
+  ]);
+  // Probes 1-3 decide a, b, and c; the verifies of a and b are probes 4 and 5.
+  expect(kept).toMatchObject({
+    't.set:a': { kind: 'record', recorded: { key: 'a', found: 'x', probe: 4 } },
+    't.set:b': { kind: 'record', recorded: { key: 'b', found: 'y', probe: 5 } },
+    't.set:c': { kind: 'record', recorded: { key: 'c', found: 'v', probe: 3 } },
+  });
+});
+
+test('a failed operation and one skipped behind it keep nothing', async () => {
+  const { recording, kept, collect } = keeping();
+  const failing = recording('t.fail', {
+    async apply() {
+      return { ok: false, detail: 'it broke' };
+    },
+  });
+  await runOperations(context([recording('t.set'), failing], collect), [
+    op('t.fail', 'a'),
+    op('t.set', 'b', 'v', ['t.fail:a']),
+  ]);
+  expect(kept).toEqual({ 't.fail:a': { kind: 'none' }, 't.set:b': { kind: 'none' } });
+});
+
+test('an operation whose verify fails keeps nothing', async () => {
+  const { recording, kept, collect } = keeping();
+  const stuck = recording('t.set', {
+    async apply() {
+      return { ok: true, detail: 'did nothing' };
+    },
+  });
+  await runOperations(context([stuck], collect), [op('t.set', 'a')]);
+  expect(kept['t.set:a']).toEqual({ kind: 'none' });
 });
 
 test('a throw from `ended` ends the run with that error', async () => {

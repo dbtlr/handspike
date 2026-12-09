@@ -16,8 +16,10 @@ import { expect, test } from 'vite-plus/test';
 
 import type { RunOptions, RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
+import { keep } from '../formula/drift.js';
 import { operation } from '../formula/formula.js';
-import type { Operation } from '../formula/formula.js';
+import type { Formula, Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { adapters } from '../harness/index.js';
@@ -1286,4 +1288,83 @@ test('present: a skill the CLI lists from the full path of a ~/ source holds, an
   const { executor, results } = run(dir, skills, [add('foo', ['claude-code'], '~/src/skills')]);
   expect((await results)[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
   expect(skillCalls(executor.calls).filter((c) => c.startsWith('add'))).toEqual([]);
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+/**
+ * A mise for re-checking: `ls --installed --json npm:skills` lists the CLI when `installed`, and
+ * the rest goes to the scripted CLI. Every environment it was run with is recorded.
+ */
+function readOnlyMise(skills: Cli, installed: boolean) {
+  const envs: (Record<string, string> | undefined)[] = [];
+  const program = (args: readonly string[], options?: RunOptions): RunResult | undefined => {
+    envs.push(options?.env);
+    if (args[0] === 'ls') {
+      const listed = installed ? [{ version: '1.9.0', installed: true, active: false }] : [];
+      return { code: 0, stdout: JSON.stringify(listed), stderr: '' };
+    }
+    return skills.program(args, options);
+  };
+  return { program, envs };
+}
+
+test('skills.cli-skill keeps a present skill as declared, and a removal retires it', () => {
+  const present = {
+    state: 'present' as const,
+    skill: 'foo',
+    source: 'owner/repo',
+    agents: ['claude-code'],
+  };
+  const found = { listed: null, held: [], copies: [] };
+  expect(recordOf(skillsCliSkill, present, found)).toEqual(present);
+  expect(keep(skillsCliSkill as Formula, { state: 'absent', skill: 'foo' }, found)).toEqual({
+    kind: 'retire',
+  });
+});
+
+test('skills.cli-skill: a skill removed by hand has drifted, and the re-check runs mise offline and never installing', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.install('foo', 'owner/repo', ['claude-code']);
+  const mise = readOnlyMise(skills, true);
+  const executor = scriptedExecutor(dir, {
+    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
+    mise: mise.program,
+  });
+  const recorded = recordOf(
+    skillsCliSkill,
+    { state: 'present', skill: 'foo', source: 'owner/repo', agents: ['claude-code'] },
+    { listed: null, held: [], copies: [] },
+  );
+  expect((await recheckOf(skillsCliSkill, executor, recorded)).outcome).toBe('holds');
+  rmSync(join(dir, '.claude/skills/foo'), { recursive: true });
+  expect((await recheckOf(skillsCliSkill, executor, recorded)).outcome).toBe('drifted');
+  expect(mise.envs.length).toBeGreaterThan(0);
+  expect(mise.envs.every((env) => env?.MISE_OFFLINE === '1' && env.MISE_AUTO_INSTALL === '0')).toBe(
+    true,
+  );
+});
+
+test('skills.cli-skill is unchecked when the skills CLI is not installed, and nothing runs it', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  const mise = readOnlyMise(skills, false);
+  const executor = scriptedExecutor(dir, { mise: mise.program });
+  const recorded = {
+    state: 'present',
+    skill: 'foo',
+    source: 'owner/repo',
+    agents: ['claude-code'],
+  };
+  const result = await recheckOf(skillsCliSkill, executor, recorded);
+  expect(result.outcome).toBe('unchecked');
+  expect(result.detail).toContain('not installed');
+  expect(executor.calls.filter((c) => c.includes('exec'))).toEqual([]);
+});
+
+test('skills.latest keeps nothing: it only moves skills that skills.cli-skill keeps', () => {
+  expect(keep(skillsLatest as Formula, { skills: ['foo'] }, { outdated: [] })).toEqual({
+    kind: 'none',
+  });
 });

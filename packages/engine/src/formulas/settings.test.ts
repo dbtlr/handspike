@@ -6,6 +6,7 @@ import { expect, test } from 'vite-plus/test';
 
 import type { Executor } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { describeOperation, runOperations } from '../formula/run.js';
@@ -325,4 +326,42 @@ test('a ~/ value written for a home of / holds after the write', () => {
   // expandHome writes `~/a` as `//a` for a home of `/`, and the form writes it back as `~/a`.
   const inputs = { path: '~/.x.json', format: 'json' as const, key: ['k'], value: '~/a' };
   expect(settingsKey.check(inputs, { present: true, value: '//a' }, '/')).toBe(true);
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('settings.key keeps a secret value only as its fingerprint, and the re-check compares fingerprints', async () => {
+  const dir = home();
+  seed(dir, '{"env":{"API_TOKEN":"example-secret-value"}}\n');
+  const inputs: SettingsInputs = {
+    path: '~/.claude/settings.json',
+    format: 'json',
+    key: ['env', 'API_TOKEN'],
+    value: 'example-secret-value',
+  };
+  const recorded = recordOf(settingsKey, inputs, { present: true, value: '' });
+  expect(JSON.stringify(recorded)).not.toContain('example-secret-value');
+  const executor = scriptedExecutor(dir);
+  expect((await recheckOf(settingsKey, executor, recorded)).outcome).toBe('holds');
+  seed(dir, '{"env":{"API_TOKEN":"example-other-value"}}\n');
+  const drifted = await recheckOf(settingsKey, executor, recorded);
+  expect(drifted.outcome).toBe('drifted');
+  expect(drifted.detail).not.toContain('example-other-value');
+});
+
+test('settings.key: a plain value holds as written, and a hand change is drift', async () => {
+  const dir = home();
+  seed(dir, `{"dir":"${dir}/work","mode":"fast"}\n`);
+  const executor = scriptedExecutor(dir);
+  const of = (key: string, value: string) =>
+    recordOf(
+      settingsKey,
+      { path: '~/.claude/settings.json', format: 'json', key: [key], value },
+      { present: true, value },
+    );
+  // A `~/` value written in full holds.
+  expect((await recheckOf(settingsKey, executor, of('dir', '~/work'))).outcome).toBe('holds');
+  expect((await recheckOf(settingsKey, executor, of('mode', 'fast'))).outcome).toBe('holds');
+  seed(dir, '{"mode":"slow"}\n');
+  expect((await recheckOf(settingsKey, executor, of('mode', 'fast'))).outcome).toBe('drifted');
 });

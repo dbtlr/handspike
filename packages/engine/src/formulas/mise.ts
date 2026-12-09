@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { errorLines } from '../executor/output.js';
-import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 
 const miseInputs = z.strictObject({
   /** As mise names it: `node`, `npm:skills`. */
@@ -98,6 +98,45 @@ export function pinHolds(pin: string, installed: InstalledVersion): boolean {
 const hasPin = (inputs: MiseInputs, found: MiseFound): boolean =>
   found.installed.some((v) => pinHolds(inputs.version, v));
 
+/**
+ * The installed version a tool that follows `latest` reached: the highest by semver, or, when a
+ * version is not one semver orders, the last that mise lists. Throws when none is installed.
+ */
+export function reachedVersion(found: MiseFound): string {
+  const versions = found.installed.map((v) => v.version);
+  if (versions.length === 0) {
+    throw new Error('no version of the tool is installed');
+  }
+  try {
+    return versions.toSorted((a, b) => Bun.semver.order(a, b)).at(-1)!;
+  } catch {
+    return versions.at(-1)!;
+  }
+}
+
+/** What mise is told when it runs for a drift probe: use only what is installed, and fetch nothing. */
+const readOnlyEnv = { MISE_OFFLINE: '1', MISE_AUTO_INSTALL: '0' };
+
+/**
+ * The context a drift probe runs mise in (ADR-0032): offline, so `mise ls` resolves no release
+ * from upstream, and never installing, so `mise exec` runs only a tool that is installed.
+ */
+export function readOnlyMise(ctx: FormulaContext): FormulaContext {
+  const { executor } = ctx;
+  return {
+    ...ctx,
+    executor: {
+      ...executor,
+      run: (program, args, options) =>
+        executor.run(
+          program,
+          args,
+          program === 'mise' ? { ...options, env: { ...options?.env, ...readOnlyEnv } } : options,
+        ),
+    },
+  };
+}
+
 /** `mise <verb> <specs>` in the home folder, or why it did not work. */
 async function runMise(
   ctx: FormulaContext,
@@ -164,6 +203,15 @@ export const miseTool: Formula<MiseInputs, MiseFound> = {
   },
   check: (inputs, found) =>
     hasPin(inputs, found) && (inputs.version !== 'latest' || found.outdated === null),
+  // A tool that follows `latest` keeps the version it reached as its pin, so re-checking is the
+  // pinned check, with no `mise outdated`, and a newer release is not drift.
+  drift: {
+    recorded: miseInputs,
+    record: (inputs, found) =>
+      inputs.version === 'latest' ? { name: inputs.name, version: reachedVersion(found) } : inputs,
+    probe: (ctx, recorded) => miseTool.probe(readOnlyMise(ctx), recorded),
+    holds: (recorded, found, home) => miseTool.check(recorded, found, home),
+  } satisfies Drift<MiseInputs, MiseFound, MiseInputs>,
   apply: (ctx, inputs, found) => miseTool.applyMany!(ctx, [{ inputs, found }]),
   async applyMany(ctx, items) {
     // A tool with no version that fits is installed at its pin; one that has it is behind, so upgraded.

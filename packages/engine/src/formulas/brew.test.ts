@@ -6,6 +6,7 @@ import { expect, test } from 'vite-plus/test';
 
 import type { RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { describeOperation, runOperations } from '../formula/run.js';
@@ -775,4 +776,72 @@ test('a tap url with a user and token matches its installed remote for a home of
   const [result] = await results;
   expect([result?.status, result?.detail]).toEqual(['completed', 'already holds']);
   expect(changes(executor.calls)).toEqual([]);
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('brew.formula keeps the formula installed, not its latest release', () => {
+  expect(
+    recordOf(brewFormula, { name: 'jq', latest: true }, { installed: true, outdated: false }),
+  ).toEqual({ name: 'jq', latest: false });
+});
+
+test('brew.formula: a newer release is not drift, and `brew outdated` never runs', async () => {
+  const w = world({
+    formulae: [{ name: 'jq' }],
+    outdated: [{ name: 'jq', installed: '1.0', current: '1.1' }],
+  });
+  const executor = scriptedExecutor(home(), { brew: brew(w) });
+  const recorded = recordOf(
+    brewFormula,
+    { name: 'jq', latest: true },
+    {
+      installed: true,
+      outdated: false,
+    },
+  );
+  expect((await recheckOf(brewFormula, executor, recorded)).outcome).toBe('holds');
+  expect(executor.calls.some((c) => c.includes('outdated'))).toBe(false);
+});
+
+test('brew.formula: a formula uninstalled by hand has drifted', async () => {
+  const executor = scriptedExecutor(home(), { brew: brew(world()) });
+  const recorded = recordOf(
+    brewFormula,
+    { name: 'jq', latest: false },
+    {
+      installed: true,
+      outdated: false,
+    },
+  );
+  expect((await recheckOf(brewFormula, executor, recorded)).outcome).toBe('drifted');
+});
+
+test('brew.cask: an installed cask holds and one uninstalled has drifted, read from what is installed alone', async () => {
+  const w = world({ casks: ['firefox'], appOf: { firefox: '/Applications/Firefox.app' } });
+  const executor = scriptedExecutor(home(), { brew: brew(w) });
+  const recorded = recordOf(brewCask, { cask: 'firefox' }, { installed: true, appPresent: false });
+  expect(recorded).toEqual({ cask: 'firefox' });
+  expect((await recheckOf(brewCask, executor, recorded)).outcome).toBe('holds');
+  w.casks = [];
+  expect((await recheckOf(brewCask, executor, recorded)).outcome).toBe('drifted');
+  expect(executor.calls.some((c) => c.includes('--cask'))).toBe(false);
+});
+
+test('brew.tap keeps its remote without the token it was given, and holds against it', async () => {
+  const recorded = recordOf(
+    brewTap,
+    { tap: 'acme/tools', url: 'https://user:example-token-value@example.com/acme/tools.git' },
+    { installed: true, remote: 'https://example.com/acme/tools.git' },
+  );
+  expect(recorded).toEqual({ tap: 'acme/tools', url: 'https://example.com/acme/tools.git' });
+  const w = world({
+    taps: [
+      { name: 'acme/tools', remote: 'https://user:example-token-value@example.com/acme/tools.git' },
+    ],
+  });
+  const executor = scriptedExecutor(home(), { brew: brew(w) });
+  expect((await recheckOf(brewTap, executor, recorded)).outcome).toBe('holds');
+  w.taps = [];
+  expect((await recheckOf(brewTap, executor, recorded)).outcome).toBe('drifted');
 });

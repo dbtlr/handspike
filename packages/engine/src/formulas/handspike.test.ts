@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -7,6 +15,7 @@ import { expect, test } from 'vite-plus/test';
 import { sha256 } from '../capture/files.js';
 import type { Executor } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
@@ -247,4 +256,31 @@ test('a target that vanishes between stat and read is reported absent', async ()
     op.inputs as BinaryInputs,
   );
   expect(result).toEqual({ known: true, found: { exists: false } });
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('handspike.binary keeps the target, its hash, and its mode, and re-checks only the target', async () => {
+  const { dir, source, target } = fixture();
+  const inputs = {
+    path: '~/.local/bin/handspike',
+    source,
+    sha256: sha256('binary-v1'),
+    mode: 0o755,
+  };
+  const recorded = recordOf(handspikeBinary, inputs, { exists: true, sha256: '', mode: 0o755 });
+  expect(recorded).toEqual({
+    path: '~/.local/bin/handspike',
+    sha256: sha256('binary-v1'),
+    mode: 0o755,
+  });
+  mkdirSync(join(dir, '.local/bin'), { recursive: true });
+  writeFileSync(target, 'binary-v1');
+  chmodSync(target, 0o755);
+  // The build is gone: that is not drift, and nothing reads it.
+  rmSync(source);
+  const executor = scriptedExecutor(dir);
+  expect((await recheckOf(handspikeBinary, executor, recorded)).outcome).toBe('holds');
+  writeFileSync(target, 'binary-v2');
+  expect((await recheckOf(handspikeBinary, executor, recorded)).outcome).toBe('drifted');
 });

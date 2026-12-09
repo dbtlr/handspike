@@ -4,7 +4,7 @@ import { homeRelative } from '../capture/home.js';
 import { withoutUserInfo, withoutUserInfoOf } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
-import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 
 /** A tap, from a remote when its repository is not named `homebrew-<name>`. */
 const tapInputs = z.strictObject({ tap: z.string().min(1), url: z.string().min(1).optional() });
@@ -160,6 +160,16 @@ export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
     return { known: true, found: { installed: true, remote } };
   },
   check: (_inputs, found) => found.installed,
+  // The remote is kept without the user or token it can hold, which the probe leaves out too.
+  drift: {
+    recorded: tapInputs,
+    record: (inputs) =>
+      inputs.url === undefined
+        ? { tap: inputs.tap }
+        : { ...inputs, url: withoutUserInfo(inputs.url) },
+    probe: (ctx, recorded) => brewTap.probe(ctx, recorded),
+    holds: (recorded, found, home) => brewTap.check(recorded, found, home),
+  } satisfies Drift<BrewTapInputs, BrewTapFound, BrewTapInputs>,
   async apply(ctx, inputs) {
     const ran = await runBrew(ctx, [
       'tap',
@@ -361,6 +371,14 @@ export const brewFormula: Formula<BrewFormulaInputs, BrewFormulaFound> = {
     };
   },
   check: (inputs, found) => found.installed && (!inputs.latest || !found.outdated),
+  // What was reached is the formula installed on request: a newer release is not drift, so the
+  // recorded form never follows the latest, and its probe never runs `brew outdated`.
+  drift: {
+    recorded: formulaInputs,
+    record: (inputs) => ({ ...inputs, latest: false }),
+    probe: (ctx, recorded) => brewFormula.probe(ctx, recorded),
+    holds: (recorded, found, home) => brewFormula.check(recorded, found, home),
+  } satisfies Drift<BrewFormulaInputs, BrewFormulaFound, BrewFormulaInputs>,
   apply: (ctx, inputs, found) => brewFormula.applyMany!(ctx, [{ inputs, found }]),
   async applyMany(ctx, items) {
     const toInstall = items.filter((i) => !i.found.installed);
@@ -471,6 +489,21 @@ export const brewCask: Formula<BrewCaskInputs, BrewCaskFound> = {
     return { known: true, found: { installed: false, appPresent } };
   },
   check: (_inputs, found) => found.installed,
+  // The cask installed through brew, read from what is installed alone: the probe's `brew info
+  // --cask` for a cask that is not installed can ask Homebrew's API.
+  drift: {
+    recorded: caskInputs,
+    record: (inputs) => inputs,
+    async probe(ctx, recorded): Promise<Probed<BrewCaskFound>> {
+      const info = await readInfo(ctx);
+      if (!info.ok) {
+        return unknown(info);
+      }
+      const installed = info.data.casks.some((c) => caskIs(recorded.cask, c));
+      return { known: true, found: { installed, appPresent: false } };
+    },
+    holds: (_recorded, found) => found.installed,
+  } satisfies Drift<BrewCaskInputs, BrewCaskFound, BrewCaskInputs>,
   async apply(ctx, inputs, found) {
     const ran = await runBrew(ctx, [
       'install',

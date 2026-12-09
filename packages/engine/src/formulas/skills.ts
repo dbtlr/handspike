@@ -6,8 +6,9 @@ import { resolvePath } from '../executor/executor.js';
 import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
-import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
+import { readOnlyMise } from './mise.js';
 import {
   adapterOfAgent,
   agentSkillDirs,
@@ -454,6 +455,18 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
       ? found.listed === null && found.copies.length === 0
       : sameSource(inputs.source, found.listed, home) &&
         inputs.agents.every((a) => found.held.includes(a)),
+  // A removal retires the skill. A re-check runs the CLI through mise only when it is installed,
+  // offline and never installing, so it fetches and installs nothing to run.
+  drift: {
+    recorded: cliSkillInputs,
+    record: (inputs) => (inputs.state === 'absent' ? null : inputs),
+    async probe(ctx, recorded) {
+      const readOnly = readOnlyMise(ctx);
+      await ctx.memo(`skills:installed:${ctx.executor.home}`, () => cliInstalled(readOnly));
+      return skillsCliSkill.probe(readOnly, recorded);
+    },
+    holds: (recorded, found, home) => skillsCliSkill.check(recorded, found, home),
+  } satisfies Drift<CliSkillInputs, CliSkillFound, CliSkillInputs>,
   async apply(ctx, inputs, found) {
     if (inputs.state === 'absent') {
       // The removal names its agents, so it clears only the folders in `clearedByRemoval`, and
@@ -494,6 +507,35 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
     );
   },
 };
+
+/**
+ * Resolves when mise has a version of the skills CLI installed, and throws otherwise, so a re-check
+ * never runs the CLI that `mise exec` would have to install first.
+ */
+async function cliInstalled(ctx: FormulaContext): Promise<void> {
+  const command = 'mise ls --installed --json npm:skills';
+  const result = await ctx.executor.run('mise', ['ls', '--installed', '--json', 'npm:skills'], {
+    cwd: ctx.executor.home,
+  });
+  if (result === undefined) {
+    throw new Error('mise is not installed');
+  }
+  if (result.code !== 0) {
+    throw new Error(`${command} failed: ${errorLines(result)}`);
+  }
+  let installed: unknown;
+  try {
+    installed = JSON.parse(result.stdout || '[]');
+  } catch {
+    throw new Error(`${command} did not print JSON`);
+  }
+  if (!Array.isArray(installed)) {
+    throw new Error(`${command} did not print a list`);
+  }
+  if (installed.length === 0) {
+    throw new Error('the skills CLI is not installed, and re-checking installs nothing');
+  }
+}
 
 /** True when the CLI lists the skill, and from the declared source, both in the `~/` form (ADR-0039). */
 const sameSource = (source: string, listed: CliSkillFound['listed'], home: string): boolean =>
@@ -583,6 +625,8 @@ export const skillsLatest: Formula<LatestInputs, LatestFound> = {
     return read.ok ? { known: true, found: { outdated: read.data } } : unknown(read);
   },
   check: (inputs, found) => !inputs.skills.some((s) => found.outdated.includes(s)),
+  // It only moves skills that `skills.cli-skill` keeps to their latest release.
+  drift: 'none',
   async apply(ctx, inputs, found) {
     for (const skill of inputs.skills.filter((s) => found.outdated.includes(s))) {
       for (const dir of everySkillsDir) {

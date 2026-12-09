@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -15,8 +16,10 @@ import { expect, test } from 'vite-plus/test';
 
 import type { Executor } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
+import { keep } from '../formula/drift.js';
 import { operation } from '../formula/formula.js';
-import type { Operation } from '../formula/formula.js';
+import type { Formula, Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { builtInFormulas } from './index.js';
@@ -360,4 +363,51 @@ test('a harness skills folder that is a link to another skills folder is an unkn
     expect(results[1]?.detail, target).toContain('skills.folder does not know this shape');
     expect(existsSync(join(dir, target, 'foo/SKILL.md')), target).toBe(true);
   }
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('skills.folder keeps the hash of the files, never the files, and a removal retires it', () => {
+  const inputs = {
+    state: 'present' as const,
+    dir: '~/.claude/skills/foo',
+    name: 'foo',
+    files: { 'SKILL.md': b64('example-secret-value') },
+  };
+  const recorded = recordOf(skillsFolder, inputs, { kind: 'absent' });
+  expect(recorded).toEqual({
+    state: 'present',
+    dir: '~/.claude/skills/foo',
+    name: 'foo',
+    sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  expect(JSON.stringify(recorded)).not.toContain(b64('example-secret-value'));
+  expect(
+    keep(
+      skillsFolder as Formula,
+      { state: 'absent', dir: '~/.claude/skills/foo', name: 'foo' },
+      {
+        kind: 'absent',
+      },
+    ),
+  ).toEqual({ kind: 'retire' });
+});
+
+test('skills.folder holds while the folder is as installed, and a hand edit or removal is drift', async () => {
+  const dir = home();
+  const files = { 'SKILL.md': b64('skill foo\n') };
+  await run(dir, [
+    operation(skillsFolder, { state: 'present', dir: '~/.claude/skills/foo', name: 'foo', files }),
+  ]);
+  const recorded = recordOf(
+    skillsFolder,
+    { state: 'present', dir: '~/.claude/skills/foo', name: 'foo', files },
+    { kind: 'absent' },
+  );
+  const executor = scriptedExecutor(dir);
+  expect((await recheckOf(skillsFolder, executor, recorded)).outcome).toBe('holds');
+  writeFileSync(join(dir, '.claude/skills/foo/SKILL.md'), 'edited\n');
+  expect((await recheckOf(skillsFolder, executor, recorded)).outcome).toBe('drifted');
+  rmSync(join(dir, '.claude/skills/foo'), { recursive: true });
+  expect((await recheckOf(skillsFolder, executor, recorded)).outcome).toBe('drifted');
 });
