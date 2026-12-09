@@ -4,7 +4,7 @@ import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
-import type { Formula, FormulaContext } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext } from '../formula/formula.js';
 
 const gitInputs = z.strictObject({
   /** As git names it: section and key lowercased, such as `init.defaultbranch`. */
@@ -170,6 +170,26 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
   check: (inputs, found, home) =>
     found.values.length === 1 &&
     homeRelative(found.values[0]?.value, home) === homeRelative(inputs.value, home),
+  // The value as capture shows it under the key's name, a fingerprint for a secret, on both sides.
+  drift: {
+    recorded: gitInputs,
+    record: (inputs) => ({ key: inputs.key, value: shownValue(inputs.key, inputs.value) }),
+    async probe(ctx, recorded) {
+      // The probe reads the key alone; the value is only what its check compares.
+      const probed = await gitConfig.probe(ctx, { key: recorded.key, value: '' });
+      if (!probed.known) {
+        return probed;
+      }
+      const { home } = ctx.executor;
+      const values = probed.found.values.map((v) => ({
+        origin: v.origin,
+        value: shownValue(recorded.key, homeRelative(v.value, home)),
+      }));
+      return { known: true, found: { values } };
+    },
+    holds: (recorded, found, home) =>
+      found.values.length === 1 && found.values[0]?.value === homeRelative(recorded.value, home),
+  } satisfies Drift<GitInputs, GitFound, GitInputs>,
   async apply(ctx, inputs) {
     const saved = await ctx.backup('~/.gitconfig');
     const result = await ctx.executor.run(

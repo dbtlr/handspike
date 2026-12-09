@@ -10,6 +10,7 @@ import { redacted } from '../capture/redact.js';
 import type { RunResult } from '../executor/executor.js';
 import { localExecutor } from '../executor/local.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
@@ -510,4 +511,45 @@ test('git.config holds when the declared and the live value are one path, in ful
   expect(
     gitConfig.check(inputs('~/.gitignore'), found('/home/other/.gitignore'), '/home/user'),
   ).toBe(false);
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('git.config keeps a secret value only as its fingerprint, and the re-check compares fingerprints', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  const values: Record<string, [string, string][]> = {
+    'github.token': [[join(dir, '.gitconfig'), 'example-secret-value']],
+  };
+  const executor = scriptedExecutor(dir, { git: git(dir, values), printenv: printenv({}) });
+  const recorded = recordOf(
+    gitConfig,
+    { key: 'github.token', value: 'example-secret-value' },
+    { values: [] },
+  );
+  expect(recorded).toEqual({ key: 'github.token', value: redacted('example-secret-value') });
+  expect((await recheckOf(gitConfig, executor, recorded)).outcome).toBe('holds');
+  values['github.token'] = [[join(dir, '.gitconfig'), 'example-other-value']];
+  const drifted = await recheckOf(gitConfig, executor, recorded);
+  expect(drifted.outcome).toBe('drifted');
+  expect(drifted.detail).toContain(redacted('example-other-value'));
+  expect(drifted.detail).not.toContain('example-other-value');
+});
+
+test('git.config: a plain value is kept as it is, and a hand change is drift', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  const values: Record<string, [string, string][]> = {
+    'init.defaultbranch': [[join(dir, '.gitconfig'), 'main']],
+  };
+  const executor = scriptedExecutor(dir, { git: git(dir, values), printenv: printenv({}) });
+  const recorded = recordOf(
+    gitConfig,
+    { key: 'init.defaultbranch', value: 'main' },
+    { values: [] },
+  );
+  expect(recorded).toEqual({ key: 'init.defaultbranch', value: 'main' });
+  expect((await recheckOf(gitConfig, executor, recorded)).outcome).toBe('holds');
+  values['init.defaultbranch'] = [[join(dir, '.gitconfig'), 'trunk']];
+  expect((await recheckOf(gitConfig, executor, recorded)).outcome).toBe('drifted');
 });

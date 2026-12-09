@@ -5,7 +5,7 @@ import { homeRelative, isTable } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
-import type { Formula, FormulaContext } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext } from '../formula/formula.js';
 import { stableJson } from '../state/store.js';
 
 type Json = Record<string, unknown>;
@@ -275,6 +275,22 @@ export const settingsKey: Formula<SettingsInputs, SettingsFound> = {
   // the declared `~/` value are one, and so is a `~/` value another writer put in the file.
   check: (inputs, found, home) =>
     found.present && sameValue(homeRelative(found.value, home), homeRelative(inputs.value, home)),
+  // The value as capture shows it under the key's last name, a fingerprint for a secret, on both
+  // sides; the live value is put in the data form first, so a date is its text.
+  drift: {
+    recorded: settingsInputs,
+    record: (inputs) => ({ ...inputs, value: shownValue(inputs.key, inputs.value) as never }),
+    async probe(ctx, recorded) {
+      const probed = await settingsKey.probe(ctx, recorded);
+      if (!probed.known || !probed.found.present) {
+        return probed;
+      }
+      const live = homeRelative(asData(probed.found.value), ctx.executor.home);
+      return { known: true, found: { present: true, value: shownValue(recorded.key, live) } };
+    },
+    holds: (recorded, found, home) =>
+      found.present && sameValue(found.value, homeRelative(recorded.value, home)),
+  } satisfies Drift<SettingsInputs, SettingsFound, SettingsInputs>,
   apply: (ctx, inputs, found) => settingsKey.applyMany!(ctx, [{ inputs, found }]),
   async applyMany(ctx, items) {
     // Each file on its own: one that fails neither stops nor relabels the others. The detail is

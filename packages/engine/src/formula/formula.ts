@@ -208,7 +208,12 @@ export type Drift<Inputs, Found, Recorded> = {
    * probe found, or null when the operation removed the thing, which retires the thing's record.
    */
   record(inputs: Inputs, found: Found): Recorded | null;
-  /** Reads the current state of the thing a recorded form names. */
+  /**
+   * Reads the current state of the thing a recorded form names. What it found holds every secret
+   * value as its fingerprint, in the recorded form's terms, so `holds` compares fingerprints and
+   * what was found can be shown in a drift detail without a secret: capture's redaction by key
+   * misses a secret held as data, such as the value of a git key `github.token`.
+   */
   probe(ctx: FormulaContext, recorded: Recorded): Promise<Probed<Found>>;
   /** True when the recorded form still holds. */
   holds(recorded: Recorded, found: Found, home: string): boolean;

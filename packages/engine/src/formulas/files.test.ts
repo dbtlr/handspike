@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -16,6 +17,7 @@ import { expect, test } from 'vite-plus/test';
 import { sha256, captureFile } from '../capture/files.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { ScriptedProgram } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
@@ -279,4 +281,49 @@ test('a file that is not valid UTF-8 is the file the plan saw, by the hash captu
   expect((await results).map((r) => r.status)).toEqual(['completed']);
   expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('new\n');
   expect(readFileSync(join(dir, 'backups/home/.zshrc')).equals(latin1)).toBe(true);
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('files.file keeps the hash and declared bits of the content, never the content', () => {
+  const inputs: FileInputs = {
+    path: '~/.zshrc',
+    content: 'export TOKEN=example-secret-value\n',
+    mode: 0o600,
+    replaces: null,
+    syntax: 'zsh',
+  };
+  const recorded = recordOf(filesFile, inputs, { exists: true, sha256: '', mode: 0o600 });
+  expect(recorded).toEqual({
+    path: '~/.zshrc',
+    sha256: sha256('export TOKEN=example-secret-value\n'),
+    mode: 0o600,
+  });
+  expect(recordOf(filesFile, { ...inputs, mode: undefined }, { exists: false })).toEqual({
+    path: '~/.zshrc',
+    sha256: sha256('export TOKEN=example-secret-value\n'),
+  });
+});
+
+test('files.file holds while the file is as written, and a hand edit, a chmod, or a removal is drift', async () => {
+  const dir = home();
+  const path = join(dir, '.zshrc');
+  writeFileSync(path, 'echo hi\n');
+  chmodSync(path, 0o644);
+  const executor = scriptedExecutor(dir);
+  const recorded = recordOf(
+    filesFile,
+    { path: '~/.zshrc', content: 'echo hi\n', mode: 0o644, replaces: 'anything' },
+    { exists: true, sha256: '', mode: 0o644 },
+  );
+  expect((await recheckOf(filesFile, executor, recorded)).outcome).toBe('holds');
+  chmodSync(path, 0o755);
+  expect((await recheckOf(filesFile, executor, recorded)).outcome).toBe('drifted');
+  chmodSync(path, 0o644);
+  writeFileSync(path, 'echo bye\n');
+  expect((await recheckOf(filesFile, executor, recorded)).outcome).toBe('drifted');
+  rmSync(path);
+  expect((await recheckOf(filesFile, executor, recorded)).outcome).toBe('drifted');
+  mkdirSync(path);
+  expect((await recheckOf(filesFile, executor, recorded)).outcome).toBe('unrecognized');
 });

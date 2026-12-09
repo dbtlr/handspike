@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 import { sha256 } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
-import type { Formula } from '../formula/formula.js';
+import type { Drift, Formula } from '../formula/formula.js';
+import { fileState } from './files.js';
 
 /** Home-relative target, the build to copy from (on the Node, so local only), its hash, and the mode. */
 const binaryInputs = z.strictObject({
@@ -14,6 +15,9 @@ const binaryInputs = z.strictObject({
 
 export type BinaryInputs = z.infer<typeof binaryInputs>;
 export type BinaryFound = { exists: false } | { exists: true; sha256: string; mode: number };
+
+/** The recorded form of the binary (ADR-0032): the target, its hash, and its mode, never the build. */
+const binaryRecorded = binaryInputs.omit({ source: true });
 
 const holds = (inputs: BinaryInputs, found: BinaryFound): boolean =>
   found.exists && found.sha256 === inputs.sha256 && found.mode === inputs.mode;
@@ -70,6 +74,15 @@ export const handspikeBinary: Formula<BinaryInputs, BinaryFound> = {
     return { known: true, found };
   },
   check: holds,
+  // Only the target is read again: the build it was copied from may be gone, and that is not drift.
+  drift: {
+    recorded: binaryRecorded,
+    record: (inputs) => ({ path: inputs.path, sha256: inputs.sha256, mode: inputs.mode }),
+    probe: (ctx, recorded) =>
+      fileState(ctx.executor, resolvePath(ctx.executor, recorded.path), recorded.path),
+    holds: (recorded, found) =>
+      found.exists && found.sha256 === recorded.sha256 && found.mode === recorded.mode,
+  } satisfies Drift<BinaryInputs, BinaryFound, z.infer<typeof binaryRecorded>>,
   async apply(ctx, inputs) {
     const built = await ctx.executor.readFile(inputs.source);
     if (built === null || sha256(built) !== inputs.sha256) {

@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -14,6 +15,7 @@ import { expect, test } from 'vite-plus/test';
 
 import type { RunOptions, RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { describeOperation, runOperations } from '../formula/run.js';
@@ -481,4 +483,60 @@ test('a clone or a trust whose folder has a .. part fails with the path error, a
   }
   expect(executor.calls).toEqual([]);
   expect(existsSync(join(dir, 'repo'))).toBe(false);
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('workspace.clone keeps its remote without the token it was given, and no branch', () => {
+  const recorded = recordOf(
+    workspaceClone,
+    {
+      dir: '~/code/api',
+      remote: 'https://user:example-token-value@example.com/api.git',
+      branch: 'dev',
+    },
+    { cloned: true },
+  );
+  expect(recorded).toEqual({
+    dir: '~/code/api',
+    remote: 'https://example.com/api.git',
+    branch: null,
+  });
+});
+
+test('workspace.clone holds while the clone is there, and a clone removed by hand has drifted', async () => {
+  const dir = home();
+  const source = sourceRepo(dir);
+  const { executor, results } = run(dir, [clone('~/code/api', source, 'dev')]);
+  expect((await results).map((r) => r.status)).toEqual(['completed']);
+  const recorded = recordOf(
+    workspaceClone,
+    { dir: '~/code/api', remote: source, branch: 'dev' },
+    { cloned: true },
+  );
+  expect((await recheckOf(workspaceClone, executor, recorded)).outcome).toBe('holds');
+  rmSync(join(dir, 'code/api'), { recursive: true });
+  expect((await recheckOf(workspaceClone, executor, recorded)).outcome).toBe('drifted');
+});
+
+test('mise.trust and mise.dir-tools re-check with mise offline and never installing', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'code/api'), { recursive: true });
+  writeFileSync(join(dir, 'code/api/mise.toml'), '[tools]\nnode = "latest"\n');
+  const envs: (Record<string, string> | undefined)[] = [];
+  const executor = scriptedExecutor(dir, {
+    mise: (args, options) => {
+      envs.push(options?.env);
+      return args[0] === 'trust'
+        ? { code: 0, stdout: `${join(dir, 'code/api')}: trusted\n`, stderr: '' }
+        : { code: 0, stdout: '{}', stderr: '' };
+    },
+  });
+  const recorded = recordOf(miseTrust, { dir: '~/code/api' }, { configured: true, trusted: true });
+  expect((await recheckOf(miseTrust, executor, recorded)).outcome).toBe('holds');
+  expect((await recheckOf(miseDirTools, executor, recorded)).outcome).toBe('holds');
+  expect(envs).toHaveLength(2);
+  expect(envs.every((env) => env?.MISE_OFFLINE === '1' && env.MISE_AUTO_INSTALL === '0')).toBe(
+    true,
+  );
 });
