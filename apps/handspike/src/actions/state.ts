@@ -17,7 +17,7 @@ function describeDrift(drift: StateAnswer['drift']): string[] {
     return ['Drift has not been checked yet.'];
   }
   if (drift.things.length === 0 && drift.omitted === 0) {
-    return [`Everything handspike reached still holds, as of ${drift.checkedAt}.`];
+    return [`Everything the Agent keeps still holds, as of ${drift.checkedAt}.`];
   }
   return [
     `Drift (${plural(drift.things.length + drift.omitted)}):`,

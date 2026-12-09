@@ -37,9 +37,9 @@ test('a Node whose drift has not been checked says so', () => {
   expect(driftLines()).toEqual(['Drift has not been checked yet.']);
 });
 
-test('an empty snapshot says everything handspike reached still holds, as of the check', () => {
+test('an empty snapshot says everything the Agent keeps still holds, as of the check', () => {
   expect(driftLines({ checkedAt, heardAt, omitted: 0, things: [] })).toEqual([
-    `Everything handspike reached still holds, as of ${checkedAt}.`,
+    `Everything the Agent keeps still holds, as of ${checkedAt}.`,
   ]);
 });
 
