@@ -3,7 +3,6 @@ import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { healthPath } from '@handspike/api/paths.js';
-import type { Executor } from '@handspike/engine/executor/executor.js';
 import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, describe, expect, test, vi } from 'vite-plus/test';
 
@@ -16,8 +15,10 @@ import { hubApp } from '../http/app.js';
 import { sshConnect } from '../ssh/connect.js';
 import {
   loginOf,
-  machineOf,
+  onRigMachine,
   rigBuilds,
+  rigCleanupScript,
+  rigGateway,
   rigHost,
   rigKinds,
   rigMachine,
@@ -27,6 +28,7 @@ import type { RigMachine } from '../ssh/rig.js';
 import { adopt } from './adopt.js';
 import type { AdoptionContext } from './adopt.js';
 import type { Declaration } from './declaration.js';
+import { hubAccount } from './declaration.js';
 import { adoptionFormulas } from './formulas.js';
 import { hubKey } from './hub-key.js';
 
@@ -43,13 +45,6 @@ const builds = rigBuilds();
 afterAll(() => {
   builds.remove();
 });
-
-const hubAccountName = 'handspike';
-
-/** The Mac's address on the rig's network: Tart's gateway, `.1` of the machine's /24. */
-function gatewayOf(address: string): string {
-  return `${address.split('.').slice(0, 3).join('.')}.1`;
-}
 
 /** A Hub serving in this process, over a database of its own, at the rig's gateway. */
 function startHub(scratch: string, gateway: string) {
@@ -102,66 +97,12 @@ async function contextOf(scratch: string, database: AdoptionContext['database'])
 }
 
 /** Runs `script` with `/bin/sh` through the bootstrap login, as `as`, and answers how it ended. */
-async function onMachine(
-  rig: RigMachine,
-  scratch: string,
-  as: 'root' | 'login',
-  script: string,
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  const target = rigTarget(rig);
-  const build = await builds.build(target);
-  const connection = await sshConnect(rigHost(scratch))(machineOf(rig), loginOf(rig), {
-    build: (asked) => (asked === target ? build : undefined),
-    folder: join(scratch, `probe-${String(Date.now())}`),
-    knownHostsFile: join(scratch, 'probe_known_hosts'),
-    version: Package.version,
-  });
-  try {
-    const executor: Executor = await connection.executor(as);
-    const ran = await executor.run('/bin/sh', ['-c', script]);
-    if (ran === undefined) {
-      throw new Error('/bin/sh is not on the machine.');
-    }
-    return { code: ran.code, stderr: ran.stderr, stdout: ran.stdout };
-  } finally {
-    await connection.close();
-  }
+async function onMachine(rig: RigMachine, scratch: string, as: 'root' | 'login', script: string) {
+  return onRigMachine(rig, { builds, folder: scratch }, as, script);
 }
 
 /** A sudoers file that lets the managed account run one command without a password. */
 const passwordlessRule = '/etc/sudoers.d/zz-handspike-test';
-
-/** Removes what adoption made on the machine, so the rig can be adopted again. */
-function cleanupScript(rig: RigMachine): string {
-  const user = rig.user;
-  const common = `rm -f ${passwordlessRule}
-rm -f /home/${user}/.local/bin/handspike-agent /Users/${user}/.local/bin/handspike-agent
-rm -rf /home/${user}/.local/state/handspike-agent /Users/${user}/.local/state/handspike-agent
-rm -rf /home/${user}/.local/state/handspike /Users/${user}/.local/state/handspike`;
-  return rig.kind === 'linux'
-    ? `set +e
-uid=$(id -u ${user})
-sudo -u ${user} XDG_RUNTIME_DIR=/run/user/$uid systemctl --user disable --now dev.handspike.agent.service
-rm -f /home/${user}/.config/systemd/user/dev.handspike.agent.service
-loginctl disable-linger ${user}
-rm -f /etc/sudoers.d/${hubAccountName}
-loginctl terminate-user ${hubAccountName}
-pkill -KILL -u ${hubAccountName}
-sleep 1
-userdel -r -f ${hubAccountName}
-${common}
-true`
-    : `set +e
-launchctl bootout system/dev.handspike.agent
-rm -f /Library/LaunchDaemons/dev.handspike.agent.plist
-rm -f /private/etc/sudoers.d/${hubAccountName}
-dseditgroup -o edit -d ${hubAccountName} -t user com.apple.access_ssh
-pkill -u ${hubAccountName}
-dscl . -delete /Users/${hubAccountName}
-rm -rf /Users/${hubAccountName}
-${common}
-true`;
-}
 
 describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s', (_kind, rig) => {
   if (rig === undefined) {
@@ -171,11 +112,16 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
   // The file's own scratch folder, which outlives each test: the Hub, its key, and its pins.
   mkdirSync(scratchRoot, { recursive: true });
   const scratch = mkdtempSync(join(scratchRoot, `adopt-rig-${rig.kind}-`));
-  const hub = startHub(scratch, gatewayOf(rig.address));
+  const hub = startHub(scratch, rigGateway(rig));
   afterAll(async () => {
     try {
       try {
-        await onMachine(rig, scratch, 'root', cleanupScript(rig));
+        await onMachine(
+          rig,
+          scratch,
+          'root',
+          `${rigCleanupScript(rig)}\nrm -f ${passwordlessRule}`,
+        );
       } finally {
         await hub.stop();
       }
@@ -201,7 +147,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     } finally {
       database.close();
     }
-    const account = await onMachine(rig, scratch, 'root', `id ${hubAccountName}`);
+    const account = await onMachine(rig, scratch, 'root', `id ${hubAccount}`);
     expect(account.code).not.toBe(0);
   });
 
@@ -219,7 +165,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
   });
 
   test("the managed account cannot write the Hub account's authorized_keys, and its sudo asks for a password", async () => {
-    const home = rig.kind === 'linux' ? `/home/${hubAccountName}` : `/Users/${hubAccountName}`;
+    const home = rig.kind === 'linux' ? `/home/${hubAccount}` : `/Users/${hubAccount}`;
     const write = await onMachine(
       rig,
       scratch,
