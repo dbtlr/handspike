@@ -138,8 +138,8 @@ const corruptionCodes: ReadonlyMap<number, string> = new Map([
   [26, 'SQLITE_NOTADB'],
 ]);
 
-// The name of the primary corruption code of a SQLite error, or `undefined` when it is not one.
-function primaryCorruptionCode(error: unknown): string | undefined {
+/** The name of the primary corruption code of a SQLite error, or `undefined` when it is not one. */
+export function primaryCorruptionCode(error: unknown): string | undefined {
   if (!(error instanceof SQLiteError) || typeof error.errno !== 'number') {
     return undefined;
   }
@@ -158,10 +158,13 @@ export type OpenLocalLogOptions = {
 /** How long, in milliseconds, a statement waits for another connection's lock. */
 const busyTimeout = 5000;
 
-// Opens an existing database file without creating it, its syncs set as the module comment says
-// before anything can checkpoint. The write-ahead log is not kept once the last connection closes,
-// which macOS's SQLite does by default, so a closed log is one file.
-function connect(path: string): Database {
+/**
+ * Opens an existing database file without creating it, its syncs set as the module comment says
+ * before anything can checkpoint. The write-ahead log is not kept once the last connection closes,
+ * which macOS's SQLite does by default, so a closed database is one file. The kept desired state
+ * (`./kept.ts`) opens its database through it too.
+ */
+export function connect(path: string): Database {
   const database = new Database(path, { create: false, readwrite: true, strict: true });
   try {
     database.fileControl(sqliteConstants.SQLITE_FCNTL_PERSIST_WAL, 0);
@@ -290,9 +293,11 @@ function readMarker(paths: AgentStatePaths): string | undefined {
 /** The file corruption found after open leaves in `log/`, holding the error's code. */
 const corruptMarker = 'corrupt';
 
-// Closes SQLite's files beside the log to other accounts, as the Hub's `openDatabase` does, since
-// SQLite reuses one a crash left as it is.
-function closeSidecars(path: string): void {
+/**
+ * Closes SQLite's files beside the database at `path` to other accounts, as the Hub's
+ * `openDatabase` does, since SQLite reuses one a crash left as it is.
+ */
+export function closeSidecars(path: string): void {
   for (const suffix of ['-wal', '-shm', '-journal']) {
     try {
       chmodSync(`${path}${suffix}`, 0o600);

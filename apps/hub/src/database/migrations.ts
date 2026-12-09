@@ -443,6 +443,39 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX run_in_recorded_order ON run (node, recorded);
     `,
   },
+  {
+    name: "A Node's latest drift",
+    number: 9,
+    // The drift snapshot of ADR-0032 and ADR-0043: `node_drift` holds each Node's latest, one row
+    // per Node, replaced by each report that carries one. `heard_at` is when the Hub received the
+    // snapshot, which is authoritative; `checked_at` is when the Agent re-checked, by its own
+    // clock; `omitted` is how many more things did not hold than the rows name.
+    //
+    // `node_drift_thing` holds one row per thing in the snapshot: the thing, the formula and
+    // version that reached it, its outcome, a short redacted detail, `since`, the Agent's account
+    // of when it first saw that outcome, and `heard_at`, the Hub's time of first hearing the thing
+    // with that outcome, which a later snapshot keeps while the outcome stays the same.
+    sql: `
+      CREATE TABLE node_drift (
+        node TEXT PRIMARY KEY,
+        ${instant('heard_at')},
+        ${instant('checked_at')},
+        omitted INTEGER NOT NULL CHECK (omitted >= 0)
+      ) STRICT;
+
+      CREATE TABLE node_drift_thing (
+        node TEXT NOT NULL REFERENCES node_drift (node),
+        thing TEXT NOT NULL CHECK (length(thing) >= 1),
+        formula TEXT NOT NULL CHECK (length(formula) >= 1),
+        formula_version INTEGER NOT NULL CHECK (formula_version >= 1),
+        outcome TEXT NOT NULL CHECK (outcome IN ('drifted', 'unrecognized', 'unchecked')),
+        detail TEXT NOT NULL,
+        ${instant('since')},
+        ${instant('heard_at')},
+        PRIMARY KEY (node, thing)
+      ) STRICT, WITHOUT ROWID;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

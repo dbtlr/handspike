@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { redacted, redactString, redactText, redactValue, secretForms } from '../capture/redact.js';
 import { createBackup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
+import { keep } from './drift.js';
+import type { Kept } from './drift.js';
 import type { Formula, FormulaContext, Operation, OperationResult } from './formula.js';
 
 export type RunContext = {
@@ -26,9 +28,11 @@ export type RunContext = {
    * Called with each operation's result and its index in the list given as soon as it is decided,
    * once per operation, in the order the run decided them, so a status reaches whoever watches
    * before the run ends. The index names the operation where its redacted id cannot. A throw ends
-   * the whole run with that error: the caller can no longer record what happens.
+   * the whole run with that error: the caller can no longer record what happens. `kept` is what
+   * the operation leaves for its thing's desired state (ADR-0032): what `keep` gives for a
+   * completed operation, and `none` for one that failed or was skipped.
    */
-  ended?(result: OperationResult, index: number): void | Promise<void>;
+  ended?(result: OperationResult, index: number, kept: Kept): void | Promise<void>;
 };
 
 /**
@@ -66,6 +70,10 @@ export type RunContext = {
  *   so its failure is its own.
  * - Reporting: `starting` is called as an operation starts, and `ended` with its result once it is
  *   decided. An operation that fails or is skipped before it starts gets `ended` only.
+ * - Keeping (ADR-0032): `ended` is handed what a completed operation keeps, `keep` of its parsed
+ *   inputs and what the probe that decided it found: the first probe when its check already held,
+ *   and the verify probe after apply, alone or in an `applyMany`. A failed or skipped operation
+ *   keeps nothing.
  *
  * Operations held for another executor, and runs queued behind each other, belong to the
  * caller: the Agent's service works one run at a time (ADR-0044).
@@ -105,15 +113,21 @@ export async function runOperations(
   // Results decided and not yet handed to `ended`, in the order they were decided. They are handed
   // over outside every `try`, so a throw from `ended` leaves the run rather than failing one
   // operation.
-  const decided: { result: OperationResult; index: number }[] = [];
+  const decided: { result: OperationResult; index: number; kept: Kept }[] = [];
   const report = async (): Promise<void> => {
     for (let next = decided.shift(); next !== undefined; next = decided.shift()) {
-      await ctx.ended?.(next.result, next.index);
+      await ctx.ended?.(next.result, next.index, next.kept);
     }
   };
   // The id of the attended operation or barrier whose failure stopped the run, once one has.
   let stoppedBy: string | undefined;
-  const resolve = (index: number, prepared: Prepared, status: Status, detail: string): void => {
+  const resolve = (
+    index: number,
+    prepared: Prepared,
+    status: Status,
+    detail: string,
+    kept: Kept = { kind: 'none' },
+  ): void => {
     const result = {
       id: prepared.id,
       operation: prepared.description,
@@ -121,7 +135,7 @@ export async function runOperations(
       detail: prepared.scrub(detail),
     };
     results.set(index, result);
-    decided.push({ index, result });
+    decided.push({ index, result, kept });
     if (status === 'failed' && stops(ops[index]!) && stoppedBy === undefined) {
       stoppedBy = prepared.id;
     }
@@ -182,7 +196,13 @@ export async function runOperations(
           continue;
         }
         if (f.check(inputs, probed.found, ctx.executor.home)) {
-          resolve(index, prepared, 'completed', 'already holds');
+          resolve(
+            index,
+            prepared,
+            'completed',
+            'already holds',
+            keep(f, inputs, probed.found, ctx.executor.home),
+          );
           continue;
         }
         if (f.applyMany === undefined) {
@@ -197,8 +217,7 @@ export async function runOperations(
             continue;
           }
           try {
-            const [status, detail] = await verify(formulaCtx, prepared, applied.detail);
-            resolve(index, prepared, status, detail);
+            resolve(index, prepared, ...(await verify(formulaCtx, prepared, applied.detail)));
           } catch (error) {
             resolve(index, prepared, 'failed', `${messageOf(error)}; ${applied.detail}`);
           }
@@ -227,8 +246,7 @@ export async function runOperations(
       }
       for (const { index, prepared } of toApply) {
         try {
-          const [status, detail] = await verify(formulaCtx, prepared, shared);
-          resolve(index, prepared, status, detail);
+          resolve(index, prepared, ...(await verify(formulaCtx, prepared, shared)));
         } catch (error) {
           resolve(index, prepared, 'failed', `${messageOf(error)}; ${shared}`);
         }
@@ -397,19 +415,22 @@ function unknownShape(
   return `${formula.name} does not know this shape: ${probed.reason}; found ${findings}`;
 }
 
-/** Probes and checks again after apply. */
+/**
+ * Probes and checks again after apply. A verify that completes the operation keeps what its probe
+ * found (`keep`).
+ */
 async function verify(
   ctx: FormulaContext,
   prepared: Prepared,
   applied: string,
-): Promise<[Status, string]> {
+): Promise<[Status, string, Kept?]> {
   const { formula: f, inputs } = prepared as Required<Prepared>;
   const probed = await f.probe(ctx, inputs);
   if (!probed.known) {
     return ['failed', `after apply, ${unknownShape(prepared, f, probed)}; ${applied}`];
   }
   return f.check(inputs, probed.found, ctx.executor.home)
-    ? ['completed', applied]
+    ? ['completed', applied, keep(f, inputs, probed.found, ctx.executor.home)]
     : ['failed', `the check still fails after apply; ${applied}`];
 }
 

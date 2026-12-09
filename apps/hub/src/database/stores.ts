@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
+import type { DriftOutcome } from '@handspike/api/drift.js';
 import { attemptIdentitySchema, instanceIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
@@ -235,6 +236,77 @@ export function lastReports(database: Database): LastReports {
             ? { agent }
             : { agent, cli: semanticVersionSchema.parse(row.cli_version) },
       };
+    },
+  };
+}
+
+/** One thing of a Node's drift as the Hub holds it: the Agent's account and the Hub's time. */
+export type HeldDriftThing = {
+  readonly thing: string;
+  readonly formula: string;
+  readonly formulaVersion: number;
+  readonly outcome: DriftOutcome;
+  readonly detail: string;
+  /** When the Agent first saw the thing with this outcome, by its own clock. */
+  readonly since: string;
+  /** When the Hub first heard the thing with this outcome. */
+  readonly heardAt: string;
+};
+
+/** A Node's latest drift snapshot (ADR-0043). */
+export type HeldDrift = {
+  /** When the Hub received the snapshot. */
+  readonly heardAt: string;
+  /** When the Agent re-checked, by its own clock. */
+  readonly checkedAt: string;
+  readonly omitted: number;
+  /** The things that do not hold, ordered by `thing`. */
+  readonly things: readonly HeldDriftThing[];
+};
+
+export type DriftStore = {
+  /** The Node's latest drift snapshot, or `undefined` for a Node whose Agent never re-checked. */
+  get: (node: NodeIdentity) => HeldDrift | undefined;
+};
+
+type DriftRow = { heard_at: string; checked_at: string; omitted: number };
+type DriftThingRow = {
+  thing: string;
+  formula: string;
+  formula_version: number;
+  outcome: DriftOutcome;
+  detail: string;
+  since: string;
+  heard_at: string;
+};
+
+export function driftStore(database: Database): DriftStore {
+  const find = database.query<DriftRow, [string]>(
+    'SELECT heard_at, checked_at, omitted FROM node_drift WHERE node = ?',
+  );
+  const things = database.query<DriftThingRow, [string]>(
+    `SELECT thing, formula, formula_version, outcome, detail, since, heard_at
+     FROM node_drift_thing WHERE node = ? ORDER BY thing`,
+  );
+  return {
+    get: (node) => {
+      const row = find.get(node);
+      return row === null
+        ? undefined
+        : {
+            checkedAt: row.checked_at,
+            heardAt: row.heard_at,
+            omitted: row.omitted,
+            things: things.all(node).map((each) => ({
+              detail: each.detail,
+              formula: each.formula,
+              formulaVersion: each.formula_version,
+              heardAt: each.heard_at,
+              outcome: each.outcome,
+              since: each.since,
+              thing: each.thing,
+            })),
+          };
     },
   };
 }

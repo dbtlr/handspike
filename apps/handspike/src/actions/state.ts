@@ -9,6 +9,25 @@ import type { stateCommand } from '../commands/state.js';
 /** What `state` writes to stdout: the Hub's summary of the Node, or the run `--run` names. */
 export type StateResult = StateAnswer | RunRecord;
 
+const plural = (count: number): string => `${String(count)} ${count === 1 ? 'thing' : 'things'}`;
+
+/** What the Hub holds of the Node's drift (ADR-0043) as lines for a person. */
+function describeDrift(drift: StateAnswer['drift']): string[] {
+  if (drift === undefined) {
+    return ['Drift has not been checked yet.'];
+  }
+  if (drift.things.length === 0 && drift.omitted === 0) {
+    return [`Everything the Agent keeps still holds, as of ${drift.checkedAt}.`];
+  }
+  return [
+    `Drift (${plural(drift.things.length + drift.omitted)}):`,
+    ...drift.things.map(
+      ({ detail, heardAt, outcome, thing }) => `  ${thing} ${outcome}, heard ${heardAt}: ${detail}`,
+    ),
+    ...(drift.omitted === 0 ? [] : [`  and ${String(drift.omitted)} more`]),
+  ];
+}
+
 /** The summary as lines for a person. */
 export function describeState(state: StateAnswer): string[] {
   const { lastReport, node } = state;
@@ -28,6 +47,7 @@ export function describeState(state: StateAnswer): string[] {
   });
   lines.push(`Latest captures: ${captures.join('; ')}.`);
   lines.push(state.behind === null ? `${node} is not behind.` : describeBehind(state.behind));
+  lines.push(...describeDrift(state.drift));
   if (state.runs.length > 0) {
     lines.push(
       `Latest runs (${String(state.runs.length)}):`,

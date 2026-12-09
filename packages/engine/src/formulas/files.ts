@@ -2,9 +2,9 @@ import { z } from 'zod';
 
 import { sha256 } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
-import type { FileInfo } from '../executor/executor.js';
+import type { FileInfo, Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
-import type { Formula } from '../formula/formula.js';
+import type { Drift, Formula, Probed } from '../formula/formula.js';
 
 const fileInputs = z.strictObject({
   /** Home-relative: `~/.zshrc`. */
@@ -22,6 +22,40 @@ export type FileInputs = z.infer<typeof fileInputs>;
 
 /** What is at the path: nothing, or a file with its hash and permission bits. */
 export type FileFound = { exists: false } | { exists: true; sha256: string; mode: number };
+
+/** The recorded form of a file (ADR-0032): its hash, never its content, and the bits declared. */
+const fileRecorded = z.strictObject({
+  path: z.string().startsWith('~/'),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  mode: z.number().int().min(0).max(0o777).optional(),
+});
+
+/**
+ * What is at a path, for a drift probe: nothing, or a file with its hash and its mode as `stat`
+ * gives it. A link, a folder, or anything else there is a shape no recorded file has. `shown`
+ * names the path.
+ */
+export async function fileState(
+  executor: Executor,
+  path: string,
+  shown: string,
+): Promise<Probed<FileFound>> {
+  const info = await executor.stat(path);
+  if (info === null) {
+    return { known: true, found: { exists: false } };
+  }
+  if (info.type !== 'file') {
+    return {
+      known: false,
+      reason: `a ${info.type} is at ${shown}, not a file`,
+      findings: { path: shown, type: info.type, linkTarget: info.linkTarget },
+    };
+  }
+  const bytes = await executor.readFile(path);
+  return bytes === null
+    ? { known: true, found: { exists: false } }
+    : { known: true, found: { exists: true, sha256: sha256(bytes), mode: info.mode } };
+}
 
 /**
  * One file handspike owns in the home folder, with its whole content (ADR-0024). A file that is
@@ -70,6 +104,21 @@ export const filesFile: Formula<FileInputs, FileFound> = {
     found.exists &&
     found.sha256 === sha256(inputs.content) &&
     (inputs.mode === undefined || found.mode === inputs.mode),
+  // The file's hash and declared bits: what the plan saw, the content, and its syntax are not kept.
+  drift: {
+    recorded: fileRecorded,
+    record: (inputs) => ({
+      path: inputs.path,
+      sha256: sha256(inputs.content),
+      ...(inputs.mode === undefined ? {} : { mode: inputs.mode }),
+    }),
+    probe: (ctx, recorded) =>
+      fileState(ctx.executor, resolvePath(ctx.executor, recorded.path), recorded.path),
+    holds: (recorded, found) =>
+      found.exists &&
+      found.sha256 === recorded.sha256 &&
+      (recorded.mode === undefined || (found.mode & 0o777) === recorded.mode),
+  } satisfies Drift<FileInputs, FileFound, z.infer<typeof fileRecorded>>,
   async apply(ctx, inputs, found) {
     if (inputs.syntax !== undefined) {
       const checked = await ctx.executor.run(inputs.syntax, ['-n'], { input: inputs.content });

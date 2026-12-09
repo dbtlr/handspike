@@ -5,9 +5,11 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { parse, stringify } from 'smol-toml';
 import { expect, test } from 'vite-plus/test';
 
+import { redacted } from '../capture/redact.js';
 import type { Executor, RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { ScriptedProgram } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { describeOperation, runOperations } from '../formula/run.js';
@@ -661,4 +663,49 @@ test('a declaration in full matches a live ~/ value, and the other way round', (
   expect(holds({ command: '/home/user/bin/db' }, { command: '~/bin/db' })).toBe(true);
   expect(holds({ command: '~/bin/db' }, { command: '/home/user/bin/db', args: [] })).toBe(true);
   expect(holds({ command: '~/bin/db' }, { command: '/home/other/bin/db' })).toBe(false);
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('harness.entry keeps the declaration with secrets as fingerprints and no CLI arguments, and re-checks the live entry', async () => {
+  const dir = home();
+  const claude = adapters.find((a) => a.name === 'claude')!;
+  const declared = { command: 'srv', env: { API_TOKEN: 'example-secret-value' } };
+  const inputs = entryInputsFor(claude, 'mcpServers', 'srv', declared) as EntryInputs;
+  const recorded = recordOf(harnessEntry, inputs, { present: true, value: {} });
+  expect(recorded).toEqual({
+    harness: 'claude',
+    section: 'mcpServers',
+    key: 'srv',
+    declared: { command: 'srv', env: { API_TOKEN: redacted('example-secret-value') } },
+  });
+  const entry = (token: string) => ({
+    mcpServers: { srv: { type: 'stdio', command: 'srv', env: { API_TOKEN: token } } },
+  });
+  write(dir, '.claude.json', entry('example-secret-value'));
+  const executor = scriptedExecutor(dir);
+  expect((await recheckOf(harnessEntry, executor, recorded)).outcome).toBe('holds');
+  write(dir, '.claude.json', entry('example-other-value'));
+  const drifted = await recheckOf(harnessEntry, executor, recorded);
+  expect(drifted.outcome).toBe('drifted');
+  expect(drifted.detail).not.toContain('example-other-value');
+  write(dir, '.claude.json', { mcpServers: {} });
+  expect((await recheckOf(harnessEntry, executor, recorded)).outcome).toBe('drifted');
+  expect(executor.calls).toEqual([]);
+});
+
+test('harness.entry: a secret-named value written as a home path in full holds on re-check (ADR-0039)', async () => {
+  const dir = home();
+  const claude = adapters.find((a) => a.name === 'claude')!;
+  const path = `${dir}/.config/gcloud/creds.json`;
+  const declared = { command: 'srv', env: { GOOGLE_APPLICATION_CREDENTIALS: path } };
+  const inputs = entryInputsFor(claude, 'mcpServers', 'srv', declared) as EntryInputs;
+  write(dir, '.claude.json', {
+    mcpServers: {
+      srv: { type: 'stdio', command: 'srv', env: { GOOGLE_APPLICATION_CREDENTIALS: path } },
+    },
+  });
+  const executor = scriptedExecutor(dir);
+  const recorded = recordOf(harnessEntry, inputs, { present: true, value: {} }, dir);
+  expect((await recheckOf(harnessEntry, executor, recorded)).outcome).toBe('holds');
 });

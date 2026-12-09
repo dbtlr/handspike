@@ -2,10 +2,14 @@ import type { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { hubClient } from '@handspike/api/hub-client.js';
+import type { HubClient } from '@handspike/api/hub-client.js';
 import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { RunIdentity } from '@handspike/api/identity.js';
+import type { Report } from '@handspike/api/report.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
+import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
@@ -16,6 +20,7 @@ import { runStore } from '@handspike/hub/src/database/runs.js';
 import type { RunRecord } from '@handspike/hub/src/database/runs.js';
 import { captureScopeSource } from '@handspike/hub/src/fleet-capture-scope.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
+import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
 import type { RunPusher } from '@handspike/hub/src/runs/push.js';
 import { processHandle } from '@loomcli/core';
@@ -23,11 +28,19 @@ import type { Host } from '@loomcli/core';
 
 import { agentApp } from '../http/app.js';
 import { captureNode } from '../report/capture.js';
-import { captureGraceMs, defaultCaptureBoundMs, startCheckIns } from '../report/check-in.js';
+import {
+  captureGraceMs,
+  defaultCaptureBoundMs,
+  defaultDriftBoundMs,
+  startCheckIns,
+} from '../report/check-in.js';
 import type { CheckInLoop, Timers } from '../report/check-in.js';
+import { driftPass } from '../report/drift.js';
 import { sendReport } from '../report/hub-client.js';
 import { holdCaptureScope } from '../state/capture-scope.js';
 import { prepareStateFolder } from '../state/folder.js';
+import { openKeptStore } from '../state/kept.js';
+import type { KeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { settleRunsAtStart } from './at-start.js';
@@ -45,13 +58,16 @@ export const intervalSeconds = 900;
 export const platform = 'linux';
 
 // Timers the test fires by hand. A check-in waits the interval exactly (`random` is 0.5); a
-// capture's bound and grace are never fired; every other timer is a retry after no answer.
+// capture's bound and grace are never fired; a drift pass's bound is fired as `drift-bound`, and
+// is the only bound set while a pass runs, since the capture before it has ended; every other
+// timer is a retry after no answer.
+type HandTimer = 'check-in' | 'retry' | 'drift-bound';
 export type HandTimers = Timers & {
-  readonly fire: (kind: 'check-in' | 'retry') => void;
-  readonly has: (kind: 'check-in' | 'retry') => boolean;
+  readonly fire: (kind: HandTimer) => void;
+  readonly has: (kind: HandTimer) => boolean;
 };
 
-function timerKind(ms: number): 'check-in' | 'retry' | 'capture' {
+function timerKind(ms: number): HandTimer | 'capture' {
   if (ms === intervalSeconds * 1000) {
     return 'check-in';
   }
@@ -60,8 +76,10 @@ function timerKind(ms: number): 'check-in' | 'retry' | 'capture' {
 
 export function handTimers(): HandTimers {
   const pending = new Set<{ readonly ms: number; readonly run: () => void }>();
-  const find = (kind: 'check-in' | 'retry') =>
-    [...pending].find(({ ms }) => timerKind(ms) === kind);
+  const find = (kind: HandTimer) =>
+    [...pending].find(({ ms }) =>
+      kind === 'drift-bound' ? ms === defaultDriftBoundMs : timerKind(ms) === kind,
+    );
   return {
     fire: (kind) => {
       const due = find(kind);
@@ -128,6 +146,8 @@ export type LiveHub = {
   /** The folder of the Hub's push locks. */
   readonly pushLocks: string;
   readonly push: (operations: readonly RunOperation[]) => Promise<RunIdentity>;
+  /** The CLI's requests to the Hub (ADR-0046), sent over HTTP with the Node's CLI credential. */
+  readonly cli: () => HubClient;
   readonly record: (run: RunIdentity) => RunRecord;
   /** The Hub's time, an instant in `toISOString` form. */
   readonly now: () => string;
@@ -144,6 +164,10 @@ export type LiveAgent = {
   readonly queue: RunQueue;
   readonly timers: HandTimers;
   readonly home: string;
+  /** Every report the Agent sent to the Hub, in the order sent. */
+  readonly sent: readonly Report[];
+  /** The desired state the Agent keeps for drift, when the round trip keeps it. */
+  readonly kept: KeptStore | undefined;
   readonly stop: () => Promise<void>;
 };
 
@@ -166,11 +190,17 @@ export type RoundTripOptions = {
    * real providers, within that scope, and reports its home folder.
    */
   readonly fleet?: string;
+  /**
+   * With it the Agent keeps each operation's desired state in its real kept store, and each
+   * check-in made while it holds no run re-checks it and reports drift (ADR-0032, ADR-0043), as
+   * `serve` does. Without it the Agent keeps nothing and reports no drift.
+   */
+  readonly drift?: boolean;
 };
 
 export async function startRoundTrip(
   scratch: string,
-  { fleet }: RoundTripOptions = {},
+  { drift, fleet }: RoundTripOptions = {},
 ): Promise<RoundTrip> {
   // The Agent's server is first made before the pairing, so the Hub can pair the Node at its real
   // origin; its app is set once it exists.
@@ -217,6 +247,14 @@ export async function startRoundTrip(
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => undefined,
       recordReport: reportRecorder(database, hubNow),
+      requests: requestHandlers({
+        checkout: fleet,
+        database,
+        now: hubNow,
+        pushLocks,
+        pusher,
+        warn: () => {},
+      }),
       ...(source === undefined ? {} : { captureScopeFor: source }),
       ...(finisher === undefined
         ? {}
@@ -234,6 +272,7 @@ export async function startRoundTrip(
       advanceClock: (ms) => {
         hubSkewMs += ms;
       },
+      cli: () => hubClient({ credential: issued.cliCredential, origin: hub.origin, version }),
       database,
       now: hubNow,
       origin: '',
@@ -275,12 +314,22 @@ export async function startRoundTrip(
       const timers = handTimers();
       const controller = new AbortController();
       let captures = 0;
+      const sent: Report[] = [];
       const log = openLocalLog({ now: now(), paths, platform });
       let openLog = (): LocalLog => log;
+      let kept: KeptStore | undefined;
       try {
         const endAtStart = settleRunsAtStart(log, now());
         const scope = holdCaptureScope({ path: paths.captureScope, platform, warn: () => {} });
         const host = scratchHost(home);
+        const executor = localExecutor(host, new AbortController().signal);
+        kept =
+          drift === true
+            ? openKeptStore({ now: now(), paths, platform, warn: () => {} })
+            : undefined;
+        const store = kept;
+        // Set once the queue exists: the loop asks it how many runs it holds.
+        const started: { queue?: RunQueue } = {};
         const loop = startCheckIns({
           adoptCaptureScope: scope.adopt,
           capture:
@@ -300,6 +349,25 @@ export async function startRoundTrip(
               : async (signal) => captureNode({ host, name: node, scope: scope.current(), signal }),
           clock: () => new Date(),
           completedAttempts: () => [],
+          ...(store === undefined
+            ? {}
+            : {
+                drift: {
+                  pass: async (stop: AbortSignal) =>
+                    driftPass(
+                      {
+                        clock: () => new Date(),
+                        // As `serve` does: a pass abandoned at its bound stops its program.
+                        executor: localExecutor(host, stop),
+                        formulas: builtInFormulas,
+                        recheck,
+                        store,
+                      },
+                      stop,
+                    ),
+                  runsHeld: () => started.queue?.held() ?? 0,
+                },
+              }),
           facts: {
             formulas: [...builtInFormulas.values()].map(({ name, version: at }) => ({
               name,
@@ -313,15 +381,17 @@ export async function startRoundTrip(
           log,
           moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
           random: () => 0.5,
-          send: async (report, signal) =>
-            sendReport({
+          send: async (report, signal) => {
+            sent.push(report);
+            return sendReport({
               credential: issued.agentCredential,
               fetch: async (url, init) => fetch(url, init),
               hubOrigin: hub.origin,
               report,
               signal,
               version,
-            }),
+            });
+          },
           signal: controller.signal,
           timers,
           warn: () => {},
@@ -331,12 +401,15 @@ export async function startRoundTrip(
           backupDir: () => join(scratch, 'backups'),
           clock: () => new Date(),
           endAtStart,
-          executor: localExecutor(host, new AbortController().signal),
+          executor,
           formulas: builtInFormulas,
+          // Without `drift`, the round trips prove the protocol and keep nothing.
+          kept: store ?? { apply: () => {} },
           loop,
           signal: controller.signal,
           warn: () => {},
         });
+        started.queue = queue;
         serving.app = agentApp({
           instance: newInstanceIdentity(),
           pairing: {
@@ -351,13 +424,16 @@ export async function startRoundTrip(
         });
         const live: LiveAgent = {
           home,
+          kept: store,
           loop,
           queue,
+          sent,
           stop: async () => {
             controller.abort();
             await queue.idle();
             await loop.idle();
             openLog().close();
+            store?.close();
           },
           timers,
         };
@@ -368,6 +444,7 @@ export async function startRoundTrip(
         // The Agent never started, so nothing else closes the log: `live.stop` is not handed out.
         controller.abort();
         openLog().close();
+        kept?.close();
         throw error;
       }
     };

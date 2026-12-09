@@ -26,7 +26,7 @@ test('each migration number equals its position', () => {
 });
 
 test('a fresh database migrates to the latest version', () => {
-  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
@@ -40,6 +40,8 @@ test('a fresh database migrates to the latest version', () => {
     { name: 'hub_run_operation' },
     { name: 'node' },
     { name: 'node_behind' },
+    { name: 'node_drift' },
+    { name: 'node_drift_thing' },
     { name: 'node_log' },
     { name: 'node_report' },
     { name: 'node_state' },
@@ -71,7 +73,7 @@ function databaseWithRowsAtMigration2(): void {
 
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
-  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6, 7, 8]);
+  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6, 7, 8, 9]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
   ).toEqual([
@@ -116,7 +118,7 @@ test('migration 4 keeps every paired Node, with no Agent address', () => {
   database.run(`INSERT INTO node (identity, paired_at, revoked_at) VALUES ('node-a', ?, NULL)`, [
     t(0),
   ]);
-  expect(migrate(database, migrations)).toEqual([4, 5, 6, 7, 8]);
+  expect(migrate(database, migrations)).toEqual([4, 5, 6, 7, 8, 9]);
   expect(database.query('SELECT identity, agent_origin FROM node').all()).toEqual([
     { agent_origin: null, identity: 'node-a' },
   ]);
@@ -144,7 +146,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
     `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
-  expect(migrate(database, migrations)).toEqual([6, 7, 8]);
+  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
   ]);
@@ -172,4 +174,18 @@ test("after migration 8, a Node's latest runs are read newest first from an inde
     .all('node-a', 10)
     .map((row) => row.detail);
   expect(plan).toEqual(['SEARCH run USING INDEX run_in_recorded_order (node=?)']);
+});
+
+test('after migration 9, a drifted thing refuses an outcome the Agent does not report', () => {
+  migrate(database, migrations);
+  database.run(
+    "INSERT INTO node_drift (node, heard_at, checked_at, omitted) VALUES ('node-a', '2026-12-08T12:00:00.000Z', '2026-12-08T11:59:00.000Z', 0)",
+  );
+  const insert = (outcome: string) =>
+    database.run(
+      `INSERT INTO node_drift_thing (node, thing, formula, formula_version, outcome, detail, since, heard_at)
+       VALUES ('node-a', 'files.file:a', 'files.file', 2, '${outcome}', 'differs', '2026-12-08T11:00:00.000Z', '2026-12-08T12:00:00.000Z')`,
+    );
+  expect(() => insert('gone')).toThrow('CHECK');
+  expect(() => insert('drifted')).not.toThrow();
 });

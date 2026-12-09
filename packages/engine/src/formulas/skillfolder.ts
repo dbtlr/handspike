@@ -6,7 +6,7 @@ import { hashFiles } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { changeablePath, childPath } from '../executor/path.js';
-import type { Formula, FormulaContext } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext } from '../formula/formula.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { everySkillsDir, harnessSkillsDirs } from './skilldirs.js';
 
@@ -39,6 +39,19 @@ const folderInputs = z
   });
 
 export type SkillFolderInputs = z.infer<typeof folderInputs>;
+
+/** The recorded form of a folder that is there (ADR-0032): the hash of its files, never the files. */
+const folderRecorded = z
+  .strictObject({
+    state: z.literal('present'),
+    dir: z.string(),
+    name: skillName,
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .refine((recorded) => rootOf(recorded) !== undefined, {
+    message: 'is not the folder of the named skill in a harness skills folder',
+    path: ['dir'],
+  });
 
 /** What is at the folder. */
 export type SkillFolderFound =
@@ -183,6 +196,28 @@ export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
       : found.kind === 'folder' &&
         found.managed &&
         found.sha256 === hashFiles(wantedFiles(inputs.files)),
+  // A removal retires the folder. The probe reads the folder alone, so it is handed no files.
+  drift: {
+    recorded: folderRecorded,
+    record: (inputs) =>
+      inputs.state === 'absent'
+        ? null
+        : {
+            state: 'present' as const,
+            dir: inputs.dir,
+            name: inputs.name,
+            sha256: hashFiles(wantedFiles(inputs.files)),
+          },
+    probe: (ctx, recorded) =>
+      skillsFolder.probe(ctx, {
+        state: 'present',
+        dir: recorded.dir,
+        name: recorded.name,
+        files: {},
+      }),
+    holds: (recorded, found) =>
+      found.kind === 'folder' && found.managed && found.sha256 === recorded.sha256,
+  } satisfies Drift<SkillFolderInputs, SkillFolderFound, z.infer<typeof folderRecorded>>,
   async apply(ctx, inputs) {
     // The root rejects here, so the staging suffix never names an entry at the top of the filesystem.
     const dir = changeablePath(resolvePath(ctx.executor, inputs.dir));

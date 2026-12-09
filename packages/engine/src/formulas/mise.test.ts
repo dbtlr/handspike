@@ -5,6 +5,7 @@ import { expect, test } from 'vite-plus/test';
 
 import type { RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
@@ -354,4 +355,77 @@ test('mise runs in the home folder', async () => {
   await run(dir, spy, [tool('node', '22')]).results;
   expect(seen.length).toBeGreaterThan(0);
   expect(new Set(seen)).toEqual(new Set([dir]));
+});
+
+// --- drift (ADR-0032) ---------------------------------------------------------------------------
+
+test('mise.tool at `latest` keeps the highest version it reached as its pin; a pinned tool keeps its pin', () => {
+  const found = {
+    installed: [
+      { version: '1.10.0', requested: null },
+      { version: '1.9.2', requested: 'latest' },
+    ],
+    outdated: null,
+  };
+  expect(recordOf(miseTool, { name: 'bun', version: 'latest' }, found)).toEqual({
+    name: 'bun',
+    version: '1.10.0',
+  });
+  expect(recordOf(miseTool, { name: 'node', version: '22' }, found)).toEqual({
+    name: 'node',
+    version: '22',
+  });
+});
+
+test('mise.tool: a version that semver cannot order falls back to the last mise lists', () => {
+  const found = {
+    installed: [
+      { version: 'nightly', requested: null },
+      { version: '1.2.0', requested: null },
+    ],
+    outdated: null,
+  };
+  expect(recordOf(miseTool, { name: 'rust', version: 'latest' }, found)).toEqual({
+    name: 'rust',
+    version: '1.2.0',
+  });
+});
+
+test('mise.tool: a newer release is not drift, and the re-check runs mise offline with no `mise outdated`', async () => {
+  const installed = { bun: [{ version: '1.2.0' }] };
+  const seen: (Record<string, string> | undefined)[] = [];
+  const scripted = mise(installed, { bun: { current: '1.2.0', latest: '1.3.0' } });
+  const executor = scriptedExecutor(home(), {
+    mise: (args, options) => {
+      seen.push(options?.env);
+      return scripted(args);
+    },
+  });
+  const recorded = recordOf(
+    miseTool,
+    { name: 'bun', version: 'latest' },
+    {
+      installed: [{ version: '1.2.0', requested: null }],
+      outdated: null,
+    },
+  );
+  expect((await recheckOf(miseTool, executor, recorded)).outcome).toBe('holds');
+  expect(executor.calls.some((c) => c.includes('outdated'))).toBe(false);
+  expect(seen.every((env) => env?.MISE_OFFLINE === '1' && env.MISE_AUTO_INSTALL === '0')).toBe(
+    true,
+  );
+});
+
+test('mise.tool: the version reached uninstalled by hand has drifted, even with a newer one there', async () => {
+  const installed: Record<string, Installed[]> = { bun: [{ version: '1.3.0' }] };
+  const executor = scriptedExecutor(home(), { mise: mise(installed) });
+  const recorded = recordOf(
+    miseTool,
+    { name: 'bun', version: 'latest' },
+    {
+      installed: [{ version: '1.2.0', requested: null }],
+      outdated: null,
+    },
+  );
+  expect((await recheckOf(miseTool, executor, recorded)).outcome).toBe('drifted');
 });

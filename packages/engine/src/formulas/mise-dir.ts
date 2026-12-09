@@ -4,7 +4,8 @@ import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
-import type { Formula, FormulaContext, Probed } from '../formula/formula.js';
+import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
+import { readOnlyMise } from './mise.js';
 
 const dirInputs = z.strictObject({
   /** The folder, home-relative as `~/…` or absolute. */
@@ -119,6 +120,12 @@ export const miseTrust: Formula<DirInputs, TrustFound> = {
     return { known: true, found: { configured: true, trusted: status === 'trusted' } };
   },
   check: (_inputs, found) => !found.configured || found.trusted,
+  drift: {
+    recorded: dirInputs,
+    record: (inputs) => inputs,
+    probe: (ctx, recorded) => miseTrust.probe(readOnlyMise(ctx), recorded),
+    holds: (recorded, found, home) => miseTrust.check(recorded, found, home),
+  } satisfies Drift<DirInputs, TrustFound, DirInputs>,
   async apply(ctx, inputs) {
     const dir = resolvePath(ctx.executor, inputs.dir);
     const result = await ctx.executor.run('mise', ['trust', '--yes'], { cwd: dir });
@@ -212,6 +219,14 @@ export const miseDirTools: Formula<DirInputs, DirToolsFound> = {
     return { known: true, found: { missing } };
   },
   check: (_inputs, found) => found.missing.length === 0,
+  // Offline, so a tool the folder asks for at `latest` is read as what is installed, and a newer
+  // release is not drift.
+  drift: {
+    recorded: dirInputs,
+    record: (inputs) => inputs,
+    probe: (ctx, recorded) => miseDirTools.probe(readOnlyMise(ctx), recorded),
+    holds: (recorded, found, home) => miseDirTools.check(recorded, found, home),
+  } satisfies Drift<DirInputs, DirToolsFound, DirInputs>,
   async apply(ctx, inputs, found) {
     const dir = resolvePath(ctx.executor, inputs.dir);
     const args = ['install', ...found.missing];

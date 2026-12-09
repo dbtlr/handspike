@@ -30,6 +30,9 @@ import { errorCode, occupied } from './file-system.js';
 //
 // - The state-shift log, in its own folder `log/`, which a version may migrate and which a version
 //   that cannot read it moves aside, whole, into `moved-aside/`.
+// - The desired state the Agent keeps for drift (ADR-0032), in its own folder `kept/`, apart from
+//   the log so that it survives the log moving aside; a version that cannot read it moves it aside,
+//   whole, into `moved-aside/` too, and starts it empty (see `./kept.ts`).
 // - The files every version reads and none moves aside: the credential store `credentials.json`,
 //   which only grows by adding keys, and the update record `update.json`, whose shape is closed and
 //   never changes (see `./update-record.ts`). The statuses the Agent has not yet delivered join
@@ -181,6 +184,10 @@ export type AgentStatePaths = {
   readonly nextLogFolder: string;
   /** Where log folders this version cannot read are moved, one folder per move. */
   readonly movedAside: string;
+  /** The kept desired state's folder: the database and its `-wal`, `-shm`, and `-journal` files. */
+  readonly keptFolder: string;
+  /** The kept desired state's SQLite database, in `keptFolder` (`kept.ts`). */
+  readonly kept: string;
   /** The capture scope the Hub last gave the Agent (`capture-scope.ts`). */
   readonly captureScope: string;
   /** The credential store. */
@@ -199,11 +206,14 @@ export type AgentStatePaths = {
 /** The paths of the files in a state folder. */
 export function agentStatePaths(folder: string): AgentStatePaths {
   const logFolder = join(folder, 'log');
+  const keptFolder = join(folder, 'kept');
   return {
     captureScope: join(folder, 'capture-scope.json'),
     credentials: join(folder, 'credentials.json'),
     folder,
     incoming: join(folder, 'incoming'),
+    kept: join(keptFolder, 'kept.db'),
+    keptFolder,
     lock: join(folder, 'agent.lock'),
     log: join(logFolder, 'agent.db'),
     logFolder,

@@ -55,6 +55,8 @@ test('the database, its log files, its folder, and its backups are readable by t
 
   database.run('PRAGMA user_version = 0');
   for (const table of [
+    'node_drift_thing',
+    'node_drift',
     'hub_run_operation',
     'hub_run',
     'node_behind',

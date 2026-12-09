@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { nodeDriftSchema } from './drift.js';
 import { logIdentitySchema, nodeIdentitySchema, runIdentitySchema } from './identity.js';
 import { entryPositionSchema } from './run.js';
 
@@ -332,6 +333,11 @@ export type RunSummary = WireOf<typeof runSummarySchema>;
  */
 export const stateAnswerSchema = z.object({
   behind: behindRecordSchema.nullable(),
+  /**
+   * The Node's latest drift snapshot (ADR-0032, ADR-0043), or absent when its Agent has never
+   * re-checked. A Hub before drift names none.
+   */
+  drift: nodeDriftSchema.optional(),
   /** The facts of the Node's last report, or null for a Node that has never reported. */
   lastReport: z
     .object({

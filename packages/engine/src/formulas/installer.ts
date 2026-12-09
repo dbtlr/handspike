@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
 import { errorLines } from '../executor/output.js';
-import type { Formula } from '../formula/formula.js';
+import type { Drift, Formula } from '../formula/formula.js';
 import { adapters } from '../harness/index.js';
+import { readOnlyMise } from './mise.js';
 
 /** mise's own installer (mise.jdx.dev): it puts the binary in ~/.local/bin. */
 export const miseInstaller = 'curl -fsSL https://mise.run | sh';
@@ -72,6 +73,14 @@ export const installerTool: Formula<InstallerInputs, InstallerFound> = {
     return { known: true, found: { installed: true } };
   },
   check: (_inputs, found) => found.installed,
+  // Re-checking runs the program as the probe does, with mise offline and never installing, so
+  // `mise --version` fetches no release list (ADR-0032).
+  drift: {
+    recorded: installerInputs,
+    record: (inputs) => inputs,
+    probe: (ctx, recorded) => installerTool.probe(readOnlyMise(ctx), recorded),
+    holds: (recorded, found, home) => installerTool.check(recorded, found, home),
+  } satisfies Drift<InstallerInputs, InstallerFound, InstallerInputs>,
   async apply(ctx, inputs) {
     // The probe knew the tool, so the table has it.
     const { command } = installers.get(inputs.tool)!;

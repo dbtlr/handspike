@@ -238,7 +238,9 @@ export default defineConfig({
         // a log folder to restore it as a snapshot would. The capture test writes a program that
         // hangs into a temporary folder, to stop a real capture. The run round trip makes a home
         // folder for the formulas to write in, and checks which files they wrote; the apply round trip
-        // does the same and puts a folder where a file belongs. Their shared fixture makes the home.
+        // does the same and puts a folder where a file belongs, and the drift round trip changes
+        // what an operation wrote by hand and reads the kept store's files. Their shared fixture
+        // makes the home.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
@@ -249,6 +251,7 @@ export default defineConfig({
           'apps/agent/src/report/capture-scope-round-trip.test.ts',
           'apps/agent/src/runs/run-round-trip.test.ts',
           'apps/agent/src/runs/apply-round-trip.test.ts',
+          'apps/agent/src/runs/drift-round-trip.test.ts',
           'apps/agent/src/runs/round-trip-fixture.ts',
           'apps/agent/src/service.test.ts',
         ],

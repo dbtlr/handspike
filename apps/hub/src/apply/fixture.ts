@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import type { DriftSnapshot } from '@handspike/api/drift.js';
 import { newInstanceIdentity, newLogIdentity } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
@@ -45,6 +46,8 @@ export type NodeReport = {
   readonly home?: string | null;
   readonly platform?: string;
   readonly version?: string;
+  /** The drift snapshot this report carries, as a scheduled check-in does. */
+  readonly drift?: DriftSnapshot;
   /** More entries to carry, already built, such as a run's `ended` entry. */
   readonly extra?: readonly Pick<ReportEntry, 'kind' | 'payload'>[];
 };
@@ -95,6 +98,7 @@ export function nodeReporter(
       const sent: Report = reportSchema.parse({
         after: after === undefined ? undefined : { digest: after.digest, sequence: after.sequence },
         completedAttempts: [],
+        drift: shape.drift,
         entries: fresh,
         formulas: shape.formulas ?? [{ name: 'files.file', version: 2 }],
         instance,
