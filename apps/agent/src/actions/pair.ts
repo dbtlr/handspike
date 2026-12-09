@@ -6,6 +6,7 @@ import type { ActionHandler } from '@loomcli/core';
 import type { pairCommand } from '../commands/pair.js';
 import { writeCliCredentialFile } from '../state/cli-credential.js';
 import { readCredentials, withPairing, writeCredentials } from '../state/credentials.js';
+import { removeFileDurably } from '../state/durable.js';
 import { stateFolderFrom } from '../state/folder.js';
 import { runningAccount, statePlatform, takeStateFolder } from './serve.js';
 
@@ -36,9 +37,13 @@ export class PairingBundleError extends FatalError {
  * 4. Resolves the state folder as `expect-attempt` does, from `--state` or the installed unit, and
  *    checks and locks it as `serve` does, so it fails at once with `StateFolderLockedError` while
  *    the Agent runs.
- * 5. Writes the Agent's credential store: the Node, the Hub's origin, the Agent credential, and the
+ * 5. Drops the capture scope and the check-in interval the Agent keeps, which the old pairing's Hub
+ *    gave (ADR-0043), so the Agent captures with the default scope and runs at its service
+ *    command's interval until the new pairing's Hub names its own. It drops them before it writes
+ *    the pairing, so a pairing stopped part way never keeps them.
+ * 6. Writes the Agent's credential store: the Node, the Hub's origin, the Agent credential, and the
  *    hash of the Hub credential, keeping every other key as it read it.
- * 6. Writes the CLI's credential file, mode 0600: the Node, the Hub's origin, and the CLI credential.
+ * 7. Writes the CLI's credential file, mode 0600: the Node, the Hub's origin, and the CLI credential.
  *
  * The Agent takes the new pairing at its next start. The message names the Node and the Hub's
  * origin, never a credential.
@@ -65,6 +70,9 @@ export const pairAgent: ActionHandler<typeof pairCommand> = async ({
     warn: (message) => out.warn(message),
   });
   try {
+    for (const given of [paths.captureScope, paths.checkInInterval]) {
+      removeFileDurably(given, platform);
+    }
     const store = withPairing(readCredentials(paths.credentials), {
       agentCredential: bundle.agentCredential,
       hubCredentialSha256: bundle.hubCredentialSha256,

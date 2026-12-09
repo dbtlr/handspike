@@ -35,7 +35,9 @@ import { errorCode, occupied } from './file-system.js';
 //   whole, into `moved-aside/` too, and starts it empty (see `./kept.ts`).
 // - The files every version reads and none moves aside: the credential store `credentials.json`,
 //   which only grows by adding keys, and the update record `update.json`, whose shape is closed and
-//   never changes (see `./update-record.ts`). The statuses the Agent has not yet delivered join
+//   never changes (see `./update-record.ts`). The capture scope `capture-scope.json` and the check-in
+//   interval `check-in-interval.json` that the Hub last gave sit beside them, and every pairing
+//   drops both (ADR-0043). The statuses the Agent has not yet delivered join
 //   them when runs are built.
 //
 // Beside them sit the lock file `agent.lock`, held for the life of the process; `incoming/`, where
@@ -190,6 +192,8 @@ export type AgentStatePaths = {
   readonly kept: string;
   /** The capture scope the Hub last gave the Agent (`capture-scope.ts`). */
   readonly captureScope: string;
+  /** The check-in interval the Hub last gave the Agent (`check-in-interval.ts`). */
+  readonly checkInInterval: string;
   /** The credential store. */
   readonly credentials: string;
   /** The update record: the attempt expected, and the attempts completed most recently. */
@@ -209,6 +213,7 @@ export function agentStatePaths(folder: string): AgentStatePaths {
   const keptFolder = join(folder, 'kept');
   return {
     captureScope: join(folder, 'capture-scope.json'),
+    checkInInterval: join(folder, 'check-in-interval.json'),
     credentials: join(folder, 'credentials.json'),
     folder,
     incoming: join(folder, 'incoming'),
@@ -410,12 +415,12 @@ export function lockStateFolder(paths: AgentStatePaths): StateLock {
 }
 
 /**
- * Removes the temporary files a crash may leave beside the credential store, the update record, and the capture scope,
- * `<name>.tmp-<random>`, under the lock and before either file is read. A leftover `log.next/` is not this function's:
+ * Removes the temporary files a crash may leave beside the credential store, the update record, the capture scope,
+ * and the check-in interval, `<name>.tmp-<random>`, under the lock and before any of those files is read. A leftover `log.next/` is not this function's:
  * `openLocalLog` either finishes the swap it belongs to or removes it.
  */
 export function removeLeftovers(paths: AgentStatePaths): void {
-  const prefixes = [paths.credentials, paths.update, paths.captureScope].map(
+  const prefixes = [paths.credentials, paths.update, paths.captureScope, paths.checkInInterval].map(
     (path) => `${basename(path)}${temporarySuffix}`,
   );
   for (const name of readdirSync(paths.folder)) {

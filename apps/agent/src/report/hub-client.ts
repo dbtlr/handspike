@@ -23,6 +23,11 @@ export type ReportOutcome =
       readonly last?: HeldEntry;
       /** The Node's capture scope the Hub named, absent when it named none. */
       readonly captureScope?: CaptureScope;
+      /**
+       * The Node's check-in interval the Hub named: seconds, or `null` when the Node's file sets
+       * none. Absent when the Hub named nothing about it.
+       */
+      readonly checkInInterval?: number | null;
     }
   | { readonly kind: 'conflict' }
   | {
@@ -108,10 +113,11 @@ function readAnswer(status: number, body: unknown, log: string): ReportOutcome {
   if (!('outcome' in parsed.data)) {
     return { kind: 'conflict' };
   }
-  const { captureScope, last } = parsed.data;
+  const { captureScope, checkInInterval, last } = parsed.data;
   return {
     kind: 'recorded',
     ...(last === undefined ? {} : { last }),
     ...(captureScope === undefined ? {} : { captureScope }),
+    ...(checkInInterval === undefined ? {} : { checkInInterval }),
   };
 }

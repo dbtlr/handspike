@@ -12,7 +12,7 @@ import {
   statusPath,
 } from '@handspike/api/paths.js';
 import { maxReportBytes, reportAnswerStatuses } from '@handspike/api/report.js';
-import type { CaptureScope, Report } from '@handspike/api/report.js';
+import type { Report } from '@handspike/api/report.js';
 import { maxRequestBytes } from '@handspike/api/requests.js';
 import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
@@ -23,6 +23,7 @@ import { bodyLimit } from 'hono/body-limit';
 
 import type { HubCaller } from '../database/credentials.js';
 import type { RecordReport } from '../database/reports.js';
+import type { FleetAnswer } from '../fleet-answer.js';
 import type { RequestHandlers } from '../requests/requests.js';
 import { readReport } from './report.js';
 
@@ -41,11 +42,12 @@ export type HubAppSettings = {
   /** Records an Agent's report for its Node and gives the answer (ADR-0043). */
   readonly recordReport: RecordReport;
   /**
-   * The capture scope the Hub names for a Node in its answer to a recorded report, or `undefined`
-   * for none. Absent when the Hub has no checkout of the Fleet configuration. It never throws and
-   * runs outside the transaction that records the report (ADR-0043).
+   * What the Hub names for a Node from the Fleet configuration in its answer to a recorded report:
+   * its capture scope and check-in interval, each when it has one. Absent when the Hub has no
+   * checkout of the Fleet configuration. It never throws and runs outside the transaction that
+   * records the report (ADR-0043).
    */
-  readonly captureScopeFor?: (node: NodeIdentity) => Promise<CaptureScope | undefined>;
+  readonly fleetAnswerFor?: (node: NodeIdentity) => Promise<FleetAnswer>;
   /**
    * Told of each report the Hub recorded, so the Hub can finish an apply for the Node (ADR-0031).
    * It is called only after the answer is returned, so none of its work delays the answer, and is
@@ -88,13 +90,14 @@ const limited = (maxSize: number) =>
  *
  * The report route takes reports from an Agent only; to a CLI caller it does not exist. It reads
  * at most `maxReportBytes` of the body, refusing a larger one 413, and answers a body it cannot
- * take 400 `malformed`, a recorded report 200 with the Node's capture scope when the Hub has one, and a report whose log forked from the Hub's 409.
+ * take 400 `malformed`, a recorded report 200 with the Node's capture scope and check-in interval
+ * when the Hub has them, and a report whose log forked from the Hub's 409.
  */
 export function hubApp({
   authenticate,
   readiness,
   recordReport,
-  captureScopeFor,
+  fleetAnswerFor,
   reportRecorded,
   requests,
   version,
@@ -137,7 +140,7 @@ export function hubApp({
       return context.json(answer, reportAnswerStatuses.conflict);
     }
     // Composed after the report is recorded, so the checkout can never change how it is.
-    const captureScope = await captureScopeFor?.(node).catch(() => undefined);
+    const fromFleet: FleetAnswer = (await fleetAnswerFor?.(node).catch(() => ({}))) ?? {};
     if (reportRecorded !== undefined) {
       // The answer is the Agent's; what the Hub does after the report is not, so it starts
       // after the answer is returned, and neither a throw nor a rejection escapes it.
@@ -151,10 +154,7 @@ export function hubApp({
         })();
       }, 0);
     }
-    return context.json(
-      captureScope === undefined ? answer : { ...answer, captureScope },
-      reportAnswerStatuses.recorded,
-    );
+    return context.json({ ...answer, ...fromFleet }, reportAnswerStatuses.recorded);
   });
   app.all(`${apiPrefix}/*`, notFound);
 

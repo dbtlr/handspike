@@ -14,6 +14,11 @@ import type { ReportOutcome } from './hub-client.js';
 // report runs at a time. A recorded answer that names a capture scope other than the one held
 // asks for one more check-in, which follows the report in progress (ADR-0043).
 //
+// The interval changes while the loop runs (ADR-0043): a recorded answer that changes the interval
+// the Agent runs at replaces the wait for the next check-in with one of the new interval, counted
+// from that answer, and asks for one prompt report, which names it. Every later report names it,
+// and it caps the wait before a retry after no answer.
+//
 // A capture is bounded in time: at the bound its signal aborts, so the providers it cuts off end
 // `failed`, and a capture still running `captureGraceMs` later is left behind and logs nothing.
 //
@@ -107,12 +112,18 @@ export type CheckInOptions = {
    * a scope.
    */
   readonly adoptCaptureScope?: (scope: CaptureScope) => boolean;
+  /**
+   * Called with the check-in interval a recorded answer names, a number of seconds or `null` for
+   * none, and gives the interval the Agent runs at from then on, as `CheckInIntervalHolder.adopt`
+   * does. Absent, answers are not read for an interval and the loop keeps `intervalSeconds`.
+   */
+  readonly adoptCheckInInterval?: (interval: number | null) => number;
   /** How a check-in re-checks the desired state the Agent keeps. Absent, no report carries drift. */
   readonly drift?: DriftCheck;
   readonly facts: ReportFacts;
   /** The completed update attempts, read when each report is built (ADR-0041). */
   readonly completedAttempts: () => readonly AttemptIdentity[];
-  /** The check-in interval, in whole seconds. */
+  /** The check-in interval the loop starts at, in whole seconds. */
   readonly intervalSeconds: number;
   readonly clock: () => Date;
   /** A number from 0 up to, not including, 1, as `Math.random` gives. */
@@ -198,7 +209,9 @@ export function jittered(ms: number, random: () => number): number {
 /** Starts the loop, whose first check-in starts at once. */
 export function startCheckIns(options: CheckInOptions): CheckInLoop {
   const { signal, timers } = options;
-  const intervalMs = options.intervalSeconds * 1000;
+  // The interval the Agent runs at, which an answer may change.
+  let intervalSeconds = options.intervalSeconds;
+  const intervalMs = (): number => intervalSeconds * 1000;
   let log = options.log;
   let stand: HubStand = { kind: 'unknown' };
   let failures = 0;
@@ -264,7 +277,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
 
   const scheduleCheckIn = (): void => {
     cancelCheckIn?.();
-    cancelCheckIn = timers.set(jittered(intervalMs, options.random), () => {
+    cancelCheckIn = timers.set(jittered(intervalMs(), options.random), () => {
       cancelCheckIn = undefined;
       request('check-in');
     });
@@ -463,7 +476,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       completedAttempts: [...options.completedAttempts()],
       ...(drift === undefined ? {} : { drift }),
       entries: [],
-      intervalSeconds: options.intervalSeconds,
+      intervalSeconds,
       log: { createdAt: identity.createdAt, identity: identity.identity, origin: identity.origin },
     };
     // The body is the report as `JSON.stringify` writes it: each entry adds itself and a comma.
@@ -480,6 +493,20 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     return reportSchema.parse({ ...report, entries });
   }
 
+  // Takes the interval an answer names. When the interval the Agent runs at changes, the next
+  // check-in waits the new one from now, and a prompt report tells the Hub, so it never counts the
+  // Node silent by an interval it no longer runs at. Nothing it captures has changed, so it does
+  // not capture.
+  const adoptInterval = (interval: number | null): void => {
+    const adopted = options.adoptCheckInInterval?.(interval) ?? intervalSeconds;
+    if (adopted === intervalSeconds) {
+      return;
+    }
+    intervalSeconds = adopted;
+    scheduleCheckIn();
+    request('report');
+  };
+
   // Whether the Hub's last entry is not the local log's entry at that sequence.
   const forks = (last: HeldEntry | undefined): boolean =>
     last !== undefined && log.entryAt(last.sequence)?.digest !== last.digest;
@@ -487,7 +514,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   const noAnswer = (reason: string): void => {
     stand = { kind: 'unknown' };
     failures += 1;
-    const waitMs = Math.min(firstRetryMs * 2 ** (failures - 1), intervalMs);
+    const waitMs = Math.min(firstRetryMs * 2 ** (failures - 1), intervalMs());
     stopRetry();
     cancelRetry = timers.set(waitMs, () => {
       cancelRetry = undefined;
@@ -531,6 +558,9 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         ) {
           // After this report ends, by the one-at-a-time rule; a run being worked is not interrupted.
           request('check-in');
+        }
+        if (outcome.checkInInterval !== undefined) {
+          adoptInterval(outcome.checkInInterval);
         }
         if (log.lastSequence() <= (outcome.last?.sequence ?? 0)) {
           // The Hub holds every entry, so the next wait after no answer starts again at 30 s.

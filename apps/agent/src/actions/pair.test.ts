@@ -96,6 +96,17 @@ test('pair keeps every other key of the credential store, and replaces the pairi
   });
 });
 
+test('pair drops the capture scope and the check-in interval the old pairing gave', async () => {
+  prepareStateFolder(state, uid, process.platform, () => {});
+  const paths = agentStatePaths(state);
+  writeFileSync(paths.captureScope, JSON.stringify({ files: [], workspaceRoot: '~/old' }));
+  writeFileSync(paths.checkInInterval, JSON.stringify({ seconds: 60 }));
+  expect((await run(JSON.stringify(bundle))).code).toBe(0);
+  expect(existsSync(paths.captureScope)).toBe(false);
+  expect(existsSync(paths.checkInInterval)).toBe(false);
+  expect(existsSync(paths.credentials)).toBe(true);
+});
+
 test('pair under XDG_STATE_HOME still writes the CLI credential file under the home, where the CLI reads it', async () => {
   const xdg = join(scratch, 'xdg');
   expect(

@@ -162,3 +162,24 @@ test('a recorded answer gives the capture scope it names, ignoring a key of it t
   ).toEqual({ captureScope: scope, kind: 'recorded', last: held });
   expect(await send(answering(200, { log, outcome: 'recorded' }))).toEqual({ kind: 'recorded' });
 });
+
+test('a recorded answer gives the check-in interval it names, a number or null, and nothing when it names none', async () => {
+  expect(await send(answering(200, { checkInInterval: 600, log, outcome: 'recorded' }))).toEqual({
+    checkInInterval: 600,
+    kind: 'recorded',
+  });
+  expect(await send(answering(200, { checkInInterval: null, log, outcome: 'recorded' }))).toEqual({
+    checkInInterval: null,
+    kind: 'recorded',
+  });
+  expect(await send(answering(200, { log, outcome: 'recorded' }))).not.toHaveProperty(
+    'checkInInterval',
+  );
+});
+
+test('an answer naming a check-in interval outside the bounds does not parse, so it is no answer', async () => {
+  expect(await send(answering(200, { checkInInterval: 5, log, outcome: 'recorded' }))).toEqual({
+    kind: 'no-answer',
+    reason: expect.stringMatching(/did not parse/u),
+  });
+});

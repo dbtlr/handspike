@@ -1,0 +1,161 @@
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import {
+  captureScopeSchema,
+  checkInIntervalSchema,
+  maxCheckInIntervalSeconds,
+  minCheckInIntervalSeconds,
+} from '@handspike/api/report.js';
+import type { CaptureScope } from '@handspike/api/report.js';
+import { captureScope } from '@handspike/engine/layers/root.js';
+
+import { composeNode } from './fleet-node.js';
+
+// What the Hub names in its answer to a report (ADR-0043) from the Fleet configuration: the capture
+// scope and the check-in interval it declares for the Node, both read from the Hub's checkout of it
+// in one composition of the Node.
+
+/** What the Hub names for a Node from the Fleet configuration, beside the rest of its answer. */
+export type FleetAnswer = {
+  readonly captureScope?: CaptureScope;
+  /** The seconds the Node's file sets, or `null` when it sets none. */
+  readonly checkInInterval?: number | null;
+};
+
+/**
+ * Why the Hub names less than it could, by what it leaves out: `configuration` when it read no
+ * configuration for the Node, so it names neither, or the one value it leaves out.
+ */
+export type Omission = (typeof omissions)[number];
+
+const omissions = ['configuration', 'captureScope', 'checkInInterval'] as const;
+
+/** One Node's answer from the Fleet configuration, with the reason for each thing it leaves out. */
+export type NodeFleetAnswer = FleetAnswer & {
+  readonly reasons: Readonly<Partial<Record<Omission, string>>>;
+};
+
+/**
+ * Composes the configuration of the Node named `node`, the entry of that name under `fleet/hosts`
+ * in the checkout at `checkout`, and gives what the answer to its report names from it:
+ *
+ * - its capture scope, with the files in one fixed order, so one configuration always gives one
+ *   scope, or none, with the reason, when the scope passes the bounds of `captureScopeSchema`;
+ * - its check-in interval: the number its file sets, `null` when the file leaves it out or sets it
+ *   empty, or none, with the reason, when the file sets a number `checkInIntervalSchema` refuses.
+ *
+ * It reads and checks the whole Fleet configuration first, so a file it cannot read, another
+ * Node's included, gives no Node either (ADR-0043); so does a checkout that does not declare the
+ * Node. Never throws.
+ */
+export async function nodeFleetAnswer(node: string, checkout: string): Promise<NodeFleetAnswer> {
+  let composed: Awaited<ReturnType<typeof composeNode>>;
+  try {
+    composed = await composeNode(checkout, node);
+  } catch (error) {
+    return { reasons: { configuration: error instanceof Error ? error.message : String(error) } };
+  }
+  const declared = captureScope(composed);
+  const scope = captureScopeSchema.safeParse({
+    files: [...(declared.files ?? [])].toSorted(),
+    workspaceRoot: declared.workspaceRoot,
+  });
+  const interval = intervalOf(composed.host.checkInInterval);
+  return {
+    ...(scope.success ? { captureScope: scope.data } : {}),
+    ...('reason' in interval ? {} : interval),
+    reasons: {
+      ...(scope.success
+        ? {}
+        : {
+            captureScope: `its capture scope passes the bounds of an answer: ${scope.error.issues.map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ')}`,
+          }),
+      ...('reason' in interval ? { checkInInterval: interval.reason } : {}),
+    },
+  };
+}
+
+// The check-in interval a Node's file sets, as an answer names it, or why it names none.
+function intervalOf(
+  set: number | null | undefined,
+): { readonly checkInInterval: number | null } | { readonly reason: string } {
+  if (set === undefined || set === null) {
+    return { checkInInterval: null };
+  }
+  const interval = checkInIntervalSchema.safeParse(set);
+  return interval.success
+    ? { checkInInterval: interval.data }
+    : {
+        reason: `its file sets checkInInterval to ${set}, which is not a whole number of seconds from ${minCheckInIntervalSeconds} to ${maxCheckInIntervalSeconds}`,
+      };
+}
+
+/** How long the Hub gives the lookup of one Node's answer before it names neither, in milliseconds. */
+export const fleetAnswerBoundMs = 5000;
+
+// What the Hub tells the operator, for each thing it leaves out, before the reason.
+const omissionNotice: Record<Omission, (node: string) => string> = {
+  captureScope: (node) =>
+    `The Hub names no capture scope for Node ${node}, so it captures as it was last told`,
+  checkInInterval: (node) =>
+    `The Hub names no check-in interval for Node ${node}, so it checks in as it was last told`,
+  configuration: (node) =>
+    `The Hub names no capture scope or check-in interval for Node ${node}, so it captures and checks in as it was last told`,
+};
+
+/**
+ * What the Hub names for each Node from the checkout at `checkout`, as the report route asks for
+ * it. Says why it leaves something out through `warn`, once for each reason a Node has for each
+ * thing: a reason that has not changed since the last one said is not said again, so a steady state
+ * does not warn on every report. A Node that gets the thing again is said afresh the next time it
+ * gets none. A lookup that takes longer than `boundMs`, as when a file in the checkout never
+ * finishes reading, is given up as naming neither, with a reason that names the bound.
+ */
+export function fleetAnswerSource({
+  boundMs = fleetAnswerBoundMs,
+  checkout,
+  lookup = nodeFleetAnswer,
+  warn,
+}: {
+  readonly boundMs?: number;
+  readonly checkout: string;
+  readonly lookup?: (node: string, checkout: string) => Promise<NodeFleetAnswer>;
+  readonly warn: (message: string) => void;
+}): (node: NodeIdentity) => Promise<FleetAnswer> {
+  // The reason last said for each Node and each thing it left out.
+  const said = new Map<string, Map<Omission, string>>();
+  return async (node) => {
+    const { reasons, ...answer } = await withinBound(lookup(node, checkout), boundMs);
+    const saidOfNode = said.get(node) ?? new Map<Omission, string>();
+    said.set(node, saidOfNode);
+    for (const omission of omissions) {
+      const reason = reasons[omission];
+      if (reason === undefined) {
+        saidOfNode.delete(omission);
+      } else if (saidOfNode.get(omission) !== reason) {
+        saidOfNode.set(omission, reason);
+        warn(`${omissionNotice[omission](node)}: ${reason}`);
+      }
+    }
+    return answer;
+  };
+}
+
+// `lookup`'s answer, or neither, naming the bound, when it has not come within `boundMs`. The bound
+// ends the wait, not the read: a read that never ends, such as of a named pipe, stays open, and
+// enough of them hold every read of the Hub's until it restarts.
+async function withinBound(
+  lookup: Promise<NodeFleetAnswer>,
+  boundMs: number,
+): Promise<NodeFleetAnswer> {
+  const late = Promise.withResolvers<NodeFleetAnswer>();
+  const timer = setTimeout(() => {
+    late.resolve({
+      reasons: { configuration: `reading the Fleet configuration took longer than ${boundMs} ms` },
+    });
+  }, boundMs);
+  try {
+    return await Promise.race([lookup, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

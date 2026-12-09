@@ -6,7 +6,7 @@ import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/c
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { lastReports, nodeStateStore } from '@handspike/hub/src/database/stores.js';
-import { captureScopeSource } from '@handspike/hub/src/fleet-capture-scope.js';
+import { fleetAnswerSource } from '@handspike/hub/src/fleet-answer.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { Host } from '@loomcli/core';
@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { holdCaptureScope, readCaptureScope } from '../state/capture-scope.js';
+import { holdCheckInInterval, readCheckInInterval } from '../state/check-in-interval.js';
 import { prepareStateFolder } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import { captureNode } from './capture.js';
@@ -21,10 +22,11 @@ import { startCheckIns } from './check-in.js';
 import type { CheckInLoop, Timers } from './check-in.js';
 import { sendReport } from './hub-client.js';
 
-// The capture scope between the Hub and the Agent, in one process over HTTP on the loopback
-// (ADR-0043): the Hub names the scope its Fleet configuration checkout declares, the Agent
-// captures with it and checks in again at once when it changes, and the Hub keeps the Node's
-// home folder and platform.
+// What the Hub names from the Fleet configuration, between the Hub and the Agent in one process
+// over HTTP on the loopback (ADR-0043): the Hub names the capture scope and the check-in interval
+// its Fleet configuration checkout declares, the Agent captures with the scope and checks in again
+// at once when it changes, runs at the interval without restarting, and the Hub keeps the Node's
+// home folder and platform and the interval the Agent runs at.
 
 const version = '0.5.2';
 const node = nodeIdentitySchema.parse('node-a');
@@ -55,7 +57,10 @@ type Scenario = {
   readonly database: ReturnType<typeof openDatabase>;
   readonly captures: () => number;
   readonly checkIn: () => Promise<void>;
+  /** The waits of the timers still set, the next check-in's among them. */
+  readonly waits: () => number[];
   readonly statePath: string;
+  readonly intervalPath: string;
   readonly stop: () => Promise<void>;
 };
 
@@ -67,11 +72,11 @@ async function start(
 ): Promise<Scenario> {
   const database = openDatabase(join(scratch, 'hub.db'));
   const { agentCredential } = nodeCredentials(database).pair(node, new Date().toISOString());
-  const source = captureScopeSource({ checkout, warn: () => {} });
+  const source = fleetAnswerSource({ checkout, warn: () => {} });
   const app = hubApp({
     authenticate: authenticateWith(nodeCredentials(database)),
     ...(withCheckout
-      ? { captureScopeFor: async (name) => (hubSays.scope ? source(name) : undefined) }
+      ? { fleetAnswerFor: async (name) => (hubSays.scope ? source(name) : {}) }
       : {}),
     readiness: () => undefined,
     recordReport: reportRecorder(database, () => new Date().toISOString()),
@@ -81,19 +86,29 @@ async function start(
   const paths = prepareStateFolder(join(scratch, state), uid, platform, () => {});
   const host = { cwd: home, env: {}, home, platform } as Partial<Host> as Host;
   const scope = holdCaptureScope({ path: paths.captureScope, platform, warn: () => {} });
-  const check: { run?: () => void } = {};
+  const interval = holdCheckInInterval({
+    optionSeconds: 900,
+    path: paths.checkInInterval,
+    platform,
+    warn: () => {},
+  });
+  // Every timer the loop sets, which the test fires by hand.
+  const set: { ms: number; run: () => void; cancelled: boolean }[] = [];
+  const live = () => set.filter((timer) => !timer.cancelled);
   const timers: Timers = {
     set: (ms, run) => {
-      if (ms >= 900_000) {
-        check.run = run;
-      }
-      return () => {};
+      const timer = { cancelled: false, ms, run };
+      set.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
     },
   };
   const controller = new AbortController();
   let captures = 0;
   const loop = startCheckIns({
     adoptCaptureScope: scope.adopt,
+    adoptCheckInInterval: interval.adopt,
     capture: async (signal) => {
       captures += 1;
       return captureNode({ host, name: node, scope: scope.current(), signal });
@@ -106,7 +121,7 @@ async function start(
       node: { home, platform },
       versions: { agent: version },
     },
-    intervalSeconds: 900,
+    intervalSeconds: interval.current(),
     log: openLocalLog({ now: new Date().toISOString(), paths, platform }),
     moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),
     random: () => 0.5,
@@ -126,11 +141,18 @@ async function start(
   await loop.idle();
   return {
     captures: () => captures,
+    // Fires the wait for the next check-in, the one timer an idle loop that got every answer has.
     checkIn: async () => {
-      check.run?.();
+      const [next, ...others] = live();
+      if (next === undefined || others.length > 0) {
+        throw new Error(`The loop has ${live().length} timers set, not one.`);
+      }
+      next.cancelled = true;
+      next.run();
       await loop.idle();
     },
     database,
+    intervalPath: paths.checkInInterval,
     loop,
     statePath: paths.captureScope,
     stop: async () => {
@@ -140,6 +162,7 @@ async function start(
       await server.stop(true);
       database.close();
     },
+    waits: () => live().map((timer) => timer.ms),
   };
 }
 
@@ -201,4 +224,40 @@ test('an Agent that holds a scope keeps it when an answer names none', async () 
   expect(running.captures()).toBe(before + 1);
   expect(filesHeld(running.database)).toEqual(['~/.zshrc']);
   expect(readCaptureScope(running.statePath).scope?.files).toEqual(['~/.zshrc']);
+});
+
+test('a running Agent moves to the interval its Node file sets without restarting, and the Hub holds it', async () => {
+  running = await start();
+  // The file sets none, so the Agent runs at its option's interval and keeps none.
+  expect(lastReports(running.database).get(node)?.intervalSeconds).toBe(900);
+  expect(running.waits()).toEqual([900_000]);
+  expect(readCheckInInterval(running.intervalPath)).toEqual({});
+  write(checkout, 'fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\ncheckInInterval: 60\n');
+  const before = running.captures();
+  await running.checkIn();
+  // The check-in's report learns the interval; a prompt report, without a capture, names it.
+  expect(running.captures()).toBe(before + 1);
+  expect(lastReports(running.database).get(node)?.intervalSeconds).toBe(60);
+  expect(running.waits()).toEqual([60_000]);
+  expect(readCheckInInterval(running.intervalPath)).toEqual({ seconds: 60 });
+  // A file that sets it empty returns the Agent to its option's interval and drops the one kept.
+  write(checkout, 'fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\ncheckInInterval:\n');
+  await running.checkIn();
+  expect(lastReports(running.database).get(node)?.intervalSeconds).toBe(900);
+  expect(running.waits()).toEqual([900_000]);
+  expect(readCheckInInterval(running.intervalPath)).toEqual({});
+});
+
+test('an interval out of bounds leaves the Agent at the one it runs at, and still names the scope', async () => {
+  running = await start();
+  write(checkout, 'fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\ncheckInInterval: 120\n');
+  await running.checkIn();
+  expect(running.waits()).toEqual([120_000]);
+  write(checkout, 'fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\ncheckInInterval: 5\n');
+  write(checkout, 'layers/base/workspaces.yaml', 'root: ~/work\n');
+  await running.checkIn();
+  expect(lastReports(running.database).get(node)?.intervalSeconds).toBe(120);
+  expect(running.waits()).toEqual([120_000]);
+  expect(readCheckInInterval(running.intervalPath)).toEqual({ seconds: 120 });
+  expect(readCaptureScope(running.statePath).scope?.workspaceRoot).toBe('~/work');
 });
