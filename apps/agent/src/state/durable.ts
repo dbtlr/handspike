@@ -3,8 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-// Writes that survive a power loss, for every file and folder the Agent keeps in its state folder:
-// the credential store, the update record, and the folders the state-shift log moves through.
+// Writes and removals that survive a power loss, for every file and folder the Agent keeps in its
+// state folder: the credential store, the update record, the capture scope and check-in interval
+// the Hub last gave, and the folders the state-shift log moves through.
 //
 // On macOS `fsync` hands the data to the drive but does not make the drive flush its cache, so a
 // power loss can still tear a file that `fsync` returned for (fsync(2) on macOS). Only

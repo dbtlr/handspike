@@ -37,7 +37,11 @@ export const hostSchema = z.strictObject({
    * only this Node its interval: the Hub warns of one that is not a whole number from 10 seconds to
    * one day and names nothing about the interval for the Node.
    */
-  checkInInterval: z.number().nullable().optional(),
+  // Not `z.number()`, which refuses the infinities and NaN that YAML reads as numbers.
+  checkInInterval: z
+    .custom<number>((value) => typeof value === 'number', 'Expected a number.')
+    .nullable()
+    .optional(),
   notes: z.string().optional(),
 });
 

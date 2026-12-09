@@ -89,9 +89,9 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     (ADR-0044): each operation whose last entry is `working` fails as interrupted, and each with
  *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at the
  *     check-in interval kept in `check-in-interval.json` (`../state/check-in-interval.ts`), or at
- *     `--check-in-interval` when it keeps none or cannot use the file, which is a warning. A recorded
- *     answer that changes the interval has the loop keep it, or drop it on `null`, and run at it
- *     from then on (ADR-0043). The loop checks in at once, and in the same turn the run queue of
+ *     `--check-in-interval` when it keeps none or cannot use the file, which is a warning. Every recorded
+ *     answer that names an interval has the loop keep it, or drop it on `null`; one that changes the
+ *     interval it runs at also replaces the wait under way and sends a prompt report (ADR-0043). The loop checks in at once, and in the same turn the run queue of
  *     `../runs/queue.ts`, which appends those runs' `ended` entries once the capture of that
  *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
  *     promptly too when step 9 completed an attempt now (ADR-0041). Before it starts, the Agent

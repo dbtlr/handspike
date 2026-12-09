@@ -23,7 +23,7 @@ export const serveCommand = new Command('serve', {
   .option('check-in-interval', {
     default: String(defaultCheckInSeconds),
     description:
-      'Seconds between check-ins, when the Agent captures this Node and reports it to the Hub. Each wait varies by up to a tenth.',
+      'Seconds between check-ins, when the Agent captures this Node and reports it to the Hub, until the Node’s file in the Fleet configuration sets an interval, which the Hub names and the Agent keeps in place of this one. Each wait varies by up to a tenth.',
     type: 'string',
     validate: secondsSchema,
   })

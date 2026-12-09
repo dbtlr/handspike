@@ -35,7 +35,9 @@ import { errorCode, occupied } from './file-system.js';
 //   whole, into `moved-aside/` too, and starts it empty (see `./kept.ts`).
 // - The files every version reads and none moves aside: the credential store `credentials.json`,
 //   which only grows by adding keys, and the update record `update.json`, whose shape is closed and
-//   never changes (see `./update-record.ts`). The statuses the Agent has not yet delivered join
+//   never changes (see `./update-record.ts`). The capture scope `capture-scope.json` and the check-in
+//   interval `check-in-interval.json` that the Hub last gave sit beside them, and every pairing
+//   drops both (ADR-0043). The statuses the Agent has not yet delivered join
 //   them when runs are built.
 //
 // Beside them sit the lock file `agent.lock`, held for the life of the process; `incoming/`, where

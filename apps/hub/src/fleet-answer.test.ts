@@ -71,17 +71,21 @@ test('a file that sets the interval empty names that it sets none', async () => 
 });
 
 test.each([
-  ['below the bounds', '9'],
-  ['above the bounds', '86401'],
-  ['not whole', '60.5'],
-  ['negative', '-30'],
+  ['below the bounds', '9', '9'],
+  ['above the bounds', '86401', '86401'],
+  ['not whole', '60.5', '60.5'],
+  ['negative', '-30', '-30'],
+  // YAML reads these as numbers that are not finite.
+  ['infinite', '.inf', 'Infinity'],
+  ['past the largest number', '1e400', 'Infinity'],
+  ['not a number', '.nan', 'NaN'],
 ])(
   'a file that sets an interval %s names none, with the reason, and still names the scope',
-  async (_label, value) => {
+  async (_label, value, shown) => {
     const answer = await nodeFleetAnswer('node-a', checkout(nodeAWithInterval(value)));
     expect(answer.captureScope).toEqual(defaultScope);
     expect(answer).not.toHaveProperty('checkInInterval');
-    expect(answer.reasons.checkInInterval).toContain(value);
+    expect(answer.reasons.checkInInterval).toContain(shown);
     expect(answer.reasons.configuration).toBeUndefined();
   },
 );
