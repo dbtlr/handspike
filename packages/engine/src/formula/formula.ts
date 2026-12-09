@@ -172,6 +172,42 @@ export type Formula<Inputs = unknown, Found = unknown> = {
     ctx: FormulaContext,
     items: readonly { inputs: Inputs; found: Found }[],
   ): Promise<Applied>;
+  /**
+   * How the desired state an operation reached is kept and checked again for drift (ADR-0032).
+   * Absent, the formula keeps its inputs as they are and re-checks them with its own probe and
+   * check. `'none'` keeps nothing, for a formula with no state of its own to hold, such as one
+   * that only follows upstream releases.
+   */
+  drift?: Drift<Inputs, Found, any> | 'none';
+};
+
+/**
+ * A formula's recorded form of the desired state it reached, and how to check it again (ADR-0032).
+ * The Agent keeps the recorded form, the latest for each thing, and on each scheduled check-in
+ * probes for it and checks it.
+ *
+ * The recorded form holds every secret value, and every credential capture redacts, only as its
+ * fingerprint (ADR-0028), and holds no large content, such as a whole file, only its hash. A
+ * recorded form that redaction would still change is not kept. It holds what was reached, never
+ * what the Node follows: for a thing that tracks its latest release, it names the release that was
+ * installed, so a newer release is not drift.
+ *
+ * `probe` and `holds` read only the Node: they ask no upstream source, such as a registry or a
+ * remote, and change nothing, not even by installing a missing tool to run. `holds` is pure, as
+ * `check` is.
+ */
+export type Drift<Inputs, Found, Recorded> = {
+  /** The schema of the recorded form. It rejects a key it does not know, as `inputs` does. */
+  recorded: z.ZodType<Recorded, Recorded>;
+  /**
+   * The recorded form of what a completed operation reached, from its inputs and what its last
+   * probe found, or null when the operation removed the thing, which retires the thing's record.
+   */
+  record(inputs: Inputs, found: Found): Recorded | null;
+  /** Reads the current state of the thing a recorded form names. */
+  probe(ctx: FormulaContext, recorded: Recorded): Promise<Probed<Found>>;
+  /** True when the recorded form still holds. */
+  holds(recorded: Recorded, found: Found, home: string): boolean;
 };
 
 /**

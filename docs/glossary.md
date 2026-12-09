@@ -115,7 +115,7 @@ Something observed on a Node that the Fleet configuration does not declare.
 _Avoid_: Foreign, unknown
 
 **Drift**:
-A difference between a Node's observed state and its desired state.
+A difference between a Node's observed state and its desired state. A thing has drifted when the Node moved away from the state an operation reached. A newer release of something a Node follows at its latest is not drift.
 
 **Capture scope**:
 What the Fleet configuration has an Agent look at when it captures its Node: the workspace root, and the paths of the files the configuration owns. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.

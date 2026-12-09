@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { redacted, redactString, redactText, redactValue, secretForms } from '../capture/redact.js';
 import { createBackup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
+import type { Kept } from './drift.js';
 import type { Formula, FormulaContext, Operation, OperationResult } from './formula.js';
 
 export type RunContext = {
@@ -26,9 +27,11 @@ export type RunContext = {
    * Called with each operation's result and its index in the list given as soon as it is decided,
    * once per operation, in the order the run decided them, so a status reaches whoever watches
    * before the run ends. The index names the operation where its redacted id cannot. A throw ends
-   * the whole run with that error: the caller can no longer record what happens.
+   * the whole run with that error: the caller can no longer record what happens. `kept` is what
+   * the operation leaves for its thing's desired state (ADR-0032): what `keep` gives for a
+   * completed operation, and `none` for one that failed or was skipped.
    */
-  ended?(result: OperationResult, index: number): void | Promise<void>;
+  ended?(result: OperationResult, index: number, kept: Kept): void | Promise<void>;
 };
 
 /**
@@ -108,7 +111,7 @@ export async function runOperations(
   const decided: { result: OperationResult; index: number }[] = [];
   const report = async (): Promise<void> => {
     for (let next = decided.shift(); next !== undefined; next = decided.shift()) {
-      await ctx.ended?.(next.result, next.index);
+      await ctx.ended?.(next.result, next.index, { kind: 'none' });
     }
   };
   // The id of the attended operation or barrier whose failure stopped the run, once one has.

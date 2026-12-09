@@ -4,7 +4,7 @@ title: "ADR-0043 - The Agent reports its state-shift log, and the Hub answers wi
 description: "The Agent captures its Node on a schedule and appends one entry to its state-shift log for each provider whose result changed. Every report sends the entries the Hub does not hold yet, with a digest that chains each entry to those before it, and the Hub answers with the last entry it holds. The Hub's time on each entry is authoritative, and the Agent's is kept beside it. The Hub's Node state is the log folded in order. A digest that differs is a conflict: the Agent starts a new log, and the Hub records a gap in the Node's history. Every report names the Node's home folder and platform, and the answer to a recorded report names the Node's capture scope when the Hub has one for it."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-07
+modified: 2026-12-08
 ---
 
 # ADR-0043 - The Agent reports its state-shift log, and the Hub answers with what it holds
@@ -55,6 +55,8 @@ The Agent keeps the capture scope it was last given in its state folder, and eve
 
 **The Agent reports at once whenever it records an attempt as completed** ([ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md)): at its start, after placing a CLI, or on answering an update call `current`, outside its schedule.
 
+**A scheduled check-in also reports drift.** After it captures, and only when it holds no run, the Agent re-checks the desired state it keeps ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)) and names in the report's `drift` field every thing that does not hold: the thing, the formula and version that reached it, whether it drifted, is unrecognized, or is unchecked, a short redacted line of what was found, and when the Agent first saw that outcome. The field holds the whole set, up to a bound, with how many things it left out, so it is a snapshot, not a change: a report that is lost costs nothing, because the next check-in carries the set again. A report that does not re-check, such as a prompt report or one sent while a run is held, leaves the field out, and an empty set means everything the Agent keeps holds. The Hub keeps the latest snapshot for each Node, which replaces the one before it, records when it first heard of each thing in it, keeps the Agent's time beside it, and plans nothing from it ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
+
 ## Considered options
 
 - **An entry per changed item, as a patch.** History would be finer and smaller, at the cost of a diff format for every provider's data, and a replay that depends on applying patches in exactly the right order.
@@ -78,9 +80,10 @@ The Agent keeps the capture scope it was last given in its state folder, and eve
 - The Agent's log grows with every change for as long as the Agent runs.
 - An entry does not say which capture scope it was captured with. After the Fleet configuration changes a Node's capture scope, the Node's state follows one check-in later, at the capture the Agent makes on learning the new one.
 - The Hub reads its checkout of the Fleet configuration to answer a report. A checkout it cannot read costs every Node its capture scope, never a report: each Agent keeps capturing with the capture scope it holds. The bound of time ends the Hub's wait for a read, not the read: a read that never ends, such as of a named pipe in the checkout, is left open, and once enough are open the Hub reads no configuration until it restarts.
-- Drift, from the desired state the Agent keeps ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)), joins the report as a field when it is built. The runs the Agent holds and their statuses travel as entries ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)).
+- A Node's drift is only its latest snapshot: the Hub keeps no history of when a thing drifted and came back. The runs the Agent holds and their statuses travel as entries ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)).
 
 ## Changelog
 
 - 2026-12-02: The `run` and `operation` entry kinds carry a run's statuses, an entry the Hub learned from the answer to a push or a withdrawal is part of the fork check, and a completed operation reaches the Node's state by the capture before its run ends, from [ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md).
 - 2026-12-07: A report names the Node's home folder and platform, which the Hub keeps with the facts of the Node's last report. The answer to a recorded report names the Node's capture scope, which the Agent keeps and captures with.
+- 2026-12-08: A scheduled check-in reports drift as a snapshot field, from [ADR-0032](0032-operations-are-carried-out-by-formulas.md), and the Hub keeps the latest snapshot for each Node.

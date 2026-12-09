@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
+import { driftSnapshotSchema } from './drift.js';
 import { attemptIdentitySchema, instanceIdentitySchema, logIdentitySchema } from './identity.js';
+import { instantSchema } from './instant.js';
 import { canonicalJson } from './json.js';
 import type { JsonValue } from './json.js';
 import { operationPayloadSchema, runPayloadSchema } from './run-entry.js';
@@ -11,6 +13,8 @@ import { semanticVersionSchema } from './version.js';
 // that the Hub does not hold yet, each chained to the ones before it by its digest, and the facts
 // of the Agent the Hub keeps for its Node. The request refuses a field it does not know, as every
 // request does (ADR-0040); an answer ignores one, so both grow only by adding fields.
+
+export { instantForm, instantSchema } from './instant.js';
 
 /** The most entries one report carries. An Agent with more reports again at once. */
 export const maxEntriesPerReport = 32;
@@ -27,19 +31,6 @@ export const maxReportBytes = 4 * 1024 * 1024;
  * this is logged as failed, naming its size (ADR-0043).
  */
 export const maxEntryBytes = 1024 * 1024;
-
-/**
- * The form of an ISO 8601 instant in UTC with milliseconds and a four-digit year, before the date
- * itself is checked: what `Date.prototype.toISOString` writes for years 0000 to 9999, and what
- * the Hub's and the Agent's time columns hold.
- */
-export const instantForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
-
-/** An instant in `instantForm`, on a date that exists, as `Date.prototype.toISOString` writes it. */
-export const instantSchema = z.string().refine((value) => {
-  const time = Date.parse(value);
-  return instantForm.test(value) && !Number.isNaN(time) && new Date(time).toISOString() === value;
-}, 'Not an ISO 8601 instant in UTC with milliseconds.');
 
 // Whether canonical JSON can write `value`: it cannot write -0, among what JSON text can carry.
 function canonicallyWritable(value: unknown): boolean {
@@ -252,6 +243,11 @@ export const reportSchema = z
     after: heldEntrySchema.optional(),
     /** The Agent's completed update attempts, the whole list, newest first (ADR-0041). */
     completedAttempts: z.array(attemptIdentitySchema).max(completedAttemptsKept),
+    /**
+     * The things whose kept desired state no longer holds, as the Agent re-checked them on this
+     * check-in (ADR-0032), or absent when it did not re-check, as in a prompt report.
+     */
+    drift: driftSnapshotSchema.optional(),
     /** The entries after `after`, in sequence order, each once. */
     entries: z.array(reportEntrySchema).max(maxEntriesPerReport),
     /** The formulas the Agent holds, each at its version (ADR-0032). */
