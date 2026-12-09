@@ -173,7 +173,10 @@ export const gitConfig: Formula<GitInputs, GitFound> = {
   // The value as capture shows it under the key's name, a fingerprint for a secret, on both sides.
   drift: {
     recorded: gitInputs,
-    record: (inputs) => ({ key: inputs.key, value: shownValue(inputs.key, inputs.value) }),
+    record: (inputs, _found, home) => ({
+      key: inputs.key,
+      value: shownValue(inputs.key, homeRelative(inputs.value, home)),
+    }),
     async probe(ctx, recorded) {
       // The probe reads the key alone; the value is only what its check compares.
       const probed = await gitConfig.probe(ctx, { key: recorded.key, value: '' });

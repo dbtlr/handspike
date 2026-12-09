@@ -206,8 +206,11 @@ export type Drift<Inputs, Found, Recorded> = {
   /**
    * The recorded form of what a completed operation reached, from its inputs and what its last
    * probe found, or null when the operation removed the thing, which retires the thing's record.
+   * `home` is the executor's home folder: a value is put in the captured `~/` form
+   * (`homeRelative`, ADR-0039) before it is fingerprinted, as the probe puts the live value, so a
+   * `~/` path and the same path written in full keep one fingerprint.
    */
-  record(inputs: Inputs, found: Found): Recorded | null;
+  record(inputs: Inputs, found: Found, home: string): Recorded | null;
   /**
    * Reads the current state of the thing a recorded form names. What it found holds every secret
    * value as its fingerprint, in the recorded form's terms, so `holds` compares fingerprints and

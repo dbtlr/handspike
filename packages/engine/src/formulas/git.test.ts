@@ -553,3 +553,28 @@ test('git.config: a plain value is kept as it is, and a hand change is drift', a
   values['init.defaultbranch'] = [[join(dir, '.gitconfig'), 'trunk']];
   expect((await recheckOf(gitConfig, executor, recorded)).outcome).toBe('drifted');
 });
+
+test('git.config: a secret-named value written as a home path in full holds after its run (ADR-0039)', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.gitconfig'), '');
+  const values: Record<string, [string, string][]> = {};
+  const executor = scriptedExecutor(dir, { git: git(dir, values), printenv: printenv({}) });
+  const kept: unknown[] = [];
+  const results = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+      ended: (_result, _index, k) => {
+        kept.push(k);
+      },
+    },
+    [operation(gitConfig, { key: 'http.cookiefile', value: `${dir}/.gitcookies` })],
+  );
+  expect(results.map((r) => r.status)).toEqual(['completed']);
+  const record = kept[0] as { kind: string; recorded: unknown };
+  expect(record.kind).toBe('record');
+  expect((await recheckOf(gitConfig, executor, record.recorded)).outcome).toBe('holds');
+});

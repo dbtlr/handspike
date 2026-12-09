@@ -279,7 +279,10 @@ export const settingsKey: Formula<SettingsInputs, SettingsFound> = {
   // sides; the live value is put in the data form first, so a date is its text.
   drift: {
     recorded: settingsInputs,
-    record: (inputs) => ({ ...inputs, value: shownValue(inputs.key, inputs.value) as never }),
+    record: (inputs, _found, home) => ({
+      ...inputs,
+      value: shownValue(inputs.key, homeRelative(inputs.value, home)) as never,
+    }),
     async probe(ctx, recorded) {
       const probed = await settingsKey.probe(ctx, recorded);
       if (!probed.known || !probed.found.present) {

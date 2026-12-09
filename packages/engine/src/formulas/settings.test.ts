@@ -365,3 +365,27 @@ test('settings.key: a plain value holds as written, and a hand change is drift',
   seed(dir, '{"mode":"slow"}\n');
   expect((await recheckOf(settingsKey, executor, of('mode', 'fast'))).outcome).toBe('drifted');
 });
+
+test('settings.key: a secret-named value written as a home path in full holds after its run (ADR-0039)', async () => {
+  const dir = home();
+  seed(dir, '{}\n');
+  const executor = scriptedExecutor(dir);
+  const kept: unknown[] = [];
+  const results = await runOperations(
+    {
+      executor,
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+      ended: (_result, _index, k) => {
+        kept.push(k);
+      },
+    },
+    [set(['env', 'GOOGLE_APPLICATION_CREDENTIALS'], `${dir}/.config/gcloud/creds.json`)],
+  );
+  expect(results.map((r) => r.status)).toEqual(['completed']);
+  const record = kept[0] as { kind: string; recorded: unknown };
+  expect(record.kind).toBe('record');
+  expect((await recheckOf(settingsKey, executor, record.recorded)).outcome).toBe('holds');
+});

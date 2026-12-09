@@ -1318,7 +1318,9 @@ test('skills.cli-skill keeps a present skill as declared, and a removal retires 
   };
   const found = { listed: null, held: [], copies: [] };
   expect(recordOf(skillsCliSkill, present, found)).toEqual(present);
-  expect(keep(skillsCliSkill as Formula, { state: 'absent', skill: 'foo' }, found)).toEqual({
+  expect(
+    keep(skillsCliSkill as Formula, { state: 'absent', skill: 'foo' }, found, '/home/user'),
+  ).toEqual({
     kind: 'retire',
   });
 });
@@ -1364,7 +1366,9 @@ test('skills.cli-skill is unchecked when the skills CLI is not installed, and no
 });
 
 test('skills.latest keeps nothing: it only moves skills that skills.cli-skill keeps', () => {
-  expect(keep(skillsLatest as Formula, { skills: ['foo'] }, { outdated: [] })).toEqual({
+  expect(
+    keep(skillsLatest as Formula, { skills: ['foo'] }, { outdated: [] }, '/home/user'),
+  ).toEqual({
     kind: 'none',
   });
 });

@@ -6,13 +6,17 @@ import type { Formula } from './formula.js';
 // For tests of a formula's drift part (ADR-0032): what a completed operation keeps, and how the
 // thing fares when it is checked again.
 
-/** The recorded form a completed operation with these inputs keeps; throws when it keeps none. */
+/**
+ * The recorded form a completed operation with these inputs keeps on a Node whose home folder is
+ * `home`, a placeholder by default; throws when it keeps none.
+ */
 export function recordOf<Inputs, Found>(
   formula: Formula<Inputs, Found>,
   inputs: Inputs,
   found: Found,
+  home = '/home/user',
 ): unknown {
-  const kept = keep(formula, formula.inputs.parse(inputs), found);
+  const kept = keep(formula, formula.inputs.parse(inputs), found, home);
   if (kept.kind !== 'record') {
     throw new Error(`${formula.name} kept no recorded form: ${JSON.stringify(kept)}`);
   }

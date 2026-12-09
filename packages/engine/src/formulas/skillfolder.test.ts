@@ -389,6 +389,7 @@ test('skills.folder keeps the hash of the files, never the files, and a removal 
       {
         kind: 'absent',
       },
+      '/home/user',
     ),
   ).toEqual({ kind: 'retire' });
 });

@@ -50,14 +50,14 @@ const options = { detailLength: 512 };
 
 test('a formula that keeps nothing leaves what was kept for its thing as it was', () => {
   const { formula } = machine();
-  expect(keep(formula({ drift: 'none' }), { key: 'a', value: 'v' }, 'v')).toEqual({
+  expect(keep(formula({ drift: 'none' }), { key: 'a', value: 'v' }, 'v', '/home/user')).toEqual({
     kind: 'none',
   });
 });
 
 test('a formula that states no drift keeps its inputs as they are', () => {
   const { formula } = machine();
-  expect(keep(formula(), { key: 'a', value: 'v' }, 'v')).toEqual({
+  expect(keep(formula(), { key: 'a', value: 'v' }, 'v', '/home/user')).toEqual({
     kind: 'record',
     formula: 't.set',
     formulaVersion: 1,
@@ -68,14 +68,19 @@ test('a formula that states no drift keeps its inputs as they are', () => {
 test("inputs kept as they are that the formula's own redact would change are refused, never kept", () => {
   // Capture's redaction by key misses the value of `github.token`; git.config's own redact does not.
   const noDrift = { ...gitConfig, drift: undefined } as unknown as Formula;
-  const kept = keep(noDrift, { key: 'github.token', value: 'example-secret-value' }, {});
+  const kept = keep(
+    noDrift,
+    { key: 'github.token', value: 'example-secret-value' },
+    {},
+    '/home/user',
+  );
   expect(kept).toMatchObject({ kind: 'refused', formula: 'git.config', formulaVersion: 2 });
   expect(JSON.stringify(kept)).not.toContain('example-secret-value');
 });
 
 test('a recorded form keeps what the drift part records', () => {
   const { formula } = machine();
-  expect(keep(formula({ drift: drift() }), { key: 'a', value: 'v' }, 'v')).toEqual({
+  expect(keep(formula({ drift: drift() }), { key: 'a', value: 'v' }, 'v', '/home/user')).toEqual({
     kind: 'record',
     formula: 't.set',
     formulaVersion: 1,
@@ -86,7 +91,7 @@ test('a recorded form keeps what the drift part records', () => {
 test('a record of null retires the thing', () => {
   const { formula } = machine();
   const retiring = formula({ drift: drift({ record: () => null }) });
-  expect(keep(retiring, { key: 'a', value: 'v' }, null)).toEqual({ kind: 'retire' });
+  expect(keep(retiring, { key: 'a', value: 'v' }, null, '/home/user')).toEqual({ kind: 'retire' });
 });
 
 test('a recorded form its schema rejects is refused, without the value', () => {
@@ -94,7 +99,7 @@ test('a recorded form its schema rejects is refused, without the value', () => {
   const bad = formula({
     drift: drift({ record: (i) => ({ key: i.key, hash: 'h', stray: i.value }) as never }),
   });
-  const kept = keep(bad, { key: 'a', value: 'example-stray-value' }, null);
+  const kept = keep(bad, { key: 'a', value: 'example-stray-value' }, null, '/home/user');
   expect(kept).toMatchObject({ kind: 'refused', formula: 't.set', formulaVersion: 1 });
   expect(JSON.stringify(kept)).not.toContain('example-stray-value');
 });
@@ -103,7 +108,7 @@ test("a recorded form capture's redaction would change is refused, without the v
   const { formula } = machine();
   const token = `ghp_${'a'.repeat(36)}`;
   const leaky = formula({ drift: drift({ record: (i) => ({ key: i.key, hash: i.value }) }) });
-  const kept = keep(leaky, { key: 'a', value: token }, null);
+  const kept = keep(leaky, { key: 'a', value: token }, null, '/home/user');
   expect(kept).toMatchObject({ kind: 'refused' });
   expect(JSON.stringify(kept)).not.toContain(token);
 });
@@ -118,7 +123,9 @@ test('a recorded form that holds a secret only as its fingerprint is kept', () =
       holds: () => true,
     },
   });
-  expect(keep(fingerprinted, { key: 'a', value: 'example-secret-value' }, null)).toEqual({
+  expect(
+    keep(fingerprinted, { key: 'a', value: 'example-secret-value' }, null, '/home/user'),
+  ).toEqual({
     kind: 'record',
     formula: 't.set',
     formulaVersion: 1,
@@ -135,7 +142,9 @@ test('a recorded form that does not come back unchanged from JSON is refused', (
       record: (i) => ({ key: i.key, at: new Date(0) }) as never,
     },
   });
-  expect(keep(loose, { key: 'a', value: 'v' }, null)).toMatchObject({ kind: 'refused' });
+  expect(keep(loose, { key: 'a', value: 'v' }, null, '/home/user')).toMatchObject({
+    kind: 'refused',
+  });
 });
 
 test('a record that throws is refused, never thrown, and its message is not kept', () => {
@@ -147,7 +156,7 @@ test('a record that throws is refused, never thrown, and its message is not kept
       },
     }),
   });
-  const kept = keep(throwing, { key: 'a', value: 'example-secret-value' }, null);
+  const kept = keep(throwing, { key: 'a', value: 'example-secret-value' }, null, '/home/user');
   expect(kept).toMatchObject({ kind: 'refused' });
   expect(JSON.stringify(kept)).not.toContain('example-secret-value');
 });

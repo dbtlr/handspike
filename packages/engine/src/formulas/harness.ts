@@ -291,11 +291,11 @@ export const harnessEntry: Formula<EntryInputs, EntryFound> = {
   // CLI's arguments are not kept, since re-checking runs no CLI.
   drift: {
     recorded: entryRecorded,
-    record: (inputs) => ({
+    record: (inputs, _found, home) => ({
       harness: inputs.harness,
       section: inputs.section,
       key: inputs.key,
-      declared: redactValue(inputs.declared) as EntryInputs['declared'],
+      declared: redactValue(homeRelative(inputs.declared, home)) as EntryInputs['declared'],
     }),
     async probe(ctx, recorded) {
       const adapter = adapterOf(recorded.harness);

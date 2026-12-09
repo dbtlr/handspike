@@ -693,3 +693,19 @@ test('harness.entry keeps the declaration with secrets as fingerprints and no CL
   expect((await recheckOf(harnessEntry, executor, recorded)).outcome).toBe('drifted');
   expect(executor.calls).toEqual([]);
 });
+
+test('harness.entry: a secret-named value written as a home path in full holds on re-check (ADR-0039)', async () => {
+  const dir = home();
+  const claude = adapters.find((a) => a.name === 'claude')!;
+  const path = `${dir}/.config/gcloud/creds.json`;
+  const declared = { command: 'srv', env: { GOOGLE_APPLICATION_CREDENTIALS: path } };
+  const inputs = entryInputsFor(claude, 'mcpServers', 'srv', declared) as EntryInputs;
+  write(dir, '.claude.json', {
+    mcpServers: {
+      srv: { type: 'stdio', command: 'srv', env: { GOOGLE_APPLICATION_CREDENTIALS: path } },
+    },
+  });
+  const executor = scriptedExecutor(dir);
+  const recorded = recordOf(harnessEntry, inputs, { present: true, value: {} }, dir);
+  expect((await recheckOf(harnessEntry, executor, recorded)).outcome).toBe('holds');
+});

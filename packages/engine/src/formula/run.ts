@@ -196,7 +196,13 @@ export async function runOperations(
           continue;
         }
         if (f.check(inputs, probed.found, ctx.executor.home)) {
-          resolve(index, prepared, 'completed', 'already holds', keep(f, inputs, probed.found));
+          resolve(
+            index,
+            prepared,
+            'completed',
+            'already holds',
+            keep(f, inputs, probed.found, ctx.executor.home),
+          );
           continue;
         }
         if (f.applyMany === undefined) {
@@ -424,7 +430,7 @@ async function verify(
     return ['failed', `after apply, ${unknownShape(prepared, f, probed)}; ${applied}`];
   }
   return f.check(inputs, probed.found, ctx.executor.home)
-    ? ['completed', applied, keep(f, inputs, probed.found)]
+    ? ['completed', applied, keep(f, inputs, probed.found, ctx.executor.home)]
     : ['failed', `the check still fails after apply; ${applied}`];
 }
 

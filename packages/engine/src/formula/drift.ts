@@ -52,13 +52,14 @@ export type Rechecked = {
 
 /**
  * What a completed operation keeps: the formula's recorded form of its inputs and what its last
- * probe found (`Drift.record`), or the inputs themselves for a formula that states no drift. A
+ * probe found (`Drift.record`, given the executor's `home`, so a value can be put in the `~/` form
+ * before it is fingerprinted), or the inputs themselves for a formula that states no drift. A
  * recorded form that the recorded schema rejects, that capture's redaction would change, or that
  * does not come back unchanged from JSON, is refused, never kept, and so are inputs kept as they
  * are that the formula's own `redact` would change, and a `record` that throws. A refusal's reason
  * never holds the recorded form. It never throws, so keeping never fails an operation.
  */
-export function keep(formula: Formula, inputs: unknown, found: unknown): Kept {
+export function keep(formula: Formula, inputs: unknown, found: unknown, home: string): Kept {
   if (formula.drift === 'none') {
     return { kind: 'none' };
   }
@@ -79,7 +80,7 @@ export function keep(formula: Formula, inputs: unknown, found: unknown): Kept {
       recorded = inputs;
     } else {
       try {
-        recorded = drift.record(inputs, found);
+        recorded = drift.record(inputs, found, home);
       } catch {
         return refused(`${name} could not make its recorded form`);
       }
