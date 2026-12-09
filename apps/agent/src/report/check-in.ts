@@ -1,3 +1,4 @@
+import type { DriftSnapshot } from '@handspike/api/drift.js';
 import type { AttemptIdentity, LogIdentity } from '@handspike/api/identity.js';
 import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
 import type { CaptureScope, HeldEntry, Report, ReportEntry } from '@handspike/api/report.js';
@@ -32,6 +33,12 @@ import type { ReportOutcome } from './hub-client.js';
 // until an answer shows the Hub holds its `working` entry; `checkInLogged`, the capture a run's
 // end waits for; and `onMovedAside`, which tells the runs to let go when the log moves aside. A
 // move aside rejects every wait on the old log before the new log's capture starts.
+//
+// Drift (ADR-0032, ADR-0043): after its capture, and only when no run is held, a check-in re-checks
+// the desired state the Agent keeps, bounded in time as the capture is. Its snapshot rides the
+// reports of that check-in until one carrying it is recorded. A prompt report, a retry after no
+// answer, and any report built while a run is held carry none, and a run accepted drops a snapshot
+// not yet sent: a snapshot lost costs nothing, since the next check-in takes another.
 
 /** Timers the loop waits on; tests fire their own. `set` returns what cancels the timer. */
 export type Timers = { readonly set: (ms: number, run: () => void) => () => void };
@@ -61,6 +68,22 @@ export const defaultCaptureBoundMs = 5 * 60_000;
  */
 export const captureGraceMs = 10_000;
 
+/** How long a drift pass runs before the Agent abandons it, unless `DriftCheck.boundMs` says otherwise. */
+export const defaultDriftBoundMs = defaultCaptureBoundMs;
+
+/** How a check-in re-checks the desired state the Agent keeps. */
+export type DriftCheck = {
+  /**
+   * Re-checks every thing kept and gives the snapshot. Its signal aborts at the bound or when the
+   * loop stops, and a pass that sees it aborted records no outcome.
+   */
+  readonly pass: (signal: AbortSignal) => Promise<DriftSnapshot>;
+  /** How many runs the Agent holds. A check-in re-checks only when it holds none. */
+  readonly runsHeld: () => number;
+  /** How long a pass runs before the Agent abandons it; `defaultDriftBoundMs` when absent. */
+  readonly boundMs?: number;
+};
+
 /** The facts every report names that do not change while the Agent runs. */
 export type ReportFacts = Pick<Report, 'formulas' | 'instance' | 'node' | 'versions'>;
 
@@ -84,6 +107,8 @@ export type CheckInOptions = {
    * a scope.
    */
   readonly adoptCaptureScope?: (scope: CaptureScope) => boolean;
+  /** How a check-in re-checks the desired state the Agent keeps. Absent, no report carries drift. */
+  readonly drift?: DriftCheck;
   readonly facts: ReportFacts;
   /** The completed update attempts, read when each report is built (ADR-0041). */
   readonly completedAttempts: () => readonly AttemptIdentity[];
@@ -122,6 +147,11 @@ export type CheckInLoop = {
    * after every wait on `untilHeld` or `checkInLogged` has been rejected.
    */
   readonly onMovedAside: (listener: () => void) => void;
+  /**
+   * Drops a drift snapshot not yet recorded, and one a pass in progress would give: the run queue
+   * calls it as it accepts a run, which may change what the pass found.
+   */
+  readonly dropDrift: () => void;
   /** The open log, which a conflict replaces. */
   readonly log: () => LocalLog;
   /** Resolves when no check-in or report runs or waits to start. */
@@ -184,6 +214,12 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   let heldWaiters: HeldWaiter[] = [];
   const captureWaiters: Settler[] = [];
   const movedAsideListeners: (() => void)[] = [];
+  // The snapshot the reports of the check-in in progress carry, until one carrying it is recorded.
+  let drift: DriftSnapshot | undefined;
+  // Counts the drops, so a pass that a drop overtook gives nothing.
+  let driftDrops = 0;
+  // A pass still running, abandoned or not, which a later check-in does not run beside.
+  let passing: Promise<void> | undefined;
 
   const now = (): string => options.clock().toISOString();
 
@@ -334,13 +370,79 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     logChanges({ log, occurredAt: now(), outcomes });
   }
 
-  // Captures, then reports, unless a retry after no answer is waiting, which reports instead.
+  // Captures, re-checks for drift, then reports, unless a retry after no answer is waiting, which
+  // reports instead, without drift.
   async function checkIn(): Promise<void> {
     await captureIntoLog();
-    if (cancelRetry === undefined) {
-      wantReport = false;
-      await reportUntilHeld();
+    try {
+      drift = await recheck();
+      if (cancelRetry === undefined) {
+        wantReport = false;
+        await reportUntilHeld();
+      }
+    } finally {
+      drift = undefined;
     }
+  }
+
+  // Runs the drift pass when no run is held, under a signal that aborts at the bound or when the
+  // loop stops, and gives its snapshot, or nothing when it was skipped, failed, passed its bound, or
+  // was overtaken by a run accepted meanwhile.
+  async function recheck(): Promise<DriftSnapshot | undefined> {
+    const check = options.drift;
+    if (check === undefined || check.runsHeld() > 0) {
+      return undefined;
+    }
+    if (passing !== undefined) {
+      options.warn(
+        'The drift re-check the Agent abandoned before is still running, so this check-in reports no drift.',
+      );
+      return undefined;
+    }
+    const drops = driftDrops;
+    const boundMs = check.boundMs ?? defaultDriftBoundMs;
+    const bound = new AbortController();
+    const { promise: overdue, resolve: giveUp } = Promise.withResolvers<'overdue'>();
+    const cancel = timers.set(boundMs, () => {
+      bound.abort(new Error(`The drift re-check passed its bound of ${boundMs / 1000} s.`));
+      giveUp('overdue');
+    });
+    const stop = (): void => {
+      giveUp('overdue');
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    const pass = check.pass(AbortSignal.any([signal, bound.signal]));
+    // Only one pass runs at a time, so this one clears `passing` when it settles.
+    passing = (async () => {
+      try {
+        await pass;
+      } catch {
+        // The check-in that ran it says why, unless it abandoned it.
+      } finally {
+        passing = undefined;
+      }
+    })();
+    const finished = (async () => ({ snapshot: await pass }))();
+    let result: { readonly snapshot: DriftSnapshot } | 'overdue';
+    try {
+      result = await Promise.race([finished, overdue]);
+    } catch (error) {
+      options.warn(
+        `The drift re-check failed: ${error instanceof Error ? error.message : String(error)}. The report carries no drift.`,
+      );
+      return undefined;
+    } finally {
+      cancel();
+      signal.removeEventListener('abort', stop);
+    }
+    signal.throwIfAborted();
+    if (result === 'overdue') {
+      options.warn(
+        `The drift re-check did not finish within ${boundMs / 1000} s, so the Agent abandons it and reports without drift.`,
+      );
+      return undefined;
+    }
+    return drops === driftDrops && check.runsHeld() === 0 ? result.snapshot : undefined;
   }
 
   // The next report, checked against the report schema, so the Agent never sends one the Hub
@@ -350,12 +452,16 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   function buildReport(): Report {
     const { identity } = log;
     const after = stand.kind === 'known' ? stand.last : undefined;
+    if ((options.drift?.runsHeld() ?? 0) > 0) {
+      drift = undefined;
+    }
     const waiting =
       stand.kind === 'known' ? log.readSince(after?.sequence ?? 0, maxEntriesPerReport) : [];
     const report: Report = {
       ...options.facts,
       ...(after === undefined ? {} : { after }),
       completedAttempts: [...options.completedAttempts()],
+      ...(drift === undefined ? {} : { drift }),
       entries: [],
       intervalSeconds: options.intervalSeconds,
       log: { createdAt: identity.createdAt, identity: identity.identity, origin: identity.origin },
@@ -398,6 +504,8 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     let movedAside = false;
     for (;;) {
       const report = buildReport();
+      // The snapshot this report carries, which a recorded answer settles.
+      const carried = report.drift === undefined ? undefined : drift;
       // oxlint-disable-next-line eslint/no-await-in-loop -- each report follows the last answer.
       const outcome = await options.send(report, signal);
       signal.throwIfAborted();
@@ -410,6 +518,9 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         if (sent && outcome.last?.sequence === report.after?.sequence) {
           noAnswer('the Hub recorded none of the entries sent');
           return;
+        }
+        if (carried !== undefined && carried === drift) {
+          drift = undefined;
         }
         stand =
           outcome.last === undefined ? { kind: 'known' } : { kind: 'known', last: outcome.last };
@@ -480,6 +591,10 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       captureWaiters.push({ reject, resolve });
       request('check-in');
       return promise;
+    },
+    dropDrift: () => {
+      driftDrops += 1;
+      drift = undefined;
     },
     failure,
     idle: async () => {

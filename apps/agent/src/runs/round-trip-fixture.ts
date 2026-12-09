@@ -333,6 +333,8 @@ export async function startRoundTrip(
           endAtStart,
           executor: localExecutor(host, new AbortController().signal),
           formulas: builtInFormulas,
+          // The round trips prove the protocol; the kept desired state has tests of its own.
+          kept: { apply: () => {} },
           loop,
           signal: controller.signal,
           warn: () => {},

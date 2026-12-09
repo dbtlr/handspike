@@ -11,8 +11,10 @@ import type {
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { runOperations } from '@handspike/engine/formula/run.js';
+import type { RunContext } from '@handspike/engine/formula/run.js';
 
 import type { CheckInLoop } from '../report/check-in.js';
+import type { KeptStore } from '../state/kept.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 
 // The runs the Agent holds (ADR-0044). The Hub pushes a run once; the Agent accepts it by logging
@@ -28,6 +30,12 @@ import type { LocalLog, LogEntry } from '../state/log.js';
 // its status and reports. When every operation is decided, the Agent asks for a check-in, waits
 // until its capture has logged what it found, and appends the run's `ended` entry.
 //
+// What an operation that ends leaves for its thing's desired state (ADR-0032) is written to the
+// kept store before its status is logged, so a crash never leaves a completed operation whose
+// desired state was not kept. A store that cannot be written ends the run there, as any status that
+// cannot be logged does. The kept state is the Node's, not the log's, so an operation that finishes
+// after a move aside still keeps it.
+//
 // When the loop moves the log aside, the Agent lets the operation or program call that is working
 // finish, starts nothing more, drops every run it holds, and writes nothing about them into the new
 // log. When the Agent stops on purpose, it lets the operation or program call that is working
@@ -36,8 +44,14 @@ import type { LocalLog, LogEntry } from '../state/log.js';
 /** What the run queue uses of the check-in loop. */
 export type RunsLoop = Pick<
   CheckInLoop,
-  'checkInLogged' | 'log' | 'onMovedAside' | 'reportNow' | 'untilHeld'
+  'checkInLogged' | 'dropDrift' | 'log' | 'onMovedAside' | 'reportNow' | 'untilHeld'
 >;
+
+/** What the run queue uses of the kept desired state. */
+export type KeptWriter = Pick<KeptStore, 'apply'>;
+
+/** Carries out a run's operations, as `runOperations` does. */
+export type Runner = (context: RunContext, operations: readonly RunOperation[]) => Promise<unknown>;
 
 /** An answer to a push or a withdrawal, with its HTTP status. */
 export type RunAnswer<Body> = { readonly status: 200 | 202 | 409 | 503; readonly body: Body };
@@ -51,6 +65,10 @@ export type RunQueueOptions = {
    * since the operation or program call that is working then finishes (ADR-0044).
    */
   readonly executor: Executor;
+  /** Where what each operation leaves for its thing's desired state is kept (ADR-0032). */
+  readonly kept: KeptWriter;
+  /** Carries out each run's operations; `runOperations` when absent. Tests give their own. */
+  readonly runner?: Runner;
   /** The backup folder of a run that starts now. */
   readonly backupDir: () => string;
   /**
@@ -216,16 +234,22 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     // The operation, by its index in the run, whose gate did not open: it never started, so its
     // result is not logged.
     let gated: number | undefined;
-    await runOperations(
+    await (options.runner ?? runOperations)(
       {
         backupDir: options.backupDir(),
         // The runner redacts the identities it reports, so each is named by its index instead.
-        ended: (result, index) => {
-          // A dropped run's log is gone, and an operation whose gate did not open never started.
-          if (run.dropped || index === gated) {
+        ended: (result, index, kept) => {
+          // An operation whose gate did not open never started.
+          if (index === gated) {
             throw new RunStoppedError();
           }
           const operation = run.operations[index]!.id;
+          // Kept before the status is logged, and kept even for a dropped run: the Node holds it.
+          options.kept.apply(operation, kept, now());
+          // A dropped run's log is gone.
+          if (run.dropped) {
+            throw new RunStoppedError();
+          }
           append(
             log,
             'operation',
@@ -306,6 +330,8 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       if (held.length >= maxHeldRuns) {
         return { body: { code: 'too_many_runs' }, status: 503 };
       }
+      // A drift snapshot not yet sent was taken before this run, which may change what it found.
+      loop.dropDrift();
       const entry = append(log, 'run', {
         event: 'accepted',
         operations: push.operations.map((operation) => operation.id),

@@ -7,6 +7,7 @@ import { newInstanceIdentity } from '@handspike/api/identity.js';
 import { nodeFactsSchema } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
+import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { parseListen } from '@handspike/service/listen.js';
 import { FatalError } from '@loomcli/core';
@@ -19,6 +20,7 @@ import { daemonPath } from '../launch-daemon/plist.js';
 import { captureNode } from '../report/capture.js';
 import { realTimers, startCheckIns } from '../report/check-in.js';
 import type { CheckInLoop } from '../report/check-in.js';
+import { driftPass } from '../report/drift.js';
 import { sendReport } from '../report/hub-client.js';
 import { settleRunsAtStart } from '../runs/at-start.js';
 import { startRunQueue } from '../runs/queue.js';
@@ -41,6 +43,8 @@ import {
   stateFolderFrom,
 } from '../state/folder.js';
 import type { AgentStatePaths, StateLock } from '../state/folder.js';
+import { openKeptStore } from '../state/kept.js';
+import type { KeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { readUpdateRecord, settleAtStart } from '../state/update-record.js';
@@ -77,6 +81,9 @@ import type { InstalledVersions } from '../state/update-record.js';
  * 10. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
  *     and start a new one with a new log identity.
  * 11. Picks a new instance identity for this process.
+ * 11a. When paired, opens the desired state the Agent keeps for drift with `openKeptStore`
+ *     (`../state/kept.ts`), which may move a store it cannot read aside, with a warning, and start
+ *     it empty.
  * 12. When paired, ends the runs the log holds as accepted and not ended, with `settleRunsAtStart`
  *     (ADR-0044): each operation whose last entry is `working` fails as interrupted, and each with
  *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at
@@ -86,8 +93,10 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     promptly too when step 9 completed an attempt now (ADR-0041). Before it starts, the Agent
  *     loads the capture scope kept in `capture-scope.json` (`../state/capture-scope.ts`), a file it
  *     cannot use being a warning and a scope never given. Every capture uses the scope held, and a
- *     recorded answer that names another one has the loop keep it and check in again (ADR-0043). An unpaired Agent never checks
- *     in and serves no run. Each report that fails or is refused is one warning line naming why,
+ *     recorded answer that names another one has the loop keep it and check in again (ADR-0043).
+ *     Each check-in made while no run is held re-checks the kept desired state through the
+ *     executor runs use, and its report carries the drift snapshot (ADR-0032); each operation that
+ *     ends keeps what it reached there first. An unpaired Agent never checks in and serves no run. Each report that fails or is refused is one warning line naming why,
  *     never a credential.
  * 13. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
  *     the update call bounds its body by its manifest (`@handspike/api/update.js`) and every other
@@ -97,7 +106,7 @@ import type { InstalledVersions } from '../state/update-record.js';
  * 14. On abort, stops the check-in loop and the run queue and waits for what they run, the
  *     operation that is working included, which finishes and is logged (ADR-0044), then stops the
  *     server, closing every open connection at once, then closes the log, which a conflict may have
- *     replaced, and releases the lock. The runs left held are ended at the next start.
+ *     replaced, and the kept desired state, and releases the lock. The runs left held are ended at the next start.
  * 15. When the check-in loop ends because it could not move its log aside for a conflict, stops as
  *     in step 14 and throws `CheckInsEndedError`, so the service manager starts the Agent again
  *     and step 10 recovers the log. Every unit the Agent installs restarts it when it exits.
@@ -125,6 +134,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   let log: LocalLog | undefined;
   let checkIns: CheckInLoop | undefined;
   let runs: RunQueue | undefined;
+  let kept: KeptStore | undefined;
   const openLog = (): LocalLog | undefined => checkIns?.log() ?? log;
   // Stops the check-in loop and the run queue on abort, or when `serve` ends for another cause.
   const halt = new AbortController();
@@ -149,12 +159,24 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       };
       // The capture scope the Hub last gave the Agent, which every capture uses (ADR-0043).
       const scope = holdCaptureScope({ path: paths.captureScope, platform, warn });
+      const store = openKeptStore({ now, paths, platform, warn });
+      kept = store;
+      // Never cancelled: when the Agent stops, the program call that is working finishes.
+      const executor = localExecutor(host, new AbortController().signal);
       checkIns = startCheckIns({
         adoptCaptureScope: scope.adopt,
         capture: async (stop) =>
           captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop }),
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,
+        drift: {
+          pass: async (stop) =>
+            driftPass(
+              { clock: () => new Date(), executor, formulas: builtInFormulas, recheck, store },
+              stop,
+            ),
+          runsHeld: () => runs?.held() ?? 0,
+        },
         facts: reportFacts(instance, host, warn),
         intervalSeconds,
         log: opened,
@@ -169,9 +191,9 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         backupDir: () => backupDirFor(host.home, new Date()),
         clock: () => new Date(),
         endAtStart,
-        // Never cancelled: when the Agent stops, the program call that is working finishes.
-        executor: localExecutor(host, new AbortController().signal),
+        executor,
         formulas: builtInFormulas,
+        kept: store,
         loop: checkIns,
         signal: running,
         warn,
@@ -221,8 +243,12 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
     try {
       await stopWork();
     } finally {
-      openLog()?.close();
-      lock.release();
+      try {
+        openLog()?.close();
+        kept?.close();
+      } finally {
+        lock.release();
+      }
     }
   }
 };

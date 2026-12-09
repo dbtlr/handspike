@@ -1,3 +1,4 @@
+import type { DriftSnapshot } from '@handspike/api/drift.js';
 import { newAttemptIdentity, newInstanceIdentity } from '@handspike/api/identity.js';
 import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
 import type { CaptureScope, Report, ReportEntry } from '@handspike/api/report.js';
@@ -9,7 +10,7 @@ import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
 import { captureGraceMs, LogMovedAsideError, startCheckIns } from './check-in.js';
-import type { CheckInLoop, Timers } from './check-in.js';
+import type { CheckInLoop, CheckInOptions, Timers } from './check-in.js';
 import type { ReportOutcome } from './hub-client.js';
 
 const platform = process.platform;
@@ -104,8 +105,10 @@ function start({
   random = () => 0.75,
   wrap = (send) => send,
   adoptCaptureScope,
+  drift,
   moveAside = (old, now) => moveAsideForConflict(old, { now, paths, platform }),
 }: {
+  readonly drift?: CheckInOptions['drift'];
   readonly moveAside?: (old: LocalLog, now: string) => LocalLog;
   readonly outcomes?: () => CaptureOutcome[];
   readonly capture?: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
@@ -124,6 +127,7 @@ function start({
       return capture(signal);
     },
     ...(adoptCaptureScope === undefined ? {} : { adoptCaptureScope }),
+    ...(drift === undefined ? {} : { drift }),
     captureBoundMs,
     clock: () => {
       time += 1000;
@@ -150,7 +154,8 @@ function start({
 // The check-in timer waits the interval give or take a tenth; a retry waits a whole number of
 // seconds no longer than the interval. The default random of 0.75 puts check-ins at 1.05 intervals.
 const isCheckIn = (ms: number): boolean => ms === interval * 1.05;
-const isRetry = (ms: number): boolean => !isCheckIn(ms) && ms !== captureBoundMs;
+const isRetry = (ms: number): boolean =>
+  !isCheckIn(ms) && ms !== captureBoundMs && ms !== driftBoundMs;
 
 // The bound on a capture in these tests, and the timers that pass it and the grace after it.
 const captureBoundMs = 100_000;
@@ -833,4 +838,158 @@ test('an answer that names no scope asks for no check-in', async () => {
   await running.idle();
   expect(adopted).toEqual([]);
   expect(captures()).toBe(1);
+});
+
+// The bound on a drift pass in these tests.
+const driftBoundMs = 200_000;
+const isDriftBound = (ms: number): boolean => ms === driftBoundMs;
+
+const snapshotOf = (checkedAt: string): DriftSnapshot => ({
+  checkedAt,
+  omitted: 0,
+  things: [
+    {
+      detail: 'jq is not installed',
+      formula: 'brew.formula',
+      formulaVersion: 1,
+      outcome: 'drifted',
+      since: checkedAt,
+      thing: 'brew.formula:jq',
+    },
+  ],
+});
+
+// A drift pass that gives a snapshot named for how many passes ran, and counts them.
+function driftOf({
+  runsHeld = () => 0,
+  before = async () => {},
+}: { readonly runsHeld?: () => number; readonly before?: () => Promise<void> } = {}) {
+  const passes: AbortSignal[] = [];
+  const drift = {
+    boundMs: driftBoundMs,
+    pass: async (signal: AbortSignal) => {
+      passes.push(signal);
+      await before();
+      return snapshotOf(`2026-12-01T00:00:0${passes.length}.000Z`);
+    },
+    runsHeld,
+  };
+  return { drift, passes };
+}
+
+test('a scheduled check-in re-checks after its capture and carries the snapshot until a report with it is recorded', async () => {
+  const order: string[] = [];
+  const { drift, passes } = driftOf({ before: async () => void order.push('pass') });
+  const {
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    capture: async () => {
+      order.push('capture');
+      return outcomesOf(1);
+    },
+    drift,
+  });
+  await running.idle();
+  expect(order).toEqual(['capture', 'pass']);
+  expect(hub.reports.map((report) => report.drift)).toEqual([
+    snapshotOf('2026-12-01T00:00:01.000Z'),
+    undefined,
+  ]);
+  clock.fire(isCheckIn);
+  await running.idle();
+  expect(passes).toHaveLength(2);
+  expect(hub.reports.at(-1)?.drift).toEqual(snapshotOf('2026-12-01T00:00:02.000Z'));
+});
+
+test('a prompt report carries no drift', async () => {
+  const { drift } = driftOf();
+  const { hub, loop: running } = start({ drift });
+  await running.idle();
+  const before = hub.reports.length;
+  running.reportNow();
+  await running.idle();
+  expect(hub.reports.length).toBeGreaterThan(before);
+  expect(hub.reports.slice(before).map((report) => report.drift)).toEqual([undefined]);
+});
+
+test('a check-in while a run is held does not re-check, and its reports carry no drift', async () => {
+  const { drift, passes } = driftOf({ runsHeld: () => 1 });
+  const { hub, loop: running } = start({ drift });
+  await running.idle();
+  expect(passes).toEqual([]);
+  expect(hub.reports.every((report) => report.drift === undefined)).toBe(true);
+});
+
+test('a run accepted during the pass drops its snapshot', async () => {
+  // The loop, once started, which the pass drops its snapshot through, as a push would.
+  const started: { loop?: CheckInLoop } = {};
+  const { drift } = driftOf({
+    before: async () => {
+      started.loop?.dropDrift();
+    },
+  });
+  const { hub, loop: running } = start({ drift });
+  started.loop = running;
+  await running.idle();
+  expect(hub.reports.every((report) => report.drift === undefined)).toBe(true);
+});
+
+test('a snapshot rides each report of its check-in until one is recorded, even after a move aside', async () => {
+  const { drift } = driftOf();
+  const { hub, loop: running } = start({ drift });
+  hub.scripted.push({ kind: 'conflict' });
+  await running.idle();
+  expect(hub.reports.slice(0, 2).map((report) => report.drift?.checkedAt)).toEqual([
+    '2026-12-01T00:00:01.000Z',
+    '2026-12-01T00:00:01.000Z',
+  ]);
+  expect(hub.reports.slice(2).every((report) => report.drift === undefined)).toBe(true);
+});
+
+test('a run accepted before a report with the snapshot is recorded drops it from the reports after', async () => {
+  const { drift } = driftOf();
+  let first = true;
+  const { hub, loop: running } = start({
+    drift,
+    wrap: (send) => async (report) => {
+      if (first) {
+        first = false;
+        running.dropDrift();
+      }
+      return send(report);
+    },
+  });
+  hub.scripted.push({ kind: 'conflict' });
+  await running.idle();
+  expect(hub.reports[0]?.drift).toBeDefined();
+  expect(hub.reports.slice(1).every((report) => report.drift === undefined)).toBe(true);
+});
+
+test('a pass that passes its bound is abandoned, so the report carries no drift, with a warning', async () => {
+  const never = Promise.withResolvers<void>();
+  const { drift, passes } = driftOf({ before: async () => never.promise });
+  const { clock, hub, loop: running, warnings } = start({ drift });
+  await expect.poll(() => passes.length).toBe(1);
+  clock.fire(isDriftBound);
+  await running.idle();
+  expect(passes[0]?.aborted).toBe(true);
+  expect(hub.reports.length).toBeGreaterThan(0);
+  expect(hub.reports.every((report) => report.drift === undefined)).toBe(true);
+  expect(warnings).toEqual([expect.stringContaining('200 s')]);
+  never.resolve();
+});
+
+test('a pass that fails is warned of, and the check-in still reports, without drift', async () => {
+  const { drift } = driftOf({
+    before: async () => {
+      throw new Error('the kept state could not be read');
+    },
+  });
+  const { hub, loop: running, warnings } = start({ drift });
+  await running.idle();
+  expect(hub.reports.length).toBeGreaterThan(0);
+  expect(hub.reports.every((report) => report.drift === undefined)).toBe(true);
+  expect(warnings).toEqual([expect.stringContaining('the kept state could not be read')]);
 });
