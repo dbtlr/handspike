@@ -67,6 +67,7 @@ export async function driftPass(
       thing,
       ...(unchecked === undefined ? {} : { unchecked }),
     })),
+    { detailLength: maxDriftDetailLength },
   );
   signal.throwIfAborted();
   if (results.length !== rows.length) {
@@ -83,7 +84,8 @@ export async function driftPass(
       store.setOutcome(row.thing, row.keptAt, undefined);
       continue;
     }
-    const detail = result.detail.slice(0, maxDriftDetailLength);
+    // `recheck` cuts each detail to fit, with a note of how much it cut.
+    const { detail } = result;
     const since = row.drift?.outcome === result.outcome ? row.drift.since : checkedAt;
     store.setOutcome(row.thing, row.keptAt, { detail, outcome: result.outcome, since });
     drifted.push({

@@ -163,18 +163,15 @@ test('the snapshot names at most the bound, ordered by thing, and counts the res
   expect(driftSnapshotSchema.safeParse(snapshot).success).toBe(true);
 });
 
-// A re-check that finds every thing drifted, with a detail longer than a report takes.
-const longDetail: DriftPassOptions['recheck'] = async (_formulas, _executor, kept) =>
-  kept.map(({ thing }) => ({
-    detail: 'x'.repeat(maxDriftDetailLength + 10),
-    outcome: 'drifted',
-    thing,
-  }));
-
-test('a detail longer than a report takes is cut to fit', async () => {
+test('the re-check cuts each detail to what a report takes', async () => {
   keep('a');
-  const snapshot = await passOf(longDetail)();
-  expect(snapshot.things[0]?.detail).toHaveLength(maxDriftDetailLength);
+  const lengths: number[] = [];
+  const recheck: DriftPassOptions['recheck'] = async (_formulas, _executor, kept, options) => {
+    lengths.push(options.detailLength);
+    return kept.map(({ thing }) => ({ detail: 'changed', outcome: 'drifted', thing }));
+  };
+  await passOf(recheck)();
+  expect(lengths).toEqual([maxDriftDetailLength]);
 });
 
 test('a pass aborted before its re-check returns records no outcome', async () => {
