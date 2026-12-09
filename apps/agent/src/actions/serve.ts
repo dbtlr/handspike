@@ -161,7 +161,8 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       const scope = holdCaptureScope({ path: paths.captureScope, platform, warn });
       const store = openKeptStore({ now, paths, platform, warn });
       kept = store;
-      // Never cancelled: when the Agent stops, the program call that is working finishes.
+      // The runs' executor, never cancelled: when the Agent stops, the program call that is working
+      // finishes.
       const executor = localExecutor(host, new AbortController().signal);
       checkIns = startCheckIns({
         adoptCaptureScope: scope.adopt,
@@ -170,9 +171,17 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,
         drift: {
+          // Each pass runs its programs under its own signal, so a pass the loop abandons at its
+          // bound stops the program it is waiting on, and the next pass can run.
           pass: async (stop) =>
             driftPass(
-              { clock: () => new Date(), executor, formulas: builtInFormulas, recheck, store },
+              {
+                clock: () => new Date(),
+                executor: localExecutor(host, stop),
+                formulas: builtInFormulas,
+                recheck,
+                store,
+              },
               stop,
             ),
           runsHeld: () => runs?.held() ?? 0,

@@ -28,7 +28,12 @@ import type { Host } from '@loomcli/core';
 
 import { agentApp } from '../http/app.js';
 import { captureNode } from '../report/capture.js';
-import { captureGraceMs, defaultCaptureBoundMs, startCheckIns } from '../report/check-in.js';
+import {
+  captureGraceMs,
+  defaultCaptureBoundMs,
+  defaultDriftBoundMs,
+  startCheckIns,
+} from '../report/check-in.js';
 import type { CheckInLoop, Timers } from '../report/check-in.js';
 import { driftPass } from '../report/drift.js';
 import { sendReport } from '../report/hub-client.js';
@@ -53,13 +58,16 @@ export const intervalSeconds = 900;
 export const platform = 'linux';
 
 // Timers the test fires by hand. A check-in waits the interval exactly (`random` is 0.5); a
-// capture's bound and grace are never fired; every other timer is a retry after no answer.
+// capture's bound and grace are never fired; a drift pass's bound is fired as `drift-bound`, and
+// is the only bound set while a pass runs, since the capture before it has ended; every other
+// timer is a retry after no answer.
+type HandTimer = 'check-in' | 'retry' | 'drift-bound';
 export type HandTimers = Timers & {
-  readonly fire: (kind: 'check-in' | 'retry') => void;
-  readonly has: (kind: 'check-in' | 'retry') => boolean;
+  readonly fire: (kind: HandTimer) => void;
+  readonly has: (kind: HandTimer) => boolean;
 };
 
-function timerKind(ms: number): 'check-in' | 'retry' | 'capture' {
+function timerKind(ms: number): HandTimer | 'capture' {
   if (ms === intervalSeconds * 1000) {
     return 'check-in';
   }
@@ -68,8 +76,10 @@ function timerKind(ms: number): 'check-in' | 'retry' | 'capture' {
 
 export function handTimers(): HandTimers {
   const pending = new Set<{ readonly ms: number; readonly run: () => void }>();
-  const find = (kind: 'check-in' | 'retry') =>
-    [...pending].find(({ ms }) => timerKind(ms) === kind);
+  const find = (kind: HandTimer) =>
+    [...pending].find(({ ms }) =>
+      kind === 'drift-bound' ? ms === defaultDriftBoundMs : timerKind(ms) === kind,
+    );
   return {
     fire: (kind) => {
       const due = find(kind);
@@ -347,7 +357,8 @@ export async function startRoundTrip(
                     driftPass(
                       {
                         clock: () => new Date(),
-                        executor,
+                        // As `serve` does: a pass abandoned at its bound stops its program.
+                        executor: localExecutor(host, stop),
                         formulas: builtInFormulas,
                         recheck,
                         store,

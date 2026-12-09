@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { DriftSnapshot } from '@handspike/api/drift.js';
@@ -213,6 +213,71 @@ test('a secret value set by an operation reaches neither the kept store nor a re
       expect(reports).not.toContain(value);
     }
   } finally {
+    await stopRoundTrip(trip);
+  }
+}, 60_000);
+
+// Whether the process `pid` is still running.
+const running = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('a drift probe that stalls past the bound is stopped, so a later check-in re-checks again', async () => {
+  const trip = await startRoundTrip(scratch, { drift: true });
+  const { agent } = trip;
+  const program = join(agent.home, '.local/bin/mise');
+  const marker = join(agent.home, 'probe.pid');
+  let pid: number | undefined;
+  try {
+    mkdirSync(join(agent.home, '.local/bin'), { recursive: true });
+    writeFileSync(program, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    const installMise: RunOperation = {
+      attended: false,
+      barrier: false,
+      formula: 'installer.tool',
+      formulaVersion: 2,
+      id: 'installer.tool:mise',
+      inputs: { tool: 'mise' },
+      requires: [],
+    };
+    await completeRun(trip, [installMise, writeFile('other', 'as written\n')]);
+    expect((await scheduledCheckIn(agent)).things).toEqual([]);
+
+    // mise now hangs when asked its version; the pass that asks passes its bound.
+    writeFileSync(program, '#!/bin/sh\necho "$$" > "$HOME/probe.pid"\nexec /bin/sleep 120\n', {
+      mode: 0o700,
+    });
+    agent.timers.fire('check-in');
+    await until(() => existsSync(marker) && readFileSync(marker, 'utf8').trim() !== '', 'mise ran');
+    pid = Number(readFileSync(marker, 'utf8').trim());
+    agent.timers.fire('drift-bound');
+    await agent.loop.idle();
+    const stalled = pid;
+    await until(() => !running(stalled), 'the stalled mise stopped', 5000);
+
+    // A later scheduled check-in re-checks again and finds the file changed by hand.
+    writeFileSync(program, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    writeFileSync(join(agent.home, 'other'), 'changed by hand\n');
+    let things: DriftSnapshot['things'] = [];
+    for (let attempt = 0; attempt < 20 && things.length === 0; attempt++) {
+      const before = agent.sent.length;
+      agent.timers.fire('check-in');
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one scheduled check-in at a time.
+      await agent.loop.idle();
+      things = agent.sent.slice(before).flatMap((report) => report.drift?.things ?? []);
+    }
+    expect(things.map(({ outcome, thing }) => `${thing} ${outcome}`)).toEqual([
+      'files.file:~/other drifted',
+    ]);
+  } finally {
+    if (pid !== undefined && running(pid)) {
+      process.kill(pid, 'SIGTERM');
+    }
     await stopRoundTrip(trip);
   }
 }, 60_000);
