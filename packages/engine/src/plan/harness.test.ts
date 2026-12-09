@@ -911,6 +911,7 @@ test("a Codex skills folder linked to Claude Code's never lets the Codex removal
       const outcome = await provider.capture({
         host,
         home,
+        executor: scriptedExecutor(home),
         env: {},
         run: async () => undefined,
         workspaceRoot: '~/workspaces',

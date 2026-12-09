@@ -1,12 +1,10 @@
-import { join } from 'node:path';
-
-import { entries, readJson, tilde } from '../capture/files.js';
+import { entries, readJson } from '../capture/files.js';
 import type { Provider } from '../capture/types.js';
+import { sharedSkillsDir } from '../formulas/skilldirs.js';
 import { readCheck, skillsCommand } from '../formulas/skills.js';
 
-/** Where the skills CLI (vercel-labs/skills) keeps global skills and its record of them. */
-export const sharedSkillsDir = (home: string): string => join(home, '.agents', 'skills');
-export const skillLockPath = (home: string): string => join(home, '.agents', '.skill-lock.json');
+/** Where the skills CLI records what it installed, home-relative. */
+export const skillLockPath = '~/.agents/.skill-lock.json';
 
 type LockEntry = {
   source?: string;
@@ -21,10 +19,10 @@ export const skills: Provider = {
   description: 'Global skills installed with the skills CLI, from its lock file.',
   appliesTo: () => true,
   async capture(ctx) {
-    const lock = (await readJson(skillLockPath(ctx.home))) as
+    const lock = (await readJson(ctx.executor, skillLockPath)) as
       | { skills?: Record<string, LockEntry> }
       | undefined;
-    const folders = await entries(sharedSkillsDir(ctx.home));
+    const folders = await entries(ctx.executor, sharedSkillsDir);
     if (lock === undefined && folders.length === 0) {
       return { status: 'absent', summary: 'no skills installed with the skills CLI' };
     }
@@ -55,7 +53,7 @@ export const skills: Provider = {
       status: 'captured',
       summary: `${Object.keys(installed).length} skills${outdated !== null && outdated.length > 0 ? `, updates for ${outdated.join(', ')}` : ''} (${Object.keys(installed).join(', ') || 'none'})`,
       data: {
-        lock: tilde(ctx.home, skillLockPath(ctx.home)),
+        lock: skillLockPath,
         installed,
         folders,
         outdated,

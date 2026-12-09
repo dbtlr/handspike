@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 
 import { loadAgentContent } from '../agents/content.js';
 import type { AgentContent } from '../agents/content.js';
-import { isDir } from '../capture/files.js';
+import { isDir } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import type { Host } from '../fleet/schema.js';
 

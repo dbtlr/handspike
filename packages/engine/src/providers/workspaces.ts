@@ -1,10 +1,7 @@
-import { existsSync } from 'node:fs';
-
 import { entries, isDir, tilde } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
-import { createLocalExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
 import { missingOwnTools, ownConfigNames, ownConfigs, trustOf } from '../formulas/mise-dir.js';
 import {
@@ -52,12 +49,11 @@ export const workspaces: Provider = {
     'Coding workspaces under the declared root: remotes, branches, setup files, mise trust, and T3 Code projects.',
   appliesTo: () => true,
   async capture(ctx) {
-    const root = resolvePath(ctx, ctx.workspaceRoot);
-    const t3 = t3Program(ctx.home);
-    // Only for the formulas' readings, which read and never write.
-    const executor = createLocalExecutor(ctx.home, ctx.run);
+    const executor = ctx.executor;
+    const root = resolvePath(executor, ctx.workspaceRoot);
+    const t3 = await t3Program(executor);
     // Captured, not absent, so the plan still knows about t3 for the workspaces it clones.
-    if (!isDir(root)) {
+    if (!(await isDir(executor, root))) {
       return {
         status: 'captured',
         summary: `${tilde(ctx.home, root)} does not exist`,
@@ -65,9 +61,9 @@ export const workspaces: Provider = {
       };
     }
     const found = [];
-    for (const name of await entries(root)) {
+    for (const name of await entries(executor, root)) {
       const dir = childPath(root, name);
-      if (!isDir(dir)) {
+      if (!(await isDir(executor, dir))) {
         continue;
       }
       try {
@@ -90,9 +86,16 @@ export const workspaces: Provider = {
                   remote: singleOrigin(origin),
                   branch: await git(ctx, dir, ['branch', '--show-current']),
                 },
-          markers: markers.filter((m) => existsSync(childPath(dir, m))),
+          markers: (
+            await Promise.all(
+              markers.map(async (m) =>
+                (await executor.stat(childPath(dir, m), { follow: true })) === null ? null : m,
+              ),
+            )
+          ).filter((m) => m !== null),
           mise: await miseStatus(executor, dir),
-          t3Project: t3 === null ? null : await isT3Project(ctx.run, resolvePath(ctx, t3), dir),
+          t3Project:
+            t3 === null ? null : await isT3Project(ctx.run, resolvePath(executor, t3), dir),
         });
       } catch (error) {
         // One folder the account cannot read must not fail the capture of the others.

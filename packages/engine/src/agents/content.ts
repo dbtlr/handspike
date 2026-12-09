@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-import { entries, hashFiles, isDir, readTree } from '../capture/files.js';
+import { hashFiles } from '../capture/files.js';
+import { entries, isDir, readTree } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { fleetName, operatingSystems } from '../fleet/schema.js';
 import type { Host } from '../fleet/schema.js';

@@ -1,8 +1,7 @@
-import { join } from 'node:path';
-
-import { captureFile, readText, tilde } from '../capture/files.js';
+import { captureFile, readText } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
+import { childPath } from '../executor/path.js';
 import { asObject, captureSkills, pluginsNotSupported, versionOf } from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
 
@@ -35,20 +34,19 @@ export const opencode: HarnessAdapter = {
   instructionsPath: '~/.config/opencode/AGENTS.md',
   isAppManaged: (section, key) => section === 'settings' && key === '$schema',
   needsInstall: (observed) => observed?.version == null,
-  home: (ctx) => join(ctx.home, '.config', 'opencode'),
+  home: '~/.config/opencode',
   async capture(ctx) {
-    const root = join(ctx.home, '.config', 'opencode');
-    const configFile = join(root, 'opencode.json');
-    const text = await readText(configFile);
+    const { executor } = ctx;
+    const root = '~/.config/opencode';
+    const configFile = childPath(root, 'opencode.json');
+    const text = await readText(executor, configFile);
     let config: Record<string, unknown> = {};
     try {
       config = asObject(
         redactValue(homeRelative(text === undefined ? {} : JSON.parse(text), ctx.home)),
       );
     } catch {
-      throw new Error(
-        `${tilde(ctx.home, configFile)} is not plain JSON; handspike cannot merge into JSONC`,
-      );
+      throw new Error(`${configFile} is not plain JSON; handspike cannot merge into JSONC`);
     }
     // MCP servers are reported in their own section; anything else under `mcp` stays a setting.
     const { servers, ...mcpRest } = asObject(config.mcp);
@@ -56,12 +54,12 @@ export const opencode: HarnessAdapter = {
     const settings = Object.keys(mcpRest).length > 0 ? { ...rest, mcp: mcpRest } : rest;
     return {
       version: await versionOf(ctx, 'opencode'),
-      settings: { path: tilde(ctx.home, configFile), exists: text !== undefined, values: settings },
-      instructions: await captureFile(ctx.home, join(root, 'AGENTS.md')),
+      settings: { path: configFile, exists: text !== undefined, values: settings },
+      instructions: await captureFile(executor, childPath(root, 'AGENTS.md')),
       // OpenCode also reads the shared ~/.agents/skills, where the skills CLI installs for it.
       skills: [
-        ...(await captureSkills(ctx, join(root, 'skills'))),
-        ...(await captureSkills(ctx, join(ctx.home, '.agents', 'skills'))),
+        ...(await captureSkills(ctx, childPath(root, 'skills'))),
+        ...(await captureSkills(ctx, '~/.agents/skills')),
       ],
       marketplaces: {},
       plugins: {},

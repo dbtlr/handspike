@@ -29,7 +29,7 @@ export type CaptureContext = {
   /**
    * The executor over the machine being captured. A provider that reads files reads them through
    * it and the path rule (ADR-0034), never through `node:fs`, so what it sees is that machine's
-   * tree under the executor's home. Providers not yet converted still read `home` directly.
+   * tree under the executor's home. A lint rule bans `node:fs` under capture, providers, and harness.
    */
   executor: Executor;
   /** Aborts when the capture must stop, such as at its time bound; `run` ends its program then. */

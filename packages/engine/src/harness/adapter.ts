@@ -1,11 +1,10 @@
-import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { parse as parseToml } from 'smol-toml';
 
-import { entries, hashFiles, isDir, onDisk, readText, readTree, tilde } from '../capture/files.js';
+import { entries, hashFiles, isDir, onDisk, readText, readTree } from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
+import { resolvePath } from '../executor/executor.js';
+import { childPath } from '../executor/path.js';
 import type { harnessNames } from '../fleet/schema.js';
 
 export type HarnessName = (typeof harnessNames)[number];
@@ -111,8 +110,8 @@ export type HarnessAdapter = {
   isAppManaged(section: HarnessSection, key: string): boolean;
   /** True when the observation shows the harness itself is not usable here and must be installed. */
   needsInstall(observed: HarnessObservation | undefined): boolean;
-  /** The folder whose presence means the harness has run on this machine. */
-  home(ctx: CaptureContext): string;
+  /** The folder whose presence means the harness has run on this machine, home-relative. */
+  home: string;
   capture(ctx: CaptureContext): Promise<HarnessObservation>;
 };
 
@@ -128,29 +127,33 @@ function skillDescription(text: string | undefined): string | null {
         .replace(/^["']|["']$/g, '');
 }
 
-/** Every skill folder in a skills directory. Dot folders belong to the harness itself and are left out. */
+/** Every skill folder in a skills directory, home-relative or absolute. Dot folders belong to the harness itself and are left out. */
 export async function captureSkills(ctx: CaptureContext, dir: string): Promise<CapturedSkill[]> {
   const skills: CapturedSkill[] = [];
-  for (const name of await entries(dir)) {
-    const path = join(dir, name);
-    if (!isDir(path)) {
+  const { executor } = ctx;
+  for (const name of await entries(executor, dir)) {
+    const path = childPath(dir, name);
+    if (!(await isDir(executor, path))) {
       continue;
     }
     // The folder exists, so the link leads somewhere. Its text is relative to the real folder
     // that holds it, which is not `dir` when a folder on the way is itself a link.
-    const linkTo = lstatSync(path).isSymbolicLink() ? await onDisk(ctx.home, path) : null;
-    const files = await readTree(path);
+    const linkTo =
+      (await executor.stat(resolvePath(executor, path)))?.type === 'symlink'
+        ? await onDisk(executor, path)
+        : null;
+    const files = await readTree(executor, path);
     // The marker is a regular file handspike wrote, as `skills.folder` reads it: a link or a
     // folder of that name is not one. It is left out of the hash either way.
     files.delete(SKILL_MARKER);
     const managed =
-      lstatSync(join(path, SKILL_MARKER), { throwIfNoEntry: false })?.isFile() === true;
+      (await executor.stat(resolvePath(executor, childPath(path, SKILL_MARKER))))?.type === 'file';
     skills.push({
       name,
-      path: tilde(ctx.home, path),
+      path,
       linkTo,
       sha256: hashFiles(files),
-      description: skillDescription(await readText(join(path, 'SKILL.md'))),
+      description: skillDescription(await readText(executor, childPath(path, 'SKILL.md'))),
       managed,
     });
   }
@@ -174,7 +177,7 @@ export function harnessProvider(adapter: HarnessAdapter): Provider {
     appliesTo: () => true,
     async capture(ctx) {
       const listed = ctx.host.harnesses.includes(adapter.name);
-      if (!isDir(adapter.home(ctx))) {
+      if (!(await isDir(ctx.executor, adapter.home))) {
         return {
           status: 'absent',
           summary: `${adapter.label} has not run here${listed ? ', but the host file lists it' : ''}`,

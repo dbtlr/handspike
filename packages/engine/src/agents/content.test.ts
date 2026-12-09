@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
-import { hashDir, hashFiles } from '../capture/files.js';
+import { hashFiles } from '../capture/files.js';
+import { hashDir } from '../fleet/disk.js';
 import { loadAgentContent } from './content.js';
 
 function repo(files: Record<string, string>): string {

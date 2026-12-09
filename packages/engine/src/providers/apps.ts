@@ -1,8 +1,7 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-
-import { entries, tilde } from '../capture/files.js';
+import { entries } from '../capture/files.js';
 import type { Provider } from '../capture/types.js';
+import { resolvePath } from '../executor/executor.js';
+import { childPath } from '../executor/path.js';
 import { brewInfo } from './brew.js';
 
 type Cask = {
@@ -60,7 +59,7 @@ export const apps: Provider = {
   appliesTo: (host) => host.os === 'darwin',
   async capture(ctx) {
     const owner = caskOwner((await brewInfo(ctx))?.casks ?? []);
-    const folders = ['/Applications', join(ctx.home, 'Applications')];
+    const folders = ['/Applications', '~/Applications'];
     const found: {
       name: string;
       path: string;
@@ -69,17 +68,17 @@ export const apps: Provider = {
       source: string;
     }[] = [];
     for (const folder of folders) {
-      for (const name of await entries(folder)) {
+      for (const name of await entries(ctx.executor, folder)) {
         if (!name.endsWith('.app')) {
           continue;
         }
-        const path = join(folder, name);
+        const path = childPath(folder, name);
         const plist = await ctx.run('plutil', [
           '-convert',
           'json',
           '-o',
           '-',
-          join(path, 'Contents', 'Info.plist'),
+          resolvePath(ctx.executor, childPath(path, 'Contents/Info.plist')),
         ]);
         const info = plist?.code === 0 ? (JSON.parse(plist.stdout) as Record<string, unknown>) : {};
         const bundleId =
@@ -87,7 +86,7 @@ export const apps: Provider = {
         const cask = owner(name, bundleId);
         found.push({
           name: name.slice(0, -'.app'.length),
-          path: tilde(ctx.home, path),
+          path,
           bundleId,
           version:
             typeof info.CFBundleShortVersionString === 'string'
@@ -96,7 +95,12 @@ export const apps: Provider = {
           source:
             cask !== undefined
               ? `cask:${cask}`
-              : existsSync(join(path, 'Contents', '_MASReceipt'))
+              : (await ctx.executor.stat(
+                    resolvePath(ctx.executor, childPath(path, 'Contents/_MASReceipt')),
+                    {
+                      follow: true,
+                    },
+                  )) !== null
                 ? 'app-store'
                 : 'manual',
         });

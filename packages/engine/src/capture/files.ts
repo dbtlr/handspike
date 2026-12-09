@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { readdir, readFile, realpath } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { relative } from 'node:path';
 
+import { readText as readExecutorText, resolvePath } from '../executor/executor.js';
+import type { Executor } from '../executor/executor.js';
+import { childPath } from '../executor/path.js';
 import { redactText } from './redact.js';
 
 export function sha256(data: string | Uint8Array): string {
@@ -15,17 +16,25 @@ export function tilde(home: string, path: string): string {
   return rel.startsWith('..') ? path : rel === '' ? '~' : `~/${rel}`;
 }
 
-export async function readText(path: string): Promise<string | undefined> {
+// Every read below takes a path as an executor does: absolute, or home-relative (`~/.zshrc`), and
+// goes through the path rule (ADR-0034). Capture reads files only through these, so what it sees
+// is the tree of the machine the executor acts on.
+
+/**
+ * A file's text, as the executor's `readText` decodes it, or undefined when it is missing or
+ * cannot be read as a file: capture records what it cannot read as absent.
+ */
+export async function readText(executor: Executor, path: string): Promise<string | undefined> {
   try {
-    return await readFile(path, 'utf8');
+    return (await readExecutorText(executor, resolvePath(executor, path))) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
 /** A JSON file's value. Missing and empty files (some tools create one empty) are undefined. */
-export async function readJson(path: string): Promise<unknown> {
-  const text = await readText(path);
+export async function readJson(executor: Executor, path: string): Promise<unknown> {
+  const text = await readText(executor, path);
   if (text === undefined || text.trim() === '') {
     return undefined;
   }
@@ -38,37 +47,64 @@ export async function readJson(path: string): Promise<unknown> {
 }
 
 /**
- * Where a path leads on disk, home-relative, with every link on the way followed, in the path
- * and in the home alike. Two paths that reach one folder give the same text.
+ * Where a path leads on the machine, home-relative, with every link on the way followed, in the
+ * path and in the home alike. Two paths that reach one folder give the same text.
  */
-export async function onDisk(home: string, path: string): Promise<string> {
-  return tilde(await realpath(home), await realpath(path));
+export async function onDisk(executor: Executor, path: string): Promise<string> {
+  const real = await executor.physicalPath(resolvePath(executor, path), { follow: true });
+  return tilde(await executor.physicalPath(resolvePath(executor, '~'), { follow: true }), real);
 }
 
-export const isDir = (path: string): boolean => existsSync(path) && statSync(path).isDirectory();
+/**
+ * Whether a folder, or a link that leads to one, is at the path. A path that cannot be followed,
+ * such as a link into a folder the account cannot search or a link loop, is not one, so one such
+ * entry never fails the capture of the others.
+ */
+export async function isDir(executor: Executor, path: string): Promise<boolean> {
+  try {
+    return (
+      (await executor.stat(resolvePath(executor, path), { follow: true }))?.type === 'directory'
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** Names in a directory, sorted, without dot entries unless asked. Empty when the directory is missing. */
-export async function entries(dir: string, { dots = false } = {}): Promise<string[]> {
-  if (!isDir(dir)) {
+export async function entries(
+  executor: Executor,
+  dir: string,
+  { dots = false } = {},
+): Promise<string[]> {
+  if (!(await isDir(executor, dir))) {
     return [];
   }
-  return (await readdir(dir)).filter((name) => dots || !name.startsWith('.')).toSorted();
+  const names = (await executor.list(resolvePath(executor, dir))) ?? [];
+  return names.filter((name) => dots || !name.startsWith('.')).toSorted();
 }
 
 /** Every file below a directory, by `/`-separated relative path, in walk order. */
-export async function readTree(dir: string): Promise<Map<string, Buffer>> {
-  const files = new Map<string, Buffer>();
-  async function walk(current: string): Promise<void> {
-    for (const name of (await readdir(current)).toSorted()) {
-      const path = join(current, name);
-      if (statSync(path).isDirectory()) {
-        await walk(path);
+export async function readTree(executor: Executor, dir: string): Promise<Map<string, Uint8Array>> {
+  const files = new Map<string, Uint8Array>();
+  async function walk(current: string, prefix: string): Promise<void> {
+    for (const name of (await executor.list(resolvePath(executor, current))) ?? []) {
+      const path = childPath(current, name);
+      const info = await executor.stat(resolvePath(executor, path), { follow: true });
+      if (info === null) {
+        throw new Error(`ENOENT: ${path} is a link that leads to nothing`);
+      }
+      if (info.type === 'directory') {
+        await walk(path, `${prefix}${name}/`);
       } else {
-        files.set(relative(dir, path).split(sep).join('/'), await readFile(path));
+        const bytes = await executor.readFile(resolvePath(executor, path));
+        if (bytes === null) {
+          throw new Error(`ENOENT: ${path} is a link that leads to nothing`);
+        }
+        files.set(`${prefix}${name}`, bytes);
       }
     }
   }
-  await walk(dir);
+  await walk(dir, '');
   return files;
 }
 
@@ -97,11 +133,6 @@ export function hashFiles(files: ReadonlyMap<string, Uint8Array>): string {
   return hash.digest('hex');
 }
 
-/** A hash over every file below a directory, by relative path and content. Stable across runs. */
-export async function hashDir(dir: string): Promise<string> {
-  return hashFiles(await readTree(dir));
-}
-
 /** One text file as state records it: present or not, its hash, and its redacted content. */
 export type CapturedFile = {
   path: string;
@@ -128,17 +159,21 @@ export type CapturedOwnedFile = CapturedFile & {
  * that is not valid UTF-8 has one hash in the plan and in the run. Only the content shown is
  * decoded as text.
  */
-export async function captureFile(home: string, path: string): Promise<CapturedFile> {
-  let bytes: Buffer;
+export async function captureFile(executor: Executor, path: string): Promise<CapturedFile> {
+  const declared = path.startsWith('~') ? path : tilde(executor.home, path);
+  let bytes: Uint8Array | null;
   try {
-    bytes = await readFile(path);
+    bytes = await executor.readFile(resolvePath(executor, path));
   } catch {
-    return { path: tilde(home, path), exists: false };
+    return { path: declared, exists: false };
+  }
+  if (bytes === null) {
+    return { path: declared, exists: false };
   }
   return {
-    path: tilde(home, path),
+    path: declared,
     exists: true,
     sha256: sha256(bytes),
-    content: redactText(bytes.toString('utf8')),
+    content: redactText(new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)),
   };
 }

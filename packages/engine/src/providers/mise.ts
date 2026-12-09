@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-
 import { captureFile, tilde } from '../capture/files.js';
 import type { Provider } from '../capture/types.js';
 
@@ -53,7 +51,7 @@ export const mise: Provider = {
         .toSorted(([a], [b]) => a.localeCompare(b))
         .map(([name, o]) => [name, { current: o.current ?? null, latest: o.latest ?? null }]),
     );
-    const config = await captureFile(ctx.home, join(ctx.home, '.config', 'mise', 'config.toml'));
+    const config = await captureFile(ctx.executor, '~/.config/mise/config.toml');
     return {
       status: 'captured',
       summary: `${Object.keys(tools).length} global tools (${Object.keys(tools).join(', ')})`,
