@@ -6,7 +6,9 @@ import { maxHeldRuns } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { redactString } from '@handspike/engine/capture/redact.js';
 import { createLocalExecutor } from '@handspike/engine/executor/local.js';
+import type { Kept } from '@handspike/engine/formula/drift.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
+import type { RunContext } from '@handspike/engine/formula/run.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
@@ -14,11 +16,12 @@ import { startCheckIns } from '../report/check-in.js';
 import type { CheckInLoop, Timers } from '../report/check-in.js';
 import type { ReportOutcome } from '../report/hub-client.js';
 import type { AgentStatePaths } from '../state/folder.js';
+import { openKeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
 import { startRunQueue } from './queue.js';
-import type { RunQueue, RunsLoop } from './queue.js';
+import type { KeptWriter, RunQueue, RunQueueOptions, RunsLoop } from './queue.js';
 
 const platform = process.platform;
 const instance = newInstanceIdentity();
@@ -143,6 +146,8 @@ const step = (
 // `runsLoop` gives the queue its view of the loop, so a test can act between the loop and the queue.
 function start({
   endAtStart = [] as RunIdentity[],
+  kept = undefined as KeptWriter | undefined,
+  runner = undefined as RunQueueOptions['runner'],
   // What the first capture, the one at start, does first.
   firstCapture = undefined as (() => Promise<void>) | undefined,
   log = undefined as LocalLog | undefined,
@@ -186,7 +191,9 @@ function start({
     endAtStart,
     executor: createLocalExecutor(paths.folder, async () => undefined),
     formulas: new Map([['test.step', steps.formula as Formula]]),
+    kept: kept ?? { apply: () => {} },
     loop: runsLoop(loop),
+    ...(runner === undefined ? {} : { runner }),
     signal: controller.signal,
     warn: (message) => warnings.push(message),
   });
@@ -674,4 +681,103 @@ test('a capture that throws logs nothing, and the run still ends', async () => {
     'run ended',
   ]);
   expect(warnings.join('\n')).toContain('the capture broke');
+});
+
+// A runner that ends each operation with the result and the kept state `outcome` gives it, as
+// `runOperations` does once its `keep` is built.
+const keepingRunner =
+  (outcome: (op: RunOperation) => { status: 'completed' | 'failed'; kept: Kept }) =>
+  async (context: RunContext, ops: readonly RunOperation[]) => {
+    const results = [];
+    for (const [index, op] of ops.entries()) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one operation at a time, as the runner works.
+      await context.starting(op.id, op.id, index);
+      const { kept, status } = outcome(op);
+      const result = { detail: '', id: op.id, operation: op.id, status };
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each status lands in order.
+      await context.ended?.(result, index, kept);
+      results.push(result);
+    }
+    return results;
+  };
+
+test('what a completed operation keeps is stored before its completed entry is logged', async () => {
+  // The log's story when the store was written, for each thing.
+  const storedAfter = new Map<string, string[]>();
+  const { loop: running, queue: runs } = start({
+    kept: {
+      apply: (thing) => {
+        storedAfter.set(thing, story(running.log()));
+      },
+    },
+    runner: keepingRunner((op) => ({
+      kept: { formula: 'test.step', formulaVersion: 1, kind: 'record', recorded: op.inputs },
+      status: 'completed',
+    })),
+  });
+  await running.idle();
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a')]);
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  expect(storedAfter.get('test.step:a')?.at(-1)).toBe('test.step:a working');
+  expect(story(running.log(), run)).toContain('test.step:a completed');
+});
+
+test('each operation keeps its desired state in the store under the operation id pushed', async () => {
+  const store = openKeptStore({ now: '2026-12-01T00:00:00.000Z', paths, platform, warn: () => {} });
+  try {
+    const { loop: running, queue: runs } = start({
+      kept: store,
+      runner: keepingRunner((op) => {
+        if (op.id === 'test.step:gone') {
+          return { kept: { kind: 'retire' }, status: 'completed' };
+        }
+        if (op.id === 'test.step:fail-b') {
+          return { kept: { kind: 'none' }, status: 'failed' };
+        }
+        return {
+          kept: { formula: 'test.step', formulaVersion: 1, kind: 'record', recorded: op.inputs },
+          status: 'completed',
+        };
+      }),
+    });
+    store.apply(
+      'test.step:gone',
+      { formula: 'test.step', formulaVersion: 1, kind: 'record', recorded: {} },
+      '2026-12-01T00:00:00.000Z',
+    );
+    await running.idle();
+    const run = newRunIdentity();
+    push(running, runs, run, [step('a'), step('fail-b'), step('gone')]);
+    await expect.poll(() => ended(running.log(), run)).toBeDefined();
+    expect(store.all().map(({ recorded, thing }) => ({ recorded, thing }))).toEqual([
+      { recorded: { name: 'a' }, thing: 'test.step:a' },
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+test('an operation whose desired state cannot be kept is not logged as completed, and the run goes on no further', async () => {
+  const {
+    loop: running,
+    queue: runs,
+    warnings,
+  } = start({
+    kept: {
+      apply: () => {
+        throw new Error('the disk is full');
+      },
+    },
+    runner: keepingRunner((op) => ({
+      kept: { formula: 'test.step', formulaVersion: 1, kind: 'record', recorded: op.inputs },
+      status: 'completed',
+    })),
+  });
+  await running.idle();
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a')]);
+  await expect.poll(() => warnings.some((line) => line.includes('the disk is full'))).toBe(true);
+  await runs.idle();
+  expect(story(running.log(), run)).toEqual(['run accepted', 'test.step:a working']);
 });
