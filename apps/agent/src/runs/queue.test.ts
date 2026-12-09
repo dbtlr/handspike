@@ -152,6 +152,8 @@ function start({
   firstCapture = undefined as (() => Promise<void>) | undefined,
   log = undefined as LocalLog | undefined,
   runsLoop = (running: CheckInLoop): RunsLoop => running,
+  // Formulas the queue holds besides `test.step`.
+  formulas = [] as Formula[],
 } = {}) {
   const hub = fakeHub();
   const steps = stepFormula(hub);
@@ -190,7 +192,10 @@ function start({
     clock,
     endAtStart,
     executor: createLocalExecutor(paths.folder, async () => undefined),
-    formulas: new Map([['test.step', steps.formula as Formula]]),
+    formulas: new Map([
+      ['test.step', steps.formula as Formula],
+      ...formulas.map((each): [string, Formula] => [each.name, each]),
+    ]),
     kept: kept ?? { apply: () => {} },
     loop: runsLoop(loop),
     ...(runner === undefined ? {} : { runner }),
@@ -780,4 +785,66 @@ test('an operation whose desired state cannot be kept is not logged as completed
   await expect.poll(() => warnings.some((line) => line.includes('the disk is full'))).toBe(true);
   await runs.idle();
   expect(story(running.log(), run)).toEqual(['run accepted', 'test.step:a working']);
+});
+
+// An operation of `test.batched`, a formula that applies its operations together.
+const item = (name: string): RunOperation => ({
+  attended: false,
+  barrier: false,
+  formula: 'test.batched',
+  formulaVersion: 1,
+  id: `test.batched:${name}`,
+  inputs: { name },
+  requires: [],
+});
+
+test('a move aside during a batched apply keeps every item the batch reached, logs none, and starts nothing more', async () => {
+  const done = new Set<string>();
+  const release = Promise.withResolvers<void>();
+  holds.push(release.resolve);
+  const applying = Promise.withResolvers<void>();
+  // A formula that applies its operations together, held inside its one `applyMany`.
+  const batched: Formula<{ name: string }, boolean> = {
+    apply: async () => ({ detail: 'applied alone', ok: false }),
+    applyMany: async (_context, items) => {
+      applying.resolve();
+      await release.promise;
+      for (const { inputs } of items) {
+        done.add(inputs.name);
+      }
+      return { detail: 'applied together', ok: true };
+    },
+    check: (_inputs, found) => found,
+    describe: ({ name }) => `batched ${name}`,
+    inputs: z.strictObject({ name: z.string() }),
+    name: 'test.batched',
+    privilege: 'user',
+    probe: async (_context, { name }) => ({ found: done.has(name), known: true }),
+    subject: ({ name }) => name,
+    version: 1,
+  };
+  const kept: string[] = [];
+  const {
+    hub,
+    loop: running,
+    queue: runs,
+    steps,
+  } = start({
+    formulas: [batched],
+    kept: { apply: (thing, what) => void kept.push(`${thing} ${what.kind}`) },
+  });
+  await running.idle();
+  push(running, runs, newRunIdentity(), [item('a'), item('b'), item('c'), step('after')]);
+  await applying.promise;
+  const old = currentLog(running);
+  hub.scripted.push({ kind: 'conflict' });
+  running.reportNow();
+  await expect.poll(() => currentLog(running)).not.toBe(old);
+  release.resolve();
+  await runs.idle();
+  await running.idle();
+  expect([...done].toSorted()).toEqual(['a', 'b', 'c']);
+  expect(kept).toEqual(['test.batched:a record', 'test.batched:b record', 'test.batched:c record']);
+  expect(story(running.log())).toEqual(['observed']);
+  expect(steps.heldAtProbe.size).toBe(0);
 });

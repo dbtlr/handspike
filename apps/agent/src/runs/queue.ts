@@ -246,9 +246,10 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
           const operation = run.operations[index]!.id;
           // Kept before the status is logged, and kept even for a dropped run: the Node holds it.
           options.kept.apply(operation, kept, now());
-          // A dropped run's log is gone.
+          // A dropped run's log is gone. The rest of a batch already applied is still kept, so
+          // this returns rather than ending the run; `starting` lets nothing more start.
           if (run.dropped) {
-            throw new RunStoppedError();
+            return;
           }
           append(
             log,
