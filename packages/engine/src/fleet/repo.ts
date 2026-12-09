@@ -173,7 +173,7 @@ export async function writeHost(repo: string, host: Host): Promise<string> {
   if (grants.length > 0) {
     document.grants = grants;
   }
-  if (checkInInterval !== undefined) {
+  if (checkInInterval !== undefined && checkInInterval !== null) {
     document.checkInInterval = checkInInterval;
   }
   if (notes !== undefined) {
