@@ -490,12 +490,15 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     const before = hubLog();
     const logs = [...new Set(before.map((entry) => entry.log))];
     expect(logs).toHaveLength(1);
-    const heldBefore = before.at(-1)?.sequence ?? 0;
 
     await theHub().stop();
     const stoppedAt = new Date().toISOString();
+    // Read once the Hub has exited, so a report it recorded while stopping counts as held.
+    let heldBefore = 0;
     let logged: { identity: string; sequence: number } | undefined;
+    let startedAt = '';
     try {
+      heldBefore = hubLog().at(-1)?.sequence ?? 0;
       const login = await theShell().executor('login');
       await login.writeFile(resolvePath(login, `~/${declaredPath}`), handEdited, 0o644);
 
@@ -507,7 +510,9 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
         (checkInInterval * 1.1 + 60) * 1000,
       );
     } finally {
-      // The Hub comes back whatever happened, so the tests after this one find it serving.
+      // The Hub comes back whatever happened, so the tests after this one find it serving. The time
+      // is taken before it starts: it can record a replay before its health check first answers.
+      startedAt = new Date().toISOString();
       await theHub().start();
     }
     if (logged === undefined) {
@@ -515,7 +520,6 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
     const loggedSequence = logged.sequence;
     expect(logged.identity).toBe(logs[0]);
-    const startedAt = new Date().toISOString();
     const after = await until(
       "the Hub holds the Agent's entries",
       hubLog,
