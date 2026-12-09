@@ -242,7 +242,8 @@ export async function onRigMachine(
 
 /**
  * A root script that removes what adoption made on the machine, and the CLI a test placed in the
- * managed account's `~/.local/bin`, so the rig can be adopted again.
+ * managed account's `~/.local/bin`, so the rig can be adopted again. It leaves the Agent service's
+ * console output on Linux, `~/.local/state/handspike-agent.log`, which each run appends to.
  */
 export function rigCleanupScript(rig: RigMachine): string {
   const user = rig.user;
