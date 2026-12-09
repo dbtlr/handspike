@@ -20,6 +20,7 @@ import { openKeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
+import { settleRunsAtStart } from './at-start.js';
 import { startRunQueue } from './queue.js';
 import type { KeptWriter, RunQueue, RunQueueOptions, RunsLoop } from './queue.js';
 
@@ -200,7 +201,6 @@ function start({
     loop: runsLoop(loop),
     ...(runner === undefined ? {} : { runner }),
     signal: controller.signal,
-    warn: (message) => warnings.push(message),
   });
   return { captures: nextCapture, hub, loop, queue, steps, warnings };
 }
@@ -595,31 +595,143 @@ test('runs held at start end once, though the queue goes idle and starts again',
   expect(story(running.log(), held)).toEqual(['run accepted', 'run ended']);
 });
 
-test('runs held at start that cannot be ended are warned of, and the runs pushed after are still worked', async () => {
-  const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
-  const held = newRunIdentity();
-  opened.append({
-    kind: 'run',
-    occurredAt: '2026-12-01T00:00:00.000Z',
-    payload: { event: 'accepted', operations: ['test.step:a'], run: held },
-  });
-  // The log refuses the held run's `ended` entry, as a full disk would.
-  const log: LocalLog = {
+// A log that refuses each entry `refuses` names, as a full disk would, until `heal` is called.
+function refusingLog(
+  opened: LocalLog,
+  refuses: (payload: Record<string, unknown>) => boolean,
+): LocalLog {
+  return {
     ...opened,
     append: (entry) => {
-      const payload = entry.payload as { event?: unknown; run?: unknown };
-      if (payload.event === 'ended' && payload.run === held) {
+      if (refuses(entry.payload as Record<string, unknown>)) {
         throw new Error('the disk is full');
       }
       return opened.append(entry);
     },
   };
-  const { loop: running, queue: runs, warnings } = start({ endAtStart: [held], log });
-  await expect.poll(() => warnings.join('\n')).toContain('the disk is full');
-  await expect(runs.idle()).resolves.toBeUndefined();
-  const pushed = newRunIdentity();
-  push(running, runs, pushed, [step('b')]);
-  await expect.poll(() => ended(running.log(), pushed)).toBeDefined();
+}
+
+const acceptedEntry = (run: RunIdentity, operation = 'test.step:a') => ({
+  kind: 'run' as const,
+  occurredAt: '2026-12-01T00:00:00.000Z',
+  payload: { event: 'accepted', operations: [operation], run },
+});
+
+test('an append that throws part way through the start endings ends the Agent, and a later start ends only the runs not ended', async () => {
+  const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const first = newRunIdentity();
+  const second = newRunIdentity();
+  opened.append(acceptedEntry(first));
+  opened.append(acceptedEntry(second));
+  const log = refusingLog(opened, (payload) => payload.event === 'ended' && payload.run === second);
+  const { loop: running, queue: runs } = start({ endAtStart: [first, second], log });
+  const failure = await running.failure;
+  expect(failure.message).toContain('the disk is full');
+  await runs.idle();
+  expect(ended(opened, first)).toBeDefined();
+  expect(ended(opened, second)).toBeUndefined();
+  // The next start settles from the log alone and ends only what is not ended.
+  expect(settleRunsAtStart(opened, '2026-12-01T00:10:00.000Z')).toEqual([second]);
+});
+
+// Each entry a worked run appends, and the run's own, for the tests of the Agent ending over one.
+const workingEntry = (payload: Record<string, unknown>) =>
+  payload.status === 'working' && payload.operation === 'test.step:a';
+const statusEntry = (payload: Record<string, unknown>) => payload.status === 'completed';
+const endedEntry = (payload: Record<string, unknown>) => payload.event === 'ended';
+
+test.each([
+  ['an operation’s working entry', workingEntry, ['run accepted']],
+  ['an operation’s status', statusEntry, ['run accepted', 'test.step:a working']],
+  [
+    'a run’s ended entry',
+    endedEntry,
+    ['run accepted', 'test.step:a working', 'test.step:a completed'],
+  ],
+])(
+  'an append of %s that throws ends the Agent, leaving the run unended',
+  async (_name, refuses, told) => {
+    const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+    const { loop: running, queue: runs } = start({ log: refusingLog(opened, refuses) });
+    await running.idle();
+    const run = newRunIdentity();
+    push(running, runs, run, [step('a')]);
+    const failure = await running.failure;
+    expect(failure.message).toContain(`run ${run}`);
+    expect(failure.message).toContain('the disk is full');
+    await runs.idle();
+    expect(story(opened, run)).toEqual(told);
+    // The next start ends the run from the log.
+    expect(settleRunsAtStart(opened, '2026-12-01T00:10:00.000Z')).toEqual([run]);
+  },
+);
+
+test('the Agent ending over one run starts no other', async () => {
+  const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const { loop: running, queue: runs, steps } = start({ log: refusingLog(opened, workingEntry) });
+  await running.idle();
+  push(running, runs, newRunIdentity(), [step('a')]);
+  const other = newRunIdentity();
+  push(running, runs, other, [step('b')]);
+  await running.failure;
+  await runs.idle();
+  expect(steps.applied).toEqual([]);
+  expect(story(opened, other)).toEqual(['run accepted']);
+});
+
+test('a push whose append fails answers 503 and ends the Agent', async () => {
+  const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const { loop: running, queue: runs } = start({
+    log: refusingLog(opened, (payload) => payload.event === 'accepted'),
+  });
+  await running.idle();
+  const run = newRunIdentity();
+  const answer = push(running, runs, run, [step('a')]);
+  expect(answer.status).toBe(503);
+  expect(answer.body).toEqual({ code: 'agent_ending' });
+  expect((await running.failure).message).toContain(`push of run ${run}`);
+  expect(runs.held()).toBe(0);
+});
+
+test('a withdrawal whose append fails answers 503 and ends the Agent', async () => {
+  const opened = openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform });
+  const { loop: running, queue: runs } = start({
+    log: refusingLog(opened, (payload) => payload.event === 'withdrawn'),
+  });
+  await running.idle();
+  const run = newRunIdentity();
+  const answer = runs.withdraw({ log: currentLog(running), run });
+  expect(answer.status).toBe(503);
+  expect(answer.body).toEqual({ code: 'agent_ending' });
+  expect((await running.failure).message).toContain(`withdrawal of run ${run}`);
+});
+
+test('a push or a withdrawal once the Agent is ending answers 503 and logs nothing', async () => {
+  const { loop: running, queue: runs } = start({
+    kept: {
+      apply: () => {
+        throw new Error('the disk is full');
+      },
+    },
+    runner: keepingRunner((op) => ({
+      kept: { formula: 'test.step', formulaVersion: 1, kind: 'record', recorded: op.inputs },
+      status: 'completed',
+    })),
+  });
+  await running.idle();
+  push(running, runs, newRunIdentity(), [step('a')]);
+  await running.failure;
+  const later = newRunIdentity();
+  const pushed = push(running, runs, later, [step('b')]);
+  expect(pushed.status).toBe(503);
+  expect(pushed.body).toEqual({ code: 'agent_ending' });
+  const withdrawn = newRunIdentity();
+  const withdrawal = runs.withdraw({ log: currentLog(running), run: withdrawn });
+  expect(withdrawal.status).toBe(503);
+  expect(withdrawal.body).toEqual({ code: 'agent_ending' });
+  await runs.idle();
+  expect(story(running.log(), later)).toEqual([]);
+  expect(story(running.log(), withdrawn)).toEqual([]);
 });
 
 test('a stop that lands as the gate opens starts nothing, so the operation is never carried out', async () => {
@@ -763,12 +875,8 @@ test('each operation keeps its desired state in the store under the operation id
   }
 });
 
-test('an operation whose desired state cannot be kept is not logged as completed, and the run goes on no further', async () => {
-  const {
-    loop: running,
-    queue: runs,
-    warnings,
-  } = start({
+test('an operation whose desired state cannot be kept is not logged as completed, and the Agent ends', async () => {
+  const { loop: running, queue: runs } = start({
     kept: {
       apply: () => {
         throw new Error('the disk is full');
@@ -782,9 +890,11 @@ test('an operation whose desired state cannot be kept is not logged as completed
   await running.idle();
   const run = newRunIdentity();
   push(running, runs, run, [step('a')]);
-  await expect.poll(() => warnings.some((line) => line.includes('the disk is full'))).toBe(true);
+  const failure = await running.failure;
+  expect(failure.message).toContain('the disk is full');
   await runs.idle();
   expect(story(running.log(), run)).toEqual(['run accepted', 'test.step:a working']);
+  expect(settleRunsAtStart(running.log(), '2026-12-01T00:10:00.000Z')).toEqual([run]);
 });
 
 // An operation of `test.batched`, a formula that applies its operations together.
@@ -847,4 +957,30 @@ test('a move aside during a batched apply keeps every item the batch reached, lo
   expect(kept).toEqual(['test.batched:a record', 'test.batched:b record', 'test.batched:c record']);
   expect(story(running.log())).toEqual(['observed']);
   expect(steps.heldAtProbe.size).toBe(0);
+});
+
+test('a kept-store write that fails for an operation finishing after a move aside ends the Agent', async () => {
+  const {
+    hub,
+    loop: running,
+    queue: runs,
+    steps,
+  } = start({
+    kept: {
+      apply: () => {
+        throw new Error('the disk is full');
+      },
+    },
+  });
+  const release = steps.hold('slow');
+  push(running, runs, newRunIdentity(), [step('slow')]);
+  await expect.poll(() => steps.applied).toEqual(['slow']);
+  const old = currentLog(running);
+  hub.scripted.push({ kind: 'conflict' });
+  running.reportNow();
+  await expect.poll(() => currentLog(running)).not.toBe(old);
+  release();
+  await runs.idle();
+  const error = await running.failure;
+  expect(error.message).toContain('could not keep the desired state');
 });

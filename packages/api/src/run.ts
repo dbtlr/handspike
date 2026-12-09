@@ -105,6 +105,15 @@ export const runWithdrawnRefusalSchema = z.object({ code: z.literal('withdrawn')
 /** The Agent holds as many runs as it may. HTTP 503. */
 export const tooManyRunsSchema = z.object({ code: z.literal('too_many_runs') });
 
+/**
+ * The Agent could not log the push or the withdrawal, or is already ending over an earlier
+ * failure, and ends so that its next start recovers from its log. HTTP 503. The Hub reads it as no answer (ADR-0044): it withdraws the run, and
+ * the withdrawal settles once the Agent has started again.
+ */
+export const agentEndingSchema = z.object({ code: z.literal('agent_ending') });
+
+export type AgentEnding = z.infer<typeof agentEndingSchema>;
+
 /** The HTTP status of an answer that accepts a push; a refusal is 409 or 503. */
 export const runPushStatuses = { accepted: 202 } as const;
 

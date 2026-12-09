@@ -1,6 +1,7 @@
 import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { maxHeldRuns, operationPayload, runPayloadSchema } from '@handspike/api/run.js';
 import type {
+  AgentEnding,
   EntryPosition,
   RunOperation,
   RunPush,
@@ -32,8 +33,8 @@ import type { LocalLog, LogEntry } from '../state/log.js';
 //
 // What an operation that ends leaves for its thing's desired state (ADR-0032) is written to the
 // kept store before its status is logged, so a crash never leaves a completed operation whose
-// desired state was not kept. A store that cannot be written ends the run there, as any status that
-// cannot be logged does. The kept state is the Node's, not the log's, so an operation that finishes
+// desired state was not kept. A store that cannot be written ends the Agent there, as any entry that
+// cannot be appended does: the run is left unended, and the next start ends it from the log. The kept state is the Node's, not the log's, so an operation that finishes
 // after a move aside still keeps it.
 //
 // When the loop moves the log aside, the Agent lets the operation or program call that is working
@@ -44,7 +45,7 @@ import type { LocalLog, LogEntry } from '../state/log.js';
 /** What the run queue uses of the check-in loop. */
 export type RunsLoop = Pick<
   CheckInLoop,
-  'checkInLogged' | 'dropDrift' | 'log' | 'onMovedAside' | 'reportNow' | 'untilHeld'
+  'checkInLogged' | 'dropDrift' | 'fail' | 'log' | 'onMovedAside' | 'reportNow' | 'untilHeld'
 >;
 
 /** What the run queue uses of the kept desired state. */
@@ -54,7 +55,10 @@ export type KeptWriter = Pick<KeptStore, 'apply'>;
 export type Runner = (context: RunContext, operations: readonly RunOperation[]) => Promise<unknown>;
 
 /** An answer to a push or a withdrawal, with its HTTP status. */
-export type RunAnswer<Body> = { readonly status: 200 | 202 | 409 | 503; readonly body: Body };
+export type RunAnswer<Body> = {
+  readonly status: 200 | 202 | 409 | 503;
+  readonly body: Body | AgentEnding;
+};
 
 export type RunQueueOptions = {
   readonly loop: RunsLoop;
@@ -78,8 +82,6 @@ export type RunQueueOptions = {
    */
   readonly endAtStart: readonly RunIdentity[];
   readonly clock: () => Date;
-  /** Says one line when a run cannot go on for a cause other than a move aside or a stop. */
-  readonly warn: (message: string) => void;
   /**
    * Stops the queue: nothing more starts, the operation that is working finishes and is logged,
    * and no run is ended; the next start ends them.
@@ -154,6 +156,9 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   const { loop, signal } = options;
   let held: HeldRun[] = [];
   let working: Promise<void> | undefined;
+  // Set once the Agent ends over a failure: nothing more starts or is logged.
+  let ending = false;
+  const isEnding = (): boolean => ending;
 
   const now = (): string => options.clock().toISOString();
   const append = (log: LocalLog, kind: 'operation' | 'run', payload: LogEntry['payload']) =>
@@ -171,6 +176,12 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   // The first worker takes `startCapture` and clears it, so these runs end once.
   const startLog = loop.log();
   let startCapture = options.endAtStart.length > 0 ? captureEnded(loop.checkInLogged()) : undefined;
+
+  // Ends the Agent, as a failed move aside does, so its next start recovers from the log.
+  const endAgent = (what: string, error: unknown): void => {
+    ending = true;
+    loop.fail(new Error(`${what}: ${messageOf(error)}`, { cause: error }));
+  };
 
   async function endStartRuns(captured: Promise<void>): Promise<void> {
     await captured;
@@ -196,20 +207,25 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
         try {
           await endStartRuns(captured);
         } catch (error) {
-          options.warn(
-            `The runs held at start could not end: ${messageOf(error)}. The Agent ends them at its next start.`,
-          );
+          endAgent('The Agent could not end the runs it held at start', error);
+          return;
         }
       }
-      for (let next = held[0]; next !== undefined && !signal.aborted; next = held[0]) {
+      for (
+        let next = held[0];
+        next !== undefined && !signal.aborted && !isEnding();
+        next = held[0]
+      ) {
         try {
           // oxlint-disable-next-line eslint/no-await-in-loop -- one run at a time (ADR-0044).
           await carryOut(next);
         } catch (error) {
           if (!(error instanceof RunStoppedError) && !signal.aborted && !next.dropped) {
-            options.warn(
-              `Run ${next.run} could not go on: ${messageOf(error)}. The Agent ends it at its next start.`,
-            );
+            // Any error but a stop leaves the run unended: an entry that cannot be appended,
+            // desired state that cannot be kept, or a fault in the runner. The Agent ends, and its
+            // next start ends the run.
+            endAgent(`The Agent could not go on with run ${next.run}`, error);
+            return;
           }
         }
         if (held[0] === next) {
@@ -230,7 +246,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     // The run is held under the open log: a move aside drops every held run in the same turn.
     const log = loop.log();
     // Whether nothing more of the run may start.
-    const stopping = (): boolean => run.dropped || signal.aborted;
+    const stopping = (): boolean => run.dropped || signal.aborted || ending;
     // The operation, by its index in the run, whose gate did not open: it never started, so its
     // result is not logged.
     let gated: number | undefined;
@@ -245,7 +261,13 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
           }
           const operation = run.operations[index]!.id;
           // Kept before the status is logged, and kept even for a dropped run: the Node holds it.
-          options.kept.apply(operation, kept, now());
+          // A store that cannot be written ends the Agent, dropped run or not.
+          try {
+            options.kept.apply(operation, kept, now());
+          } catch (error) {
+            endAgent(`The Agent could not keep the desired state of run ${run.run}`, error);
+            throw error;
+          }
           // A dropped run's log is gone. The rest of a batch already applied is still kept, so
           // this returns rather than ending the run; `starting` lets nothing more start.
           if (run.dropped) {
@@ -266,11 +288,20 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
             gated = index;
             throw new RunStoppedError();
           }
-          const entry = append(log, 'operation', {
-            operation: run.operations[index]!.id,
-            run: run.run,
-            status: 'working',
-          });
+          let entry: LogEntry;
+          try {
+            entry = append(log, 'operation', {
+              operation: run.operations[index]!.id,
+              run: run.run,
+              status: 'working',
+            });
+          } catch (error) {
+            // The runner would log this throw as the operation's failure, which the log cannot
+            // take either, so the Agent ends here and the operation never starts.
+            gated = index;
+            endAgent(`The Agent could not go on with run ${run.run}`, error);
+            throw new RunStoppedError();
+          }
           loop.reportNow();
           try {
             await loop.untilHeld(run.log, entry.sequence);
@@ -313,6 +344,10 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       await working;
     },
     push: (push) => {
+      // An Agent that is ending starts and logs nothing more, so it accepts no run.
+      if (ending) {
+        return { body: { code: 'agent_ending' }, status: 503 };
+      }
       const log = loop.log();
       if (push.log !== log.identity.identity) {
         return { body: { code: 'log_changed' }, status: 409 };
@@ -333,11 +368,17 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       }
       // A drift snapshot not yet sent was taken before this run, which may change what it found.
       loop.dropDrift();
-      const entry = append(log, 'run', {
-        event: 'accepted',
-        operations: push.operations.map((operation) => operation.id),
-        run: push.run,
-      });
+      let entry: LogEntry;
+      try {
+        entry = append(log, 'run', {
+          event: 'accepted',
+          operations: push.operations.map((operation) => operation.id),
+          run: push.run,
+        });
+      } catch (error) {
+        endAgent(`The Agent could not log the push of run ${push.run}`, error);
+        return { body: { code: 'agent_ending' }, status: 503 };
+      }
       held.push({
         dropped: false,
         log: log.identity.identity,
@@ -352,6 +393,9 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       };
     },
     withdraw: (withdrawal) => {
+      if (ending) {
+        return { body: { code: 'agent_ending' }, status: 503 };
+      }
       const log = loop.log();
       if (withdrawal.log !== log.identity.identity) {
         return { body: { code: 'log_changed' }, status: 409 };
@@ -363,7 +407,13 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
           status: 200,
         };
       }
-      const entry = append(log, 'run', { event: 'withdrawn', run: withdrawal.run });
+      let entry: LogEntry;
+      try {
+        entry = append(log, 'run', { event: 'withdrawn', run: withdrawal.run });
+      } catch (error) {
+        endAgent(`The Agent could not log the withdrawal of run ${withdrawal.run}`, error);
+        return { body: { code: 'agent_ending' }, status: 503 };
+      }
       loop.reportNow();
       return {
         body: { entry: positionOf(log, entry), outcome: 'withdrawn', run: withdrawal.run },

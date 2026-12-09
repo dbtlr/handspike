@@ -111,9 +111,13 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     operation that is working included, which finishes and is logged (ADR-0044), then stops the
  *     server, closing every open connection at once, then closes the log, which a conflict may have
  *     replaced, and the kept desired state, and releases the lock. The runs left held are ended at the next start.
- * 15. When the check-in loop ends because it could not move its log aside for a conflict, stops as
- *     in step 14 and throws `CheckInsEndedError`, so the service manager starts the Agent again
- *     and step 10 recovers the log. Every unit the Agent installs restarts it when it exits.
+ * 15. When the check-in loop ends because it could not move its log aside for a conflict, or
+ *     because an entry could not be appended to the log or the desired state could not be kept
+ *     (a capture's logging, a run's entries, a push's or withdrawal's, which then answers 503),
+ *     stops as in step 14 and throws `CheckInsEndedError`, so the service manager starts the Agent
+ *     again: step 10 opens or recovers the log, and step 12 ends the runs left unended. A log
+ *     that failed as corrupt is moved aside at step 10, and its runs are not ended there; the Hub
+ *     records them as lost (ADR-0044). Every unit the Agent installs restarts it when it exits.
  */
 export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   host,
@@ -217,7 +221,6 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         kept: store,
         loop: checkIns,
         signal: running,
-        warn,
       });
       if (completedNow) {
         checkIns.reportNow();
@@ -275,8 +278,9 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
 };
 
 /**
- * The check-in loop ended because the Agent could not move its log aside for a conflict, so `serve`
- * exits for its service manager to start it again.
+ * The check-in loop ended because the Agent could not move its log aside for a conflict, append an
+ * entry to its log, or keep its desired state, so `serve` exits for its service manager to start
+ * it again (step 15).
  */
 export class CheckInsEndedError extends FatalError {
   static override readonly code = 'check-ins-ended';

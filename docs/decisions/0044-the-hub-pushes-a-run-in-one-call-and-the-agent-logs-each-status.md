@@ -42,6 +42,8 @@ The Hub never sends the same push twice. A push that might have reached the Agen
 
 A run refused in any of these ways is not held, and none of it is carried out.
 
+**An answer the Agent cannot log ends the Agent.** When the Agent cannot append the `accepted` entry of a push, or the `withdrawn` entry of a withdrawal, it answers 503 with `{"code":"agent_ending"}` and ends, so that its next start recovers from its log. From then on it answers every push and withdrawal the same way and logs nothing. The Hub reads that answer as no answer: it withdraws the run, and the withdrawal settles once the Agent has started again.
+
 **The Agent accepts a run by logging it.** Before it answers, the Agent appends a `run` entry to its state-shift log. The entry carries the event `accepted`, the run's identity, and the identities of its operations, in the request's order. The Agent answers 202 with the run's identity, and the log identity, sequence, and digest of that entry. The entry does not carry the operations' inputs, which can be large and can carry secret values. The Agent keeps them in memory while it holds the run.
 
 **A push that got no answer is withdrawn.** The Hub settles such a push with `POST /api/v1/runs/withdraw`, behind the same checks. The call names the run and the log the Hub holds as current. The Agent serves one push or withdrawal at a time, so the two never disagree. It answers:
