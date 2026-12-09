@@ -1,0 +1,217 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { maxCaptureScopeFiles } from '@handspike/api/report.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, test } from 'vite-plus/test';
+
+import { fleetAnswerSource, nodeFleetAnswer } from './fleet-answer.js';
+import type { NodeFleetAnswer } from './fleet-answer.js';
+
+// A Fleet configuration checkout holding `files`, each path relative to its root.
+function checkout(files: Record<string, string>): string {
+  const dir = makeScratchDirectory('hub-fleet-answer');
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+
+const nodeA = { 'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n' };
+
+// Node A's file, setting `checkInInterval` to `value` as YAML writes it.
+const nodeAWithInterval = (value: string) => ({
+  'fleet/hosts/node-a.yaml': `name: node-a\nos: debian\ncheckInInterval:${value === '' ? '' : ` ${value}`}\n`,
+});
+
+const defaultScope = { files: [], workspaceRoot: '~/workspaces' };
+
+test('names the workspace root and the files the layers own, in one fixed order', async () => {
+  const dir = checkout({
+    ...nodeA,
+    'layers/base/files/.gitconfig': '[user]\n',
+    'layers/base/files/.zshrc': 'export A=1\n',
+    'layers/base/workspaces.yaml': 'root: ~/work\n',
+    'layers/host-node-a/files/.config/tmux/tmux.conf': 'set -g mouse on\n',
+  });
+  expect((await nodeFleetAnswer('node-a', dir)).captureScope).toEqual({
+    files: ['~/.config/tmux/tmux.conf', '~/.gitconfig', '~/.zshrc'],
+    workspaceRoot: '~/work',
+  });
+});
+
+test('a configuration that declares neither names the default root and no files', async () => {
+  expect(await nodeFleetAnswer('node-a', checkout(nodeA))).toEqual({
+    captureScope: defaultScope,
+    checkInInterval: null,
+    reasons: {},
+  });
+});
+
+test.each([
+  ['the shortest', '10', 10],
+  ['a whole number', '600', 600],
+  ['the longest', '86400', 86_400],
+])('a file that sets %s interval within the bounds names it', async (_label, value, seconds) => {
+  expect(await nodeFleetAnswer('node-a', checkout(nodeAWithInterval(value)))).toEqual({
+    captureScope: defaultScope,
+    checkInInterval: seconds,
+    reasons: {},
+  });
+});
+
+test('a file that sets the interval empty names that it sets none', async () => {
+  expect(await nodeFleetAnswer('node-a', checkout(nodeAWithInterval('')))).toEqual({
+    captureScope: defaultScope,
+    checkInInterval: null,
+    reasons: {},
+  });
+});
+
+test.each([
+  ['below the bounds', '9'],
+  ['above the bounds', '86401'],
+  ['not whole', '60.5'],
+  ['negative', '-30'],
+])(
+  'a file that sets an interval %s names none, with the reason, and still names the scope',
+  async (_label, value) => {
+    const answer = await nodeFleetAnswer('node-a', checkout(nodeAWithInterval(value)));
+    expect(answer.captureScope).toEqual(defaultScope);
+    expect(answer).not.toHaveProperty('checkInInterval');
+    expect(answer.reasons.checkInInterval).toContain(value);
+    expect(answer.reasons.configuration).toBeUndefined();
+  },
+);
+
+test('a file that sets an interval that is not a number is a configuration the Hub cannot read', async () => {
+  const answer = await nodeFleetAnswer('node-a', checkout(nodeAWithInterval('soon')));
+  expect(answer).toEqual({ reasons: { configuration: expect.stringContaining('node-a') } });
+});
+
+test('a Node the checkout does not declare has neither, and the reason names it', async () => {
+  const answer = await nodeFleetAnswer('node-b', checkout(nodeAWithInterval('600')));
+  expect(answer).not.toHaveProperty('captureScope');
+  expect(answer).not.toHaveProperty('checkInInterval');
+  expect(answer.reasons.configuration).toContain('node-b');
+});
+
+test('a configuration that does not read has neither, and the reason names the file', async () => {
+  const answer = await nodeFleetAnswer(
+    'node-a',
+    checkout({ ...nodeAWithInterval('600'), 'layers/base/workspaces.yaml': 'root: [unclosed\n' }),
+  );
+  expect(answer).not.toHaveProperty('captureScope');
+  expect(answer).not.toHaveProperty('checkInInterval');
+  expect(answer.reasons.configuration).toContain('workspaces.yaml');
+});
+
+test('a folder with no fleet at all has neither and does not throw', async () => {
+  const answer = await nodeFleetAnswer('node-a', checkout({}));
+  expect(answer).toEqual({ reasons: { configuration: expect.any(String) } });
+});
+
+test('a scope past the bounds of an answer is none, with its reason, and the interval is still named', async () => {
+  const many: Record<string, string> = {};
+  for (let n = 0; n <= maxCaptureScopeFiles; n += 1) {
+    many[`layers/base/files/f${n}`] = 'x';
+  }
+  const answer = await nodeFleetAnswer(
+    'node-a',
+    checkout({ ...nodeAWithInterval('600'), ...many }),
+  );
+  expect(answer).not.toHaveProperty('captureScope');
+  expect(answer.reasons.captureScope).toContain('bounds');
+  expect(answer.checkInInterval).toBe(600);
+});
+
+test('the source says why a Node has no scope once for each reason, and not again while it holds', async () => {
+  const dir = checkout(nodeA);
+  const warnings: string[] = [];
+  const source = fleetAnswerSource({ checkout: dir, warn: (message) => warnings.push(message) });
+  const missing = nodeIdentitySchema.parse('node-b');
+  expect(await source(missing)).toEqual({});
+  expect(await source(missing)).toEqual({});
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('node-b');
+  // Another Node has its own reason, and one that has a scope says nothing.
+  expect(await source(nodeIdentitySchema.parse('node-c'))).toEqual({});
+  expect(warnings).toHaveLength(2);
+  expect(await source(nodeIdentitySchema.parse('node-a'))).toEqual({
+    captureScope: defaultScope,
+    checkInInterval: null,
+  });
+  expect(warnings).toHaveLength(2);
+  // A Node that loses its scope is said again, and then not again while the reason holds.
+  mkdirSync(join(dir, 'layers/base'), { recursive: true });
+  writeFileSync(join(dir, 'layers/base/workspaces.yaml'), 'root: [unclosed\n');
+  expect(await source(nodeIdentitySchema.parse('node-a'))).toEqual({});
+  expect(await source(nodeIdentitySchema.parse('node-a'))).toEqual({});
+  expect(warnings).toHaveLength(3);
+});
+
+test('the source warns once of an interval out of bounds, names the scope, and warns afresh when it returns', async () => {
+  const dir = checkout(nodeAWithInterval('5'));
+  const warnings: string[] = [];
+  const source = fleetAnswerSource({ checkout: dir, warn: (message) => warnings.push(message) });
+  const nodeId = nodeIdentitySchema.parse('node-a');
+  expect(await source(nodeId)).toEqual({ captureScope: defaultScope });
+  expect(await source(nodeId)).toEqual({ captureScope: defaultScope });
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('check-in interval');
+  expect(warnings[0]).toContain('node-a');
+  expect(warnings[0]).not.toContain('capture scope');
+  writeFileSync(
+    join(dir, 'fleet/hosts/node-a.yaml'),
+    'name: node-a\nos: debian\ncheckInInterval: 60\n',
+  );
+  expect(await source(nodeId)).toEqual({ captureScope: defaultScope, checkInInterval: 60 });
+  writeFileSync(
+    join(dir, 'fleet/hosts/node-a.yaml'),
+    'name: node-a\nos: debian\ncheckInInterval: 5\n',
+  );
+  expect(await source(nodeId)).toEqual({ captureScope: defaultScope });
+  expect(warnings).toHaveLength(2);
+});
+
+test('a lookup that does not settle within the bound gives neither, says why once, and the next one is asked afresh', async () => {
+  const warnings: string[] = [];
+  let asked = 0;
+  const source = fleetAnswerSource({
+    boundMs: 20,
+    checkout: '/unused',
+    lookup: async () => {
+      asked += 1;
+      return Promise.withResolvers<never>().promise;
+    },
+    warn: (message) => warnings.push(message),
+  });
+  const nodeId = nodeIdentitySchema.parse('node-a');
+  expect(await source(nodeId)).toEqual({});
+  expect(await source(nodeId)).toEqual({});
+  expect(asked).toBe(2);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('node-a');
+  expect(warnings[0]).toContain('20 ms');
+});
+
+test('a Node warned once and then given a scope is warned afresh when the same reason returns', async () => {
+  const warnings: string[] = [];
+  const answers: NodeFleetAnswer[] = [
+    { reasons: { configuration: 'broken' } },
+    { captureScope: { files: [], workspaceRoot: '~/w' }, checkInInterval: null, reasons: {} },
+    { reasons: { configuration: 'broken' } },
+  ];
+  const source = fleetAnswerSource({
+    checkout: '/unused',
+    lookup: async () => answers.shift() ?? { reasons: { configuration: 'broken' } },
+    warn: (message) => warnings.push(message),
+  });
+  const nodeId = nodeIdentitySchema.parse('node-a');
+  await source(nodeId);
+  await source(nodeId);
+  await source(nodeId);
+  expect(warnings).toHaveLength(2);
+});

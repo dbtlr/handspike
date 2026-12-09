@@ -125,5 +125,15 @@ export function writeFileDurably(path: string, text: string, platform: NodeJS.Pl
   syncFolder(dirname(path), platform);
 }
 
+/**
+ * Removes the file at `path`, a link itself and never what it points to, and flushes the folder
+ * with `syncFolder`, so the removal survives a power loss. A file not there is already removed.
+ * Throws when the removal fails, as for a folder at `path`.
+ */
+export function removeFileDurably(path: string, platform: NodeJS.Platform): void {
+  rmSync(path, { force: true });
+  syncFolder(dirname(path), platform);
+}
+
 /** What `writeFileDurably` puts between a file's name and the random part of its temporary file. */
 export const temporarySuffix = '.tmp-';

@@ -28,6 +28,7 @@ import { daemonPath } from '../launch-daemon/plist.js';
 import { interruptedDetail, stoppedAtStartDetail } from '../runs/at-start.js';
 import { NoUserIdsError, RunsAsRootError } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
+import { readCheckInInterval, writeCheckInInterval } from '../state/check-in-interval.js';
 import { writeCredentials } from '../state/credentials.js';
 import { agentStatePaths, lockStateFolder, prepareStateFolder } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
@@ -316,6 +317,33 @@ test('serve takes the check-in interval it reports from --check-in-interval', as
   expect(hub.received[0]?.report.intervalSeconds).toBe(60);
   mock.signals.raise('SIGTERM');
   await running;
+});
+
+test('serve runs at the check-in interval it keeps in place of --check-in-interval', async () => {
+  pairWithFakeHub();
+  writeCheckInInterval(agentStatePaths(state).checkInInterval, 120, process.platform);
+  const { mock, running } = await startServe({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--state', state, '--check-in-interval', '60'],
+  });
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  expect(hub.received[0]?.report.intervalSeconds).toBe(120);
+  mock.signals.raise('SIGTERM');
+  await running;
+});
+
+test('a paired serve keeps the check-in interval the Hub names, and its prompt report names it', async () => {
+  pairWithFakeHub();
+  hub.answer = (report) => recorded(report, undefined, 600);
+  const { mock, running } = await startServe({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--state', state, '--check-in-interval', '60'],
+  });
+  await expect
+    .poll(() => hub.received.some(({ report }) => report.intervalSeconds === 600))
+    .toBe(true);
+  expect(hub.received[0]?.report.intervalSeconds).toBe(60);
+  expect(readCheckInInterval(agentStatePaths(state).checkInInterval)).toEqual({ seconds: 600 });
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
 });
 
 test.each(['0', '-5', '1.5', 'soon'])(
@@ -637,11 +665,17 @@ test('a paired serve ends at its start the runs its log held, after the capture 
   expect(await running).toBe(143);
 }, 60_000);
 
-// The answer a Hub gives a recorded report: the last entry held, and a capture scope when `scope`.
-function recorded(report: Report, scope?: { files: string[]; workspaceRoot: string }): Response {
+// The answer a Hub gives a recorded report: the last entry held, a capture scope when `scope`, and
+// a check-in interval when `interval`.
+function recorded(
+  report: Report,
+  scope?: { files: string[]; workspaceRoot: string },
+  interval?: number,
+): Response {
   const last = report.entries.at(-1);
   return Response.json({
     ...(scope === undefined ? {} : { captureScope: scope }),
+    ...(interval === undefined ? {} : { checkInInterval: interval }),
     ...(last === undefined ? {} : { last: { digest: last.digest, sequence: last.sequence } }),
     log: report.log.identity,
     outcome: 'recorded',

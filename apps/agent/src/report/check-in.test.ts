@@ -5,6 +5,11 @@ import type { CaptureScope, Report, ReportEntry } from '@handspike/api/report.js
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import {
+  holdCheckInInterval,
+  readCheckInInterval,
+  writeCheckInInterval,
+} from '../state/check-in-interval.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
@@ -105,9 +110,13 @@ function start({
   random = () => 0.75,
   wrap = (send) => send,
   adoptCaptureScope,
+  adoptCheckInInterval,
+  startSeconds = intervalSeconds,
   drift,
   moveAside = (old, now) => moveAsideForConflict(old, { now, paths, platform }),
 }: {
+  readonly adoptCheckInInterval?: (interval: number | null) => number;
+  readonly startSeconds?: number;
   readonly drift?: CheckInOptions['drift'];
   readonly moveAside?: (old: LocalLog, now: string) => LocalLog;
   readonly outcomes?: () => CaptureOutcome[];
@@ -127,6 +136,7 @@ function start({
       return capture(signal);
     },
     ...(adoptCaptureScope === undefined ? {} : { adoptCaptureScope }),
+    ...(adoptCheckInInterval === undefined ? {} : { adoptCheckInInterval }),
     ...(drift === undefined ? {} : { drift }),
     captureBoundMs,
     clock: () => {
@@ -139,7 +149,7 @@ function start({
       instance,
       versions: { agent: '0.4.0' },
     },
-    intervalSeconds,
+    intervalSeconds: startSeconds,
     log: openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
     moveAside,
     random,
@@ -838,6 +848,155 @@ test('an answer that names no scope asks for no check-in', async () => {
   await running.idle();
   expect(adopted).toEqual([]);
   expect(captures()).toBe(1);
+});
+
+// The interval a test's Hub names in every recorded answer, while `says` holds a value: `undefined`
+// names nothing about it.
+function intervalHub(says: { interval?: number | null }) {
+  return (send: Send): Send =>
+    async (report) => {
+      const outcome = await send(report);
+      return outcome.kind === 'recorded' && says.interval !== undefined
+        ? { ...outcome, checkInInterval: says.interval }
+        : outcome;
+    };
+}
+
+// A holder of the interval in the scratch state folder, run at `intervalSeconds` when it keeps none.
+const intervalHolder = () =>
+  holdCheckInInterval({
+    optionSeconds: intervalSeconds,
+    path: paths.checkInInterval,
+    platform,
+    warn: () => {},
+  });
+
+test('an answer naming a new interval replaces the wait under way and sends one prompt report naming it', async () => {
+  const says: { interval?: number | null } = {};
+  const holder = intervalHolder();
+  const {
+    captures,
+    clock,
+    hub,
+    loop: running,
+  } = start({ adoptCheckInInterval: holder.adopt, wrap: intervalHub(says) });
+  await running.idle();
+  expect(clock.live()).toEqual([interval * 1.05]);
+  const before = hub.reports.length;
+  says.interval = 600;
+  running.reportNow();
+  await running.idle();
+  // The report that learned the interval, then one prompt report naming it, and no capture.
+  expect(hub.reports.slice(before).map((report) => report.intervalSeconds)).toEqual([300, 600]);
+  expect(captures()).toBe(1);
+  expect(clock.live()).toEqual([600_000 * 1.05]);
+  expect(readCheckInInterval(paths.checkInInterval)).toEqual({ seconds: 600 });
+  // The next check-in waits the new interval too, and its report names it.
+  clock.fire((ms) => ms === 600_000 * 1.05);
+  await running.idle();
+  expect(captures()).toBe(2);
+  expect(hub.reports.at(-1)?.intervalSeconds).toBe(600);
+  expect(clock.live()).toEqual([600_000 * 1.05]);
+});
+
+test('the interval an answer names caps the retry after no answer', async () => {
+  const says: { interval?: number | null } = { interval: 60 };
+  const {
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    adoptCheckInInterval: intervalHolder().adopt,
+    wrap: intervalHub(says),
+  });
+  await running.idle();
+  expect(clock.live()).toEqual([60_000 * 1.05]);
+  for (let count = 0; count < 4; count += 1) {
+    hub.scripted.push({ kind: 'no-answer', reason: 'the Agent could not reach the Hub' });
+  }
+  running.reportNow();
+  await running.idle();
+  const waits: number[] = [];
+  for (let count = 0; count < 3; count += 1) {
+    waits.push(clock.fire((ms) => ms !== 60_000 * 1.05));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each retry follows the last.
+    await running.idle();
+  }
+  expect(waits).toEqual([30_000, 60_000, 60_000]);
+});
+
+test('null returns the Agent to its option interval, drops the one kept, and sends one prompt report', async () => {
+  writeCheckInInterval(paths.checkInInterval, 600, platform);
+  const holder = intervalHolder();
+  const says: { interval?: number | null } = {};
+  const {
+    captures,
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    adoptCheckInInterval: holder.adopt,
+    startSeconds: holder.current(),
+    wrap: intervalHub(says),
+  });
+  await running.idle();
+  expect(hub.reports.every((report) => report.intervalSeconds === 600)).toBe(true);
+  expect(clock.live()).toEqual([600_000 * 1.05]);
+  const before = hub.reports.length;
+  says.interval = null;
+  running.reportNow();
+  await running.idle();
+  expect(hub.reports.slice(before).map((report) => report.intervalSeconds)).toEqual([600, 300]);
+  expect(captures()).toBe(1);
+  expect(clock.live()).toEqual([interval * 1.05]);
+  expect(readCheckInInterval(paths.checkInInterval)).toEqual({});
+});
+
+test('an answer naming nothing about the interval changes nothing', async () => {
+  writeCheckInInterval(paths.checkInInterval, 600, platform);
+  const holder = intervalHolder();
+  const adopted: (number | null)[] = [];
+  const {
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    adoptCheckInInterval: (value) => {
+      adopted.push(value);
+      return holder.adopt(value);
+    },
+    startSeconds: holder.current(),
+  });
+  await running.idle();
+  running.reportNow();
+  await running.idle();
+  expect(adopted).toEqual([]);
+  expect(hub.reports).toHaveLength(3);
+  expect(hub.reports.every((report) => report.intervalSeconds === 600)).toBe(true);
+  expect(clock.live()).toEqual([600_000 * 1.05]);
+  expect(readCheckInInterval(paths.checkInInterval)).toEqual({ seconds: 600 });
+});
+
+test('an answer naming the interval the Agent runs at sends no prompt report and keeps the wait', async () => {
+  const says: { interval?: number | null } = { interval: intervalSeconds };
+  const {
+    clock,
+    hub,
+    loop: running,
+  } = start({
+    adoptCheckInInterval: intervalHolder().adopt,
+    wrap: intervalHub(says),
+  });
+  await running.idle();
+  expect(hub.reports).toHaveLength(2);
+  const scheduled = clock.pending.find((timer) => !timer.cancelled);
+  running.reportNow();
+  await running.idle();
+  expect(hub.reports).toHaveLength(3);
+  expect(scheduled?.cancelled).toBe(false);
+  expect(clock.live()).toEqual([interval * 1.05]);
+  // It is kept all the same, so the Agent runs at it from its next start too.
+  expect(readCheckInInterval(paths.checkInInterval)).toEqual({ seconds: intervalSeconds });
 });
 
 // The bound on a drift pass in these tests.

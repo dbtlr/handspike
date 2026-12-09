@@ -15,7 +15,7 @@ import type { serveCommand } from '../commands/serve.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
-import { captureScopeSource } from '../fleet-capture-scope.js';
+import { fleetAnswerSource } from '../fleet-answer.js';
 import { hubApp } from '../http/app.js';
 import { requestHandlers } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
@@ -52,7 +52,7 @@ export class FleetCheckoutError extends FatalError {
 
   constructor(folder: string) {
     super(
-      `${folder} is not a Fleet configuration checkout: it holds no fleet/hosts folder. Give --fleet (or HANDSPIKE_HUB_FLEET) the folder that holds fleet/hosts, or leave it out to run without capture scopes.`,
+      `${folder} is not a Fleet configuration checkout: it holds no fleet/hosts folder. Give --fleet (or HANDSPIKE_HUB_FLEET) the folder that holds fleet/hosts, or leave it out to run without capture scopes or check-in intervals.`,
     );
     this.name = 'FleetCheckoutError';
   }
@@ -116,10 +116,10 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * Opens the database, which migrates it, holds as unanswered each pending run, one whose push has no recorded
  * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. A relative `--database` or `--fleet` is read from the run's working
- * folder. With `--fleet`, the Hub names each Node its capture scope from that checkout of the Fleet
+ * folder. With `--fleet`, the Hub names each Node its capture scope and check-in interval from that checkout of the Fleet
  * configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
- * database. Without it the Hub names none and finishes no apply. It serves the CLI's requests
+ * database. Without it the Hub names neither and finishes no apply. It serves the CLI's requests
  * (ADR-0046) over the same database, checkout, push locks, and pusher; without a checkout it
  * answers plan and apply that it has no Fleet configuration. Stopping takes no new connection and
  * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, letting open
@@ -188,7 +188,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       ...(checkout === undefined
         ? {}
         : {
-            captureScopeFor: captureScopeSource({
+            fleetAnswerFor: fleetAnswerSource({
               checkout,
               warn: (message) => {
                 void out.warn(message);

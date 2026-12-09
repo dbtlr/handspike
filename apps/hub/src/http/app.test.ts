@@ -46,18 +46,18 @@ beforeEach(() => {
 
 afterEach(() => {
   database.close();
-  scopeFor = undefined;
+  fleetFor = undefined;
   recordedHook = undefined;
 });
 
-let scopeFor: HubAppSettings['captureScopeFor'];
+let fleetFor: HubAppSettings['fleetAnswerFor'];
 let recordedHook: HubAppSettings['reportRecorded'];
 
 const hubApp = (settings: Omit<HubAppSettings, 'authenticate' | 'recordReport'>) =>
   makeHubApp({
     authenticate,
     recordReport: reportRecorder(database, () => '2026-12-02T12:00:00.000Z'),
-    ...(scopeFor === undefined ? {} : { captureScopeFor: scopeFor }),
+    ...(fleetFor === undefined ? {} : { fleetAnswerFor: fleetFor }),
     ...(recordedHook === undefined ? {} : { reportRecorded: recordedHook }),
     ...settings,
   });
@@ -230,41 +230,56 @@ test('an Agent’s report is recorded and answered 200 with the last entry the H
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
 });
 
-test('a recorded answer names the capture scope the Hub has for the Node, and a conflict names none', async () => {
+test('a recorded answer names the capture scope and check-in interval the Hub has for the Node, and a conflict names neither', async () => {
   const scope = { files: ['~/.zshrc'], workspaceRoot: '~/work' };
   const asked: string[] = [];
-  scopeFor = async (node) => {
+  fleetFor = async (node) => {
     asked.push(node);
-    return scope;
+    return { captureScope: scope, checkInInterval: 600 };
   };
   const entries = agentLog(2);
   const recorded = reportRecordedSchema.parse(
     await (await sendReport(JSON.stringify(reportBody({ entries })))).json(),
   );
   expect(recorded.captureScope).toEqual(scope);
+  expect(recorded.checkInInterval).toBe(600);
   expect(asked).toEqual([nodeA]);
   const forked = { digest: 'f'.repeat(64), sequence: 2 };
   const conflict = await sendReport(JSON.stringify(reportBody({ after: forked, entries: [] })));
   expect(conflict.status).toBe(409);
-  expect(await conflict.json()).not.toHaveProperty('captureScope');
+  const conflictBody = await conflict.json();
+  expect(conflictBody).not.toHaveProperty('captureScope');
+  expect(conflictBody).not.toHaveProperty('checkInInterval');
   expect(asked).toEqual([nodeA]);
 });
 
-test('a Hub whose scope source fails still records the report, naming no scope', async () => {
-  scopeFor = async () => {
+test('a recorded answer names null for a Node whose file sets no check-in interval', async () => {
+  fleetFor = async () => ({ checkInInterval: null });
+  const body = await (await sendReport(JSON.stringify(reportBody()))).json();
+  expect(body).toHaveProperty('checkInInterval', null);
+  expect(body).not.toHaveProperty('captureScope');
+  expect(reportRecordedSchema.parse(body).checkInInterval).toBeNull();
+});
+
+test('a Hub whose Fleet answer source fails still records the report, naming neither', async () => {
+  fleetFor = async () => {
     throw new Error('the checkout is gone');
   };
   const failed = await sendReport(JSON.stringify(reportBody()));
   expect(failed.status).toBe(200);
-  expect(await failed.json()).not.toHaveProperty('captureScope');
+  const body = await failed.json();
+  expect(body).not.toHaveProperty('captureScope');
+  expect(body).not.toHaveProperty('checkInInterval');
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
 });
 
-test('a Hub whose scope source names none still records the report, naming no scope', async () => {
-  scopeFor = async () => undefined;
+test('a Hub whose Fleet answer source names nothing still records the report, naming neither', async () => {
+  fleetFor = async () => ({});
   const none = await sendReport(JSON.stringify(reportBody()));
   expect(none.status).toBe(200);
-  expect(await none.json()).not.toHaveProperty('captureScope');
+  const body = await none.json();
+  expect(body).not.toHaveProperty('captureScope');
+  expect(body).not.toHaveProperty('checkInInterval');
   expect(stateShiftLog(database).list(nodeA)).toHaveLength(2);
 });
 

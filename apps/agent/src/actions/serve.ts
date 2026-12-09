@@ -34,6 +34,7 @@ import {
 } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
 import { holdCaptureScope } from '../state/capture-scope.js';
+import { holdCheckInInterval } from '../state/check-in-interval.js';
 import { pairingOf, readCredentials } from '../state/credentials.js';
 import type { Pairing } from '../state/credentials.js';
 import {
@@ -86,8 +87,11 @@ import type { InstalledVersions } from '../state/update-record.js';
  *     it empty.
  * 12. When paired, ends the runs the log holds as accepted and not ended, with `settleRunsAtStart`
  *     (ADR-0044): each operation whose last entry is `working` fails as interrupted, and each with
- *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at
- *     `--check-in-interval`, which checks in at once, and in the same turn the run queue of
+ *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at the
+ *     check-in interval kept in `check-in-interval.json` (`../state/check-in-interval.ts`), or at
+ *     `--check-in-interval` when it keeps none or cannot use the file, which is a warning. A recorded
+ *     answer that changes the interval has the loop keep it, or drop it on `null`, and run at it
+ *     from then on (ADR-0043). The loop checks in at once, and in the same turn the run queue of
  *     `../runs/queue.ts`, which appends those runs' `ended` entries once the capture of that
  *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
  *     promptly too when step 9 completed an attempt now (ADR-0041). Before it starts, the Agent
@@ -117,7 +121,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   out,
   signal,
 }) => {
-  const intervalSeconds = options['check-in-interval'];
+  const optionSeconds = options['check-in-interval'];
   const uid = runningAccount(host);
   if (host.env[unitMarkerVariable] === loginSessionUnit && (await daemonInstalled())) {
     throw new LoginSessionBesideDaemonError();
@@ -159,6 +163,13 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       };
       // The capture scope the Hub last gave the Agent, which every capture uses (ADR-0043).
       const scope = holdCaptureScope({ path: paths.captureScope, platform, warn });
+      // The check-in interval the Hub last gave the Agent, run at in place of the option's.
+      const interval = holdCheckInInterval({
+        optionSeconds,
+        path: paths.checkInInterval,
+        platform,
+        warn,
+      });
       const store = openKeptStore({ now, paths, platform, warn });
       kept = store;
       // The runs' executor, never cancelled: when the Agent stops, the program call that is working
@@ -166,6 +177,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       const executor = localExecutor(host, new AbortController().signal);
       checkIns = startCheckIns({
         adoptCaptureScope: scope.adopt,
+        adoptCheckInInterval: interval.adopt,
         capture: async (stop) =>
           captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop }),
         clock: () => new Date(),
@@ -187,7 +199,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
           runsHeld: () => runs?.held() ?? 0,
         },
         facts: reportFacts(instance, host, warn),
-        intervalSeconds,
+        intervalSeconds: interval.current(),
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
         random: Math.random,

@@ -18,7 +18,7 @@ import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import type { RunRecord } from '@handspike/hub/src/database/runs.js';
-import { captureScopeSource } from '@handspike/hub/src/fleet-capture-scope.js';
+import { fleetAnswerSource } from '@handspike/hub/src/fleet-answer.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
@@ -242,7 +242,7 @@ export async function startRoundTrip(
     // Stopped before the database closes: the closers run in reverse.
     closers.push(async () => finisher?.stop());
     const source =
-      fleet === undefined ? undefined : captureScopeSource({ checkout: fleet, warn: () => {} });
+      fleet === undefined ? undefined : fleetAnswerSource({ checkout: fleet, warn: () => {} });
     const hubServe = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => undefined,
@@ -255,7 +255,7 @@ export async function startRoundTrip(
         pusher,
         warn: () => {},
       }),
-      ...(source === undefined ? {} : { captureScopeFor: source }),
+      ...(source === undefined ? {} : { fleetAnswerFor: source }),
       ...(finisher === undefined
         ? {}
         : {

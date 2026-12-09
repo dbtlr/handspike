@@ -1,10 +1,9 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
-
 import { canonicalJson } from '@handspike/api/json.js';
 import { captureScopeSchema } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
 
 import { writeFileDurably } from './durable.js';
+import { readStateJson } from './file-system.js';
 
 // The capture scope the Hub last gave the Agent (ADR-0043): `capture-scope.json` in the state
 // folder, beside the update record. It holds the scope as `captureScopeSchema` writes it:
@@ -27,35 +26,14 @@ export type HeldCaptureScope = {
  * file that is unreadable, not JSON, or not a capture scope is the same with a warning naming it.
  */
 export function readCaptureScope(path: string): HeldCaptureScope {
-  let text: string;
-  try {
-    // Without following a link or blocking, and checked on the descriptor, so a FIFO reads as
-    // unreadable instead of hanging the start.
-    const descriptor = openSync(
-      path,
-      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
-    );
-    try {
-      if (!fstatSync(descriptor).isFile()) {
-        return unusable(path, 'it is not a file');
-      }
-      text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(descriptor));
-    } finally {
-      closeSync(descriptor);
-    }
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return {};
-    }
-    return unusable(path, error instanceof Error ? error.message : String(error));
+  const read = readStateJson(path);
+  if (read.kind === 'missing') {
+    return {};
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return unusable(path, 'it is not JSON');
+  if (read.kind === 'unusable') {
+    return unusable(path, read.reason);
   }
-  const scope = captureScopeSchema.safeParse(parsed);
+  const scope = captureScopeSchema.safeParse(read.value);
   return scope.success ? { scope: scope.data } : unusable(path, 'it is not a capture scope');
 }
 
