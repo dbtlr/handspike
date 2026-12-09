@@ -486,6 +486,72 @@ export const migrations: readonly Migration[] = [
         ADD COLUMN reason TEXT CHECK (reason IS NULL OR reason IN ('formula-version-lost'));
     `,
   },
+  {
+    name: "Bringing a Node to the Hub's version",
+    number: 11,
+    // The steps of ADR-0040 and ADR-0041 that bring a Node's Agent and CLI to the Hub's version.
+    //
+    // `node_update` holds, for each Node the Hub has started bringing to a version, where that
+    // stands: `version` is the Hub's version the steps bring it to, and `state` is `step-1` or
+    // `step-2` while that step is under way, with its `attempt` while an attempt at it runs, so a
+    // step whose attempt ended stays under way until the next step starts or the steps end;
+    // `operator` once both failed (step
+    // 3, which waits for `node update` or a new Hub version), `offline` when the Hub reached neither
+    // the Agent nor the machine, and `current` once a step succeeded. `step_1_failure` and
+    // `step_2_failure` hold one sentence each on how the last attempt at that step failed, NULL
+    // when it did not, and are cleared when the Hub starts over at step 1. `since` is when the
+    // Hub started over at step 1, and `recorded_at` when the state last changed.
+    //
+    // `update_attempt` records each attempt at step 1 or step 2: its attempt identity, the Node,
+    // the version, the step, what started it (`report`, `schedule`, or `operator`), and, once it
+    // ended, how: `succeeded`, `failed`, `unreached` when nothing reached the Agent or the machine,
+    // or `stopped` when the Hub stopped before the step ended, with one sentence.
+    //
+    // `node_target` holds each Node's build target as the Hub last learned it: from a connection
+    // over SSH, which reads it from the machine, or from a report that names it.
+    //
+    // `ssh_route` gains `managed_account`, the account the Agent runs as and manages, which
+    // adoption records and the reinstall of step 2 acts as. NULL for a route recorded before.
+    sql: `
+      CREATE TABLE update_attempt (
+        attempt TEXT PRIMARY KEY CHECK (length(attempt) = 36),
+        node TEXT NOT NULL,
+        version TEXT NOT NULL CHECK (length(version) >= 5),
+        step INTEGER NOT NULL CHECK (step IN (1, 2)),
+        cause TEXT NOT NULL CHECK (cause IN ('report', 'schedule', 'operator')),
+        ${instant('started_at')},
+        ${optionalInstant('ended_at')},
+        outcome TEXT CHECK (outcome IS NULL OR outcome IN ('succeeded', 'failed', 'unreached', 'stopped')),
+        detail TEXT,
+        CHECK ((ended_at IS NULL) = (outcome IS NULL)),
+        CHECK ((outcome IS NULL) = (detail IS NULL))
+      ) STRICT;
+
+      CREATE INDEX update_attempt_of_node ON update_attempt (node, started_at);
+
+      CREATE TABLE node_update (
+        node TEXT PRIMARY KEY,
+        version TEXT NOT NULL CHECK (length(version) >= 5),
+        state TEXT NOT NULL CHECK (state IN ('step-1', 'step-2', 'operator', 'offline', 'current')),
+        attempt TEXT REFERENCES update_attempt (attempt),
+        step_1_failure TEXT,
+        step_2_failure TEXT,
+        ${instant('since')},
+        ${instant('recorded_at')},
+        CHECK (attempt IS NULL OR state IN ('step-1', 'step-2'))
+      ) STRICT;
+
+      CREATE TABLE node_target (
+        node TEXT PRIMARY KEY,
+        target TEXT NOT NULL CHECK (length(target) BETWEEN 1 AND 64),
+        source TEXT NOT NULL CHECK (source IN ('ssh', 'report')),
+        ${instant('recorded_at')}
+      ) STRICT;
+
+      ALTER TABLE ssh_route ADD COLUMN managed_account TEXT
+        CHECK (managed_account IS NULL OR length(managed_account) >= 1);
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

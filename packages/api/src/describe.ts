@@ -139,7 +139,11 @@ export function describeApplyRefusal(
     case 'not-at-hub-version': {
       const agent = refusal.agentVersion ?? 'no version';
       const hub = hubVersion === undefined ? 'the Hub’s' : `the Hub’s ${hubVersion}`;
-      return `The Agent of ${node} reports ${agent}, not ${hub}; the Hub pushes it no run until it has brought it to its version. ${node} is behind.`;
+      // An Agent at the Hub's version is refused only while a step is under way, which `update`
+      // names, so the versions are said to differ only without one.
+      const differs = refusal.update === undefined ? `, not ${hub}` : '';
+      const update = refusal.update === undefined ? '' : ` ${refusal.update}`;
+      return `The Agent of ${node} reports ${agent}${differs}; the Hub pushes it no run until it has brought it to its version.${update} ${node} is behind.`;
     }
     case 'unanswered-run': {
       return `A run for ${node} is already pending or working (${refusal.run}): its push got no answer. ${node} is behind, and the change follows once the run is settled.`;

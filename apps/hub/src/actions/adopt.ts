@@ -7,7 +7,7 @@ import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/co
 import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
-import { adopt, machineAddress } from '../adoption/adopt.js';
+import { adopt, adoptionLockFolder, machineAddress, machineLockName } from '../adoption/adopt.js';
 import { readDeclaration } from '../adoption/declaration.js';
 import type { Declaration } from '../adoption/declaration.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
@@ -19,6 +19,7 @@ import type { HubRunRecord } from '../database/hub-runs.js';
 import { openExistingDatabase } from '../database/open.js';
 import { lastReports } from '../database/stores.js';
 import { sshConnect } from '../ssh/connect.js';
+import { buildsFolderFrom, hubBuilds } from '../update/builds.js';
 import { databasePathFrom } from './serve.js';
 
 // `handspike-hub node adopt` (ADR-0033's changelog of 2026-12-02): reads the declaration, holds the
@@ -58,26 +59,18 @@ export class DeclarationError extends FatalError {
   }
 }
 
-/** Another adoption of the same Node, or of the same machine, holds its lock. */
+/** Another adoption, or a reinstall, of the same Node or the same machine holds its lock. */
 export class AdoptionUnderWayError extends FatalError {
   static override readonly code = 'adoption-under-way';
   static override readonly exitCode = EX_TEMPFAIL;
 
   /** `what` names the Node, or the machine as `the machine at <address>:<port>`. */
   constructor(what: string) {
-    super(`Another adoption of ${what} is running. Wait for it to end, then try again.`);
+    super(
+      `Another adoption or reinstall of ${what} is running. Wait for it to end, then try again.`,
+    );
     this.name = 'AdoptionUnderWayError';
   }
-}
-
-/**
- * The name of a machine's lock file in the adoption folder: the SHA-256 of its canonical address
- * and port, so it is one per machine and short for any address, behind a `@` that no Node identity
- * holds, so it is never a Node's lock file.
- */
-export function machineLockName(address: string, port: number): string {
-  const digest = new Bun.CryptoHasher('sha256').update(`${address}:${String(port)}`).digest('hex');
-  return `machine@${digest}.lock`;
 }
 
 /** The run did not complete, or the Agent did not report in time. */
@@ -98,7 +91,7 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
   const sshFolder = join(dirname(databasePath), 'ssh');
   const database = openExistingDatabase(databasePath);
   try {
-    const lockFolder = join(dirname(databasePath), 'adoption');
+    const lockFolder = adoptionLockFolder(databasePath);
     await mkdirOwned(lockFolder);
     const address = machineAddress(declaration);
     const lock = takeExclusiveLock(join(lockFolder, `${declaration.node}.lock`));
@@ -125,6 +118,7 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
       }
       const record = await adopt(
         {
+          builds: hubBuilds(buildsFolderFrom(host, options.builds, databasePath), Package.version),
           connect: sshConnect(host),
           connectionsFolder: join(sshFolder, 'c'),
           database,

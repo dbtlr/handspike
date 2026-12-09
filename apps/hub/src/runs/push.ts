@@ -10,6 +10,8 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import { runStore } from '../database/runs.js';
 import type { RunOutcome } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
+import { updateStore } from '../database/updates.js';
+import { describeUpdate } from '../update/describe.js';
 import { agentCallTimeoutMs, pushToAgent, withdrawFromAgent } from './agent-client.js';
 import type { AgentCallTarget, Fetch } from './agent-client.js';
 
@@ -23,8 +25,16 @@ import type { AgentCallTarget, Fetch } from './agent-client.js';
 export type PushRefusal =
   | { readonly kind: 'not-paired' }
   | { readonly kind: 'no-agent-address' }
-  /** The Node's last report names another Agent version than the Hub's, or there is none. */
-  | { readonly kind: 'not-at-hub-version'; readonly agentVersion: string | undefined }
+  /**
+   * The Node's last report names another Agent version than the Hub's, or there is none, or a step
+   * that brings the Node to the Hub's version is under way (ADR-0040). `update` says where the
+   * steps stand, when they say anything.
+   */
+  | {
+      readonly kind: 'not-at-hub-version';
+      readonly agentVersion: string | undefined;
+      readonly update?: string;
+    }
   /** A run pushed earlier awaits its answer, or its withdrawal is still unanswered. */
   | { readonly kind: 'unanswered-run'; readonly run: RunIdentity }
   /** The operations do not make a run the push can carry. */
@@ -76,8 +86,8 @@ export type RunPusher = {
   /**
    * Pushes `operations` to `node` as a new run, once. First it withdraws every run of the Node
    * whose push is unanswered. It pushes only to a paired Node with an Agent address, whose last
-   * report names the Hub's version, and which has no run whose push awaits an answer; otherwise it
-   * gives the reason and records nothing.
+   * report names the Hub's version, with no step under way that brings it there, and which has no
+   * run whose push awaits an answer; otherwise it gives the reason and records nothing.
    */
   pushRun: (
     node: NodeIdentity,
@@ -108,6 +118,7 @@ export function runPusher({
   const nodes = nodeCredentials(database);
   const credentials = hubCredentials(database);
   const reports = lastReports(database);
+  const updates = updateStore(database);
   const currentLog = database.query<{ log: string }, [string]>(
     'SELECT log FROM node_log WHERE node = ? ORDER BY heard DESC LIMIT 1',
   );
@@ -205,15 +216,23 @@ export function runPusher({
   }
 
   // Checks the push before anything is recorded: the Node is reachable and at the Hub's version,
-  // nothing awaits an answer, and the run fits the call.
+  // no step that brings it there is under way, nothing awaits an answer, and the run fits the call.
+  // The update runner records a step as under way under the same push lock the caller holds.
   function readyPush(
     node: NodeIdentity,
     operations: readonly RunOperation[],
   ): { push: RunPush } | PushRefusal {
     const reported = reports.get(node)?.versions.agent;
     const log = logOf(node);
-    if (reported !== version || log === undefined) {
-      return { agentVersion: reported, kind: 'not-at-hub-version' };
+    const update = updates.get(node);
+    const underWay = update?.state === 'step-1' || update?.state === 'step-2';
+    if (reported !== version || log === undefined || underWay) {
+      const described = describeUpdate(update, version);
+      return {
+        agentVersion: reported,
+        kind: 'not-at-hub-version',
+        ...(described === undefined ? {} : { update: described }),
+      };
     }
     const [waiting] = runs.awaiting(node);
     if (waiting !== undefined) {

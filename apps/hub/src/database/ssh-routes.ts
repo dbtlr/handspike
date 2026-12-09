@@ -17,8 +17,20 @@ export type SshRoute = {
 };
 
 export type SshRoutes = {
-  /** The route the Hub holds for `node`, or `undefined` for none. */
-  get: (node: NodeIdentity) => (SshRoute & { readonly recordedAt: string }) | undefined;
+  /**
+   * The route the Hub holds for `node`, or `undefined` for none, with the account the Agent runs as
+   * there once adoption recorded it (migration 11).
+   */
+  get: (
+    node: NodeIdentity,
+  ) =>
+    | (SshRoute & { readonly recordedAt: string; readonly managedAccount: string | undefined })
+    | undefined;
+  /**
+   * Records the account the Agent runs as and manages on `node`'s machine, which the reinstall of
+   * ADR-0040 step 2 acts as. Does nothing for a Node with no route.
+   */
+  recordManagedAccount: (node: NodeIdentity, account: string) => void;
   /** Every route the Hub holds, with its Node. */
   all: () => readonly (SshRoute & { readonly node: NodeIdentity })[];
   /** The Node whose route is `address` and `port`, or `undefined` for none. */
@@ -32,9 +44,16 @@ export type SshRoutes = {
 
 export function sshRoutes(database: Database): SshRoutes {
   const find = database.query<
-    { address: string; port: number; account: string; recorded_at: string },
+    {
+      address: string;
+      port: number;
+      account: string;
+      recorded_at: string;
+      managed_account: string | null;
+    },
     [string]
-  >('SELECT address, port, account, recorded_at FROM ssh_route WHERE node = ?');
+  >('SELECT address, port, account, recorded_at, managed_account FROM ssh_route WHERE node = ?');
+  const writeManaged = database.query('UPDATE ssh_route SET managed_account = ? WHERE node = ?');
   const everyRoute = database.query<
     { node: string; address: string; port: number; account: string },
     []
@@ -49,7 +68,13 @@ export function sshRoutes(database: Database): SshRoutes {
     const row = find.get(node);
     return row === null
       ? undefined
-      : { account: row.account, address: row.address, port: row.port, recordedAt: row.recorded_at };
+      : {
+          account: row.account,
+          address: row.address,
+          managedAccount: row.managed_account ?? undefined,
+          port: row.port,
+          recordedAt: row.recorded_at,
+        };
   };
   const record = database.transaction((node: NodeIdentity, route: SshRoute, at: string) => {
     const held = get(node);
@@ -83,6 +108,9 @@ export function sshRoutes(database: Database): SshRoutes {
     record: (node, route, at) => {
       assertInstant('at', at);
       record.immediate(node, route, at);
+    },
+    recordManagedAccount: (node, account) => {
+      writeManaged.run(account, node);
     },
   };
 }

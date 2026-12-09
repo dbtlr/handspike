@@ -6,7 +6,6 @@ const declared = {
   account: 'user',
   address: '192.0.2.10',
   bootstrap: { account: 'admin', password: 'bootstrap-password' },
-  builds: { 'linux-arm64': '/builds/handspike-agent-linux-arm64' },
   host_keys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample'],
   hub_url: 'http://hub.example.com:7420/',
   node: 'node-a',
@@ -21,7 +20,6 @@ test('a declaration is read with its defaults and the Hub origin', () => {
       address: '192.0.2.10',
       agentPort: 7421,
       bootstrap: { account: 'admin', password: 'bootstrap-password' },
-      builds: { 'linux-arm64': '/builds/handspike-agent-linux-arm64' },
       hostKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample'],
       hubOrigin: 'http://hub.example.com:7420',
       node: 'node-a',
@@ -39,11 +37,10 @@ test('an unknown key is refused at every level, naming where', () => {
   expect(nested.ok ? [] : nested.issues.join('\n')).toMatch(/bootstrap/u);
 });
 
-test('missing host keys, a relative build, an unknown target, and a bad Hub URL are refused', () => {
+test('missing host keys, builds, which the builds folder holds, and a bad Hub URL are refused', () => {
   for (const bad of [
     { ...declared, host_keys: [] },
-    { ...declared, builds: { 'linux-arm64': 'builds/agent' } },
-    { ...declared, builds: { 'plan9-x64': '/builds/agent' } },
+    { ...declared, builds: { 'linux-arm64': '/builds/agent' } },
     { ...declared, hub_url: 'http://hub.example.com:7420/api' },
     { ...declared, system: 'windows' },
     { ...declared, node: 'Node_A' },

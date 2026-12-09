@@ -17,6 +17,7 @@ import { openDatabase } from '../database/open.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshConnect } from '../ssh/connection.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
+import { hubBuilds } from '../update/builds.js';
 import { adopt, AdoptionRefusedError } from './adopt.js';
 import type { AdoptionContext } from './adopt.js';
 import type { Declaration } from './declaration.js';
@@ -52,14 +53,27 @@ function holds(formula: Formula): Formula {
   };
 }
 
+/** The machine the tests adopt, declared as `node`. */
+const declaration = (node = nodeA): Declaration => ({
+  account: 'user',
+  address: '192.0.2.10',
+  agentPort: 7421,
+  bootstrap: { account: 'admin', password: 'bootstrap-password' },
+  hostKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineKey'],
+  hubOrigin: 'http://hub.example.com:7420',
+  node,
+  port: 22,
+  system: 'linux',
+});
+
 function harness(options: { connect?: SshConnect } = {}) {
   const scratch = makeScratchDirectory('adopt-');
   const database = openDatabase(join(scratch, 'hub.db'));
   const home = join(scratch, 'home');
   const state = join(home, '.local/state/handspike-agent/state');
   const world: World = { closed: 0, events: [], opened: 0, pairFails: false, running: true };
-  const build = join(scratch, 'handspike-agent-linux-x64');
-  writeFileSync(build, 'agent build');
+  mkdirSync(join(scratch, 'builds', '0.0.0'), { recursive: true });
+  writeFileSync(join(scratch, 'builds', '0.0.0', 'handspike-agent-linux-x64'), 'agent build');
 
   const managed = scriptedExecutor(home, {
     [join(home, '.local/bin/handspike-agent')]: (args, run) => {
@@ -129,6 +143,7 @@ function harness(options: { connect?: SshConnect } = {}) {
 
   let clock = 0;
   const context: AdoptionContext = {
+    builds: hubBuilds(join(scratch, 'builds'), '0.0.0'),
     connect: options.connect ?? connect,
     connectionsFolder: join(scratch, 'ssh', 'c'),
     database,
@@ -141,18 +156,6 @@ function harness(options: { connect?: SshConnect } = {}) {
     now: () => new Date(Date.UTC(2026, 11, 2, 12) + clock++ * 1000).toISOString(),
     version: '0.0.0',
   };
-  const declaration = (node = nodeA): Declaration => ({
-    account: 'user',
-    address: '192.0.2.10',
-    agentPort: 7421,
-    bootstrap: { account: 'admin', password: 'bootstrap-password' },
-    builds: { 'linux-x64': build },
-    hostKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineKey'],
-    hubOrigin: 'http://hub.example.com:7420',
-    node,
-    port: 22,
-    system: 'linux',
-  });
   const credentials = nodeCredentials(database);
   const storeOnMachine = async () => readAgentStore(managed, state);
   const writeStore = (text: string) => {
@@ -287,6 +290,29 @@ test('a re-pair whose binary cannot be placed leaves the running Agent running',
   expect(statusOf(record, 'handspike.binary')?.status).toBe('failed');
   expect(statusOf(record, 'agent.stopped')?.status).toBe('skipped');
   expect(h.world.events).toEqual([]);
+  expect(h.world.running).toBe(true);
+});
+
+test('an adoption records the account the Agent runs as only once agent.service completes', async () => {
+  const h = harness();
+  await adopt(h.context, h.declaration());
+  expect(sshRoutes(h.database).get(nodeA)?.managedAccount).toBe('user');
+  const binary = h.context.formulas.get('handspike.binary');
+  expect(binary).toBeDefined();
+  const failing: Formula = {
+    ...(binary as Formula),
+    apply: async () => ({ detail: 'no space left', ok: false }),
+    check: () => false,
+    probe: async () => ({ found: {}, known: true }),
+  };
+  const context = {
+    ...h.context,
+    formulas: new Map([...h.context.formulas, ['handspike.binary', failing]]),
+  };
+  const record = await adopt(context, { ...h.declaration(), account: 'other' });
+  expect(statusOf(record, 'agent.service')?.status).toBe('skipped');
+  // The reinstall still acts as the account the running Agent runs as.
+  expect(sshRoutes(h.database).get(nodeA)?.managedAccount).toBe('user');
   expect(h.world.running).toBe(true);
 });
 

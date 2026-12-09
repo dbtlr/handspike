@@ -36,6 +36,8 @@ export type Unanswered =
       /** The request may have reached the Agent, and no answer came back that the Hub can read. */
       readonly kind: 'no-answer';
       readonly reason: string;
+      /** The HTTP status of a response the Hub could not read; absent when no response came. */
+      readonly status?: number;
     };
 
 /** How a push ended. */
@@ -96,12 +98,14 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-type Exchange =
+/** How a call to the Agent came back: its status and JSON body, or why there is none. */
+export type Exchange =
   | { readonly kind: 'answer'; readonly status: number; readonly body: unknown }
   | Unanswered;
 
-// The most bytes of an answer the Hub reads. Every answer the run call and the withdrawal give is
-// a small JSON object; a larger one is no answer, and is not read whole.
+// The most bytes of an answer the Hub reads. Every answer the run call, the withdrawal, the update
+// call, and the status call give is a small JSON object; a larger one is no answer, and is not read
+// whole.
 const maxAnswerBytes = 64 * 1024;
 
 // The body as text, read up to `limit` bytes, or undefined when it is longer.
@@ -128,24 +132,36 @@ async function boundedText(response: Response, limit: number): Promise<string | 
   }
 }
 
-// Sends one call and reads its status and JSON body, or says why it got none.
-async function exchange(
+/** A call's method, body, and the body's `Content-Type`. */
+export type CallRequest = {
+  readonly method: 'GET' | 'POST';
+  readonly body?: RequestInit['body'];
+  readonly contentType?: string;
+};
+
+/**
+ * Sends one call to the Agent, with the Hub's credential and version header, and reads its status
+ * and JSON body, or says why it got none: a connection never made, or no answer the Hub can read
+ * within `timeoutMs`. A redirect is never followed. Never throws, and no reason names the
+ * credential.
+ */
+export async function callAgent(
   target: AgentCallTarget,
   path: string,
-  body: RunPush | RunWithdraw,
+  request: CallRequest,
 ): Promise<Exchange> {
   const { agentOrigin, credential, fetch, timeoutMs = agentCallTimeoutMs, version } = target;
   const timeout = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
     response = await fetch(new URL(path, agentOrigin).href, {
-      body: JSON.stringify(body),
+      ...(request.body === undefined ? {} : { body: request.body }),
       headers: {
-        'Content-Type': 'application/json',
+        ...(request.contentType === undefined ? {} : { 'Content-Type': request.contentType }),
         [authorizationHeaderName]: authorizationHeader(credential),
         [versionHeader]: formatParty({ program: 'hub', version }),
       },
-      method: 'POST',
+      method: request.method,
       // A redirect is no answer: following it would send the Hub credential's request to an origin
       // other than the Agent's (ADR-0042).
       redirect: 'manual',
@@ -170,6 +186,7 @@ async function exchange(
       return {
         kind: 'no-answer',
         reason: `the Agent's answer, HTTP ${response.status}, is larger than ${maxAnswerBytes} bytes`,
+        status: response.status,
       };
     }
     return { body: JSON.parse(text) as unknown, kind: 'answer', status: response.status };
@@ -179,13 +196,27 @@ async function exchange(
       reason: timeout.aborted
         ? `the Agent did not finish its answer within ${timeoutMs / 1000} s`
         : `the Agent's answer, HTTP ${response.status}, was not JSON`,
+      status: response.status,
     };
   }
 }
 
+// Sends one JSON call.
+const exchange = async (
+  target: AgentCallTarget,
+  path: string,
+  body: RunPush | RunWithdraw,
+): Promise<Exchange> =>
+  callAgent(target, path, {
+    body: JSON.stringify(body),
+    contentType: 'application/json',
+    method: 'POST',
+  });
+
 const unreadable = (status: number): Unanswered => ({
   kind: 'no-answer',
   reason: `the Agent's answer, HTTP ${status}, is not one the run call gives`,
+  status,
 });
 
 // An acceptance or withdrawal answer counts only for the run asked about, at a place in the log

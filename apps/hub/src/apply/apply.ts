@@ -5,6 +5,7 @@ import type { BehindReason } from '../database/behind.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import type { PushRefusal, RunPusher } from '../runs/push.js';
+import { notAtVersionDetail } from '../update/describe.js';
 import { nothingLeftToDo } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
@@ -125,7 +126,7 @@ function behindDetail(refusal: ApplyRefusal): string {
       return `The push of run ${refusal.run} got no answer, and the Hub could not withdraw it.`;
     }
     case 'not-at-hub-version': {
-      return `The Agent reports version ${refusal.agentVersion ?? 'none'}, not the Hub's.`;
+      return notAtVersionDetail(refusal.agentVersion, refusal.update);
     }
     case 'agent-refused': {
       return `Run ${refusal.run} was not accepted: ${refusal.refusal}.`;

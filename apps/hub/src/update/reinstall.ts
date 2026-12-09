@@ -1,0 +1,307 @@
+import type { Database } from 'bun:sqlite';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { newRunIdentity } from '@handspike/api/identity.js';
+import type { AttemptIdentity, NodeIdentity } from '@handspike/api/identity.js';
+import type { Executor } from '@handspike/engine/executor/executor.js';
+import { resolvePath } from '@handspike/engine/executor/executor.js';
+import { childPath } from '@handspike/engine/executor/path.js';
+import type { Formula } from '@handspike/engine/formula/formula.js';
+import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
+
+import { agentBinaryPath, agentPaths, cliBinaryPath, machineLockName } from '../adoption/adopt.js';
+import { carryOutHubRun } from '../adoption/carry-out.js';
+import type { HubRunStep } from '../adoption/carry-out.js';
+import { hubAccount } from '../adoption/declaration.js';
+import type { HubKey } from '../adoption/hub-key.js';
+import { nodeCredentials } from '../database/credentials.js';
+import { hubRunStore } from '../database/hub-runs.js';
+import type { HubOperation } from '../database/hub-runs.js';
+import { sshRoutes } from '../database/ssh-routes.js';
+import type { SshRoute } from '../database/ssh-routes.js';
+import { updateStore } from '../database/updates.js';
+import type { SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
+import { SshConnectionError } from '../ssh/errors.js';
+import { knownHostsName, pinnedKeys, readKnownHosts } from '../ssh/known-hosts.js';
+import type { Builds } from './builds.js';
+import type { Reinstall, ReinstallResult } from './runner.js';
+
+// Step 2 of ADR-0040: the Hub reinstalls the Agent over its own SSH key. It is the install part of
+// adoption without pairing (ADR-0033), carried out as a run the Hub carries out itself, with the
+// same formulas: it puts the Agent's and the CLI's binaries at the Hub's version in place, stops the
+// Agent's service, records the step's attempt with the newly placed Agent's `expect-attempt`, and
+// starts the service. The binaries go in place before the service stops, so a reinstall that cannot
+// place them never stops a working Agent; the running Agent keeps its own image until it stops.
+
+/** What the reinstall needs from the Hub around it. */
+export type ReinstallContext = {
+  readonly database: Database;
+  /** The folder of the adoption locks (`adoptionLockFolder`), which the reinstall takes too. */
+  readonly adoptionLocks: string;
+  readonly connect: SshConnect;
+  readonly formulas: ReadonlyMap<string, Formula>;
+  readonly hubKey: () => Promise<HubKey>;
+  /** The Hub's known-hosts file, which holds the machine's pinned keys. */
+  readonly knownHostsFile: string;
+  /** A folder of the Hub's alone, in which each connection gets a folder of its own. */
+  readonly connectionsFolder: string;
+  readonly builds: Builds;
+  /** The Hub's version, which the far `executor` command must answer with. */
+  readonly version: string;
+  readonly now: () => string;
+};
+
+// Where the CLI's bytes are written before `handspike.binary` copies them into place: beside it, in
+// the same folder, under a name no program looks for.
+const stagedCliPath = (attempt: AttemptIdentity): string =>
+  childPath('~/.local/bin', `.handspike-${attempt}`);
+
+/** The reinstall of step 2 over SSH, for the update runner. */
+export function sshReinstall(context: ReinstallContext): Reinstall {
+  return async (node, attempt, signal) => {
+    const route = sshRoutes(context.database).get(node);
+    if (route === undefined) {
+      return failed(`The Hub has no SSH route to ${node}: adopt it to give it one.`);
+    }
+    const account = route.managedAccount;
+    if (account === undefined) {
+      return failed(
+        `The Hub does not know which account runs the Agent on ${node}: adopt it again to record it.`,
+      );
+    }
+    const paired = nodeCredentials(context.database).node(node);
+    if (paired?.revokedAt !== undefined) {
+      // ADR-0042: the Hub starts no step that brings a revoked Node to its version.
+      return failed(`${node} was revoked: the Hub reinstalls it only once it is paired again.`);
+    }
+    const agentOrigin = paired?.agentOrigin;
+    if (agentOrigin === undefined) {
+      return failed(`The Hub has no address for the Agent of ${node}.`);
+    }
+    // One run at a time on a machine (ADR-0044): the reinstall takes the locks `node adopt` takes,
+    // for the Node and for its machine, so neither ends the other's run as one the Hub stopped.
+    await mkdir(context.adoptionLocks, { mode: 0o700, recursive: true });
+    const lock = takeExclusiveLock(join(context.adoptionLocks, `${node}.lock`));
+    if (lock === undefined) {
+      return failed(`An adoption of ${node} is running, so the reinstall did not start.`);
+    }
+    try {
+      const machineLock = takeExclusiveLock(
+        join(context.adoptionLocks, machineLockName(route.address, route.port)),
+      );
+      if (machineLock === undefined) {
+        return failed(
+          `An adoption of the machine at ${route.address}:${String(route.port)} is running, so the reinstall did not start.`,
+        );
+      }
+      try {
+        return await reinstallOver(context, node, attempt, signal, route, account, agentOrigin);
+      } finally {
+        machineLock.release();
+      }
+    } finally {
+      lock.release();
+    }
+  };
+}
+
+// Connects to the machine over the Hub's key and carries out the reinstall, under the locks.
+async function reinstallOver(
+  context: ReinstallContext,
+  node: NodeIdentity,
+  attempt: AttemptIdentity,
+  signal: AbortSignal,
+  route: SshRoute,
+  account: string,
+  agentOrigin: string,
+): Promise<ReinstallResult> {
+  const hostKeys = pinnedKeys(
+    await readKnownHosts(context.knownHostsFile),
+    knownHostsName(route.address, route.port),
+  );
+  if (hostKeys.length === 0) {
+    return failed(`The Hub has pinned no host key for ${node} at ${route.address}.`);
+  }
+  await mkdir(context.connectionsFolder, { mode: 0o700, recursive: true });
+  let connection: SshConnection;
+  try {
+    connection = await context.connect(
+      { hostKeys, identity: route.address, port: route.port },
+      { account: hubAccount, keyFile: (await context.hubKey()).keyFile },
+      {
+        build: (target) => context.builds.present('agent', target),
+        folder: join(context.connectionsFolder, crypto.randomUUID()),
+        knownHostsFile: context.knownHostsFile,
+        signal,
+        version: context.version,
+      },
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // Only a connection that never reached the machine leaves it unreached: a refused login, an
+    // unpinned key, or a missing build is a failure an operator must see.
+    return error instanceof SshConnectionError && message.startsWith('ssh could not connect')
+      ? { detail: message, kind: 'unreached' }
+      : failed(message);
+  }
+  try {
+    updateStore(context.database).recordTarget(node, connection.target, 'ssh', context.now());
+    return await reinstallRun(context, node, attempt, connection, account, listenOf(agentOrigin));
+  } finally {
+    await connection.close();
+  }
+}
+
+const failed = (detail: string): ReinstallResult => ({ detail, kind: 'failed' });
+
+// The address the Agent listens on, as `host:port`, from the origin the Hub reaches it at. A URL
+// leaves out its scheme's default port, which `listen` must still name.
+const listenOf = (agentOrigin: string): string => {
+  const url = new URL(agentOrigin);
+  const defaultPort = url.protocol === 'https:' ? '443' : '80';
+  return `${url.hostname}:${url.port || defaultPort}`;
+};
+
+// Carries out the reinstall as a run the Hub carries out itself, and says how it ended.
+async function reinstallRun(
+  context: ReinstallContext,
+  node: NodeIdentity,
+  attempt: AttemptIdentity,
+  connection: SshConnection,
+  account: string,
+  listen: string,
+): Promise<ReinstallResult> {
+  const system = connection.target.startsWith('darwin-') ? 'macos' : 'linux';
+  const agentBuild = await context.builds.file('agent', connection.target);
+  const cliBuild = await context.builds.file('cli', connection.target);
+  if (agentBuild === undefined || cliBuild === undefined) {
+    return failed(
+      `The Hub has no ${agentBuild === undefined ? 'Agent' : 'CLI'} build for ${connection.target} at ${context.version} in ${context.builds.folder}.`,
+    );
+  }
+  const executors = new Map<string, Promise<Executor>>();
+  const executor = (as: SshAccount): Promise<Executor> => {
+    const key = typeof as === 'string' ? as : `account:${as.account}`;
+    const held = executors.get(key);
+    if (held !== undefined) {
+      return held;
+    }
+    const opening = (async () => {
+      try {
+        return await connection.executor(as);
+      } catch (error) {
+        // A failed open is not kept, so a later operation can try again.
+        executors.delete(key);
+        throw error;
+      }
+    })();
+    executors.set(key, opening);
+    return opening;
+  };
+  const managed = { account };
+  const serviceAccount = system === 'macos' ? 'root' : account;
+  const meta = (
+    formula: string,
+    subject: string,
+    as: string,
+    requires: readonly string[],
+  ): HubOperation => {
+    const held = context.formulas.get(formula);
+    if (held === undefined) {
+      throw new Error(`The Hub holds no formula ${formula}.`);
+    }
+    return {
+      account: as,
+      attended: false,
+      barrier: false,
+      formula,
+      formulaVersion: held.version,
+      login: 'hub',
+      operation: `${formula}:${subject}`,
+      requires,
+    };
+  };
+  const agent = meta('handspike.binary', agentBinaryPath, account, []);
+  const cli = meta('handspike.binary', cliBinaryPath, account, []);
+  const stopped = meta('agent.stopped', account, serviceAccount, [agent.operation, cli.operation]);
+  const expected = meta('agent.expected-attempt', attempt, account, [stopped.operation]);
+  // The service starts whether or not the attempt was recorded; without the attempt the step then
+  // fails at its bound. A stop that fails, or a start that fails, leaves the Agent stopped for the
+  // operator.
+  const service = meta('agent.service', account, serviceAccount, [stopped.operation]);
+  const staged = stagedCliPath(attempt);
+
+  const steps: HubRunStep[] = [
+    {
+      executor: async () => executor(managed),
+      inputs: async () => ({
+        mode: 0o755,
+        path: agentBinaryPath,
+        sha256: agentBuild.sha256,
+        source: connection.installed,
+      }),
+      meta: agent,
+    },
+    {
+      executor: async () => executor(managed),
+      inputs: async (on) => {
+        const source = resolvePath(on, staged);
+        await on.writeFile(source, await Bun.file(cliBuild.path).bytes(), 0o700);
+        return { mode: 0o755, path: cliBinaryPath, sha256: cliBuild.sha256, source };
+      },
+      meta: cli,
+    },
+    {
+      executor: async () => executor(system === 'macos' ? 'root' : managed),
+      inputs: async () => ({ account, stopped: true, system }),
+      meta: stopped,
+    },
+    {
+      executor: async () => executor(managed),
+      inputs: async (on) => ({ ...agentPaths(on), attempt }),
+      meta: expected,
+    },
+    {
+      executor: async () => executor(system === 'macos' ? 'root' : managed),
+      inputs: async () => {
+        const paths = agentPaths(await executor(managed));
+        return {
+          account,
+          agent: paths.agent,
+          ...(system === 'macos' ? { installer: connection.installed } : {}),
+          listen,
+          state: paths.state,
+          system,
+        };
+      },
+      meta: service,
+    },
+  ];
+  const store = hubRunStore(context.database);
+  store.endStopped(node, context.now());
+  const record = await carryOutHubRun(
+    {
+      backupStamp: `reinstall-${attempt}`,
+      formulas: context.formulas,
+      now: context.now,
+      secrets: () => [],
+      store,
+    },
+    node,
+    newRunIdentity(),
+    steps,
+  );
+  try {
+    const on = await executor(managed);
+    await on.remove(resolvePath(on, staged));
+  } catch {
+    // A staged copy left behind is harmless: the next reinstall writes its own.
+  }
+  const notCompleted = record.operations.find((each) => each.status !== 'completed');
+  return notCompleted === undefined
+    ? { kind: 'placed' }
+    : failed(
+        `The reinstall run ${record.run} stopped at ${notCompleted.operation}: ${notCompleted.detail ?? notCompleted.status}`,
+      );
+}

@@ -199,6 +199,13 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The Hub's update steps read and hash the binaries of its builds folder, stream them to the
+        // Agent, and make the folder its update locks live in, with the platform's fs and path
+        // modules, and the tests write the builds they carry.
+        files: ['apps/hub/src/update/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         // The round trips' shared fixture reads the test run's user id for the Agent's state folder,
         // as the test files that used it did.
         files: ['apps/agent/src/runs/round-trip-fixture.ts'],

@@ -55,6 +55,9 @@ test('the database, its log files, its folder, and its backups are readable by t
 
   database.run('PRAGMA user_version = 0');
   for (const table of [
+    'node_update',
+    'update_attempt',
+    'node_target',
     'node_drift_thing',
     'node_drift',
     'hub_run_operation',
@@ -141,7 +144,7 @@ test('a database newer than the Hub refuses, naming both versions and the backup
   const database = opened(path);
   database.run(`PRAGMA user_version = ${latestMigration + 2}`);
   database.close();
-  for (const number of [1, latestMigration + 1, latestMigration + 2, 12]) {
+  for (const number of [1, latestMigration + 1, latestMigration + 2, latestMigration + 3]) {
     writeFileSync(`${path}.pre-${number}`, '');
   }
   writeFileSync(`${path}.pre-x`, '');
@@ -165,7 +168,7 @@ test('a database newer than the Hub without the backup this Hub reads names none
   database.run(`PRAGMA user_version = ${latestMigration + 1}`);
   database.close();
   writeFileSync(`${path}.pre-${latestMigration + 2}`, '');
-  writeFileSync(`${path}.pre-12`, '');
+  writeFileSync(`${path}.pre-${latestMigration + 3}`, '');
   expect(() => openDatabase(path)).toThrow(DatabaseNewerError);
   expect(() => openDatabase(path)).not.toThrow(/\.pre-/);
 });

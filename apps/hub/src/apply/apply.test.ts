@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 
-import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newAttemptIdentity, newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { runsPath, withdrawPath } from '@handspike/api/paths.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -14,6 +14,7 @@ import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
+import { updateStore } from '../database/updates.js';
 import { runPusher } from '../runs/push.js';
 import { applyPlan } from './apply.js';
 import { at, nodeReporter } from './fixture.js';
@@ -384,6 +385,17 @@ test('an Agent that is not at the Hub’s version gets no push, and the Node is 
     refusal: { agentVersion: '0.3.0', kind: 'not-at-hub-version' },
   });
   expect(behind()).toMatchObject({ reason: 'not-at-hub-version' });
+});
+
+test('an Agent at the Hub’s version while a step is under way is not said to be behind it', async () => {
+  updateStore(database).startStep(nodeA, hubVersion, 1, newAttemptIdentity(), 'report', at(3));
+  const result = await applyPlan(context(), planOf([operation('files.file:a')]));
+  expect(result).toMatchObject({
+    refusal: { agentVersion: hubVersion, kind: 'not-at-hub-version' },
+  });
+  expect(behind()?.detail).toBe(
+    `The Agent reports version ${hubVersion}. The Hub is bringing it to ${hubVersion}: step 1, the update call, is under way.`,
+  );
 });
 
 test('a Node whose pairing was revoked gets no push and no mark', async () => {

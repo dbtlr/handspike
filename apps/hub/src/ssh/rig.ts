@@ -1,9 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
+import { z } from 'zod';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hubAccount } from '../adoption/declaration.js';
@@ -91,28 +101,92 @@ const programPackages: Record<RigProgram, string> = {
   hub: 'apps/hub',
 };
 
-/** Builds of the programs for the rig's targets, each made once, in a scratch folder removed by `remove`. */
+/**
+ * Builds of the programs for the rig's targets, each made once, in a scratch folder removed by
+ * `remove`. The Agent's and the CLI's are laid out as the Hub's builds folder holds them
+ * (`<version>/handspike-agent-<target>`, `<version>/handspike-<target>`), so `folder` is a builds
+ * folder a Hub at `version` reads. Each is a release build, which names its build target, so the
+ * Agent's update call knows its own (ADR-0041).
+ */
 export type RigBuilds = {
   /** The program, the Agent unless named, built for the target, made on the first call. */
   build: (target: BuildTarget, program?: RigProgram) => Promise<string>;
+  /** The builds folder that holds the Agent's and the CLI's builds. */
+  folder: () => string;
+  /** The version the programs are built at. */
+  readonly version: string;
   /** Removes the builds; call it after the file's tests. */
   remove: () => void;
 };
 
-/** Program builds for a test file, each made with `loom build` from the program's package. */
-export function rigBuilds(): RigBuilds {
-  let folder: string | undefined;
+/** The release repository the rig's builds name: a placeholder, since they are never published. */
+const rigRepository = 'example/handspike';
+
+// A build's file name: the Agent's and the CLI's as the Hub's builds folder names them.
+const buildPrefix: Record<RigProgram, string> = {
+  agent: 'handspike-agent',
+  cli: 'handspike',
+  hub: 'handspike-hub',
+};
+const buildFile = (program: RigProgram, target: BuildTarget): string =>
+  `${buildPrefix[program]}-${target}`;
+
+/**
+ * Copies a program's package into `root`, at `version`, with its own `node_modules`, so that it
+ * builds as that version: the programs read their version from their `package.json`.
+ */
+function packageAt(root: string, program: RigProgram, version: string): string {
+  const from = join(workspace, programPackages[program]);
+  const to = join(root, programPackages[program]);
+  mkdirSync(to, { recursive: true });
+  cpSync(join(from, 'src'), join(to, 'src'), { recursive: true });
+  cpSync(join(from, 'tsconfig.json'), join(to, 'tsconfig.json'));
+  cpSync(join(workspace, 'tsconfig.base.json'), join(root, 'tsconfig.base.json'));
+  const text = readFileSync(join(from, 'package.json'), 'utf8');
+  const manifest = z.looseObject({}).parse(JSON.parse(text));
+  writeFileSync(join(to, 'package.json'), JSON.stringify({ ...manifest, version }, null, 2));
+  if (!existsSync(join(to, 'node_modules'))) {
+    symlinkSync(join(from, 'node_modules'), join(to, 'node_modules'));
+  }
+  return to;
+}
+
+/**
+ * Program builds for a test file, each made with `loom build --release` from the program's
+ * package, at the checkout's version unless `version` names another, which builds from a copy of
+ * the package at that version.
+ */
+export function rigBuilds(version: string = Package.version): RigBuilds {
+  let made: string | undefined;
+  // The scratch folder, made on first use, so a file whose rig tests are skipped leaves none.
+  const folder = (): string => {
+    if (made === undefined) {
+      mkdirSync(scratchRoot, { recursive: true });
+      made = mkdtempSync(join(scratchRoot, 'ssh-rig-build-'));
+    }
+    return made;
+  };
   const built = new Map<string, Promise<string>>();
   const make = async (target: BuildTarget, program: RigProgram): Promise<string> => {
-    if (folder === undefined) {
-      mkdirSync(scratchRoot, { recursive: true });
-      folder = mkdtempSync(join(scratchRoot, 'ssh-rig-build-'));
-    }
-    const out = join(folder, `handspike-${program}-${target}`);
+    const out = join(folder(), program === 'hub' ? 'hub' : version, buildFile(program, target));
+    const cwd =
+      version === Package.version
+        ? join(workspace, programPackages[program])
+        : packageAt(join(folder(), 'packages'), program, version);
     const answer = await processHandle().spawn(
       'bunx',
-      ['loom', 'build', '--target', `bun-${target}`, '--out', out],
-      { cwd: join(workspace, programPackages[program]), env: { ...process.env } },
+      [
+        'loom',
+        'build',
+        '--release',
+        '--repository',
+        rigRepository,
+        '--target',
+        `bun-${target}`,
+        '--out',
+        out,
+      ],
+      { cwd, env: { ...process.env } },
     ).exited;
     if (answer.kind !== 'exited' || answer.code !== 0 || !existsSync(out)) {
       throw new Error(
@@ -131,11 +205,13 @@ export function rigBuilds(): RigBuilds {
       }
       return found;
     },
+    folder,
     remove: () => {
-      if (folder !== undefined) {
-        rmSync(folder, { force: true, recursive: true });
+      if (made !== undefined) {
+        rmSync(made, { force: true, recursive: true });
       }
     },
+    version,
   };
 }
 

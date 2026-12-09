@@ -25,6 +25,7 @@ import {
   rigTarget,
 } from '../ssh/rig.js';
 import type { RigMachine } from '../ssh/rig.js';
+import { hubBuilds } from '../update/builds.js';
 import { adopt } from './adopt.js';
 import type { AdoptionContext } from './adopt.js';
 import type { Declaration } from './declaration.js';
@@ -67,13 +68,12 @@ function startHub(scratch: string, gateway: string) {
 }
 
 async function declarationOf(rig: RigMachine, hubOrigin: string, hostKeys?: readonly string[]) {
-  const target = rigTarget(rig);
+  await builds.build(rigTarget(rig));
   return {
     account: rig.user,
     address: rig.address,
     agentPort: 7421,
     bootstrap: loginOf(rig),
-    builds: { [target]: await builds.build(target) },
     hostKeys: hostKeys ?? rig.hostKeys,
     hubOrigin,
     node: nodeIdentitySchema.parse(`rig-${rig.kind}`),
@@ -85,6 +85,7 @@ async function declarationOf(rig: RigMachine, hubOrigin: string, hostKeys?: read
 async function contextOf(scratch: string, database: AdoptionContext['database']) {
   const sshFolder = join(scratch, 'state', 'ssh');
   return {
+    builds: hubBuilds(builds.folder(), Package.version),
     connect: sshConnect(rigHost(scratch)),
     connectionsFolder: join(sshFolder, 'c'),
     database,

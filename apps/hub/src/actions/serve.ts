@@ -19,6 +19,8 @@ import { fleetAnswerSource } from '../fleet-answer.js';
 import { hubApp } from '../http/app.js';
 import { requestHandlers } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
+import { hubUpdateRunner } from '../update/hub-runner.js';
+import { updateScheduler } from '../update/schedule.js';
 
 // The Hub's time, an instant in `toISOString` form.
 const now = (): string => new Date().toISOString();
@@ -121,7 +123,11 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
  * database. Without it the Hub names neither and finishes no apply. It serves the CLI's requests
  * (ADR-0046) over the same database, checkout, push locks, and pusher; without a checkout it
- * answers plan and apply that it has no Fleet configuration. Stopping takes no new connection and
+ * answers plan and apply that it has no Fleet configuration. It brings each paired Node's Agent and
+ * CLI to its own version through the steps of ADR-0040, with the builds of `--builds` and the
+ * bounds of `--update-call-bound` and `--reinstall-bound`: for a Node whose recorded report shows
+ * either program at another version, and, for every Node not known to be at its version, at start
+ * and on an interval. Stopping takes no new connection and
  * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, letting open
  * connections finish meanwhile and for 50 ms more, then closes the rest and the database, so a
  * request that never finishes arriving cannot hold the Hub past its shutdown budget.
@@ -165,6 +171,25 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
               void out.warn(message);
             },
           });
+    // The Hub brings each Node's Agent and CLI to its own version on its own (ADR-0040): upgrading
+    // the Hub is the operator's command.
+    const updates = updateScheduler({
+      database,
+      runner: hubUpdateRunner({
+        builds: options.builds,
+        database,
+        databasePath,
+        host,
+        now,
+        reinstallBound: options['reinstall-bound'],
+        updateCallBound: options['update-call-bound'],
+        version: Package.version,
+      }),
+      version: Package.version,
+      warn: (message) => {
+        void out.warn(message);
+      },
+    });
     const requests = requestHandlers({
       checkout,
       database,
@@ -179,12 +204,11 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
       recordReport: reportRecorder(database, now),
+      reportRecorded: async (node, report) => {
+        updates.afterReport(node, report);
+        await finisher?.afterReport(node, report);
+      },
       requests,
-      ...(finisher === undefined
-        ? {}
-        : {
-            reportRecorded: finisher.afterReport,
-          }),
       ...(checkout === undefined
         ? {}
         : {
@@ -198,6 +222,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       version: Package.version,
     });
     const server = Bun.serve({ fetch: app.fetch, hostname, port });
+    updates.start();
     try {
       const fleet = checkout === undefined ? '' : `, Fleet configuration ${checkout}`;
       await out.info(
@@ -210,7 +235,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // database; each `stop` waits for its own only so long. A short wait lets the last answers
       // finish sending before every connection left is closed.
       const graceful = server.stop(false);
-      await Promise.all([requests.stop(), finisher?.stop()]);
+      await Promise.all([requests.stop(), finisher?.stop(), updates.stop()]);
       await Promise.race([graceful, Bun.sleep(50)]);
       await server.stop(true);
     }
