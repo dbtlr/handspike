@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { nodeDriftSchema } from './drift.js';
+import { driftReasonSchema, nodeDriftSchema } from './drift.js';
 import { logIdentitySchema, nodeIdentitySchema, runIdentitySchema } from './identity.js';
 import { entryPositionSchema } from './run.js';
 
@@ -101,6 +101,8 @@ export const heldOperationSchema = z.object({
 
 /** An operation the plan sends, with what the formula says it does. */
 export const plannedOperationSchema = z.object({
+  /** Set when the plan sends the operation again for a reason drift gave (ADR-0040). */
+  again: driftReasonSchema.optional(),
   description: z.string(),
   operation: operationViewSchema,
 });

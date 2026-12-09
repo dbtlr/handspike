@@ -33,6 +33,12 @@ function byThing(a: { thing: string }, b: { thing: string }): number {
   return a.thing < b.thing ? -1 : 1;
 }
 
+// Things the Hub plans again (ADR-0040) come first, so the cut never leaves one out while it names
+// other drift; within each kind, by thing.
+const lostFirst = (a: DriftedThing, b: DriftedThing): number =>
+  Number(b.reason === 'formula-version-lost') - Number(a.reason === 'formula-version-lost') ||
+  byThing(a, b);
+
 /**
  * Checks again every thing the store keeps, through `executor`, and gives the snapshot:
  *
@@ -93,11 +99,13 @@ export async function driftPass(
       formula: row.formula,
       formulaVersion: row.formulaVersion,
       outcome: result.outcome,
+      // A marker the pass made for a version it does not hold is told apart for the Hub to plan again.
+      ...(row.unchecked === versionLost(row) ? { reason: 'formula-version-lost' as const } : {}),
       since,
       thing: row.thing,
     });
   }
-  drifted.sort(byThing);
+  drifted.sort(lostFirst);
   return {
     checkedAt,
     omitted: Math.max(0, drifted.length - maxDriftThings),

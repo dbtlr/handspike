@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
-import type { DriftOutcome } from '@handspike/api/drift.js';
+import type { DriftOutcome, DriftReason } from '@handspike/api/drift.js';
 import { attemptIdentitySchema, instanceIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
@@ -246,6 +246,8 @@ export type HeldDriftThing = {
   readonly formula: string;
   readonly formulaVersion: number;
   readonly outcome: DriftOutcome;
+  /** Why it could not be checked, when the Agent said, as the Hub acts on it (ADR-0040). */
+  readonly reason?: DriftReason | undefined;
   readonly detail: string;
   /** When the Agent first saw the thing with this outcome, by its own clock. */
   readonly since: string;
@@ -275,6 +277,7 @@ type DriftThingRow = {
   formula: string;
   formula_version: number;
   outcome: DriftOutcome;
+  reason: DriftReason | null;
   detail: string;
   since: string;
   heard_at: string;
@@ -285,7 +288,7 @@ export function driftStore(database: Database): DriftStore {
     'SELECT heard_at, checked_at, omitted FROM node_drift WHERE node = ?',
   );
   const things = database.query<DriftThingRow, [string]>(
-    `SELECT thing, formula, formula_version, outcome, detail, since, heard_at
+    `SELECT thing, formula, formula_version, outcome, reason, detail, since, heard_at
      FROM node_drift_thing WHERE node = ? ORDER BY thing`,
   );
   return {
@@ -303,6 +306,7 @@ export function driftStore(database: Database): DriftStore {
               formulaVersion: each.formula_version,
               heardAt: each.heard_at,
               outcome: each.outcome,
+              reason: each.reason ?? undefined,
               since: each.since,
               thing: each.thing,
             })),
