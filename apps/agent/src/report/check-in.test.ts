@@ -146,11 +146,11 @@ function start({
       return new Date(time);
     },
     completedAttempts: () => [attempt],
-    facts: {
+    facts: () => ({
       formulas: [{ name: 'brew-formula', version: 1 }],
       instance,
       versions: { agent: '0.4.0' },
-    },
+    }),
     intervalSeconds: startSeconds,
     log,
     moveAside,
@@ -623,7 +623,7 @@ async function bodiesOver(fill: (log: LocalLog) => void, maxSends = 10): Promise
     capture: async () => [],
     clock: () => new Date('2026-12-01T00:00:02.000Z'),
     completedAttempts: () => [],
-    facts: { formulas: [], instance, versions: { agent: '0.4.0' } },
+    facts: () => ({ formulas: [], instance, versions: { agent: '0.4.0' } }),
     intervalSeconds,
     log,
     moveAside: (old, now) => moveAsideForConflict(old, { now, paths: own, platform }),

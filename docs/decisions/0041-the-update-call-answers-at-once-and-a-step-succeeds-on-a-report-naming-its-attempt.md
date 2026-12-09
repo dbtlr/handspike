@@ -4,7 +4,7 @@ title: "ADR-0041 - The update call answers at once, and a step succeeds on a rep
 description: "The Agent's update call checks the credential, the version, the build target, and the binaries, stages what differs, and answers at once: accepted, already current, or refused with a reason. The Hub gives each attempt at a step a random attempt identity, which the call carries or a reinstall writes into the Agent's state. Once the Agent has completed the attempt, every report names it, and a step succeeds only on a report inside the Hub's bound that names its attempt and both programs at the Hub's version, once the Hub has confirmed the Agent accepts its credential."
 status: proposed
 created: 2026-11-30
-modified: 2026-12-02
+modified: 2026-12-09
 ---
 
 # ADR-0041 - The update call answers at once, and a step succeeds on a report naming its attempt
@@ -118,10 +118,11 @@ The caller's credential travels in a header, not in the body, so the authenticat
 - Bun's `Request.formData()` holds the whole body in memory, so the Agent parses the multipart body as a stream itself.
 - A Hub whose records say a binary is current, when it is not, learns so from `not_at_version` and sends it within the same step.
 - A step's bound must outlast the longest operation an Agent lets finish, or step 2 stops that operation; the default is chosen with the Hub's steps.
-- Where the Agent finds its installed CLI, and how it reads that CLI's version, is settled with the update call's implementation.
+- The Agent's own binary is the program that starts alone, as a compiled binary does, and a Node's CLI is the file named `handspike` in the same folder, `~/.local/bin/handspike` in the installed layout. The Agent never looks the CLI up on `PATH`, and handspike edits no shell startup file to put it there. At start the Agent asks both programs for `--version`, and at each check-in it asks the CLI again, so a CLI placed while the Agent runs reaches its next report; each answers within 10 seconds, and counts a program that is missing or states none as at no version. An Agent started through a runtime and a script has no binary of its own, and so reads no CLI.
 - A call delayed from a Hub that has since been put back could still bring a Node to the newer version, but putting the Hub back ends its process, so a call still carrying binaries arrives cut short and is refused as `malformed`, and the put-back Hub's own steps bring the Node back down in any case.
 
 ## Changelog
 
 - 2026-12-01: The credential refusal of the update call is the 401 answer of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md), and the Hub confirms that the Agent accepts its credential by a 200 from the Agent's status call, from the same record.
 - 2026-12-02: The report's schema and flow are settled in [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md): every report carries the whole completed list, the instance identity, and both programs' versions, and the Agent reports at once when it records an attempt as completed.
+- 2026-12-09: Where the Agent finds its installed CLI is settled: the file named `handspike` beside the Agent's own binary, as the Consequences say. The Agent's build target is the part of its release asset's name after `handspike-agent-`, which Loom bakes into a compiled release build, and every report names it as the optional `target` of `versions` when it is known.

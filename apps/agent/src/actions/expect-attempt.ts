@@ -16,9 +16,8 @@ import { runningAccount, statePlatform, takeStateFolder } from './serve.js';
  * `HANDSPIKE_AGENT_STATE` (or `--state`), checks and locks the folder as `serve` does, so it fails at
  * once with `StateFolderLockedError` when the Agent is still running, and writes `expected` to the
  * update record with the binary's own version. ADR-0041 has the started Agent complete the attempt
- * in `settleAtStart` when the Agent and the installed CLI are at that version, and report promptly.
- * Until the Agent can find the installed CLI (HSPK-67), it reads no CLI version, so its next start
- * discards the attempt instead, and the message says so.
+ * in `settleAtStart` when the Agent and the CLI beside it are at that version, and report promptly;
+ * otherwise it discards the attempt. The message says which.
  */
 export const expectAttempt: ActionHandler<typeof expectAttemptCommand> = async ({
   args,
@@ -45,6 +44,6 @@ export const expectAttempt: ActionHandler<typeof expectAttemptCommand> = async (
     lock.release();
   }
   await out.info(
-    `Recorded attempt ${args.attempt} at ${Package.version} in ${paths.folder}. The Agent cannot read the installed CLI's version yet, so its next start discards it rather than completing it.`,
+    `Recorded attempt ${args.attempt} at ${Package.version} in ${paths.folder}. The next start completes it when the Agent and the CLI beside it both state that version, and discards it otherwise.`,
   );
 };

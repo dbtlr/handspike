@@ -368,15 +368,15 @@ export async function startRoundTrip(
                   runsHeld: () => started.queue?.held() ?? 0,
                 },
               }),
-          facts: {
+          facts: ((instance) => () => ({
             formulas: [...builtInFormulas.values()].map(({ name, version: at }) => ({
               name,
               version: at,
             })),
-            instance: newInstanceIdentity(),
+            instance,
             ...(fleet === undefined ? {} : { node: { home, platform } }),
             versions: { agent: version },
-          },
+          }))(newInstanceIdentity()),
           intervalSeconds,
           log,
           moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),

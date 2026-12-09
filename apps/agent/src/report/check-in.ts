@@ -91,7 +91,7 @@ export type DriftCheck = {
   readonly boundMs?: number;
 };
 
-/** The facts every report names that do not change while the Agent runs. */
+/** The facts every report names about the Agent and its Node, read as each report is built. */
 export type ReportFacts = Pick<Report, 'formulas' | 'instance' | 'node' | 'versions'>;
 
 export type CheckInOptions = {
@@ -122,7 +122,8 @@ export type CheckInOptions = {
   readonly adoptCheckInInterval?: (interval: number | null) => number;
   /** How a check-in re-checks the desired state the Agent keeps. Absent, no report carries drift. */
   readonly drift?: DriftCheck;
-  readonly facts: ReportFacts;
+  /** The facts the next report names, read when each report is built. */
+  readonly facts: () => ReportFacts;
   /** The completed update attempts, read when each report is built (ADR-0041). */
   readonly completedAttempts: () => readonly AttemptIdentity[];
   /** The check-in interval the loop starts at, in whole seconds. */
@@ -493,7 +494,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     const waiting =
       stand.kind === 'known' ? log.readSince(after?.sequence ?? 0, maxEntriesPerReport) : [];
     const report: Report = {
-      ...options.facts,
+      ...options.facts(),
       ...(after === undefined ? {} : { after }),
       completedAttempts: [...options.completedAttempts()],
       ...(drift === undefined ? {} : { drift }),
