@@ -7,6 +7,12 @@ export function errorCode(error: unknown): unknown {
   return error instanceof Error && 'code' in error ? error.code : undefined;
 }
 
+/** The code of a Node.js system error as text for a message, or `unknown` for any other value. */
+export function errorCodeText(error: unknown): string {
+  const code = errorCode(error);
+  return typeof code === 'string' ? code : 'unknown';
+}
+
 /** Whether anything, a dangling link included, sits at `path`. */
 export function occupied(path: string): boolean {
   try {

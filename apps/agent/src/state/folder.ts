@@ -203,7 +203,10 @@ export type AgentStatePaths = {
    * of its own named for a random identity. They move to `staged` only when the call is accepted.
    */
   readonly incoming: string;
-  /** The binaries an accepted update call staged, in a folder named for the attempt. */
+  /**
+   * The set an accepted update call staged: the call's own folder, moved here whole from
+   * `incoming`, beside the attempt the update record expects. Each later accepted call supersedes it.
+   */
   readonly staged: string;
 };
 

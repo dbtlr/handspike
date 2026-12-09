@@ -146,6 +146,14 @@ export function expectAttempt(
   writeUpdateRecord(path, { completed, expected }, platform);
 }
 
+/** Removes `expected`, keeping `completed`, as a set discarded unplaced does. */
+export function discardExpected(path: string, platform: NodeJS.Platform): void {
+  const { completed, expected } = readUpdateRecord(path);
+  if (expected !== undefined) {
+    writeUpdateRecord(path, { completed }, platform);
+  }
+}
+
 /** Puts `attempt` first in `completed`, bounded by `completedAttemptsKept`, and removes `expected`. */
 export function completeAttempt(
   path: string,

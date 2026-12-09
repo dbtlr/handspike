@@ -239,6 +239,14 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The Agent's update call streams binaries to disk, hashes them, and moves its staged set
+        // and the binaries it puts in place with the platform's crypto, fs, and path modules. Staging
+        // is one synchronous step, so two calls read at the same time are staged one after the
+        // other, and the tests set up and read the folders and binaries the call touches.
+        files: ['apps/agent/src/update/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         // The tests of the Agent's serve, expect-attempt, and pair actions set up and read a state
         // folder with the platform's fs and path modules, as the Hub's serve test does, and its
         // service test removes the folders it writes unit files into. The report round trip copies

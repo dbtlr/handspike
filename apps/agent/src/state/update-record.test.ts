@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ import { prepareStateFolder } from './folder.js';
 import {
   completeAttempt,
   completedAttemptsKept,
+  discardExpected,
   expectAttempt,
   queryVersion,
   readUpdateRecord,
@@ -68,6 +70,18 @@ test('completing an attempt puts it first and removes the expected one', () => {
   completeAttempt(paths.update, first, platform);
   completeAttempt(paths.update, second, platform);
   expect(readUpdateRecord(paths.update)).toEqual({ completed: [second, first] });
+});
+
+test('discarding the expected attempt keeps the completed ones, and writes nothing when none is expected', () => {
+  const done = attempt();
+  completeAttempt(paths.update, done, platform);
+  expectAttempt(paths.update, { attempt: attempt(), version: '1.2.0' }, platform);
+  discardExpected(paths.update, platform);
+  expect(readUpdateRecord(paths.update)).toEqual({ completed: [done] });
+  // Every write renames a new file into place, so an unchanged inode means nothing was written.
+  const before = statSync(paths.update).ino;
+  discardExpected(paths.update, platform);
+  expect(statSync(paths.update).ino).toBe(before);
 });
 
 test('completing a listed attempt moves it first', () => {
