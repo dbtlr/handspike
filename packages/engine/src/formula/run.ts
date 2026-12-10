@@ -236,19 +236,23 @@ export async function runOperations(
     if (toApply.length > 0) {
       const f = toApply[0]!.prepared.formula!;
       let shared: string;
+      let details: readonly string[] = [];
       try {
         const items = toApply.map(({ inputs, found }) => ({ inputs, found }));
-        shared = (await f.applyMany!(formulaCtx, items)).detail;
+        const applied = await f.applyMany!(formulaCtx, items);
+        shared = applied.detail;
+        details = applied.details ?? [];
       } catch (error) {
         shared = messageOf(error);
       } finally {
         forget();
       }
-      for (const { index, prepared } of toApply) {
+      for (const [position, { index, prepared }] of toApply.entries()) {
+        const detail = details[position] ?? shared;
         try {
-          resolve(index, prepared, ...(await verify(formulaCtx, prepared, shared)));
+          resolve(index, prepared, ...(await verify(formulaCtx, prepared, detail)));
         } catch (error) {
-          resolve(index, prepared, 'failed', `${messageOf(error)}; ${shared}`);
+          resolve(index, prepared, 'failed', `${messageOf(error)}; ${detail}`);
         }
         await report();
       }

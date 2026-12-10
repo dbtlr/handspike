@@ -81,7 +81,13 @@ export type Probed<Found> =
  * How `apply` went: a program that fails fails the operation, and nothing more of it runs. For
  * `applyMany`, each item's verify decides instead. `detail` says what ran and what it printed.
  */
-export type Applied = { ok: true; detail: string } | { ok: false; detail: string };
+export type Applied = ({ ok: true; detail: string } | { ok: false; detail: string }) & {
+  /**
+   * For `applyMany`: what happened to each item, aligned by index with the items it was given.
+   * `runOperations` gives an item `details[i]` when present and the shared `detail` otherwise.
+   */
+  details?: readonly string[];
+};
 
 /** What a formula is handed while it probes and applies. */
 export type FormulaContext = {
@@ -165,7 +171,8 @@ export type Formula<Inputs = unknown, Found = unknown> = {
    * changes allow, such as one `brew install a b` and one `brew upgrade c`. Each item probed and
    * failed its check on its own. `runOperations` then verifies each item on its own, and the
    * verify alone decides each one's status, even when `applyMany` reports a failure or throws, so one
-   * bad item fails only itself; the detail is shared.
+   * bad item fails only itself. The detail is shared by every item, unless `details`
+   * gives an item its own.
    * Absent applies them one at a time.
    */
   applyMany?(

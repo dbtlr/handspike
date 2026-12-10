@@ -238,7 +238,7 @@ test('the brew formulas are user formulas named for their thing', () => {
   ]);
   expect([brewTap, brewFormula, brewCask].map((f) => [f.privilege, f.version])).toEqual([
     ['user', 2],
-    ['user', 2],
+    ['user', 3],
     ['user', 2],
   ]);
   expect(brewTap.describe({ tap: 'me/tools', url: 'https://example.com/tools.git' })).toBe(
@@ -752,6 +752,21 @@ test('one formula brew does not know fails only itself: the others of its batch 
     ['brew', 'install', 'zz-no-such-formula'],
     ['brew', 'install', 'bat'],
   ]);
+});
+
+test("in a batch that falls back to one install each, the formula that installed does not carry the failed one's error", async () => {
+  const w = world({ unknown: ['zz-no-such-formula'] });
+  const { results } = run(home(), w, [
+    formula('jq'),
+    formula('zz-no-such-formula'),
+    formula('bat'),
+  ]);
+  const done = await results;
+  const detail = (id: string) => done.find((r) => r.id === id)?.detail ?? '';
+  expect(detail('brew.formula:jq')).not.toContain('zz-no-such-formula');
+  expect(detail('brew.formula:bat')).not.toContain('No formulae or casks found');
+  expect(detail('brew.formula:jq')).toContain('brew install jq');
+  expect(detail('brew.formula:zz-no-such-formula')).toContain('No formulae or casks found');
 });
 
 test('a tap url and its remote compare in the ~/ form, in full or with ~/ on either side', async () => {

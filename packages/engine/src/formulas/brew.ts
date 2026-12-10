@@ -283,7 +283,7 @@ const readInfo = (ctx: FormulaContext) =>
  */
 export const brewFormula: Formula<BrewFormulaInputs, BrewFormulaFound> = {
   name: 'brew.formula',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: formulaInputs,
   subject: (inputs) => inputs.name,
@@ -332,22 +332,33 @@ export const brewFormula: Formula<BrewFormulaInputs, BrewFormulaFound> = {
     const toInstall = items.filter((i) => !i.found.installed);
     const toUpgrade = items.filter((i) => i.found.installed);
     const ran = [];
+    // What each item is told: the run that handled it, not the other items' runs.
+    const detailOf = new Map<(typeof items)[number], string>();
     if (toInstall.length > 0) {
       const names = toInstall.map((i) => i.inputs.name);
       const together = await runBrew(ctx, ['install', ...names]);
       ran.push(together);
+      toInstall.forEach((i) => detailOf.set(i, together.detail));
       // brew checks every name before it installs any, so one it does not know fails them all.
       // Each is then installed on its own, and only the bad one fails.
       if (!together.ok && names.length > 1) {
-        for (const name of names) {
-          ran.push(await runBrew(ctx, ['install', name]));
+        for (const item of toInstall) {
+          const alone = await runBrew(ctx, ['install', item.inputs.name]);
+          ran.push(alone);
+          detailOf.set(item, alone.detail);
         }
       }
     }
     if (toUpgrade.length > 0) {
-      ran.push(await runBrew(ctx, ['upgrade', ...toUpgrade.map((i) => i.inputs.name)]));
+      const upgraded = await runBrew(ctx, ['upgrade', ...toUpgrade.map((i) => i.inputs.name)]);
+      ran.push(upgraded);
+      toUpgrade.forEach((i) => detailOf.set(i, upgraded.detail));
     }
-    return { ok: ran.every((r) => r.ok), detail: ran.map((r) => r.detail).join('; ') };
+    return {
+      ok: ran.every((r) => r.ok),
+      detail: ran.map((r) => r.detail).join('; '),
+      details: items.map((i) => detailOf.get(i)!),
+    };
   },
 };
 

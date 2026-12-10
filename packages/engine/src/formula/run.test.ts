@@ -396,6 +396,26 @@ test('applyMany takes every ready operation of its formula ahead of others, and 
   expect(calls.filter((c) => c.startsWith('apply'))).toEqual(['apply first', 'apply between']);
 });
 
+test('an applyMany that gives details gives each item its own, by index, and the shared detail to one without', async () => {
+  const { state, formula } = machine();
+  const ctx = context([
+    formula('t.many', {
+      async applyMany(_ctx, items) {
+        for (const { inputs: i } of items) {
+          state[i.key] = i.value;
+        }
+        return { ok: true, detail: 'all', details: ['for a', 'for b'] };
+      },
+    }),
+  ]);
+  const results = await runOperations(ctx, [
+    op('t.many', 'a'),
+    op('t.many', 'b'),
+    op('t.many', 'c'),
+  ]);
+  expect(results.map((r) => r.detail)).toEqual(['for a', 'for b', 'all']);
+});
+
 test('an applyMany that throws still lets each verify decide', async () => {
   const { state, formula } = machine();
   const ctx = context([
