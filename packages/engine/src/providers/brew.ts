@@ -85,10 +85,8 @@ export const brew: Provider = {
       .toSorted();
     // Casks update themselves (auto_updates), so only formulae are checked for newer releases.
     const outdatedRun = await ctx.run('brew', ['outdated', '--formula', '--json=v2']);
-    const outdatedText =
-      outdatedRun?.code === 0
-        ? outdatedRun.stdout.slice(Math.max(0, outdatedRun.stdout.indexOf('{')))
-        : '';
+    // Brew writes its progress to stderr, so stdout is the JSON whole, as the formula reads it.
+    const outdatedText = outdatedRun?.code === 0 ? outdatedRun.stdout : '';
     const outdated =
       outdatedText === ''
         ? []
