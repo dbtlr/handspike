@@ -68,6 +68,7 @@ export const antigravity: HarnessAdapter = {
   // mise's `antigravity-cli` is Google's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'antigravity-cli' },
   skillsAgent: 'antigravity',
+  skillsCli: { label: 'Antigravity', globalDir: '~/.gemini/config/skills', readsShared: false },
   instructionsPath: '~/.gemini/GEMINI.md',
   isAppManaged: () => false,
   needsInstall: (observed) => observed?.version == null,

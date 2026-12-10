@@ -2,7 +2,7 @@ import { captureFile, readText } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { childPath } from '../executor/path.js';
-import { captureSkills, parseCapturedToml, versionOf } from './adapter.js';
+import { captureSkills, parseCapturedToml, sharedSkillsDir, versionOf } from './adapter.js';
 import type { EntryStore, HarnessAdapter } from './adapter.js';
 
 type Json = Record<string, unknown>;
@@ -83,6 +83,8 @@ export const codex: HarnessAdapter = {
   // mise's `codex` is the prebuilt CLI on macOS and Linux; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'codex' },
   skillsAgent: 'codex',
+  // The CLI keeps no copy of its own for Codex: its global folder is the shared one.
+  skillsCli: { label: 'Codex', globalDir: sharedSkillsDir, readsShared: true },
   instructionsPath: '~/.codex/AGENTS.md',
   isAppManaged(section, key) {
     if (section === 'settings') {
@@ -131,7 +133,7 @@ export const codex: HarnessAdapter = {
       // Codex reads its own skills folder and the shared ~/.agents/skills, where the skills CLI installs.
       skills: [
         ...(await captureSkills(ctx, childPath(root, 'skills'))),
-        ...(await captureSkills(ctx, '~/.agents/skills')),
+        ...(await captureSkills(ctx, sharedSkillsDir)),
       ],
       marketplaces: asObject(marketplaces),
       plugins: asObject(plugins),

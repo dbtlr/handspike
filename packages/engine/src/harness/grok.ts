@@ -75,6 +75,7 @@ export const grok: HarnessAdapter = {
   // mise's `grok` is xAI's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'grok' },
   skillsAgent: 'grok',
+  skillsCli: { label: 'Grok Build', globalDir: '~/.grok/skills', readsShared: false },
   instructionsPath: '~/.grok/rules/AGENTS.md',
   isAppManaged: () => false,
   needsInstall: (observed) => observed?.version == null,

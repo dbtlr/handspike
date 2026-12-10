@@ -1,7 +1,7 @@
 import { entries, readJson } from '../capture/files.js';
 import type { Provider } from '../capture/types.js';
-import { sharedSkillsDir } from '../formulas/skilldirs.js';
 import { readCheck, skillsCommand } from '../formulas/skills.js';
+import { sharedSkillsDir } from '../harness/adapter.js';
 
 /** Where the skills CLI records what it installed, home-relative. */
 export const skillLockPath = '~/.agents/.skill-lock.json';

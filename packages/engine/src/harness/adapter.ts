@@ -15,6 +15,9 @@ export type HarnessName = (typeof harnessNames)[number];
  */
 export const SKILL_MARKER = '.handspike-managed';
 
+/** Where the skills CLI keeps the shared copy of a global skill, home-relative (ADR-0035). */
+export const sharedSkillsDir = '~/.agents/skills';
+
 /** One skill folder as state records it. */
 export type CapturedSkill = {
   name: string;
@@ -99,6 +102,12 @@ export type HarnessAdapter = {
   install: HarnessInstall;
   /** This harness's `--agent` name in the skills CLI (vercel-labs/skills). */
   skillsAgent: string;
+  /**
+   * How the skills CLI (1.9.0) treats this agent globally: the name `skills list --json` gives it,
+   * its global skills folder (home-relative), and whether it reads the shared copy directly. The
+   * CLI writes nothing for such an agent in its own folder.
+   */
+  skillsCli: { label: string; globalDir: string; readsShared: boolean };
   /** The instructions file handspike owns, compiled from agents/rules (ADR-0023), home-relative: `~/.claude/CLAUDE.md`. */
   instructionsPath: string;
   /**

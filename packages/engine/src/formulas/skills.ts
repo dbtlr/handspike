@@ -7,7 +7,7 @@ import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
-import { SKILL_MARKER } from '../harness/adapter.js';
+import { SKILL_MARKER, sharedSkillsDir } from '../harness/adapter.js';
 import { readOnlyMise } from './mise.js';
 import {
   adapterOfAgent,
@@ -19,7 +19,6 @@ import {
   knownLabels,
   loneCopyDirs,
   removalAgents,
-  sharedSkillsDir,
 } from './skilldirs.js';
 import { readFolder, skillName, skillsFolder } from './skillfolder.js';
 

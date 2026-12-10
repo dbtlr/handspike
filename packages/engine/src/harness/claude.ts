@@ -71,6 +71,7 @@ export const claude: HarnessAdapter = {
   // The native install updates itself, so harness updates arrive as they are released.
   install: { via: 'script', command: 'curl -fsSL https://claude.ai/install.sh | bash' },
   skillsAgent: 'claude-code',
+  skillsCli: { label: 'Claude Code', globalDir: '~/.claude/skills', readsShared: false },
   instructionsPath: '~/.claude/CLAUDE.md',
   // `claude plugin` records what it installs in settings.json; plugins.yaml declares those.
   isAppManaged: (section, key) =>

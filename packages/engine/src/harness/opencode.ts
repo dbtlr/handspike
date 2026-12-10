@@ -2,7 +2,13 @@ import { captureFile, readText } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { childPath } from '../executor/path.js';
-import { asObject, captureSkills, pluginsNotSupported, versionOf } from './adapter.js';
+import {
+  asObject,
+  captureSkills,
+  pluginsNotSupported,
+  sharedSkillsDir,
+  versionOf,
+} from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
 
 /**
@@ -31,6 +37,7 @@ export const opencode: HarnessAdapter = {
   // mise's `opencode` is OpenCode 2 (npm:@opencode/cli); `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'opencode' },
   skillsAgent: 'opencode',
+  skillsCli: { label: 'OpenCode', globalDir: '~/.config/opencode/skills', readsShared: true },
   instructionsPath: '~/.config/opencode/AGENTS.md',
   isAppManaged: (section, key) => section === 'settings' && key === '$schema',
   needsInstall: (observed) => observed?.version == null,
@@ -59,7 +66,7 @@ export const opencode: HarnessAdapter = {
       // OpenCode also reads the shared ~/.agents/skills, where the skills CLI installs for it.
       skills: [
         ...(await captureSkills(ctx, childPath(root, 'skills'))),
-        ...(await captureSkills(ctx, '~/.agents/skills')),
+        ...(await captureSkills(ctx, sharedSkillsDir)),
       ],
       marketplaces: {},
       plugins: {},
