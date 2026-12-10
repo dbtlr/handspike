@@ -1359,6 +1359,25 @@ test('present: a skill the CLI lists from the full path of a ~/ source holds, an
   expect(skillCalls(executor.calls).filter((c) => c.startsWith('add'))).toEqual([]);
 });
 
+test('present: apply compares the declared and the listed source in their ~/ form, so it adds only for the agents that lack the skill', async () => {
+  // The CLI lists the source in one form, and the layers declare it in the other.
+  for (const forms of [
+    (dir: string) => ({ listed: `${dir}/src/skills`, declared: '~/src/skills' }),
+    (dir: string) => ({ listed: '~/src/skills', declared: `${dir}/src/skills` }),
+  ]) {
+    const dir = home();
+    const { listed, declared } = forms(dir);
+    const skills = cli(dir);
+    skills.install('foo', listed, ['claude-code']);
+    const { executor, results } = run(dir, skills, [add('foo', ['claude-code', 'grok'], declared)]);
+    expect((await results)[0]?.status, declared).toBe('completed');
+    expect(
+      skillCalls(executor.calls).filter((c) => c.startsWith('add')),
+      declared,
+    ).toEqual([`add ${declared} --skill foo -g -a grok -y`]);
+  }
+});
+
 // --- drift (ADR-0032) ---------------------------------------------------------------------------
 
 /**
