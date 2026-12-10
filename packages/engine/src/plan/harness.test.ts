@@ -959,6 +959,23 @@ test('a declaration written in full under the home folder matches the captured ~
   expect(await plan(composed, observations, ['harness.claude'], nodeHome)).toEqual([]);
 });
 
+test('a marketplace and a plugin declared with an absolute path under the home are not planned again when the live value matches', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/harnesses/claude/plugins.yaml':
+        'marketplaces:\n  local: { source: directory, path: /home/user/plugins/local }\nplugins:\n  "p@local": { dir: /home/user/plugins/p }\n',
+    }),
+    host,
+  );
+  const live = new Map([
+    harness('harness.claude', {
+      marketplaces: { local: { source: 'directory', path: '~/plugins/local' } },
+      plugins: { 'p@local': { dir: '~/plugins/p' } },
+    }),
+  ]);
+  expect(await plan(composed, live, ['harness.claude'], nodeHome)).toEqual([]);
+});
+
 test('a ~/ declaration matches the captured ~/ value, and a changed one is still planned', async () => {
   const composed = await compose(
     repo({
