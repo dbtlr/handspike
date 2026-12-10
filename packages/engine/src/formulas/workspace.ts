@@ -64,9 +64,10 @@ export const originArgs = [
 
 /** The origin URLs in what `originArgs` printed, each without the user or token it can hold. */
 export const originUrls = (stdout: string): string[] =>
-  stdout
+  // `git config --null` ends each value with a NUL, so only the final one goes; a value keeps
+  // its own spaces, because a path may end in one.
+  (stdout.endsWith('\0') ? stdout.slice(0, -1) : stdout)
     .split('\0')
-    .map((value) => value.trim())
     .filter((value) => value !== '')
     .map(withoutUserInfo);
 
@@ -103,7 +104,7 @@ async function gitOrFail(ctx: FormulaContext, dir: string, args: string[]) {
  */
 export const workspaceClone: Formula<CloneInputs, CloneFound> = {
   name: 'workspace.clone',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: cloneInputs,
   subject: (inputs) => inputs.dir,

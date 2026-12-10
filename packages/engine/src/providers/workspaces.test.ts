@@ -77,7 +77,7 @@ const cloneOf =
     args.includes('--is-inside-work-tree')
       ? { code: 0, stdout: 'true\n\n', stderr: '' }
       : args.includes('remote.origin.url')
-        ? { code: 0, stdout: `${remote}\n`, stderr: '' }
+        ? { code: 0, stdout: `${remote}\0`, stderr: '' }
         : { code: 0, stdout: 'main\n', stderr: '' };
 
 /** A workspace folder `~/code/api` that is a clone, with the given files in it. */
@@ -352,4 +352,11 @@ test('capture runs no git in a folder that has no .git entry, and does in a fold
   ]);
   expect(calls.length).toBeGreaterThan(0);
   expect(calls.every((args) => args[1]?.endsWith('/code/linked'))).toBe(true);
+});
+
+test('capture keeps an origin path that ends in a space as it is', async () => {
+  const dir = home();
+  workspace(dir, {});
+  const ctx = context(dir, { git: cloneOf('/srv/repos/api ') });
+  expect((await captured(ctx))[0]?.git?.remote).toBe('/srv/repos/api ');
 });
