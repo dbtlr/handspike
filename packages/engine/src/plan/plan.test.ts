@@ -885,6 +885,27 @@ test('a git value declared in full under the home folder matches the captured ~/
   expect(await plan(composed, observations, ['git'], nodeHome)).toEqual([]);
 });
 
+test('a new git value is shown in the form capture would record, not as declared', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/gitconfig.yaml': 'core: { excludesFile: /home/user/.gitignore }\n' }),
+    host,
+  );
+  const changes = await plan(
+    composed,
+    new Map([captured('git', { values: {} })]),
+    ['git'],
+    nodeHome,
+  );
+  expect(changes.map((c) => [c.action, c.item, c.detail])).toEqual([
+    ['install', 'core.excludesfile', 'set to "~/.gitignore"'],
+  ]);
+  // The operation still carries the declaration as written.
+  expect(changes[0]?.op?.inputs).toEqual({
+    key: 'core.excludesfile',
+    value: '/home/user/.gitignore',
+  });
+});
+
 test('a git path under a secret-like key name, captured redacted, matches its ~/ or full declaration', async () => {
   // `cookie` in http.cookieFile is a secret-like name, so capture records the value's fingerprint.
   const outcomes = await capture([gitProvider], {
