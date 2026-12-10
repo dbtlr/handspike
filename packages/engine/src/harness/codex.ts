@@ -2,7 +2,14 @@ import { captureFile, readText } from '../capture/files.js';
 import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import { childPath } from '../executor/path.js';
-import { captureSkills, parseCapturedToml, versionOf } from './adapter.js';
+import {
+  captureSkills,
+  parseCapturedToml,
+  sharedSkillsDir,
+  tableAt,
+  versionOf,
+  withoutTables,
+} from './adapter.js';
 import type { EntryStore, HarnessAdapter } from './adapter.js';
 
 type Json = Record<string, unknown>;
@@ -26,6 +33,13 @@ const codexStore = (table: string): EntryStore => ({
   at: [table],
   writes: ['~/.codex/config.toml'],
 });
+
+// config.toml holds marketplaces, plugins, and MCP servers, and the CLI writes all of them there.
+const stores = {
+  marketplaces: codexStore('marketplaces'),
+  plugins: codexStore('plugins'),
+  mcpServers: codexStore('mcp_servers'),
+};
 
 export const codex: HarnessAdapter = {
   name: 'codex',
@@ -74,15 +88,12 @@ export const codex: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', name],
   },
-  // config.toml holds marketplaces, plugins, and MCP servers, and the CLI writes all of them there.
-  entryStores: {
-    marketplaces: codexStore('marketplaces'),
-    plugins: codexStore('plugins'),
-    mcpServers: codexStore('mcp_servers'),
-  },
+  entryStores: stores,
   // mise's `codex` is the prebuilt CLI on macOS and Linux; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'codex' },
   skillsAgent: 'codex',
+  // The CLI keeps no copy of its own for Codex: its global folder is the shared one.
+  skillsCli: { label: 'Codex', globalDir: sharedSkillsDir, readsShared: true },
   instructionsPath: '~/.codex/AGENTS.md',
   isAppManaged(section, key) {
     if (section === 'settings') {
@@ -101,20 +112,17 @@ export const codex: HarnessAdapter = {
   async capture(ctx) {
     const { executor } = ctx;
     const root = '~/.codex';
-    const configFile = childPath(root, 'config.toml');
+    const configFile = stores.mcpServers.file;
     const text = await readText(executor, configFile);
     const config = asObject(
       redactValue(
-        homeRelative(
-          text === undefined ? {} : parseCapturedToml('~/.codex/config.toml', text),
-          ctx.home,
-        ),
+        homeRelative(text === undefined ? {} : parseCapturedToml(configFile, text), ctx.home),
       ),
     );
 
     // config.toml holds settings, plugins, marketplaces, and MCP servers together; split them so
     // every harness reports the same shape.
-    const { plugins, marketplaces, mcp_servers: mcpServers, ...settings } = config;
+    const settings = withoutTables(config, stores.plugins, stores.marketplaces, stores.mcpServers);
 
     const cli = await versionOf(ctx, 'codex');
     let app: string | undefined;
@@ -131,11 +139,11 @@ export const codex: HarnessAdapter = {
       // Codex reads its own skills folder and the shared ~/.agents/skills, where the skills CLI installs.
       skills: [
         ...(await captureSkills(ctx, childPath(root, 'skills'))),
-        ...(await captureSkills(ctx, '~/.agents/skills')),
+        ...(await captureSkills(ctx, sharedSkillsDir)),
       ],
-      marketplaces: asObject(marketplaces),
-      plugins: asObject(plugins),
-      mcpServers: asObject(mcpServers),
+      marketplaces: tableAt(config, stores.marketplaces),
+      plugins: tableAt(config, stores.plugins),
+      mcpServers: tableAt(config, stores.mcpServers),
       extras: { cliOnPath: cli !== null },
     };
   },

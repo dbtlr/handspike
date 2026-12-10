@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { resolvePath } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import type { Formula, Probed } from '../formula/formula.js';
-import { t3AddArgs, t3Path } from '../workspace/t3.js';
+import { askT3Project, t3AddArgs, t3Path } from '../workspace/t3.js';
 
 const projectInputs = z.strictObject({
   /** The workspace folder, home-relative as `~/…` or absolute. */
@@ -43,22 +43,22 @@ export const t3Project: Formula<ProjectInputs, ProjectFound> = {
       };
     }
     const dir = resolvePath(ctx.executor, inputs.dir);
-    const listed = await ctx.executor.run(program, ['thread', 'list', '--project', dir, '--json'], {
-      cwd: ctx.executor.home,
-    });
-    if (listed === undefined) {
+    const answer = await askT3Project(
+      (command, args) => ctx.executor.run(command, args, { cwd: ctx.executor.home }),
+      program,
+      dir,
+    );
+    if (answer.kind === 'cannot-start') {
       return {
         known: false,
         reason: `${t3Path} cannot start`,
         findings: { program },
       };
     }
-    if (listed.code === 0) {
-      return { known: true, found: { project: true } };
+    if (answer.kind === 'project') {
+      return { known: true, found: { project: answer.project } };
     }
-    if (/No T3 Code project matches/.test(`${listed.stderr}\n${listed.stdout}`)) {
-      return { known: true, found: { project: false } };
-    }
+    const listed = answer.result;
     return {
       known: false,
       reason: `t3 could not say whether ${dir} is a project: ${errorLines(listed)}`,

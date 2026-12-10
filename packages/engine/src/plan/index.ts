@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { adapters } from '../harness/index.js';
 import type { Composed } from '../layers/compose.js';
 import { appsPlanner } from './apps.js';
@@ -45,5 +47,39 @@ export async function plan(
     changes.push(...(await planner.plan(composed, observations, home)));
   }
   refuseUnselectedReplacements(composed, changes, named);
-  return changes;
+  return mergeSameOperation(changes);
+}
+
+/**
+ * Shows one row for an operation two planners both add under the same action and item, as the run
+ * carries it out once. The identity is the run's own (`combineOperations`): the same id with equal
+ * inputs. Rows that show one operation under another action or item stay apart, as a harness's
+ * row for a CLI that mise also installs. The first row stays, and takes the later row's
+ * `satisfied` and `plannedBy`. The same id with different inputs stays as two rows, for the run to
+ * refuse.
+ */
+function mergeSameOperation(changes: readonly Change[]): Change[] {
+  const merged: Change[] = [];
+  for (const change of changes) {
+    const index = merged.findIndex(
+      (kept) =>
+        kept.op !== undefined &&
+        change.op !== undefined &&
+        kept.op.id === change.op.id &&
+        kept.action === change.action &&
+        kept.item === change.item &&
+        isDeepStrictEqual(kept.op.inputs, change.op.inputs),
+    );
+    const kept = merged[index];
+    if (kept === undefined) {
+      merged.push(change);
+    } else {
+      merged[index] = {
+        ...kept,
+        satisfied: [...new Set([...(kept.satisfied ?? []), ...(change.satisfied ?? [])])],
+        plannedBy: { ...kept.plannedBy, ...change.plannedBy },
+      };
+    }
+  }
+  return merged;
 }

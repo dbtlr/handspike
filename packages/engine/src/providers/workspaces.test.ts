@@ -42,7 +42,11 @@ function context(dir: string, programs: Record<string, ScriptedProgram>): Captur
   };
 }
 
-type Workspace = { name: string; git: { remote: string | null } | null; mise: unknown };
+type Workspace = {
+  name: string;
+  git: { remote: string | null; severalOrigins?: boolean } | null;
+  mise: unknown;
+};
 
 async function captured(ctx: CaptureContext): Promise<Workspace[]> {
   const observation = await workspaces.capture(ctx);
@@ -73,7 +77,7 @@ const cloneOf =
     args.includes('--is-inside-work-tree')
       ? { code: 0, stdout: 'true\n\n', stderr: '' }
       : args.includes('remote.origin.url')
-        ? { code: 0, stdout: `${remote}\n`, stderr: '' }
+        ? { code: 0, stdout: `${remote}\0`, stderr: '' }
         : { code: 0, stdout: 'main\n', stderr: '' };
 
 /** A workspace folder `~/code/api` that is a clone, with the given files in it. */
@@ -206,6 +210,7 @@ test('capture records no remote for a clone with several origin URLs, so nothing
   git(['config', '--add', 'remote.origin.url', 'https://example.com/api.git'], { cwd: api });
   const ctx = context(dir, { git });
   expect((await captured(ctx))[0]?.git?.remote).toBeNull();
+  expect((await captured(ctx))[0]?.git?.severalOrigins).toBe(true);
   expect((await planned(ctx, 'https://example.com/api.git')).map((op) => op.id)).toEqual([]);
 });
 
@@ -327,4 +332,31 @@ test('a workspace cloned from a local path is captured as that clone, and plans 
   const ctx = context(dir, { git });
   expect((await captured(ctx))[0]?.git?.remote).toBe(source);
   expect(await planned(ctx, source)).toEqual([]);
+});
+
+test('capture runs no git in a folder that has no .git entry, and does in a folder whose .git is a file', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'code/plain'), { recursive: true });
+  mkdirSync(join(dir, 'code/linked'), { recursive: true });
+  // A linked work tree keeps a `.git` file, not a folder.
+  writeFileSync(join(dir, 'code/linked/.git'), 'gitdir: /elsewhere\n');
+  const calls: string[][] = [];
+  const git: ScriptedProgram = (args) => {
+    calls.push([...args]);
+    return cloneOf('r/linked')(args);
+  };
+  const found = await captured(context(dir, { git }));
+  expect(found.map((w) => [w.name, w.git === null ? null : w.git.remote])).toEqual([
+    ['linked', 'r/linked'],
+    ['plain', null],
+  ]);
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls.every((args) => args[1]?.endsWith('/code/linked'))).toBe(true);
+});
+
+test('capture keeps an origin path that ends in a space as it is', async () => {
+  const dir = home();
+  workspace(dir, {});
+  const ctx = context(dir, { git: cloneOf('/srv/repos/api ') });
+  expect((await captured(ctx))[0]?.git?.remote).toBe('/srv/repos/api ');
 });

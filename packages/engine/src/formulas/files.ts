@@ -31,6 +31,34 @@ const fileRecorded = z.strictObject({
 });
 
 /**
+ * What an owned file is at a path, for the probes that own one: nothing, a shape that is not a
+ * file, or a file with its hash and the mode as `stat` gives it. A file that vanishes between the
+ * stat and the read has no bytes, and `bytes` is null.
+ */
+export type OwnedFileRead =
+  | { kind: 'missing' }
+  | { kind: 'not-file'; info: FileInfo }
+  | { kind: 'file'; bytes: Uint8Array | null; sha256: string | null; mode: number };
+
+/** Stat the path, refuse what is not a file, and read and hash what is. */
+export async function readOwnedFile(executor: Executor, path: string): Promise<OwnedFileRead> {
+  const info = await executor.stat(path);
+  if (info === null) {
+    return { kind: 'missing' };
+  }
+  if (info.type !== 'file') {
+    return { kind: 'not-file', info };
+  }
+  const bytes = await executor.readFile(path);
+  return {
+    kind: 'file',
+    bytes,
+    sha256: bytes === null ? null : sha256(bytes),
+    mode: info.mode,
+  };
+}
+
+/**
  * What is at a path, for a drift probe: nothing, or a file with its hash and its mode as `stat`
  * gives it. A link, a folder, or anything else there is a shape no recorded file has. `shown`
  * names the path.
@@ -40,21 +68,17 @@ export async function fileState(
   path: string,
   shown: string,
 ): Promise<Probed<FileFound>> {
-  const info = await executor.stat(path);
-  if (info === null) {
-    return { known: true, found: { exists: false } };
-  }
-  if (info.type !== 'file') {
+  const read = await readOwnedFile(executor, path);
+  if (read.kind === 'not-file') {
     return {
       known: false,
-      reason: `a ${info.type} is at ${shown}, not a file`,
-      findings: { path: shown, type: info.type, linkTarget: info.linkTarget },
+      reason: `a ${read.info.type} is at ${shown}, not a file`,
+      findings: { path: shown, type: read.info.type, linkTarget: read.info.linkTarget },
     };
   }
-  const bytes = await executor.readFile(path);
-  return bytes === null
-    ? { known: true, found: { exists: false } }
-    : { known: true, found: { exists: true, sha256: sha256(bytes), mode: info.mode } };
+  return read.kind === 'file' && read.sha256 !== null
+    ? { known: true, found: { exists: true, sha256: read.sha256, mode: read.mode } }
+    : { known: true, found: { exists: false } };
 }
 
 /**
@@ -71,8 +95,8 @@ export const filesFile: Formula<FileInputs, FileFound> = {
   describe: (inputs) => `write ${inputs.path}`,
   async probe(ctx, inputs) {
     const path = resolvePath(ctx.executor, inputs.path);
-    const info: FileInfo | null = await ctx.executor.stat(path);
-    if (info === null) {
+    const read = await readOwnedFile(ctx.executor, path);
+    if (read.kind === 'missing') {
       return inputs.replaces === null
         ? { known: true, found: { exists: false } }
         : {
@@ -81,16 +105,16 @@ export const filesFile: Formula<FileInputs, FileFound> = {
             findings: { path: inputs.path, exists: false, planSaw: inputs.replaces },
           };
     }
-    if (info.type !== 'file') {
+    if (read.kind === 'not-file') {
+      const { info } = read;
       return {
         known: false,
         reason: `a ${info.type} is at ${inputs.path}, not a file`,
         findings: { path: inputs.path, type: info.type, linkTarget: info.linkTarget },
       };
     }
-    const bytes = await ctx.executor.readFile(path);
-    const hash = sha256(bytes ?? new Uint8Array());
-    const mode = info.mode & 0o777;
+    const hash = read.sha256 ?? sha256(new Uint8Array());
+    const mode = read.mode & 0o777;
     if (hash !== sha256(inputs.content) && hash !== inputs.replaces) {
       return {
         known: false,

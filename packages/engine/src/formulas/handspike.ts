@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { sha256 } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Drift, Formula } from '../formula/formula.js';
-import { fileState } from './files.js';
+import { fileState, readOwnedFile } from './files.js';
 
 /** Home-relative target, the build to copy from (on the Node, so local only), its hash, and the mode. */
 const binaryInputs = z.strictObject({
@@ -37,9 +37,9 @@ export const handspikeBinary: Formula<BinaryInputs, BinaryFound> = {
   describe: (inputs) => `install ${inputs.path}`,
   async probe(ctx, inputs) {
     const path = resolvePath(ctx.executor, inputs.path);
-    const info = await ctx.executor.stat(path);
-    const bytes = info?.type === 'file' ? await ctx.executor.readFile(path) : null;
-    if (info !== null && info.type !== 'file') {
+    const read = await readOwnedFile(ctx.executor, path);
+    if (read.kind === 'not-file') {
+      const { info } = read;
       return {
         known: false,
         reason: `${inputs.path} is not a file${info.type === 'other' ? '' : `: it is a ${info.type}`}`,
@@ -48,9 +48,9 @@ export const handspikeBinary: Formula<BinaryInputs, BinaryFound> = {
     }
     // The target is read first: a state already reached holds even when the build is gone.
     const found: BinaryFound =
-      info === null || bytes === null
-        ? { exists: false }
-        : { exists: true, sha256: sha256(bytes), mode: info.mode };
+      read.kind === 'file' && read.sha256 !== null
+        ? { exists: true, sha256: read.sha256, mode: read.mode }
+        : { exists: false };
     if (holds(inputs, found)) {
       return { known: true, found };
     }

@@ -8,6 +8,7 @@ import {
   gitIn,
   isTopOfWorkTree,
   originArgs,
+  originUrls,
   singleOrigin,
   topArgs,
 } from '../formulas/workspace.js';
@@ -69,7 +70,9 @@ export const workspaces: Provider = {
       try {
         // A clone is the top of a work tree, as `workspace.clone` reads it; any other folder is
         // not one, whatever `.git` is in it.
-        const top = await gitIn(executor, dir, topArgs);
+        // Git runs only where a `.git` entry is: a folder for a clone, a file for a linked work tree.
+        const hasDotGit = (await executor.stat(childPath(dir, '.git'))) !== null;
+        const top = hasDotGit ? await gitIn(executor, dir, topArgs) : undefined;
         const origin =
           top !== undefined && isTopOfWorkTree(top)
             ? await gitIn(executor, dir, originArgs)
@@ -84,6 +87,9 @@ export const workspaces: Provider = {
                   // Without the user or token an origin URL can hold (ADR-0028). None when the
                   // clone has several, which the formula refuses.
                   remote: singleOrigin(origin),
+                  ...(origin?.code === 0 && originUrls(origin.stdout).length > 1
+                    ? { severalOrigins: true }
+                    : {}),
                   branch: await git(ctx, dir, ['branch', '--show-current']),
                 },
           markers: (

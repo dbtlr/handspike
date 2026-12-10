@@ -109,7 +109,7 @@ test('workspace.clone is a user formula named for the folder', () => {
   expect(workspaceClone.describe({ dir: '~/code/api', remote: 'r/api', branch: null })).toBe(
     'git clone r/api ~/code/api',
   );
-  expect([workspaceClone.privilege, workspaceClone.version]).toEqual(['user', 2]);
+  expect([workspaceClone.privilege, workspaceClone.version]).toEqual(['user', 3]);
 });
 
 test('a folder that is not there is cloned from the remote, at the declared branch', async () => {

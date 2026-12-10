@@ -7,7 +7,7 @@ import type { Executor, RunResult } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
-import { SKILL_MARKER } from '../harness/adapter.js';
+import { SKILL_MARKER, sharedSkillsDir } from '../harness/adapter.js';
 import { readOnlyMise } from './mise.js';
 import {
   adapterOfAgent,
@@ -19,7 +19,6 @@ import {
   knownLabels,
   loneCopyDirs,
   removalAgents,
-  sharedSkillsDir,
 } from './skilldirs.js';
 import { readFolder, skillName, skillsFolder } from './skillfolder.js';
 
@@ -47,38 +46,37 @@ const folderVariables: readonly (readonly [name: string, usual: string, trimmed:
 /**
  * The names of those variables the account sets to anything but the default folder. With one set,
  * the CLI adds into and removes from a folder handspike has not looked at, so a CLI skill there is
- * a shape it does not know. Read with `printenv` run the way the CLI is run, through `mise exec`,
+ * a shape it does not know. Read with `env -0` run the way the CLI is run, through `mise exec`,
  * because mise adds the variables its config files set to the ones the account has.
  */
 async function movedFolderVariables(ctx: FormulaContext): Promise<string[]> {
-  // The whole environment in one read, which exits 0 whatever is set: a read that fails is then
-  // told from a variable that is not set, and stops the operation.
-  const { program, args, env } = asTheCli('printenv', []);
-  const result = await ctx.executor.run(program, args, { cwd: ctx.executor.home, env });
+  // One read of the whole environment, each variable ended by a NUL, so a value that holds a line
+  // break is read whole and no other variable's value can pass for one of these. It exits 0 whatever
+  // is set, and whatever mise warns about on stderr; only a read that fails exits otherwise.
+  const read = asTheCli('env', ['-0']);
+  const result = await ctx.executor.run(read.program, read.args, {
+    cwd: ctx.executor.home,
+    env: read.env,
+  });
   if (result === undefined) {
     throw new Error('mise is not installed');
   }
   if (result.code !== 0) {
     throw new Error(`could not read the environment the skills CLI runs in: ${errorLines(result)}`);
   }
-  const lines = result.stdout.split('\n');
+  const environment = new Map<string, string>();
+  for (const entry of result.stdout.split('\0')) {
+    const at = entry.indexOf('=');
+    if (at > 0) {
+      environment.set(entry.slice(0, at), entry.slice(at + 1));
+    }
+  }
   const moved: string[] = [];
   for (const [name, usual, trimmed] of folderVariables) {
-    if (!lines.some((line) => line.startsWith(`${name}=`))) {
+    const printed = environment.get(name);
+    if (printed === undefined) {
       continue;
     }
-    // A variable that is set is read on its own, so a value that holds a line break is read whole.
-    const one = asTheCli('printenv', [name]);
-    const read = await ctx.executor.run(one.program, one.args, {
-      cwd: ctx.executor.home,
-      env: one.env,
-    });
-    if (read === undefined || read.code !== 0) {
-      throw new Error(
-        `could not read ${name} in the environment the skills CLI runs in${read === undefined ? '' : `: ${errorLines(read)}`}`,
-      );
-    }
-    const printed = read.stdout.replace(/\n$/, '');
     const given = trimmed ? printed.trim() : printed;
     // Without its trailing slashes, but `/` stays `/`: the root is a folder, not an unset variable.
     const value = given.replace(/\/+$/, '') || (given === '' ? '' : '/');
@@ -119,10 +117,16 @@ const looseName = (name: string): string => name.toLowerCase().replace(/[\s_-]+/
  * home-relative paths. The CLI could take one for the skill and remove it, and handspike would
  * have probed and backed up only the exact name, so the skill is then a shape it does not know.
  */
-async function looseNamesakes(executor: Executor, skill: string): Promise<string[]> {
+async function looseNamesakes(ctx: FormulaContext, skill: string): Promise<string[]> {
   const found: string[] = [];
   for (const dir of everySkillsDir) {
-    for (const name of (await executor.list(resolvePath(executor, dir))) ?? []) {
+    // Each folder is listed once for the skills of a run. The run forgets its memos after every
+    // apply, so a verify, and a probe after one, list the folder as the apply left it.
+    const names = await ctx.memo(
+      `skills:names:${ctx.executor.home}:${dir}`,
+      async () => (await ctx.executor.list(resolvePath(ctx.executor, dir))) ?? [],
+    );
+    for (const name of names) {
       if (name !== skill && looseName(name) === looseName(skill)) {
         found.push(`${dir}/${name}`);
       }
@@ -327,7 +331,7 @@ async function folderKinds(
  */
 export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
   name: 'skills.cli-skill',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: cliSkillInputs,
   subject: (inputs) => inputs.skill,
@@ -353,7 +357,7 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
     const entry = read.data.find((e) => e.name === inputs.skill);
     const listed = entry === undefined ? null : { source: entry.source, agents: entry.agents };
     const tracked = listed?.source != null;
-    const namesakes = await looseNamesakes(ctx.executor, inputs.skill);
+    const namesakes = await looseNamesakes(ctx, inputs.skill);
     if (namesakes.length > 0) {
       return {
         known: false,

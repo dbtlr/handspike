@@ -1,6 +1,6 @@
 import type { CaptureContext } from '../capture/types.js';
 import { resolvePath } from '../executor/executor.js';
-import type { Executor } from '../executor/executor.js';
+import type { Executor, RunResult } from '../executor/executor.js';
 
 type Run = CaptureContext['run'];
 
@@ -14,20 +14,39 @@ export async function t3Program(executor: Pick<Executor, 'home' | 'stat'>): Prom
     : t3Path;
 }
 
+/** What t3 said about a folder: a project or not, that it cannot start, or an answer it does not know. */
+export type T3ProjectAnswer =
+  | { kind: 'project'; project: boolean }
+  | { kind: 'cannot-start' }
+  | { kind: 'unknown'; result: RunResult };
+
 /**
- * Whether the folder is a T3 Code project; null when t3 cannot say, such as when its server is
- * not running. t3 has no project list, so this asks for the project's threads, which fails with
- * "No T3 Code project matches" for a folder that is not one.
+ * Asks t3 whether the folder is a T3 Code project, for the capture and the `t3.project` formula
+ * alike. t3 has no project list, so this asks for the project's threads, which fails with
+ * "No T3 Code project matches" for a folder that is not one. Any other failure, such as a server
+ * that is not running, is an answer it does not know.
  */
-export async function isT3Project(run: Run, program: string, dir: string): Promise<boolean | null> {
+export async function askT3Project(
+  run: Run,
+  program: string,
+  dir: string,
+): Promise<T3ProjectAnswer> {
   const result = await run(program, ['thread', 'list', '--project', dir, '--json']);
   if (result === undefined) {
-    return null;
+    return { kind: 'cannot-start' };
   }
   if (result.code === 0) {
-    return true;
+    return { kind: 'project', project: true };
   }
-  return /No T3 Code project matches/.test(`${result.stderr}\n${result.stdout}`) ? false : null;
+  return /No T3 Code project matches/.test(`${result.stderr}\n${result.stdout}`)
+    ? { kind: 'project', project: false }
+    : { kind: 'unknown', result };
+}
+
+/** Whether the folder is a T3 Code project; null when t3 cannot say, such as when its server is not running. */
+export async function isT3Project(run: Run, program: string, dir: string): Promise<boolean | null> {
+  const answer = await askT3Project(run, program, dir);
+  return answer.kind === 'project' ? answer.project : null;
 }
 
 /** The arguments that add a folder as a T3 Code project. */

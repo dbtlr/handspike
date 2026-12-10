@@ -1,6 +1,14 @@
 import { parse as parseToml } from 'smol-toml';
 
-import { entries, hashFiles, isDir, onDisk, readText, readTree } from '../capture/files.js';
+import {
+  entries,
+  hashFiles,
+  isDir,
+  onDisk,
+  readJson,
+  readText,
+  readTree,
+} from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
 import { resolvePath } from '../executor/executor.js';
@@ -14,6 +22,19 @@ export type HarnessName = (typeof harnessNames)[number];
  * plan can tell its own folders, which it removes once undeclared, from skills added another way.
  */
 export const SKILL_MARKER = '.handspike-managed';
+
+/** Where the skills CLI keeps the shared copy of a global skill, home-relative (ADR-0035). */
+export const sharedSkillsDir = '~/.agents/skills';
+
+/**
+ * A skill folder's files without handspike's marker, and without anything under that name, whatever
+ * its type: a folder or a link of that name is not the marker, but it is not the skill's content either.
+ */
+export function withoutMarker<T>(files: Map<string, T>): Map<string, T> {
+  return new Map(
+    [...files].filter(([path]) => path !== SKILL_MARKER && !path.startsWith(`${SKILL_MARKER}/`)),
+  );
+}
 
 /** One skill folder as state records it. */
 export type CapturedSkill = {
@@ -99,6 +120,12 @@ export type HarnessAdapter = {
   install: HarnessInstall;
   /** This harness's `--agent` name in the skills CLI (vercel-labs/skills). */
   skillsAgent: string;
+  /**
+   * How the skills CLI (1.9.0) treats this agent globally: the name `skills list --json` gives it,
+   * its global skills folder (home-relative), and whether it reads the shared copy directly. The
+   * CLI writes nothing for such an agent in its own folder.
+   */
+  skillsCli: { label: string; globalDir: string; readsShared: boolean };
   /** The instructions file handspike owns, compiled from agents/rules (ADR-0023), home-relative: `~/.claude/CLAUDE.md`. */
   instructionsPath: string;
   /**
@@ -142,10 +169,9 @@ export async function captureSkills(ctx: CaptureContext, dir: string): Promise<C
       (await executor.stat(resolvePath(executor, path)))?.type === 'symlink'
         ? await onDisk(executor, path)
         : null;
-    const files = await readTree(executor, path);
     // The marker is a regular file handspike wrote, as `skills.folder` reads it: a link or a
-    // folder of that name is not one. It is left out of the hash either way.
-    files.delete(SKILL_MARKER);
+    // folder of that name is not one. It, and anything under that name, is left out of the hash.
+    const files = withoutMarker(await readTree(executor, path));
     const managed =
       (await executor.stat(resolvePath(executor, childPath(path, SKILL_MARKER))))?.type === 'file';
     skills.push({
@@ -214,6 +240,26 @@ export function parseCapturedToml(path: string, text: string): unknown {
   } catch {
     throw new Error(`${path} is not valid TOML`);
   }
+}
+
+/** The table of a parsed document that a store names with `at`, as an object (empty when it is not there). */
+export function tableAt(doc: unknown, store: EntryStore): Json {
+  let node = doc;
+  for (const name of store.at) {
+    node = asObject(node)[name];
+  }
+  return asObject(node);
+}
+
+/** The entries of a JSON store, read through the capture's reads from the file the store names. */
+export async function readJsonStore(ctx: CaptureContext, store: EntryStore): Promise<Json> {
+  return tableAt(await readJson(ctx.executor, store.file), store);
+}
+
+/** A parsed document without the top-level tables that stores name, which a harness reports as their own sections. */
+export function withoutTables(doc: Json, ...stores: (EntryStore | undefined)[]): Json {
+  const named = new Set(stores.flatMap((s) => (s === undefined ? [] : s.at.slice(0, 1))));
+  return Object.fromEntries(Object.entries(doc).filter(([key]) => !named.has(key)));
 }
 
 /** Marketplace and plugin hooks for a harness whose plugins handspike does not drive yet: declaring one is an error. */

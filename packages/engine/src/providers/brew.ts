@@ -85,6 +85,8 @@ export const brew: Provider = {
       .toSorted();
     // Casks update themselves (auto_updates), so only formulae are checked for newer releases.
     const outdatedRun = await ctx.run('brew', ['outdated', '--formula', '--json=v2']);
+    // `outdated` auto-updates Homebrew first, and the report of what changed goes to stdout ahead of
+    // the JSON, so the JSON is read from its first `{`.
     const outdatedText =
       outdatedRun?.code === 0
         ? outdatedRun.stdout.slice(Math.max(0, outdatedRun.stdout.indexOf('{')))

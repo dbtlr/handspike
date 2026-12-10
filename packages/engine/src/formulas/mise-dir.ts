@@ -4,8 +4,9 @@ import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import { childPath } from '../executor/path.js';
-import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
+import type { Drift, Formula, Probed } from '../formula/formula.js';
 import { readOnlyMise } from './mise.js';
+import { runIn } from './program.js';
 
 const dirInputs = z.strictObject({
   /** The folder, home-relative as `~/…` or absolute. */
@@ -37,15 +38,6 @@ export async function ownConfigs(
     }
   }
   return paths;
-}
-
-/** Runs mise in the folder, which is what makes it read that folder's configs. */
-async function runMise(ctx: FormulaContext, dir: string, args: string[]) {
-  const result = await ctx.executor.run('mise', args, { cwd: dir });
-  if (result === undefined) {
-    throw new Error('mise is not installed');
-  }
-  return result;
 }
 
 /** What the probe of `mise.trust` found. */
@@ -98,7 +90,7 @@ export const miseTrust: Formula<DirInputs, TrustFound> = {
     if ((await ownConfigs(ctx.executor, dir)).length === 0) {
       return { known: true, found: { configured: false, trusted: true } };
     }
-    const shown = await runMise(ctx, dir, ['trust', '--show']);
+    const shown = await runIn(ctx, 'mise', dir, ['trust', '--show']);
     if (shown.code !== 0) {
       return {
         known: false,
@@ -200,7 +192,7 @@ export const miseDirTools: Formula<DirInputs, DirToolsFound> = {
       return { known: true, found: { missing: [] } };
     }
     const command = 'mise ls --current --json';
-    const result = await runMise(ctx, dir, ['ls', '--current', '--json']);
+    const result = await runIn(ctx, 'mise', dir, ['ls', '--current', '--json']);
     if (result.code !== 0) {
       return {
         known: false,

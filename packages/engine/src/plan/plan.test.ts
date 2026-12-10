@@ -405,6 +405,27 @@ test('workspaces: when mise is not on the host, its install joins the run once, 
   ]);
 });
 
+test('when mise is absent, the shown plan has one row for the mise install the run carries out once', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml': 'root: ~/code\nrepos:\n  - { name: api, remote: r/api }\n',
+      'layers/base/mise.yaml': 'tools:\n  node: latest\n',
+    }),
+    host,
+  );
+  const observations = new Map<string, CaptureOutcome>([
+    captured('workspaces', { root: '~/code', workspaces: [] }),
+    ['mise', { provider: 'mise', status: 'absent', summary: 'mise is not installed' }],
+  ]);
+  const changes = await plan(composed, observations, ['mise', 'workspaces'], nodeHome);
+  const rows = changes.filter((c) => c.op?.id === miseId);
+  expect(rows).toHaveLength(1);
+  expect(planRun(changes, ['mise', 'workspaces']).filter((op) => op.id === miseId)).toHaveLength(1);
+  // Each planner still adds its own row when it runs alone.
+  const alone = await plan(composed, observations, ['workspaces'], nodeHome);
+  expect(alone.filter((c) => c.op?.id === miseId)).toHaveLength(1);
+});
+
 test('workspaces: a run of this planner alone drops the prerequisites it did not select', async () => {
   const composed = await compose(
     repo({
@@ -456,6 +477,31 @@ test('workspaces: a folder that is not a clone of the declared remote is reporte
     ['update', '~/code/fork', null],
     ['update', '~/code/bare', null],
     ['update', '~/code/plain', null],
+  ]);
+});
+
+test('workspaces: a clone with several origin URLs is reported as that, not as an unset origin', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml':
+        'root: ~/code\nrepos:\n  - { name: many, remote: r/many }\n  - { name: none, remote: r/none }\n',
+    }),
+    host,
+  );
+  const folder = (name: string, git: unknown) => ({ name, git, mise: null, t3Project: false });
+  const observations = new Map([
+    captured('workspaces', {
+      root: '~/code',
+      workspaces: [
+        folder('many', { remote: null, branch: 'main', severalOrigins: true }),
+        folder('none', { remote: null, branch: 'main' }),
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['workspaces'], nodeHome);
+  expect(changes.map((c) => c.detail)).toEqual([
+    'several origin URLs, declared r/many; handspike leaves remotes to you',
+    'origin is unset, declared r/none; handspike leaves remotes to you',
   ]);
 });
 
@@ -837,6 +883,27 @@ test('a git value declared in full under the home folder matches the captured ~/
     captured('git', { values: { 'core.excludesfile': ['~/.gitignore'] } }),
   ]);
   expect(await plan(composed, observations, ['git'], nodeHome)).toEqual([]);
+});
+
+test('a new git value is shown in the form capture would record, not as declared', async () => {
+  const composed = await compose(
+    repo({ 'layers/base/gitconfig.yaml': 'core: { excludesFile: /home/user/.gitignore }\n' }),
+    host,
+  );
+  const changes = await plan(
+    composed,
+    new Map([captured('git', { values: {} })]),
+    ['git'],
+    nodeHome,
+  );
+  expect(changes.map((c) => [c.action, c.item, c.detail])).toEqual([
+    ['install', 'core.excludesfile', 'set to "~/.gitignore"'],
+  ]);
+  // The operation still carries the declaration as written.
+  expect(changes[0]?.op?.inputs).toEqual({
+    key: 'core.excludesfile',
+    value: '/home/user/.gitignore',
+  });
 });
 
 test('a git path under a secret-like key name, captured redacted, matches its ~/ or full declaration', async () => {

@@ -5,6 +5,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
+import { redacted } from '../capture/redact.js';
 import { capture } from '../capture/run.js';
 import type { CaptureContext, RunResult } from '../capture/types.js';
 import { scriptedExecutor } from '../executor/scripted.js';
@@ -226,6 +227,146 @@ test('capture takes only a regular file as the marker, as the skills.folder form
     ['by-folder', false],
     ['by-link', false],
   ]);
+});
+
+test('a dangling link in a skill folder does not fail the capture, and changes the folder hash', async () => {
+  const dir = home();
+  for (const name of ['plain', 'linked']) {
+    mkdirSync(join(dir, '.claude', 'skills', name), { recursive: true });
+    writeFileSync(join(dir, '.claude', 'skills', name, 'SKILL.md'), 'same\n');
+  }
+  symlinkSync('nowhere', join(dir, '.claude', 'skills', 'linked', 'ref'));
+  const [outcome] = await capture(
+    [harnessProvider(claude)],
+    context(dir, { claude: () => ok('2.1.0 (Claude Code)\n') }, ['claude']),
+  );
+  expect(outcome?.status).toBe('captured');
+  const found =
+    outcome?.status === 'captured' ? (outcome.data as { skills: CapturedSkill[] }).skills : [];
+  expect(found.map((s) => s.name)).toEqual(['linked', 'plain']);
+  expect(found[0]?.sha256).not.toBe(found[1]?.sha256);
+});
+
+test('everything under a marker-named folder or link leaves the hash, as the marker file does', async () => {
+  const dir = home();
+  for (const name of ['plain', 'marker-folder', 'marker-link']) {
+    mkdirSync(join(dir, '.claude', 'skills', name), { recursive: true });
+    writeFileSync(join(dir, '.claude', 'skills', name, 'SKILL.md'), 'same\n');
+  }
+  mkdirSync(join(dir, '.claude', 'skills', 'marker-folder', SKILL_MARKER, 'deep'), {
+    recursive: true,
+  });
+  writeFileSync(join(dir, '.claude', 'skills', 'marker-folder', SKILL_MARKER, 'deep', 'x'), 'x\n');
+  mkdirSync(join(dir, 'target'));
+  writeFileSync(join(dir, 'target', 'y'), 'y\n');
+  symlinkSync(join(dir, 'target'), join(dir, '.claude', 'skills', 'marker-link', SKILL_MARKER));
+  const [outcome] = await capture(
+    [harnessProvider(claude)],
+    context(dir, { claude: () => ok('2.1.0 (Claude Code)\n') }, ['claude']),
+  );
+  const found =
+    outcome?.status === 'captured' ? (outcome.data as { skills: CapturedSkill[] }).skills : [];
+  expect(found).toHaveLength(3);
+  expect(new Set(found.map((s) => s.sha256)).size).toBe(1);
+});
+
+/** Writes `tree` (home-relative path to content) under `dir`, making each folder. */
+function writeHome(dir: string, tree: Record<string, string>) {
+  for (const [path, text] of Object.entries(tree)) {
+    mkdirSync(join(dir, path, '..'), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+}
+
+/** What a harness capture reports, for the sections a test reads. */
+async function captured(adapter: typeof claude, dir: string, version: string) {
+  const [outcome] = await capture(
+    [harnessProvider(adapter)],
+    context(dir, { [adapter.cli.program]: () => ok(version) }, [adapter.name]),
+  );
+  expect(outcome?.status).toBe('captured');
+  return (outcome as { data: Record<string, any> }).data;
+}
+
+// A harness rewrites the home folder of a captured value as `~/` before it redacts, at each place it
+// reads a config, so a secret's fingerprint is over the text that every host shares (ADR-0039). A
+// site that redacts alone fingerprints the absolute path. The capture's final rewrite cannot undo
+// that: a fingerprint holds no path. The values below are secret-named keys holding a home path.
+
+/** What a secret holding `~/<rest>` is recorded as. */
+const secretAt = (rest: string) => redacted(`~/${rest}`);
+
+test('claude fingerprints the home paths of its settings and marketplaces in their ~/ form', async () => {
+  const dir = home();
+  writeHome(dir, {
+    '.claude/settings.json': JSON.stringify({ token_path: join(dir, 'settings-key') }),
+    '.claude/plugins/known_marketplaces.json': JSON.stringify({
+      local: { source: { source: 'directory', token_path: join(dir, 'market-key') } },
+    }),
+  });
+  const data = await captured(claude, dir, '2.1.0 (Claude Code)\n');
+  expect(data.settings.values).toEqual({ token_path: secretAt('settings-key') });
+  expect(data.marketplaces).toEqual({
+    local: { source: 'directory', token_path: secretAt('market-key') },
+  });
+});
+
+test('codex fingerprints the home paths of its settings and MCP servers in their ~/ form', async () => {
+  const dir = home();
+  writeHome(dir, {
+    '.codex/config.toml': `token_path = "${join(dir, 'settings-key')}"\n[mcp_servers.db]\ncommand = "db"\ntoken_path = "${join(dir, 'mcp-key')}"\n`,
+  });
+  const data = await captured(codex, dir, 'codex-cli 0.1.0\n');
+  expect(data.settings.values).toEqual({ token_path: secretAt('settings-key') });
+  expect(data.mcpServers).toEqual({ db: { command: 'db', token_path: secretAt('mcp-key') } });
+});
+
+test('grok fingerprints the home paths of its settings and MCP servers in their ~/ form', async () => {
+  const dir = home();
+  writeHome(dir, {
+    '.grok/config.toml': `token_path = "${join(dir, 'settings-key')}"\n[mcp_servers.db]\ncommand = "db"\ntoken_path = "${join(dir, 'mcp-key')}"\n`,
+  });
+  const data = await captured(grok, dir, 'grok 1.0.0\n');
+  expect(data.settings.values).toEqual({ token_path: secretAt('settings-key') });
+  expect(data.mcpServers).toEqual({ db: { command: 'db', token_path: secretAt('mcp-key') } });
+});
+
+test('opencode fingerprints the home paths of its settings and MCP servers in their ~/ form', async () => {
+  const dir = home();
+  writeHome(dir, {
+    '.config/opencode/opencode.json': JSON.stringify({
+      token_path: join(dir, 'settings-key'),
+      mcp: { servers: { db: { type: 'local', token_path: join(dir, 'mcp-key') } } },
+    }),
+  });
+  const data = await captured(opencode, dir, 'opencode v2.2.7\n');
+  expect(data.settings.values).toEqual({ token_path: secretAt('settings-key') });
+  expect(data.mcpServers).toEqual({ db: { type: 'local', token_path: secretAt('mcp-key') } });
+});
+
+test('antigravity fingerprints the home paths of its settings and MCP servers in their ~/ form', async () => {
+  const dir = home();
+  writeHome(dir, {
+    '.gemini/antigravity-cli/settings.json': JSON.stringify({
+      token_path: join(dir, 'settings-key'),
+    }),
+    '.gemini/config/mcp_config.json': JSON.stringify({
+      mcpServers: { db: { command: 'db', token_path: join(dir, 'mcp-key') } },
+    }),
+  });
+  const data = await captured(antigravity, dir, 'agy 1.0.0\n');
+  expect(data.settings.values).toEqual({ token_path: secretAt('settings-key') });
+  expect(data.mcpServers).toEqual({ db: { command: 'db', token_path: secretAt('mcp-key') } });
+});
+
+test("claude fingerprints the home path of an MCP server's secret in its ~/ form", async () => {
+  const dir = home();
+  writeHome(dir, {
+    '.claude/settings.json': '{}',
+    '.claude.json': JSON.stringify({ mcpServers: { db: { token_path: join(dir, 'mcp-key') } } }),
+  });
+  const data = await captured(claude, dir, '2.1.0 (Claude Code)\n');
+  expect(data.mcpServers).toEqual({ db: { token_path: secretAt('mcp-key') } });
 });
 
 test('a harness that has never run is absent, and says when the host file expects it', async () => {
