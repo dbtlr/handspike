@@ -57,6 +57,13 @@ test('the user and password of an http URL are removed, and nothing else that ho
   }
 });
 
+test('a password that holds a raw @ is removed whole: the user info ends at the last @ before the host', () => {
+  expect(withoutUserInfo('https://u:p@ss@example.com/a.git')).toBe('https://example.com/a.git');
+  expect(withoutUserInfo('https://u:p@ss@@example.com/a.git?x=@y')).toBe(
+    'https://example.com/a.git?x=@y',
+  );
+});
+
 test.each(['agent', 'hub', 'cli'])(
   'a handspike %s credential is redacted wherever it appears',
   (kind) => {

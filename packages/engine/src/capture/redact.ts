@@ -51,12 +51,13 @@ export function secretForms(value: string): string[] {
  * `ssh://` URL keep their user, which is not a secret.
  */
 export function withoutUserInfo(url: string): string {
-  // A `?` or a `#` ends the host, so an `@` after one is not the end of a user.
+  // A `/`, `?`, or `#` ends the host, so an `@` after one is not the end of a user. The user info
+  // runs to the last `@` before that, as a URL parser reads it, so a raw `@` in a password is inside it.
   return url.replace(userInfo, '$1');
 }
 
 /** The scheme of an http or https URL, then the user and password before its host. */
-const userInfo = /^(https?:\/\/)([^/@?#]*)@/i;
+const userInfo = /^(https?:\/\/)([^/?#]*)@/i;
 
 /**
  * What a program printed after it was given `url`, with the URL's user and password removed in
