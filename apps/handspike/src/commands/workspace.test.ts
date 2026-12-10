@@ -419,7 +419,7 @@ function cloning(calls: ProgramCall[], origins: Record<string, string> = {}) {
       }
       const origin = c.args.includes('remote.origin.url') ? origins[c.args[1] ?? ''] : undefined;
       if (origin !== undefined) {
-        return (calls.push(c), { stdout: `${origin}\n` });
+        return (calls.push(c), { stdout: `${origin}\0` });
       }
       return base.git(c);
     },
