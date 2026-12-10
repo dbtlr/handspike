@@ -8,6 +8,7 @@ import {
   gitIn,
   isTopOfWorkTree,
   originArgs,
+  originUrls,
   singleOrigin,
   topArgs,
 } from '../formulas/workspace.js';
@@ -86,6 +87,9 @@ export const workspaces: Provider = {
                   // Without the user or token an origin URL can hold (ADR-0028). None when the
                   // clone has several, which the formula refuses.
                   remote: singleOrigin(origin),
+                  ...(origin?.code === 0 && originUrls(origin.stdout).length > 1
+                    ? { severalOrigins: true }
+                    : {}),
                   branch: await git(ctx, dir, ['branch', '--show-current']),
                 },
           markers: (

@@ -480,6 +480,31 @@ test('workspaces: a folder that is not a clone of the declared remote is reporte
   ]);
 });
 
+test('workspaces: a clone with several origin URLs is reported as that, not as an unset origin', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml':
+        'root: ~/code\nrepos:\n  - { name: many, remote: r/many }\n  - { name: none, remote: r/none }\n',
+    }),
+    host,
+  );
+  const folder = (name: string, git: unknown) => ({ name, git, mise: null, t3Project: false });
+  const observations = new Map([
+    captured('workspaces', {
+      root: '~/code',
+      workspaces: [
+        folder('many', { remote: null, branch: 'main', severalOrigins: true }),
+        folder('none', { remote: null, branch: 'main' }),
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, observations, ['workspaces'], nodeHome);
+  expect(changes.map((c) => c.detail)).toEqual([
+    'several origin URLs, declared r/many; handspike leaves remotes to you',
+    'origin is unset, declared r/none; handspike leaves remotes to you',
+  ]);
+});
+
 test('workspaces: a remote declared in full under the home folder matches the captured ~/ origin', async () => {
   const composed = await compose(
     repo({

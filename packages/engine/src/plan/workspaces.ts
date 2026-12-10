@@ -12,7 +12,7 @@ import type { Change, Planner } from './types.js';
 
 type Workspace = {
   name: string;
-  git: { remote: string | null; branch: string | null } | null;
+  git: { remote: string | null; branch: string | null; severalOrigins?: boolean } | null;
   mise: { trusted: boolean | null; missing: string[] } | null;
   /** Null when the host has no t3 CLI, or t3 could not say. */
   t3Project?: boolean | null;
@@ -150,7 +150,7 @@ export const workspacesPlanner: Planner = {
           provider: 'workspaces',
           action: 'update',
           item: dir,
-          detail: `${here.git === null ? 'not the top of a git work tree' : `origin is ${origin ?? 'unset'}`}, declared ${declared}; handspike leaves remotes to you`,
+          detail: `${here.git === null ? 'not the top of a git work tree' : here.git.severalOrigins === true ? 'several origin URLs' : `origin is ${origin ?? 'unset'}`}, declared ${declared}; handspike leaves remotes to you`,
         });
         continue;
       }

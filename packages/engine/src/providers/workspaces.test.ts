@@ -42,7 +42,11 @@ function context(dir: string, programs: Record<string, ScriptedProgram>): Captur
   };
 }
 
-type Workspace = { name: string; git: { remote: string | null } | null; mise: unknown };
+type Workspace = {
+  name: string;
+  git: { remote: string | null; severalOrigins?: boolean } | null;
+  mise: unknown;
+};
 
 async function captured(ctx: CaptureContext): Promise<Workspace[]> {
   const observation = await workspaces.capture(ctx);
@@ -206,6 +210,7 @@ test('capture records no remote for a clone with several origin URLs, so nothing
   git(['config', '--add', 'remote.origin.url', 'https://example.com/api.git'], { cwd: api });
   const ctx = context(dir, { git });
   expect((await captured(ctx))[0]?.git?.remote).toBeNull();
+  expect((await captured(ctx))[0]?.git?.severalOrigins).toBe(true);
   expect((await planned(ctx, 'https://example.com/api.git')).map((op) => op.id)).toEqual([]);
 });
 
