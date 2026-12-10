@@ -1226,6 +1226,61 @@ test('a variable set to the folder the CLI uses anyway, blank, or CODEX_HOME cha
   ]);
 });
 
+test('each skills folder is listed once for all the skills of a run, and again after an apply', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  const scripted = scriptedExecutor(dir, {
+    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
+    mise: skills.program,
+  });
+  const listed: string[] = [];
+  const executor = {
+    ...scripted,
+    list: async (path: string) => {
+      listed.push(path);
+      return scripted.list(path);
+    },
+  };
+  const ctx = {
+    executor,
+    formulas: builtInFormulas,
+    backupDir: join(dir, 'backups'),
+    secrets: [],
+    starting: async () => {},
+  };
+  const skillsDirs = [
+    '.agents/skills',
+    '.claude/skills',
+    '.codex/skills',
+    '.config/opencode/skills',
+    '.grok/skills',
+    '.gemini/config/skills',
+  ].map((d) => join(dir, d));
+  const listings = () => skillsDirs.map((d) => listed.filter((l) => l === d).length);
+
+  await runOperations(ctx, [drop('one'), drop('two'), drop('three')]);
+  expect(listings()).toEqual([1, 1, 1, 1, 1, 1]);
+
+  // An add that leaves a loosely named folder behind: verify must see it, not the listing from
+  // before the apply.
+  listed.length = 0;
+  const writes = scriptedExecutor(dir, {
+    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
+    mise: (args, options) => {
+      const result = skills.program(args, options);
+      if (args.includes('add')) {
+        mkdirSync(join(dir, '.claude/skills/foo_bar'), { recursive: true });
+      }
+      return result;
+    },
+  });
+  const [result] = await runOperations({ ...ctx, executor: writes }, [
+    add('foo-bar', ['claude-code']),
+  ]);
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('foo_bar');
+});
+
 test('a folder whose name the CLI would match loosely with the skill is an unknown shape, and nothing runs', async () => {
   for (const [where, state] of [
     ['.claude/skills/foo_bar', 'present'],

@@ -112,10 +112,16 @@ const looseName = (name: string): string => name.toLowerCase().replace(/[\s_-]+/
  * home-relative paths. The CLI could take one for the skill and remove it, and handspike would
  * have probed and backed up only the exact name, so the skill is then a shape it does not know.
  */
-async function looseNamesakes(executor: Executor, skill: string): Promise<string[]> {
+async function looseNamesakes(ctx: FormulaContext, skill: string): Promise<string[]> {
   const found: string[] = [];
   for (const dir of everySkillsDir) {
-    for (const name of (await executor.list(resolvePath(executor, dir))) ?? []) {
+    // Each folder is listed once for the skills of a run. The run forgets its memos after every
+    // apply, so a verify, and a probe after one, list the folder as the apply left it.
+    const names = await ctx.memo(
+      `skills:names:${ctx.executor.home}:${dir}`,
+      async () => (await ctx.executor.list(resolvePath(ctx.executor, dir))) ?? [],
+    );
+    for (const name of names) {
       if (name !== skill && looseName(name) === looseName(skill)) {
         found.push(`${dir}/${name}`);
       }
@@ -346,7 +352,7 @@ export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
     const entry = read.data.find((e) => e.name === inputs.skill);
     const listed = entry === undefined ? null : { source: entry.source, agents: entry.agents };
     const tracked = listed?.source != null;
-    const namesakes = await looseNamesakes(ctx.executor, inputs.skill);
+    const namesakes = await looseNamesakes(ctx, inputs.skill);
     if (namesakes.length > 0) {
       return {
         known: false,
