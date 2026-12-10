@@ -246,6 +246,29 @@ test('a dangling link in a skill folder does not fail the capture, and changes t
   expect(found[0]?.sha256).not.toBe(found[1]?.sha256);
 });
 
+test('everything under a marker-named folder or link leaves the hash, as the marker file does', async () => {
+  const dir = home();
+  for (const name of ['plain', 'marker-folder', 'marker-link']) {
+    mkdirSync(join(dir, '.claude', 'skills', name), { recursive: true });
+    writeFileSync(join(dir, '.claude', 'skills', name, 'SKILL.md'), 'same\n');
+  }
+  mkdirSync(join(dir, '.claude', 'skills', 'marker-folder', SKILL_MARKER, 'deep'), {
+    recursive: true,
+  });
+  writeFileSync(join(dir, '.claude', 'skills', 'marker-folder', SKILL_MARKER, 'deep', 'x'), 'x\n');
+  mkdirSync(join(dir, 'target'));
+  writeFileSync(join(dir, 'target', 'y'), 'y\n');
+  symlinkSync(join(dir, 'target'), join(dir, '.claude', 'skills', 'marker-link', SKILL_MARKER));
+  const [outcome] = await capture(
+    [harnessProvider(claude)],
+    context(dir, { claude: () => ok('2.1.0 (Claude Code)\n') }, ['claude']),
+  );
+  const found =
+    outcome?.status === 'captured' ? (outcome.data as { skills: CapturedSkill[] }).skills : [];
+  expect(found).toHaveLength(3);
+  expect(new Set(found.map((s) => s.sha256)).size).toBe(1);
+});
+
 test('a harness that has never run is absent, and says when the host file expects it', async () => {
   const [outcome] = await capture([harnessProvider(codex)], context(home(), {}, ['codex']));
   expect(outcome).toEqual({

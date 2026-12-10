@@ -7,7 +7,7 @@ import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { changeablePath, childPath } from '../executor/path.js';
 import type { Drift, Formula, FormulaContext } from '../formula/formula.js';
-import { SKILL_MARKER } from '../harness/adapter.js';
+import { SKILL_MARKER, withoutMarker } from '../harness/adapter.js';
 import { everySkillsDir, harnessSkillsDirs } from './skilldirs.js';
 
 /** A skill's name: one folder name, so it never holds a slash or starts with a dot. */
@@ -97,8 +97,7 @@ export async function readFolder(
     }
   };
   await walk(root, '');
-  files.delete(SKILL_MARKER);
-  return files;
+  return withoutMarker(files);
 }
 
 const wantedFiles = (files: Record<string, string>): Map<string, Uint8Array> =>
@@ -116,7 +115,7 @@ const wantedFiles = (files: Record<string, string>): Map<string, Uint8Array> =>
  */
 export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
   name: 'skills.folder',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: folderInputs,
   subject: (inputs) => inputs.dir,

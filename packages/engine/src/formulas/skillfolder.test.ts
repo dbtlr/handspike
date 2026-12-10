@@ -23,7 +23,7 @@ import type { Formula, Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
 import { SKILL_MARKER } from '../harness/adapter.js';
 import { builtInFormulas } from './index.js';
-import { skillsFolder } from './skillfolder.js';
+import { readFolder, skillsFolder } from './skillfolder.js';
 
 const home = () => realpathSync(makeScratchDirectory('skillfolder'));
 
@@ -70,7 +70,7 @@ const backups = (dir: string) => existsSync(join(dir, 'backups'));
 test('skills.folder is a user formula whose id is the folder', () => {
   expect(install('foo', { 'SKILL.md': 'a' }).id).toBe('skills.folder:~/.claude/skills/foo');
   expect(remove('foo').id).toBe('skills.folder:~/.claude/skills/foo');
-  expect([skillsFolder.privilege, skillsFolder.version]).toEqual(['user', 2]);
+  expect([skillsFolder.privilege, skillsFolder.version]).toEqual(['user', 3]);
   expect(skillsFolder.describe(install('foo', {}).inputs as never)).toBe(
     'install skill foo into ~/.claude/skills/foo',
   );
@@ -411,4 +411,23 @@ test('skills.folder holds while the folder is as installed, and a hand edit or r
   expect((await recheckOf(skillsFolder, executor, recorded)).outcome).toBe('drifted');
   rmSync(join(dir, '.claude/skills/foo'), { recursive: true });
   expect((await recheckOf(skillsFolder, executor, recorded)).outcome).toBe('drifted');
+});
+
+test('readFolder leaves out everything under the marker name, whatever its type', async () => {
+  const dir = home();
+  const plain = join(dir, 'plain');
+  const withFolder = join(dir, 'with-folder');
+  const withLink = join(dir, 'with-link');
+  for (const path of [plain, withFolder, withLink]) {
+    mkdirSync(path);
+    writeFileSync(join(path, 'SKILL.md'), 'skill\n');
+  }
+  mkdirSync(join(withFolder, SKILL_MARKER, 'deep'), { recursive: true });
+  writeFileSync(join(withFolder, SKILL_MARKER, 'deep', 'x'), 'x\n');
+  symlinkSync('nowhere', join(withLink, SKILL_MARKER));
+  const executor = scriptedExecutor(dir);
+  const keys = async (path: string) => [...(await readFolder(executor, path)).keys()];
+  expect(await keys(plain)).toEqual(['SKILL.md']);
+  expect(await keys(withFolder)).toEqual(['SKILL.md']);
+  expect(await keys(withLink)).toEqual(['SKILL.md']);
 });

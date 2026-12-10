@@ -26,6 +26,16 @@ export const SKILL_MARKER = '.handspike-managed';
 /** Where the skills CLI keeps the shared copy of a global skill, home-relative (ADR-0035). */
 export const sharedSkillsDir = '~/.agents/skills';
 
+/**
+ * A skill folder's files without handspike's marker, and without anything under that name, whatever
+ * its type: a folder or a link of that name is not the marker, but it is not the skill's content either.
+ */
+export function withoutMarker<T>(files: Map<string, T>): Map<string, T> {
+  return new Map(
+    [...files].filter(([path]) => path !== SKILL_MARKER && !path.startsWith(`${SKILL_MARKER}/`)),
+  );
+}
+
 /** One skill folder as state records it. */
 export type CapturedSkill = {
   name: string;
@@ -159,10 +169,9 @@ export async function captureSkills(ctx: CaptureContext, dir: string): Promise<C
       (await executor.stat(resolvePath(executor, path)))?.type === 'symlink'
         ? await onDisk(executor, path)
         : null;
-    const files = await readTree(executor, path);
     // The marker is a regular file handspike wrote, as `skills.folder` reads it: a link or a
-    // folder of that name is not one. It is left out of the hash either way.
-    files.delete(SKILL_MARKER);
+    // folder of that name is not one. It, and anything under that name, is left out of the hash.
+    const files = withoutMarker(await readTree(executor, path));
     const managed =
       (await executor.stat(resolvePath(executor, childPath(path, SKILL_MARKER))))?.type === 'file';
     skills.push({
