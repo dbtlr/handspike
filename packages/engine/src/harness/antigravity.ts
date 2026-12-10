@@ -8,9 +8,19 @@ import {
   flagPairs,
   isObject,
   pluginsNotSupported,
+  readJsonStore,
   versionOf,
 } from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
+
+const stores = {
+  mcpServers: {
+    file: '~/.gemini/config/mcp_config.json',
+    format: 'json',
+    at: ['mcpServers'],
+    writes: ['~/.gemini/config/mcp_config.json'],
+  },
+} satisfies HarnessAdapter['entryStores'];
 
 /**
  * Google Antigravity's CLI, `agy`, which replaced Gemini CLI. It keeps its files under ~/.gemini:
@@ -57,14 +67,7 @@ export const antigravity: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', name],
   },
-  entryStores: {
-    mcpServers: {
-      file: '~/.gemini/config/mcp_config.json',
-      format: 'json',
-      at: ['mcpServers'],
-      writes: ['~/.gemini/config/mcp_config.json'],
-    },
-  },
+  entryStores: stores,
   // mise's `antigravity-cli` is Google's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'antigravity-cli' },
   skillsAgent: 'antigravity',
@@ -78,7 +81,6 @@ export const antigravity: HarnessAdapter = {
     const root = '~/.gemini';
     const settingsFile = childPath(root, 'antigravity-cli/settings.json');
     const settings = await readJson(executor, settingsFile);
-    const mcp = asObject(await readJson(executor, childPath(root, 'config/mcp_config.json')));
     return {
       version: await versionOf(ctx, 'agy'),
       settings: {
@@ -90,7 +92,9 @@ export const antigravity: HarnessAdapter = {
       skills: await captureSkills(ctx, childPath(root, 'config/skills')),
       marketplaces: {},
       plugins: {},
-      mcpServers: asObject(redactValue(homeRelative(mcp.mcpServers ?? {}, ctx.home))),
+      mcpServers: asObject(
+        redactValue(homeRelative(await readJsonStore(ctx, stores.mcpServers), ctx.home)),
+      ),
       extras: {},
     };
   },

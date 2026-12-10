@@ -1,6 +1,14 @@
 import { parse as parseToml } from 'smol-toml';
 
-import { entries, hashFiles, isDir, onDisk, readText, readTree } from '../capture/files.js';
+import {
+  entries,
+  hashFiles,
+  isDir,
+  onDisk,
+  readJson,
+  readText,
+  readTree,
+} from '../capture/files.js';
 import type { CapturedFile } from '../capture/files.js';
 import type { CaptureContext, Provider } from '../capture/types.js';
 import { resolvePath } from '../executor/executor.js';
@@ -223,6 +231,26 @@ export function parseCapturedToml(path: string, text: string): unknown {
   } catch {
     throw new Error(`${path} is not valid TOML`);
   }
+}
+
+/** The table of a parsed document that a store names with `at`, as an object (empty when it is not there). */
+export function tableAt(doc: unknown, store: EntryStore): Json {
+  let node = doc;
+  for (const name of store.at) {
+    node = asObject(node)[name];
+  }
+  return asObject(node);
+}
+
+/** The entries of a JSON store, read through the capture's reads from the file the store names. */
+export async function readJsonStore(ctx: CaptureContext, store: EntryStore): Promise<Json> {
+  return tableAt(await readJson(ctx.executor, store.file), store);
+}
+
+/** A parsed document without the top-level tables that stores name, which a harness reports as their own sections. */
+export function withoutTables(doc: Json, ...stores: (EntryStore | undefined)[]): Json {
+  const named = new Set(stores.flatMap((s) => (s === undefined ? [] : s.at.slice(0, 1))));
+  return Object.fromEntries(Object.entries(doc).filter(([key]) => !named.has(key)));
 }
 
 /** Marketplace and plugin hooks for a harness whose plugins handspike does not drive yet: declaring one is an error. */

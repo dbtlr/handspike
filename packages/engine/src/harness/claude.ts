@@ -3,7 +3,7 @@ import { homeRelative } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
-import { captureSkills, versionOf } from './adapter.js';
+import { captureSkills, readJsonStore, versionOf } from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
 
 type Json = Record<string, unknown>;
@@ -17,6 +17,30 @@ async function markdownNames(executor: Executor, dir: string): Promise<string[]>
 
 const isObject = (v: unknown): v is Json =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
+
+const stores = {
+  // The source of each marketplace, not where it is cached or when it last refreshed.
+  marketplaces: {
+    file: '~/.claude/plugins/known_marketplaces.json',
+    format: 'json',
+    at: [],
+    entry: (raw) => asObject(raw).source ?? null,
+    writes: ['~/.claude/plugins/known_marketplaces.json', '~/.claude/settings.json'],
+  },
+  plugins: {
+    file: '~/.claude/plugins/installed_plugins.json',
+    format: 'json',
+    at: ['plugins'],
+    writes: ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json'],
+  },
+  // User-scope MCP servers live in ~/.claude.json, beside a lot of state handspike does not record.
+  mcpServers: {
+    file: '~/.claude.json',
+    format: 'json',
+    at: ['mcpServers'],
+    writes: ['~/.claude.json'],
+  },
+} satisfies HarnessAdapter['entryStores'];
 
 export const claude: HarnessAdapter = {
   name: 'claude',
@@ -45,29 +69,7 @@ export const claude: HarnessAdapter = {
         : { error: `MCP server ${name} must be an object` },
     removeMcp: (name) => ['mcp', 'remove', name, '--scope', 'user'],
   },
-  entryStores: {
-    // The source of each marketplace, not where it is cached or when it last refreshed.
-    marketplaces: {
-      file: '~/.claude/plugins/known_marketplaces.json',
-      format: 'json',
-      at: [],
-      entry: (raw) => asObject(raw).source ?? null,
-      writes: ['~/.claude/plugins/known_marketplaces.json', '~/.claude/settings.json'],
-    },
-    plugins: {
-      file: '~/.claude/plugins/installed_plugins.json',
-      format: 'json',
-      at: ['plugins'],
-      writes: ['~/.claude/plugins/installed_plugins.json', '~/.claude/settings.json'],
-    },
-    // User-scope MCP servers live in ~/.claude.json, beside a lot of state handspike does not record.
-    mcpServers: {
-      file: '~/.claude.json',
-      format: 'json',
-      at: ['mcpServers'],
-      writes: ['~/.claude.json'],
-    },
-  },
+  entryStores: stores,
   // The native install updates itself, so harness updates arrive as they are released.
   install: { via: 'script', command: 'curl -fsSL https://claude.ai/install.sh | bash' },
   skillsAgent: 'claude-code',
@@ -85,22 +87,18 @@ export const claude: HarnessAdapter = {
     const settings = await readJson(executor, settingsFile);
 
     // Marketplaces: keep where each comes from, not where it is cached or when it last refreshed.
-    const known = asObject(
-      await readJson(executor, childPath(root, 'plugins/known_marketplaces.json')),
-    );
+    const known = await readJsonStore(ctx, stores.marketplaces);
     const marketplaces = Object.fromEntries(
       Object.entries(known)
         .toSorted(([a], [b]) => a.localeCompare(b))
         .map(([name, entry]) => [
           name,
-          redactValue(homeRelative(asObject(entry).source ?? null, ctx.home)),
+          redactValue(homeRelative(stores.marketplaces.entry(entry), ctx.home)),
         ]),
     );
 
     // Installed plugins, by id, with the version and scope Claude Code recorded.
-    const installed = asObject(
-      asObject(await readJson(executor, childPath(root, 'plugins/installed_plugins.json'))).plugins,
-    );
+    const installed = await readJsonStore(ctx, stores.plugins);
     const plugins = Object.fromEntries(
       Object.entries(installed)
         .toSorted(([a], [b]) => a.localeCompare(b))
@@ -115,9 +113,7 @@ export const claude: HarnessAdapter = {
 
     // User-scope MCP servers live in ~/.claude.json, beside a lot of state handspike does not record.
     const mcpServers = asObject(
-      redactValue(
-        homeRelative(asObject(await readJson(executor, '~/.claude.json')).mcpServers, ctx.home),
-      ),
+      redactValue(homeRelative(await readJsonStore(ctx, stores.mcpServers), ctx.home)),
     );
 
     return {

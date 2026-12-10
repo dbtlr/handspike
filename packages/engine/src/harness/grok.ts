@@ -9,9 +9,20 @@ import {
   isObject,
   parseCapturedToml,
   pluginsNotSupported,
+  tableAt,
   versionOf,
+  withoutTables,
 } from './adapter.js';
 import type { HarnessAdapter } from './adapter.js';
+
+const stores = {
+  mcpServers: {
+    file: '~/.grok/config.toml',
+    format: 'toml',
+    at: ['mcp_servers'],
+    writes: ['~/.grok/config.toml'],
+  },
+} satisfies HarnessAdapter['entryStores'];
 
 /**
  * Grok Build (xai-org/grok-build), the `grok` CLI. ~/.grok/config.toml holds settings and MCP
@@ -64,14 +75,7 @@ export const grok: HarnessAdapter = {
     },
     removeMcp: (name) => ['mcp', 'remove', '--scope', 'user', name],
   },
-  entryStores: {
-    mcpServers: {
-      file: '~/.grok/config.toml',
-      format: 'toml',
-      at: ['mcp_servers'],
-      writes: ['~/.grok/config.toml'],
-    },
-  },
+  entryStores: stores,
   // mise's `grok` is xAI's prebuilt release; `latest` keeps it current (ADR-0020).
   install: { via: 'mise', tool: 'grok' },
   skillsAgent: 'grok',
@@ -83,18 +87,15 @@ export const grok: HarnessAdapter = {
   async capture(ctx) {
     const { executor } = ctx;
     const root = '~/.grok';
-    const configFile = childPath(root, 'config.toml');
+    const configFile = stores.mcpServers.file;
     const text = await readText(executor, configFile);
     const config = asObject(
       redactValue(
-        homeRelative(
-          text === undefined ? {} : parseCapturedToml('~/.grok/config.toml', text),
-          ctx.home,
-        ),
+        homeRelative(text === undefined ? {} : parseCapturedToml(configFile, text), ctx.home),
       ),
     );
     // Plugins and marketplaces stay settings until handspike drives them.
-    const { mcp_servers: mcpServers, ...settings } = config;
+    const settings = withoutTables(config, stores.mcpServers);
     return {
       version: await versionOf(ctx, 'grok'),
       settings: { path: configFile, exists: text !== undefined, values: settings },
@@ -102,7 +103,7 @@ export const grok: HarnessAdapter = {
       skills: await captureSkills(ctx, childPath(root, 'skills')),
       marketplaces: {},
       plugins: {},
-      mcpServers: asObject(mcpServers),
+      mcpServers: tableAt(config, stores.mcpServers),
       extras: {},
     };
   },
