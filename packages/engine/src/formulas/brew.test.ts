@@ -10,7 +10,7 @@ import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { describeOperation, runOperations } from '../formula/run.js';
-import { brewCask, brewFormula, brewTap } from './brew.js';
+import { brewCask, brewFormula, brewTap, caskIs } from './brew.js';
 import { builtInFormulas } from './index.js';
 
 const home = () => makeScratchDirectory('brew');
@@ -239,7 +239,7 @@ test('the brew formulas are user formulas named for their thing', () => {
   expect([brewTap, brewFormula, brewCask].map((f) => [f.privilege, f.version])).toEqual([
     ['user', 2],
     ['user', 3],
-    ['user', 2],
+    ['user', 3],
   ]);
   expect(brewTap.describe({ tap: 'me/tools', url: 'https://example.com/tools.git' })).toBe(
     'brew tap me/tools https://example.com/tools.git',
@@ -767,6 +767,16 @@ test("in a batch that falls back to one install each, the formula that installed
   expect(detail('brew.formula:bat')).not.toContain('No formulae or casks found');
   expect(detail('brew.formula:jq')).toContain('brew install jq');
   expect(detail('brew.formula:zz-no-such-formula')).toContain('No formulae or casks found');
+});
+
+test('a short official cask token matches in any letter case, as `brew info --cask Firefox` resolves it', () => {
+  const firefox = { full_token: 'firefox', tap: 'homebrew/cask', old_tokens: ['ff-old'] };
+  expect(caskIs('Firefox', firefox)).toBe(true);
+  expect(caskIs('Homebrew/Cask/Firefox', firefox)).toBe(true);
+  expect(caskIs('FF-Old', firefox)).toBe(true);
+  expect(caskIs('chrome', firefox)).toBe(false);
+  // A cask of another tap is never an official short token's match.
+  expect(caskIs('Firefox', { ...firefox, tap: 'me/tools' })).toBe(false);
 });
 
 test('a tap url and its remote compare in the ~/ form, in full or with ~/ on either side', async () => {

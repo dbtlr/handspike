@@ -219,15 +219,21 @@ export type BrewCaskNames = {
   old_tokens?: readonly string[];
 };
 
-/** As `formulaIs`, for a cask: its official tap is homebrew/cask, and its other names are old tokens. */
+/**
+ * As `formulaIs`, for a cask: its official tap is homebrew/cask, and its other names are old
+ * tokens. A token is matched in any letter case, short or full, as brew lower-cases what it is
+ * given (`brew info --cask Firefox` finds `firefox`).
+ */
 export function caskIs(declared: string, cask: BrewCaskNames): boolean {
   const short = shortIn(declared, 'homebrew/cask');
+  const lower = short?.toLowerCase();
   if (short === null) {
     return cask.full_token.toLowerCase() === declared.toLowerCase();
   }
   return (
     cask.tap === 'homebrew/cask' &&
-    (cask.full_token === short || (cask.old_tokens ?? []).includes(short))
+    (cask.full_token.toLowerCase() === lower ||
+      (cask.old_tokens ?? []).some((old) => old.toLowerCase() === lower))
   );
 }
 
@@ -407,7 +413,7 @@ async function present(executor: Executor, path: string): Promise<boolean> {
  */
 export const brewCask: Formula<BrewCaskInputs, BrewCaskFound> = {
   name: 'brew.cask',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: caskInputs,
   subject: (inputs) => inputs.cask,
