@@ -46,32 +46,37 @@ const folderVariables: readonly (readonly [name: string, usual: string, trimmed:
 /**
  * The names of those variables the account sets to anything but the default folder. With one set,
  * the CLI adds into and removes from a folder handspike has not looked at, so a CLI skill there is
- * a shape it does not know. Read with `printenv` run the way the CLI is run, through `mise exec`,
+ * a shape it does not know. Read with `env -0` run the way the CLI is run, through `mise exec`,
  * because mise adds the variables its config files set to the ones the account has.
  */
 async function movedFolderVariables(ctx: FormulaContext): Promise<string[]> {
+  // One read of the whole environment, each variable ended by a NUL, so a value that holds a line
+  // break is read whole and no other variable's value can pass for one of these. It exits 0 whatever
+  // is set, and whatever mise warns about on stderr; only a read that fails exits otherwise.
+  const read = asTheCli('env', ['-0']);
+  const result = await ctx.executor.run(read.program, read.args, {
+    cwd: ctx.executor.home,
+    env: read.env,
+  });
+  if (result === undefined) {
+    throw new Error('mise is not installed');
+  }
+  if (result.code !== 0) {
+    throw new Error(`could not read the environment the skills CLI runs in: ${errorLines(result)}`);
+  }
+  const environment = new Map<string, string>();
+  for (const entry of result.stdout.split('\0')) {
+    const at = entry.indexOf('=');
+    if (at > 0) {
+      environment.set(entry.slice(0, at), entry.slice(at + 1));
+    }
+  }
   const moved: string[] = [];
   for (const [name, usual, trimmed] of folderVariables) {
-    // Each variable is read on its own, so a value that holds a line break is read whole, and no
-    // other variable's value can pass for this one. `printenv NAME` exits 1 with no output when the
-    // variable is not set; a read that fails prints something, and stops the operation.
-    const one = asTheCli('printenv', [name]);
-    const read = await ctx.executor.run(one.program, one.args, {
-      cwd: ctx.executor.home,
-      env: one.env,
-    });
-    if (read === undefined) {
-      throw new Error('mise is not installed');
-    }
-    if (read.code === 1 && read.stdout === '' && read.stderr.trim() === '') {
+    const printed = environment.get(name);
+    if (printed === undefined) {
       continue;
     }
-    if (read.code !== 0) {
-      throw new Error(
-        `could not read ${name} in the environment the skills CLI runs in: ${errorLines(read)}`,
-      );
-    }
-    const printed = read.stdout.replace(/\n$/, '');
     const given = trimmed ? printed.trim() : printed;
     // Without its trailing slashes, but `/` stays `/`: the root is a folder, not an unset variable.
     const value = given.replace(/\/+$/, '') || (given === '' ? '' : '/');

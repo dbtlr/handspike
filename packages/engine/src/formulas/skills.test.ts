@@ -180,15 +180,12 @@ function cli(dir: string, installed = ['claude-code', 'codex', 'opencode', 'grok
   const program = (args: readonly string[], options?: RunOptions): RunResult | undefined => {
     const [exec, tool, dashes, skills, command, ...rest] = args;
     // The environment the CLI would run in is read the way the CLI is run: through mise.
-    if (exec === 'exec' && tool === 'npm:skills' && dashes === '--' && skills === 'printenv') {
-      if (command !== undefined) {
-        const value = api.env[command];
-        return value === undefined
-          ? { code: 1, stdout: '', stderr: '' }
-          : { code: 0, stdout: `${value}\n`, stderr: '' };
+    if (exec === 'exec' && tool === 'npm:skills' && dashes === '--' && skills === 'env') {
+      if (command !== '-0') {
+        return { code: 1, stdout: '', stderr: `env: unexpected ${args.join(' ')}` };
       }
-      const printed = Object.entries(api.env).map(([name, value]) => `${name}=${value}\n`);
-      return { code: 0, stdout: `PATH=/usr/bin\n${printed.join('')}`, stderr: '' };
+      const printed = Object.entries(api.env).map(([name, value]) => `${name}=${value}\0`);
+      return { code: 0, stdout: `PATH=/usr/bin\0${printed.join('')}`, stderr: api.envWarning };
     }
     if (exec !== 'exec' || tool !== 'npm:skills' || dashes !== '--' || skills !== 'skills') {
       return { code: 1, stdout: '', stderr: `mise: unexpected ${args.join(' ')}` };
@@ -286,6 +283,8 @@ function cli(dir: string, installed = ['claude-code', 'codex', 'opencode', 'grok
     program,
     /** The variables `mise exec` gives the CLI, which a test sets to move a folder. */
     env: {} as Record<string, string>,
+    /** What mise writes to stderr as it reads that environment, such as a warning about its config. */
+    envWarning: '',
     install,
     outdated,
     envs,
@@ -305,9 +304,9 @@ function run(dir: string, skills: Cli | null, ops: Operation[], env: Record<stri
   if (skills !== null) {
     skills.env = env;
   }
-  // A bare `printenv` sees no variable: only what mise gives the CLI counts.
+  // A bare `env` sees no variable: only what mise gives the CLI counts.
   const executor = scriptedExecutor(dir, {
-    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
+    env: () => ({ code: 0, stdout: '', stderr: '' }),
     ...(skills === null ? {} : { mise: skills.program }),
   });
   return {
@@ -1160,7 +1159,7 @@ test('a variable that moves a folder the skills CLI installs into makes a CLI sk
     expect(done.map((r) => r.status)).toEqual(['failed', 'failed']);
     expect(done[0]?.detail).toContain(name);
     // Nothing but the reads of the environment ran: no list, no add, no remove.
-    expect(executor.calls.filter((call) => !call.includes('printenv'))).toEqual([]);
+    expect(executor.calls.filter((call) => !call.includes('env'))).toEqual([]);
   }
 });
 
@@ -1171,7 +1170,7 @@ test("a read of the CLI's environment that fails is not a variable left unset: t
   const program = skills.program;
   const executor = scriptedExecutor(dir, {
     mise: (args, options) =>
-      args.includes('printenv')
+      args.includes('env')
         ? { code: 1, stdout: '', stderr: 'mise ERROR could not read its config\n' }
         : program(args, options),
   });
@@ -1189,6 +1188,19 @@ test("a read of the CLI's environment that fails is not a variable left unset: t
   expect(result?.detail).toContain('could not read');
   expect(skillCalls(executor.calls)).toEqual([]);
   expect(existsSync(join(dir, '.agents/skills/foo'))).toBe(true);
+});
+
+test('a warning mise prints as it reads the environment leaves an unset variable unset', async () => {
+  const dir = home();
+  const skills = cli(dir);
+  skills.envWarning =
+    'mise WARN  unknown field in ~/.config/mise/config.toml:2:1: settings.example\n';
+  const { results } = run(dir, skills, [
+    operation(skillsCliSkill, { state: 'absent', skill: 'foo' }),
+  ]);
+  expect((await results).map((r) => [r.status, r.detail])).toEqual([
+    ['completed', 'already holds'],
+  ]);
 });
 
 test("another variable's value holding a line that starts like a folder variable is not that variable being set", async () => {
@@ -1230,7 +1242,7 @@ test('each skills folder is listed once for all the skills of a run, and again a
   const dir = home();
   const skills = cli(dir);
   const scripted = scriptedExecutor(dir, {
-    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
+    env: () => ({ code: 0, stdout: '', stderr: '' }),
     mise: skills.program,
   });
   const listed: string[] = [];
@@ -1265,7 +1277,7 @@ test('each skills folder is listed once for all the skills of a run, and again a
   // before the apply.
   listed.length = 0;
   const writes = scriptedExecutor(dir, {
-    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
+    env: () => ({ code: 0, stdout: '', stderr: '' }),
     mise: (args, options) => {
       const result = skills.program(args, options);
       if (args.includes('add')) {
@@ -1419,7 +1431,7 @@ test('skills.cli-skill: a skill removed by hand has drifted, and the re-check ru
   skills.install('foo', 'owner/repo', ['claude-code']);
   const mise = readOnlyMise(skills, true);
   const executor = scriptedExecutor(dir, {
-    printenv: () => ({ code: 1, stdout: '', stderr: '' }),
+    env: () => ({ code: 0, stdout: '', stderr: '' }),
     mise: mise.program,
   });
   const recorded = recordOf(
