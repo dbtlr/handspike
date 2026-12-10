@@ -74,7 +74,7 @@ export const tapRemoteHolds = (url: string | undefined, remote: string | null): 
  */
 export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
   name: 'brew.tap',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: tapInputs,
   subject: (inputs) => inputs.tap,

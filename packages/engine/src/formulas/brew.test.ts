@@ -237,7 +237,7 @@ test('the brew formulas are user formulas named for their thing', () => {
     'brew.cask:ghostty',
   ]);
   expect([brewTap, brewFormula, brewCask].map((f) => [f.privilege, f.version])).toEqual([
-    ['user', 2],
+    ['user', 3],
     ['user', 3],
     ['user', 3],
   ]);
