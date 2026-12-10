@@ -43,7 +43,7 @@ const skill = (state: 'present' | 'absent'): RunOperation => ({
   attended: false,
   barrier: false,
   formula: 'skills.folder',
-  formulaVersion: 2,
+  formulaVersion: 3,
   id: skillThing,
   inputs:
     state === 'present'

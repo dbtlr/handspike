@@ -115,7 +115,7 @@ const wantedFiles = (files: Record<string, string>): Map<string, Uint8Array> =>
  */
 export const skillsFolder: Formula<SkillFolderInputs, SkillFolderFound> = {
   name: 'skills.folder',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: folderInputs,
   subject: (inputs) => inputs.dir,
