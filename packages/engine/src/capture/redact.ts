@@ -56,8 +56,11 @@ export function withoutUserInfo(url: string): string {
   return url.replace(userInfo, '$1');
 }
 
-/** The scheme of an http or https URL, then the user and password before its host. */
-const userInfo = /^(https?:\/\/)([^/?#]*)@/i;
+/**
+ * The scheme of an http or https URL, after any whitespace before it, then the user and password
+ * before its host. Git keeps a remote's value as it was given, a leading space included.
+ */
+const userInfo = /^(\s*https?:\/\/)([^/?#]*)@/i;
 
 /**
  * What a program printed after it was given `url`, with the URL's user and password removed in

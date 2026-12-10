@@ -64,6 +64,13 @@ test('a password that holds a raw @ is removed whole: the user info ends at the 
   );
 });
 
+test('a URL that starts with whitespace, as git keeps a remote added with one, still loses its user info', () => {
+  expect(withoutUserInfo(' https://user:pass@example.com/a.git')).toBe(
+    ' https://example.com/a.git',
+  );
+  expect(withoutUserInfo('\thttps://token@example.com/a.git')).toBe('\thttps://example.com/a.git');
+});
+
 test.each(['agent', 'hub', 'cli'])(
   'a handspike %s credential is redacted wherever it appears',
   (kind) => {
