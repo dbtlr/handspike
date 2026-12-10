@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-import { errorLines } from '../executor/output.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
+import { readJson, runProgram } from './program.js';
 
 const miseInputs = z.strictObject({
   /** As mise names it: `node`, `npm:skills`. */
@@ -38,46 +38,9 @@ const outdatedSchema = z.record(
   z.object({ current: z.string().nullish(), latest: z.string().nullish() }),
 );
 
-/** What one `mise` read gave: its JSON, or why it is not a shape the formula knows. */
-type Read<T> = { ok: true; data: T } | { ok: false; reason: string; findings: unknown };
-
-/** Runs `mise <args>` in the home folder and reads its JSON through `schema`. */
-async function readJson<T>(
-  ctx: FormulaContext,
-  args: string[],
-  schema: z.ZodType<T>,
-): Promise<Read<T>> {
-  const command = `mise ${args.join(' ')}`;
-  const result = await ctx.executor.run('mise', args, { cwd: ctx.executor.home });
-  if (result === undefined) {
-    throw new Error('mise is not installed');
-  }
-  if (result.code !== 0) {
-    return {
-      ok: false,
-      reason: `${command} failed: ${errorLines(result)}`,
-      findings: { command, code: result.code, stderr: result.stderr },
-    };
-  }
-  let json: unknown;
-  try {
-    json = JSON.parse(result.stdout || '{}');
-  } catch {
-    return {
-      ok: false,
-      reason: `${command} did not print JSON`,
-      findings: { command, stdout: result.stdout.slice(0, 500) },
-    };
-  }
-  const parsed = schema.safeParse(json);
-  return parsed.success
-    ? { ok: true, data: parsed.data }
-    : {
-        ok: false,
-        reason: `${command} printed JSON that is not a record of tools: ${parsed.error.message}`,
-        findings: { command, stdout: result.stdout.slice(0, 500) },
-      };
-}
+/** Reads `mise <args>` as JSON through `schema`; mise prints nothing for no tools, which is an empty record. */
+const readMise = <T>(ctx: FormulaContext, args: string[], schema: z.ZodType<T>) =>
+  readJson(ctx, 'mise', args, schema, { shape: 'that is not a record of tools', whenEmpty: {} });
 
 /**
  * True when an installed version fits the pin: it is the pin or a release of it, so `22` is
@@ -137,22 +100,6 @@ export function readOnlyMise(ctx: FormulaContext): FormulaContext {
   };
 }
 
-/** `mise <verb> <specs>` in the home folder, or why it did not work. */
-async function runMise(
-  ctx: FormulaContext,
-  verb: 'install' | 'upgrade',
-  specs: string[],
-): Promise<{ ok: boolean; detail: string }> {
-  const args = [verb, ...specs];
-  const result = await ctx.executor.run('mise', args, { cwd: ctx.executor.home });
-  if (result === undefined) {
-    return { ok: false, detail: 'mise is not installed' };
-  }
-  return result.code === 0
-    ? { ok: true, detail: `mise ${args.join(' ')}` }
-    : { ok: false, detail: `mise ${args.join(' ')}: ${errorLines(result)}` };
-}
-
 /**
  * One tool installed at one version with mise (ADR-0017, ADR-0020). A pin holds when an installed
  * version is that release or a release of it; `latest` holds when the tool is installed and `mise
@@ -172,7 +119,7 @@ export const miseTool: Formula<MiseInputs, MiseFound> = {
   async probe(ctx, inputs): Promise<Probed<MiseFound>> {
     const { home } = ctx.executor;
     const listed = await ctx.memo(`mise:ls:${home}`, () =>
-      readJson(ctx, ['ls', '--json'], lsSchema),
+      readMise(ctx, ['ls', '--json'], lsSchema),
     );
     if (!listed.ok) {
       return { known: false, reason: listed.reason, findings: listed.findings };
@@ -184,7 +131,7 @@ export const miseTool: Formula<MiseInputs, MiseFound> = {
       return { known: true, found: { installed, outdated: null } };
     }
     const outdated = await ctx.memo(`mise:outdated:${home}`, () =>
-      readJson(ctx, ['outdated', '--json'], outdatedSchema),
+      readMise(ctx, ['outdated', '--json'], outdatedSchema),
     );
     if (!outdated.ok) {
       return { known: false, reason: outdated.reason, findings: outdated.findings };
@@ -220,21 +167,14 @@ export const miseTool: Formula<MiseInputs, MiseFound> = {
     const ran = [];
     if (toInstall.length > 0) {
       ran.push(
-        await runMise(
-          ctx,
+        await runProgram(ctx, 'mise', [
           'install',
-          toInstall.map((i) => `${i.inputs.name}@${i.inputs.version}`),
-        ),
+          ...toInstall.map((i) => `${i.inputs.name}@${i.inputs.version}`),
+        ]),
       );
     }
     if (toUpgrade.length > 0) {
-      ran.push(
-        await runMise(
-          ctx,
-          'upgrade',
-          toUpgrade.map((i) => i.inputs.name),
-        ),
-      );
+      ran.push(await runProgram(ctx, 'mise', ['upgrade', ...toUpgrade.map((i) => i.inputs.name)]));
     }
     return { ok: ran.every((r) => r.ok), detail: ran.map((r) => r.detail).join('; ') };
   },

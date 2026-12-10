@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { homeRelative } from '../capture/home.js';
 import { withoutUserInfo, withoutUserInfoOf } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
-import { errorLines } from '../executor/output.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
+import { readJson, runProgram } from './program.js';
+import type { Read } from './program.js';
 
 /** A tap, from a remote when its repository is not named `homebrew-<name>`. */
 const tapInputs = z.strictObject({ tap: z.string().min(1), url: z.string().min(1).optional() });
@@ -17,64 +18,11 @@ export type BrewTapInputs = z.infer<typeof tapInputs>;
 export type BrewFormulaInputs = z.infer<typeof formulaInputs>;
 export type BrewCaskInputs = z.infer<typeof caskInputs>;
 
-/** What one `brew` read gave: its JSON, or why it is not a shape the formulas know. */
-type Read<T> = { ok: true; data: T } | { ok: false; reason: string; findings: unknown };
+/** Reads `brew <args>` as JSON through `schema`. Brew prints its progress lines (`==> Downloading Homebrew API data`) to stderr when its output is not a terminal, so stdout is parsed whole. */
+const readBrew = <T>(ctx: FormulaContext, args: string[], schema: z.ZodType<T>) =>
+  readJson(ctx, 'brew', args, schema, { shape: 'in a shape handspike does not know' });
 
-/**
- * Runs `brew <args>` in the home folder and reads its whole output as JSON through `schema`. Brew
- * prints its progress lines (`==> Downloading Homebrew API data`) to stderr when its output is not a
- * terminal.
- */
-async function readJson<T>(
-  ctx: FormulaContext,
-  args: string[],
-  schema: z.ZodType<T>,
-): Promise<Read<T>> {
-  const command = `brew ${args.join(' ')}`;
-  const result = await ctx.executor.run('brew', args, { cwd: ctx.executor.home });
-  if (result === undefined) {
-    throw new Error('brew is not installed');
-  }
-  if (result.code !== 0) {
-    return {
-      ok: false,
-      reason: `${command} failed: ${errorLines(result)}`,
-      findings: { command, code: result.code, stderr: result.stderr },
-    };
-  }
-  let json: unknown;
-  try {
-    json = JSON.parse(result.stdout);
-  } catch {
-    return {
-      ok: false,
-      reason: `${command} did not print JSON`,
-      findings: { command, stdout: result.stdout.slice(0, 500) },
-    };
-  }
-  const parsed = schema.safeParse(json);
-  return parsed.success
-    ? { ok: true, data: parsed.data }
-    : {
-        ok: false,
-        reason: `${command} printed JSON in a shape handspike does not know: ${parsed.error.message}`,
-        findings: { command, stdout: result.stdout.slice(0, 500) },
-      };
-}
-
-/** Runs `brew <args>` in the home folder, or says why it did not work. */
-async function runBrew(
-  ctx: FormulaContext,
-  args: string[],
-): Promise<{ ok: boolean; detail: string }> {
-  const result = await ctx.executor.run('brew', args, { cwd: ctx.executor.home });
-  if (result === undefined) {
-    return { ok: false, detail: 'brew is not installed' };
-  }
-  return result.code === 0
-    ? { ok: true, detail: `brew ${args.join(' ')}` }
-    : { ok: false, detail: `brew ${args.join(' ')}: ${errorLines(result)}` };
-}
+const runBrew = (ctx: FormulaContext, args: string[]) => runProgram(ctx, 'brew', args);
 
 const unknown = <T>(read: Extract<Read<T>, { ok: false }>): Probed<never> => ({
   known: false,
@@ -135,7 +83,7 @@ export const brewTap: Formula<BrewTapInputs, BrewTapFound> = {
   async probe(ctx, inputs): Promise<Probed<BrewTapFound>> {
     const { home } = ctx.executor;
     const listed = await ctx.memo(`brew:tap-info:${home}`, () =>
-      readJson(ctx, ['tap-info', '--json', '--installed'], tapInfoSchema),
+      readBrew(ctx, ['tap-info', '--json', '--installed'], tapInfoSchema),
     );
     if (!listed.ok) {
       return unknown(listed);
@@ -324,7 +272,7 @@ export type BrewFormulaFound = { installed: boolean; outdated: boolean };
 /** `brew info --installed`, shared by every brew probe of a run. */
 const readInfo = (ctx: FormulaContext) =>
   ctx.memo(`brew:info:${ctx.executor.home}`, () =>
-    readJson(ctx, ['info', '--installed', '--json=v2'], infoSchema),
+    readBrew(ctx, ['info', '--installed', '--json=v2'], infoSchema),
   );
 
 /**
@@ -357,7 +305,7 @@ export const brewFormula: Formula<BrewFormulaInputs, BrewFormulaFound> = {
       return { known: true, found: { installed: onRequest, outdated: false } };
     }
     const outdated = await ctx.memo(`brew:outdated:${ctx.executor.home}`, () =>
-      readJson(ctx, ['outdated', '--formula', '--json=v2'], outdatedSchema),
+      readBrew(ctx, ['outdated', '--formula', '--json=v2'], outdatedSchema),
     );
     if (!outdated.ok) {
       return unknown(outdated);
@@ -466,7 +414,7 @@ export const brewCask: Formula<BrewCaskInputs, BrewCaskFound> = {
       return { known: false, reason: refused, findings: { cask: inputs.cask } };
     }
     const cask = await ctx.memo(`brew:cask-info:${ctx.executor.home}:${inputs.cask}`, () =>
-      readJson(ctx, ['info', '--cask', '--json=v2', inputs.cask], caskInfoSchema),
+      readBrew(ctx, ['info', '--cask', '--json=v2', inputs.cask], caskInfoSchema),
     );
     if (!cask.ok) {
       return unknown(cask);
