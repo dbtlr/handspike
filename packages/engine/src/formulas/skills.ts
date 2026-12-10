@@ -50,31 +50,25 @@ const folderVariables: readonly (readonly [name: string, usual: string, trimmed:
  * because mise adds the variables its config files set to the ones the account has.
  */
 async function movedFolderVariables(ctx: FormulaContext): Promise<string[]> {
-  // The whole environment in one read, which exits 0 whatever is set: a read that fails is then
-  // told from a variable that is not set, and stops the operation.
-  const { program, args, env } = asTheCli('printenv', []);
-  const result = await ctx.executor.run(program, args, { cwd: ctx.executor.home, env });
-  if (result === undefined) {
-    throw new Error('mise is not installed');
-  }
-  if (result.code !== 0) {
-    throw new Error(`could not read the environment the skills CLI runs in: ${errorLines(result)}`);
-  }
-  const lines = result.stdout.split('\n');
   const moved: string[] = [];
   for (const [name, usual, trimmed] of folderVariables) {
-    if (!lines.some((line) => line.startsWith(`${name}=`))) {
-      continue;
-    }
-    // A variable that is set is read on its own, so a value that holds a line break is read whole.
+    // Each variable is read on its own, so a value that holds a line break is read whole, and no
+    // other variable's value can pass for this one. `printenv NAME` exits 1 with no output when the
+    // variable is not set; a read that fails prints something, and stops the operation.
     const one = asTheCli('printenv', [name]);
     const read = await ctx.executor.run(one.program, one.args, {
       cwd: ctx.executor.home,
       env: one.env,
     });
-    if (read === undefined || read.code !== 0) {
+    if (read === undefined) {
+      throw new Error('mise is not installed');
+    }
+    if (read.code === 1 && read.stdout === '' && read.stderr.trim() === '') {
+      continue;
+    }
+    if (read.code !== 0) {
       throw new Error(
-        `could not read ${name} in the environment the skills CLI runs in${read === undefined ? '' : `: ${errorLines(read)}`}`,
+        `could not read ${name} in the environment the skills CLI runs in: ${errorLines(read)}`,
       );
     }
     const printed = read.stdout.replace(/\n$/, '');
@@ -326,7 +320,7 @@ async function folderKinds(
  */
 export const skillsCliSkill: Formula<CliSkillInputs, CliSkillFound> = {
   name: 'skills.cli-skill',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: cliSkillInputs,
   subject: (inputs) => inputs.skill,

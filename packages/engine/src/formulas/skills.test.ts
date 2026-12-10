@@ -340,7 +340,7 @@ test('skills.cli-skill is a user formula named for the skill', () => {
   const op = add('foo', ['claude-code']);
   expect(op.id).toBe('skills.cli-skill:foo');
   expect(drop('foo').id).toBe('skills.cli-skill:foo');
-  expect([skillsCliSkill.privilege, skillsCliSkill.version]).toEqual(['user', 2]);
+  expect([skillsCliSkill.privilege, skillsCliSkill.version]).toEqual(['user', 3]);
   expect(skillsCliSkill.describe(op.inputs as never)).toBe(
     'skills add owner/repo --skill foo -g -a claude-code',
   );
@@ -1189,6 +1189,20 @@ test("a read of the CLI's environment that fails is not a variable left unset: t
   expect(result?.detail).toContain('could not read');
   expect(skillCalls(executor.calls)).toEqual([]);
   expect(existsSync(join(dir, '.agents/skills/foo'))).toBe(true);
+});
+
+test("another variable's value holding a line that starts like a folder variable is not that variable being set", async () => {
+  const dir = home();
+  const skills = cli(dir);
+  const { results } = run(
+    dir,
+    skills,
+    [operation(skillsCliSkill, { state: 'absent', skill: 'foo' })],
+    { NOTES: 'first\nCLAUDE_CONFIG_DIR=/elsewhere/claude\nGROK_HOME=/elsewhere/grok' },
+  );
+  expect((await results).map((r) => [r.status, r.detail])).toEqual([
+    ['completed', 'already holds'],
+  ]);
 });
 
 test('a variable set to the folder the CLI uses anyway, blank, or CODEX_HOME changes nothing', async () => {
