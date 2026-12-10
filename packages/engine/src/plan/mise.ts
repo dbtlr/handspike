@@ -87,14 +87,27 @@ function miseSettings(composed: Composed): Record<string, unknown> {
   return { ...settings, minimum_release_age_excludes: excludes };
 }
 
-export function renderMiseConfig(composed: Composed): string {
-  const tools = Object.fromEntries(
-    Object.entries(desiredTools(composed)).map(([name, t]) => [name, t.version]),
-  );
+export function renderMiseConfig(
+  composed: Composed,
+  desired: Record<string, { version: string }> = desiredTools(composed),
+): string {
+  const tools = Object.fromEntries(Object.entries(desired).map(([name, t]) => [name, t.version]));
   const settings = miseSettings(composed);
   const config = Object.keys(settings).length === 0 ? { tools } : { tools, settings };
   return `# Managed by handspike. Do not edit: handspike apply replaces this file.\n# Edit layers/*/mise.yaml in the handspike repository.\n\n${stringify(config)}\n`;
 }
+
+/** What the mise planner works out once per plan, and `miseToolOperation` is handed rather than recomputing per tool. */
+export type MisePlan = {
+  tools: ReturnType<typeof desiredTools>;
+  /** The hash of the global config `renderMiseConfig` gives. */
+  configSha256: string;
+};
+
+const misePlanOf = (composed: Composed, tools = desiredTools(composed)): MisePlan => ({
+  tools,
+  configSha256: sha256(renderMiseConfig(composed, tools)),
+});
 
 /**
  * The operation that installs one tool mise holds in its global config, at the version
@@ -102,21 +115,22 @@ export function renderMiseConfig(composed: Composed): string {
  * alike. It requires the global config and mise itself, both planned by the mise planner, and
  * reports which of the two the observations show already true: mise is installed unless its
  * provider found it absent, and the config holds when the file is what `renderMiseConfig` gives.
+ * A planner that asks for several tools passes the `plan` it computed once; without it, it is
+ * computed here.
  */
 export function miseToolOperation(
   composed: Composed,
   observations: Observations,
   name: string,
+  plan: MisePlan = misePlanOf(composed),
 ): { op: Operation; satisfied: string[]; plannedBy: Record<string, string> } {
-  const tool = desiredTools(composed)[name];
+  const tool = plan.tools[name];
   if (tool === undefined) {
     throw new Error(`${name} is not a tool mise holds for this host`);
   }
   const config = observed<MiseObservation>(observations, 'mise')?.config;
   const satisfied = [
-    ...(config?.exists === true && config.sha256 === sha256(renderMiseConfig(composed))
-      ? [configId]
-      : []),
+    ...(config?.exists === true && config.sha256 === plan.configSha256 ? [configId] : []),
     ...(observations.get('mise')?.status === 'absent' ? [] : [miseId]),
   ];
   return {
@@ -132,6 +146,7 @@ export const misePlanner: Planner = {
     const current = observed<MiseObservation>(observations, 'mise');
     const changes: Change[] = [];
     const tools = desiredTools(composed);
+    const misePlan = misePlanOf(composed, tools);
     // With no tools declared, handspike does not own the global config.
     if (Object.keys(tools).length === 0) {
       return [];
@@ -156,7 +171,7 @@ export const misePlanner: Planner = {
           action: 'install',
           item: name,
           detail: `${version}, ${reason}`,
-          ...miseToolOperation(composed, observations, name),
+          ...miseToolOperation(composed, observations, name, misePlan),
         });
       } else {
         const { current: from, latest } = current?.outdated?.[name] ?? {};
@@ -165,7 +180,7 @@ export const misePlanner: Planner = {
           action: 'update',
           item: name,
           detail: `${from ?? '?'} → ${latest ?? 'latest'}`,
-          ...miseToolOperation(composed, observations, name),
+          ...miseToolOperation(composed, observations, name, misePlan),
         });
       }
     }
@@ -179,7 +194,7 @@ export const misePlanner: Planner = {
         });
       }
     }
-    const config = renderMiseConfig(composed);
+    const config = renderMiseConfig(composed, tools);
     const path = configPath;
     if (current?.config.exists !== true) {
       changes.push({
