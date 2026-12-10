@@ -83,7 +83,13 @@ export async function entries(
   return names.filter((name) => dots || !name.startsWith('.')).toSorted();
 }
 
-/** Every file below a directory, by `/`-separated relative path, in walk order. */
+/** Ends the key of a dangling link in `readTree`'s map. A file name has no `/`, so no file's key ends so. */
+const danglingLinkSuffix = '/';
+
+/**
+ * Every file below a directory, by `/`-separated relative path, in walk order. A link that leads
+ * to nothing is not followed: its key is the path plus a `/`, and its bytes are the link text.
+ */
 export async function readTree(executor: Executor, dir: string): Promise<Map<string, Uint8Array>> {
   const files = new Map<string, Uint8Array>();
   async function walk(current: string, prefix: string): Promise<void> {
@@ -91,7 +97,17 @@ export async function readTree(executor: Executor, dir: string): Promise<Map<str
       const path = childPath(current, name);
       const info = await executor.stat(resolvePath(executor, path), { follow: true });
       if (info === null) {
-        throw new Error(`ENOENT: ${path} is a link that leads to nothing`);
+        // A link that leads to nothing is read, not followed: it enters the map by its link text,
+        // under a key no file can have, so it never matches a file holding the same bytes.
+        const link = await executor.stat(resolvePath(executor, path));
+        if (link?.type !== 'symlink') {
+          throw new Error(`ENOENT: ${path} vanished while it was read`);
+        }
+        files.set(
+          `${prefix}${name}${danglingLinkSuffix}`,
+          new TextEncoder().encode(link.linkTarget ?? ''),
+        );
+        continue;
       }
       if (info.type === 'directory') {
         await walk(path, `${prefix}${name}/`);
