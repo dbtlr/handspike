@@ -328,3 +328,23 @@ test('a workspace cloned from a local path is captured as that clone, and plans 
   expect((await captured(ctx))[0]?.git?.remote).toBe(source);
   expect(await planned(ctx, source)).toEqual([]);
 });
+
+test('capture runs no git in a folder that has no .git entry, and does in a folder whose .git is a file', async () => {
+  const dir = home();
+  mkdirSync(join(dir, 'code/plain'), { recursive: true });
+  mkdirSync(join(dir, 'code/linked'), { recursive: true });
+  // A linked work tree keeps a `.git` file, not a folder.
+  writeFileSync(join(dir, 'code/linked/.git'), 'gitdir: /elsewhere\n');
+  const calls: string[][] = [];
+  const git: ScriptedProgram = (args) => {
+    calls.push([...args]);
+    return cloneOf('r/linked')(args);
+  };
+  const found = await captured(context(dir, { git }));
+  expect(found.map((w) => [w.name, w.git === null ? null : w.git.remote])).toEqual([
+    ['linked', 'r/linked'],
+    ['plain', null],
+  ]);
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls.every((args) => args[1]?.endsWith('/code/linked'))).toBe(true);
+});

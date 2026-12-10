@@ -69,7 +69,9 @@ export const workspaces: Provider = {
       try {
         // A clone is the top of a work tree, as `workspace.clone` reads it; any other folder is
         // not one, whatever `.git` is in it.
-        const top = await gitIn(executor, dir, topArgs);
+        // Git runs only where a `.git` entry is: a folder for a clone, a file for a linked work tree.
+        const hasDotGit = (await executor.stat(childPath(dir, '.git'))) !== null;
+        const top = hasDotGit ? await gitIn(executor, dir, topArgs) : undefined;
         const origin =
           top !== undefined && isTopOfWorkTree(top)
             ? await gitIn(executor, dir, originArgs)
