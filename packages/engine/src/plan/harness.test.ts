@@ -381,10 +381,9 @@ test('a repo skill replaces a skills CLI copy of the same name, removed once bef
   expect(changes.map((c) => [c.provider, c.action, c.op?.formula])).toEqual([
     ['harness.claude', 'convert', 'skills.cli-skill'],
     ['harness.claude', 'update', 'skills.folder'],
-    ['harness.codex', 'convert', 'skills.cli-skill'],
     ['harness.codex', 'install', 'skills.folder'],
   ]);
-  // The one removal runs first, and each harness's folder requires it.
+  // The removal is shown once, as the run carries it out once; it runs first, and each harness's folder requires it.
   const removal = 'skills.cli-skill:grilling';
   expect(planRun(changes).map((op) => [op.id, op.requires])).toEqual([
     [removal, []],

@@ -405,6 +405,27 @@ test('workspaces: when mise is not on the host, its install joins the run once, 
   ]);
 });
 
+test('when mise is absent, the shown plan has one row for the mise install the run carries out once', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/workspaces.yaml': 'root: ~/code\nrepos:\n  - { name: api, remote: r/api }\n',
+      'layers/base/mise.yaml': 'tools:\n  node: latest\n',
+    }),
+    host,
+  );
+  const observations = new Map<string, CaptureOutcome>([
+    captured('workspaces', { root: '~/code', workspaces: [] }),
+    ['mise', { provider: 'mise', status: 'absent', summary: 'mise is not installed' }],
+  ]);
+  const changes = await plan(composed, observations, ['mise', 'workspaces'], nodeHome);
+  const rows = changes.filter((c) => c.op?.id === miseId);
+  expect(rows).toHaveLength(1);
+  expect(planRun(changes, ['mise', 'workspaces']).filter((op) => op.id === miseId)).toHaveLength(1);
+  // Each planner still adds its own row when it runs alone.
+  const alone = await plan(composed, observations, ['workspaces'], nodeHome);
+  expect(alone.filter((c) => c.op?.id === miseId)).toHaveLength(1);
+});
+
 test('workspaces: a run of this planner alone drops the prerequisites it did not select', async () => {
   const composed = await compose(
     repo({
