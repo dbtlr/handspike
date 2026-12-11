@@ -58,6 +58,7 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) | Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up | superseded |
 | [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md) | Outside skills and harness plugins come from a pinned commit that the Hub fetches | superseded |
 | [0037](0037-a-pinned-version-moves-only-through-a-released-change.md) | A pinned version moves only through a released change, and the Hub lists outdated pins | proposed |
+| [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) | Skills and rules target Nodes and harnesses with one block, and a harness's instructions file is owned whole | superseded |
 | [0039](0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md) | A native tool gets the declared value as written, and a path compares in one form | proposed |
 | [0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) | The Hub brings every Agent and CLI to its own version, and serves them two minor versions back | proposed |
 | [0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md) | The update call answers at once, and a step succeeds on a report naming its attempt | accepted |

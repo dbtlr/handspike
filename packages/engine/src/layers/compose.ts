@@ -7,6 +7,7 @@ import { parse } from 'yaml';
 import { isDir } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import type { Host } from '../fleet/schema.js';
+import { document, workspacesSchema } from '../plan/schemas.js';
 
 /**
  * The layers a host composes, in order, later winning. These are hq's layers, which ADR-0005
@@ -47,9 +48,10 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
 
 /**
  * Why handspike refuses a layer path, or null when it reads it. A layer holds only `files/`, and the
- * `workspaces` document whose root capture still scans; the documents and folders of the tool
- * formulas ADR-0047 removed from the core, such as `packages.yaml` or `shell/`, are refused rather
- * than ignored, so a declaration nothing carries out is never taken as applied.
+ * `workspaces` document, whose root the capture scope still carries until capture is reshaped. The
+ * documents and folders of the tool formulas ADR-0047 removed from the core, such as
+ * `packages.yaml` or `shell/`, are refused rather than ignored, so a declaration nothing carries
+ * out is never taken as applied.
  */
 function unreadPath(path: string): string | null {
   if (path.startsWith('files/') || path === 'workspaces.yaml') {
@@ -161,20 +163,22 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
         throw new InvalidFleetFileError(`layers/${name}/${path}`, [unread]);
       }
       if (path.endsWith('.yaml') && (!path.startsWith('files/') || renderedFormat(path) !== null)) {
-        let document: unknown;
+        let parsed: unknown;
         try {
-          document = parse(await readFile(source, 'utf8')) ?? {};
+          parsed = parse(await readFile(source, 'utf8')) ?? {};
         } catch (error) {
           throw new InvalidFleetFileError(`layers/${name}/${path}`, [
             error instanceof Error ? error.message : 'not valid YAML',
           ]);
         }
         const key = path.slice(0, -'.yaml'.length);
-        data[key] = mergeValue(data[key], document);
+        data[key] = mergeValue(data[key], parsed);
       } else {
         files.set(path, { layer: name, path, source });
       }
     }
   }
+  // Checked here, as no planner reads it, so a document that still declares repos is refused.
+  document(data, 'workspaces', workspacesSchema);
   return { repo, host, layers, data, files };
 }

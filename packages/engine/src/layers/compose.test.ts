@@ -88,3 +88,10 @@ test('compose reads the workspaces document, whose root capture still scans', as
   const dir = repo({ 'layers/base/workspaces.yaml': 'root: ~/src\n' });
   expect((await compose(dir, host)).data.workspaces).toEqual({ root: '~/src' });
 });
+
+test('compose refuses a workspaces document with more than its root, or a root with a .. part', async () => {
+  for (const text of ['root: ~/src\nrepos:\n  - name: app\n', 'root: ~/code/../src\n']) {
+    const dir = repo({ 'layers/base/workspaces.yaml': text });
+    await expect(compose(dir, host), text).rejects.toThrow('layers/*/workspaces.yaml is invalid');
+  }
+});

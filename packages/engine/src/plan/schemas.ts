@@ -22,8 +22,8 @@ const declaredPathSchema = z.string().transform((path, ctx) => {
 });
 
 /**
- * The workspace root capture scans, the one key left of the workspaces declaration until capture
- * is reshaped around the core (HSPK-93).
+ * The workspace root the capture scope carries, though no provider reads it now: the one key left
+ * of the workspaces declaration until capture is reshaped around the core (HSPK-93).
  */
 export const workspacesSchema = z.strictObject({
   root: declaredPathSchema.default('~/workspaces'),

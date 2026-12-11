@@ -295,6 +295,18 @@ const lostSnapshot = (things: ReturnType<typeof versionLost>[]) => ({
   things,
 });
 
+test('a failed capture stored for a provider the Hub no longer has does not refuse the plan', async () => {
+  const reporter = nodeReporter(database, nodeA);
+  reporter.report({
+    observed: {
+      'packages.brew': { provider: 'packages.brew', status: 'failed', summary: 'brew failed' },
+    },
+  });
+  reporter.report({ observed: settledZshrc('a\n') });
+  const outcome = await plan(nodeACheckout({ '.zshrc': 'a\n' }));
+  expect(outcome.kind).toBe('planned');
+});
+
 test('plans again an unchecked thing whose formula version is no longer held, though the state is settled', async () => {
   nodeReporter(database, nodeA).report({
     drift: lostSnapshot([versionLost('files.file:~/.zshrc')]),

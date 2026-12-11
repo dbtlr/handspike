@@ -15,6 +15,7 @@ import type { Composed } from '@handspike/engine/layers/compose.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
+import { providerIds } from '@handspike/engine/providers/index.js';
 
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
@@ -213,8 +214,10 @@ async function planFor(
   if (observed.kind === 'unreadable') {
     return refused({ detail: observed.detail, kind: 'state-unreadable' });
   }
+  // A failed capture of a provider the Hub no longer has, stored before it was removed, is never
+  // captured again, so it does not hold the plan back.
   const failed = [...observed.observations.values()]
-    .filter((outcome) => outcome.status === 'failed')
+    .filter((outcome) => outcome.status === 'failed' && providerIds.includes(outcome.provider))
     .map((outcome) => outcome.provider);
   if (failed.length > 0) {
     return refused({ kind: 'capture-failed', providers: failed });
