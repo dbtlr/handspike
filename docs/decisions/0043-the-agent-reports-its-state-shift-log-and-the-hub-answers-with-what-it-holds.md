@@ -28,7 +28,7 @@ The Agent keeps its log in its state folder under a log identity it picks when i
 - the entries after it, in sequence order, as many as fit a report's bounds on entries and on bytes;
 - the Agent's instance identity, its version and that of the Node's CLI, and the check-in interval it runs at;
 - the Node's home folder and its platform, as the Agent's runtime names them, or neither when the runtime names no absolute home folder;
-- the formulas the Agent holds, each with its version, and, once fleet bundles exist, the bundle's version ([ADR-0032](0032-operations-are-carried-out-by-formulas.md));
+- the formulas the Agent holds, each with its version ([ADR-0032](0032-operations-are-carried-out-by-formulas.md));
 - the Agent's completed update attempts, the whole list from its update record ([ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md)).
 
 A report grows only by adding fields, and the Hub refuses a field it does not know, as it does in every request ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)); a Hub knows every field of every version up to its own, which covers every Agent it accepts. Entry kinds only add, under the same rule. Each answer grows only by adding fields, and the Agent ignores a field it does not know.
@@ -96,4 +96,4 @@ The Agent keeps the capture scope it was last given in its state folder, and eve
 - 2026-12-08: A scheduled check-in reports drift as a snapshot field, from [ADR-0032](0032-operations-are-carried-out-by-formulas.md), and the Hub keeps the latest snapshot for each Node.
 - 2026-12-09: A Node's file in the Fleet configuration may set its check-in interval, which the answer to a recorded report names and the Agent keeps and runs at. A new pairing drops the capture scope and the check-in interval the Agent holds.
 - 2026-12-11: The capture scope is what the Node's declarations name, with no workspace root built into it, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
-- 2026-12-11: It stays proposed: nothing computes whether a Node is silent, and no Hub request shows a Node's history or gaps.
+- 2026-12-11: It stays proposed: nothing computes whether a Node is silent, and no Hub request shows a Node's history or gaps. A fleet writes no formulas, so a report names no bundle.

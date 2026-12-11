@@ -1,10 +1,10 @@
 ---
 type: adr
 title: "ADR-0045 - The Hub's SSH executor runs the local executor on the far machine"
-description: "Over SSH, the Hub carries out every executor method by running the Agent's own executor code on the far machine. It runs it from the Hub's own build, checked byte for byte before it starts, and as the account the formula's privilege selects. OpenSSH is the transport, configured only by the Hub. The host keys pinned at first contact are the only ones it trusts, and the bootstrap password is never written to a file or put in a command's arguments or environment."
+description: "Over SSH, the Hub carries out every executor method by running the Agent's own executor code on the far machine. It runs it from the Hub's own build, checked byte for byte before it starts, and as the account the privilege its operation needs selects. OpenSSH is the transport, configured only by the Hub. The host keys pinned at first contact are the only ones it trusts, and the bootstrap password is never written to a file or put in a command's arguments or environment."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-02
+modified: 2026-12-11
 ---
 # ADR-0045 - The Hub's SSH executor runs the local executor on the far machine
 
@@ -14,7 +14,7 @@ A formula runs through the executor it is handed ([ADR-0032](0032-operations-are
 
 The executor contract is exact. Every path goes through one text rule ([ADR-0034](0034-an-executor-checks-every-path-as-text.md)). A listing must keep a name that holds a newline. A physical path is spelled as the far machine's filesystem spells it. A move refuses to cross folders, and it tells whether two paths are one entry by asking the filesystem. The local executor meets this contract with Node.js's file functions, and a suite of contract tests holds it to it. The far machine runs Linux or macOS, whose command-line tools differ in options and output.
 
-An executor acts as one account. The Hub logs in through its own account. It must act as the account a formula manages, and as root for SSH access, sudo rules, and the Agent's macOS service. Before its own account exists, it can only log in as the account the bootstrap credential opens.
+An executor acts as one account. The Hub logs in as the account the machine's declaration names: its own account under the server pattern ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)), or the Node's one account ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)). It must act as the account a formula manages, and as root for SSH access, sudo rules, and the Agent's macOS service. Before its own account exists, it can only log in as the account the bootstrap credential opens.
 
 ## Decision
 
@@ -24,7 +24,7 @@ An executor acts as one account. The Hub logs in through its own account. It mus
 
 **Only root changes the program the Hub runs.** The installed copy, the folder that holds it, and every folder above that one are owned by root, and no other account can write to any of them. The build reaches root on the standard input of the install, after any password line, so it never sits in a file another account could swap. Root writes it to a file of its own in the root-only folder, checks that file's SHA-256 against the build, and only then gives it mode 0755 and renames it into place, so nothing but the build is ever published. The install runs `/bin/sh` by its path, with a fixed `PATH`, and the sudo check runs `/bin/sh -c :` by its path, so the login account's `PATH` picks none of the programs root runs for them; `sudo` itself is found on that account's `PATH`, which the Hub trusts, as the consequences below state. The byte check runs again after the copy is in place and before every start. An account the Hub acts as, such as the Agent's, therefore cannot change a program that the Hub later runs as root.
 
-**One executor acts as one account, chosen by the formula's privilege.** The SSH executor runs the command as the login account, as another account through `sudo -u`, or as root through `sudo`, and it reports that account's home. The formula's stated privilege decides which account its executor acts as ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). That is usually the account whose state the formula manages. A formula that runs as root to manage another account's state, such as that account's authorized keys, is given that account's home as an input. It does not resolve a `~/` path, which would resolve against root's home. Before the Hub's account exists, root comes from the bootstrap account's sudo. Once access is set up, the Hub's account uses its own sudo rules, which ask for no password.
+**One executor acts as one account, chosen for its operation.** The SSH executor runs the command as the login account, as another account through `sudo -u`, or as root through `sudo`, and it reports that account's home. The privilege the operation needs, which is discovered or declared and never fixed by its formula, decides which account its executor acts as ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). That is usually the account whose state the formula manages. A formula that runs as root to manage another account's state, such as that account's authorized keys, is given that account's home as an input. It does not resolve a `~/` path, which would resolve against root's home. Under the server pattern, before the Hub's account exists, root comes from the bootstrap account's sudo. Once access is set up, the Hub's account uses its own sudo rules, which ask for no password.
 
 **Before the build is in place,** the Hub runs only a few fixed programs through the login account's shell: one that reads the build target, one that reads the installed copy's SHA-256, and the install. To learn how it acts as another account, it also runs `/bin/sh -c :` through `sudo -n`, and through `sudo -S` with the password line when that fails. Each argument is quoted for a POSIX shell, so it reaches the program as written, as the Executor contract allows when a shell stands between ([ADR-0017](0017-handspike-drives-native-tools.md)). A login account whose shell is not POSIX-compatible is not supported.
 
@@ -55,3 +55,4 @@ An executor acts as one account. The Hub logs in through its own account. It mus
 ## Changelog
 
 - 2026-12-02: A machine's identity here is the name or address `ssh` reaches it at, with the port: the Hub's known-hosts file keeps the pinned keys under them. Adoption ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)) declares that address for a Node and records it as the Node's SSH route, and refuses to adopt the Node again at another address or port, so a changed declaration never reaches a machine with no pin. Changing a Node's route, like changing a pinned key, is an action of its own.
+- 2026-12-11: The Hub logs in as the account the declaration names, its own only under the server pattern, and the account an executor acts as follows the privilege an operation needs, discovered or declared, not its formula, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).

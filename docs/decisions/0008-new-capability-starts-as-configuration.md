@@ -43,4 +43,4 @@ Handspike does not try to protect an author from their own command. A declared a
 
 ## Changelog
 
-- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). The ladder of declared action, fleet formula, OpenTofu module, and extension is replaced by primitives, lanes, recipes, and procedures; a fleet writes no formulas. The code this record describes behaves as it says until it is removed.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Declared actions stay, for what has no state to check; the rest of the ladder (fleet formula, OpenTofu module, extension) is replaced by primitives, lanes, recipes, and procedures, and a fleet writes no formulas. No code was built for this record.

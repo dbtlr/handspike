@@ -47,9 +47,8 @@ Handspike edits a file in place and keeps its comments and formatting. Where the
 - A value held as a default can differ between Nodes without being drift.
 - The record of what handspike wrote is part of a Node's state ([ADR-0003](0003-observed-state-and-history-live-in-the-hubs-database.md)). Losing it means handspike can no longer tell its entries from another writer's.
 - Other content in a shell startup file can run before or after handspike's section, so its position matters.
-- A harness's global instructions file is the exception: handspike owns it whole while any rule targets that harness, so an entry the harness writes there is replaced at the next apply ([ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md)).
 
 ## Changelog
 
 - 2026-11-30: Added the exception for a harness's instructions file, from [ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md).
-- 2026-12-11: The hold modes stay as the key primitive's. Handspike no longer compiles a Node's shell configuration itself: a marked section in a plain text file is held for whatever a declaration puts there, and a layered settings file is named by the declaration, not checked per harness, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
+- 2026-12-11: The hold modes stay as the key primitive's. Handspike no longer compiles a Node's shell configuration itself: a marked section in a plain text file is held for whatever a declaration puts there, and a layered settings file is named by the declaration, not checked per harness, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). A harness's instructions file is no longer an exception owned whole.

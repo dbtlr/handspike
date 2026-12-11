@@ -21,7 +21,7 @@ A workspace is declared in the Fleet configuration and has two steps.
 
 A new workspace bootstraps, then links. An existing repository is cloned, then links.
 
-The fleet declares which integrations it uses. A workspace supplies each integration's settings and can skip optional ones. An integration is an extension ([ADR-0007](0007-extensions-are-packages-on-a-data-contract.md)) with a bootstrap part, a link part, or both.
+The fleet declares which integrations it uses. A workspace supplies each integration's settings and can skip optional ones. An integration has a bootstrap part, a link part, or both; how one is built is decided when workspaces are planned again.
 
 ## Considered options
 
@@ -35,4 +35,4 @@ The fleet declares which integrations it uses. A workspace supplies each integra
 - An existing repository declared as a workspace may lack the shared records. The Hub creates them when it declares the workspace.
 
 ## Changelog
-- 2026-12-11: Workspaces are planned again on the core of [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md): a workspace's bootstrap and link become a recipe, a pattern, or a lane, decided when that work is reached. Until then this record describes the intent, not a built flow.
+- 2026-12-11: Workspaces are planned again on the core of [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md): a workspace's bootstrap and link become a recipe, a pattern, or a lane, decided when that work is reached. Until then this record describes the intent, not a built flow. An integration is no longer an extension.

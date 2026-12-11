@@ -56,7 +56,7 @@ The exchange that gives an Agent, the Hub, and the Node's CLI their credentials 
 _Avoid_: Enrollment, registration
 
 **Adoption**:
-The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, the Hub's own access, and installing and pairing the Agent. It ends when the Agent has reported under the pairing the Hub holds.
+The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, placing the Agent in the account the declaration names, and pairing it, with the Hub's own access first when the declaration opts into the server pattern. It ends when the Agent has reported under the pairing the Hub holds.
 _Avoid_: Enrollment, onboarding, provisioning, bootstrap
 
 **Credential**:
@@ -82,7 +82,7 @@ A level at which configuration is declared: the fleet, an operating system, a ta
 _Avoid_: Layer, level
 
 **Declaration**:
-One statement in the Fleet configuration of something a scope, or the Nodes a targets block selects, should have.
+One statement in the Fleet configuration of something a scope should have.
 _Avoid_: Unit, resource
 
 **Pin**:
@@ -118,7 +118,7 @@ _Avoid_: Foreign, unknown
 A difference between a Node's observed state and its desired state. A thing has drifted when the Node moved away from the state an operation reached. A newer release of something a Node follows at its latest is not drift.
 
 **Capture scope**:
-What the Fleet configuration has an Agent look at when it captures its Node: the workspace root, and the paths of the files the configuration owns. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
+What the Fleet configuration has an Agent look at when it captures its Node: the paths of the files and keys it owns, and what each of the Node's lanes reads. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
 
 **Silent**:
 Said of a Node whose Agent has not reported for three of its check-in intervals. Whether the Hub can reach the Node is a separate question.
@@ -225,7 +225,7 @@ An outside tool that a workspace is bootstrapped into and linked with.
 ## Recipes and lanes
 
 **Primitive**:
-One of the core's kinds of declaration that needs no script: a file, a link, a key in a structured file, or a script with a check, an apply, and an optional down.
+One of the core's kinds of declaration, stated as data: a file, a link, a key in a structured file, or a script with a check, an apply, and an optional down.
 _Avoid_: Resource, module
 
 **Lane**:
@@ -276,7 +276,7 @@ A skill taken from another repository at a pinned commit, not written in the Fle
 _Avoid_: Vendored skill, third-party skill
 
 **Harness rule**:
-A standing instruction, written in the Fleet configuration, that handspike compiles into a harness's instructions file.
+A standing instruction, written in the Fleet configuration, that a recipe places in a harness's instructions file.
 _Avoid_: Prompt, memory
 
 **Harness plugin**:

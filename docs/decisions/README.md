@@ -10,7 +10,7 @@ Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the 
 
 Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0047 extend the design and bind the same way as 0001 to 0016.
 
-[ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the founding records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction stays in the core. The code a superseded record describes behaves as the record says until it is removed.
+[ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the other records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction stays in the core. Where code was built for a superseded record, it behaves as the record says until it is removed.
 
 | Status | How it binds |
 |---|---|
@@ -29,7 +29,7 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md) | A workspace bootstraps once on the Hub and links on every Node | proposed |
 | [0007](0007-extensions-are-packages-on-a-data-contract.md) | Extensions are packages on a data-in, data-out contract | superseded |
 | [0008](0008-new-capability-starts-as-configuration.md) | New capability starts as configuration | superseded |
-| [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | The Hub holds secrets, and extensions declare the ones they need | proposed |
+| [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | The Hub holds secrets, and declarations name the ones they need | proposed |
 | [0010](0010-the-hub-pairs-an-agent-over-ssh.md) | The Hub pairs an Agent over SSH, and keeps SSH trust to itself | proposed |
 | [0011](0011-the-hub-polls-for-pull-requests.md) | The pull-request route is optional, and the Hub polls for it | proposed |
 | [0012](0012-handspike-changes-nodes-and-heimdall-watches-them.md) | Handspike changes Nodes; Heimdall watches them | proposed |
@@ -74,7 +74,7 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0046) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0047) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 
@@ -98,7 +98,7 @@ The copied code came from `hq` with `hq`'s 17 records. Each one is restated here
 | 0008: hosts declare access and lifecycle | Not restated. The fields remain, and nothing acts on them; see the differences below. |
 | 0009: every app has a declared source | Restated as [0019](0019-every-app-on-a-node-has-a-declared-source.md). |
 | 0010: latest by default | Restated as [0020](0020-tools-and-harnesses-track-their-latest-release.md). |
-| 0011: skills from the skills CLI | Restated as [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), which [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) supersedes. [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md) supersedes 0035 once its code lands. |
+| 0011: skills from the skills CLI | Restated as [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), which [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) supersedes. [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) supersedes both 0035 and [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). |
 | 0012: workspaces are declared clones | Restated as [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md). |
 | 0013: agent rules and skills live in `agents/` | Restated as [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md). |
 | 0014: config files and git config | Restated as [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md). |

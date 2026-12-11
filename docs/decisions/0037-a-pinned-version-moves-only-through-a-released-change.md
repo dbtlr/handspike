@@ -1,7 +1,7 @@
 ---
 type: adr
 title: "ADR-0037 - A pinned version moves only through a released change, and the Hub lists outdated pins"
-description: "Outside skills and harness plugins are always pinned, and an operator moves a pin through a request that becomes a change to the Fleet configuration. Tools follow their latest release unless pinned, and an operator can pin one through the Hub the same way. The Hub lists outdated pins and moves nothing on its own."
+description: "A declaration can pin what it installs, and an operator moves or sets a pin through a request that becomes a change to the Fleet configuration. Whether a thing is pinned, follows a range, or follows its latest release is its declaration's. The Hub lists outdated pins and moves nothing on its own."
 status: proposed
 created: 2026-11-30
 modified: 2026-12-11
@@ -33,7 +33,6 @@ These requests change the Fleet configuration, so a Node sends them under the gr
 ## Consequences
 
 - An outside skill or harness plugin stays at its pinned commit until an operator moves the pin. The Hub's list shows which pins are outdated.
-- This record does not let a request pin a harness. A harness still follows its latest release, as ADR-0020 has it.
 
 ## Changelog
 - 2026-12-11: Pins are no longer tied to outside skills, harness plugins, and tools: any declaration can pin what it installs, and whether a thing is pinned, follows a range, or follows its latest release is its declaration's, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).

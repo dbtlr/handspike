@@ -43,4 +43,4 @@ A fleet's own formulas are the exception to static linking. They live in the Fle
 
 ## Changelog
 
-- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). The core gains no extension mechanism: a lane's adapters are added to handspike's repository, and what is specific to a fleet is a recipe in its Fleet configuration. The code this record describes behaves as it says until it is removed.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). The core gains no extension mechanism: a lane's adapters are added to handspike's repository, and what is specific to a fleet is a recipe in its Fleet configuration. No code was built for this record.

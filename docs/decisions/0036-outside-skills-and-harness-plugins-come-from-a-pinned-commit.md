@@ -61,4 +61,4 @@ A declaration without a full commit is invalid. The release names the commit, so
 
 ## Changelog
 
-- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Fetching outside skills and harness plugins at a pinned commit is a recipe or a lane, not a built-in flow. The code this record describes behaves as it says until it is removed.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Fetching outside skills and harness plugins at a pinned commit is a recipe or a lane, not a built-in flow. No code was built for this record.

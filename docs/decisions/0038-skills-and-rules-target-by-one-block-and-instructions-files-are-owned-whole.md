@@ -48,4 +48,4 @@ Each key narrows, a key's values are alternatives, and a missing key means all. 
 
 ## Changelog
 
-- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). How skills and rules target Nodes and harnesses is a recipe's choice; tags and scopes select where any declaration applies. The code this record describes behaves as it says until it is removed.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). How skills and rules target Nodes and harnesses is a recipe's choice; tags and scopes select where any declaration applies. No code was built for this record.
