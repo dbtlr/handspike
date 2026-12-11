@@ -1,0 +1,1 @@
+- Fix a file handspike owns that holds bytes that are not valid UTF-8: the plan now records the hash of the file's bytes, so apply recognizes the file the plan saw and replaces it, with a backup.

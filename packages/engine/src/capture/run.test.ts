@@ -7,13 +7,11 @@ import type { Host as LoomHost } from '@loomcli/core';
 import { expect, test } from 'vite-plus/test';
 
 import type { Host } from '../fleet/schema.js';
-import { git } from '../providers/git.js';
 import { capture, captureContext } from './run.js';
 import type { Provider } from './types.js';
 
 const node: Host = {
   access: 'admin',
-  harnesses: [],
   lifecycle: 'long-lived',
   name: 'node-a',
   os: 'debian',
@@ -37,14 +35,11 @@ function realHost(home: string, bin: string): LoomHost {
   } as Partial<LoomHost> as LoomHost;
 }
 
-/** A git that answers `--version` and hangs on everything else. */
-function hangingGit(bin: string): void {
+/** A program that hangs. */
+function hangingTool(bin: string): void {
   mkdirSync(bin, { recursive: true });
-  const path = join(bin, 'git');
-  writeFileSync(
-    path,
-    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version 2.47.0"; exit 0; fi\nexec /bin/sleep 30\n',
-  );
+  const path = join(bin, 'tool');
+  writeFileSync(path, '#!/bin/sh\nexec /bin/sleep 30\n');
   chmodSync(path, 0o755);
 }
 
@@ -57,11 +52,14 @@ const provider = (id: string, read: Provider['capture'], applies = true): Provid
 
 test('a capture whose signal aborts fails the provider it stopped and every one it had not reached, and keeps what finished', async () => {
   const home = makeScratchDirectory('capture');
-  hangingGit(join(home, 'bin'));
+  hangingTool(join(home, 'bin'));
   let reached = false;
   const providers = [
     provider('before', async () => ({ status: 'absent', summary: 'not here' })),
-    git,
+    provider('hangs', async (ctx) => {
+      await ctx.run('tool', ['read']);
+      return { status: 'absent', summary: 'not here' };
+    }),
     provider('after', async () => {
       reached = true;
       return { status: 'absent', summary: 'not here' };
@@ -74,10 +72,10 @@ test('a capture whose signal aborts fails the provider it stopped and every one 
   expect(await capture(providers, ctx)).toEqual([
     { provider: 'before', status: 'absent', summary: 'not here' },
     {
-      provider: 'git',
+      provider: 'hangs',
       status: 'failed',
       summary:
-        'The capture was stopped before git finished: The capture passed its bound of 0.3 s.',
+        'The capture was stopped before hangs finished: The capture passed its bound of 0.3 s.',
     },
     {
       provider: 'after',

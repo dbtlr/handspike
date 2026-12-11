@@ -53,8 +53,8 @@ export type Executor = {
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
    * argument so the program receives it verbatim. The program sees the account's environment
    * plus `options.env`. Its `HOME` is `home` unless `options.env` sets one, so the program and
-   * the executor name the home the same way. Its `PATH` is `~/.local/bin`, where the standalone
-   * mise and native harness installs land, and then the entries of the `PATH` it would otherwise
+   * the executor name the home the same way. Its `PATH` is `~/.local/bin`, where programs installed
+   * for the account alone land, and then the entries of the `PATH` it would otherwise
    * see, the one `options.env` sets or else the account's, without those that do not start with
    * `/`: such an entry is looked up in the working folder, which can be a workspace nobody has
    * trusted. A home that holds a colon is left off, since `PATH` would read it as two entries.
@@ -155,7 +155,7 @@ export type Executor = {
 export type RunOptions = {
   /**
    * The working folder. Absent runs wherever the executor starts programs, so a program whose
-   * result depends on its folder, such as mise, is always given one.
+   * result depends on its folder, such as a tool that reads a project file, is always given one.
    */
   cwd?: string | undefined;
   /** Text sent to the program's standard input. */

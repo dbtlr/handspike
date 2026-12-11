@@ -85,7 +85,7 @@ export const entryKinds = ['observed', 'run', 'operation'] as const;
 export type EntryKind = (typeof entryKinds)[number];
 
 /**
- * The form of a provider id, as the engine's providers name themselves, such as `packages.brew`:
+ * The form of a provider id, as the engine's providers name themselves, such as `files`:
  * lower-case letters, digits, dots, and hyphens, starting with a letter. So no id is `__proto__`,
  * which sets an object's prototype instead of naming a field.
  */

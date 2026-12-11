@@ -4,7 +4,6 @@
   "exclude": [
     "apps",
     "packages",
-    "extensions",
     "node_modules",
     "dist",
     "coverage",

@@ -1,2 +1,0 @@
-- Fix a mise tool whose pinned version changes, such as node 20 to 22 with only 20 installed: apply now installs the new pin.
-- Change installing a mise tool, mise itself, or a harness CLI by its vendor's installer to check first whether it is already installed, and to fail without acting when mise or the installed program answers in a shape handspike does not know.

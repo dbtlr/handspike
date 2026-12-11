@@ -1098,8 +1098,8 @@ test('an update call that stages the Agent answers at once, lets the working ope
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
   const layout = nodeLayout();
-  // Once armed, the operation's probe asks `printenv` first, which answers only when the test lets
-  // it; the capture at start runs programs too, answered at once.
+  // Once armed, the operation's syntax check asks `bash -n`, which answers only when the test
+  // lets it.
   const gate = Promise.withResolvers<void>();
   let armed = false;
   let probing = false;
@@ -1107,13 +1107,12 @@ test('an update call that stages the Agent answers at once, lets the working ope
     ...layout.fields,
     programs: {
       ...layout.fields.programs,
-      git: () => ({ code: 1, stderr: 'no git here' }),
-      printenv: async (call) => {
-        if (armed && call.args[0] === 'GIT_CONFIG_GLOBAL') {
+      bash: async (call) => {
+        if (armed && call.args[0] === '-n') {
           probing = true;
           await gate.promise;
         }
-        return { code: 1 };
+        return { code: 0 };
       },
     },
   });
@@ -1128,10 +1127,10 @@ test('an update call that stages the Agent answers at once, lets the working ope
         {
           attended: false,
           barrier: false,
-          formula: 'git.config',
+          formula: 'files.file',
           formulaVersion: 2,
-          id: 'git.config:init.defaultbranch',
-          inputs: { key: 'init.defaultbranch', value: 'main' },
+          id: 'files.file:~/.profile',
+          inputs: { content: 'true\n', path: '~/.profile', replaces: null, syntax: 'bash' },
           requires: [],
         },
       ],
@@ -1145,7 +1144,7 @@ test('an update call that stages the Agent answers at once, lets the working ope
   });
   expect(pushed.status).toBe(202);
   await expect.poll(() => probing, { timeout: 10_000 }).toBe(true);
-  expect(sentStory()).toContain('operation git.config:init.defaultbranch working');
+  expect(sentStory()).toContain('operation files.file:~/.profile working');
 
   const attempt = crypto.randomUUID();
   const response = await callUpdate(

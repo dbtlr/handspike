@@ -92,7 +92,7 @@ export function redactString(value: string): string {
 
 /**
  * Redacts a parsed JSON or TOML value: secret-named keys lose their values, every string is scanned.
- * A value that is compared, as the git provider, the harness adapters, and the planners redact it,
+ * A value that is compared, as the settings formula and the planners redact it,
  * is put in the `~/` form (`homeRelative`) first, so both sides take a fingerprint over the same
  * text (ADR-0039). File contents, which are only shown, are redacted as they are read.
  */

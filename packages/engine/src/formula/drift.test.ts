@@ -4,7 +4,6 @@ import { z } from 'zod';
 
 import { redacted } from '../capture/redact.js';
 import { scriptedExecutor } from '../executor/scripted.js';
-import { gitConfig } from '../formulas/git.js';
 import { cut, keep, recheck } from './drift.js';
 import type { KeptThing } from './drift.js';
 import type { Drift, Formula } from './formula.js';
@@ -66,15 +65,18 @@ test('a formula that states no drift keeps its inputs as they are', () => {
 });
 
 test("inputs kept as they are that the formula's own redact would change are refused, never kept", () => {
-  // Capture's redaction by key misses the value of `github.token`; git.config's own redact does not.
-  const noDrift = { ...gitConfig, drift: undefined } as unknown as Formula;
+  // Capture's redaction by key misses the value of `github.token`; this formula's own redact does not.
+  const { formula } = machine();
+  const ownRedact = formula({
+    redact: (given) => ({ ...given, value: redacted(given.value) }),
+  });
   const kept = keep(
-    noDrift,
+    ownRedact,
     { key: 'github.token', value: 'example-secret-value' },
-    {},
+    null,
     '/home/user',
   );
-  expect(kept).toMatchObject({ kind: 'refused', formula: 'git.config', formulaVersion: 2 });
+  expect(kept).toMatchObject({ kind: 'refused', formula: 't.set', formulaVersion: 1 });
   expect(JSON.stringify(kept)).not.toContain('example-secret-value');
 });
 

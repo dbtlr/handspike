@@ -6,7 +6,6 @@ import { redactValue } from '../capture/redact.js';
 import { resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import type { Drift, Formula, FormulaContext } from '../formula/formula.js';
-import { stableJson } from '../state/store.js';
 
 type Json = Record<string, unknown>;
 /** A value as the data JSON holds: a date as its text, no undefined member, no prototype. */
@@ -30,6 +29,24 @@ function asData(value: unknown): unknown {
   return value;
 }
 
+/** JSON with object keys sorted, so two values that differ only in key order write the same text. */
+function stableJson(value: unknown): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) {
+      return v.map(sort);
+    }
+    if (v !== null && typeof v === 'object') {
+      return Object.fromEntries(
+        Object.keys(v)
+          .toSorted()
+          .map((k) => [k, sort((v as Record<string, unknown>)[k])]),
+      );
+    }
+    return v;
+  };
+  return JSON.stringify(sort(value));
+}
+
 /**
  * Equal as data, the one rule the formulas' checks and the planner share: key order and an
  * object's prototype do not matter, absent equals null, and a date is its ISO text
@@ -43,7 +60,7 @@ export const sameValue = (a: unknown, b: unknown): boolean =>
 const prototypeNames = new Set(['__proto__', 'constructor', 'prototype']);
 
 const settingsInputs = z.strictObject({
-  /** Home-relative: `~/.claude/settings.json`. */
+  /** Home-relative: `~/.config/tool/settings.json`. */
   path: z.string().startsWith('~/'),
   format: z.enum(['json', 'toml']),
   /** The names from the top of the file down to the key: `['env', 'MODE']`. */
@@ -66,7 +83,7 @@ export type SettingsFound = { present: false } | { present: true; value: unknown
 
 /**
  * A declared value with every string that starts with `~/` made absolute, as it is written to a
- * settings file, since tools such as Codex's `desktop.git-worktree-root` need the
+ * settings file, since a tool that reads a path from its settings needs the
  * absolute path and no shell expands one for them. A string that holds `~/` further in is kept.
  */
 export function expandHome(value: unknown, home: string): unknown {
@@ -235,7 +252,7 @@ async function writeFileOf(
 }
 
 /**
- * One key of a settings file the harness shares with handspike (ADR-0013, ADR-0024), set to one
+ * One key of a settings file another program shares with handspike (ADR-0013, ADR-0024), set to one
  * value; every other key is kept. Several keys of one file are written together, in one write.
  * A file that is not a file, that is not the declared format, or that is not a table of keys is a
  * shape it does not know, and so is a name on the way to the key that holds something other than a

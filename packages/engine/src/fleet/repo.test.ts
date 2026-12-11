@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
-import { InvalidFleetFileError, loadFleet, locateRepo, RepoNotFoundError } from './repo.js';
+import { InvalidFleetFileError, loadFleet } from './repo.js';
 
 function repo(files: Record<string, string>): string {
   const dir = makeScratchDirectory('repo');
@@ -15,16 +15,6 @@ function repo(files: Record<string, string>): string {
   }
   return dir;
 }
-
-test('locateRepo walks up from a nested directory', () => {
-  const dir = repo({});
-  mkdirSync(join(dir, 'cli', 'src'), { recursive: true });
-  expect(locateRepo(undefined, join(dir, 'cli', 'src'))).toBe(dir);
-});
-
-test('locateRepo fails outside a repository', () => {
-  expect(() => locateRepo(undefined, makeScratchDirectory('no-repo'))).toThrow(RepoNotFoundError);
-});
 
 test('loadFleet applies host defaults', async () => {
   const dir = repo({
@@ -40,7 +30,6 @@ test('loadFleet applies host defaults', async () => {
       access: 'admin',
       lifecycle: 'long-lived',
       ssh: 'me@box',
-      harnesses: [],
       tags: [],
       grants: [],
     },

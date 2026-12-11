@@ -29,26 +29,26 @@ export type CaptureContext = {
   /**
    * The executor over the machine being captured. A provider that reads files reads them through
    * it and the path rule (ADR-0034), never through `node:fs`, so what it sees is that machine's
-   * tree under the executor's home. A lint rule bans `node:fs` under capture, providers, and harness.
+   * tree under the executor's home. A lint rule bans `node:fs` under capture and providers.
    */
   executor: Executor;
   /** Aborts when the capture must stop, such as at its time bound; `run` ends its program then. */
   signal: AbortSignal;
-  /** Shares one expensive read, such as `brew info`, between providers in the same capture. */
+  /** Shares one expensive read between providers in the same capture. */
   memo<T>(key: string, read: () => Promise<T>): Promise<T>;
 };
 
 export type Observation =
   /** The provider read the host. `data` is redacted, home-relative, and stable across runs. */
   | { status: 'captured'; summary: string; data: unknown }
-  /** The tool the provider reads is not on this host. */
+  /** What the provider reads is not on this host. */
   | { status: 'absent'; summary: string };
 
 export type Provider = {
   /** Stable id, also the state file name: `state/<host>/<id>.json`. */
   id: string;
   description: string;
-  /** False when the provider cannot apply to this host at all, such as `apps` off macOS. */
+  /** False when the provider cannot apply to this host at all, such as a macOS-only reader off macOS. */
   appliesTo(host: Host): boolean;
   capture(ctx: CaptureContext): Promise<Observation>;
 };

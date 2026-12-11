@@ -8,7 +8,6 @@ export const fleetName = z
 export const operatingSystems = ['darwin', 'debian'] as const;
 export const accessModes = ['admin', 'user'] as const;
 export const lifecycles = ['long-lived', 'ephemeral'] as const;
-export const harnessNames = ['claude', 'codex', 'opencode', 'grok', 'antigravity'] as const;
 /**
  * The grants the Hub knows (ADR-0015, ADR-0046): what a Node's CLI may ask of the Hub beyond reading
  * its own Node. `apply` lets it apply the Hub's plan to its own Node.
@@ -26,8 +25,7 @@ export const hostSchema = z.strictObject({
   lifecycle: z.enum(lifecycles).default('long-lived'),
   /** `user@address` for a remote host; omitted for a controller's own machine. */
   ssh: z.string().min(1).optional(),
-  harnesses: z.array(z.enum(harnessNames)).default([]),
-  /** Free labels that `targets.tags` in `agents/` matches, such as `agent-runner` (ADR-0023). */
+  /** Free labels that group Nodes (ADR-0005), such as `agent-runner`. */
   tags: z.array(fleetName).default([]),
   /** The grants the Node holds, until scopes carry them (ADR-0046). A name outside `grantNames` is invalid. */
   grants: z.array(z.enum(grantNames)).default([]),

@@ -3,8 +3,7 @@
   "private": true,
   "workspaces": [
     "apps/*",
-    "packages/*",
-    "extensions/*"
+    "packages/*"
   ],
   "type": "module",
   "scripts": {

@@ -1,4 +1,4 @@
-- Refuse a path with a `..` part, wherever it comes from: an operation fails with an error that names the path, and changes nothing. When there is no `~/.gitconfig`, so that it reads `XDG_CONFIG_HOME`, the git config operation reports an `XDG_CONFIG_HOME` with a `..` part, or one that is not valid UTF-8, as a state it does not know.
+- Refuse a path with a `..` part, wherever it comes from: an operation fails with an error that names the path, and changes nothing.
 - Check the workspace root when the configuration is read: a root that is not absolute or home-relative, or that has a `..` part, fails `layers/*/workspaces.yaml` before anything is planned.
 - Change the `PATH` a program handspike starts sees to hold only its absolute entries, so a relative entry is never looked up in the folder the program runs in.
 - Change the `HOME` a program handspike starts sees to the home handspike acts in, written without a trailing slash.

@@ -13,7 +13,6 @@ const host: Host = {
   roles: ['server'],
   access: 'admin',
   lifecycle: 'long-lived',
-  harnesses: [],
   tags: [],
   grants: [],
 };
@@ -60,17 +59,39 @@ test('lists of named entries merge by name', () => {
 
 test('compose merges YAML across layers and lets a later file replace an earlier one', async () => {
   const dir = repo({
-    'layers/base/mise.yaml': 'tools:\n  node: latest\n  python: latest\n',
-    'layers/host-box/mise.yaml': 'tools:\n  node: "22"\n',
-    'layers/base/shell/zshrc/50-mise.zsh': 'base',
-    'layers/role-server/shell/zshrc/50-mise.zsh': 'server',
+    'layers/base/files/.config/tool/settings.json.yaml': 'theme: dark\nmode: fast\n',
+    'layers/host-box/files/.config/tool/settings.json.yaml': 'mode: slow\n',
+    'layers/base/files/.config/tool/init.sh': 'base',
+    'layers/role-server/files/.config/tool/init.sh': 'server',
   });
   const composed = await compose(dir, host);
-  expect(composed.data.mise).toEqual({ tools: { node: '22', python: 'latest' } });
-  expect(composed.files.get('shell/zshrc/50-mise.zsh')?.layer).toBe('role-server');
+  expect(composed.data['files/.config/tool/settings.json']).toEqual({
+    theme: 'dark',
+    mode: 'slow',
+  });
+  expect(composed.files.get('files/.config/tool/init.sh')?.layer).toBe('role-server');
   expect(composed.layers.filter((l) => l.present).map((l) => l.name)).toEqual([
     'base',
     'role-server',
     'host-box',
   ]);
+});
+
+test('compose refuses a layer document or folder that handspike no longer reads, naming it', async () => {
+  for (const path of ['packages.yaml', 'mise.yaml', 'shell/zshrc/50-mise.zsh', 'agents/x.md']) {
+    const dir = repo({ [`layers/role-server/${path}`]: 'x: 1\n' });
+    await expect(compose(dir, host), path).rejects.toThrow(`layers/role-server/${path}`);
+  }
+});
+
+test('compose reads the workspaces document, whose root capture still scans', async () => {
+  const dir = repo({ 'layers/base/workspaces.yaml': 'root: ~/src\n' });
+  expect((await compose(dir, host)).data.workspaces).toEqual({ root: '~/src' });
+});
+
+test('compose refuses a workspaces document with more than its root, or a root with a .. part', async () => {
+  for (const text of ['root: ~/src\nrepos:\n  - name: app\n', 'root: ~/code/../src\n']) {
+    const dir = repo({ 'layers/base/workspaces.yaml': text });
+    await expect(compose(dir, host), text).rejects.toThrow('layers/*/workspaces.yaml is invalid');
+  }
 });

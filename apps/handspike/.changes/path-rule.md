@@ -1,3 +1,2 @@
 - Change a path with a trailing slash to name the same entry as the path without it, so a symbolic link written as `link/` is replaced, removed, or backed up as the link, and the folder it points at is left alone.
-- Fix an installed skill whose file names leave its folder: the install fails and writes nothing, and a failed install leaves no staging folder behind.
 - Fix a file that a check program created after handspike read it: it is backed up before handspike replaces it.

@@ -1,25 +1,13 @@
 import { existsSync, statSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 
-import { EX_CONFIG, EX_DATAERR, FatalError } from '@loomcli/core';
-import { parse, stringify } from 'yaml';
+import { EX_DATAERR, FatalError } from '@loomcli/core';
+import { parse } from 'yaml';
 import type { z } from 'zod';
 
 import { hostSchema, roleSchema } from './schema.js';
 import type { Host, Role } from './schema.js';
-
-export class RepoNotFoundError extends FatalError {
-  static override readonly code = 'repo-not-found';
-  static override readonly exitCode = EX_CONFIG;
-
-  constructor(from: string) {
-    super(
-      `No handspike repository found from ${from}. Run handspike inside the repository, or set --repo or HANDSPIKE_REPO to its path.`,
-    );
-    this.name = 'RepoNotFoundError';
-  }
-}
 
 export class InvalidFleetFileError extends FatalError {
   static override readonly code = 'invalid-fleet-file';
@@ -38,7 +26,7 @@ export class HostNotFoundError extends FatalError {
   constructor(name: string, known: readonly string[]) {
     const choices =
       known.length === 0 ? 'The fleet has no hosts yet.' : `Known hosts: ${known.join(', ')}.`;
-    super(`No host named "${name}". ${choices} Run handspike host add to register one.`);
+    super(`No host named "${name}". ${choices} Declare it in fleet/hosts/${name}.yaml.`);
     this.name = 'HostNotFoundError';
   }
 }
@@ -49,25 +37,6 @@ export function isRepo(dir: string): boolean {
     return statSync(join(dir, 'fleet', 'hosts')).isDirectory();
   } catch {
     return false;
-  }
-}
-
-/** The repository root: the explicit path when given, else the nearest ancestor of `cwd` that is one. */
-export function locateRepo(explicit: string | undefined, cwd: string): string {
-  if (explicit !== undefined) {
-    const dir = resolve(cwd, explicit);
-    if (!isRepo(dir)) {
-      throw new RepoNotFoundError(dir);
-    }
-    return dir;
-  }
-  for (let dir = cwd; ; dir = dirname(dir)) {
-    if (isRepo(dir)) {
-      return dir;
-    }
-    if (dirname(dir) === dir) {
-      throw new RepoNotFoundError(cwd);
-    }
   }
 }
 
@@ -144,42 +113,4 @@ export function findHost(fleet: Fleet, name: string): Host {
     );
   }
   return host;
-}
-
-/** Writes a host file, omitting keys that hold their default so files stay short. */
-export async function writeHost(repo: string, host: Host): Promise<string> {
-  const path = join(repo, 'fleet', 'hosts', `${host.name}.yaml`);
-  const {
-    name,
-    os,
-    roles,
-    access,
-    lifecycle,
-    ssh,
-    harnesses,
-    tags,
-    grants,
-    checkInInterval,
-    notes,
-  } = host;
-  const document: Record<string, unknown> = { name, os, roles, access, lifecycle };
-  if (ssh !== undefined) {
-    document.ssh = ssh;
-  }
-  document.harnesses = harnesses;
-  if (tags.length > 0) {
-    document.tags = tags;
-  }
-  if (grants.length > 0) {
-    document.grants = grants;
-  }
-  if (checkInInterval !== undefined && checkInInterval !== null) {
-    document.checkInInterval = checkInInterval;
-  }
-  if (notes !== undefined) {
-    document.notes = notes;
-  }
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, stringify(document), { flag: 'wx' });
-  return relative(repo, path);
 }
