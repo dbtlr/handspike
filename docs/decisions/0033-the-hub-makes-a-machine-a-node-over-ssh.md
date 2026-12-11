@@ -16,7 +16,7 @@ Once a machine is managed, its Agent needs enough privilege to be useful, such a
 
 ## Decision
 
-**Making a machine a Node is placing an Agent in one account and pairing it** ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)). The Hub reaches the machine over SSH as the account the machine's declaration names, places the Agent there, and pairs it. Nothing else is required: a Node can be one account with no root. The sequence below is the server pattern handspike ships, which a declaration opts into; it takes root and gives the Hub its own way back in.
+**Making a machine a Node is placing an Agent in one account and pairing it** ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)). The Hub reaches the machine over SSH as the account the machine's declaration names, places the Agent there, and pairs it. Nothing else is required beyond the network the Hub's traffic needs, which today is a tailnet ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)): a Node can be one account with no root. The sequence below is the server pattern handspike ships, which a declaration opts into; it takes root and gives the Hub its own way back in.
 
 A machine with no Agent is a Satellite ([ADR-0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md)). Under the server pattern, the Hub makes it a Node over SSH, through formulas run by its SSH executor ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)), in this order. The Hub's own machine is made a Node the same way, with the Hub reaching it over SSH at its own identity.
 
