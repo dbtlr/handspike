@@ -4,8 +4,6 @@ import { join, relative, sep } from 'node:path';
 
 import { parse } from 'yaml';
 
-import { loadAgentContent } from '../agents/content.js';
-import type { AgentContent } from '../agents/content.js';
 import { isDir } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import type { Host } from '../fleet/schema.js';
@@ -18,10 +16,10 @@ export function layerNames(host: Host): string[] {
   return ['base', `os-${host.os}`, ...host.roles.map((r) => `role-${r}`), `host-${host.name}`];
 }
 
-/** A non-YAML file a layer supplies, such as a shell fragment, an instructions file, or a skill file. */
+/** A non-YAML file a layer supplies under `files/`, copied as it is. */
 export type LayerFile = {
   layer: string;
-  /** Path inside the layer, with `/` separators: `shell/zshrc/50-mise.zsh`. */
+  /** Path inside the layer, with `/` separators: `files/.config/tmux/tmux.conf`. */
   path: string;
   /** Absolute path on the controller. */
   source: string;
@@ -36,8 +34,6 @@ export type Composed = {
   data: Record<string, unknown>;
   /** Every other file, keyed by its path in the layer. A later layer's file replaces an earlier one. */
   files: Map<string, LayerFile>;
-  /** Rules and skills from `agents/`, before each harness filters them by target (ADR-0023). */
-  agents: AgentContent;
 };
 
 /**
@@ -49,15 +45,17 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
   return match === null ? null : (match[1] as 'toml' | 'json');
 }
 
-/** Agent instructions and repo skills moved from layers to `agents/` (ADR-0023). */
-function retiredPath(path: string): string | null {
-  if (path.startsWith('harnesses/skills/')) {
-    return 'repo skills live in agents/skills/<name>/ now (ADR-0023)';
+/**
+ * Why handspike refuses a layer path, or null when it reads it. A layer holds only `files/`, and the
+ * `workspaces` document whose root capture still scans; the documents and folders of the tool
+ * formulas ADR-0047 removed from the core, such as `packages.yaml` or `shell/`, are refused rather
+ * than ignored, so a declaration nothing carries out is never taken as applied.
+ */
+function unreadPath(path: string): string | null {
+  if (path.startsWith('files/') || path === 'workspaces.yaml') {
+    return null;
   }
-  if (/^harnesses\/[^/]+\/(CLAUDE|AGENTS)\.md$/.test(path)) {
-    return 'instructions are compiled from agents/rules/ now (ADR-0023)';
-  }
-  return null;
+  return 'handspike reads only files/ and workspaces.yaml in a layer (ADR-0047)';
 }
 
 type Json = Record<string, unknown>;
@@ -158,6 +156,10 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     }
     for (const source of await walk(dir)) {
       const path = relative(dir, source).split(sep).join('/');
+      const unread = unreadPath(path);
+      if (unread !== null) {
+        throw new InvalidFleetFileError(`layers/${name}/${path}`, [unread]);
+      }
       if (path.endsWith('.yaml') && (!path.startsWith('files/') || renderedFormat(path) !== null)) {
         let document: unknown;
         try {
@@ -170,13 +172,9 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
         const key = path.slice(0, -'.yaml'.length);
         data[key] = mergeValue(data[key], document);
       } else {
-        const retired = retiredPath(path);
-        if (retired !== null) {
-          throw new InvalidFleetFileError(`layers/${name}/${path}`, [retired]);
-        }
         files.set(path, { layer: name, path, source });
       }
     }
   }
-  return { repo, host, layers, data, files, agents: await loadAgentContent(repo) };
+  return { repo, host, layers, data, files };
 }

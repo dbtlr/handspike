@@ -12,8 +12,7 @@ import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
-import type { BrewObservation } from '@handspike/engine/plan/brew.js';
-import { plan, planners } from '@handspike/engine/plan/index.js';
+import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
 
@@ -97,11 +96,6 @@ export type PlanContext = {
   /** The formulas the Hub describes and classifies operations by; the engine's by default. */
   readonly formulas?: ReadonlyMap<string, Formula>;
 };
-
-/** The providers the Hub plans: every planner but the one for `handspike.binary`, which the Hub leaves out. */
-export const hubPlannedProviders: readonly string[] = planners
-  .map((planner) => planner.provider)
-  .filter((provider) => provider !== 'handspike');
 
 /** The operating system a Node's declared `os` reports as its platform. */
 const platformOf = { darwin: 'darwin', debian: 'linux' } as const;
@@ -225,11 +219,11 @@ async function planFor(
   if (failed.length > 0) {
     return refused({ kind: 'capture-failed', providers: failed });
   }
-  const found = await plan(composed, observed.observations, hubPlannedProviders, reported.home);
+  const found = await plan(composed, observed.observations, undefined, reported.home);
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
   const again = await againChanges(composed, reported.home, found, lost.things);
   const changes = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
-  const operations = planRun(changes, hubPlannedProviders);
+  const operations = planRun(changes);
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
   const described = new Map(operations.map((op) => [op.id, describeOperation(formulas, op)]));
   const toSend = operations.map((op) =>
@@ -304,21 +298,9 @@ function lostLeftOut(leftOut: number): Change[] {
       ];
 }
 
-// What planning from nothing observes. A planner plans each declared thing as not there when its
-// provider has no capture, except that the brew planner plans no package without a capture of
-// Homebrew, and the mise planner installs mise only when its provider found it absent.
-const nothingObserved: Observations = new Map<string, CaptureOutcome>([
-  [
-    'packages.brew',
-    {
-      data: { casks: [], formulae: [], taps: [] } satisfies BrewObservation,
-      provider: 'packages.brew',
-      status: 'captured',
-      summary: 'nothing installed',
-    },
-  ],
-  ['mise', { provider: 'mise', status: 'absent', summary: 'not installed' }],
-]);
+// What planning from nothing observes: a planner plans each declared thing as not there when its
+// provider has no capture.
+const nothingObserved: Observations = new Map<string, CaptureOutcome>();
 
 // The changes that plan again each of `lost` that `changes` does not already plan. A planner plans
 // only what differs from the observed state, so the changes come from planning against nothing
@@ -338,7 +320,7 @@ async function againChanges(
   if (wanted.length === 0) {
     return { changes: [], ids: new Set() };
   }
-  const fromNothing = await plan(composed, nothingObserved, hubPlannedProviders, home);
+  const fromNothing = await plan(composed, nothingObserved, undefined, home);
   const opOf = (id: string) => fromNothing.find(({ op }) => op?.id === id);
   const inRun = new Set([...planned, ...wanted.filter((id) => opOf(id) !== undefined)]);
   const again = wanted.map((id): Change => {

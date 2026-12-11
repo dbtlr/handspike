@@ -1,2 +1,0 @@
-- Change shell startup files to be written as files: a startup file that is a symbolic link now fails untouched, where apply replaced the link with the rendered file.
-- Fix a startup file, or any other file handspike owns, that holds bytes that are not valid UTF-8: the plan now records the hash of the file's bytes, so apply recognizes the file the plan saw and replaces it, with a backup.

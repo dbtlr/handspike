@@ -3,9 +3,8 @@ import { expect, test } from 'vite-plus/test';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { filesFile } from '../formulas/files.js';
-import { gitConfig } from '../formulas/git.js';
 import { builtInFormulas } from '../formulas/index.js';
-import { miseTool } from '../formulas/mise.js';
+import { settingsKey } from '../formulas/settings.js';
 import { planRun } from './run.js';
 import type { Change } from './types.js';
 
@@ -20,25 +19,7 @@ const change = (provider: string, op?: Change['op']): Change => ({
 /**
  * The order of a run, written out here rather than imported, so a change to it fails this test.
  */
-const runOrder = [
-  'files.file',
-  'handspike.binary',
-  'installer.tool',
-  'mise.tool',
-  'skills.cli-skill',
-  'skills.latest',
-  'skills.folder',
-  'settings.key',
-  'git.config',
-  'harness.entry',
-  'brew.tap',
-  'brew.formula',
-  'workspace.clone',
-  'mise.trust',
-  'mise.dir-tools',
-  't3.project',
-  'brew.cask',
-];
+const runOrder = ['files.file', 'handspike.binary', 'settings.key'];
 
 /** An operation of a formula, by hand: planning reads only its formula, id, and requirements. */
 const of = (formula: string, subject = 'x'): Operation => ({
@@ -55,7 +36,7 @@ test('every built-in formula has a place in the order of a run', () => {
 
 test('a run orders operations by formula, and within one formula keeps the order of the changes', () => {
   const ops = runOrder.toReversed().flatMap((f) => [of(f, 'a'), of(f, 'b')]);
-  const run = planRun([...ops.map((op) => change(op.formula, op)), change('git')]);
+  const run = planRun([...ops.map((op) => change(op.formula, op)), change('settings')]);
   expect(run.map((op) => op.id)).toEqual(runOrder.flatMap((f) => [`${f}:a`, `${f}:b`]));
 });
 
@@ -65,57 +46,55 @@ test('an operation whose formula has no place in the order of a run is a plannin
   );
 });
 
+/** A key in a tool's settings file, which a planner may make require other operations. */
+const key = (requires: string[] = []) =>
+  operation(
+    settingsKey,
+    { path: '~/.config/tool/settings.json', format: 'json', key: ['mode'], value: 'main' },
+    requires,
+  );
+
 test('the same formula operation from two planners runs once, and a requirement on an unselected planner is dropped', () => {
   const tmux = operation(filesFile, { path: '~/.tmux.conf', content: 't', replaces: null });
-  const branch = operation(gitConfig, { key: 'init.defaultbranch', value: 'main' }, [
-    tmux.id,
-    'files.file:~/.unplanned',
-  ]);
-  const planned = { ...change('git', branch), satisfied: ['files.file:~/.unplanned'] };
+  const mode = key([tmux.id, 'files.file:~/.unplanned']);
+  const planned = { ...change('settings', mode), satisfied: ['files.file:~/.unplanned'] };
   expect(planRun([planned, change('files', tmux), change('x', tmux)])).toEqual([
     tmux,
-    { ...branch, requires: [tmux.id] },
+    { ...mode, requires: [tmux.id] },
   ]);
   const byFiles = { ...planned, plannedBy: { [tmux.id]: 'files' } };
   expect(() => planRun([byFiles])).toThrow('files.file:~/.tmux.conf');
-  expect(planRun([byFiles], ['git'])).toEqual([{ ...branch, requires: [] }]);
+  expect(planRun([byFiles], ['settings'])).toEqual([{ ...mode, requires: [] }]);
 });
 
-const typo = operation(miseTool, { name: 'node', version: '22' }, [
-  'files.file:~/.config/mise/config.tom',
-  'installer.tool:mize',
-]);
+const typo = key(['files.file:~/.config/tool/config.tom', 'files.file:~/.config/tol/init']);
+const typoPlanners = {
+  'files.file:~/.config/tool/config.tom': 'files',
+  'files.file:~/.config/tol/init': 'files',
+};
 
 test('a misspelled requirement throws when its planner is selected, or when no planner is named for it', () => {
-  const byMise = {
-    ...change('harness.codex', typo),
-    plannedBy: { 'files.file:~/.config/mise/config.tom': 'mise', 'installer.tool:mize': 'mise' },
-  };
-  expect(() => planRun([byMise], ['mise', 'harness.codex'])).toThrow('mise.tool:node requires');
-  expect(() => planRun([change('mise', typo)], ['mise'])).toThrow('mise.tool:node requires');
-  expect(() => planRun([change('harness.codex', typo)], ['harness.codex'])).toThrow(
-    'mise.tool:node requires',
-  );
+  const byFiles = { ...change('tool', typo), plannedBy: typoPlanners };
+  expect(() => planRun([byFiles], ['files', 'tool'])).toThrow(`${typo.id} requires`);
+  expect(() => planRun([change('files', typo)], ['files'])).toThrow(`${typo.id} requires`);
+  expect(() => planRun([change('tool', typo)], ['tool'])).toThrow(`${typo.id} requires`);
 });
 
 test('a full run throws on a requirement nobody carries or reported true, whatever planner is named for it', () => {
-  const byMise = {
-    ...change('harness.codex', typo),
-    plannedBy: { 'files.file:~/.config/mise/config.tom': 'mise', 'installer.tool:mize': 'mise' },
-  };
-  expect(() => planRun([byMise])).toThrow('mise.tool:node requires');
+  const byFiles = { ...change('tool', typo), plannedBy: typoPlanners };
+  expect(() => planRun([byFiles])).toThrow(`${typo.id} requires`);
 });
 
 test('two changes that name different planners for one id are a planning error', () => {
-  const id = 'files.file:~/.config/mise/config.toml';
-  const node = operation(miseTool, { name: 'node', version: '22' }, [id]);
+  const id = 'files.file:~/.config/tool/config.toml';
+  const mode = key([id]);
   expect(() =>
     planRun(
       [
-        { ...change('mise', node), plannedBy: { [id]: 'mise' } },
-        { ...change('harness.codex', node), plannedBy: { [id]: 'files' } },
+        { ...change('settings', mode), plannedBy: { [id]: 'settings' } },
+        { ...change('tool', mode), plannedBy: { [id]: 'files' } },
       ],
-      ['harness.codex'],
+      ['tool'],
     ),
-  ).toThrow(`${id} is planned by mise and by files`);
+  ).toThrow(`${id} is planned by settings and by files`);
 });

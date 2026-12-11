@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
-import { sha256, captureFile } from '../capture/files.js';
+import { sha256 } from '../capture/files.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { ScriptedProgram } from '../executor/scripted.js';
 import { recheckOf, recordOf } from '../formula/drift-testing.js';
@@ -274,9 +274,9 @@ test('a file that is not valid UTF-8 is the file the plan saw, by the hash captu
   // `caf\u00e9` as Latin-1: its last letter is one byte, 233, which is not valid UTF-8.
   const latin1 = Buffer.from([99, 97, 102, 233, 10]);
   writeFileSync(join(dir, '.zshrc'), latin1);
-  const seen = await captureFile(scriptedExecutor(dir), '~/.zshrc');
+  // Capture hashes the bytes on disk, which is what the plan's `replaces` carries.
   const { results } = run(dir, [
-    write({ path: '~/.zshrc', content: 'new\n', replaces: seen.sha256 ?? null }),
+    write({ path: '~/.zshrc', content: 'new\n', replaces: sha256(latin1) }),
   ]);
   expect((await results).map((r) => r.status)).toEqual(['completed']);
   expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('new\n');

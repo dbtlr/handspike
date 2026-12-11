@@ -11,7 +11,7 @@ import type { Executor } from '../executor/executor.js';
  * name and the thing it names.
  */
 export type Operation = {
-  /** `<formula>:<subject>`, such as `brew.formula:jq`. Unique in a run, and stable across runs. */
+  /** `<formula>:<subject>`, such as `files.file:~/.profile`. Unique in a run, and stable across runs. */
   id: string;
   /** The name of the formula that carries it out. */
   formula: string;
@@ -106,9 +106,9 @@ export type FormulaContext = {
    */
   backup(path: string): Promise<string | null>;
   /**
-   * Shares one expensive read, such as `brew info`, between probes. `runOperations` forgets
+   * Shares one expensive read, such as one program's listing, between probes. `runOperations` forgets
    * every memo after every apply, including one that fails or throws, so a verify or a later probe
-   * never reads what was there before. A key starts with the provider's name, such as `brew:info`, so
+   * never reads what was there before. A key starts with the provider's name, such as `files:listing`, so
    * the formulas of one provider share it and no other provider's collide with it, and names the
    * folder a read ran in when it depends on one.
    */
@@ -134,7 +134,7 @@ export type FormulaContext = {
  * reads.
  */
 export type Formula<Inputs = unknown, Found = unknown> = {
-  /** Unique among the formulas an Agent holds: `<provider>.<thing>`, such as `brew.formula`. */
+  /** Unique among the formulas an Agent holds: `<provider>.<thing>`, such as `files.file`. */
   name: string;
   /** Raised whenever what the formula does changes, so the Hub sends it only to Agents that hold it. */
   version: number;
@@ -148,7 +148,7 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /** The thing these inputs name, unique for this formula: a package name, a file path, a key. */
   subject(inputs: Inputs): string;
   /**
-   * One line for the operator, such as `brew install jq`. `runOperations` hands it the inputs
+   * One line for the operator, such as `write ~/.profile`. `runOperations` hands it the inputs
    * already redacted as structure, so a secret in them never reaches the line.
    */
   describe(inputs: Inputs): string;
@@ -168,7 +168,7 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   apply(ctx: FormulaContext, inputs: Inputs, found: Found): Promise<Applied>;
   /**
    * Applies several of this formula's operations together, in as few program calls as their
-   * changes allow, such as one `brew install a b` and one `brew upgrade c`. Each item probed and
+   * changes allow, such as one install of `a` and `b` and one upgrade of `c`. Each item probed and
    * failed its check on its own. `runOperations` then verifies each item on its own, and the
    * verify alone decides each one's status, even when `applyMany` reports a failure or throws, so one
    * bad item fails only itself. The detail is shared by every item, unless `details`

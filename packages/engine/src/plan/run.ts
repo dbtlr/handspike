@@ -3,30 +3,10 @@ import { combineOperations } from '../formula/run.js';
 import type { Change } from './types.js';
 
 /**
- * The order of a run, by formula: files first, so tools see their new configuration; then tools;
- * then skills, settings, and harness entries; then packages; then workspaces; then apps. Removing
- * a CLI skill clears every agent's folder of that name, so skills.cli-skill comes before
- * skills.folder.
+ * The order of a run, by formula: files first, so programs see their new configuration, then
+ * handspike's own binary, then keys in shared settings files.
  */
-const runOrder: readonly string[] = [
-  'files.file',
-  'handspike.binary',
-  'installer.tool',
-  'mise.tool',
-  'skills.cli-skill',
-  'skills.latest',
-  'skills.folder',
-  'settings.key',
-  'git.config',
-  'harness.entry',
-  'brew.tap',
-  'brew.formula',
-  'workspace.clone',
-  'mise.trust',
-  'mise.dir-tools',
-  't3.project',
-  'brew.cask',
-];
+const runOrder: readonly string[] = ['files.file', 'handspike.binary', 'settings.key'];
 
 /**
  * The run for the changes the selected planners made (ADR-0031): their operations in `runOrder`

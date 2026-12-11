@@ -7,7 +7,7 @@ import { errorLines } from '../executor/output.js';
 import type { Drift, Formula, Probed } from '../formula/formula.js';
 
 const fileInputs = z.strictObject({
-  /** Home-relative: `~/.zshrc`. */
+  /** Home-relative: `~/.profile`. */
   path: z.string().startsWith('~/'),
   content: z.string(),
   /** Permission bits to set, such as 0o755 for a script. Absent keeps the file's own, or 0o644 for a new one. */

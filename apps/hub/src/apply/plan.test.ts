@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { describePlan, describePlanRefusal } from '@handspike/api/describe.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
-import type { JsonValue } from '@handspike/api/json.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { sha256 } from '@handspike/engine/capture/files.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
@@ -15,15 +14,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
-import type { NodeReport } from './fixture.js';
-import {
-  holdBack,
-  hubPlannedProviders,
-  isAttended,
-  nothingLeftToDo,
-  planNode,
-  planView,
-} from './plan.js';
+import { holdBack, isAttended, nothingLeftToDo, planNode, planView } from './plan.js';
 import type { HoldReason, NodePlan, PlanOutcome } from './plan.js';
 
 const nodeA = nodeIdentitySchema.parse('node-a');
@@ -151,17 +142,6 @@ test('a configuration that does not read is a planning failure', async () => {
   mkdirSync(join(checkout, 'layers/base'), { recursive: true });
   writeFileSync(join(checkout, 'layers/base/workspaces.yaml'), 'root: [unclosed\n');
   expect((await refusal(checkout))?.kind).toBe('planning-failed');
-});
-
-test('the Hub plans without the handspike planner, so cli/dist/handspike gives no operation', async () => {
-  nodeReporter(database, nodeA).report();
-  const checkout = nodeACheckout();
-  mkdirSync(join(checkout, 'cli/dist'), { recursive: true });
-  writeFileSync(join(checkout, 'cli/dist/handspike'), 'binary');
-  expect(hubPlannedProviders).not.toContain('handspike');
-  const result = await planned(checkout);
-  expect(result.run.map((each) => each.operation.formula)).not.toContain('handspike.binary');
-  expect(result.changes.map((each) => each.provider)).not.toContain('handspike');
 });
 
 // A formula map in which files.file needs sudo.
@@ -413,156 +393,20 @@ test('recording a report with such a marker plans and pushes nothing', async () 
   expect(database.query('SELECT count(*) AS n FROM run').get()).toEqual({ n: 0 });
 });
 
-/** The formulas an Agent reports, each at the version the engine has. */
-const heldAt = (...names: string[]) =>
-  names.map((name) => ({ name, version: builtInFormulas.get(name)?.version ?? 0 }));
-
-/**
- * Plans for the Node with `missing` observed, then reports `settled` with every operation of that
- * plan marked unchecked because its formula version is no longer held, and plans again. Gives the
- * ids of the first run and the second plan.
- */
-async function plannedAfterVersionLost(
-  checkout: string,
-  shape: Pick<NodeReport, 'formulas' | 'home' | 'platform'>,
-  missing: Readonly<Record<string, JsonValue>>,
-  settled: (first: NodePlan) => Readonly<Record<string, JsonValue>>,
-): Promise<{ ids: string[]; again: NodePlan }> {
-  const reporter = nodeReporter(database, nodeA);
-  reporter.report({ ...shape, observed: missing });
-  const first = await planned(checkout);
-  const ids = first.run.map(({ operation }) => operation.id);
-  reporter.report({
-    ...shape,
-    drift: lostSnapshot(ids.map((id) => versionLost(id))),
-    observed: settled(first),
-  });
-  return { again: await planned(checkout), ids };
-}
-
-const markedAgain = (result: NodePlan) =>
-  result.run.flatMap(({ again, operation }) => (again === undefined ? [] : [operation.id]));
-
-const darwinCheckout = (packages: string) =>
-  writeCheckout({
-    'fleet/hosts/node-a.yaml': 'name: node-a\nos: darwin\n',
-    'layers/base/packages.yaml': packages,
-  });
-
-const brewObserved = (data: JsonValue) => ({
-  'packages.brew': { data, provider: 'packages.brew', status: 'captured', summary: 'brew' },
-});
-
-test.each([
-  {
-    captured: {
-      casks: [],
-      formulae: [{ aliases: [], name: 'jq', oldnames: [], tap: 'homebrew/core' }],
-      taps: [],
-    },
-    formula: 'brew.formula',
-    id: 'brew.formula:jq',
-    packages: 'brew:\n  formulae: [jq]\n',
-  },
-  {
-    captured: {
-      casks: [],
-      formulae: [],
-      taps: [{ name: 'user/tools', remote: 'https://example.com/user/homebrew-tools' }],
-    },
-    formula: 'brew.tap',
-    id: 'brew.tap:user/tools',
-    packages: 'brew:\n  taps: [{ name: user/tools }]\n',
-  },
-  {
-    captured: { casks: [{ name: 'font-example', tap: 'homebrew/cask' }], formulae: [], taps: [] },
-    formula: 'brew.cask',
-    id: 'brew.cask:font-example',
-    packages: 'brew:\n  casks: [font-example]\n',
-  },
-])('plans again $id, which Homebrew holds', async ({ captured, formula, id, packages }) => {
-  const { again, ids } = await plannedAfterVersionLost(
-    darwinCheckout(packages),
-    { formulas: heldAt(formula), home: '/Users/user', platform: 'darwin' },
-    brewObserved({ casks: [], formulae: [], taps: [] }),
-    () => brewObserved(captured),
-  );
-  expect(ids).toEqual([id]);
-  expect(markedAgain(again)).toEqual([id]);
-});
-
-test('plans again the install of mise and the tools and config it holds', async () => {
-  const { again, ids } = await plannedAfterVersionLost(
-    writeCheckout({
-      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
-      'layers/base/mise.yaml': 'tools:\n  node: latest\n',
-    }),
-    { formulas: heldAt('installer.tool', 'mise.tool', 'files.file') },
-    {},
-    (first) => {
-      const config = first.run.find(({ operation }) => operation.formula === 'files.file');
-      const { content } = (config?.operation.inputs ?? {}) as { content?: unknown };
-      return {
-        mise: {
-          data: {
-            config: {
-              exists: true,
-              path: '~/.config/mise/config.toml',
-              sha256: sha256(String(content)),
-            },
-            tools: { node: [{ installed: true, requested: 'latest', version: '24.0.0' }] },
-          },
-          provider: 'mise',
-          status: 'captured',
-          summary: 'mise',
-        },
-      };
-    },
-  );
-  expect(ids).toContain('installer.tool:mise');
-  expect(markedAgain(again).toSorted()).toEqual(ids.toSorted());
-});
-
-// A workspace with no remote: trusted with its tools installed, or untrusted and missing one.
-const workspace = (trusted: boolean) => ({
-  workspaces: {
-    data: {
-      root: '~/workspaces',
-      workspaces: [
-        {
-          git: { branch: 'main', remote: null },
-          mise: { missing: trusted ? [] : ['node'], trusted },
-          name: 'notes',
-        },
-      ],
-    },
-    provider: 'workspaces',
-    status: 'captured',
-    summary: 'one workspace',
-  },
-});
-
 test('shows a lost thing no operation can be planned again for as not applied, with why', async () => {
-  const { again, ids } = await plannedAfterVersionLost(
-    writeCheckout({
-      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
-      'layers/base/workspaces.yaml': 'repos:\n  - name: notes\n',
-    }),
-    { formulas: heldAt('mise.trust', 'mise.dir-tools') },
-    {
-      ...workspace(false),
-      mise: {
-        data: { config: { exists: false }, tools: {} },
-        provider: 'mise',
-        status: 'captured',
-        summary: 'mise',
-      },
-    },
-    () => workspace(true),
-  );
-  expect(ids).toEqual(['mise.trust:~/workspaces/notes', 'mise.dir-tools:~/workspaces/notes']);
+  // A copy that is not UTF-8 text is reported and never written, so planning from nothing
+  // observed gives it no operation.
+  const checkout = writeCheckout({ 'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n' });
+  mkdirSync(join(checkout, 'layers/base/files'), { recursive: true });
+  writeFileSync(join(checkout, 'layers/base/files/blob'), Buffer.from([255, 254, 0]));
+  const id = 'files.file:~/blob';
+  nodeReporter(database, nodeA).report({
+    drift: lostSnapshot([versionLost(id)]),
+    observed: settledZshrc('a\n'),
+  });
+  const again = await planned(checkout);
   expect(again.run).toEqual([]);
-  expect(again.cannotApply.map(({ item }) => item).toSorted()).toEqual(ids.toSorted());
+  expect(again.cannotApply.map(({ item }) => item)).toContain(id);
   const lines = describePlan(planView(again)).join('\n');
   expect(lines).toContain('no operation could be planned again');
 });
