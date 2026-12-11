@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0035 - Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up"
 description: "Outside skills are still declared by name and source and installed with the skills CLI. Handspike installs or removes one only when it can name every folder the command writes or removes, has checked each, and has backed each up. An update names the declared skills and is left to the CLI."
-status: proposed
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-28
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 # ADR-0035 - Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up
 
@@ -70,3 +71,4 @@ Skills written in the Fleet configuration are installed by handspike itself, not
 ## Changelog
 
 - 2026-11-30: Added the `Gives way to` entry for [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). The skills CLI is no longer driven by the core. The code this record describes behaves as it says until it is removed.

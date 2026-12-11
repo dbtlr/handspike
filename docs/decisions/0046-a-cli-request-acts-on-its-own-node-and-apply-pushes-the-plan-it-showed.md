@@ -2,9 +2,9 @@
 type: adr
 title: "ADR-0046 - A CLI request acts on its own Node, and apply pushes only the plan it showed"
 description: "The CLI asks the Hub for a plan, an apply, a run, and a state summary, each for the Node whose credential it presents and no other. Apply needs the apply grant, which a Node's file under fleet/hosts declares until scopes exist; the others only read the caller's own Node and need none. A plan carries a digest, and an apply that names it pushes only when the plan the Hub makes again has the same digest. The CLI follows a run by reading it, and stopping does not stop the run."
-status: proposed
+status: accepted
 created: 2026-12-08
-modified: 2026-12-08
+modified: 2026-12-11
 ---
 
 # ADR-0046 - A CLI request acts on its own Node, and apply pushes only the plan it showed
@@ -76,3 +76,4 @@ A plan the Hub refuses to make is an answer, not an error: `plan` and `apply` an
 ## Changelog
 
 - 2026-12-08: State also answers the Node's latest drift snapshot, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
+- 2026-12-11: Accepted: the four requests, the grant check, the plan digest, and the CLI's and MCP's use of them are enforced by the code in `apps/hub/src/requests/` and `apps/handspike`.

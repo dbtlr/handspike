@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0029 - Shell startup files are built from ordered fragments"
 description: "Each shell startup file handspike owns is built from fragments across every layer, sorted by their NN- prefix and then by layer order, and ends by loading a .local file handspike never reads. A startup file no fragment targets is not owned."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-12-11
 ---
 # ADR-0029 - Shell startup files are built from ordered fragments
 
@@ -40,3 +41,4 @@ Each layer's declarations can hold shell fragments under `shell/<folder>/NN-name
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Shell startup files are files and keys the fleet declares, or a pattern; the core fixes no shells and no fragment layout. The code this record describes behaves as it says until it is removed.

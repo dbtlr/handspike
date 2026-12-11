@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0025 - New workspaces bootstrap from declared owners and Copier templates"
 description: "A new workspace takes its GitHub owner, repository name, and required properties from a declared owner, and its first files from Copier templates. It is bootstrapped locally first and on GitHub last, and handspike never deletes a GitHub repository."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-12-11
 ---
 # ADR-0025 - New workspaces bootstrap from declared owners and Copier templates
 
@@ -44,3 +45,4 @@ A workspace that starts blank needs a GitHub owner, a repository name that follo
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Bootstrapping a new workspace is a recipe or a pattern, not a built-in flow tied to one host and one template tool. The code this record describes behaves as it says until it is removed.

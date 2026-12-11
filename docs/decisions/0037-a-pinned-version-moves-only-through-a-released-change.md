@@ -4,7 +4,7 @@ title: "ADR-0037 - A pinned version moves only through a released change, and th
 description: "Outside skills and harness plugins are always pinned, and an operator moves a pin through a request that becomes a change to the Fleet configuration. Tools follow their latest release unless pinned, and an operator can pin one through the Hub the same way. The Hub lists outdated pins and moves nothing on its own."
 status: proposed
 created: 2026-11-30
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 
 # ADR-0037 - A pinned version moves only through a released change, and the Hub lists outdated pins
@@ -15,11 +15,11 @@ modified: 2026-11-30
 
 ## Decision
 
-**Moving a pin is a request.** An operator asks the Hub, through the CLI, to update one outside skill or harness plugin, or all of them. The Hub resolves each one's followed `ref` to its newest commit and opens a transaction that moves the `rev`. Its plan shows the content that changes. The transaction is released like any other change, and only then does the new commit reach a Node.
+**Moving a pin is a request.** A declaration can pin what it installs to a version, or to a commit of a source it fetches. An operator asks the Hub, through the CLI, to move one pin or all of them. The Hub resolves each to the newest version or commit its declaration follows and opens a transaction that moves it. Its plan shows what changes. The transaction is released like any other change, and only then does the new commit reach a Node.
 
-**The Hub lists outdated pins.** On a schedule, the Hub checks each source for a newer commit on the followed `ref`, and lists each pin that is outdated. It moves nothing on its own.
+**The Hub lists outdated pins.** On a schedule, the Hub checks each pinned thing for a newer version or commit than its pin, and lists each pin that is outdated. It moves nothing on its own.
 
-**Tools follow their latest release unless pinned.** ADR-0020 still holds: a global tool follows its latest release by default, and the plan lists each upgrade. An operator can also ask the Hub to pin a tool to a version named in the request. The Hub writes that pin into the Fleet configuration as a transaction, the same pin a declaration could state by hand. Once it is released, the tool is not upgraded automatically. A request to unpin removes the pin, and the tool follows its latest release again.
+**Whether a thing is pinned is its declaration's.** Whether a thing follows its latest release, a range, or a pin is an option of its declaration, with a default ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)). An operator can also ask the Hub to pin a thing to a version named in the request. The Hub writes that pin into the Fleet configuration as a transaction, the same pin a declaration could state by hand. Once it is released, the thing is not upgraded automatically. A request to unpin removes the pin.
 
 These requests change the Fleet configuration, so a Node sends them under the grant to manage it ([ADR-0015](0015-grants-set-what-a-node-may-ask.md)).
 
@@ -34,3 +34,6 @@ These requests change the Fleet configuration, so a Node sends them under the gr
 
 - An outside skill or harness plugin stays at its pinned commit until an operator moves the pin. The Hub's list shows which pins are outdated.
 - This record does not let a request pin a harness. A harness still follows its latest release, as ADR-0020 has it.
+
+## Changelog
+- 2026-12-11: Pins are no longer tied to outside skills, harness plugins, and tools: any declaration can pin what it installs, and whether a thing is pinned, follows a range, or follows its latest release is its declaration's, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).

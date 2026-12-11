@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0036 - Outside skills and harness plugins come from a pinned commit that the Hub fetches"
 description: "A skill or harness plugin from another repository is declared with its source, the ref it follows, and a pinned commit. The Hub fetches and caches it, decides where it lands, and sends it to the Agent. No Node runs the skills CLI or fetches from upstream."
-status: proposed
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-30
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 
 # ADR-0036 - Outside skills and harness plugins come from a pinned commit that the Hub fetches
@@ -57,3 +58,7 @@ A declaration without a full commit is invalid. The release names the commit, so
 - Moving a Node from skills CLI copies to pinned skills needs no step by hand: each declared skill's folder is backed up and replaced. The skills CLI's lock and any copy that nothing declares stay as unmanaged items.
 - A harness plugin installed from another marketplace stays installed beside a pinned one of the same name until an operator removes it.
 - A declared harness plugin for a harness whose plugins cannot come from a local marketplace is an error in the plan, as ADR-0018 has for a harness plugin its provider cannot install.
+
+## Changelog
+
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Fetching outside skills and harness plugins at a pinned commit is a recipe or a lane, not a built-in flow. The code this record describes behaves as it says until it is removed.

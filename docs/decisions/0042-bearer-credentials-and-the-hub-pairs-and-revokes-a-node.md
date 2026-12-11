@@ -4,7 +4,7 @@ title: "ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, a
 description: "Each call between the Hub and an Agent, and each request from a CLI to the Hub, carries a bearer credential of a named kind, which the receiver checks by its SHA-256 hash after the version check. The Hub pairs a Node by making its three credentials and handing the Node its part in one bundle, and revokes a Node by ending them, without touching SSH trust, and leaves a revoked Node out of its work. Every refusal is one fixed 401 answer. The Agent's status call confirms that it accepts the Hub's credential."
 status: accepted
 created: 2026-12-01
-modified: 2026-12-09
+modified: 2026-12-11
 ---
 
 # ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, and the Hub pairs and revokes a Node
@@ -96,3 +96,4 @@ Revocation never touches SSH trust ([ADR-0010](0010-the-hub-pairs-an-agent-over-
 
 - 2026-12-08: The managed account's state folder for the CLI's credential file is `.local/state/handspike` under its home folder, whatever `XDG_STATE_HOME` says, because pairing over SSH does not see the variable an operator sets in their shell's startup files ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
 - 2026-12-09: The Hub confirms that the Agent accepts its credential by a 200 from the Agent's status call before an update step succeeds (`apps/hub/src/update/runner.ts`), the last part of the record to land, so it is accepted. The status answer must also name the Node the Hub paired and the Hub's version.
+- 2026-12-11: The record relies on a tailnet to encrypt the Hub's and the Agent's plain HTTP. Since a Node may be made without joining a tailnet ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)), a Node must be on a tailnet or another private network until how traffic is protected off one is decided.

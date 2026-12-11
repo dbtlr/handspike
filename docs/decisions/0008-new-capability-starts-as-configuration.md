@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0008 - New capability starts as configuration"
 description: "Trying something new takes configuration, not a handspike release: declared actions for things with a CLI, formulas for things with a desired state on a machine, OpenTofu modules for things with an API. An extension is for a pattern that has earned typed handling."
-status: proposed
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-12-11
 ---
 # ADR-0008 - New capability starts as configuration
 
@@ -39,3 +40,7 @@ Handspike does not try to protect an author from their own command. A declared a
 
 - A declared action cannot show what it will change before it runs. Handspike injects its secrets and records the run.
 - OpenTofu runs provider programs while planning, so planning a change can run code from it ([ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md)).
+
+## Changelog
+
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). The ladder of declared action, fleet formula, OpenTofu module, and extension is replaced by primitives, lanes, recipes, and procedures; a fleet writes no formulas. The code this record describes behaves as it says until it is removed.

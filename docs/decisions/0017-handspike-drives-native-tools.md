@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0017 - Handspike drives native tools rather than replacing them"
 description: "To install or configure something on a Node, handspike produces the native tool's own input and runs that tool. It does not reimplement package, version, or plugin management."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 # ADR-0017 - Handspike drives native tools rather than replacing them
 
@@ -56,3 +57,4 @@ Where a harness's CLI cannot do what a declaration needs, such as removing an MC
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
 - 2026-11-30: Added the `Gives way to` entry for [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Driving the native tool stays, as each lane's adapters do; which tool a fleet uses for a domain is the fleet's declaration, not the core's table. The code this record describes behaves as it says until it is removed.
