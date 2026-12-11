@@ -4,7 +4,7 @@ title: "ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itsel
 description: "When the Hub installs an Agent over SSH it writes the credentials that the Agent, the Hub, and the Node's CLI use with each other. The Hub alone manages SSH trust: its own key, pinned host keys, and the keys of people and devices."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-01
+modified: 2026-12-11
 ---
 # ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itself
 
@@ -26,7 +26,7 @@ The side that checks a credential stores only what it needs to check it, never t
 
 **The Hub alone manages SSH trust.** An Agent has no part in it ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)).
 
-- The Hub has one key pair, authorized for its own account on each Node. A private key is generated on the machine that uses it and never travels.
+- The Hub has one key pair, authorized for the account it logs in as on each Node: its own account under the server pattern ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)), or the Node's one account ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)). A private key is generated on the machine that uses it and never travels.
 - The Hub pins each Node's host key when it first connects, against the key declared for the machine, and writes its own SSH aliases and known-hosts file.
 - Rotating the Hub's key is done by the Hub over SSH: it authorizes the new key, logs in with it, and only then removes the old one. Like every change to access, it is attended ([ADR-0004](0004-operations-are-routine-unless-marked-attended.md)).
 - The same mechanism manages a person's access. A Node such as a laptop has its public key installed on the Nodes it should reach and receives SSH aliases for them. A device that is not a Node is a public key declared in the Fleet configuration.
@@ -46,3 +46,4 @@ The side that checks a credential stores only what it needs to check it, never t
 ## Changelog
 
 - 2026-12-01: [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) settles what the three credentials are, how each side checks them, how pairing hands them over in a bundle through standard input, and what revocation ends. Revocation ends the three credentials and leaves SSH trust in place, so the Hub can still reach a revoked Node.
+- 2026-12-11: The Hub's key is authorized for the account it logs in as, which is its own account only under the server pattern, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).

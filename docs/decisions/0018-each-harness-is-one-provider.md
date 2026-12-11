@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0018 - Each harness is one provider, and skills are harness-neutral"
 description: "Each harness is one provider that names its settings file, instructions file, skills folder, CLI, and installer. Every harness-specific path and command lives in that provider, and skills are written once for every harness."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 # ADR-0018 - Each harness is one provider, and skills are harness-neutral
 
@@ -55,3 +56,4 @@ Skills are harness-neutral. A skill is written once, in the common `SKILL.md` fo
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`. The adapter list this record calls `src/harness/adapter.ts` is `packages/engine/src/harness/adapter.ts`.
 - 2026-11-30: Added the `Gives way to` entry for [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md).
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). A harness is set up by a recipe or a pattern, not by one built-in adapter for each harness. The code this record describes behaves as it says until it is removed.

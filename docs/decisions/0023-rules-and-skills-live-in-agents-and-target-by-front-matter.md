@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0023 - Harness rules and skills live in one agents/ folder and target by front matter"
 description: "In the copied code, harness rules and skills written in the Fleet configuration live in agents/ at its root. Rules compile into each harness's instructions file; skills install into each harness's skills folder; front matter limits where each applies."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 # ADR-0023 - Harness rules and skills live in one agents/ folder and target by front matter
 
@@ -64,3 +65,4 @@ order: 10                    # rules only, required
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
 - 2026-11-30: Added the `Gives way to` entry for [ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md).
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Where harness rules and skills live and how they target Nodes is a recipe's choice, not a built-in layout. The code this record describes behaves as it says until it is removed.

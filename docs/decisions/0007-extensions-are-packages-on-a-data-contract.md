@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0007 - Extensions are packages on a data-in, data-out contract"
 description: "An extension is an npm package that receives JSON and returns typed operations and results. Extensions are statically linked first; dynamic loading can follow."
-status: proposed
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-12-11
 ---
 # ADR-0007 - Extensions are packages on a data-in, data-out contract
 
@@ -39,3 +40,7 @@ A fleet's own formulas are the exception to static linking. They live in the Fle
 
 - The first-party integrations are written against the same contract an outside author would use, so the contract is exercised before it is opened.
 - An extension that needs a secret declares it; see [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md).
+
+## Changelog
+
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). The core gains no extension mechanism: a lane's adapters are added to handspike's repository, and what is specific to a fleet is a recipe in its Fleet configuration. No code was built for this record.

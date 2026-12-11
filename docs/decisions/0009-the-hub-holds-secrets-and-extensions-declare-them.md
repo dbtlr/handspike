@@ -1,12 +1,12 @@
 ---
 type: adr
-title: "ADR-0009 - The Hub holds secrets, and extensions declare the ones they need"
-description: "The Hub's own encrypted store is the source of truth for secrets. An extension declares the secrets it needs and never queries the store."
+title: "ADR-0009 - The Hub holds secrets, and declarations name the ones they need"
+description: "The Hub's own encrypted store is the source of truth for secrets. A declaration names the secrets it needs, and nothing outside the Hub queries the store."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-01
+modified: 2026-12-11
 ---
-# ADR-0009 - The Hub holds secrets, and extensions declare the ones they need
+# ADR-0009 - The Hub holds secrets, and declarations name the ones they need
 
 ## Context
 
@@ -18,7 +18,7 @@ The Hub is the source of truth for secrets and keeps them in its own encrypted s
 
 - Secrets are written through handspike. The Hub generates the ones the fleet makes up, and a person enters outside keys once.
 - Agents receive secret values over the paired connection when they apply. Values stay out of logs and out of recorded state.
-- An extension declares the secrets it needs, and handspike supplies them. An extension never queries the store. `doctor` reports an extension that lacks a required secret, and the operator provides one or links it to an existing shared secret.
+- A declaration names the secrets it needs, and handspike supplies them. Nothing outside the Hub queries the store. `doctor` reports a declaration that lacks a required secret, and the operator provides one or links it to an existing shared secret.
 - Recovery passwords, which a person must read when the fleet is down, are also copied somewhere reachable without the fleet.
 - The store is backed up encrypted, with a recovery key the fleet's owner holds.
 
@@ -37,3 +37,4 @@ The native store may later become a local projection of an upstream source of tr
 ## Changelog
 
 - 2026-12-01: Until this record's encrypted store exists, the Hub keeps the credential it presents to each Agent in its database in plain form, behind one interface the store will take over ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)). Moving it into the store comes before a fleet relies on the Hub.
+- 2026-12-11: There are no extensions, so a declaration names the secrets it needs, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).

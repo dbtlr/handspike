@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0038 - Skills and rules target Nodes and harnesses with one block, and a harness's instructions file is owned whole"
 description: "Every skill and rule, written or outside, says which Nodes and harnesses get it with one targets block, and none is placed per scope. Rules compile into each harness's instructions file, which handspike owns whole."
-status: proposed
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-30
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 
 # ADR-0038 - Skills and rules target Nodes and harnesses with one block, and a harness's instructions file is owned whole
@@ -44,3 +45,7 @@ Each key narrows, a key's values are alternatives, and a missing key means all. 
 
 - The `roles` and `hosts` keys of ADR-0023 are gone. A rule or skill for one Node names it under `nodes`. A harness is named only by handspike's name for it, not by its skills CLI name.
 - Handspike can list, for each Node and harness, the skills and rules it gets, from one folder.
+
+## Changelog
+
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). How skills and rules target Nodes and harnesses is a recipe's choice; tags and scopes select where any declaration applies. No code was built for this record.

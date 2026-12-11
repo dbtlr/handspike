@@ -56,7 +56,7 @@ The exchange that gives an Agent, the Hub, and the Node's CLI their credentials 
 _Avoid_: Enrollment, registration
 
 **Adoption**:
-The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, the Hub's own access, and installing and pairing the Agent. It ends when the Agent has reported under the pairing the Hub holds.
+The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, placing the Agent in the account the declaration names, and pairing it, with the Hub's own access first when the declaration opts into the server pattern. It ends when the Agent has reported under the pairing the Hub holds.
 _Avoid_: Enrollment, onboarding, provisioning, bootstrap
 
 **Credential**:
@@ -82,7 +82,7 @@ A level at which configuration is declared: the fleet, an operating system, a ta
 _Avoid_: Layer, level
 
 **Declaration**:
-One statement in the Fleet configuration of something a scope, or the Nodes a targets block selects, should have.
+One statement in the Fleet configuration of something a scope should have.
 _Avoid_: Unit, resource
 
 **Pin**:
@@ -118,7 +118,7 @@ _Avoid_: Foreign, unknown
 A difference between a Node's observed state and its desired state. A thing has drifted when the Node moved away from the state an operation reached. A newer release of something a Node follows at its latest is not drift.
 
 **Capture scope**:
-What the Fleet configuration has an Agent look at when it captures its Node: the workspace root, and the paths of the files the configuration owns. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
+What the Fleet configuration has an Agent look at when it captures its Node: the paths of the files and keys it owns, and what each of the Node's lanes reads. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
 
 **Silent**:
 Said of a Node whose Agent has not reported for three of its check-in intervals. Whether the Hub can reach the Node is a separate question.
@@ -181,15 +181,15 @@ _Avoid_: Job, batch
 
 **Operation**:
 One typed change to a Node or a Satellite, stating the desired state of one thing, or the command of a declared action, and carried out by a formula.
-_Avoid_: Action, step, task, unit
+_Avoid_: Action, task, unit
 
 **Operation status**:
 Where an operation stands in its run: pending, working, completed, failed, or skipped. A status an operation ends in, completed, failed, or skipped, carries detail about what happened.
 _Avoid_: State, result
 
 **Formula**:
-Code that says how to reach one kind of desired state: what to probe, how to check it, how to apply it, and how to verify the result.
-_Avoid_: Recipe, playbook, script, module
+Code in handspike's core that says how to reach one kind of desired state: what to probe, how to check it, how to apply it, and how to verify the result. Each primitive and each lane adapter is carried out by formulas.
+_Avoid_: Playbook, module
 
 **Executor**:
 What a formula runs its probes and programs through: on the Node itself when an Agent runs it, or over SSH when the Hub does.
@@ -222,15 +222,43 @@ _Avoid_: Setup, install
 **Integration**:
 An outside tool that a workspace is bootstrapped into and linked with.
 
-## Extending handspike
+## Recipes and lanes
 
-**Extension**:
-A package that adds a provider, an integration, a kind of service or job, a command, or configuration to handspike.
-_Avoid_: Plugin, module, add-on
+**Primitive**:
+One of the core's kinds of declaration, stated as data: a file, a link, a key in a structured file, or a script with a check, an apply, and an optional down.
+_Avoid_: Resource, module
 
-**Provider**:
-The part of handspike or of an extension that captures, plans, and applies one domain of a Node.
-_Avoid_: Driver, adapter
+**Lane**:
+A pre-built interface in handspike's core for one kind of upkeep, such as packages or scheduled jobs, that tracks what is declared, installed, current, and drifted, whichever tool does the work.
+_Avoid_: Provider, plugin
+
+**Lane adapter**:
+The part of a lane that drives one tool, such as one package manager, and reports what that tool says.
+_Avoid_: Driver, extension
+
+**Recipe**:
+What a fleet writes in its Fleet configuration to say how something is set up: declarations of primitives and lanes, composed with tags and variables, with script steps where those fall short.
+_Avoid_: Formula, playbook, extension
+
+**Variable**:
+A value declared once in the Fleet configuration and named from other declarations.
+_Avoid_: Parameter, setting
+
+**Procedure**:
+A named recipe of stages, run with inputs, where each stage is steps on the Nodes it selects or a change to the Fleet configuration.
+_Avoid_: Playbook, workflow, pipeline
+
+**Step**:
+One part of a procedure's stage, carried out as an operation, which can produce outputs and declare a down.
+_Avoid_: Task, job
+
+**Down**:
+What undoes a step when its procedure rolls back.
+_Avoid_: Rollback script, undo
+
+**Pattern**:
+A recipe that handspike ships, which a fleet may use, change, or leave out, such as locking a server down.
+_Avoid_: Preset, template, default
 
 **Declared action**:
 A named command, stated in the Fleet configuration, that handspike runs on request and records.
@@ -248,7 +276,7 @@ A skill taken from another repository at a pinned commit, not written in the Fle
 _Avoid_: Vendored skill, third-party skill
 
 **Harness rule**:
-A standing instruction, written in the Fleet configuration, that handspike compiles into a harness's instructions file.
+A standing instruction, written in the Fleet configuration, that a recipe places in a harness's instructions file.
 _Avoid_: Prompt, memory
 
 **Harness plugin**:

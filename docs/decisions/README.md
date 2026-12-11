@@ -8,7 +8,9 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that still bind the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. That code enforces them, so each is `accepted` until a later record supersedes it. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0046 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0047 extend the design and bind the same way as 0001 to 0016.
+
+[ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the other records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction stays in the core. Where code was built for a superseded record, it behaves as the record says until it is removed.
 
 | Status | How it binds |
 |---|---|
@@ -25,9 +27,9 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0004](0004-operations-are-routine-unless-marked-attended.md) | Operations are routine unless marked attended | proposed |
 | [0005](0005-tags-are-the-only-grouping.md) | Tags are the only grouping, and configuration lives at four scopes | proposed |
 | [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md) | A workspace bootstraps once on the Hub and links on every Node | proposed |
-| [0007](0007-extensions-are-packages-on-a-data-contract.md) | Extensions are packages on a data-in, data-out contract | proposed |
-| [0008](0008-new-capability-starts-as-configuration.md) | New capability starts as configuration | proposed |
-| [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | The Hub holds secrets, and extensions declare the ones they need | proposed |
+| [0007](0007-extensions-are-packages-on-a-data-contract.md) | Extensions are packages on a data-in, data-out contract | superseded |
+| [0008](0008-new-capability-starts-as-configuration.md) | New capability starts as configuration | superseded |
+| [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | The Hub holds secrets, and declarations name the ones they need | proposed |
 | [0010](0010-the-hub-pairs-an-agent-over-ssh.md) | The Hub pairs an Agent over SSH, and keeps SSH trust to itself | proposed |
 | [0011](0011-the-hub-polls-for-pull-requests.md) | The pull-request route is optional, and the Hub polls for it | proposed |
 | [0012](0012-handspike-changes-nodes-and-heimdall-watches-them.md) | Handspike changes Nodes; Heimdall watches them | proposed |
@@ -35,28 +37,28 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0014](0014-the-cli-is-a-remote-control-for-the-hub.md) | The CLI is a remote control for the Hub | proposed |
 | [0015](0015-grants-set-what-a-node-may-ask.md) | Grants set what a Node may ask | proposed |
 | [0016](0016-a-satellite-has-no-agent-and-the-hub-acts-on-it-directly.md) | A Satellite has no Agent, and the Hub acts on it directly | proposed |
-| [0017](0017-handspike-drives-native-tools.md) | Handspike drives native tools rather than replacing them | accepted |
-| [0018](0018-each-harness-is-one-provider.md) | Each harness is one provider, and skills are harness-neutral | accepted |
-| [0019](0019-every-app-on-a-node-has-a-declared-source.md) | Every app on a Node has a declared source, and some belong to another party | accepted |
-| [0020](0020-tools-and-harnesses-track-their-latest-release.md) | Tools and harnesses track their latest release by default | accepted |
+| [0017](0017-handspike-drives-native-tools.md) | Handspike drives native tools rather than replacing them | superseded |
+| [0018](0018-each-harness-is-one-provider.md) | Each harness is one provider, and skills are harness-neutral | superseded |
+| [0019](0019-every-app-on-a-node-has-a-declared-source.md) | Every app on a Node has a declared source, and some belong to another party | superseded |
+| [0020](0020-tools-and-harnesses-track-their-latest-release.md) | Tools and harnesses track their latest release by default | superseded |
 | [0021](0021-outside-skills-are-installed-with-the-skills-cli.md) | Outside skills are installed with the skills CLI | superseded |
-| [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md) | A workspace on a Node is a declared clone whose mise config handspike trusts | accepted |
-| [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md) | Harness rules and skills live in one agents/ folder and target by front matter | accepted |
-| [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md) | Config files come from a files/ folder, and git config is set by key | accepted |
-| [0025](0025-new-workspaces-bootstrap-from-owners-and-copier-templates.md) | New workspaces bootstrap from declared owners and Copier templates | accepted |
-| [0026](0026-declared-workspaces-are-t3-code-projects.md) | Declared workspaces are T3 Code projects on Nodes with its CLI | accepted |
-| [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md) | Handspike marks the skills it installs and removes them once undeclared | accepted |
+| [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md) | A workspace on a Node is a declared clone whose mise config handspike trusts | superseded |
+| [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md) | Harness rules and skills live in one agents/ folder and target by front matter | superseded |
+| [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md) | Config files come from a files/ folder, and git config is set by key | superseded |
+| [0025](0025-new-workspaces-bootstrap-from-owners-and-copier-templates.md) | New workspaces bootstrap from declared owners and Copier templates | superseded |
+| [0026](0026-declared-workspaces-are-t3-code-projects.md) | Declared workspaces are T3 Code projects on Nodes with its CLI | superseded |
+| [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md) | Handspike marks the skills it installs and removes them once undeclared | superseded |
 | [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md) | Capture redacts credentials and keeps a fingerprint | accepted |
-| [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md) | Shell startup files are built from ordered fragments | accepted |
+| [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md) | Shell startup files are built from ordered fragments | superseded |
 | [0030](0030-tests-run-on-vitest-on-the-bun-runtime.md) | Tests run on Vitest, on the Bun runtime | accepted |
 | [0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) | The Hub plans each change and pushes it to the Agent as a run of operations | proposed |
 | [0032](0032-operations-are-carried-out-by-formulas.md) | Operations are carried out by formulas, which never guess | proposed |
 | [0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) | The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works | proposed |
 | [0034](0034-an-executor-checks-every-path-as-text.md) | An executor checks every path as text, and a `..` part rejects | accepted |
-| [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) | Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up | proposed |
-| [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md) | Outside skills and harness plugins come from a pinned commit that the Hub fetches | proposed |
+| [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) | Installing or removing a skills CLI skill is kept to the folders handspike checked and backed up | superseded |
+| [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md) | Outside skills and harness plugins come from a pinned commit that the Hub fetches | superseded |
 | [0037](0037-a-pinned-version-moves-only-through-a-released-change.md) | A pinned version moves only through a released change, and the Hub lists outdated pins | proposed |
-| [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) | Skills and rules target Nodes and harnesses with one block, and a harness's instructions file is owned whole | proposed |
+| [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md) | Skills and rules target Nodes and harnesses with one block, and a harness's instructions file is owned whole | superseded |
 | [0039](0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md) | A native tool gets the declared value as written, and a path compares in one form | proposed |
 | [0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) | The Hub brings every Agent and CLI to its own version, and serves them two minor versions back | proposed |
 | [0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md) | The update call answers at once, and a step succeeds on a report naming its attempt | accepted |
@@ -64,18 +66,19 @@ Records 0017 to 0029 restate the decisions of `hq` that still bind the code copi
 | [0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md) | The Agent reports its state-shift log, and the Hub answers with what it holds | proposed |
 | [0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md) | The Hub pushes a run in one call, and the Agent logs each status in its state-shift log | proposed |
 | [0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md) | The Hub's SSH executor runs the local executor on the far machine | proposed |
-| [0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md) | A CLI request acts on its own Node, and apply pushes only the plan it showed | proposed |
+| [0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md) | A CLI request acts on its own Node, and apply pushes only the plan it showed | accepted |
+| [0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) | The core owns primitives, lanes, and how they compose, never policy | proposed |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0046) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0047) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 
-Where a founding record and a restated record conflict, the phase that rebuilds that area follows the founding record. That rebuild supersedes the restated record: it marks the restated record `superseded` and links the record that replaces it. Until then, the restated record binds the copied code.
+Where a founding record and a restated record conflict, the phase that rebuilds that area follows the founding record. That rebuild supersedes the restated record: it marks the restated record `superseded` and links the record that replaces it. Until then, the restated record binds the copied code. ADR-0047 supersedes most restated records at once, because the code they bind leaves the core rather than being rebuilt; until that code is removed, it still behaves as they say.
 
 Each restated record that conflicts with a founding record names it in a `Gives way to` section, with the case they disagree on.
 
@@ -95,7 +98,7 @@ The copied code came from `hq` with `hq`'s 17 records. Each one is restated here
 | 0008: hosts declare access and lifecycle | Not restated. The fields remain, and nothing acts on them; see the differences below. |
 | 0009: every app has a declared source | Restated as [0019](0019-every-app-on-a-node-has-a-declared-source.md). |
 | 0010: latest by default | Restated as [0020](0020-tools-and-harnesses-track-their-latest-release.md). |
-| 0011: skills from the skills CLI | Restated as [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), which [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) supersedes. [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md) supersedes 0035 once its code lands. |
+| 0011: skills from the skills CLI | Restated as [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), which [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md) supersedes. [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) supersedes both 0035 and [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md). |
 | 0012: workspaces are declared clones | Restated as [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md). |
 | 0013: agent rules and skills live in `agents/` | Restated as [0023](0023-rules-and-skills-live-in-agents-and-target-by-front-matter.md). |
 | 0014: config files and git config | Restated as [0024](0024-config-files-come-from-files-and-git-config-is-set-by-key.md). |

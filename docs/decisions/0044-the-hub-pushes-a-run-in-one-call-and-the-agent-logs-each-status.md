@@ -4,7 +4,7 @@ title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each sta
 description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each operation recorded as working before it starts."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-02
+modified: 2026-12-11
 ---
 
 # ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log
@@ -13,7 +13,7 @@ modified: 2026-12-02
 
 [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) has the Hub push each run to the Node's Agent. The Agent works its runs as a queue, and every change of an operation's status reaches the Hub, which records it. ADR-0031 leaves three things to be settled where runs are built: the call, how the statuses travel, and how a completed operation reaches the Node's state. [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) has an Agent that starts at a new version end the runs it held, and keep the statuses the Hub has not received. [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md) already delivers the Agent's state-shift log to the Hub in order. It survives a lost connection and a restart, and it turns a restored or lost log into a gap.
 
-A status has to outlive the Agent process that wrote it, and reach the Hub in order. The Agent's state can be restored from a snapshot or moved aside, which loses what the Hub had not yet received. So the Hub has to know an operation may have run before it runs. Otherwise a restore could hide that it ran, and a declared action ([ADR-0008](0008-new-capability-starts-as-configuration.md)) could be planned again after it took effect.
+A status has to outlive the Agent process that wrote it, and reach the Hub in order. The Agent's state can be restored from a snapshot or moved aside, which loses what the Hub had not yet received. So the Hub has to know an operation may have run before it runs. Otherwise a restore could hide that it ran, and a declared action ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)) could be planned again after it took effect.
 
 ## Decision
 
@@ -143,7 +143,6 @@ This record settles runs that the Agent carries out with its built-in formulas, 
 - A barrier that the Hub verifies holds the rest of the run until the Hub releases it.
 - Operations the Hub carries out itself over SSH sit in the same run as operations an Agent carries out.
 - The Hub redacts all detail again, against the secret values it holds, before recording it ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
-- A run is pinned to the formula bundle it was planned against.
 
 Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secret values to a Node in a run it pushes. Adoption, a run the Hub carries out itself, hands the Agent its pairing bundle through the Agent's `pair` command on its standard input, as [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) sets for pairing. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records a pushed run's detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas. Adoption gives the address at which it makes the Agent listen as the Agent's address when it pairs the Node; a Node an operator pairs by hand keeps the address the operator gave.
 
@@ -176,3 +175,4 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 ## Changelog
 
 - 2026-12-02: Added the section on a run the Hub carries out itself, for adoption ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Such a run is recorded apart from pushed runs, and a run that mixes the Hub's operations with an Agent's is still left to later records.
+- 2026-12-11: It stays proposed: no barrier the Hub verifies holds a pushed run, and no run mixes the Hub's operations with an Agent's. A fleet writes no formulas, so no run is pinned to a bundle; declared actions rest on ADR-0047.

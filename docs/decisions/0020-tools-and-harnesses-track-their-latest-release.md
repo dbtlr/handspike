@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0020 - Tools and harnesses track their latest release by default"
 description: "Global tools and harnesses follow their latest release unless a declaration pins a version for a reason. Listing a harness on a Node is the one switch that installs it and keeps it current."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-30
+modified: 2026-12-11
 ---
 # ADR-0020 - Tools and harnesses track their latest release by default
 
@@ -45,3 +46,4 @@ mise itself is installed with its own installer and updates itself.
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
 - 2026-11-30: Added the `Gives way to` entry for [ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md) and [ADR-0037](0037-a-pinned-version-moves-only-through-a-released-change.md).
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Whether a thing follows its latest release or a range is an option of its declaration, with a default; the core fixes no such policy. The code this record describes behaves as it says until it is removed.

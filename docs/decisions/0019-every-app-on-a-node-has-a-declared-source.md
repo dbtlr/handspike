@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0019 - Every app on a Node has a declared source, and some belong to another party"
 description: "Every macOS app on a Node is declared under a source. Apps that another party installs and updates are recorded and never touched."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-12-11
 ---
 # ADR-0019 - Every app on a Node has a declared source, and some belong to another party
 
@@ -42,3 +43,4 @@ A cask is preferred over a manual install. An app that updates itself keeps doin
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Where an app comes from is declared through the package lane and recipes; the core fixes no set of sources. The code this record describes behaves as it says until it is removed.

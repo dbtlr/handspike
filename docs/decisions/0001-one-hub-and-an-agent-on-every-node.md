@@ -4,7 +4,7 @@ title: "ADR-0001 - A fleet has one Hub and an Agent on every Node"
 description: "Each fleet has exactly one Hub service. Every Node has a stable identity and runs an Agent service. The Hub pushes work to the Agent's API, and the Agent reports to the Hub's API and checks in on a schedule."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-09
+modified: 2026-12-11
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 
@@ -14,18 +14,18 @@ Both predecessors delivered configuration by push from a controlling machine. A 
 
 ## Decision
 
-A fleet has exactly one **Hub**: a long-running service on one Node. The Hub holds a checkout of the Fleet configuration, the recorded state of every Node, the secrets, the SSH keys that reach every Node, and a cache of the sources that outside skills and harness plugins come from ([ADR-0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md)).
+A fleet has exactly one **Hub**: a long-running service on one Node. The Hub holds a checkout of the Fleet configuration, the recorded state of every Node, the secrets, the SSH keys that reach every Node.
 
 Every Node, the Hub's own included, runs an **Agent**: a long-running service paired to the Hub ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). The Hub and the Agent each serve an HTTP API, and four flows connect them. Beside them, the Hub brings an Agent to its own version of handspike through the Agent's update call ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)).
 
 | Flow | Direction | What moves |
 |---|---|---|
-| Push | Hub calls the Agent's API | A run of operations the Hub planned for the Node ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)), and the fleet's formula bundle when the Agent holds an older one. |
+| Push | Hub calls the Agent's API | A run of operations the Hub planned for the Node ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). |
 | Status | Agent calls the Hub's API | Each operation's status, with its detail, as it changes, carried as entries of the Agent's state-shift log in its reports. A status the Hub decides itself, such as for a run the Agent refused or never received, is recorded on the Hub alone ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)). |
 | Report | Agent calls the Hub's API | What the Agent observes, the changes it recorded, and drift from the desired state it holds. |
 | Pull | Agent calls the Hub's API | On a schedule, and whenever it comes back after losing its connection, the Agent checks in and replays what changed. If the Node is behind, the Hub plans and pushes, except for what a run that has just ended left ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). |
 
-Configuration stays on the Hub and state flows up. The Agent never sees the Fleet configuration: it receives operations that state desired state or a declared action's command, the fleet's formulas ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)), and its Node's capture scope, the workspace root and the paths of the files the configuration owns, which tell it what to capture, and its Node's check-in interval ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). A report updates the recorded state of the Node that sent it and never changes the Fleet configuration.
+Configuration stays on the Hub and state flows up. The Agent never sees the Fleet configuration: it receives operations that state desired state or a declared action's command, and its Node's capture scope, what the Node's declarations name, which tells it what to capture, and its Node's check-in interval ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). A report updates the recorded state of the Node that sent it and never changes the Fleet configuration.
 
 An item an Agent observes is recorded whether or not the configuration declares it. It stays unmanaged until the configuration chooses to manage it.
 
@@ -69,3 +69,4 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 - 2026-12-07: The report that ends a run pushes nothing; what the run left is pushed at a report at least half a check-in interval later, from [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md).
 - 2026-12-08: The CLI's `plan` and `apply` are requests to the Hub ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)). `node plan` and `node apply` stay beside them, for an operator on the Hub's machine, who can apply to any paired Node.
 - 2026-12-09: The Agent also receives its Node's check-in interval, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
+- 2026-12-11: A fleet writes no formulas, so no fleet formula bundle is pushed and the Hub keeps no cache of outside sources; the capture scope is what the Node's declarations name, with no workspace root, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).

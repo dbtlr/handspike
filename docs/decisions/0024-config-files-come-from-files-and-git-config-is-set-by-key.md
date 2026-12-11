@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0024 - Config files come from a files/ folder, and git config is set by key"
 description: "A files/ folder in each scope mirrors the home folder: each file is copied whole, or merged as data and written as TOML or JSON. Global git config is set by declared key and keeps every other key."
-status: accepted
+status: superseded
+superseded_by: ADR-0047
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-12-11
 ---
 # ADR-0024 - Config files come from a files/ folder, and git config is set by key
 
@@ -39,3 +40,4 @@ Declaring the same path both ways is an error. Capture reads only the paths that
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-12-11: Superseded by [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). A file and a key in a structured file are primitives; the `files/` folder layout and how git config is set are a recipe's choice. The code this record describes behaves as it says until it is removed.
