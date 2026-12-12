@@ -552,6 +552,30 @@ export const migrations: readonly Migration[] = [
         CHECK (managed_account IS NULL OR length(managed_account) >= 1);
     `,
   },
+  {
+    name: 'The things whose formula was retired',
+    number: 12,
+    // Lost coverage, apart from drift (ADR-0032): the kept things the Agent stopped checking
+    // because handspike retired the formula that reached them. `node_drift.retired_omitted` is how
+    // many more there are than the rows name, or NULL when the latest snapshot came from an Agent
+    // that names none. `node_retired_thing` holds one row per thing the snapshot names, with
+    // `since`, the Agent's account of when it found the formula retired, and `heard_at`, the Hub's
+    // time of first hearing the thing as retired, which a later snapshot naming it keeps.
+    sql: `
+      ALTER TABLE node_drift ADD COLUMN retired_omitted INTEGER
+        CHECK (retired_omitted IS NULL OR retired_omitted >= 0);
+
+      CREATE TABLE node_retired_thing (
+        node TEXT NOT NULL REFERENCES node_drift (node),
+        thing TEXT NOT NULL CHECK (length(thing) >= 1),
+        formula TEXT NOT NULL CHECK (length(formula) >= 1),
+        formula_version INTEGER NOT NULL CHECK (formula_version >= 1),
+        ${instant('since')},
+        ${instant('heard_at')},
+        PRIMARY KEY (node, thing)
+      ) STRICT, WITHOUT ROWID;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

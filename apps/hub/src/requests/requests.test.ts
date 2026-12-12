@@ -404,7 +404,7 @@ test('state answers the last report, each provider’s capture, the behind recor
   ]);
 });
 
-test('state for a Node that never reported has no last report and every provider missing', async () => {
+test('state for a Node that never reported has no last report and every capture source missing', async () => {
   const answer = stateAnswerSchema.parse(
     await (
       await send(appFor(undefined), 'GET', statePath, { credential: others.cliCredential })

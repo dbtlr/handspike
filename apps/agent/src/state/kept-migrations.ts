@@ -35,6 +35,14 @@ export const keptMigrations: readonly Migration[] = [
       ) STRICT, WITHOUT ROWID;
     `,
   },
+  {
+    name: 'When a kept thing was found to have a retired formula',
+    number: 2,
+    // `formula_retired_at` is when the Agent first found that handspike retired the formula that
+    // reached the thing (ADR-0032), or NULL while it has not. A thing with one is no longer checked
+    // and keeps what was kept for it; a later operation on the thing replaces the row and clears it.
+    sql: `ALTER TABLE kept_thing ADD COLUMN ${optionalInstant('formula_retired_at')};`,
+  },
 ];
 
 /** The number of the newest migration of the kept desired state this Agent knows. */

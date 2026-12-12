@@ -6,6 +6,7 @@ import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import type { PlanView } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
+import { captureSourceIds } from '@handspike/engine/capture/sources/index.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
@@ -15,7 +16,6 @@ import type { Composed } from '@handspike/engine/layers/compose.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
-import { providerIds } from '@handspike/engine/providers/index.js';
 
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
@@ -79,7 +79,7 @@ export type PlanRefusal =
       readonly reported: string | undefined;
     }
   | { readonly kind: 'state-incomplete'; readonly missing: readonly string[] }
-  /** The Node's latest capture of these providers failed, so what they cover would read as missing. */
+  /** The Node's latest capture of these capture sources failed, so what they cover would read as missing. */
   | { readonly kind: 'capture-failed'; readonly providers: readonly string[] }
   | { readonly kind: 'state-unreadable'; readonly detail: string }
   | { readonly kind: 'planning-failed'; readonly detail: string };
@@ -158,8 +158,8 @@ const refused = (refusal: PlanRefusal): PlanOutcome => ({ kind: 'refused', refus
  * Plans for `node` from its composed configuration, its stored state, and the home folder and
  * platform its last report named (ADR-0031). Refuses, with the reason, for a Node the
  * configuration does not declare, one that never reported or named no home, one whose platform is
- * not its declared operating system, one whose state lacks a provider's result or cannot be read,
- * one whose latest capture of a provider failed, and a configuration the planners cannot plan. Changes nothing. For a plan `startedBy` a report,
+ * not its declared operating system, one whose state lacks a capture source's result or cannot be read,
+ * one whose latest capture of a source failed, and a configuration the planners cannot plan. Changes nothing. For a plan `startedBy` a report,
  * every attended operation is held; for an operator's, it is sent.
  */
 export async function planNode(
@@ -214,10 +214,10 @@ async function planFor(
   if (observed.kind === 'unreadable') {
     return refused({ detail: observed.detail, kind: 'state-unreadable' });
   }
-  // A failed capture of a provider the Hub no longer has, stored before it was removed, is never
+  // A failed capture of a capture source the Hub no longer has, stored before it was removed, is never
   // captured again, so it does not hold the plan back.
   const failed = [...observed.observations.values()]
-    .filter((outcome) => outcome.status === 'failed' && providerIds.includes(outcome.provider))
+    .filter((outcome) => outcome.status === 'failed' && captureSourceIds.includes(outcome.provider))
     .map((outcome) => outcome.provider);
   if (failed.length > 0) {
     return refused({ kind: 'capture-failed', providers: failed });
@@ -302,7 +302,7 @@ function lostLeftOut(leftOut: number): Change[] {
 }
 
 // What planning from nothing observes: a planner plans each declared thing as not there when its
-// provider has no capture.
+// capture source has no capture.
 const nothingObserved: Observations = new Map<string, CaptureOutcome>();
 
 // The changes that plan again each of `lost` that `changes` does not already plan. A planner plans

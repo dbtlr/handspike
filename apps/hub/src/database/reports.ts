@@ -56,8 +56,8 @@ function clockProblem(report: Report, now: string): string | undefined {
   return undefined;
 }
 
-/** The provider an entry's payload is the result of, which Node state is keyed by. */
-function providerOf(entry: ReportEntry): string {
+/** The capture source an entry's payload is the result of, which Node state is keyed by. */
+function sourceOf(entry: ReportEntry): string {
   return observedPayloadSchema.parse(entry.payload).provider;
 }
 
@@ -128,9 +128,18 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
   >('SELECT thing, outcome, heard_at FROM node_drift_thing WHERE node = ?');
   const clearDriftThings = database.query('DELETE FROM node_drift_thing WHERE node = ?');
   const writeDrift = database.query(
-    `INSERT INTO node_drift (node, heard_at, checked_at, omitted) VALUES (?, ?, ?, ?)
+    `INSERT INTO node_drift (node, heard_at, checked_at, omitted, retired_omitted) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (node) DO UPDATE SET
-       heard_at = excluded.heard_at, checked_at = excluded.checked_at, omitted = excluded.omitted`,
+       heard_at = excluded.heard_at, checked_at = excluded.checked_at, omitted = excluded.omitted,
+       retired_omitted = excluded.retired_omitted`,
+  );
+  const heldRetiredThings = database.query<{ thing: string; heard_at: string }, [string]>(
+    'SELECT thing, heard_at FROM node_retired_thing WHERE node = ?',
+  );
+  const clearRetiredThings = database.query('DELETE FROM node_retired_thing WHERE node = ?');
+  const insertRetiredThing = database.query(
+    `INSERT INTO node_retired_thing (node, thing, formula, formula_version, since, heard_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
   );
   const insertDriftThing = database.query(
     `INSERT INTO node_drift_thing (node, thing, formula, formula_version, outcome, detail, since, heard_at, reason)
@@ -139,11 +148,32 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
 
   // Replaces the Node's drift with the report's snapshot. A thing keeps the time the Hub first
   // heard it while it is in the snapshot before with the same outcome; any other thing, one that
-  // changed outcome or was absent or omitted before, is heard now.
+  // changed outcome or was absent or omitted before, is heard now. The things whose formula was
+  // retired are replaced the same way, each keeping the time it was first heard as retired.
   function keepDrift(node: NodeIdentity, snapshot: DriftSnapshot, at: string): void {
     const before = new Map(heldDriftThings.all(node).map((row) => [row.thing, row] as const));
+    const retiredBefore = new Map(
+      heldRetiredThings.all(node).map((row) => [row.thing, row.heard_at] as const),
+    );
     clearDriftThings.run(node);
-    writeDrift.run(node, at, snapshot.checkedAt, snapshot.omitted);
+    clearRetiredThings.run(node);
+    writeDrift.run(
+      node,
+      at,
+      snapshot.checkedAt,
+      snapshot.omitted,
+      snapshot.retired?.omitted ?? null,
+    );
+    for (const each of snapshot.retired?.things ?? []) {
+      insertRetiredThing.run(
+        node,
+        each.thing,
+        each.formula,
+        each.formulaVersion,
+        each.since,
+        retiredBefore.get(each.thing) ?? at,
+      );
+    }
     for (const each of snapshot.things) {
       const previous = before.get(each.thing);
       insertDriftThing.run(
@@ -256,7 +286,7 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
         entry.digest,
       );
       if (entry.kind === 'observed') {
-        state[providerOf(entry)] = entry.payload;
+        state[sourceOf(entry)] = entry.payload;
       } else {
         fold.fold(entry);
       }

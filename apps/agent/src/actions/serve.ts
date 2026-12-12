@@ -8,7 +8,7 @@ import { nodeFactsSchema } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { recheck } from '@handspike/engine/formula/drift.js';
-import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { parseListen } from '@handspike/service/listen.js';
 import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
@@ -239,6 +239,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
                 executor: localExecutor(host, stop),
                 formulas: builtInFormulas,
                 recheck,
+                retired: retiredFormulas,
                 store,
               },
               stop,

@@ -19,7 +19,7 @@ test('the home folder followed by / is written as ~/ in every string, inside lis
 });
 
 test('putting a value in the form twice gives the form once, even when a path repeats the home', () => {
-  // Capture puts a provider's data in the form before redacting it, and again for every provider.
+  // Capture puts a source's data in the form before redacting it, and again for every source.
   expect(homeRelative('/root/root/x', '/root')).toBe('~/root/x');
   expect(homeRelative(homeRelative('/root/root/x', '/root'), '/root')).toBe('~/root/x');
   const list = homeRelative('a:/root/b:/root/root/c', '/root');

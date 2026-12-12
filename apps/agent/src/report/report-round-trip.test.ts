@@ -29,24 +29,32 @@ const version = '0.5.2';
 const node = nodeIdentitySchema.parse('node-a');
 const intervalSeconds = 900;
 
-// What capture finds at each step: git changes at steps 1 and 3, brew appears at step 2.
+// What capture finds at each step, with no tool's capture source: the files the Fleet
+// configuration declares, and `jobs`, standing in for any other source a lane supplies. The files
+// fail to capture at step 1 and recover at step 2, then change at step 3; `jobs` appears at step 2.
+const declared = (content: string): CaptureOutcome => ({
+  data: { files: [{ content, exists: true, path: '~/.zshrc' }] },
+  provider: 'files',
+  status: 'captured',
+  summary: '1 of 1 owned files present',
+});
+const filesFailed: CaptureOutcome = {
+  provider: 'files',
+  status: 'failed',
+  summary: 'The capture was stopped before files finished: the time bound passed',
+};
+const noJobs: CaptureOutcome = { provider: 'jobs', status: 'absent', summary: 'no jobs' };
+const jobs: CaptureOutcome = {
+  data: { results: [] },
+  provider: 'jobs',
+  status: 'captured',
+  summary: 'no results yet',
+};
 const steps: readonly (readonly CaptureOutcome[])[] = [
-  [
-    { data: { version: '2.40.0' }, provider: 'git', status: 'captured', summary: 'git 2.40.0' },
-    { provider: 'brew', status: 'absent', summary: 'brew is not installed' },
-  ],
-  [
-    { data: { version: '2.41.0' }, provider: 'git', status: 'captured', summary: 'git 2.41.0' },
-    { provider: 'brew', status: 'absent', summary: 'brew is not installed' },
-  ],
-  [
-    { data: { version: '2.41.0' }, provider: 'git', status: 'captured', summary: 'git 2.41.0' },
-    { data: { formulae: [] }, provider: 'brew', status: 'captured', summary: 'brew 4.4.0' },
-  ],
-  [
-    { data: { version: '2.42.0' }, provider: 'git', status: 'captured', summary: 'git 2.42.0' },
-    { data: { formulae: [] }, provider: 'brew', status: 'captured', summary: 'brew 4.4.0' },
-  ],
+  [declared('export A=1\n'), noJobs],
+  [filesFailed, noJobs],
+  [declared('export A=1\n'), jobs],
+  [declared('export A=2\n'), jobs],
 ];
 
 let scratch = '';
@@ -244,9 +252,18 @@ test('an Agent that lost the Hub while its Node changed leaves the Hub as one th
     await checkInAt(two, 3);
 
     expect(history(interrupted)).toEqual(history(steady));
-    expect(history(steady)).toHaveLength(5);
+    // Each source logs only its own changes: the files' failure and recovery, in order, and the
+    // change after it; the jobs once absent and once captured.
+    expect(history(steady).map(({ payload }) => payload)).toEqual([
+      steps[0]?.[0],
+      steps[0]?.[1],
+      steps[1]?.[0],
+      steps[2]?.[0],
+      steps[2]?.[1],
+      steps[3]?.[0],
+    ]);
     expect(stateOf(interrupted)).toEqual(stateOf(steady));
-    expect(stateOf(steady)).toEqual({ brew: steps[3]?.[1], git: steps[3]?.[0] });
+    expect(stateOf(steady)).toEqual({ files: steps[3]?.[0], jobs: steps[3]?.[1] });
     expect(gapLog(interrupted.database).list(node)).toEqual([]);
   } finally {
     one.stop();
@@ -301,25 +318,24 @@ test('an Agent restored from a snapshot starts a new log, and the Hub records th
     });
     // Nothing the Hub held was changed, and its Node state is the new log's capture.
     expect(history(hub).slice(0, heldBeforeRestore)).toHaveLength(heldBeforeRestore);
-    expect(stateOf(hub)).toEqual({ brew: steps[2]?.[1], git: steps[2]?.[0] });
+    expect(stateOf(hub)).toEqual({ files: steps[2]?.[0], jobs: steps[2]?.[1] });
   } finally {
     await hub.stop();
     hub.database.close();
   }
 });
 
-// A workspaces-like result of about 300 KiB at each step: sixteen of them pass 4 MiB.
-const workspaces = (step: number): readonly CaptureOutcome[] => [
+// A files result of about 300 KiB at each step: sixteen of them pass 4 MiB.
+const largeFiles = (step: number): readonly CaptureOutcome[] => [
   {
     data: {
-      repos: Array.from({ length: 3000 }, (_unused, index) => ({
-        branch: 'main',
-        dirty: false,
-        head: 'a'.repeat(40),
-        path: `/home/user/workspaces/repo-${index}-${step}`,
+      files: Array.from({ length: 3000 }, (_unused, index) => ({
+        exists: true,
+        path: `~/.config/tool-${index}/step-${step}.conf`,
+        sha256: 'a'.repeat(64),
       })),
     },
-    provider: 'workspaces',
+    provider: 'files',
     status: 'captured',
     summary: `step ${step}`,
   },
@@ -332,7 +348,7 @@ test('a backlog larger than one report body reaches the Hub in reports that fit 
   const clock = stillClock;
   const hub = liveHub('hub', clock);
   await hub.stop();
-  const agent = startAgent(hub, state('agent'), clock, 0, workspaces);
+  const agent = startAgent(hub, state('agent'), clock, 0, largeFiles);
   try {
     await agent.loop.idle();
     for (let step = 1; step < 16; step += 1) {

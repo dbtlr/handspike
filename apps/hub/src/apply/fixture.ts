@@ -8,7 +8,7 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import { entryDigest, reportSchema } from '@handspike/api/report.js';
 import type { Report, ReportEntry } from '@handspike/api/report.js';
-import { providerIds } from '@handspike/engine/providers/index.js';
+import { captureSourceIds } from '@handspike/engine/capture/sources/index.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 
 import { reportRecorder } from '../database/reports.js';
@@ -40,7 +40,7 @@ export const nodeACheckout = (owned: Readonly<Record<string, string>> = {}): str
   });
 
 export type NodeReport = {
-  /** The providers' outcomes this report observes; a provider not named is `absent` the first time. */
+  /** The capture sources' outcomes this report observes; a source not named is `absent` the first time. */
   readonly observed?: Readonly<Record<string, JsonValue>>;
   readonly formulas?: readonly { name: string; version: number }[];
   readonly home?: string | null;
@@ -54,8 +54,8 @@ export type NodeReport = {
 
 /**
  * Reports for one Node into `database`, in one log: each call carries one more entry for every
- * provider it names, chained from the entries before. The first call also observes every other
- * provider as absent, so the state holds a result for each.
+ * capture source it names, chained from the entries before. The first call also observes every
+ * other source as absent, so the state holds a result for each.
  */
 export function nodeReporter(
   database: Database,
@@ -72,7 +72,7 @@ export function nodeReporter(
     report(shape: NodeReport = {}) {
       const observed: Record<string, JsonValue> = {};
       if (entries.length === 0) {
-        for (const id of providerIds) {
+        for (const id of captureSourceIds) {
           observed[id] = { provider: id, status: 'absent', summary: `${id} is absent` };
         }
       }

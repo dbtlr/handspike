@@ -29,7 +29,7 @@ export function describePlanRefusal(refusal: PlanRefusal, node: string): string 
       return `${node} reports ${platform}, declares ${refusal.declared}: the Hub makes no plan for a Node that is not the machine its configuration describes.`;
     }
     case 'state-incomplete': {
-      return `${node}'s current log has not yet reported ${refusal.missing.join(', ')}, so the Hub makes no plan for it until its Agent has reported every provider.`;
+      return `${node}'s current log has not yet reported ${refusal.missing.join(', ')}, so the Hub makes no plan for it until its Agent has reported every capture source.`;
     }
     case 'capture-failed': {
       return `${node}'s latest capture of ${refusal.providers.join(', ')} failed, so the Hub makes no plan for it: what they cover would read as missing. The Hub plans again once a capture of them succeeds.`;

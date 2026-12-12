@@ -797,7 +797,7 @@ test('a paired serve ends at its start the runs its log held, after the capture 
 // a check-in interval when `interval`.
 function recorded(
   report: Report,
-  scope?: { files: string[]; workspaceRoot: string },
+  scope?: { files: string[]; workspaceRoot?: string },
   interval?: number,
 ): Response {
   const last = report.entries.at(-1);
@@ -816,24 +816,28 @@ test('a paired serve names its Node in its report, keeps the scope the Hub names
   mkdirSync(home, { recursive: true });
   writeFileSync(join(home, '.zshrc'), 'export A=1\n');
   hub.answer = (report) => recorded(report, { files: ['~/.zshrc'], workspaceRoot: '~/workspaces' });
+  // The files the reports so far have observed, as JSON.
+  const observedFiles = (): string =>
+    JSON.stringify(
+      hub.received
+        .flatMap(({ report }) => report.entries)
+        .map((entry) => entry.payload)
+        .filter((payload) => JSON.stringify(payload).includes('"provider":"files"')),
+    );
   const { mock, running } = await startServe();
-  // The first check-in learns the scope, a second follows at once, and the third is the next
-  // interval's, so it never comes within this test.
-  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  // The first check-in learns the scope, and a second, with a capture within it, follows at once.
+  // Its entries may come in a report after the second, since the first report after a start
+  // carries none (ADR-0043), so the test waits for the scoped capture itself.
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
   expect(hub.received[0]?.report.node).toEqual({ home, platform: process.platform });
   await expect.poll(() => existsSync(agentStatePaths(state).captureScope)).toBe(true);
-  const observed = hub.received
-    .flatMap(({ report }) => report.entries)
-    .map((entry) => entry.payload)
-    .filter((payload) => JSON.stringify(payload).includes('"provider":"files"'));
-  expect(JSON.stringify(observed)).toContain('~/.zshrc');
+  await expect.poll(observedFiles, { timeout: 30_000 }).toContain('~/.zshrc');
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
   expect(JSON.parse(readFileSync(agentStatePaths(state).captureScope, 'utf8'))).toEqual({
     files: ['~/.zshrc'],
-    workspaceRoot: '~/workspaces',
   });
-});
+}, 60_000);
 
 test('a Node whose home folder is the root folder reports it', async () => {
   pairWithFakeHub();

@@ -298,7 +298,7 @@ export default defineConfig({
         // capture code does not import them. The Fleet configuration repository, a folder on the
         // machine handspike runs on, is read through `fleet/disk.ts`. The override for test files
         // below replaces this one, so a test makes its fixtures with `node:fs`.
-        files: ['packages/engine/src/capture/**', 'packages/engine/src/providers/**'],
+        files: ['packages/engine/src/capture/**'],
         rules: {
           'no-restricted-imports': [
             'error',

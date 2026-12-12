@@ -149,11 +149,11 @@ test('a redirect is no answer, and the report goes nowhere else', async () => {
 });
 
 test('a recorded answer gives the capture scope it names, ignoring a key of it that is not known', async () => {
-  const scope = { files: ['~/.zshrc'], workspaceRoot: '~/work' };
+  const scope = { files: ['~/.zshrc'] };
   expect(
     await send(
       answering(200, {
-        captureScope: { ...scope, later: 1 },
+        captureScope: { ...scope, later: 1, workspaceRoot: '~/workspaces' },
         last: held,
         log,
         outcome: 'recorded',

@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { observationsFromState, providerOutcomes } from './observations.js';
+import { observationsFromState, sourceOutcomes } from './observations.js';
 
 const captured = (provider: string) => ({
   data: { value: provider },
@@ -32,7 +32,7 @@ test('a key that is not the provider it holds is unreadable', () => {
   expect(result.kind).toBe('unreadable');
 });
 
-test('a key that is not a provider id is unreadable', () => {
+test('a key that is not a capture source id is unreadable', () => {
   const result = observationsFromState({ Brew: captured('Brew') }, []);
   expect(result.kind).toBe('unreadable');
 });
@@ -97,7 +97,7 @@ test('an empty state, as a new log leaves it, is incomplete for every engine pro
 
 test("each provider's latest capture reads as ok, failed, missing, or unreadable, in the order given", () => {
   expect(
-    providerOutcomes(
+    sourceOutcomes(
       {
         apps: { provider: 'apps', status: 'skipped', summary: 'not macOS' },
         brew: captured('brew'),

@@ -4,11 +4,11 @@ import type { Composed } from '../layers/compose.js';
 import { filesPlanner } from './files.js';
 import type { Change, Observations, Planner } from './types.js';
 
-/** One planner per provider, in the order providers capture. */
+/** One planner per capture source, in the order capture runs them. */
 export const planners: readonly Planner[] = [filesPlanner];
 
 /**
- * Plans the changes of every planner, or of the providers in `only` when it names any. `home` is the home folder of
+ * Plans the changes of every planner, or of the capture sources in `only` when it names any. `home` is the home folder of
  * the Node being planned for, or `undefined` when it is not known, as for a stored capture of
  * another Node: the planners then compare declarations as written, not in the `~/` form.
  */

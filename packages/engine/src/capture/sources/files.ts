@@ -1,20 +1,20 @@
-import { sha256 } from '../capture/files.js';
-import type { CapturedOwnedFile } from '../capture/files.js';
-import { redactText } from '../capture/redact.js';
-import type { Provider } from '../capture/types.js';
-import { resolvePath } from '../executor/executor.js';
-import type { Executor } from '../executor/executor.js';
-import { declaredPath } from '../executor/path.js';
+import { resolvePath } from '../../executor/executor.js';
+import type { Executor } from '../../executor/executor.js';
+import { declaredPath } from '../../executor/path.js';
+import { sha256 } from '../files.js';
+import type { CapturedOwnedFile } from '../files.js';
+import { redactText } from '../redact.js';
+import type { CaptureSource } from '../types.js';
 
 /**
- * The most bytes of one file the provider holds; a longer file is recorded with its size only, and
+ * The most bytes of one file the source holds; a longer file is recorded with its size only, and
  * the files planner refuses to write one (ADR-0024).
  */
 export const maxFileBytes = 256 * 1024;
 
 /**
- * The most bytes of content, as JSON writes each file's redacted text, the provider holds across all
- * the files it reads; a file past it is recorded with its size only. The provider's whole result is
+ * The most bytes of content, as JSON writes each file's redacted text, the source holds across all
+ * the files it reads; a file past it is recorded with its size only. The source's whole result is
  * one log entry, which the Agent logs only up to `maxEntryBytes` of `@handspike/api/report.js`,
  * 1 MiB (ADR-0043), so this leaves half of that to the records of the paths. The bound counts
  * content only: a capture scope at the schema's limits, 1024 paths of 1024 characters, holds
@@ -76,7 +76,7 @@ async function captureOwned(
 }
 
 /** Reads the config files the layers own. Which ones comes from the controller (`ctx.files`). */
-export const files: Provider = {
+export const files: CaptureSource = {
   id: 'files',
   description: 'Config files the layers own under files/, such as tmux.conf and starship.toml.',
   appliesTo: () => true,

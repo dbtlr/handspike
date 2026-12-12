@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vite-plus/test';
+import { z } from 'zod';
 
 import {
   captureScopeSchema,
@@ -6,6 +7,7 @@ import {
   maxCaptureScopeFiles,
   maxEntriesPerReport,
   maxPathLength,
+  namedCaptureScope,
   reportAnswerSchema,
   reportSchema,
   verifyChain,
@@ -234,11 +236,11 @@ describe('reportAnswerSchema', () => {
 });
 
 const parse = (value: unknown) => captureScopeSchema.safeParse(value).success;
-const scoped = (file: string) => parse({ files: [file], workspaceRoot: '~/w' });
+const scoped = (file: string) => parse({ files: [file] });
 
 describe('the Node facts and the capture scope', () => {
   const node = { home: '/home/user', platform: 'linux' };
-  const scope = { files: ['~/.zshrc', '~/.gitconfig'], workspaceRoot: '~/work' };
+  const scope = { files: ['~/.zshrc', '~/.gitconfig'] };
 
   test('a report reads with and without the Node facts', () => {
     expect(reportSchema.parse(report({ node })).node).toEqual(node);
@@ -277,18 +279,15 @@ describe('the Node facts and the capture scope', () => {
     expect(
       parse({
         files: Array.from({ length: maxCaptureScopeFiles }, (_, n) => `~/f${n}`),
-        workspaceRoot: '~/w',
       }),
     ).toBe(true);
     expect(
       parse({
         files: Array.from({ length: maxCaptureScopeFiles + 1 }, (_, n) => `~/f${n}`),
-        workspaceRoot: '~/w',
       }),
     ).toBe(false);
-    expect(parse({ files: ['x'.repeat(maxPathLength + 1)], workspaceRoot: '~/w' })).toBe(false);
-    expect(parse({ files: [], workspaceRoot: 'x'.repeat(maxPathLength + 1) })).toBe(false);
-    expect(parse({ files: [''], workspaceRoot: '~/w' })).toBe(false);
+    expect(parse({ files: ['x'.repeat(maxPathLength + 1)] })).toBe(false);
+    expect(parse({ files: [''] })).toBe(false);
   });
 
   test('a capture scope refuses a file path the executor path rule refuses', () => {
@@ -303,8 +302,26 @@ describe('the Node facts and the capture scope', () => {
   });
 
   test('a capture scope names each file once', () => {
-    expect(
-      captureScopeSchema.safeParse({ files: ['~/a', '~/a'], workspaceRoot: '~/w' }).success,
-    ).toBe(false);
+    expect(captureScopeSchema.safeParse({ files: ['~/a', '~/a'] }).success).toBe(false);
+  });
+
+  test('an Agent ignores the workspace root an answer still names', () => {
+    const parsed = reportAnswerSchema.parse({
+      captureScope: { ...scope, workspaceRoot: '~/work' },
+      log,
+      outcome: 'recorded',
+    });
+    expect(parsed).toEqual({ captureScope: scope, log, outcome: 'recorded' });
+  });
+
+  test('the capture scope a Hub names reads at an Agent that still requires a workspace root', () => {
+    // The capture scope of an Agent from before the workspace root was retired (ADR-0040).
+    const earlier = z.object({
+      files: z.array(z.string()),
+      workspaceRoot: z.string().min(1).max(maxPathLength),
+    });
+    const named = namedCaptureScope(scope);
+    expect(earlier.safeParse(named).success).toBe(true);
+    expect(captureScopeSchema.parse(named)).toEqual(scope);
   });
 });

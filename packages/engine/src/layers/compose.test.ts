@@ -84,14 +84,11 @@ test('compose refuses a layer document or folder that handspike no longer reads,
   }
 });
 
-test('compose reads the workspaces document, whose root capture still scans', async () => {
-  const dir = repo({ 'layers/base/workspaces.yaml': 'root: ~/src\n' });
-  expect((await compose(dir, host)).data.workspaces).toEqual({ root: '~/src' });
-});
-
-test('compose refuses a workspaces document with more than its root, or a root with a .. part', async () => {
-  for (const text of ['root: ~/src\nrepos:\n  - name: app\n', 'root: ~/code/../src\n']) {
+test('compose refuses a workspaces document, saying to remove it, since nothing reads a workspace root', async () => {
+  for (const text of ['root: ~/src\n', '{}\n']) {
     const dir = repo({ 'layers/base/workspaces.yaml': text });
-    await expect(compose(dir, host), text).rejects.toThrow('layers/*/workspaces.yaml is invalid');
+    const refused = compose(dir, host);
+    await expect(refused, text).rejects.toThrow('layers/base/workspaces.yaml');
+    await expect(refused, text).rejects.toThrow(/remove it/);
   }
 });

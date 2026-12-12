@@ -58,6 +58,7 @@ test('the database, its log files, its folder, and its backups are readable by t
     'node_update',
     'update_attempt',
     'node_target',
+    'node_retired_thing',
     'node_drift_thing',
     'node_drift',
     'hub_run_operation',

@@ -5,10 +5,10 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
+import { maxFileBytes, maxTotalBytes } from '../capture/sources/files.js';
 import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
 import { compose } from '../layers/compose.js';
-import { maxFileBytes, maxTotalBytes } from '../providers/files.js';
 import { plan } from './index.js';
 
 const host: Host = {

@@ -829,7 +829,7 @@ test('stopping the loop rejects every wait, and a wait asked for after it', asyn
 });
 
 // The scope a test's Hub names.
-const named: CaptureScope = { files: ['~/.zshrc'], workspaceRoot: '~/work' };
+const named: CaptureScope = { files: ['~/.zshrc'] };
 
 test('an answer naming a scope the Agent does not hold has the Agent capture and report again at once', async () => {
   const adopted: CaptureScope[] = [];

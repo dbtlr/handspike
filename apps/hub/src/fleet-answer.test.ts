@@ -28,21 +28,31 @@ const nodeAWithInterval = (value: string) => ({
 
 const defaultScope = { files: [], workspaceRoot: '~/workspaces' };
 
-test('names the workspace root and the files the layers own, in one fixed order', async () => {
+test('names the files the layers own, in one fixed order, with the fixed workspace root older Agents require', async () => {
   const dir = checkout({
     ...nodeA,
     'layers/base/files/.gitconfig': '[user]\n',
     'layers/base/files/.zshrc': 'export A=1\n',
-    'layers/base/workspaces.yaml': 'root: ~/work\n',
     'layers/host-node-a/files/.config/tmux/tmux.conf': 'set -g mouse on\n',
   });
   expect((await nodeFleetAnswer('node-a', dir)).captureScope).toEqual({
     files: ['~/.config/tmux/tmux.conf', '~/.gitconfig', '~/.zshrc'],
-    workspaceRoot: '~/work',
+    workspaceRoot: '~/workspaces',
   });
 });
 
-test('a configuration that declares neither names the default root and no files', async () => {
+test('a configuration that still declares a workspace root has neither, and the reason says to remove it', async () => {
+  const answer = await nodeFleetAnswer(
+    'node-a',
+    checkout({ ...nodeAWithInterval('600'), 'layers/base/workspaces.yaml': 'root: ~/work\n' }),
+  );
+  expect(answer).not.toHaveProperty('captureScope');
+  expect(answer).not.toHaveProperty('checkInInterval');
+  expect(answer.reasons.configuration).toContain('layers/base/workspaces.yaml');
+  expect(answer.reasons.configuration).toContain('remove it');
+});
+
+test('a configuration that declares no files names no files', async () => {
   expect(await nodeFleetAnswer('node-a', checkout(nodeA))).toEqual({
     captureScope: defaultScope,
     checkInInterval: null,
@@ -105,11 +115,11 @@ test('a Node the checkout does not declare has neither, and the reason names it'
 test('a configuration that does not read has neither, and the reason names the file', async () => {
   const answer = await nodeFleetAnswer(
     'node-a',
-    checkout({ ...nodeAWithInterval('600'), 'layers/base/workspaces.yaml': 'root: [unclosed\n' }),
+    checkout({ ...nodeAWithInterval('600'), 'layers/base/files/.x.json.yaml': 'a: [unclosed\n' }),
   );
   expect(answer).not.toHaveProperty('captureScope');
   expect(answer).not.toHaveProperty('checkInInterval');
-  expect(answer.reasons.configuration).toContain('workspaces.yaml');
+  expect(answer.reasons.configuration).toContain('.x.json.yaml');
 });
 
 test('a folder with no fleet at all has neither and does not throw', async () => {
@@ -149,8 +159,8 @@ test('the source says why a Node has no scope once for each reason, and not agai
   });
   expect(warnings).toHaveLength(2);
   // A Node that loses its scope is said again, and then not again while the reason holds.
-  mkdirSync(join(dir, 'layers/base'), { recursive: true });
-  writeFileSync(join(dir, 'layers/base/workspaces.yaml'), 'root: [unclosed\n');
+  mkdirSync(join(dir, 'layers/base/files'), { recursive: true });
+  writeFileSync(join(dir, 'layers/base/files/.x.json.yaml'), 'a: [unclosed\n');
   expect(await source(nodeIdentitySchema.parse('node-a'))).toEqual({});
   expect(await source(nodeIdentitySchema.parse('node-a'))).toEqual({});
   expect(warnings).toHaveLength(3);

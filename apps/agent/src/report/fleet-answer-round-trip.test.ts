@@ -188,23 +188,20 @@ test('the Hub names the declared scope, the Agent captures with it at once, and 
   // The first check-in learns the scope, and the Agent checks in again without waiting.
   expect(running.captures()).toBe(2);
   expect(filesHeld(running.database)).toEqual(['~/.zshrc']);
-  expect(readCaptureScope(running.statePath).scope).toEqual({
-    files: ['~/.zshrc'],
-    workspaceRoot: '~/workspaces',
-  });
+  // The Agent keeps the files alone, not the fixed workspace root the Hub names for older Agents.
+  expect(readCaptureScope(running.statePath).scope).toEqual({ files: ['~/.zshrc'] });
   expect(lastReports(running.database).get(node)).toMatchObject({ home, platform });
 });
 
 test('a changed checkout reaches the Agent, which checks in again at once', async () => {
   running = await start();
   write(checkout, 'layers/base/files/.gitconfig', '[user]\n');
-  write(checkout, 'layers/base/workspaces.yaml', 'root: ~/work\n');
   const before = running.captures();
   await running.checkIn();
   // The check-in learns the new scope from its report, then captures once more.
   expect(running.captures()).toBe(before + 2);
   expect(filesHeld(running.database)).toEqual(['~/.gitconfig', '~/.zshrc']);
-  expect(readCaptureScope(running.statePath).scope?.workspaceRoot).toBe('~/work');
+  expect(readCaptureScope(running.statePath).scope?.files).toEqual(['~/.gitconfig', '~/.zshrc']);
 });
 
 test('a Hub with no checkout names no scope, and the Agent captures as before', async () => {
@@ -254,10 +251,10 @@ test('an interval out of bounds leaves the Agent at the one it runs at, and stil
   await running.checkIn();
   expect(running.waits()).toEqual([120_000]);
   write(checkout, 'fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\ncheckInInterval: 5\n');
-  write(checkout, 'layers/base/workspaces.yaml', 'root: ~/work\n');
+  write(checkout, 'layers/base/files/.gitconfig', '[user]\n');
   await running.checkIn();
   expect(lastReports(running.database).get(node)?.intervalSeconds).toBe(120);
   expect(running.waits()).toEqual([120_000]);
   expect(readCheckInInterval(running.intervalPath)).toEqual({ seconds: 120 });
-  expect(readCaptureScope(running.statePath).scope?.workspaceRoot).toBe('~/work');
+  expect(readCaptureScope(running.statePath).scope?.files).toEqual(['~/.gitconfig', '~/.zshrc']);
 });

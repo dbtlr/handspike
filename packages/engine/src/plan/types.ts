@@ -30,17 +30,17 @@ export type Change = {
    */
   satisfied?: readonly string[];
   /**
-   * For each id its `op` requires that another planner plans, that planner's provider id. A run
+   * For each id its `op` requires that another planner plans, that planner's capture source id. A run
    * that leaves that planner out drops the requirement (`planRun`); one on an operation this
    * change's own planner plans needs no entry.
    */
   plannedBy?: Readonly<Record<string, string>>;
 };
 
-/** Observations by provider id. A provider with no entry was not captured. */
+/** Observations by capture source id. A source with no entry was not captured. */
 export type Observations = ReadonlyMap<string, CaptureOutcome>;
 
-/** The captured data of one provider, or undefined when it was absent, skipped, failed, or not captured. */
+/** The captured data of one capture source, or undefined when it was absent, skipped, failed, or not captured. */
 // The caller names the shape it expects; the captured data is not validated here.
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
 export function observed<T>(observations: Observations, provider: string): T | undefined {
@@ -49,7 +49,7 @@ export function observed<T>(observations: Observations, provider: string): T | u
 }
 
 /**
- * Turns composed layers plus observations into the changes for one provider. Runs on the
+ * Turns composed layers plus observations into the changes for one capture source. Runs on the
  * controller. A change it makes names, in `plannedBy`, the planner of each thing it requires of
  * another planner.
  */

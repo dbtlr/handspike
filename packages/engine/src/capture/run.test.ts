@@ -8,7 +8,7 @@ import { expect, test } from 'vite-plus/test';
 
 import type { Host } from '../fleet/schema.js';
 import { capture, captureContext } from './run.js';
-import type { Provider } from './types.js';
+import type { CaptureSource } from './types.js';
 
 const node: Host = {
   access: 'admin',
@@ -43,7 +43,7 @@ function hangingTool(bin: string): void {
   chmodSync(path, 0o755);
 }
 
-const provider = (id: string, read: Provider['capture'], applies = true): Provider => ({
+const provider = (id: string, read: CaptureSource['capture'], applies = true): CaptureSource => ({
   id,
   description: id,
   appliesTo: () => applies,
@@ -54,7 +54,7 @@ test('a capture whose signal aborts fails the provider it stopped and every one 
   const home = makeScratchDirectory('capture');
   hangingTool(join(home, 'bin'));
   let reached = false;
-  const providers = [
+  const sources = [
     provider('before', async () => ({ status: 'absent', summary: 'not here' })),
     provider('hangs', async (ctx) => {
       await ctx.run('tool', ['read']);
@@ -69,7 +69,7 @@ test('a capture whose signal aborts fails the provider it stopped and every one 
   const stop = new AbortController();
   setTimeout(() => stop.abort(new Error('The capture passed its bound of 0.3 s.')), 300);
   const ctx = captureContext(realHost(home, join(home, 'bin')), node, stop.signal);
-  expect(await capture(providers, ctx)).toEqual([
+  expect(await capture(sources, ctx)).toEqual([
     { provider: 'before', status: 'absent', summary: 'not here' },
     {
       provider: 'hangs',
@@ -92,7 +92,7 @@ test('a capture whose signal aborts fails the provider it stopped and every one 
 test('a provider that throws once the signal aborts is failed as stopped, not with its own error', async () => {
   const home = makeScratchDirectory('capture');
   const stop = new AbortController();
-  const providers = [
+  const sources = [
     provider('parses', async () => {
       // As a provider that parses the empty output of a program the abort ended.
       stop.abort(new Error('The capture passed its bound of 300 s.'));
@@ -100,7 +100,7 @@ test('a provider that throws once the signal aborts is failed as stopped, not wi
     }),
   ];
   const ctx = captureContext(realHost(home, join(home, 'bin')), node, stop.signal);
-  expect(await capture(providers, ctx)).toEqual([
+  expect(await capture(sources, ctx)).toEqual([
     {
       provider: 'parses',
       status: 'failed',

@@ -2,13 +2,13 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { canonicalJson } from '@handspike/api/json.js';
-import { maxEntryBytes, providerIdPattern } from '@handspike/api/report.js';
+import { maxEntryBytes, captureSourceIdPattern } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
+import { files, maxFileBytes, maxTotalBytes } from '@handspike/engine/capture/sources/files.js';
+import { captureSourceIds } from '@handspike/engine/capture/sources/index.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
-import { files, maxFileBytes, maxTotalBytes } from '@handspike/engine/providers/files.js';
-import { providerIds } from '@handspike/engine/providers/index.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { Host } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -31,24 +31,25 @@ afterEach(() => {
   log.close();
 });
 
+// One outcome of each status, from capture sources a primitive or a lane could supply.
 const outcomes: CaptureOutcome[] = [
   {
-    data: { name: 'node-a', tools: ['git', 'mise'] },
-    provider: 'shell',
+    data: { files: [{ exists: true, path: '~/.zshrc', sha256: 'a'.repeat(64) }] },
+    provider: 'files',
     status: 'captured',
-    summary: 'zsh',
+    summary: '1 of 1 owned files present',
   },
-  { provider: 'brew', status: 'absent', summary: 'brew is not installed' },
-  { provider: 'apps', status: 'skipped', summary: 'does not apply to debian' },
-  { provider: 'git', status: 'failed', summary: 'git config failed' },
+  { provider: 'packages', status: 'absent', summary: 'no package manager' },
+  { provider: 'services', status: 'skipped', summary: 'does not apply to debian' },
+  { provider: 'jobs', status: 'failed', summary: 'the job results could not be read' },
 ];
 
-test('every provider the engine captures has an id a report may name', () => {
-  expect(providerIds.length).toBeGreaterThan(0);
-  expect(providerIds.filter((id) => !providerIdPattern.test(id))).toEqual([]);
+test('every capture source the engine has has an id a report may name', () => {
+  expect(captureSourceIds.length).toBeGreaterThan(0);
+  expect(captureSourceIds.filter((id) => !captureSourceIdPattern.test(id))).toEqual([]);
 });
 
-test('a new log records every provider, each as one observed entry holding its whole outcome', () => {
+test('a new log records every capture source, each as one observed entry holding its whole outcome', () => {
   const appended = logChanges({ log, occurredAt: at, outcomes });
   expect(appended.map((entry) => entry.sequence)).toEqual([1, 2, 3, 4]);
   expect(
@@ -61,7 +62,7 @@ test('an unchanged capture appends nothing, whatever order its keys come in', ()
   const reordered: CaptureOutcome[] = outcomes.map((outcome) =>
     outcome.status === 'captured'
       ? {
-          data: { name: 'node-a', tools: ['git', 'mise'] },
+          data: { files: [{ exists: true, path: '~/.zshrc', sha256: 'a'.repeat(64) }] },
           provider: outcome.provider,
           status: outcome.status,
           summary: outcome.summary,
@@ -72,18 +73,18 @@ test('an unchanged capture appends nothing, whatever order its keys come in', ()
   expect(log.lastSequence()).toBe(4);
 });
 
-test('a changed provider appends exactly one entry, with its new outcome', () => {
+test('a changed capture source appends exactly one entry, with its own new outcome', () => {
   logChanges({ log, occurredAt: at, outcomes });
   const changed: CaptureOutcome = {
-    data: { version: '4.4' },
-    provider: 'brew',
+    data: { installed: ['tool'] },
+    provider: 'packages',
     status: 'captured',
-    summary: 'brew 4.4',
+    summary: '1 package',
   };
   const appended = logChanges({
     log,
     occurredAt: later,
-    outcomes: outcomes.map((outcome) => (outcome.provider === 'brew' ? changed : outcome)),
+    outcomes: outcomes.map((outcome) => (outcome.provider === 'packages' ? changed : outcome)),
   });
   expect(appended).toEqual([
     expect.objectContaining({ kind: 'observed', occurredAt: later, payload: changed, sequence: 5 }),
@@ -91,36 +92,48 @@ test('a changed provider appends exactly one entry, with its new outcome', () =>
   expect(log.lastSequence()).toBe(5);
 });
 
+test('a source that fails logs its failure once, and its recovery logs its whole result again', () => {
+  const captured = outcomes[0]!;
+  const failed: CaptureOutcome = { provider: 'files', status: 'failed', summary: 'EACCES' };
+  const third = '2026-12-01T00:30:00.000Z';
+  logChanges({ log, occurredAt: at, outcomes: [captured] });
+  expect(logChanges({ log, occurredAt: later, outcomes: [failed] })).toHaveLength(1);
+  expect(logChanges({ log, occurredAt: later, outcomes: [failed] })).toEqual([]);
+  expect(logChanges({ log, occurredAt: third, outcomes: [captured] })).toHaveLength(1);
+  expect(logChanges({ log, occurredAt: third, outcomes: [captured] })).toEqual([]);
+  expect(log.readSince(0, 10).map(({ payload }) => payload)).toEqual([captured, failed, captured]);
+});
+
 test('a value JSON drops, such as an undefined field, is dropped as JSON drops it', () => {
   const outcome: CaptureOutcome = {
     data: { kept: 1, missing: undefined },
-    provider: 'mise',
+    provider: 'packages',
     status: 'captured',
-    summary: 'mise',
+    summary: 'packages',
   };
   logChanges({ log, occurredAt: at, outcomes: [outcome] });
   expect(log.entryAt(1)?.payload).toEqual({
     data: { kept: 1 },
-    provider: 'mise',
+    provider: 'packages',
     status: 'captured',
-    summary: 'mise',
+    summary: 'packages',
   });
   expect(logChanges({ log, occurredAt: later, outcomes: [outcome] })).toEqual([]);
 });
 
 test('a result too large for one entry is logged once as failed, naming its size and the limit', () => {
-  // The result's canonical JSON is 1,100,080 bytes: the blob and 80 bytes around it.
+  // The result's canonical JSON is 1,100,075 bytes: the blob and 75 bytes around it.
   const big: CaptureOutcome = {
     data: { blob: 'x'.repeat(1_100_000) },
-    provider: 'workspaces',
+    provider: 'files',
     status: 'captured',
     summary: 'big',
   };
   const failed = {
-    provider: 'workspaces',
+    provider: 'files',
     status: 'failed',
     summary:
-      'The result is 1100080 bytes, over the 1048576 bytes one log entry carries, so it is not logged.',
+      'The result is 1100075 bytes, over the 1048576 bytes one log entry carries, so it is not logged.',
   };
   expect(logChanges({ log, occurredAt: at, outcomes: [big] })).toEqual([
     expect.objectContaining({ payload: failed, sequence: 1 }),
@@ -129,10 +142,10 @@ test('a result too large for one entry is logged once as failed, naming its size
   expect(log.lastSequence()).toBe(1);
 });
 
-// An outcome whose canonical JSON is `bytes` long: 80 bytes around its blob, as in the test above.
+// An outcome whose canonical JSON is `bytes` long: 75 bytes around its blob, as in the test above.
 const sized = (bytes: number): CaptureOutcome => ({
-  data: { blob: 'x'.repeat(bytes - 80) },
-  provider: 'workspaces',
+  data: { blob: 'x'.repeat(bytes - 75) },
+  provider: 'files',
   status: 'captured',
   summary: 'big',
 });
@@ -142,7 +155,7 @@ test('a result of exactly maxEntryBytes is logged as itself, and one byte more a
   const [exact] = logChanges({ log, occurredAt: at, outcomes: [sized(maxEntryBytes)] });
   expect(exact?.payload).toEqual(sized(maxEntryBytes));
   const [over] = logChanges({ log, occurredAt: later, outcomes: [sized(maxEntryBytes + 1)] });
-  expect(over?.payload).toMatchObject({ provider: 'workspaces', status: 'failed' });
+  expect(over?.payload).toMatchObject({ provider: 'files', status: 'failed' });
 });
 
 test('the entry bound counts bytes, not characters', () => {
@@ -151,10 +164,10 @@ test('the entry bound counts bytes, not characters', () => {
     log,
     occurredAt: at,
     outcomes: [
-      { data: { s: 'é'.repeat(600_000) }, provider: 'git', status: 'captured', summary: 's' },
+      { data: { s: 'é'.repeat(600_000) }, provider: 'files', status: 'captured', summary: 's' },
     ],
   });
-  expect(entry?.payload).toMatchObject({ provider: 'git', status: 'failed' });
+  expect(entry?.payload).toMatchObject({ provider: 'files', status: 'failed' });
 });
 
 test('the Node is described by its name and its platform, with nothing the layers would add', () => {
@@ -170,7 +183,7 @@ test('the Node is described by its name and its platform, with nothing the layer
   expect(nodeHost('node-b', 'linux').os).toBe('debian');
 });
 
-test('a capture whose signal has stopped logs every provider that applies as failed, naming why', async () => {
+test('a capture whose signal has stopped logs every capture source that applies as failed, naming why', async () => {
   const home = makeScratchDirectory('agent-capture');
   const host = { env: { HOME: home }, home, platform: 'linux' } as Partial<Host> as Host;
   const stop = new AbortController();
@@ -199,9 +212,7 @@ test('capture within a scope reads the files it names, and without one reads non
     });
     return captured.find(({ provider }) => provider === 'files');
   };
-  expect(JSON.stringify(await filesOf({ files: ['~/.zshrc'], workspaceRoot: '~/work' }))).toContain(
-    '.zshrc',
-  );
+  expect(JSON.stringify(await filesOf({ files: ['~/.zshrc'] }))).toContain('.zshrc');
   expect(JSON.stringify(await filesOf())).not.toContain('.zshrc');
 }, 30_000);
 

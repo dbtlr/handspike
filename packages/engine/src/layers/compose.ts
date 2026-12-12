@@ -7,7 +7,6 @@ import { parse } from 'yaml';
 import { isDir } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import type { Host } from '../fleet/schema.js';
-import { document, workspacesSchema } from '../plan/schemas.js';
 
 /**
  * The layers a host composes, in order, later winning. These are hq's layers, which ADR-0005
@@ -47,17 +46,19 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
 }
 
 /**
- * Why handspike refuses a layer path, or null when it reads it. A layer holds only `files/`, and the
- * `workspaces` document, whose root the capture scope still carries until capture is reshaped. The
+ * Why handspike refuses a layer path, or null when it reads it. A layer holds only `files/`. The
  * documents and folders of the tool formulas ADR-0047 removed from the core, such as
  * `packages.yaml` or `shell/`, are refused rather than ignored, so a declaration nothing carries
- * out is never taken as applied.
+ * out is never taken as applied. So is `workspaces.yaml`, whose root no capture reads any more.
  */
 function unreadPath(path: string): string | null {
-  if (path.startsWith('files/') || path === 'workspaces.yaml') {
+  if (path.startsWith('files/')) {
     return null;
   }
-  return 'handspike reads only files/ and workspaces.yaml in a layer (ADR-0047)';
+  if (path === 'workspaces.yaml') {
+    return 'handspike no longer reads a workspace root, so nothing carries out this document: remove it (ADR-0047)';
+  }
+  return 'handspike reads only files/ in a layer (ADR-0047)';
 }
 
 type Json = Record<string, unknown>;
@@ -178,7 +179,5 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
       }
     }
   }
-  // Checked here, as no planner reads it, so a document that still declares repos is refused.
-  document(data, 'workspaces', workspacesSchema);
   return { repo, host, layers, data, files };
 }

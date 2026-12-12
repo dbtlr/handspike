@@ -49,7 +49,7 @@ export type LogEntryInput = {
   /** When the Agent recorded the change. */
   readonly occurredAt: string;
   /**
-   * What kind of change it is: `observed`, one provider's new capture result, or `run` and
+   * What kind of change it is: `observed`, one capture source's new capture result, or `run` and
    * `operation`, a run's statuses (ADR-0044). The log refuses any kind its version does not know.
    */
   readonly kind: EntryKind;
@@ -101,7 +101,7 @@ export type LocalLog = {
   /** The sequence of the last entry, or 0 for a log that holds none. */
   readonly lastSequence: () => number;
   /**
-   * The newest `observed` entry of each provider the log has observed, by the provider its payload
+   * The newest `observed` entry of each capture source the log has observed, by the source its payload
    * names, which capture compares a new result with. It is read from the database once, when the
    * log opens, and kept up to date by `append`, so its cost does not grow with the log.
    */
@@ -544,9 +544,9 @@ function openedLog(
       } catch (error) {
         return fail(error);
       }
-      const provider = observedProvider(appended);
-      if (provider !== undefined) {
-        latest.set(provider, appended);
+      const source = observedSource(appended);
+      if (source !== undefined) {
+        latest.set(source, appended);
       }
       return appended;
     },
@@ -590,9 +590,9 @@ function openedLog(
   };
 }
 
-// The provider an `observed` entry's payload names, as `selectObserved` reads it: a string
+// The capture source an `observed` entry's payload names, as `selectObserved` reads it: a string
 // `provider` field of an object payload. Any other entry names none.
-function observedProvider({ kind, payload }: LogEntry): string | undefined {
+function observedSource({ kind, payload }: LogEntry): string | undefined {
   if (kind !== 'observed' || typeof payload !== 'object' || payload === null) {
     return undefined;
   }
