@@ -18,25 +18,32 @@ import { z } from 'zod';
 
 import Package from '../../package.json' with { type: 'json' };
 import type { DeclarationJson } from '../adoption/declaration.js';
+import { hubAccount } from '../adoption/declaration.js';
 import { openExistingDatabase } from '../database/open.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
 import {
   loginOf,
+  closeRigNode,
   openRigShell,
+  rigAgentService,
   rigBuilds,
-  rigCleanupScript,
   rigGateway,
   rigKinds,
+  rigRootCopy,
   rigMachine,
+  rigServerPattern,
+  rigShellCopy,
   rigTarget,
 } from '../ssh/rig.js';
 import type { RigScriptResult, RigShell } from '../ssh/rig.js';
 
 // The Hub brings a rig machine's Agent and CLI to its version (ADR-0040, ADR-0041), with the test
 // rig (ssh/rig.ts) running and HANDSPIKE_RIG=1. The compiled Hub at the checkout's version makes
-// the machine a Node and places its CLI through the update call; the compiled Hub at the next
-// version, on the same database, brings both programs to it through the update call and a restart
+// the machine a Node, in the arrangement `rigServerPattern` picks (the one account with no
+// pattern on Debian, the server pattern's LaunchDaemon on macOS), and places its CLI through the
+// update call. On the same database, the compiled Hub at the next version brings both programs
+// to that version through the update call and a restart
 // (step 1); then, with the Agent's service stopped so that no update call reaches it, `node update`
 // brings the Node back through the reinstall over SSH (step 2). The tests of a machine run in
 // order, each from where the one before left it, and the file removes what it made when it ends.
@@ -180,12 +187,22 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     await stopping?.exited;
   };
 
+  /**
+   * The test's own connection, opened once adoption placed the executor's copy at the checkout's
+   * version, so that adoption alone installs what the Hub runs on the machine, and kept open, so
+   * that the reinstall over SSH alone brings that copy to the next version. Without the server
+   * pattern the copy is the managed account's own, so the test acts only as that account.
+   */
+  let opening: Promise<RigShell> | undefined;
+  const theShell = async (): Promise<RigShell> => {
+    opening ??= openRigShell({ builds: older, copy: rigShellCopy(rig), folder: scratch, rig });
+    shell = await opening;
+    return shell;
+  };
+
   /** The bytes of a file in the managed account's home on the machine. */
   const onMachine = async (path: string): Promise<Uint8Array | null> => {
-    if (shell === undefined) {
-      throw new Error('The connection to the machine was not opened.');
-    }
-    const login = await shell.executor('login');
+    const login = await (await theShell()).executor('login');
     return login.readFile(resolvePath(login, path));
   };
 
@@ -199,16 +216,12 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       newer.build(target, 'cli'),
     ]);
     mkdirSync(home, { recursive: true });
-    shell = await openRigShell({ builds: older, folder: scratch, rig });
   });
 
   afterAll(async () => {
     try {
       try {
-        if (shell !== undefined) {
-          await shell.run('root', rigCleanupScript(rig));
-          await shell.close();
-        }
+        await closeRigNode(rig, shell, newer, scratch);
       } finally {
         await stopHub();
       }
@@ -231,6 +244,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
         node,
         port: rig.port,
         system: rig.kind,
+        ...(rigServerPattern(rig) ? { pattern: 'server' as const } : {}),
       } satisfies DeclarationJson),
       { mode: 0o600 },
     );
@@ -240,6 +254,9 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       ['node', 'adopt', '--declaration', declaration, '--builds', older.folder()],
     );
     expect(adopted.code, `${adopted.stderr}\n${readFileSync(log, 'utf8')}`).toBe(0);
+    expect(z.object({ state: z.string() }).parse(JSON.parse(adopted.stdout)).state).toBe(
+      'reported',
+    );
     await until(
       'the Hub places the CLI at its version',
       () => fromHub((opened) => updateStore(opened).get(node)),
@@ -248,6 +265,12 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(sha256(await onMachine('~/.local/bin/handspike'))).toBe(
       sha256(await Bun.file(await older.build(target, 'cli')).bytes()),
     );
+    if (!rigServerPattern(rig)) {
+      // The one account: nothing of the Hub's own account or of root's is on the machine.
+      const probe = await theShell();
+      expect((await probe.run('login', `id ${hubAccount}`)).code).not.toBe(0);
+      expect((await probe.run('login', `test -e ${rigRootCopy}`)).code).not.toBe(0);
+    }
   });
 
   test('the Hub at the next version brings the Agent and the CLI to it through the update call', async () => {
@@ -268,14 +291,14 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(sha256(await onMachine('~/.local/bin/handspike-agent'))).toBe(
       sha256(await Bun.file(await newer.build(target, 'agent')).bytes()),
     );
+    expect(sha256(await onMachine('~/.local/bin/handspike'))).toBe(
+      sha256(await Bun.file(await newer.build(target, 'cli')).bytes()),
+    );
   });
 
   test('with the Agent stopped, node update brings it back through the reinstall over SSH', async () => {
-    const stop =
-      rig.kind === 'linux'
-        ? `sudo -u ${rig.user} XDG_RUNTIME_DIR=/run/user/$(id -u ${rig.user}) systemctl --user stop dev.handspike.agent.service`
-        : 'launchctl bootout system/dev.handspike.agent';
-    const stopped = await (shell as RigShell).run('root', stop);
+    const { as, script } = rigAgentService(rig, 'stop');
+    const stopped = await (await theShell()).run(as, script);
     expect(stopped.code, stopped.stderr).toBe(0);
     const ran = await hubCommand(await newer.build('darwin-arm64', 'hub'), hubEnv(home, database), [
       'node',
@@ -293,5 +316,11 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       [2, 'succeeded'],
     ]);
     expect(result).toMatchObject({ state: 'current', version: nextVersion });
+    // The reinstall left the Agent at the next version, serving again at its declared address.
+    expect(sha256(await onMachine('~/.local/bin/handspike-agent'))).toBe(
+      sha256(await Bun.file(await newer.build(target, 'agent')).bytes()),
+    );
+    const health = await fetch(`http://${rig.address}:7421${healthPath}`);
+    expect(health.ok).toBe(true);
   });
 });

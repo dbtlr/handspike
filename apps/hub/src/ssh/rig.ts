@@ -1,3 +1,4 @@
+import { strictEqual } from 'node:assert';
 import {
   cpSync,
   existsSync,
@@ -10,6 +11,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+import { resolvePath } from '@handspike/engine/executor/executor.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
@@ -259,7 +261,8 @@ export type RigShell = {
 
 /**
  * Opens a connection to the machine with its bootstrap login, through the Hub's SSH executor, with
- * the Agent built at the Hub's version for its target. Its OpenSSH folder and known-hosts file go
+ * the Agent built at the version of `builds` for its target, which the far executor must answer
+ * with. Its OpenSSH folder and known-hosts file go
  * in `folder`, a scratch folder of the test's. `copy` picks the executor's copy as `SshConnect`
  * takes it: root's unless named, which installs root's copy on the machine; `login` leaves root's
  * copy as it is and acts only as the login account.
@@ -283,7 +286,7 @@ export async function openRigShell({
     ...(copy === undefined ? {} : { copy }),
     folder: connectionFolder,
     knownHostsFile: join(folder, 'probe_known_hosts'),
-    version: Package.version,
+    version: builds.version,
   });
   const executors = new Map<'root' | 'login', Promise<Executor>>();
   const executor = async (as: 'root' | 'login'): Promise<Executor> => {
@@ -327,6 +330,81 @@ export async function onRigMachine(
     return await shell.run(as, script);
   } finally {
     await shell.close();
+  }
+}
+
+/**
+ * Whether a rig test that proves a whole Node adopts the machine under the server pattern
+ * (ADR-0033). On Debian it adopts the one account with no pattern, which runs the Agent as a user
+ * unit the account lingers for, so the default arrangement reports unattended. On macOS the rig's
+ * account has no desktop session, so with no pattern its Agent waits, paired, for the account's
+ * next login, by design; the unattended Agent there is the LaunchDaemon the server pattern installs.
+ */
+export function rigServerPattern(rig: RigMachine): boolean {
+  return rig.kind === 'macos';
+}
+
+/**
+ * The account and script that stop or start the Agent's service as `rigServerPattern`'s
+ * arrangement installed it: on Linux the managed account's own user unit, which that account
+ * controls without root; on macOS the LaunchDaemon, which only root boots.
+ */
+export function rigAgentService(
+  rig: RigMachine,
+  action: 'stop' | 'start',
+): { as: 'root' | 'login'; script: string } {
+  if (rig.kind === 'linux') {
+    return {
+      as: 'login',
+      script: `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user ${action} dev.handspike.agent.service`,
+    };
+  }
+  return {
+    as: 'root',
+    script:
+      action === 'stop'
+        ? 'launchctl bootout system/dev.handspike.agent'
+        : 'launchctl bootstrap system /Library/LaunchDaemons/dev.handspike.agent.plist',
+  };
+}
+
+/**
+ * The executor's copy a rig test's own connection runs: the login account's when the arrangement
+ * is the one account, so the test installs nothing of root's on a Node adopted without it.
+ */
+export function rigShellCopy(rig: RigMachine): 'root' | 'login' {
+  return rigServerPattern(rig) ? 'root' : 'login';
+}
+
+/** Only the server pattern installs the executor here (ADR-0045). */
+export const rigRootCopy = '/usr/local/libexec/handspike';
+
+/** Close the test's connection before cleaning up through a separate one that can act as root. */
+export async function closeRigNode(
+  rig: RigMachine,
+  shell: RigShell | undefined,
+  builds: RigBuilds,
+  folder: string,
+  declaredPath?: string,
+): Promise<void> {
+  try {
+    if (shell !== undefined && declaredPath !== undefined) {
+      const login = await shell.executor('login');
+      await login.remove(resolvePath(login, `~/${declaredPath}`));
+    }
+  } finally {
+    try {
+      await shell?.close();
+    } finally {
+      const cleaned = await onRigMachine(
+        rig,
+        { builds, folder },
+        'root',
+        `${rigCleanupScript(rig)}
+rm /usr/local/libexec/handspike/handspike-agent && rmdir /usr/local/libexec/handspike`,
+      );
+      strictEqual(cleaned.code, 0, cleaned.stderr);
+    }
   }
 }
 
