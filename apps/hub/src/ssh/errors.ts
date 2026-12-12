@@ -78,3 +78,17 @@ export class SudoRefusedError extends FatalError {
     this.name = 'SudoRefusedError';
   }
 }
+
+/**
+ * An executor was asked to act as another account than the login, where the installed copy is the
+ * login account's own (ADR-0045): a copy that account can change never runs elevated.
+ */
+export class ElevationRefusedError extends FatalError {
+  static override readonly code = 'elevation-refused';
+  static override readonly exitCode = EX_NOPERM;
+
+  constructor(message: string) {
+    super(escapeControlCharacters(message));
+    this.name = 'ElevationRefusedError';
+  }
+}

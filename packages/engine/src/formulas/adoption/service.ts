@@ -26,16 +26,24 @@ const serviceFields = {
   state: absolutePath,
 };
 
-const serviceInputs = z.discriminatedUnion('system', [
+const serviceInputs = z.union([
   z.strictObject({ system: z.literal('linux'), ...serviceFields }),
   z.strictObject({
     system: z.literal('macos'),
+    /** The LaunchDaemon, which starts at boot, installed by root (the server pattern). */
+    unit: z.literal('daemon'),
     ...serviceFields,
     /**
      * The Hub's root-owned checked copy of its build, which root runs to install the LaunchDaemon,
      * so root never runs `agent`, which the account can change.
      */
     installer: absolutePath,
+  }),
+  z.strictObject({
+    system: z.literal('macos'),
+    /** A launchd agent in the account's login session, which the account installs itself. */
+    unit: z.literal('login-session'),
+    ...serviceFields,
   }),
 ]);
 
@@ -49,15 +57,20 @@ export type InstalledService = {
   account: string | null;
 };
 
-/** The service: its installed file, or none; whether it runs; and on Linux the account's user ID. */
+/**
+ * The service: its installed file, or none; whether it runs; the account's user ID where the
+ * formula reads it; and, for a login-session agent, whether the account has a desktop session.
+ */
 export type ServiceFound = {
   unit: InstalledService | null;
   running: boolean;
   uid: string | null;
+  session?: boolean;
 };
 
 const unitPath = `~/.config/systemd/user/${label}.service`;
 const daemonPath = childPath('/Library/LaunchDaemons', `${label}.plist`);
+const launchAgentPath = `~/Library/LaunchAgents/${label}.plist`;
 
 /** One systemd word as Loom quotes it: `$`, `\`, `"`, and `%` escaped inside double quotes. */
 const quotedWord = /"((?:[^"\\%$]|\\[\\"]|%%|\$\$)*)"/gy;
@@ -147,6 +160,74 @@ export function readDaemonJob(json: string): InstalledService | undefined {
     : undefined;
 }
 
+/**
+ * What a login-session agent's job names, from `plutil -convert json`, or undefined for one it
+ * cannot read. It has no `UserName`: launchd runs it in the account's own session.
+ */
+export function readLaunchAgentJob(json: string): InstalledService | undefined {
+  const schema = z.object({
+    ProgramArguments: z.array(z.string()).min(1),
+    EnvironmentVariables: z.record(z.string(), z.string()).default({}),
+  });
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  const job = schema.safeParse(value);
+  return job.success
+    ? { words: job.data.ProgramArguments, variables: job.data.EnvironmentVariables, account: null }
+    : undefined;
+}
+
+/**
+ * The exits of `launchctl print gui/<uid>[/<label>]` for an account with no desktop session, so no
+ * `gui/<uid>` domain: 125, "Domain does not support specified action", as macOS 15 gives, or 112,
+ * no such domain.
+ */
+const noSessionCodes = new Set([112, 125]);
+
+/**
+ * Whether the account, as the executor acts, has a desktop session, which its login-session agent
+ * runs in: `launchctl print gui/<uid>` answers. Throws on any other answer.
+ */
+export async function desktopSession(executor: Executor, uid: string): Promise<boolean> {
+  const answer = await executor.run('launchctl', ['print', `gui/${uid}`]);
+  if (answer === undefined) {
+    throw new Error('launchctl is not installed');
+  }
+  if (answer.code === 0) {
+    return true;
+  }
+  if (noSessionCodes.has(answer.code)) {
+    return false;
+  }
+  throw new Error(`launchctl print gui/${uid} failed: ${errorLines(answer)}`);
+}
+
+/**
+ * Whether launchd holds the login-session agent's job in the account's `gui/<uid>` domain, and
+ * whether it runs, from `launchctl print gui/<uid>/<label>`. Neither when the job is not loaded
+ * (113) or the account has no desktop session.
+ */
+export async function launchAgentState(
+  executor: Executor,
+  uid: string,
+): Promise<{ loaded: boolean; running: boolean }> {
+  const answer = await executor.run('launchctl', ['print', `gui/${uid}/${label}`]);
+  if (answer === undefined) {
+    throw new Error('launchctl is not installed');
+  }
+  if (answer.code === 113 || noSessionCodes.has(answer.code)) {
+    return { loaded: false, running: false };
+  }
+  if (answer.code !== 0) {
+    throw new Error(`launchctl print gui/${uid}/${label} failed: ${errorLines(answer)}`);
+  }
+  return { loaded: true, running: /^\s*state = running$/m.test(answer.stdout) };
+}
+
 /** The variables the Agent's systemd user manager is reached with: its runtime folder. */
 export const managerEnv = (uid: string): Record<string, string> => ({
   XDG_RUNTIME_DIR: `/run/user/${uid}`,
@@ -202,7 +283,12 @@ async function installed(
   executor: Executor,
   inputs: ServiceInputs,
 ): Promise<Probed<InstalledService | null>> {
-  const path = inputs.system === 'linux' ? resolvePath(executor, unitPath) : daemonPath;
+  const path =
+    inputs.system === 'linux'
+      ? resolvePath(executor, unitPath)
+      : inputs.unit === 'login-session'
+        ? resolvePath(executor, launchAgentPath)
+        : daemonPath;
   const info = await executor.stat(path);
   if (info === null) {
     return { known: true, found: null };
@@ -221,7 +307,8 @@ async function installed(
       : { known: true, found: unit };
   }
   const converted = await executor.run('plutil', ['-convert', 'json', '-o', '-', path]);
-  const job = converted?.code === 0 ? readDaemonJob(converted.stdout) : undefined;
+  const read = inputs.unit === 'login-session' ? readLaunchAgentJob : readDaemonJob;
+  const job = converted?.code === 0 ? read(converted.stdout) : undefined;
   return job === undefined
     ? {
         known: false,
@@ -238,18 +325,22 @@ async function installed(
  * The Agent's service, installed to run the account's copy of the Agent with the address and state
  * folder the Hub chose, and running (ADR-0033). On Linux it is the account's systemd user unit,
  * which Loom's service plugin writes at `~/.config/systemd/user/dev.handspike.agent.service`,
- * carried out as the account. On macOS it is the LaunchDaemon at
- * `/Library/LaunchDaemons/dev.handspike.agent.plist`, which runs as the account, carried out as
- * root. Its stated privilege is `sudo`, the higher of the two; the Hub picks the account each
- * operation acts as (ADR-0032), here by the system.
+ * carried out as the account. On macOS, `unit` names which service: under the server pattern the
+ * LaunchDaemon at `/Library/LaunchDaemons/dev.handspike.agent.plist`, which runs as the account,
+ * carried out as root; on a Node that is one account the launchd agent in the account's login
+ * session at `~/Library/LaunchAgents/dev.handspike.agent.plist`, carried out as the account. Its
+ * stated privilege is `sudo`, the highest of them; the Hub picks the account each operation acts
+ * as (ADR-0032).
  *
  * The service holds when its program's words are the account's copy and `serve`, its variables
- * name the address and the state folder, on macOS it runs as the account, and it is running. A
- * service file that is not a file, or that Loom or launchd did not write in a form it reads, is a
- * shape it does not know. Apply installs it again, which also starts it: on Linux the account runs
- * its own copy's `service install`, which writes the unit, enables it, and restarts it; on macOS
- * root runs the Hub's checked installer, never the account's copy, naming that copy with
- * `--unit-program`.
+ * name the address and the state folder, the LaunchDaemon runs as the account, and it is running,
+ * or, for a login-session agent, the account has no desktop session for it to run in, so launchd
+ * starts it at the account's next login. A service file that is not a file, or that Loom or
+ * launchd did not write in a form it reads, is a shape it does not know. Apply installs it again,
+ * which also starts it where it can: on Linux and in a login session the account runs its own
+ * copy's `service install`; for the LaunchDaemon root runs the Hub's checked installer, never the
+ * account's copy, naming that copy with `--unit-program`. On Linux its detail says when lingering
+ * is off for the account, so the Agent stops when the account's last session ends.
  */
 export const agentService: Formula<ServiceInputs, ServiceFound> = {
   name: 'agent.service',
@@ -262,6 +353,12 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
     const unit = await installed(ctx.executor, inputs);
     if (!unit.known) {
       return unit;
+    }
+    if (inputs.system === 'macos' && inputs.unit === 'login-session') {
+      const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+      const session = await desktopSession(ctx.executor, uid);
+      const { running } = session ? await launchAgentState(ctx.executor, uid) : { running: false };
+      return { known: true, found: { unit: unit.found, running, uid, session } };
     }
     if (inputs.system === 'macos') {
       const running = await daemonRunning(ctx.executor);
@@ -278,9 +375,33 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
     found.unit.words[1] === 'serve' &&
     found.unit.variables.HANDSPIKE_AGENT_LISTEN === inputs.listen &&
     found.unit.variables.HANDSPIKE_AGENT_STATE === inputs.state &&
-    (inputs.system === 'linux' || found.unit.account === inputs.account) &&
-    found.running,
+    (inputs.system === 'linux' ||
+      inputs.unit === 'login-session' ||
+      found.unit.account === inputs.account) &&
+    // A login-session agent with no desktop session to run in is as settled as it can be: launchd
+    // loads it at the account's next login.
+    (found.running || found.session === false),
   async apply(ctx, inputs, found) {
+    if (inputs.system === 'macos' && inputs.unit === 'login-session') {
+      const uid = found.uid ?? (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+      await mustRun(ctx.executor, inputs.agent, ['service', 'install'], {
+        env: { HANDSPIKE_AGENT_LISTEN: inputs.listen, HANDSPIKE_AGENT_STATE: inputs.state },
+      });
+      if (!(await desktopSession(ctx.executor, uid))) {
+        return {
+          ok: true,
+          detail: `installed the login-session agent ${label}; ${inputs.account} has no desktop session, so it starts at their next login`,
+        };
+      }
+      const running = await waitUntil(
+        async () => (await launchAgentState(ctx.executor, uid)).running,
+        startWait,
+      );
+      return {
+        ok: true,
+        detail: `installed and started the login-session agent ${label}${running ? '' : ', which launchd did not report running in time'}`,
+      };
+    }
     if (inputs.system === 'macos') {
       await mustRun(ctx.executor, inputs.installer, [
         'service',
@@ -309,9 +430,11 @@ export const agentService: Formula<ServiceInputs, ServiceFound> = {
       },
     });
     const running = await waitUntil(async () => unitActive(ctx.executor, uid), startWait);
+    const lingering = await ctx.executor.run('loginctl', ['show-user', uid, '--property=Linger']);
+    const lingers = lingering?.code === 0 && /^Linger=yes$/mu.test(lingering.stdout);
     return {
       ok: true,
-      detail: `installed and started the systemd user unit ${label}.service${running ? '' : ', which systemd did not report active in time'}`,
+      detail: `installed and started the systemd user unit ${label}.service${running ? '' : ', which systemd did not report active in time'}${lingers ? '' : `; lingering is off for ${inputs.account}, so the Agent stops when their last session ends and starts at their next login`}`,
     };
   },
 };

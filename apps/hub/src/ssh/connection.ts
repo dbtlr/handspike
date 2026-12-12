@@ -56,6 +56,13 @@ export type SshConnectOptions = {
   build: (target: BuildTarget) => string | undefined;
   /** Cancels the connection, as `close` does. */
   signal?: AbortSignal;
+  /**
+   * Which copy of the build the connection runs (ADR-0045): `root`'s, in a folder only root can
+   * write, which root installs and the Hub may run as any account, under the server pattern; or
+   * `login`, the login account's own private copy, which that account installs and the Hub runs
+   * only as that account, for a Node that is one account. `root` when omitted.
+   */
+  copy?: 'root' | 'login';
 };
 
 /** One open connection to a machine, with one login. */
@@ -63,14 +70,19 @@ export type SshConnection = {
   /** The machine's build target, read after the host key check. */
   target: BuildTarget;
   /**
-   * The installed copy's path on the machine: root's, checked by SHA-256 before every start. Root
-   * may run it for other work, such as installing the Agent's macOS service (ADR-0033).
+   * The installed copy's path on the machine, checked by SHA-256 before every start. Root may run
+   * root's copy for other work, such as installing the Agent's macOS service (ADR-0033); the login
+   * account's own copy runs only as that account.
    */
   installed: string;
+  /** Whose copy `installed` is: root's, or the login account's own. */
+  copy: 'root' | 'login';
   /**
    * An executor that acts as the account. Each call checks the installed build's SHA-256,
    * installs the build when it is missing or differs and checks its SHA-256 again, and only then
-   * starts that account's `executor` command. Each executor meets the Executor contract.
+   * starts that account's `executor` command. Each executor meets the Executor contract. Rejects
+   * with `ElevationRefusedError` for any account but the login when the copy is the login
+   * account's own.
    */
   executor: (as: SshAccount) => Promise<Executor>;
   /**

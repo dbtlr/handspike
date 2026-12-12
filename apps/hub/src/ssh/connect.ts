@@ -32,6 +32,7 @@ export function sshConnection(
       await transport.close();
       await Promise.all([...sessions].map((session) => session.ended.catch(() => undefined)));
     },
+    copy: transport.copy,
     executor: async (as) => {
       const channel = await transport.startSession(as);
       let session: RemoteExecutorSession;

@@ -11,28 +11,47 @@ const accountInputs = z.strictObject({ account: accountName });
 
 export type AccountInputs = z.infer<typeof accountInputs>;
 
-/** Who the login is, and whether its sudo ran a command without asking a password. */
-export type LoginFound = { account: string; sudo: boolean };
+const loginInputs = z.strictObject({
+  account: accountName,
+  /**
+   * Whether the login must also use sudo without a password, as the Hub's own account does under
+   * the server pattern. False for a Node that is one account, whose login needs no sudo at all.
+   */
+  sudo: z.boolean(),
+});
+
+export type LoginInputs = z.infer<typeof loginInputs>;
+
+/** Who the login is, and whether its sudo ran a command without asking a password (null: not asked). */
+export type LoginFound = { account: string; sudo: boolean | null };
 
 /**
- * The Hub can log in as its account and use sudo without a password (ADR-0033): the barrier after
- * the Hub sets up its access. The Hub carries it out as its own account, through a new login with
- * its own key, so a pass proves the key, the account, and its sudo rule together. `sudo -k -n`
- * ignores a cached credential and never asks: a rule that needs a password fails it.
+ * The Hub can log in as the account with its own key, and, when `sudo` asks for it, use sudo
+ * without a password (ADR-0033): the barrier after the Hub sets up its access. The Hub carries it
+ * out through a new login with its own key, so a pass proves the key and the account, and with
+ * `sudo` the account's sudo rule too. `sudo -k -n` ignores a cached credential and never asks: a
+ * rule that needs a password fails it. Without `sudo` it runs no sudo at all.
  */
-export const accessLogin: Formula<AccountInputs, LoginFound> = {
+export const accessLogin: Formula<LoginInputs, LoginFound> = {
   name: 'access.login',
   version: 1,
   privilege: 'ssh-access',
-  inputs: accountInputs,
+  inputs: loginInputs,
   subject: (inputs) => inputs.account,
-  describe: (inputs) => `log in as ${inputs.account} and use sudo without a password`,
-  async probe(ctx) {
+  describe: (inputs) =>
+    inputs.sudo
+      ? `log in as ${inputs.account} and use sudo without a password`
+      : `log in as ${inputs.account}`,
+  async probe(ctx, inputs) {
     const account = (await mustRun(ctx.executor, 'id', ['-un'])).stdout.trim();
+    if (!inputs.sudo) {
+      return { known: true, found: { account, sudo: null } };
+    }
     const sudo = await ctx.executor.run('sudo', ['-k', '-n', '/bin/sh', '-c', ':']);
     return { known: true, found: { account, sudo: sudo?.code === 0 } };
   },
-  check: (inputs, found) => found.account === inputs.account && found.sudo,
+  check: (inputs, found) =>
+    found.account === inputs.account && (!inputs.sudo || found.sudo === true),
   apply: async (_ctx, inputs, found) => ({
     ok: false,
     detail:

@@ -1,5 +1,6 @@
 import type { Formula } from '../../formula/formula.js';
 import { accessAccount } from './account.js';
+import { accessAuthorizedKey } from './authorized-key.js';
 import { accessAuthorizedKeys } from './authorized-keys.js';
 import { accessLogin, accessNoPasswordlessSudo } from './checks.js';
 import { agentExpectedAttempt } from './expected-attempt.js';
@@ -18,6 +19,7 @@ export const adoptionFormulas: ReadonlyMap<string, Formula> = new Map(
   [
     accessAccount,
     accessAuthorizedKeys,
+    accessAuthorizedKey,
     accessSudo,
     accessLogin,
     accessNoPasswordlessSudo,

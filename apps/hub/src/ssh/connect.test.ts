@@ -73,6 +73,7 @@ async function open(
     },
     {
       folder: () => join(scratch, 'far', 'libexec', 'handspike'),
+      mode: 0o755,
       name: 'handspike-agent',
       owner: { gid, uid },
     },

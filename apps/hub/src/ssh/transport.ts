@@ -17,6 +17,7 @@ import type {
   SshMachine,
 } from './connection.js';
 import {
+  ElevationRefusedError,
   HostKeyRefusedError,
   LoginRefusedError,
   SshConnectionError,
@@ -43,7 +44,13 @@ import {
   sessionArguments,
   sshPathValue,
 } from './options.js';
-import { checkScript, hashProgram, installScript, systemLayout } from './programs.js';
+import {
+  accountLayout,
+  checkScript,
+  hashProgram,
+  installScript,
+  systemLayout,
+} from './programs.js';
 import type { InstallLayout } from './programs.js';
 import { shellCommand } from './quote.js';
 import { startSsh } from './spawn.js';
@@ -72,6 +79,11 @@ export type SshTransport = {
   target: BuildTarget;
   /** The installed copy's path on the machine. */
   installed: string;
+  /**
+   * Whether the installed copy is root's, which the Hub may run as any account, or the login
+   * account's own, which it runs only as that account (ADR-0045).
+   */
+  copy: 'root' | 'login';
   /**
    * Checks the installed copy's SHA-256, installs the build when it is missing or differs and
    * checks it again, then starts a session as the account and answers its Channel. Ending the
@@ -134,24 +146,39 @@ async function fileSha256(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
-/** Why the install script ran as root failed, from what it printed. */
+function copyRule(layout: InstallLayout): string {
+  const owner = layout.owner === 'login' ? 'root or the login account' : 'root';
+  return `The copy and its folders must belong to ${owner}, with no symbolic links or write access for the group or others.`;
+}
+
+/** Why the install failed, from what the script printed. */
 function installFailure(
   identity: string,
   folder: string,
+  layout: InstallLayout,
   installed: { stdout: string; stderr: string },
 ): string {
   switch (installed.stdout.trim()) {
     case 'mismatch': {
-      return `The Hub did not install its build on ${identity}: what root read was not its build, so nothing was installed.`;
+      return `The Hub did not install its build on ${identity}: the received bytes did not match the build.`;
     }
     case 'unsafe': {
-      return `The Hub did not install its build on ${identity}: ${folder} or a folder above it is a symbolic link, or is not root's alone (${lastLine(installed.stderr)}).`;
+      return `The Hub did not install its build on ${identity}: ${folder} or a folder above it is unsafe (${lastLine(installed.stderr)}). ${copyRule(layout)}`;
     }
     default: {
       return `The Hub could not install its build on ${identity}: ${lastLine(installed.stderr)}`;
     }
   }
 }
+
+/**
+ * How every session starts its command: with the umask widened by 0022, then in `/`, then the
+ * command itself, in place of the shell.
+ */
+const sessionScript = 'umask "$(printf %04o "$(( $(umask) | 022 ))")" && cd / && exec "$@"';
+
+/** A layout's mode as the fixed programs take it. */
+const modeWord = (mode: InstallLayout['mode']): string => `0${mode.toString(8)}`;
 
 /** The last line `ssh` wrote to its error stream, which never holds a password. */
 function lastLine(text: string): string {
@@ -225,7 +252,7 @@ export async function openSshTransport(
   given: SshMachine,
   login: SshLogin,
   options: SshConnectOptions,
-  layout: InstallLayout = systemLayout,
+  layout: InstallLayout = options.copy === 'login' ? accountLayout : systemLayout,
 ): Promise<SshTransport> {
   const { declared, machine } = checkSettings(given, login);
   const knownHostsFile = resolve(host.cwd, options.knownHostsFile);
@@ -354,6 +381,8 @@ class Transport {
   readonly #sessions = new Set<SshProcess>();
   readonly #privileges = new Map<string, Promise<Privilege>>();
   #target: BuildTarget | undefined;
+  /** The login account's home and IDs, read when the installed copy is that account's own. */
+  #login: { home: string; uid: number; gid: number } | undefined;
   #build: string | undefined;
   #buildSha256: Promise<string> | undefined;
   #masterExited = false;
@@ -383,6 +412,7 @@ class Transport {
     }
     return {
       close: () => this.close(),
+      copy: this.#parts.layout.owner === 'login' ? 'login' : 'root',
       installed: this.#installed(),
       startSession: (as, options) => this.#serialized(() => this.#startSession(as, options)),
       target,
@@ -413,6 +443,49 @@ class Transport {
     }
     this.#target = target;
     this.#build = resolve(cwd, path);
+    if (this.#parts.layout.owner === 'login') {
+      this.#login = await this.#readLogin();
+    }
+  }
+
+  /** The login account's home and IDs, as its own shell reports them. */
+  async #readLogin(): Promise<{ home: string; uid: number; gid: number }> {
+    const { machine, login } = this.#parts;
+    const read = await this.#run(['sh', '-c', String.raw`printf '%s\n' "$HOME"; id -u; id -g`], {
+      kind: 'none',
+    });
+    const [home = '', uid = '', gid = ''] = read.stdout.split('\n');
+    if (
+      read.code !== 0 ||
+      !home.startsWith('/') ||
+      !/^\d+$/u.test(uid) ||
+      !/^\d+$/u.test(gid) ||
+      Number(uid) === 0
+    ) {
+      throw new SshConnectionError(
+        Number(uid) === 0 && read.code === 0
+          ? `${login.account} on ${machine.identity} is root, which never holds its own copy of the executor.`
+          : `The Hub could not read the home of ${login.account} on ${machine.identity}: ${lastLine(read.stderr)}`,
+      );
+    }
+    return { gid: Number(gid), home, uid: Number(uid) };
+  }
+
+  /** The owner's IDs the installed copy must have. */
+  #owner(): { uid: number; gid: number } {
+    const { owner } = this.#parts.layout;
+    if (owner !== 'login') {
+      return owner;
+    }
+    if (this.#login === undefined) {
+      throw new SshConnectionError('The transport has not read the login account.');
+    }
+    return { gid: this.#login.gid, uid: this.#login.uid };
+  }
+
+  /** The folder of the installed copy on this machine. */
+  #folder(): string {
+    return this.#parts.layout.folder(this.#system(), this.#login?.home ?? '');
   }
 
   close(): Promise<void> {
@@ -459,8 +532,7 @@ class Transport {
   }
 
   #installed(): string {
-    const { layout } = this.#parts;
-    return `${layout.folder(this.#system())}/${layout.name}`;
+    return `${this.#folder()}/${this.#parts.layout.name}`;
   }
 
   #assertOpen(): void {
@@ -508,10 +580,18 @@ class Transport {
 
   /** The words that run a command as the account, found once per account. */
   #privilege(as: SshAccount): Promise<Privilege> {
-    const { login } = this.#parts;
+    const { layout, login, machine } = this.#parts;
     const account = accountOf(as, login);
     if (account === login.account) {
       return Promise.resolve({ passwordLine: false, prefix: [] });
+    }
+    if (layout.owner === 'login') {
+      // A copy the login account can change never runs as another account, root least of all.
+      return Promise.reject(
+        new ElevationRefusedError(
+          `The Hub runs the executor on ${machine.identity} from ${login.account}'s own copy, so it acts only as ${login.account}, never as ${account}.`,
+        ),
+      );
     }
     let found = this.#privileges.get(account);
     if (found === undefined) {
@@ -604,9 +684,10 @@ class Transport {
         '-c',
         checkScript,
         'sh',
-        layout.folder(system),
+        this.#folder(),
         layout.name,
-        String(layout.owner.uid),
+        String(this.#owner().uid),
+        modeWord(layout.mode),
         ...hashProgram(system),
       ],
       { kind: 'none' },
@@ -633,34 +714,37 @@ class Transport {
       return;
     }
     // The build goes to root on sudo's input, after any password line, so it never sits in a file
-    // the login account could swap before root reads it.
+    // the login account could swap before root reads it. A copy of the login account's own is
+    // installed by that account, through no sudo.
     const system = this.#system();
+    const owner = this.#owner();
     const installed = await this.#runAs(
-      'root',
+      layout.owner === 'login' ? 'login' : 'root',
       [
         '/bin/sh',
         '-c',
         installScript,
         'sh',
-        layout.folder(system),
+        this.#folder(),
         layout.name,
-        String(layout.owner.uid),
-        String(layout.owner.gid),
+        String(owner.uid),
+        String(owner.gid),
         want,
+        modeWord(layout.mode),
         ...hashProgram(system),
       ],
       build,
     );
     if (installed.code !== 0) {
       throw new SshConnectionError(
-        installFailure(machine.identity, layout.folder(system), installed),
+        installFailure(machine.identity, this.#folder(), layout, installed),
       );
     }
     const after = await this.#readInstalled();
     if (after !== want) {
       throw new SshConnectionError(
         after === 'unsafe'
-          ? `The installed copy on ${machine.identity}, or a folder above it, is a symbolic link or is not root's alone after the install.`
+          ? `The installed copy on ${machine.identity} or a folder above it is unsafe after the install. ${copyRule(layout)}`
           : `The installed copy on ${machine.identity} does not have the build's SHA-256 after the install.`,
       );
     }
@@ -683,8 +767,12 @@ class Transport {
     // login account's home, which another account the executor acts as may not enter, and a run
     // given no working folder would then fail to start. The change of folder runs after sudo, as
     // the account itself, so neither how sudo is found nor a sudoers working folder undoes it.
+    // Its umask takes group and others' write away, as sudo's default does for the account it runs
+    // a command as, so what the command makes is the same whether the Hub logged in as the account
+    // or reached it through sudo; a login shell's umask, such as Debian's 0002, would otherwise
+    // leave folders the Agent refuses to keep its state in.
     const session = this.#start(
-      [...privilege.prefix, '/bin/sh', '-c', 'cd / && exec "$@"', 'sh', ...command],
+      [...privilege.prefix, '/bin/sh', '-c', sessionScript, 'sh', ...command],
       { kind: 'stream' },
     );
     this.#sessions.add(session);

@@ -106,7 +106,7 @@ async function removeInstalledWith(rig: RigMachine, scratch: string): Promise<vo
         '-c',
         'rm -r -- "$1"; rmdir "$2" 2>/dev/null; ls -d "$1" 2>/dev/null; true',
         'sh',
-        systemLayout.folder('linux'),
+        systemLayout.folder('linux', ''),
         '/usr/local/libexec',
       ],
     });

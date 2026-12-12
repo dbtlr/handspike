@@ -7,6 +7,7 @@ test('the adoption formulas are the Hub’s, at version 1, and none is the Agent
   expect([...adoptionFormulas].map(([name, f]) => [name, f.version, f.privilege])).toEqual([
     ['access.account', 1, 'ssh-access'],
     ['access.authorized-keys', 1, 'ssh-access'],
+    ['access.authorized-key', 1, 'ssh-access'],
     ['access.sudo', 1, 'ssh-access'],
     ['access.login', 1, 'ssh-access'],
     ['access.no-passwordless-sudo', 1, 'sudo'],

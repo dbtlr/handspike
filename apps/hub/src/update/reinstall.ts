@@ -8,12 +8,19 @@ import type { Executor } from '@handspike/engine/executor/executor.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
+import { desktopSession } from '@handspike/engine/formulas/adoption/service.js';
+import { mustRun } from '@handspike/engine/formulas/adoption/shared.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 
-import { agentBinaryPath, agentPaths, cliBinaryPath, machineLockName } from '../adoption/adopt.js';
+import {
+  agentBinaryPath,
+  agentPaths,
+  cliBinaryPath,
+  machineLockName,
+  macosUnit,
+} from '../adoption/adopt.js';
 import { carryOutHubRun } from '../adoption/carry-out.js';
 import type { HubRunStep } from '../adoption/carry-out.js';
-import { hubAccount } from '../adoption/declaration.js';
 import type { HubKey } from '../adoption/hub-key.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
@@ -31,8 +38,8 @@ import type { Reinstall, ReinstallResult } from './runner.js';
 // adoption without pairing (ADR-0033), carried out as a run the Hub carries out itself, with the
 // same formulas: it puts the Agent's and the CLI's binaries at the Hub's version in place, stops the
 // Agent's service, records the step's attempt with the newly placed Agent's `expect-attempt`, and
-// starts the service. The binaries go in place before the service stops, so a reinstall that cannot
-// place them never stops a working Agent; the running Agent keeps its own image until it stops.
+// starts the service or leaves it for the next desktop login. The binaries go in place before the
+// service stops, so a failed copy never stops a working Agent. It keeps its own image until it stops.
 
 /** What the reinstall needs from the Hub around it. */
 export type ReinstallContext = {
@@ -124,13 +131,18 @@ async function reinstallOver(
     return failed(`The Hub has pinned no host key for ${node} at ${route.address}.`);
   }
   await mkdir(context.connectionsFolder, { mode: 0o700, recursive: true });
+  // A Node that is one account is reached as that account, which runs only its own copy of the
+  // executor; under the server pattern the Hub logs in as its own account and runs root's
+  // (ADR-0045). Adoption records which account the Hub logs in as.
+  const copy = route.account === account ? 'login' : 'root';
   let connection: SshConnection;
   try {
     connection = await context.connect(
       { hostKeys, identity: route.address, port: route.port },
-      { account: hubAccount, keyFile: (await context.hubKey()).keyFile },
+      { account: route.account, keyFile: (await context.hubKey()).keyFile },
       {
         build: (target) => context.builds.present('agent', target),
+        copy,
         folder: join(context.connectionsFolder, crypto.randomUUID()),
         knownHostsFile: context.knownHostsFile,
         signal,
@@ -200,7 +212,12 @@ async function reinstallRun(
     return opening;
   };
   const managed = { account };
-  const serviceAccount = system === 'macos' ? 'root' : account;
+  // Root installs and stops the LaunchDaemon only through root's copy (the server pattern); a Node
+  // that is one account runs its Agent in its own login session on macOS.
+  const daemon = system === 'macos' && connection.copy === 'root';
+  const serviceAccount = daemon ? 'root' : account;
+  const serviceExecutor = async () => executor(daemon ? 'root' : managed);
+  const unit = daemon ? ('daemon' as const) : ('login-session' as const);
   const meta = (
     formula: string,
     subject: string,
@@ -253,8 +270,13 @@ async function reinstallRun(
       meta: cli,
     },
     {
-      executor: async () => executor(system === 'macos' ? 'root' : managed),
-      inputs: async () => ({ account, stopped: true, system }),
+      executor: serviceExecutor,
+      inputs: async () => ({
+        account,
+        stopped: true,
+        system,
+        ...(system === 'macos' ? { unit } : {}),
+      }),
       meta: stopped,
     },
     {
@@ -263,13 +285,13 @@ async function reinstallRun(
       meta: expected,
     },
     {
-      executor: async () => executor(system === 'macos' ? 'root' : managed),
+      executor: serviceExecutor,
       inputs: async () => {
         const paths = agentPaths(await executor(managed));
         return {
           account,
           agent: paths.agent,
-          ...(system === 'macos' ? { installer: connection.installed } : {}),
+          ...macosUnit(system, unit, connection.installed),
           listen,
           state: paths.state,
           system,
@@ -299,9 +321,22 @@ async function reinstallRun(
     // A staged copy left behind is harmless: the next reinstall writes its own.
   }
   const notCompleted = record.operations.find((each) => each.status !== 'completed');
-  return notCompleted === undefined
-    ? { kind: 'placed' }
-    : failed(
-        `The reinstall run ${record.run} stopped at ${notCompleted.operation}: ${notCompleted.detail ?? notCompleted.status}`,
-      );
+  if (notCompleted !== undefined) {
+    return failed(
+      `The reinstall run ${record.run} stopped at ${notCompleted.operation}: ${notCompleted.detail ?? notCompleted.status}`,
+    );
+  }
+  // A settled login-session agent can still be offline. Do not wait for a report or ask the
+  // operator to recover a service that launchd will start at login.
+  if (system === 'macos' && unit === 'login-session') {
+    const on = await executor(managed);
+    const uid = (await mustRun(on, 'id', ['-u'])).stdout.trim();
+    if (!(await desktopSession(on, uid))) {
+      return {
+        detail: `The binaries were placed, but ${account} has no desktop session. The Agent starts at the next login.`,
+        kind: 'unreached',
+      };
+    }
+  }
+  return { kind: 'placed' };
 }

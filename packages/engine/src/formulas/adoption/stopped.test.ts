@@ -11,6 +11,9 @@ import type { StoppedInputs } from './stopped.js';
 
 const label = 'dev.handspike.agent';
 
+/** The service on each system that the Hub stops: the user unit, and the LaunchDaemon. */
+const systems = [{ system: 'linux' }, { system: 'macos', unit: 'daemon' }] as const;
+
 /**
  * A machine whose Agent runs or not, with systemd's and launchd's answers scripted. `restarting`
  * is an Agent its manager waits to start again: systemd answers `activating`, launchd prints the
@@ -77,18 +80,18 @@ test('on Linux, a running Agent’s user unit is stopped as the account', async 
 
 test('on macOS, a running Agent’s LaunchDaemon is booted out', async () => {
   const { executor, run, world } = machine(true);
-  expect((await run({ account: 'user', stopped: true, system: 'macos' }))[0]?.status).toBe(
-    'completed',
-  );
+  expect(
+    (await run({ account: 'user', stopped: true, system: 'macos', unit: 'daemon' }))[0]?.status,
+  ).toBe('completed');
   expect(world.running).toBe(false);
   expect(executor.calls).toContainEqual(['launchctl', 'bootout', `system/${label}`]);
 });
 
 test('an Agent that is not running holds, and nothing is stopped', async () => {
-  for (const system of ['linux', 'macos'] as const) {
+  for (const system of systems) {
     const { executor, run } = machine(false);
     // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
-    expect((await run({ account: 'user', stopped: true, system }))[0]).toMatchObject({
+    expect((await run({ account: 'user', stopped: true, ...system }))[0]).toMatchObject({
       status: 'completed',
       detail: 'already holds',
     });
@@ -100,10 +103,10 @@ test('an Agent that is not running holds, and nothing is stopped', async () => {
 });
 
 test('an Agent its manager waits to start again is stopped too, on both systems', async () => {
-  for (const system of ['linux', 'macos'] as const) {
+  for (const system of systems) {
     const { run, world } = machine(false, true);
     // oxlint-disable-next-line eslint/no-await-in-loop -- each case is its own machine.
-    const [result] = await run({ account: 'user', stopped: true, system });
+    const [result] = await run({ account: 'user', stopped: true, ...system });
     expect(result?.status).toBe('completed');
     expect(result?.detail).not.toBe('already holds');
     expect(world.running).toBe(false);
@@ -112,9 +115,51 @@ test('an Agent its manager waits to start again is stopped too, on both systems'
 
 test('a LaunchDaemon launchd unloads a moment after the bootout still counts as stopped', async () => {
   const { run, world } = machine(true, false, 3);
-  const [result] = await run({ account: 'user', stopped: true, system: 'macos' });
+  const [result] = await run({ account: 'user', stopped: true, system: 'macos', unit: 'daemon' });
   expect(result?.status).toBe('completed');
   expect(world.running).toBe(false);
+});
+
+test("on macOS, a running login-session agent is booted out of the account's own domain, as the account", async () => {
+  const root = makeScratchDirectory('stopped-login-session');
+  const world = { loaded: true };
+  const executor = rootedExecutor(root, {
+    id: () => ok('502\n'),
+    launchctl: (args) => {
+      if (args[0] === 'bootout') {
+        expect(args).toEqual(['bootout', `gui/502/${label}`]);
+        world.loaded = false;
+        return ok();
+      }
+      expect(args).toEqual(['print', `gui/502/${label}`]);
+      return world.loaded ? ok('\tstate = running\n') : fails(113, 'Could not find service');
+    },
+  });
+  const inputs = {
+    account: 'user',
+    stopped: true,
+    system: 'macos',
+    unit: 'login-session',
+  } as const;
+  const [result] = await runWith(executor, [operation(agentStopped, inputs)], join(root, 'b'));
+  expect(result?.status).toBe('completed');
+  expect(world.loaded).toBe(false);
+});
+
+test('on macOS with no desktop session, a login-session agent is not loaded, so it holds', async () => {
+  const root = makeScratchDirectory('stopped-no-session');
+  const executor = rootedExecutor(root, {
+    id: () => ok('502\n'),
+    launchctl: () => fails(125, 'Domain does not support specified action'),
+  });
+  const inputs = {
+    account: 'user',
+    stopped: true,
+    system: 'macos',
+    unit: 'login-session',
+  } as const;
+  const [result] = await runWith(executor, [operation(agentStopped, inputs)], join(root, 'b'));
+  expect(result).toMatchObject({ detail: 'already holds', status: 'completed' });
 });
 
 /**

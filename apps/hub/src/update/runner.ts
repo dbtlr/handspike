@@ -40,7 +40,7 @@ export const defaultReinstallBoundMs = 10 * 60 * 1000;
 export type ReinstallResult =
   | { readonly kind: 'placed' }
   | { readonly kind: 'failed'; readonly detail: string }
-  /** No connection reached the machine. */
+  /** The machine was unreachable or the Agent cannot start until the next desktop login. */
   | { readonly kind: 'unreached'; readonly detail: string };
 
 /**
@@ -481,7 +481,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       refreshBehind(node);
       return { kind: 'current', step: 2 };
     }
-    // Neither step reached the Node: it is offline, not failed, and the schedule tries again.
+    // Neither step reached a running Agent. The schedule retries even if SSH placed the binaries.
     const state =
       one.outcome === 'unreached' && two.outcome === 'unreached' ? 'offline' : 'operator';
     updates.endStep(node, two.outcome, two.detail, state, now());

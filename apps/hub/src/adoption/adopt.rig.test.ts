@@ -7,7 +7,7 @@ import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js
 import { afterAll, describe, expect, test, vi } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
-import { firstReportSince } from '../actions/adopt.js';
+import { adoptionState, firstReportSince } from '../actions/adopt.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
@@ -16,6 +16,7 @@ import { sshConnect } from '../ssh/connect.js';
 import {
   loginOf,
   onRigMachine,
+  openRigShell,
   rigBuilds,
   rigCleanupScript,
   rigGateway,
@@ -33,12 +34,12 @@ import { hubAccount } from './declaration.js';
 import { adoptionFormulas } from './formulas.js';
 import { hubKey } from './hub-key.js';
 
-// Adoption on each machine of the test rig (ssh/rig.ts), which must run, with HANDSPIKE_RIG=1. A
-// Hub serves in this process at the Mac's address on the rig's network, so the Agent's reports
-// reach it. Each machine is first refused for a declared host key that does not match, which must
-// change nothing there; then adopted, checked, and adopted again, which must change nothing. When
-// the file ends, it removes what adoption made, so the file can run again on the same rig. Run the
-// rig test files one at a time.
+// Adoption on each machine of the test rig (ssh/rig.ts), which must run, with HANDSPIKE_RIG=1, in
+// both arrangements: first as the one account the rig's `user` is, with no pattern, then under the
+// server pattern. Each arrangement has a Hub of its own, serving in this process at the Mac's
+// address on the rig's network, so the Agent's reports reach it, and ends by removing what
+// adoption made, so the next one, and the file, can run again on the same rig. Run the rig test
+// files one at a time.
 
 vi.setConfig({ hookTimeout: 300_000, testTimeout: 900_000 });
 
@@ -67,7 +68,12 @@ function startHub(scratch: string, gateway: string) {
   };
 }
 
-async function declarationOf(rig: RigMachine, hubOrigin: string, hostKeys?: readonly string[]) {
+async function declarationOf(
+  rig: RigMachine,
+  hubOrigin: string,
+  serverPattern: boolean,
+  hostKeys?: readonly string[],
+) {
   await builds.build(rigTarget(rig));
   return {
     account: rig.user,
@@ -78,6 +84,7 @@ async function declarationOf(rig: RigMachine, hubOrigin: string, hostKeys?: read
     hubOrigin,
     node: nodeIdentitySchema.parse(`rig-${rig.kind}`),
     port: rig.port,
+    serverPattern,
     system: rig.kind,
   } satisfies Declaration;
 }
@@ -102,17 +109,50 @@ async function onMachine(rig: RigMachine, scratch: string, as: 'root' | 'login',
   return onRigMachine(rig, { builds, folder: scratch }, as, script);
 }
 
+/**
+ * Runs `script` as the login account through that account's own copy of the executor, so the
+ * probe itself installs nothing of root's.
+ */
+async function asAccount(rig: RigMachine, scratch: string, script: string) {
+  return onRigMachine(rig, { builds, copy: 'login', folder: scratch }, 'login', script);
+}
+
+/** Whether the Agent answers its health call at the declared address. */
+async function agentAnswers(rig: RigMachine): Promise<boolean> {
+  try {
+    const health = await fetch(`http://${rig.address}:7421${healthPath}`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    return health.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+/** Waits up to `ms` for `condition`, looking every half second. */
+async function eventually(condition: () => Promise<boolean>, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each look waits for the one before.
+    if (await condition()) {
+      return true;
+    }
+    // oxlint-disable-next-line eslint/no-await-in-loop -- the wait between looks.
+    await Bun.sleep(500);
+  }
+  return false;
+}
+
 /** A sudoers file that lets the managed account run one command without a password. */
 const passwordlessRule = '/etc/sudoers.d/zz-handspike-test';
 
-describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s', (_kind, rig) => {
-  if (rig === undefined) {
-    test.skip('the rig runs no such machine', () => {});
-    return;
-  }
-  // The file's own scratch folder, which outlives each test: the Hub, its key, and its pins.
+/** Root's checked copy of the executor, which only the server pattern installs. */
+const rootCopy = '/usr/local/libexec/handspike/handspike-agent';
+
+/** A Hub and its scratch folder for one arrangement on one machine, removed with what it made. */
+function arrangement(rig: RigMachine, name: string) {
   mkdirSync(scratchRoot, { recursive: true });
-  const scratch = mkdtempSync(join(scratchRoot, `adopt-rig-${rig.kind}-`));
+  const scratch = mkdtempSync(join(scratchRoot, `adopt-rig-${rig.kind}-${name}-`));
   const hub = startHub(scratch, rigGateway(rig));
   afterAll(async () => {
     try {
@@ -121,7 +161,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
           rig,
           scratch,
           'root',
-          `${rigCleanupScript(rig)}\nrm -f ${passwordlessRule}`,
+          `${rigCleanupScript(rig)}\nrm -f ${passwordlessRule}\nrm -rf /usr/local/libexec/handspike`,
         );
       } finally {
         await hub.stop();
@@ -130,102 +170,254 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       rmSync(scratch, { force: true, recursive: true });
     }
   });
+  return { hub, scratch };
+}
 
-  test('a declared host key that does not match stops before anything on the machine changes', async () => {
-    // A Hub of its own, whose known-hosts file holds no pin for the machine.
-    const other = makeScratchDirectory(`adopt-rig-${rig.kind}-refused-`);
-    const database = openDatabase(join(other, 'state', 'hub.db'));
-    try {
-      const wrongKey =
-        'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB';
-      const record = await adopt(
-        await contextOf(other, database),
-        await declarationOf(rig, hub.origin, [wrongKey]),
+describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s', (_kind, rig) => {
+  if (rig === undefined) {
+    test.skip('the rig runs no such machine', () => {});
+    return;
+  }
+
+  describe('as one account, with no pattern', () => {
+    const { hub, scratch } = arrangement(rig, 'account');
+
+    test('a first adoption cleans the machine of earlier runs', async () => {
+      const cleaned = await onMachine(
+        rig,
+        scratch,
+        'root',
+        `${rigCleanupScript(rig)}\nrm -rf /usr/local/libexec/handspike`,
       );
-      expect(record.operations[0]?.status).toBe('failed');
-      expect(record.operations[0]?.detail).toMatch(/host key/iu);
-      expect(record.operations.slice(1).every((each) => each.status === 'skipped')).toBe(true);
-    } finally {
-      database.close();
-    }
-    const account = await onMachine(rig, scratch, 'root', `id ${hubAccount}`);
-    expect(account.code).not.toBe(0);
-  });
+      expect(cleaned.code, cleaned.stderr).toBe(0);
+    });
 
-  test('one adoption ends with a reporting Agent and every operation completed', async () => {
-    const startedAt = new Date().toISOString();
-    const record = await adopt(
-      await contextOf(scratch, hub.database),
-      await declarationOf(rig, hub.origin),
-    );
-    expect(record.operations.map((each) => [each.operation, each.status, each.detail])).toEqual(
-      record.operations.map((each) => [each.operation, 'completed', expect.any(String)]),
-    );
-    const reported = await firstReportSince(hub.database, record.node, startedAt, 120_000);
-    expect(reported).toBeDefined();
-  });
-
-  test("the managed account cannot write the Hub account's authorized_keys, and its sudo asks for a password", async () => {
-    const home = rig.kind === 'linux' ? `/home/${hubAccount}` : `/Users/${hubAccount}`;
-    const write = await onMachine(
-      rig,
-      scratch,
-      'login',
-      `echo extra >> ${home}/.ssh/authorized_keys`,
-    );
-    expect(write.code).not.toBe(0);
-    const sudo = await onMachine(rig, scratch, 'login', 'sudo -k -n true');
-    expect(sudo.code).not.toBe(0);
-  });
-
-  test('adopting again converges: every operation completes and the Agent still answers', async () => {
-    const record = await adopt(
-      await contextOf(scratch, hub.database),
-      await declarationOf(rig, hub.origin),
-    );
-    expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
-    // The Agent kept running: it still answers at the declared address.
-    const health = await fetch(`http://${rig.address}:7421${healthPath}`);
-    expect(health.status).toBe(200);
-  });
-
-  test('after a revocation, adopting again stops the running Agent, pairs it anew, and it reports again', async () => {
-    const declaration = await declarationOf(rig, hub.origin);
-    const credentials = nodeCredentials(hub.database);
-    const before = credentials.pairingHashes(declaration.node);
-    credentials.revoke(declaration.node, new Date().toISOString());
-    const record = await adopt(await contextOf(scratch, hub.database), declaration);
-    expect(record.operations.map((each) => [each.operation, each.status, each.detail])).toEqual(
-      record.operations.map((each) => [each.operation, 'completed', expect.any(String)]),
-    );
-    const after = credentials.pairingHashes(declaration.node);
-    expect(after).toBeDefined();
-    expect(after?.agentCredentialSha256).not.toBe(before?.agentCredentialSha256);
-    const paired = credentials.node(declaration.node)?.pairedAt ?? '';
-    expect(await firstReportSince(hub.database, declaration.node, paired, 120_000)).toBeDefined();
-  });
-
-  test('a NOPASSWD rule for one command stops adoption, even when sudo lists rules only with a password', async () => {
-    const written = await onMachine(
-      rig,
-      scratch,
-      'root',
-      `printf 'Defaults listpw=always\\n${rig.user} ALL=(root) NOPASSWD: /usr/bin/id\\n' > ${passwordlessRule} && chmod 440 ${passwordlessRule} && visudo -c -f ${passwordlessRule}`,
-    );
-    expect(written.code, written.stderr).toBe(0);
-    try {
+    test('the Hub logs in as the account alone, makes no other account, takes no root, and pairs the Agent', async () => {
+      const startedAt = new Date().toISOString();
       const record = await adopt(
         await contextOf(scratch, hub.database),
-        await declarationOf(rig, hub.origin),
+        await declarationOf(rig, hub.origin, false),
       );
-      const at = record.operations.findIndex((each) =>
-        each.operation.startsWith('access.no-passwordless-sudo:'),
+      expect(record.operations.map((each) => [each.operation, each.status, each.detail])).toEqual(
+        record.operations.map((each) => [each.operation, 'completed', expect.any(String)]),
       );
-      expect(record.operations[at]?.status).toBe('failed');
-      expect(record.operations[at]?.detail).toContain('NOPASSWD');
-      expect(record.operations.slice(at + 1).every((each) => each.status === 'skipped')).toBe(true);
-    } finally {
-      await onMachine(rig, scratch, 'root', `rm -f ${passwordlessRule}`);
-    }
+      expect(new Set(record.operations.map((each) => each.account))).toEqual(new Set([rig.user]));
+      expect(nodeCredentials(hub.database).pairingHashes(record.node)).toBeDefined();
+      // No account of the Hub's, no copy of root's, and the account's sudo is as it was, seen
+      // through the account's own copy, which installs nothing of root's.
+      expect((await asAccount(rig, scratch, `id ${hubAccount}`)).code).not.toBe(0);
+      expect((await asAccount(rig, scratch, `test -e ${rootCopy}`)).code).not.toBe(0);
+      expect((await asAccount(rig, scratch, 'sudo -k -n true')).code).not.toBe(0);
+      // The account's own copy of the executor is its alone.
+      const own = await asAccount(
+        rig,
+        scratch,
+        'ls -ln "$HOME/.local/state/handspike-executor/handspike-agent"',
+      );
+      expect(own.stdout).toMatch(/^-rwx------ /u);
+
+      if (rig.kind === 'linux') {
+        // The account turned its own lingering on, so the Agent runs and reports.
+        expect(record.startsAtNextLogin).toBe(false);
+        const service = record.operations.find((each) => each.formula === 'agent.service');
+        expect(service?.detail).not.toMatch(/lingering is off/u);
+        expect(await firstReportSince(hub.database, record.node, startedAt, 120_000)).toBeDefined();
+        expect(await adoptionState(hub.database, record, 0)).toMatchObject({ kind: 'reported' });
+      } else {
+        // The rig's account has no desktop session: the Agent is paired and in place, and starts at
+        // the account's next login, so the Hub reports it awaiting its first report, at once.
+        expect(record.startsAtNextLogin).toBe(true);
+        expect(await adoptionState(hub.database, record, 120_000)).toEqual({
+          kind: 'awaiting-first-report',
+        });
+        const agent = await asAccount(
+          rig,
+          scratch,
+          'test -f "$HOME/Library/LaunchAgents/dev.handspike.agent.plist"',
+        );
+        expect(agent.code).toBe(0);
+        expect(await agentAnswers(rig)).toBe(false);
+
+        // No desktop login on this headless rig. Ask launchd to load a copy of the installed job
+        // in the account's background session instead. This tests startup and reporting under
+        // the original pairing, not discovery of the file at desktop login.
+        const shell = await openRigShell({ builds, copy: 'login', folder: scratch, rig });
+        try {
+          const loaded = await shell.run(
+            'login',
+            `set -e
+job="$HOME/.local/state/handspike-agent/background.plist"
+cp "$HOME/Library/LaunchAgents/dev.handspike.agent.plist" "$job"
+plutil -insert LimitLoadToSessionType -string Background "$job"
+launchctl bootstrap user/$(id -u) "$job"`,
+          );
+          expect(loaded.code, loaded.stderr).toBe(0);
+          try {
+            expect(
+              await firstReportSince(hub.database, record.node, startedAt, 60_000),
+            ).toBeDefined();
+            expect(await adoptionState(hub.database, record, 0)).toMatchObject({
+              kind: 'reported',
+            });
+          } finally {
+            const stopped = await shell.run(
+              'login',
+              'launchctl bootout user/$(id -u)/dev.handspike.agent',
+            );
+            expect(stopped.code, stopped.stderr).toBe(0);
+          }
+          expect(await eventually(async () => !(await agentAnswers(rig)), 30_000)).toBe(true);
+        } finally {
+          await shell.close();
+        }
+      }
+    });
+
+    test('adopting again converges: every operation completes, and nothing needs adopting twice', async () => {
+      const record = await adopt(
+        await contextOf(scratch, hub.database),
+        await declarationOf(rig, hub.origin, false),
+      );
+      expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
+      expect(await agentAnswers(rig)).toBe(rig.kind === 'linux');
+    });
+
+    test.runIf(rig.kind === 'linux')(
+      'when the account has no session left and does not linger, the Agent goes offline, and catches up when the account returns',
+      async () => {
+        const node = nodeIdentitySchema.parse(`rig-${rig.kind}`);
+        const off = await asAccount(rig, scratch, 'loginctl disable-linger');
+        expect(off.code, off.stderr).toBe(0);
+        // End every session of the account from outside them, a moment after this call returns.
+        const ended = await onMachine(
+          rig,
+          scratch,
+          'root',
+          `nohup setsid sh -c 'sleep 2; loginctl terminate-user ${rig.user}' >/dev/null 2>&1 &`,
+        );
+        expect(ended.code, ended.stderr).toBe(0);
+        expect(await eventually(async () => !(await agentAnswers(rig)), 60_000)).toBe(true);
+
+        // The account logs in again: its user manager starts the Agent, which reports.
+        const returnedAt = new Date().toISOString();
+        const shell = await openRigShell({ builds, copy: 'login', folder: scratch, rig });
+        try {
+          await shell.run('login', 'true');
+          expect(await firstReportSince(hub.database, node, returnedAt, 120_000)).toBeDefined();
+          expect(await agentAnswers(rig)).toBe(true);
+        } finally {
+          await shell.close();
+        }
+      },
+    );
+  });
+
+  describe('under the server pattern', () => {
+    const { hub, scratch } = arrangement(rig, 'server');
+
+    test('a first adoption cleans the machine of the arrangement before it', async () => {
+      const cleaned = await onMachine(rig, scratch, 'root', rigCleanupScript(rig));
+      expect(cleaned.code, cleaned.stderr).toBe(0);
+    });
+
+    test('a declared host key that does not match stops before anything on the machine changes', async () => {
+      // A Hub of its own, whose known-hosts file holds no pin for the machine.
+      const other = makeScratchDirectory(`adopt-rig-${rig.kind}-refused-`);
+      const database = openDatabase(join(other, 'state', 'hub.db'));
+      try {
+        const wrongKey =
+          'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB';
+        const record = await adopt(
+          await contextOf(other, database),
+          await declarationOf(rig, hub.origin, true, [wrongKey]),
+        );
+        expect(record.operations[0]?.status).toBe('failed');
+        expect(record.operations[0]?.detail).toMatch(/host key/iu);
+        expect(record.operations.slice(1).every((each) => each.status === 'skipped')).toBe(true);
+      } finally {
+        database.close();
+      }
+      const account = await onMachine(rig, scratch, 'root', `id ${hubAccount}`);
+      expect(account.code).not.toBe(0);
+    });
+
+    test('one adoption ends with a reporting Agent and every operation completed', async () => {
+      const startedAt = new Date().toISOString();
+      const record = await adopt(
+        await contextOf(scratch, hub.database),
+        await declarationOf(rig, hub.origin, true),
+      );
+      expect(record.operations.map((each) => [each.operation, each.status, each.detail])).toEqual(
+        record.operations.map((each) => [each.operation, 'completed', expect.any(String)]),
+      );
+      expect(record.startsAtNextLogin).toBe(false);
+      const reported = await firstReportSince(hub.database, record.node, startedAt, 120_000);
+      expect(reported).toBeDefined();
+    });
+
+    test("the managed account cannot write the Hub account's authorized_keys, and its sudo asks for a password", async () => {
+      const home = rig.kind === 'linux' ? `/home/${hubAccount}` : `/Users/${hubAccount}`;
+      const write = await onMachine(
+        rig,
+        scratch,
+        'login',
+        `echo extra >> ${home}/.ssh/authorized_keys`,
+      );
+      expect(write.code).not.toBe(0);
+      const sudo = await onMachine(rig, scratch, 'login', 'sudo -k -n true');
+      expect(sudo.code).not.toBe(0);
+    });
+
+    test('adopting again converges: every operation completes and the Agent still answers', async () => {
+      const record = await adopt(
+        await contextOf(scratch, hub.database),
+        await declarationOf(rig, hub.origin, true),
+      );
+      expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
+      // The Agent kept running: it still answers at the declared address.
+      expect(await agentAnswers(rig)).toBe(true);
+    });
+
+    test('after a revocation, adopting again stops the running Agent, pairs it anew, and it reports again', async () => {
+      const declaration = await declarationOf(rig, hub.origin, true);
+      const credentials = nodeCredentials(hub.database);
+      const before = credentials.pairingHashes(declaration.node);
+      credentials.revoke(declaration.node, new Date().toISOString());
+      const record = await adopt(await contextOf(scratch, hub.database), declaration);
+      expect(record.operations.map((each) => [each.operation, each.status, each.detail])).toEqual(
+        record.operations.map((each) => [each.operation, 'completed', expect.any(String)]),
+      );
+      const after = credentials.pairingHashes(declaration.node);
+      expect(after).toBeDefined();
+      expect(after?.agentCredentialSha256).not.toBe(before?.agentCredentialSha256);
+      const paired = credentials.node(declaration.node)?.pairedAt ?? '';
+      expect(await firstReportSince(hub.database, declaration.node, paired, 120_000)).toBeDefined();
+    });
+
+    test('a NOPASSWD rule for one command stops adoption, even when sudo lists rules only with a password', async () => {
+      const written = await onMachine(
+        rig,
+        scratch,
+        'root',
+        `printf 'Defaults listpw=always\\n${rig.user} ALL=(root) NOPASSWD: /usr/bin/id\\n' > ${passwordlessRule} && chmod 440 ${passwordlessRule} && visudo -c -f ${passwordlessRule}`,
+      );
+      expect(written.code, written.stderr).toBe(0);
+      try {
+        const record = await adopt(
+          await contextOf(scratch, hub.database),
+          await declarationOf(rig, hub.origin, true),
+        );
+        const at = record.operations.findIndex((each) =>
+          each.operation.startsWith('access.no-passwordless-sudo:'),
+        );
+        expect(record.operations[at]?.status).toBe('failed');
+        expect(record.operations[at]?.detail).toContain('NOPASSWD');
+        expect(record.operations.slice(at + 1).every((each) => each.status === 'skipped')).toBe(
+          true,
+        );
+      } finally {
+        await onMachine(rig, scratch, 'root', `rm -f ${passwordlessRule}`);
+      }
+    });
   });
 });

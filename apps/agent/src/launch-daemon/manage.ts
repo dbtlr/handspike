@@ -467,6 +467,20 @@ export async function guiAgentLoaded(
 }
 
 /**
+ * Whether the account with user ID `uid` has a desktop session, so a `gui/<uid>` domain its
+ * login-session agent can run in, from `launchctl print gui/<uid>`: exit 0 is a session; 125 and
+ * 112, as `guiAgentLoaded` reads them, are none. Any other exit throws.
+ */
+export async function desktopSession(run: DaemonRun, uid: number): Promise<boolean> {
+  const code = await launchctl(
+    run,
+    ['print', `gui/${String(uid)}`],
+    [succeeded, noSuchDomain, unsupported],
+  );
+  return code === succeeded;
+}
+
+/**
  * What `service install` as root was given: the running program, the command the job runs, and
  * the plugin's flags. The job runs `program` and then `command`, or `unitProgram` and then
  * `command` when `--unit-program` names another program.

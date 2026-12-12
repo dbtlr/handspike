@@ -17,6 +17,10 @@ export type StandInSettings = {
   password: string;
   /** Whether the stand-in sudo asks for no password. */
   passwordlessSudo?: boolean;
+  /** The login account's home, as a session's `HOME`; unset when omitted. */
+  home?: string;
+  /** The login account's umask, which each session starts with, such as 0o002; the test's own when omitted. */
+  umask?: number;
 };
 
 /** One recorded run of a stand-in. */
@@ -85,7 +89,11 @@ if (!master) {
     process.stderr.write('Permission denied (none).\n');
     process.exit(255);
   }
+  if (settings.umask !== undefined) {
+    process.umask(settings.umask);
+  }
   const child = Bun.spawn(['sh', '-c', command.join(' ')], {
+    env: settings.home === undefined ? process.env : { ...process.env, HOME: settings.home },
     stdin: 'inherit',
     stdout: 'inherit',
     stderr: 'inherit',

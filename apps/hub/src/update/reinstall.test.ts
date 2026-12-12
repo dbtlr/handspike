@@ -6,6 +6,7 @@ import { newAttemptIdentity, newRunIdentity, nodeIdentitySchema } from '@handspi
 import type { RunResult } from '@handspike/engine/executor/executor.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
+import { label } from '@handspike/engine/formulas/adoption/service.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
@@ -17,7 +18,7 @@ import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
-import type { SshConnect } from '../ssh/connection.js';
+import type { SshAccount, SshConnect } from '../ssh/connection.js';
 import { SshConnectionError } from '../ssh/errors.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
 import { hubBuilds } from './builds.js';
@@ -26,14 +27,31 @@ import type { ReinstallContext } from './reinstall.js';
 
 // The reinstall of ADR-0040 step 2 through a stand-in SSH connection whose executors act on a
 // scratch folder: the binaries are copied by the real `handspike.binary`, the service is stopped by
-// the real `agent.stopped` against a scripted systemd, the attempt is recorded by the real
-// `agent.expected-attempt` against a scripted Agent, and `agent.service` only starts it.
+// the real `agent.stopped` against a scripted service manager, the attempt is recorded by the real
+// `agent.expected-attempt` against a scripted Agent. On Linux `agent.service` only starts it.
 
 const nodeA = nodeIdentitySchema.parse('node-a');
 const hostKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineKey';
 const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
 
-function harness(options: { connect?: SshConnect; origin?: string; routed?: boolean } = {}) {
+/** The account an executor acts as, given the account the Hub logged in as. */
+function actingAccount(as: SshAccount, login: string): string {
+  if (typeof as === 'object') {
+    return as.account;
+  }
+  return as === 'login' ? login : 'root';
+}
+
+function harness(
+  options: {
+    connect?: SshConnect;
+    origin?: string;
+    routed?: boolean;
+    target?: 'darwin-arm64' | 'linux-x64';
+    /** The account the Hub logs in as: its own under the server pattern, or the managed one. */
+    login?: string;
+  } = {},
+) {
   const scratch = makeScratchDirectory('reinstall-');
   const database = openDatabase(join(scratch, 'hub.db'));
   const home = join(scratch, 'home');
@@ -41,13 +59,20 @@ function harness(options: { connect?: SshConnect; origin?: string; routed?: bool
   mkdirSync(state, { recursive: true });
   mkdirSync(join(home, '.local/bin'), { recursive: true });
   mkdirSync(join(scratch, 'builds', '0.5.2'), { recursive: true });
-  writeFileSync(join(scratch, 'builds', '0.5.2', 'handspike-agent-linux-x64'), 'agent 0.5.2');
-  writeFileSync(join(scratch, 'builds', '0.5.2', 'handspike-linux-x64'), 'cli 0.5.2');
+  const target = options.target ?? 'linux-x64';
+  writeFileSync(join(scratch, 'builds', '0.5.2', `handspike-agent-${target}`), 'agent 0.5.2');
+  writeFileSync(join(scratch, 'builds', '0.5.2', `handspike-${target}`), 'cli 0.5.2');
   // Root's checked copy of the Hub's Agent build on the machine, which the transport installs.
   const installed = join(scratch, 'libexec', 'handspike-agent');
   mkdirSync(join(scratch, 'libexec'));
   writeFileSync(installed, 'agent 0.5.2');
-  const world = { events: [] as string[], listen: undefined as unknown, running: true };
+  const world = {
+    actedAs: [] as string[],
+    events: [] as string[],
+    listen: undefined as unknown,
+    logins: [] as { account: string; copy: string }[],
+    running: target === 'linux-x64',
+  };
 
   const managed = scriptedExecutor(home, {
     [join(home, '.local/bin/handspike-agent')]: (args) => {
@@ -62,6 +87,12 @@ function harness(options: { connect?: SshConnect; origin?: string; routed?: bool
       return ok();
     },
     id: () => ok('1001\n'),
+    launchctl: () => ({
+      code: 125,
+      stderr: 'Domain does not support specified action',
+      stdout: '',
+    }),
+    plutil: () => ok(readFileSync(join(home, 'Library/LaunchAgents', `${label}.plist`), 'utf8')),
     systemctl: (args) => {
       if (args[1] === 'stop') {
         world.running = false;
@@ -72,12 +103,21 @@ function harness(options: { connect?: SshConnect; origin?: string; routed?: bool
     },
   });
   const root = scriptedExecutor(join(scratch, 'root'));
-  const connect: SshConnect = async () => ({
-    close: async () => {},
-    executor: async (as) => (typeof as === 'object' && as.account === 'user' ? managed : root),
-    installed,
-    target: 'linux-x64',
-  });
+  const connect: SshConnect = async (_machine, login, connectOptions) => {
+    const copy = connectOptions.copy ?? 'root';
+    world.logins.push({ account: login.account, copy });
+    return {
+      close: async () => {},
+      copy,
+      executor: async (as) => {
+        const account = actingAccount(as, login.account);
+        world.actedAs.push(account);
+        return account === 'user' ? managed : root;
+      },
+      installed,
+      target,
+    };
+  };
 
   const service = adoptionFormulas.get('agent.service') as Formula;
   const formulas = new Map(adoptionFormulas);
@@ -105,7 +145,7 @@ function harness(options: { connect?: SshConnect; origin?: string; routed?: bool
     const routes = sshRoutes(database);
     routes.record(
       nodeA,
-      { account: 'handspike', address: '192.0.2.10', port: 22 },
+      { account: options.login ?? 'handspike', address: '192.0.2.10', port: 22 },
       '2026-12-09T12:00:00.000Z',
     );
     routes.recordManagedAccount(nodeA, 'user');
@@ -117,7 +157,7 @@ function harness(options: { connect?: SshConnect; origin?: string; routed?: bool
     connect: options.connect ?? connect,
     connectionsFolder: join(scratch, 'ssh', 'c'),
     database,
-    formulas,
+    formulas: target === 'darwin-arm64' ? adoptionFormulas : formulas,
     hubKey: async () => ({ keyFile: join(scratch, 'ssh', 'id_ed25519'), publicKey: 'key' }),
     knownHostsFile,
     now: () => new Date(Date.UTC(2026, 11, 9, 12) + clock++ * 1000).toISOString(),
@@ -154,6 +194,49 @@ test('the reinstall places both binaries, stops the Agent, records the attempt, 
     [`agent.expected-attempt:${attempt}`, 'completed'],
     ['agent.service:user', 'completed'],
   ]);
+});
+
+test('a Node that is one account is reinstalled through its own login and its own copy of the executor, never as root', async () => {
+  const h = harness({ login: 'user' });
+  await h.pin();
+  const attempt = newAttemptIdentity();
+  const result = await sshReinstall(h.context)(nodeA, attempt, new AbortController().signal);
+  expect(result).toEqual({ kind: 'placed' });
+  expect(h.world.logins).toEqual([{ account: 'user', copy: 'login' }]);
+  expect(new Set(h.world.actedAs)).toEqual(new Set(['user']));
+  expect(h.world.events).toEqual(['stop', `expect-attempt ${attempt}`, 'start']);
+});
+
+test('a macOS reinstall without a desktop session leaves the Agent offline until login', async () => {
+  const h = harness({ login: 'user', target: 'darwin-arm64' });
+  await h.pin();
+  const folder = join(h.home, 'Library/LaunchAgents');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, `${label}.plist`),
+    JSON.stringify({
+      EnvironmentVariables: {
+        HANDSPIKE_AGENT_LISTEN: '192.0.2.10:7421',
+        HANDSPIKE_AGENT_STATE: h.state,
+      },
+      ProgramArguments: [join(h.home, '.local/bin/handspike-agent'), 'serve'],
+    }),
+  );
+  const attempt = newAttemptIdentity();
+  const result = await sshReinstall(h.context)(nodeA, attempt, new AbortController().signal);
+  expect(result).toMatchObject({
+    detail: expect.stringContaining('next login'),
+    kind: 'unreached',
+  });
+  expect(h.world.events).toEqual([`expect-attempt ${attempt}`]);
+  expect(managedFiles(h.home)).toEqual(['handspike', 'handspike-agent']);
+});
+
+test('under the server pattern the reinstall logs in as the Hub’s account and runs root’s copy', async () => {
+  const h = harness();
+  await h.pin();
+  await sshReinstall(h.context)(nodeA, newAttemptIdentity(), new AbortController().signal);
+  expect(h.world.logins).toEqual([{ account: 'handspike', copy: 'root' }]);
 });
 
 test.each([

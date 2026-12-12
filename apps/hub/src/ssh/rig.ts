@@ -17,6 +17,7 @@ import { z } from 'zod';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hubAccount } from '../adoption/declaration.js';
+import { hubKeyComment } from '../adoption/hub-key.js';
 import { sshConnect } from './connect.js';
 import type { BuildTarget, SshLogin, SshMachine } from './connection.js';
 import type { SshHost } from './transport.js';
@@ -259,14 +260,18 @@ export type RigShell = {
 /**
  * Opens a connection to the machine with its bootstrap login, through the Hub's SSH executor, with
  * the Agent built at the Hub's version for its target. Its OpenSSH folder and known-hosts file go
- * in `folder`, a scratch folder of the test's.
+ * in `folder`, a scratch folder of the test's. `copy` picks the executor's copy as `SshConnect`
+ * takes it: root's unless named, which installs root's copy on the machine; `login` leaves root's
+ * copy as it is and acts only as the login account.
  */
 export async function openRigShell({
   builds,
+  copy,
   folder,
   rig,
 }: {
   builds: RigBuilds;
+  copy?: 'root' | 'login';
   folder: string;
   rig: RigMachine;
 }): Promise<RigShell> {
@@ -275,6 +280,7 @@ export async function openRigShell({
   const connectionFolder = join(folder, `probe-${String(Date.now())}`);
   const connection = await sshConnect(rigHost(folder))(machineOf(rig), loginOf(rig), {
     build: (asked) => (asked === target ? build : undefined),
+    ...(copy === undefined ? {} : { copy }),
     folder: connectionFolder,
     knownHostsFile: join(folder, 'probe_known_hosts'),
     version: Package.version,
@@ -301,14 +307,22 @@ export async function openRigShell({
   };
 }
 
-/** Runs `script` with `/bin/sh` on the machine as `as`, over a connection of its own. */
+/**
+ * Runs `script` with `/bin/sh` on the machine as `as`, over a connection of its own, through the
+ * executor's copy `copy` picks (`openRigShell`).
+ */
 export async function onRigMachine(
   rig: RigMachine,
-  { builds, folder }: { builds: RigBuilds; folder: string },
+  { builds, copy, folder }: { builds: RigBuilds; copy?: 'root' | 'login'; folder: string },
   as: 'root' | 'login',
   script: string,
 ): Promise<RigScriptResult> {
-  const shell = await openRigShell({ builds, folder, rig });
+  const shell = await openRigShell({
+    builds,
+    folder,
+    rig,
+    ...(copy === undefined ? {} : { copy }),
+  });
   try {
     return await shell.run(as, script);
   } finally {
@@ -317,20 +331,32 @@ export async function onRigMachine(
 }
 
 /**
- * A root script that removes what adoption made on the machine, and the CLI a test placed in the
- * managed account's `~/.local/bin`, so the rig can be adopted again. It leaves the Agent service's
- * console output on Linux, `~/.local/state/handspike-agent.log`, which each run appends to.
+ * A root script that removes what adoption made on the machine, under either arrangement, and the
+ * CLI a test placed in the managed account's `~/.local/bin`, so the rig can be adopted again: the
+ * Hub's account and root's copy of the executor's; the managed account's own copy, the Hub's key
+ * line among its authorized keys, and its login-session agent with Loom's record of it. It leaves
+ * the Agent service's console output on Linux, `~/.local/state/handspike-agent.log`, which each
+ * run appends to.
  */
 export function rigCleanupScript(rig: RigMachine): string {
   const user = rig.user;
   const common = `for home in /home/${user} /Users/${user}; do
   rm -f $home/.local/bin/handspike-agent $home/.local/bin/handspike
   rm -rf $home/.local/state/handspike-agent $home/.local/state/handspike
+  rm -rf $home/.local/state/handspike-executor
+  rm -f $home/Library/LaunchAgents/dev.handspike.agent.plist
+  rm -rf "$home/Library/Application Support/handspike-agent"
+  if [ -f $home/.ssh/authorized_keys ] && grep -q ' ${hubKeyComment}$' $home/.ssh/authorized_keys; then
+    grep -v ' ${hubKeyComment}$' $home/.ssh/authorized_keys > $home/.ssh/authorized_keys.kept
+    cat $home/.ssh/authorized_keys.kept > $home/.ssh/authorized_keys
+    rm -f $home/.ssh/authorized_keys.kept
+  fi
 done`;
   return rig.kind === 'linux'
     ? `set +e
 uid=$(id -u ${user})
 sudo -u ${user} XDG_RUNTIME_DIR=/run/user/$uid systemctl --user disable --now dev.handspike.agent.service
+sudo -u ${user} XDG_RUNTIME_DIR=/run/user/$uid systemctl --user daemon-reload
 rm -f /home/${user}/.config/systemd/user/dev.handspike.agent.service
 loginctl disable-linger ${user}
 rm -f /etc/sudoers.d/${hubAccount}
@@ -342,6 +368,7 @@ ${common}
 true`
     : `set +e
 launchctl bootout system/dev.handspike.agent
+launchctl bootout gui/$(id -u ${user})/dev.handspike.agent
 rm -f /Library/LaunchDaemons/dev.handspike.agent.plist
 rm -f /private/etc/sudoers.d/${hubAccount}
 dseditgroup -o edit -d ${hubAccount} -t user com.apple.access_ssh
