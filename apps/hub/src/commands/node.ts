@@ -2,20 +2,22 @@ import { Command } from '@loomcli/core';
 
 import { nodeAdoptCommand } from './node-adopt.js';
 import { nodeApplyCommand } from './node-apply.js';
+import { nodeListCommand } from './node-list.js';
 import { nodePairCommand } from './node-pair.js';
 import { nodePlanCommand } from './node-plan.js';
 import { nodeRevokeCommand } from './node-revoke.js';
 import { nodeUpdateCommand } from './node-update.js';
 
 /**
- * The Nodes the Hub trusts (ADR-0042). Until a request carries them (ADR-0014), pairing and
- * revocation are commands of the Hub's own command line, run on the Hub's machine.
+ * Pairing and revocation determine whom the Hub trusts (ADR-0042). Until a request carries them,
+ * they run on the Hub's own command line (ADR-0014).
  */
 export const nodeCommand = new Command('node', {
-  description: 'Adopt, pair, revoke, and update the Nodes the Hub trusts.',
+  description: 'List and manage the Nodes the Fleet configuration declares or the Hub has paired.',
 })
   .command(nodeAdoptCommand)
   .command(nodeApplyCommand)
+  .command(nodeListCommand)
   .command(nodePairCommand)
   .command(nodePlanCommand)
   .command(nodeRevokeCommand)
