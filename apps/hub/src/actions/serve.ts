@@ -54,7 +54,7 @@ export class FleetCheckoutError extends FatalError {
 
   constructor(folder: string) {
     super(
-      `${folder} is not a Fleet configuration checkout: it holds no fleet/hosts folder. Give --fleet (or HANDSPIKE_HUB_FLEET) the folder that holds fleet/hosts, or leave it out to run without capture scopes or check-in intervals.`,
+      `${folder} is not a Fleet configuration checkout: it holds no fleet/hosts folder. Give --fleet (or HANDSPIKE_HUB_FLEET) the folder that holds fleet/hosts. For serve, you can also leave it out to run without capture scopes or check-in intervals.`,
     );
     this.name = 'FleetCheckoutError';
   }
@@ -79,21 +79,21 @@ export async function fleetCheckoutFrom(
   return folder;
 }
 
-/** A command that plans from the Fleet configuration got no `--fleet` and no `HANDSPIKE_HUB_FLEET`. */
+/** A command that needs the Fleet configuration got no `--fleet` and no `HANDSPIKE_HUB_FLEET`. */
 export class FleetRequiredError extends FatalError {
   static override readonly code = 'fleet-required';
   static override readonly exitCode = EX_CONFIG;
 
   constructor() {
     super(
-      'This command plans from the Fleet configuration, so it needs --fleet (or HANDSPIKE_HUB_FLEET): the folder that holds fleet/hosts.',
+      'This command needs the Fleet configuration. Give --fleet (or HANDSPIKE_HUB_FLEET) the folder that holds fleet/hosts.',
     );
     this.name = 'FleetRequiredError';
   }
 }
 
 /**
- * The Fleet configuration checkout a command that plans reads: as `fleetCheckoutFrom`, but throws
+ * The required Fleet configuration checkout: as `fleetCheckoutFrom`, but throws
  * `FleetRequiredError` when none is given.
  */
 export async function requiredFleetCheckout(

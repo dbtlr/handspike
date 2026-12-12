@@ -1,0 +1,1 @@
+- Add `handspike-hub node list` to show every machine the Fleet configuration declares or the Hub has paired, without contacting Agents. Each row shows the pairing status, when the Hub last received a report and whether the machine is behind. Pass `--fleet` or set `HANDSPIKE_HUB_FLEET`. An empty Fleet with no pairings returns `[]` and exits successfully.
