@@ -6,9 +6,10 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { machineLockName } from '../adoption/adopt.js';
+import type { AdoptionRecord } from '../adoption/adopt.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
-import { readDeclarationFile, reportUnderPairing } from './adopt.js';
+import { adoptionState, readDeclarationFile, reportUnderPairing } from './adopt.js';
 
 // How `node adopt` tells that the Agent reports: a report the Hub heard under the pairing it holds.
 
@@ -74,5 +75,59 @@ test('a pairing replaced at the same instant while it waits ends the wait withou
     credentials.pair(nodeA, '2026-12-02T12:00:01.000Z');
   }, 50);
   expect(await reportUnderPairing(database, nodeA, 2_000)).toBeUndefined();
+  database.close();
+});
+
+/** A completed adoption run of node-a, whose Agent starts now or at the next login. */
+function completedRun(startsAtNextLogin: boolean, status = 'completed'): AdoptionRecord {
+  return {
+    endedAt: '2026-12-02T12:00:05.000Z',
+    node: nodeA,
+    operations: [
+      {
+        account: 'user',
+        attended: false,
+        barrier: false,
+        detail: status === 'completed' ? 'installed' : 'launchctl refused',
+        formula: 'agent.service',
+        formulaVersion: 1,
+        login: 'hub',
+        operation: 'agent.service:user',
+        requires: [],
+        status,
+      },
+    ],
+    run: '5d1c1b7e-4f6e-4a43-9a6c-1f1d2d3e4f50',
+    startedAt: '2026-12-02T12:00:00.000Z',
+    startsAtNextLogin,
+  } as unknown as AdoptionRecord;
+}
+
+test('an Agent that starts at the next login is paired, awaiting its first report, at once and not a Node yet; its first report then makes it one', async () => {
+  const database = openDatabase(join(makeScratchDirectory('adopt-awaiting-'), 'hub.db'));
+  nodeCredentials(database).pair(nodeA, '2026-12-02T12:00:01.000Z');
+  const started = Date.now();
+  expect(await adoptionState(database, completedRun(true), 60_000)).toEqual({
+    kind: 'awaiting-first-report',
+  });
+  expect(Date.now() - started).toBeLessThan(2000);
+  // The account logs in to its desktop: launchd starts the Agent, which reports under its pairing.
+  heard(database, '2026-12-02T12:30:00.000Z');
+  expect(await adoptionState(database, completedRun(true), 0)).toEqual({
+    at: '2026-12-02T12:30:00.000Z',
+    kind: 'reported',
+  });
+  database.close();
+});
+
+test('an operation that failed is a failure, not a deferred start, and a started Agent that never reports is one too', async () => {
+  const database = openDatabase(join(makeScratchDirectory('adopt-failed-'), 'hub.db'));
+  nodeCredentials(database).pair(nodeA, '2026-12-02T12:00:01.000Z');
+  expect(await adoptionState(database, completedRun(true, 'failed'), 0)).toEqual({
+    detail: 'launchctl refused',
+    kind: 'failed',
+    operation: 'agent.service:user',
+  });
+  expect(await adoptionState(database, completedRun(false), 0)).toEqual({ kind: 'no-report' });
   database.close();
 });

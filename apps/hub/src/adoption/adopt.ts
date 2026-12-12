@@ -13,6 +13,8 @@ import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
 import type { AgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
+import { desktopSession } from '@handspike/engine/formulas/adoption/service.js';
+import { mustRun } from '@handspike/engine/formulas/adoption/shared.js';
 import { agentStateUnderHome } from '@handspike/service/state-folder.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
@@ -44,10 +46,12 @@ import type { Declaration } from './declaration.js';
 import type { HubKey } from './hub-key.js';
 
 // Adoption (ADR-0033's changelog of 2026-12-02): the run that makes a machine a Node, which the Hub
-// carries out itself over SSH (ADR-0044's section on such runs). It sets up the Hub's own access
-// through the bootstrap login, checks it with a new login by the Hub's key, and installs and pairs
-// the Agent through that login. Each operation is a formula through the executor of the account it
-// names; the run is recorded before any connection opens.
+// carries out itself over SSH (ADR-0044's section on such runs). By default the Hub logs in as the
+// one account the declaration names, authorizes its key there through the bootstrap login, checks
+// it with a new login by that key, and places and pairs the Agent through that login, with no root
+// and no other account (ADR-0047). Under the server pattern it sets up its own account and sudo
+// rule first, and root does the root work. Each operation is a formula through the executor of the
+// account it names; the run is recorded before any connection opens.
 
 /** Where the Agent's binary goes in the account it manages, where its update call replaces it. */
 export const agentBinaryPath = '~/.local/bin/handspike-agent';
@@ -98,21 +102,26 @@ type Logins = {
 /**
  * Carries out the adoption run for the declared machine and resolves with its record. Refuses,
  * with `AdoptionRefusedError` and before anything is recorded, a Node the Hub reaches by another
- * SSH route, and a machine whose route is another Node's. The caller holds the Node's and the
+ * SSH route or logs in to as another account, and a machine whose route is another Node's. The caller holds the Node's and the
  * machine's locks and has ended any stopped run of the Node.
  */
 export async function adopt(
   context: AdoptionContext,
   declaration: Declaration,
   run: RunIdentity = newRunIdentity(),
-): Promise<HubRunRecord> {
+): Promise<AdoptionRecord> {
   const address = machineAddress(declaration);
   const routes = sshRoutes(context.database);
-  const route = { account: hubAccount, address, port: declaration.port };
+  const route = { account: hubLoginAccount(declaration), address, port: declaration.port };
   const held = routes.get(declaration.node);
   if (held !== undefined && (held.address !== route.address || held.port !== route.port)) {
     throw new AdoptionRefusedError(
       `The Hub reaches ${declaration.node} at ${held.address}:${String(held.port)}, not ${route.address}:${String(route.port)}. Changing a Node's SSH route is an action of its own, which is not built yet.`,
+    );
+  }
+  if (held !== undefined && held.account !== route.account) {
+    throw new AdoptionRefusedError(
+      `The Hub logs in to ${declaration.node} as ${held.account}, not ${route.account}, so it cannot adopt it ${declaration.serverPattern ? 'under the server pattern' : 'as one account'}. Changing a Node's SSH route is an action of its own, which is not built yet.`,
     );
   }
   const other = routes.nodeAt(route.address, route.port);
@@ -142,9 +151,10 @@ export async function adopt(
       routes.record(declaration.node, route, context.now());
     }
   });
-  const steps = adoptionSteps(context, declaration, address, logins, secrets);
+  const activation = { startsAtNextLogin: false };
+  const steps = adoptionSteps(context, declaration, address, logins, secrets, activation);
   try {
-    return await carryOutHubRun(
+    const record = await carryOutHubRun(
       {
         backupStamp: `adoption-${run}`,
         formulas: context.formulas,
@@ -156,10 +166,24 @@ export async function adopt(
       run,
       steps,
     );
+    return { ...record, startsAtNextLogin: activation.startsAtNextLogin };
   } finally {
     await logins.closeAll();
   }
 }
+
+/**
+ * The account the Hub logs in to the machine as with its key: its own under the server pattern,
+ * else the one account the Node is (ADR-0047).
+ */
+export const hubLoginAccount = (declaration: Pick<Declaration, 'account' | 'serverPattern'>) =>
+  declaration.serverPattern ? hubAccount : declaration.account;
+
+/**
+ * What an adoption ends with: the run as the Hub recorded it, and whether the Agent, paired and in
+ * place, starts only at its account's next desktop login, so it cannot report before then.
+ */
+export type AdoptionRecord = HubRunRecord & { readonly startsAtNextLogin: boolean };
 
 /**
  * The folder of the adoption locks, beside the Hub's database: one per Node, `<node>.lock`, and one
@@ -214,9 +238,12 @@ function openLogins(
         machine,
         login === 'bootstrap'
           ? declaration.bootstrap
-          : { account: hubAccount, keyFile: context.hubKey.keyFile },
+          : { account: hubLoginAccount(declaration), keyFile: context.hubKey.keyFile },
         {
           build: (buildTarget) => context.builds.present('agent', buildTarget),
+          // A Node that is one account runs that account's own copy of the executor, as that
+          // account only; the server pattern runs root's (ADR-0045).
+          copy: declaration.serverPattern ? 'root' : 'login',
           folder,
           knownHostsFile: context.knownHostsFile,
           version: context.version,
@@ -313,17 +340,20 @@ function openLogins(
   };
 }
 
-// The adoption's operations, in order. Each requires the one before it that it depends on, and the
-// access operations are attended (ADR-0010), so a failure among them stops the run.
+// The adoption's operations, in order: the access steps of the declared arrangement, then the
+// steps that place and pair the Agent, which every arrangement shares. Each requires the one before
+// it that it depends on, and the access operations are attended (ADR-0010), so a failure among
+// them stops the run.
 function adoptionSteps(
   context: AdoptionContext,
   declaration: Declaration,
   address: string,
   logins: Logins,
   secrets: string[],
+  activation: { startsAtNextLogin: boolean },
 ): HubRunStep[] {
   const managed = { account: declaration.account };
-  const hub = { account: hubAccount };
+  const server = declaration.serverPattern;
   const version = (formula: string): number => {
     const held = context.formulas.get(formula);
     if (held === undefined) {
@@ -352,53 +382,29 @@ function adoptionSteps(
   const listen = `${listenHost}:${String(declaration.agentPort)}`;
   const agentOrigin = `http://${listen}`;
 
-  const account = meta('access.account', hubAccount, 'bootstrap', 'root', [], { attended: true });
-  const keys = meta(
-    'access.authorized-keys',
-    '~/.ssh/authorized_keys',
-    'bootstrap',
-    hubAccount,
-    [account.operation],
-    {
-      attended: true,
-    },
-  );
-  const sudo = meta('access.sudo', hubAccount, 'bootstrap', 'root', [account.operation], {
-    attended: true,
-  });
-  const login = meta(
-    'access.login',
-    hubAccount,
-    'hub',
-    hubAccount,
-    [keys.operation, sudo.operation],
-    {
-      attended: true,
-      barrier: true,
-    },
-  );
-  const noSudo = meta(
-    'access.no-passwordless-sudo',
-    declaration.account,
-    'hub',
-    'root',
-    [login.operation],
-    {
-      barrier: true,
-    },
-  );
-  const binary = meta('handspike.binary', agentBinaryPath, 'hub', declaration.account, [
-    noSudo.operation,
-  ]);
-  const lingering = meta('agent.lingering', declaration.account, 'hub', 'root', [noSudo.operation]);
+  const access = server
+    ? serverAccess(context, declaration, logins, meta)
+    : accountAccess(context, declaration, logins, meta);
+  const ready = access.at(-1)?.meta.operation ?? '';
+  // Root installs the LaunchDaemon and turns on lingering only under the server pattern; a Node that
+  // is one account installs its own service, in its login session on macOS.
+  const serviceAs = server && declaration.system === 'macos' ? 'root' : declaration.account;
+  const serviceExecutor = async () =>
+    logins.executor('hub', server && declaration.system === 'macos' ? 'root' : managed);
+  const unit = server ? ('daemon' as const) : ('login-session' as const);
+
+  const binary = meta('handspike.binary', agentBinaryPath, 'hub', declaration.account, [ready]);
+  const lingering = meta('agent.lingering', declaration.account, 'hub', 'root', [ready]);
+  const lingers = server && declaration.system === 'linux';
   const stopped = meta(
     'agent.stopped',
     declaration.account,
     'hub',
-    declaration.system === 'macos' ? 'root' : declaration.account,
-    // Only once the Agent's binary is in place, and on Linux once its account lingers, so a run that
-    // cannot pair or cannot start the service again never stops a working Agent.
-    declaration.system === 'linux' ? [binary.operation, lingering.operation] : [binary.operation],
+    serviceAs,
+    // Only once the Agent's binary is in place, and under the server pattern on Linux once its
+    // account lingers, so a run that cannot pair or cannot start the service again never stops a
+    // working Agent.
+    lingers ? [binary.operation, lingering.operation] : [binary.operation],
   );
   const pairing = meta('agent.pairing', declaration.node, 'hub', declaration.account, [
     binary.operation,
@@ -408,39 +414,12 @@ function adoptionSteps(
     'agent.service',
     declaration.account,
     'hub',
-    declaration.system === 'macos' ? 'root' : declaration.account,
-    declaration.system === 'linux' ? [pairing.operation, lingering.operation] : [pairing.operation],
+    serviceAs,
+    lingers ? [pairing.operation, lingering.operation] : [pairing.operation],
   );
 
   const steps: HubRunStep[] = [
-    {
-      executor: async () => logins.executor('bootstrap', 'root'),
-      inputs: async () => ({ account: hubAccount, system: declaration.system }),
-      meta: account,
-    },
-    {
-      executor: async () => logins.executor('bootstrap', hub),
-      inputs: async () => ({ keys: [context.hubKey.publicKey] }),
-      meta: keys,
-    },
-    {
-      executor: async () => logins.executor('bootstrap', 'root'),
-      inputs: async () => ({ account: hubAccount, system: declaration.system }),
-      meta: sudo,
-    },
-    {
-      // The check of ADR-0033: a new login with the Hub's key, while the bootstrap login that made
-      // the change stays open. Once it passes, the bootstrap login is closed for good.
-      completed: async () => logins.closeBootstrap(),
-      executor: async () => logins.executor('hub', 'login'),
-      inputs: async () => ({ account: hubAccount }),
-      meta: login,
-    },
-    {
-      executor: async () => logins.executor('hub', 'root'),
-      inputs: async () => ({ account: declaration.account }),
-      meta: noSudo,
-    },
+    ...access,
     {
       executor: async () => logins.executor('hub', managed),
       inputs: async () => {
@@ -463,7 +442,7 @@ function adoptionSteps(
       meta: binary,
     },
   ];
-  if (declaration.system === 'linux') {
+  if (lingers) {
     steps.push({
       executor: async () => logins.executor('hub', 'root'),
       inputs: async () => ({ account: declaration.account }),
@@ -492,12 +471,12 @@ function adoptionSteps(
     {
       // The Agent's `pair` refuses while the Agent runs, so a run that pairs it again stops it
       // first; `agent.service` then starts it with the new pairing.
-      executor: async () =>
-        logins.executor('hub', declaration.system === 'macos' ? 'root' : managed),
+      executor: serviceExecutor,
       inputs: async () => ({
         account: declaration.account,
         stopped: (await plan()).kind === 'repair',
         system: declaration.system,
+        ...(declaration.system === 'macos' ? { unit } : {}),
       }),
       meta: stopped,
     },
@@ -547,20 +526,28 @@ function adoptionSteps(
     },
     {
       // The account the Agent runs as, which the reinstall of ADR-0040 step 2 acts as, is recorded
-      // only once the service runs the Agent as it, so a failed adoption leaves the earlier one.
-      completed: async () =>
-        sshRoutes(context.database).recordManagedAccount(declaration.node, declaration.account),
-      executor: async () =>
-        logins.executor('hub', declaration.system === 'macos' ? 'root' : managed),
+      // only once the service runs the Agent as it, so a failed adoption leaves the earlier one. A
+      // login-session agent on macOS whose account has no desktop session is installed to start at
+      // the account's next login (Q2 of HSPK-94): the run then completes with the Agent paired but
+      // not yet reporting.
+      completed: async () => {
+        sshRoutes(context.database).recordManagedAccount(declaration.node, declaration.account);
+        if (declaration.system === 'macos' && unit === 'login-session') {
+          const on = await logins.executor('hub', managed);
+          const uid = (await mustRun(on, 'id', ['-u'])).stdout.trim();
+          activation.startsAtNextLogin = !(await desktopSession(on, uid));
+        }
+      },
+      executor: serviceExecutor,
       inputs: async () => {
         // The service's paths are under the managed account's home, which only its own executor
-        // reports: on macOS this operation acts as root.
+        // reports: for the LaunchDaemon this operation acts as root.
         const paths = agentPaths(await logins.executor('hub', managed));
         const { installed } = await logins.hubConnection();
         return {
           account: declaration.account,
           agent: paths.agent,
-          ...(declaration.system === 'macos' ? { installer: installed } : {}),
+          ...macosUnit(declaration.system, unit, installed),
           listen,
           state: paths.state,
           system: declaration.system,
@@ -570,6 +557,143 @@ function adoptionSteps(
     },
   );
   return steps;
+}
+
+/**
+ * What `agent.service` takes on macOS beside the shared inputs: which service, and for the
+ * LaunchDaemon root's checked installer. Nothing on Linux.
+ */
+export function macosUnit(
+  system: Declaration['system'],
+  unit: 'daemon' | 'login-session',
+  installer: string,
+): { unit?: 'daemon' | 'login-session'; installer?: string } {
+  if (system !== 'macos') {
+    return {};
+  }
+  return unit === 'daemon' ? { installer, unit } : { unit };
+}
+
+type Meta = (
+  formula: string,
+  subject: string,
+  login: HubLogin,
+  account: string,
+  requires: readonly string[],
+  marks?: { attended?: boolean; barrier?: boolean },
+) => HubOperation;
+
+// The access steps of the server pattern (ADR-0033): the Hub's own account, its keys, and its sudo
+// rule through the bootstrap login; a new login with the Hub's key that checks them; and a check
+// that the managed account has no sudo rule without a password.
+function serverAccess(
+  context: AdoptionContext,
+  declaration: Declaration,
+  logins: Logins,
+  meta: Meta,
+): HubRunStep[] {
+  const hub = { account: hubAccount };
+  const account = meta('access.account', hubAccount, 'bootstrap', 'root', [], { attended: true });
+  const keys = meta(
+    'access.authorized-keys',
+    '~/.ssh/authorized_keys',
+    'bootstrap',
+    hubAccount,
+    [account.operation],
+    { attended: true },
+  );
+  const sudo = meta('access.sudo', hubAccount, 'bootstrap', 'root', [account.operation], {
+    attended: true,
+  });
+  const login = meta(
+    'access.login',
+    hubAccount,
+    'hub',
+    hubAccount,
+    [keys.operation, sudo.operation],
+    { attended: true, barrier: true },
+  );
+  const noSudo = meta(
+    'access.no-passwordless-sudo',
+    declaration.account,
+    'hub',
+    'root',
+    [login.operation],
+    { barrier: true },
+  );
+  return [
+    {
+      executor: async () => logins.executor('bootstrap', 'root'),
+      inputs: async () => ({ account: hubAccount, system: declaration.system }),
+      meta: account,
+    },
+    {
+      executor: async () => logins.executor('bootstrap', hub),
+      inputs: async () => ({ keys: [context.hubKey.publicKey] }),
+      meta: keys,
+    },
+    {
+      executor: async () => logins.executor('bootstrap', 'root'),
+      inputs: async () => ({ account: hubAccount, system: declaration.system }),
+      meta: sudo,
+    },
+    {
+      // The check of ADR-0033: a new login with the Hub's key, while the bootstrap login that made
+      // the change stays open. Once it passes, the bootstrap login is closed for good.
+      completed: async () => logins.closeBootstrap(),
+      executor: async () => logins.executor('hub', 'login'),
+      inputs: async () => ({ account: hubAccount, sudo: true }),
+      meta: login,
+    },
+    {
+      executor: async () => logins.executor('hub', 'root'),
+      inputs: async () => ({ account: declaration.account }),
+      meta: noSudo,
+    },
+  ];
+}
+
+// The access steps of a Node that is one account (ADR-0047): the Hub's key among the account's
+// own authorized keys, through the bootstrap login as the account, then a new login with the
+// Hub's key that checks it. No other account, no sudo, and no root.
+function accountAccess(
+  context: AdoptionContext,
+  declaration: Declaration,
+  logins: Logins,
+  meta: Meta,
+): HubRunStep[] {
+  const key = meta(
+    'access.authorized-key',
+    '~/.ssh/authorized_keys',
+    'bootstrap',
+    declaration.account,
+    [],
+    { attended: true },
+  );
+  const login = meta(
+    'access.login',
+    declaration.account,
+    'hub',
+    declaration.account,
+    [key.operation],
+    {
+      attended: true,
+      barrier: true,
+    },
+  );
+  return [
+    {
+      executor: async () => logins.executor('bootstrap', 'login'),
+      inputs: async () => ({ key: context.hubKey.publicKey }),
+      meta: key,
+    },
+    {
+      completed: async () => logins.closeBootstrap(),
+      executor: async () => logins.executor('hub', 'login'),
+      inputs: async () => ({ account: declaration.account, sudo: false }),
+      meta: login,
+    },
+  ];
 }
 
 /** The Agent's binary and state folder under the managed account's home, as its executor reports it. */

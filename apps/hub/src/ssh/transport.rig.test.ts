@@ -89,7 +89,7 @@ const stamper = [
   String.raw`my @s = lstat $ARGV[0] or exit 1; print "$s[1] $s[9]\n"`,
 ];
 
-const installedFolder = systemLayout.folder('linux');
+const installedFolder = systemLayout.folder('linux', '');
 const installed = `${installedFolder}/${systemLayout.name}`;
 
 /**

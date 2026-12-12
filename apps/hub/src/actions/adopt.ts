@@ -8,6 +8,7 @@ import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
 import { adopt, adoptionLockFolder, machineAddress, machineLockName } from '../adoption/adopt.js';
+import type { AdoptionRecord } from '../adoption/adopt.js';
 import { readDeclaration } from '../adoption/declaration.js';
 import type { Declaration } from '../adoption/declaration.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
@@ -24,16 +25,25 @@ import { databasePathFrom } from './serve.js';
 
 // `handspike-hub node adopt` (ADR-0033's changelog of 2026-12-02): reads the declaration, holds the
 // Node's and the machine's locks, ends a run of the Node's that a stopped adoption left, carries out
-// the adoption run, and waits until the Agent has reported under the pairing the Hub holds. The Hub's SSH material lives in the folder beside
-// its database: its key pair, its known-hosts file, and a folder for each open connection.
+// the adoption run, and waits until the Agent has reported under the pairing the Hub holds, or,
+// when the Agent starts only at its account's next desktop login, says it is paired and awaiting
+// its first report. The Hub's SSH material lives in the folder beside its database: its key pair,
+// its known-hosts file, and a folder for each open connection.
 
 /**
- * What `node adopt` writes to stdout: the run as the Hub recorded it, and when the Agent reported
- * under the pairing the Hub holds.
+ * What `node adopt` writes to stdout: the run as the Hub recorded it, where the Agent stands, and
+ * when it reported under the pairing the Hub holds.
  */
 export type AdoptionResult = {
   readonly node: NodeIdentity;
   readonly run: string;
+  /**
+   * `reported` once the Agent reported under the pairing the Hub holds, which makes the machine a
+   * Node; `awaiting-first-report` when the run completed with the Agent paired and in place, but
+   * its account has no desktop session for it to start in, so it reports at the next login;
+   * `failed` otherwise.
+   */
+  readonly state: 'reported' | 'awaiting-first-report' | 'failed';
   readonly operations: readonly {
     readonly operation: string;
     readonly status: string;
@@ -130,23 +140,34 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
         },
         declaration,
       );
-      const completed = record.operations.every((each) => each.status === 'completed');
-      const reportedAt = completed
-        ? await reportUnderPairing(database, declaration.node, options.wait * 1000)
-        : undefined;
-      await out.results(resultOf(record, reportedAt));
-      if (!completed) {
-        const failed = record.operations.find((each) => each.status === 'failed');
-        throw new AdoptionFailedError(
-          `Adopting ${declaration.node} stopped at ${failed?.operation ?? 'an operation'}: ${failed?.detail ?? 'see the run'}`,
-        );
+      const state = await adoptionState(database, record, options.wait * 1000);
+      await out.results(resultOf(record, state));
+      switch (state.kind) {
+        case 'failed': {
+          throw new AdoptionFailedError(
+            `Adopting ${declaration.node} stopped at ${state.operation}: ${state.detail}`,
+          );
+        }
+        case 'no-report': {
+          throw new AdoptionFailedError(
+            `The Agent on ${declaration.node} did not report within ${String(options.wait)} seconds. Check that the Hub serves at ${declaration.hubOrigin} and that the machine can reach it.`,
+          );
+        }
+        case 'awaiting-first-report': {
+          await out.info(
+            `${declaration.node} is paired, awaiting its first report: ${declaration.account} has no desktop session, so its Agent starts at their next login and reports then. It is not a Node until it reports; nothing needs adopting again.`,
+          );
+          break;
+        }
+        case 'reported': {
+          await out.info(`${declaration.node} is a Node: its Agent reported at ${state.at}.`);
+          break;
+        }
+        default: {
+          const exhaustive: never = state;
+          throw new Error(`Unknown adoption state ${String(exhaustive)}.`);
+        }
       }
-      if (reportedAt === undefined) {
-        throw new AdoptionFailedError(
-          `The Agent on ${declaration.node} did not report within ${String(options.wait)} seconds. Check that the Hub serves at ${declaration.hubOrigin} and that the machine can reach it.`,
-        );
-      }
-      await out.info(`${declaration.node} is a Node: its Agent reported at ${reportedAt}.`);
     } finally {
       machineLock.release();
       lock.release();
@@ -188,6 +209,35 @@ export async function readDeclarationFile(file: string): Promise<Declaration> {
 async function mkdirOwned(folder: string): Promise<void> {
   await mkdir(folder, { mode: 0o700, recursive: true });
   await chmod(folder, 0o700);
+}
+
+/**
+ * Where an adoption run leaves the Agent: `failed` at the first operation that did not complete;
+ * `reported` once it reported under the pairing the Hub holds; `awaiting-first-report` when the
+ * run installed it to start at its account's next desktop login and it has not reported, which the
+ * Hub does not wait for, since no report can come before that login; otherwise, waiting up to
+ * `waitMs` for the report, `no-report` when none came.
+ */
+export async function adoptionState(
+  database: Parameters<typeof lastReports>[0],
+  record: AdoptionRecord,
+  waitMs: number,
+): Promise<
+  | { readonly kind: 'failed'; readonly operation: string; readonly detail: string }
+  | { readonly kind: 'reported'; readonly at: string }
+  | { readonly kind: 'awaiting-first-report' }
+  | { readonly kind: 'no-report' }
+> {
+  const unfinished = record.operations.find((each) => each.status !== 'completed');
+  if (unfinished !== undefined) {
+    const failed = record.operations.find((each) => each.status === 'failed') ?? unfinished;
+    return { detail: failed.detail ?? 'see the run', kind: 'failed', operation: failed.operation };
+  }
+  const at = await reportUnderPairing(database, record.node, record.startsAtNextLogin ? 0 : waitMs);
+  if (at !== undefined) {
+    return { at, kind: 'reported' };
+  }
+  return { kind: record.startsAtNextLogin ? 'awaiting-first-report' : 'no-report' };
 }
 
 /**
@@ -243,7 +293,10 @@ export async function firstReportSince(
   }
 }
 
-function resultOf(record: HubRunRecord, reportedAt: string | undefined): AdoptionResult {
+function resultOf(
+  record: HubRunRecord,
+  state: Awaited<ReturnType<typeof adoptionState>>,
+): AdoptionResult {
   return {
     node: record.node,
     operations: record.operations.map((each) => ({
@@ -253,7 +306,9 @@ function resultOf(record: HubRunRecord, reportedAt: string | undefined): Adoptio
       operation: each.operation,
       status: each.status,
     })),
-    reportedAt: reportedAt ?? null,
+    reportedAt: state.kind === 'reported' ? state.at : null,
     run: record.run,
+    state:
+      state.kind === 'reported' || state.kind === 'awaiting-first-report' ? state.kind : 'failed',
   };
 }

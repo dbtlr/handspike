@@ -48,11 +48,12 @@ async function runSh(
 }
 
 /** What the check prints for the copy `handspike-agent` in the folder, owned by `owner`. */
-async function check(folder: string, owner = uid): Promise<string> {
+async function check(folder: string, owner = uid, mode = '0755'): Promise<string> {
   const read = await runSh(checkScript, [
     folder,
     'handspike-agent',
     String(owner),
+    mode,
     ...hashProgram(system),
   ]);
   expect(read.code).toBe(0);
@@ -63,10 +64,19 @@ async function check(folder: string, owner = uid): Promise<string> {
 async function install(
   folder: string,
   input: string = build,
+  mode = '0755',
 ): Promise<{ code: number; stdout: string }> {
   return runSh(
     installScript,
-    [folder, 'handspike-agent', String(uid), String(gid), buildSha256, ...hashProgram(system)],
+    [
+      folder,
+      'handspike-agent',
+      String(uid),
+      String(gid),
+      buildSha256,
+      mode,
+      ...hashProgram(system),
+    ],
     input,
   );
 }
@@ -82,6 +92,23 @@ function folderWithCopy(path: string): string {
 function succeeds(command: string[]): boolean {
   return Bun.spawnSync(command, { stderr: 'ignore', stdout: 'ignore' }).exitCode === 0;
 }
+
+describe("a copy in an account's own state, at mode 0700", () => {
+  test('installs the copy and each folder it makes as the owner’s alone, and the check then reads its SHA-256', async () => {
+    const folder = join(scratch, 'home', '.local', 'state', 'handspike-executor');
+    mkdirSync(join(scratch, 'home'), { mode: 0o755 });
+    expect((await install(folder, build, '0700')).code).toBe(0);
+    expect(statSync(join(folder, 'handspike-agent')).mode & 0o7777).toBe(0o700);
+    expect(statSync(folder).mode & 0o7777).toBe(0o700);
+    expect(statSync(join(scratch, 'home', '.local')).mode & 0o7777).toBe(0o700);
+    expect(await check(folder, uid, '0700')).toBe(buildSha256);
+  });
+
+  test('reads a copy that another account may read or run as unrunnable, so the Hub installs it again', async () => {
+    const folder = folderWithCopy(join(scratch, 'state', 'handspike-executor'));
+    expect(await check(folder, uid, '0700')).toBe('unrunnable');
+  });
+});
 
 describe('the check of the installed copy', () => {
   test('reads a copy that not every account can run as unrunnable, so the Hub installs it again', async () => {

@@ -37,7 +37,7 @@ const loomUnit = (words: string[], variables: Record<string, string>): string =>
 
 describe('on Linux', () => {
   /** The account's home, a unit Loom would write there, and systemd's answer to is-active. */
-  function linux(options: { active?: boolean } = {}) {
+  function linux(options: { active?: boolean; linger?: 'yes' | 'no' } = {}) {
     const root = makeScratchDirectory('service-linux');
     const home = join(root, 'home/user');
     const agent = join(home, '.local/bin/handspike-agent');
@@ -56,6 +56,10 @@ describe('on Linux', () => {
       root,
       {
         id: () => ok('1001\n'),
+        loginctl: (args) => {
+          expect(args).toEqual(['show-user', '1001', '--property=Linger']);
+          return ok(`Linger=${options.linger ?? 'yes'}\n`);
+        },
         systemctl: (args, opts) => {
           expect(opts?.env?.XDG_RUNTIME_DIR).toBe('/run/user/1001');
           expect(args).toEqual(['--user', 'is-active', `${label}.service`]);
@@ -92,6 +96,16 @@ describe('on Linux', () => {
         },
       },
     ]);
+  });
+
+  test('an install where the account does not linger completes, saying the Agent stops when its last session ends', async () => {
+    const lingers = linux();
+    expect((await lingers.run())[0]?.detail).not.toMatch(/lingering/u);
+    const [result] = await linux({ linger: 'no' }).run();
+    expect(result?.status).toBe('completed');
+    expect(result?.detail).toMatch(
+      /lingering is off for user, so the Agent stops when their last session ends and starts at their next login/u,
+    );
   });
 
   test('the unit as desired, running, holds', async () => {
@@ -218,6 +232,7 @@ describe('on macOS', () => {
     };
     const inputs: ServiceInputs = {
       system: 'macos',
+      unit: 'daemon',
       account: 'user',
       agent,
       listen,
@@ -288,6 +303,128 @@ describe('on macOS', () => {
   });
 });
 
+describe("on macOS, in the account's login session", () => {
+  type Job = { ProgramArguments: string[]; EnvironmentVariables: Record<string, string> };
+
+  /**
+   * The account's login-session agent as the account reads it through plutil, and launchd's
+   * answers in the account's `gui/<uid>` domain, which exists only while the account has a desktop
+   * session.
+   */
+  function session(options: { session: boolean; running?: boolean; installFails?: boolean }) {
+    const root = makeScratchDirectory('service-login-session');
+    const home = join(root, 'Users/user');
+    const agent = join(home, '.local/bin/handspike-agent');
+    const state = join(home, '.local/state/handspike-agent/state');
+    const plist = join(home, 'Library/LaunchAgents', `${label}.plist`);
+    const world: { job: Job | null; running: boolean } = {
+      job: null,
+      running: options.running ?? false,
+    };
+    const installs: { args: readonly string[]; env: RunOptions['env'] }[] = [];
+    const noDomain = fails(125, 'Domain does not support specified action');
+    const executor = rootedExecutor(
+      root,
+      {
+        id: () => ok('502\n'),
+        plutil: (args) => {
+          expect(args).toEqual(['-convert', 'json', '-o', '-', plist]);
+          return ok(JSON.stringify(world.job));
+        },
+        launchctl: (args) => {
+          if (!options.session) {
+            return noDomain;
+          }
+          if (args[1] === 'gui/502') {
+            return ok('gui/502 = {\n}\n');
+          }
+          expect(args).toEqual(['print', `gui/502/${label}`]);
+          if (world.job === null) {
+            return fails(113, 'Could not find service');
+          }
+          return ok(
+            `gui/502/${label} = {\n\tstate = ${world.running ? 'running' : 'waiting'}\n}\n`,
+          );
+        },
+        [agent]: (args, opts) => {
+          installs.push({ args, env: opts?.env });
+          if (options.installFails === true) {
+            return fails(78, 'The unit could not be written');
+          }
+          world.job = {
+            EnvironmentVariables: {
+              HANDSPIKE_AGENT_LISTEN: opts?.env?.HANDSPIKE_AGENT_LISTEN ?? '',
+              HANDSPIKE_AGENT_STATE: opts?.env?.HANDSPIKE_AGENT_STATE ?? '',
+              HANDSPIKE_AGENT_UNIT: 'login-session',
+              HOME: home,
+            },
+            ProgramArguments: [agent, 'serve'],
+          };
+          mkdirSync(dirname(plist), { recursive: true });
+          writeFileSync(plist, '<plist/>');
+          world.running = options.session;
+          return ok();
+        },
+      },
+      home,
+    );
+    const inputs: ServiceInputs = {
+      system: 'macos',
+      unit: 'login-session',
+      account: 'user',
+      agent,
+      listen,
+      state,
+    };
+    const run = () => runWith(executor, [operation(agentService, inputs)], join(root, 'backups'));
+    return { executor, installs, run, state, world };
+  }
+
+  test('with a desktop session, the account installs and starts its own login-session agent, through no root', async () => {
+    const { installs, run, state } = session({ session: true });
+    const [result] = await run();
+    expect(result).toMatchObject({ status: 'completed' });
+    expect(result?.detail).toMatch(/started the login-session agent/u);
+    expect(installs).toEqual([
+      {
+        args: ['service', 'install'],
+        env: { HANDSPIKE_AGENT_LISTEN: listen, HANDSPIKE_AGENT_STATE: state },
+      },
+    ]);
+  });
+
+  test('with no desktop session, the agent is installed to start at the next login, which completes the operation and says so', async () => {
+    const { installs, run } = session({ session: false });
+    const [result] = await run();
+    expect(result?.status).toBe('completed');
+    expect(result?.detail).toMatch(
+      /user has no desktop session, so it starts at their next login/u,
+    );
+    expect(installs).toHaveLength(1);
+  });
+
+  test('installed as desired with no desktop session holds, and nothing is installed again', async () => {
+    const first = session({ session: false });
+    await first.run();
+    const [again] = await first.run();
+    expect(again).toMatchObject({ detail: 'already holds', status: 'completed' });
+    expect(first.installs).toHaveLength(1);
+  });
+
+  test('with a desktop session, an agent installed but not running is installed again, and an install that fails fails', async () => {
+    const stopped = session({ session: true });
+    await stopped.run();
+    stopped.world.running = false;
+    expect((await stopped.run())[0]?.status).toBe('completed');
+    expect(stopped.installs).toHaveLength(2);
+
+    const failing = session({ installFails: true, session: false });
+    const [result] = await failing.run();
+    expect(result?.status).toBe('failed');
+    expect(result?.detail).toContain('The unit could not be written');
+  });
+});
+
 test('agent.service is named for the account, and macOS needs the installer', () => {
   const base = {
     account: 'user',
@@ -298,8 +435,12 @@ test('agent.service is named for the account, and macOS needs the installer', ()
   const op = operation(agentService, { ...base, system: 'linux' });
   expect(op.id).toBe('agent.service:user');
   expect([agentService.privilege, agentService.version]).toEqual(['sudo', 1]);
-  // @ts-expect-error -- macOS needs the installer, which the schema enforces at run time too.
-  expect(() => operation(agentService, { ...base, system: 'macos' })).toThrow();
+  // @ts-expect-error -- macOS's daemon needs the installer, which the schema enforces at run time too.
+  expect(() => operation(agentService, { ...base, system: 'macos', unit: 'daemon' })).toThrow();
+  expect(() =>
+    // @ts-expect-error -- a login-session agent runs no installer of root's.
+    operation(agentService, { ...base, system: 'macos', unit: 'login-session', installer: '/x' }),
+  ).toThrow();
   expect(() => operation(agentService, { ...base, system: 'linux', listen: 'nowhere' })).toThrow();
   expect(() => operation(agentService, { ...base, system: 'linux', state: 'state' })).toThrow();
 });

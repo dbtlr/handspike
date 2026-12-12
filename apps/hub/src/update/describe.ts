@@ -40,7 +40,7 @@ export function describeUpdate(
       return `Both steps to bring it to ${hubVersion} failed, ${sentence(failed)} Recover the Node through SSH or its console, then run handspike-hub node update ${update.node}.`;
     }
     case 'offline': {
-      return `The Hub reached neither its Agent nor its machine to bring it to ${hubVersion}, and tries again on its schedule: ${sentence(failed)}`;
+      return `The Agent is offline. The Hub will retry the update to ${hubVersion} on its schedule: ${sentence(failed)}`;
     }
     case 'current': {
       return undefined;

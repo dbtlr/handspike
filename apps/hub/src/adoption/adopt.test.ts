@@ -15,7 +15,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { sshRoutes } from '../database/ssh-routes.js';
-import type { SshConnect } from '../ssh/connection.js';
+import type { SshAccount, SshConnect } from '../ssh/connection.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
 import { hubBuilds } from '../update/builds.js';
 import { adopt, AdoptionRefusedError } from './adopt.js';
@@ -34,13 +34,20 @@ const agentOrigin = 'http://192.0.2.10:7421';
 
 const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
 
-/** What the machine's Agent does: whether it runs, whether `pair` fails, and what happened. */
+/**
+ * What the machine's Agent does: whether it runs, whether `pair` fails, and what happened; whether
+ * the account has a desktop session; and how the Hub logged in and which accounts it acted as.
+ */
 type World = {
   running: boolean;
   pairFails: boolean;
   events: string[];
   opened: number;
   closed: number;
+  session: boolean;
+  logins: { account: string; credential: 'password' | 'key'; copy: string }[];
+  target: 'linux-x64' | 'darwin-arm64';
+  actedAs: string[];
 };
 
 /** A formula that holds without touching the machine, as the access and install ones do here. */
@@ -53,7 +60,7 @@ function holds(formula: Formula): Formula {
   };
 }
 
-/** The machine the tests adopt, declared as `node`. */
+/** The machine the tests adopt, declared as `node`, under the server pattern. */
 const declaration = (node = nodeA): Declaration => ({
   account: 'user',
   address: '192.0.2.10',
@@ -63,17 +70,45 @@ const declaration = (node = nodeA): Declaration => ({
   hubOrigin: 'http://hub.example.com:7420',
   node,
   port: 22,
+  serverPattern: true,
   system: 'linux',
 });
+
+/** The same machine as one account, with no pattern: the Hub logs in as `user` alone. */
+const accountOnly = (node = nodeA, system: Declaration['system'] = 'linux'): Declaration => ({
+  ...declaration(node),
+  bootstrap: { account: 'user', password: 'bootstrap-password' },
+  serverPattern: false,
+  system,
+});
+
+/** The account an executor acts as, given the account the Hub logged in as. */
+function actingAccount(as: SshAccount, login: string): string {
+  if (typeof as === 'object') {
+    return as.account;
+  }
+  return as === 'login' ? login : 'root';
+}
 
 function harness(options: { connect?: SshConnect } = {}) {
   const scratch = makeScratchDirectory('adopt-');
   const database = openDatabase(join(scratch, 'hub.db'));
   const home = join(scratch, 'home');
   const state = join(home, '.local/state/handspike-agent/state');
-  const world: World = { closed: 0, events: [], opened: 0, pairFails: false, running: true };
+  const world: World = {
+    actedAs: [],
+    closed: 0,
+    events: [],
+    logins: [],
+    opened: 0,
+    pairFails: false,
+    running: true,
+    session: true,
+    target: 'linux-x64',
+  };
   mkdirSync(join(scratch, 'builds', '0.0.0'), { recursive: true });
   writeFileSync(join(scratch, 'builds', '0.0.0', 'handspike-agent-linux-x64'), 'agent build');
+  writeFileSync(join(scratch, 'builds', '0.0.0', 'handspike-agent-darwin-arm64'), 'agent build');
 
   const managed = scriptedExecutor(home, {
     [join(home, '.local/bin/handspike-agent')]: (args, run) => {
@@ -93,6 +128,12 @@ function harness(options: { connect?: SshConnect } = {}) {
       return ok();
     },
     id: () => ok('1001\n'),
+    launchctl: (args) => {
+      if (!world.session) {
+        return { code: 125, stderr: 'Domain does not support specified action', stdout: '' };
+      }
+      return args[1] === 'gui/1001' ? ok() : { code: 113, stderr: '', stdout: '' };
+    },
     systemctl: (args) => {
       if (args[1] === 'stop') {
         world.running = false;
@@ -104,19 +145,33 @@ function harness(options: { connect?: SshConnect } = {}) {
   });
   const root = scriptedExecutor(join(scratch, 'root'));
 
-  const connect: SshConnect = async (machine, _login, connectOptions) => {
+  const connect: SshConnect = async (machine, login, connectOptions) => {
     await appendFile(
       connectOptions.knownHostsFile,
       knownHostsLines(knownHostsName(machine.identity, machine.port), machine.hostKeys),
     );
     world.opened += 1;
+    const copy = connectOptions.copy ?? 'root';
+    world.logins.push({
+      account: login.account,
+      copy,
+      credential: 'password' in login ? 'password' : 'key',
+    });
     return {
       close: async () => {
         world.closed += 1;
       },
-      executor: async (as) => (typeof as === 'object' && as.account === 'user' ? managed : root),
-      installed: '/usr/local/libexec/handspike/handspike-agent',
-      target: 'linux-x64',
+      copy,
+      executor: async (as) => {
+        const account = actingAccount(as, login.account);
+        world.actedAs.push(account);
+        return account === 'user' ? managed : root;
+      },
+      installed:
+        copy === 'login'
+          ? `${home}/.local/state/handspike-executor/handspike-agent`
+          : '/usr/local/libexec/handspike/handspike-agent',
+      target: world.target,
     };
   };
 
@@ -162,7 +217,16 @@ function harness(options: { connect?: SshConnect } = {}) {
     mkdirSync(state, { recursive: true });
     writeFileSync(join(state, 'credentials.json'), text);
   };
-  return { context, credentials, database, declaration, storeOnMachine, world, writeStore };
+  return {
+    accountOnly,
+    context,
+    credentials,
+    database,
+    declaration,
+    storeOnMachine,
+    world,
+    writeStore,
+  };
 }
 
 const statusOf = (record: Awaited<ReturnType<typeof adopt>>, formula: string) =>
@@ -404,4 +468,109 @@ test('one machine by another name, its keys already pinned for another Node, is 
   const alias = { ...h.declaration(nodeB), address: 'node-a.example.com' };
   await expect(adopt(h.context, alias)).rejects.toThrow(/pinned for node-a/u);
   expect(hubRunStore(h.database).list(nodeB)).toEqual([]);
+});
+
+test('by default the Hub logs in as the one account, authorizes its key there, and places and pairs the Agent, never as root', async () => {
+  const h = harness();
+  h.world.running = false;
+  const record = await adopt(h.context, h.accountOnly());
+  expect(record.operations.map((each) => [each.operation, each.status, each.account])).toEqual([
+    ['access.authorized-key:~/.ssh/authorized_keys', 'completed', 'user'],
+    ['access.login:user', 'completed', 'user'],
+    ['handspike.binary:~/.local/bin/handspike-agent', 'completed', 'user'],
+    ['agent.stopped:user', 'completed', 'user'],
+    ['agent.pairing:node-a', 'completed', 'user'],
+    ['agent.service:user', 'completed', 'user'],
+  ]);
+  expect(h.world.logins).toEqual([
+    { account: 'user', copy: 'login', credential: 'password' },
+    { account: 'user', copy: 'login', credential: 'key' },
+  ]);
+  expect(new Set(h.world.actedAs)).toEqual(new Set(['user']));
+  expect(record.startsAtNextLogin).toBe(false);
+  expect(sshRoutes(h.database).get(nodeA)).toMatchObject({
+    account: 'user',
+    managedAccount: 'user',
+  });
+});
+
+test('the server pattern keeps its split arrangement: the Hub logs in as its own account, and root does the root work', async () => {
+  const h = harness();
+  const record = await adopt(h.context, h.declaration());
+  expect(record.operations.map((each) => each.operation)).toEqual([
+    'access.account:handspike',
+    'access.authorized-keys:~/.ssh/authorized_keys',
+    'access.sudo:handspike',
+    'access.login:handspike',
+    'access.no-passwordless-sudo:user',
+    'handspike.binary:~/.local/bin/handspike-agent',
+    'agent.lingering:user',
+    'agent.stopped:user',
+    'agent.pairing:node-a',
+    'agent.service:user',
+  ]);
+  expect(h.world.logins).toEqual([
+    { account: 'admin', copy: 'root', credential: 'password' },
+    { account: 'handspike', copy: 'root', credential: 'key' },
+  ]);
+  expect(h.world.actedAs).toContain('root');
+  expect(sshRoutes(h.database).get(nodeA)?.account).toBe('handspike');
+});
+
+test('a Node adopted as one account is refused under the server pattern, since its route is another account', async () => {
+  const h = harness();
+  h.world.running = false;
+  await adopt(h.context, h.accountOnly());
+  await expect(adopt(h.context, h.declaration())).rejects.toThrow(AdoptionRefusedError);
+});
+
+test('on macOS with no desktop session, the run completes with the Agent paired, to start at the next login', async () => {
+  const h = harness();
+  h.world.running = false;
+  h.world.session = false;
+  h.world.target = 'darwin-arm64';
+  const service = h.context.formulas.get('agent.service') as Formula;
+  const context = {
+    ...h.context,
+    formulas: new Map([
+      ...h.context.formulas,
+      [
+        'agent.service',
+        {
+          ...service,
+          check: () => true,
+          probe: async () => ({ found: {}, known: true }),
+        } as Formula,
+      ],
+    ]),
+  };
+  const record = await adopt(context, h.accountOnly(nodeA, 'macos'));
+  expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(record.startsAtNextLogin).toBe(true);
+  expect(h.world.events).toEqual(['pair']);
+  expect(h.credentials.pairingHashes(nodeA)).toBeDefined();
+});
+
+test('on macOS with a desktop session, the run does not wait for a next login', async () => {
+  const h = harness();
+  h.world.running = false;
+  h.world.target = 'darwin-arm64';
+  const service = h.context.formulas.get('agent.service') as Formula;
+  const context = {
+    ...h.context,
+    formulas: new Map([
+      ...h.context.formulas,
+      [
+        'agent.service',
+        {
+          ...service,
+          check: () => true,
+          probe: async () => ({ found: {}, known: true }),
+        } as Formula,
+      ],
+    ]),
+  };
+  const record = await adopt(context, h.accountOnly(nodeA, 'macos'));
+  expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(record.startsAtNextLogin).toBe(false);
 });

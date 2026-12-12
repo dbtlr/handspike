@@ -1,5 +1,6 @@
 import { lstat, readFile } from 'node:fs/promises';
 
+import { FatalError } from '@loomcli/core';
 import type { Host, Middleware } from '@loomcli/core';
 import type { ServiceDetail } from '@loomcli/plugins/service';
 
@@ -18,6 +19,7 @@ import {
   daemonFile,
   daemonLogFile,
   DaemonNeedsRootError,
+  desktopSession,
   installDaemon,
   readDaemon,
   resolveDaemonValues,
@@ -116,11 +118,15 @@ async function onMacOS(context: Context, child: ServiceChild, run: DaemonRun): P
     }
     case 'loom-fallback': {
       const account = accountName(host);
-      const folder = serviceEnvironment(host).HANDSPIKE_AGENT_STATE ?? '';
+      const pinned = serviceEnvironment(host);
       await out.warn(
-        `The Agent is installed in ${account}'s login session, so it starts at login and stops at logout. To install it to start at boot, run ${moveCommand(account, folder)}.`,
+        `The Agent is installed in ${account}'s login session, so it starts at login and stops at logout. To install it to start at boot, run ${moveCommand(account, pinned.HANDSPIKE_AGENT_STATE ?? '')}.`,
       );
-      await continueChain();
+      if (host.uid === undefined || (await desktopSession(run, host.uid))) {
+        await continueChain();
+        return;
+      }
+      await installForNextLogin(context, account, host.uid, pinned);
       return;
     }
     case 'loom': {
@@ -144,6 +150,63 @@ async function onMacOS(context: Context, child: ServiceChild, run: DaemonRun): P
       throw new Error(`Unknown route ${String(exhaustive)}.`);
     }
   }
+}
+
+/**
+ * `service install` without root for an account with no desktop session, so no `gui/<uid>` domain
+ * for launchd to load the agent into. Loom's install writes and records the agent's file in
+ * `~/Library/LaunchAgents`, then fails at `launchctl enable`, which needs that domain; launchd
+ * loads the file itself at the account's next login. So the install succeeds once the file Loom
+ * wrote pins the values `serviceEnvironment` chose, saying the Agent starts at the next login;
+ * any other failure is Loom's own and is thrown as it is.
+ *
+ * Workaround for LM-s120: Loom 0.20 has no install-only mode and reports manager failures as
+ * plain FatalErrors. Match only its missing-domain error for this job, failing closed if the
+ * wording changes. A pre-existing file can pin the same values even when Loom refused to write it.
+ */
+async function installForNextLogin(
+  { host, next: continueChain, out }: Context,
+  account: string,
+  uid: number,
+  pinned: Readonly<Record<string, string>>,
+): Promise<void> {
+  try {
+    await continueChain();
+    return;
+  } catch (error) {
+    const target = `gui/${String(uid)}/${serviceLabel}`;
+    const missingSession = (code: number) =>
+      `launchctl enable ${target} exited with ${String(code)}. Run launchctl print ${target} to see why.`;
+    if (
+      !(error instanceof FatalError) ||
+      (error.message !== missingSession(112) && error.message !== missingSession(125)) ||
+      !(await writtenAsPinned(host, pinned))
+    ) {
+      throw error;
+    }
+  }
+  await out.success(
+    `Installed ${serviceLabel} in ${account}'s login session. ${account} has no desktop session, so the Agent starts at their next login.`,
+  );
+}
+
+// Whether the login-session agent's file is there and pins the state folder and address chosen.
+async function writtenAsPinned(
+  host: Host,
+  pinned: Readonly<Record<string, string>>,
+): Promise<boolean> {
+  let text: string;
+  try {
+    text = await readFile(loomUnitPath(host), 'utf8');
+  } catch {
+    return false;
+  }
+  const variables = installedUnitVariables(text, 'launchd');
+  return (
+    variables !== undefined &&
+    variables.HANDSPIKE_AGENT_LISTEN === pinned.HANDSPIKE_AGENT_LISTEN &&
+    variables.HANDSPIKE_AGENT_STATE === pinned.HANDSPIKE_AGENT_STATE
+  );
 }
 
 // Carries the child out on the LaunchDaemon; Loom's child never runs.

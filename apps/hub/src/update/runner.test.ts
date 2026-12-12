@@ -375,6 +375,23 @@ test('neither step reaching the Node leaves it offline, which the schedule tries
   expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
 });
 
+test('a reinstall waiting for the first desktop login stays offline without asking for recovery', async () => {
+  updateStore(database).recordTarget(nodeA, 'darwin-arm64', 'ssh', at(0));
+  writeFileSync(join(buildsFolder, hubVersion, 'handspike-agent-darwin-arm64'), 'agent build');
+  writeFileSync(join(buildsFolder, hubVersion, 'handspike-darwin-arm64'), 'cli build');
+  const behind = behindStore(database);
+  behind.mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
+  replyTo = () => ({ code: 'ECONNREFUSED', error: 'connection refused' });
+  const run = runner({
+    reinstall: async () => ({ detail: 'The Agent starts at the next login.', kind: 'unreached' }),
+  });
+  expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
+  const detail = behind.get(nodeA)?.detail;
+  expect(detail).toContain('next login');
+  expect(detail).not.toContain('nor its machine');
+  expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
+});
+
 test('an update call that never gets a response counts as not reaching the Agent', async () => {
   report({ agent: oldVersion, cli: oldVersion });
   // An Agent that drops packets: each call ends only when its bound aborts it, with no response.

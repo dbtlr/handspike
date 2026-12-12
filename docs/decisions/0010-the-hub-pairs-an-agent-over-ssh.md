@@ -4,7 +4,7 @@ title: "ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itsel
 description: "When the Hub installs an Agent over SSH it writes the credentials that the Agent, the Hub, and the Node's CLI use with each other. The Hub alone manages SSH trust: its own key, pinned host keys, and the keys of people and devices."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-11
+modified: 2026-12-12
 ---
 # ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itself
 
@@ -47,3 +47,4 @@ The side that checks a credential stores only what it needs to check it, never t
 
 - 2026-12-01: [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) settles what the three credentials are, how each side checks them, how pairing hands them over in a bundle through standard input, and what revocation ends. Revocation ends the three credentials and leaves SSH trust in place, so the Hub can still reach a revoked Node.
 - 2026-12-11: The Hub's key is authorized for the account it logs in as, which is its own account only under the server pattern, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
+- 2026-12-12: On a Node that is one account, the Hub's key is one line among that account's authorized keys: adoption adds it after the account's own keys, which it leaves as they are, and checks a new login with it before it goes on. The Hub's own account under the server pattern still holds its authorized keys whole.

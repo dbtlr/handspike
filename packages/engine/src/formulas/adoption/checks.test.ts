@@ -21,7 +21,9 @@ const sudo =
     answers.run === 0 ? ok() : fails(1, 'sudo: a password is required');
 
 test('access.login and access.no-passwordless-sudo are named for the account', () => {
-  expect(operation(accessLogin, { account: 'handspike' }).id).toBe('access.login:handspike');
+  expect(operation(accessLogin, { account: 'handspike', sudo: true }).id).toBe(
+    'access.login:handspike',
+  );
   expect([accessLogin.privilege, accessLogin.version]).toEqual(['ssh-access', 1]);
   const none = operation(accessNoPasswordlessSudo, { account: 'user' });
   expect(none.id).toBe('access.no-passwordless-sudo:user');
@@ -29,13 +31,13 @@ test('access.login and access.no-passwordless-sudo are named for the account', (
     'sudo',
     1,
   ]);
-  expect(() => operation(accessLogin, { account: '1x' })).toThrow();
+  expect(() => operation(accessLogin, { account: '1x', sudo: true })).toThrow();
 });
 
 test('a login as the account whose sudo asks no password holds, and changes nothing', async () => {
   const { executor, results } = runIn(
     { id: () => ok('handspike\n'), sudo: sudo({ run: 0 }) },
-    operation(accessLogin, { account: 'handspike' }),
+    operation(accessLogin, { account: 'handspike', sudo: true }),
   );
   expect((await results)[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
   expect(executor.calls).toEqual([
@@ -44,10 +46,27 @@ test('a login as the account whose sudo asks no password holds, and changes noth
   ]);
 });
 
+test('a login checked without sudo holds as the account, and asks sudo nothing', async () => {
+  const { executor, results } = runIn(
+    { id: () => ok('user\n'), sudo: sudo({ run: 1 }) },
+    operation(accessLogin, { account: 'user', sudo: false }),
+  );
+  expect((await results)[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
+  expect(executor.calls).toEqual([['id', '-un']]);
+});
+
+test('a login checked without sudo as another account fails, naming it', async () => {
+  const { results } = runIn(
+    { id: () => ok('admin\n') },
+    operation(accessLogin, { account: 'user', sudo: false }),
+  );
+  expect((await results)[0]?.detail).toContain('logged in as admin, not user');
+});
+
 test('a login whose sudo asks for a password fails, saying so', async () => {
   const { results } = runIn(
     { id: () => ok('handspike\n'), sudo: sudo({ run: 1 }) },
-    operation(accessLogin, { account: 'handspike' }),
+    operation(accessLogin, { account: 'handspike', sudo: true }),
   );
   const [result] = await results;
   expect(result?.status).toBe('failed');
@@ -57,7 +76,7 @@ test('a login whose sudo asks for a password fails, saying so', async () => {
 test('a login as another account fails, naming it', async () => {
   const { results } = runIn(
     { id: () => ok('admin\n'), sudo: sudo({ run: 0 }) },
-    operation(accessLogin, { account: 'handspike' }),
+    operation(accessLogin, { account: 'handspike', sudo: true }),
   );
   const [result] = await results;
   expect(result?.status).toBe('failed');
@@ -67,7 +86,7 @@ test('a login as another account fails, naming it', async () => {
 test('a login with no sudo installed fails, as one whose sudo asks for a password', async () => {
   const { results } = runIn(
     { id: () => ok('handspike\n') },
-    operation(accessLogin, { account: 'handspike' }),
+    operation(accessLogin, { account: 'handspike', sudo: true }),
   );
   expect((await results)[0]?.status).toBe('failed');
 });

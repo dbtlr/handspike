@@ -1,4 +1,13 @@
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,11 +19,13 @@ import { beforeEach, describe, expect, test, vi } from 'vite-plus/test';
 
 import type { SshLogin, SshMachine } from './connection.js';
 import {
+  ElevationRefusedError,
   HostKeyRefusedError,
   LoginRefusedError,
   SudoRefusedError,
   UnsupportedTargetError,
 } from './errors.js';
+import { accountLayout } from './programs.js';
 import type { InstallLayout } from './programs.js';
 import { writeStandIns } from './stand-ins.js';
 import type { StandIns } from './stand-ins.js';
@@ -108,6 +119,7 @@ function setUp(settings: { passwordlessSudo?: boolean } = {}): void {
   const { uid, gid } = userInfo();
   layout = {
     folder: () => join(scratch, 'far', 'libexec', 'handspike'),
+    mode: 0o755,
     name: 'handspike-agent',
     owner: { gid, uid },
   };
@@ -125,6 +137,35 @@ describe('a password login', () => {
     try {
       expect(await runSession(transport, 'login', ['/bin/sh', '-c', 'pwd -P'])).toEqual(['/']);
       expect(await runSession(transport, 'root', ['/bin/sh', '-c', 'pwd -P'])).toEqual(['/']);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("a session's umask is the login's with group and others' write taken away, as sudo gives root's", async () => {
+    standIns = writeStandIns(
+      join(scratch, 'stand-ins'),
+      { offeredKeys: [offered], password, umask: 0o002 },
+      process.execPath,
+    );
+    const transport = await open();
+    try {
+      expect(await runSession(transport, 'login', ['/bin/sh', '-c', 'umask'])).toEqual(['0022']);
+      expect(await runSession(transport, 'root', ['/bin/sh', '-c', 'umask'])).toEqual(['0022']);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test('a session keeps a umask stricter than 0022', async () => {
+    standIns = writeStandIns(
+      join(scratch, 'stand-ins'),
+      { offeredKeys: [offered], password, umask: 0o077 },
+      process.execPath,
+    );
+    const transport = await open();
+    try {
+      expect(await runSession(transport, 'login', ['/bin/sh', '-c', 'umask'])).toEqual(['0077']);
     } finally {
       await transport.close();
     }
@@ -304,7 +345,7 @@ function uploads(): number {
 
 /** The installed copy's path in the test's layout. */
 function installed(): string {
-  return join(layout.folder('linux'), layout.name);
+  return join(layout.folder('linux', ''), layout.name);
 }
 
 describe('the installed copy', () => {
@@ -319,7 +360,7 @@ describe('the installed copy', () => {
       await runSession(transport, 'login', ['true']);
       expect(readFileSync(installed(), 'utf8')).toBe('#!/bin/sh\necho build one\n');
       expect(statSync(installed()).mode & 0o7777).toBe(0o755);
-      expect(statSync(layout.folder('linux')).mode & 0o7777).toBe(0o755);
+      expect(statSync(layout.folder('linux', '')).mode & 0o7777).toBe(0o755);
       await runSession(transport, 'root', ['true']);
       expect(uploads()).toBe(1);
     } finally {
@@ -405,6 +446,99 @@ describe('the installed copy', () => {
     );
     await expect(refused).rejects.toBeInstanceOf(UnsupportedTargetError);
     expect(existsSync(join(scratch, 'connection'))).toBe(false);
+  });
+});
+
+describe("a copy in the login account's own state", () => {
+  let home = '';
+  beforeEach(() => {
+    setUp();
+    home = join(scratch, 'home');
+    mkdirSync(home, { mode: 0o755 });
+    standIns = writeStandIns(
+      join(scratch, 'stand-ins'),
+      { home, offeredKeys: [offered], password },
+      process.execPath,
+    );
+    layout = accountLayout;
+  });
+
+  const ownCopy = (): string =>
+    join(home, '.local', 'state', 'handspike-executor', 'handspike-agent');
+
+  test('is installed by the login account without sudo, at mode 0700, apart from any other copy', async () => {
+    const transport = await open();
+    try {
+      expect(transport.installed).toBe(ownCopy());
+      expect(await runSession(transport, 'login', [ownCopy()])).toEqual(['build one']);
+      expect(statSync(ownCopy()).mode & 0o7777).toBe(0o700);
+      expect(standIns.records().filter((record) => record.program === 'sudo')).toEqual([]);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test('closes group write on existing state folders made under umask 0002 before installing', async () => {
+    const local = join(home, '.local');
+    const state = join(local, 'state');
+    mkdirSync(state, { recursive: true });
+    chmodSync(local, 0o775);
+    chmodSync(state, 0o770);
+    const transport = await open();
+    try {
+      expect(await runSession(transport, 'login', [ownCopy()])).toEqual(['build one']);
+      expect(statSync(local).mode & 0o777).toBe(0o755);
+      expect(statSync(state).mode & 0o777).toBe(0o750);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test('names the allowed owners when refusing a link without changing its target', async () => {
+    const target = join(home, 'shared');
+    mkdirSync(target);
+    chmodSync(target, 0o775);
+    symlinkSync(target, join(home, '.local'));
+    const transport = await open();
+    try {
+      await expect(runSession(transport, 'login', [ownCopy()])).rejects.toThrow(
+        'root or the login account',
+      );
+      expect(statSync(target).mode & 0o777).toBe(0o775);
+      expect(readdirSync(target)).toEqual([]);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test('is checked against the build before each start, and replaced when it differs', async () => {
+    const transport = await open();
+    try {
+      await runSession(transport, 'login', ['true']);
+      writeFileSync(ownCopy(), '#!/bin/sh\necho changed\n', { mode: 0o700 });
+      expect(await runSession(transport, 'login', [ownCopy()])).toEqual(['build one']);
+      expect(uploads()).toBe(2);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test('never runs as root or another account, and asks sudo nothing', async () => {
+    const transport = await open();
+    try {
+      await expect(runSession(transport, 'root', ['true'])).rejects.toBeInstanceOf(
+        ElevationRefusedError,
+      );
+      await expect(runSession(transport, { account: 'other' }, ['true'])).rejects.toBeInstanceOf(
+        ElevationRefusedError,
+      );
+      expect(await runSession(transport, { account: 'user' }, ['echo', 'as user'])).toEqual([
+        'as user',
+      ]);
+      expect(standIns.records().filter((record) => record.program === 'sudo')).toEqual([]);
+    } finally {
+      await transport.close();
+    }
   });
 });
 

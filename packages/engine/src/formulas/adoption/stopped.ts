@@ -4,17 +4,26 @@ import { z } from 'zod';
 
 import type { Executor } from '../../executor/executor.js';
 import type { Formula } from '../../formula/formula.js';
-import { label, managerEnv, startWait, waitUntil } from './service.js';
+import { label, launchAgentState, managerEnv, startWait, waitUntil } from './service.js';
 import type { Wait } from './service.js';
-import { accountName, mustRun, systemName } from './shared.js';
+import { accountName, mustRun } from './shared.js';
 
-const stoppedInputs = z.strictObject({
-  system: systemName,
+const stoppedFields = {
   /** The account the Agent manages and runs as. */
   account: accountName,
   /** Whether the Agent must be stopped; when false, the operation holds without asking. */
   stopped: z.boolean(),
-});
+};
+
+const stoppedInputs = z.union([
+  z.strictObject({ system: z.literal('linux'), ...stoppedFields }),
+  z.strictObject({
+    system: z.literal('macos'),
+    /** Which service runs the Agent, as `agent.service` names it. */
+    unit: z.enum(['daemon', 'login-session']),
+    ...stoppedFields,
+  }),
+]);
 
 export type StoppedInputs = z.infer<typeof stoppedInputs>;
 
@@ -112,8 +121,11 @@ async function daemonLoaded(executor: Executor): Promise<boolean> {
  * It asks as `agent.service` does: on Linux, as the account, whether its systemd user unit is
  * active, and stops it with `systemctl --user stop`; on macOS, as root, whether launchd runs the
  * LaunchDaemon's job, and stops it with `launchctl bootout`, which leaves the daemon's file for
- * `agent.service` to load again. Its stated privilege is `sudo`, the higher of the two; the Hub
- * picks the executor by the system.
+ * `agent.service` to load again; for a login-session agent, as the account, whether launchd holds
+ * it in the account's `gui/<uid>` domain, and boots it out of that domain. An account with no
+ * desktop session has no such domain, so no Agent runs there. The formula states the highest
+ * privilege it needs, `sudo`. The Hub picks the executor by system and arrangement: only the
+ * LaunchDaemon needs root.
  */
 export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
   name: 'agent.stopped',
@@ -129,6 +141,13 @@ export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
     if (!inputs.stopped) {
       return { known: true, found: { running: null } };
     }
+    if (inputs.system === 'macos' && inputs.unit === 'login-session') {
+      const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+      return {
+        known: true,
+        found: { running: (await launchAgentState(ctx.executor, uid)).loaded },
+      };
+    }
     if (inputs.system === 'macos') {
       return { known: true, found: { running: await daemonLoaded(ctx.executor) } };
     }
@@ -141,6 +160,12 @@ export const agentStopped: Formula<StoppedInputs, StoppedFound> = {
   },
   check: (inputs, found) => !inputs.stopped || found.running === false,
   async apply(ctx, inputs) {
+    if (inputs.system === 'macos' && inputs.unit === 'login-session') {
+      const uid = (await mustRun(ctx.executor, 'id', ['-u'])).stdout.trim();
+      await mustRun(ctx.executor, 'launchctl', ['bootout', `gui/${uid}/${label}`]);
+      await waitUntil(async () => !(await launchAgentState(ctx.executor, uid)).loaded, stopWait);
+      return { ok: true, detail: `stopped the login-session agent ${label}` };
+    }
     if (inputs.system === 'macos') {
       await mustRun(ctx.executor, 'launchctl', ['bootout', `system/${label}`]);
       // launchd answers the bootout before it has unloaded the job, and gives the job up to its

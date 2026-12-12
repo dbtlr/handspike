@@ -133,6 +133,13 @@ type World = {
   gui?: number;
   /** What loginctl answers. */
   loginctl?: Answer;
+  /**
+   * Whether the account has a desktop session, so a `gui/<uid>` domain; with false, every call
+   * on that domain answers 125, as macOS 15 does.
+   */
+  session?: boolean;
+  /** Whether `launchctl bootstrap gui/<uid>` fails, with 5, an input/output error. */
+  bootstrapFails?: boolean;
 };
 
 function programs(world: World, calls: string[]) {
@@ -148,6 +155,15 @@ function programs(world: World, calls: string[]) {
       stdout: `RecordName: user\nNFSHomeDirectory: /Users/user\nPrimaryGroupID: ${String(accountIds.gid)}\nUniqueID: ${String(accountIds.uid)}\n`,
     })),
     launchctl: record((call) => {
+      if (world.session === false && / gui\//u.test(call)) {
+        return { code: 125, stderr: 'Domain does not support specified action\n' };
+      }
+      if (world.bootstrapFails === true && call.startsWith('launchctl bootstrap gui/')) {
+        return { code: 5, stderr: 'Bootstrap failed: 5: Input/output error\n' };
+      }
+      if (/^launchctl print gui\/\d+$/u.test(call)) {
+        return {};
+      }
       if (call === `launchctl print ${guiTarget}`) {
         return { code: world.gui ?? 113 };
       }
@@ -454,6 +470,63 @@ describe('on macOS', () => {
       HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
       HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
     });
+  });
+
+  test('install without root and with no desktop session writes the login-session agent to start at the next login, and succeeds', async () => {
+    const layout = await scratchLayout();
+    const home = makeScratchDirectory('home');
+    const { calls, code, stderr, stdout } = await runAgent({
+      argv: ['service', 'install'],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 501,
+      world: { session: false },
+    });
+    expect(code, stderr).toBe(0);
+    expect(`${stdout}${stderr}`).toContain(
+      'user has no desktop session, so the Agent starts at their next login',
+    );
+    expect(calls).toContain('launchctl print gui/501');
+    expect(calls.some((call) => call.startsWith('launchctl bootstrap'))).toBe(false);
+    expect(installedUnitVariables(await readFile(guiAgentFile(home), 'utf8'), 'launchd')).toEqual({
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
+      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
+    });
+  });
+
+  test('no desktop session does not hide a refused install over a changed unit with the same settings', async () => {
+    const run = {
+      argv: ['service', 'install'],
+      home: makeScratchDirectory('home'),
+      layout: await scratchLayout(),
+      platform: 'darwin',
+      uid: 501,
+    } as const;
+    expect((await runAgent(run)).code).toBe(0);
+    const file = guiAgentFile(run.home);
+    const changed = (await readFile(file, 'utf8')).replace(binary, '/other/program');
+    await writeFile(file, changed);
+    const { code, stderr } = await runAgent({ ...run, world: { session: false } });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('changed since');
+    expect(stderr).not.toContain('next login');
+    expect(await readFile(file, 'utf8')).toBe(changed);
+  });
+
+  test('install without root, with a desktop session, still fails when launchd refuses the agent', async () => {
+    const layout = await scratchLayout();
+    const home = makeScratchDirectory('home');
+    const { code, stderr } = await runAgent({
+      argv: ['service', 'install'],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 501,
+      world: { bootstrapFails: true, session: true },
+    });
+    expect(code).not.toBe(0);
+    expect(stderr).not.toContain('next login');
   });
 
   test('a non-root uninstall removes the login-session agent beside the daemon, naming its state folder', async () => {
