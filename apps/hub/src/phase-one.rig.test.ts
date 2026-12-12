@@ -23,27 +23,37 @@ import { afterAll, beforeAll, describe, expect, test, vi } from 'vite-plus/test'
 import { z } from 'zod';
 
 import type { DeclarationJson } from './adoption/declaration.js';
+import { hubAccount } from './adoption/declaration.js';
+import { adoptionFormulas } from './adoption/formulas.js';
 import { behindStore } from './database/behind.js';
 import { openExistingDatabase } from './database/open.js';
 import { runStore } from './database/runs.js';
 import { gapLog, lastReports, stateShiftLog } from './database/stores.js';
 import { updateStore } from './database/updates.js';
+import { ElevationRefusedError } from './ssh/errors.js';
 import {
   loginOf,
+  closeRigNode,
   openRigShell,
+  rigAgentService,
   rigBuilds,
-  rigCleanupScript,
   rigGateway,
   rigKinds,
+  rigRootCopy,
   rigMachine,
+  rigServerPattern,
+  rigShellCopy,
   rigTarget,
 } from './ssh/rig.js';
 import type { RigMachine, RigScriptResult, RigShell } from './ssh/rig.js';
 
 // Phase 1's done-state on each machine of the test rig (ssh/rig.ts), which must run, with
 // HANDSPIKE_RIG=1: the compiled Hub, serving in a child process at the Mac's address on the rig's
-// network, makes the machine a Node; an apply from the Node's own CLI is checked against the Node's
-// grants and becomes operations its Agent applies and reports; and after a lost connection, either
+// network, makes the machine a Node with the core's adoption formulas alone, in the arrangement
+// `rigServerPattern` picks: the one account with no pattern on Debian, the server pattern's
+// LaunchDaemon on macOS, where the rig account has no desktop session. The Hub checks an apply
+// from the Node's own CLI against its grants. The Agent applies the operations and reports the
+// results. After a lost connection, either
 // way, the Agent replays what changed and the Hub finishes what it owes (ADR-0031, ADR-0033,
 // ADR-0043, ADR-0044, ADR-0046). Stopping the Hub's process and starting it again on the same
 // database and port is the Hub lost to the Agent; stopping the Agent's service is the Agent lost to
@@ -219,9 +229,15 @@ async function hubCommand(binary: string, home: string, args: string[]): Promise
 
 const adoptionResultSchema = z.object({
   operations: z.array(
-    z.object({ detail: z.string().nullable(), operation: z.string(), status: z.string() }),
+    z.object({
+      account: z.string(),
+      detail: z.string().nullable(),
+      operation: z.string(),
+      status: z.string(),
+    }),
   ),
   reportedAt: z.string().nullable(),
+  state: z.string(),
 });
 
 /** What `handspike apply` writes to stdout, as far as the test reads it. */
@@ -266,10 +282,13 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
     return hub;
   };
-  const theShell = () => {
-    if (shell === undefined) {
-      throw new Error('The connection to the machine was not opened.');
-    }
+  // The test's own connection, opened after adoption, so that adoption alone installs what the
+  // Hub runs on the machine. Without the server pattern it runs the managed account's own copy of
+  // the executor, which adoption placed, and so acts only as that account, never as root.
+  let opening: Promise<RigShell> | undefined;
+  const theShell = async (): Promise<RigShell> => {
+    opening ??= openRigShell({ builds, copy: rigShellCopy(rig), folder: scratch, rig });
+    shell = await opening;
     return shell;
   };
 
@@ -286,7 +305,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
   /** Runs the Node's CLI on the machine as the managed account. */
   const cli = async (...args: string[]): Promise<RigScriptResult> => {
     // The Node's CLI is the file beside the Agent's binary, which nothing puts on PATH (ADR-0041).
-    const login = await theShell().executor('login');
+    const login = await (await theShell()).executor('login');
     const ran = await login.run(resolvePath(login, '~/.local/bin/handspike'), args);
     if (ran === undefined) {
       throw new Error('The CLI is not on the machine.');
@@ -302,7 +321,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
 
   /** The declared file's text on the machine, or null when it is not there. */
   const declaredFile = async (): Promise<string | null> => {
-    const login = await theShell().executor('login');
+    const login = await (await theShell()).executor('login');
     const bytes = await login.readFile(resolvePath(login, `~/${declaredPath}`));
     return bytes === null ? null : new TextDecoder().decode(bytes);
   };
@@ -314,7 +333,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
    */
   let copies = 0;
   const agentLog = async (): Promise<{ identity: string; sequence: number } | undefined> => {
-    const login = await theShell().executor('login');
+    const login = await (await theShell()).executor('login');
     copies += 1;
     const folder = join(scratch, `agent-log-${String(copies)}`);
     mkdirSync(folder);
@@ -353,18 +372,13 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
   };
 
-  /** Stops or starts the Agent's service, as its platform runs it. */
+  /**
+   * Stops or starts the Agent's service, as adoption installed it: the account's own systemd user
+   * unit, with lingering, on Linux; the LaunchDaemon, which root boots, on macOS.
+   */
   const agentService = async (action: 'stop' | 'start'): Promise<void> => {
-    // A systemd user unit, with lingering, on Linux; a LaunchDaemon, which root boots, on macOS.
-    const launchd = {
-      start: 'launchctl bootstrap system /Library/LaunchDaemons/dev.handspike.agent.plist',
-      stop: 'launchctl bootout system/dev.handspike.agent',
-    };
-    const script =
-      rig.kind === 'linux'
-        ? `sudo -u ${rig.user} XDG_RUNTIME_DIR=/run/user/$(id -u ${rig.user}) systemctl --user ${action} dev.handspike.agent.service`
-        : launchd[action];
-    const ran = await theShell().run('root', script);
+    const { as, script } = rigAgentService(rig, action);
+    const ran = await (await theShell()).run(as, script);
     expect(ran.code, ran.stderr).toBe(0);
   };
 
@@ -395,16 +409,12 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       log: join(scratch, 'hub.log'),
     });
     await hub.start();
-    shell = await openRigShell({ builds, folder: scratch, rig });
   });
 
   afterAll(async () => {
     try {
       try {
-        if (shell !== undefined) {
-          await shell.run('root', `${rigCleanupScript(rig)}\nrm -f ~${rig.user}/${declaredPath}`);
-          await shell.close();
-        }
+        await closeRigNode(rig, shell, builds, scratch, declaredPath);
       } finally {
         await hub?.stop();
       }
@@ -413,7 +423,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
   });
 
-  test('the compiled Hub makes the machine a Node, and its Agent reports', async () => {
+  test('the compiled Hub adopts the machine and receives the first Agent report', async () => {
     const declaration = join(scratch, 'declaration.json');
     const json = {
       account: rig.user,
@@ -424,6 +434,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       node,
       port: rig.port,
       system: rig.kind,
+      ...(rigServerPattern(rig) ? { pattern: 'server' as const } : {}),
     } satisfies DeclarationJson;
     writeFileSync(declaration, JSON.stringify(json), { mode: 0o600 });
     const ran = await hubCommand(hubBinary, home, [
@@ -441,7 +452,29 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(result.operations.map(({ operation, status }) => [operation, status])).toEqual(
       result.operations.map(({ operation }) => [operation, 'completed']),
     );
+    expect(result.state).toBe('reported');
     expect(result.reportedAt).not.toBeNull();
+    // Only the core's adoption formulas carry the run: access, the Agent, and the built-in one that
+    // places a handspike binary (ADR-0047).
+    expect(
+      result.operations.filter(
+        ({ operation }) => !adoptionFormulas.has(operation.slice(0, operation.indexOf(':'))),
+      ),
+    ).toEqual([]);
+
+    const login = await theShell();
+    if (rigServerPattern(rig)) {
+      // The server pattern's own account is what the Hub logs in as.
+      expect((await login.run('login', `id ${hubAccount}`)).code).toBe(0);
+      return;
+    }
+    // The one account, with no pattern: the Hub logged in as the account and acted only as it,
+    // made no account of its own, installed nothing of root's, and left the account's sudo as it was.
+    expect(new Set(result.operations.map(({ account }) => account))).toEqual(new Set([rig.user]));
+    expect((await login.run('login', `id ${hubAccount}`)).code).not.toBe(0);
+    expect((await login.run('login', `test -e ${rigRootCopy}`)).code).not.toBe(0);
+    expect((await login.run('login', 'sudo -k -n true')).code).not.toBe(0);
+    await expect(login.executor('root')).rejects.toBeInstanceOf(ElevationRefusedError);
   });
 
   test("the Node's CLI reaches the Hub, and the Agent runs at the interval its file sets", async () => {
@@ -456,7 +489,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(update?.version).toBe(builds.version);
     const placed = fromHub((opened) => updateStore(opened).attempts(node));
     expect(placed.map((each) => [each.step, each.ended?.outcome])).toEqual([[1, 'succeeded']]);
-    const login = await theShell().executor('login');
+    const login = await (await theShell()).executor('login');
     const cliBytes = await login.readFile(resolvePath(login, '~/.local/bin/handspike'));
     expect(cliBytes === null ? null : sha256(cliBytes)).toBe(
       sha256(await Bun.file(await builds.build(target, 'cli')).bytes()),
@@ -529,7 +562,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     let startedAt = '';
     try {
       heldBefore = hubLog().at(-1)?.sequence ?? 0;
-      const login = await theShell().executor('login');
+      const login = await (await theShell()).executor('login');
       await login.writeFile(resolvePath(login, `~/${declaredPath}`), handEdited, 0o644);
 
       // At least one check-in passes with the Hub down: the Agent captures the edit and logs it.
