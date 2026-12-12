@@ -15,7 +15,7 @@ The base images come with an account named `admin` whose password is publicly kn
 
 Each start generates new SSH host keys, so every test machine has an identity of its own.
 
-The contract does not promise that a per-user service runs on the macOS test machine while no one is logged in to that account. HSPK-35 settles how the Agent runs there.
+On macOS, SSH access does not imply a desktop session. An Agent installed as a login agent runs only while the account is logged in to the desktop.
 
 ## Requirements
 
@@ -109,10 +109,38 @@ function down(options?: RigOptions): Promise<{ removed: string[] }>; // names of
 
 ## Tests
 
-`bun run test` runs the unit tests. The integration test starts a real rig, logs in to each test machine with its password, and removes the rig, twice. It runs only when `HANDSPIKE_RIG=1` is set. Run it from `packages/test-rig`:
+Run one rig test file at a time. The tests change the same machines. Do not edit the checkout while a suite runs: the Hub tests build programs from it during the run.
+
+Set `HANDSPIKE_RIG=1` only on the test command. Never export it or set it for `bun run verify`. The Hub tests use a running rig, but the rig's own integration test starts and removes one.
+
+### Run a Hub test
+
+From the repository root, start the rig in a detached `tmux` session. Machines started directly from a harness's shell can stop minutes later.
+
+```sh
+tmux new-session -d -s handspike-rig -c "$PWD" 'bun run rig:up; exec "$SHELL"'
+```
+
+Check the output with `tmux capture-pane -p -t handspike-rig`. Wait for `rig:up` to finish, then run `bun run rig:status` from the repository root. Check that it lists both machines before you run the suite.
+
+Run the test from `apps/hub`. Point `HANDSPIKE_RIG_STATE` at the state directory in the checkout that started the rig. For example, from the repository root:
+
+```sh
+(
+  cd apps/hub || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/phase-one.rig.test.ts
+)
+```
+
+For the update suite, replace the filename with `src/update/update.rig.test.ts`. After the last test, run `bun run rig:down` from the repository root and close the session with `tmux kill-session -t handspike-rig`.
+
+### Test the rig itself
+
+`bun run test` runs the unit tests. With no rig running, run the integration test from `packages/test-rig`. It starts a real rig, logs in to each test machine with its password, and removes the rig, twice:
 
 ```sh
 HANDSPIKE_RIG=1 bun --bun vp test --run src/rig.integration.test.ts
 ```
 
-CI does not set it, because CI runs on Linux without Tart.
+CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.

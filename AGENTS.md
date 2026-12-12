@@ -46,6 +46,8 @@ Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/t
 
 A test keeps its files in a folder from `makeScratchDirectory(prefix)` of `@handspike/testing/scratch.js`, called in the test or a `beforeEach`, and not in a concurrent test. The folder sits under `.scratch/tests/` at the root of the checkout, which git ignores, and is removed when the test finishes, after its `afterEach` hooks run. A run stopped part way leaves its folders there, and `rm -r .scratch/tests` removes them all. A lint rule refuses `tmpdir` from `node:os` in a test, because nothing removes a folder left in the system temporary folder and no one can tell whose it is. A scratch folder is inside the handspike repository, so a test whose fixture must not find a git repository above it sets `GIT_CEILING_DIRECTORIES` to the `scratchRoot` that the module exports.
 
+Test the executor, formulas, and lane adapters in a real scratch folder. Script the results of programs they run, never the filesystem. Do not substitute an in-memory filesystem. When a test relies on how a native tool behaves, check that behavior against the real tool.
+
 ## Rules
 
 - The decision records in `docs/decisions/` and the glossary in `docs/glossary.md` bind every change. Check a plan against the records, and use the glossary's terms in code, documentation, and records: a managed machine is a Node, not a System or a host.
