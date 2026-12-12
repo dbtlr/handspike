@@ -28,8 +28,8 @@ export const maxReportBytes = 4 * 1024 * 1024;
 
 /**
  * The most bytes of one entry's payload, as canonical JSON, the Agent logs, well under
- * `maxReportBytes`, so every entry fits a report with its facts. A provider result larger than
- * this is logged as failed, naming its size (ADR-0043).
+ * `maxReportBytes`, so every entry fits a report with its facts. A capture source's result larger
+ * than this is logged as failed, naming its size (ADR-0043).
  */
 export const maxEntryBytes = 1024 * 1024;
 
@@ -85,19 +85,19 @@ export const entryKinds = ['observed', 'run', 'operation'] as const;
 export type EntryKind = (typeof entryKinds)[number];
 
 /**
- * The form of a provider id, as the engine's providers name themselves, such as `files`:
+ * The form of a capture source id, as the engine's capture sources name themselves, such as `files`:
  * lower-case letters, digits, dots, and hyphens, starting with a letter. So no id is `__proto__`,
  * which sets an object's prototype instead of naming a field.
  */
-export const providerIdPattern = /^[a-z][a-z0-9.-]*$/u;
+export const captureSourceIdPattern = /^[a-z][a-z0-9.-]*$/u;
 
 /**
- * The payload of an `observed` entry: one provider's whole capture result, captured with its
+ * The payload of an `observed` entry: one capture source's whole capture result, captured with its
  * data, absent, skipped, or failed. Only what the Hub folds by is checked; the rest is the
- * provider's own JSON.
+ * capture source's own JSON.
  */
 export const observedPayloadSchema = z.looseObject({
-  provider: z.string().regex(providerIdPattern),
+  provider: z.string().regex(captureSourceIdPattern),
   status: z.enum(['captured', 'absent', 'skipped', 'failed']),
 });
 
@@ -145,7 +145,8 @@ export function verifyChain(
 // What each kind's payload must be, and what a report that breaks it is told.
 const payloadRules: Record<EntryKind, { message: string; schema: z.ZodType }> = {
   observed: {
-    message: 'An observed entry names its provider, in the form of a provider id, and its status.',
+    message:
+      'An observed entry names its capture source, in the form of a capture source id, and its status.',
     schema: observedPayloadSchema,
   },
   operation: {
@@ -233,7 +234,8 @@ function isDeclaredPath(path: string): boolean {
 /**
  * A Node's capture scope (ADR-0043): what the Fleet configuration has the Agent look at when it
  * captures. Each path is as the configuration declares it, so one under the home folder starts
- * with `~/`. It is part of an answer, so the Agent ignores a field of it that it does not know.
+ * with `~/`. It is part of an answer, so the Agent ignores a field of it that it does not know,
+ * such as the `workspaceRoot` a Hub still names (`namedCaptureScope`).
  */
 export const captureScopeSchema = z.object({
   /**
@@ -250,11 +252,26 @@ export const captureScopeSchema = z.object({
     )
     .max(maxCaptureScopeFiles)
     .refine((files) => new Set(files).size === files.length, 'A file is named more than once.'),
-  /** The folder the Node's workspaces sit in. */
-  workspaceRoot: z.string().min(1).max(maxPathLength),
 });
 
 export type CaptureScope = z.infer<typeof captureScopeSchema>;
+
+/**
+ * The workspace root a Hub names in every capture scope it gives. No capture reads a workspace
+ * root any more, and the Fleet configuration no longer declares one, but an Agent from before
+ * that requires the field in a capture scope, and would read no answer that leaves it out. The
+ * Hub names this fixed value until no Agent inside its version window requires it (ADR-0040).
+ */
+export const retiredWorkspaceRoot = '~/workspaces';
+
+/** A capture scope as the Hub names it in an answer: with the workspace root older Agents require. */
+export type NamedCaptureScope = CaptureScope & { readonly workspaceRoot: string };
+
+/** `scope` as the Hub names it in an answer to a report. */
+export const namedCaptureScope = (scope: CaptureScope): NamedCaptureScope => ({
+  ...scope,
+  workspaceRoot: retiredWorkspaceRoot,
+});
 
 /** The shortest check-in interval the Fleet configuration can set for a Node, in seconds. */
 export const minCheckInIntervalSeconds = 10;

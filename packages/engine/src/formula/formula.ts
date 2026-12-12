@@ -108,8 +108,8 @@ export type FormulaContext = {
   /**
    * Shares one expensive read, such as one program's listing, between probes. `runOperations` forgets
    * every memo after every apply, including one that fails or throws, so a verify or a later probe
-   * never reads what was there before. A key starts with the provider's name, such as `files:listing`, so
-   * the formulas of one provider share it and no other provider's collide with it, and names the
+   * never reads what was there before. A key starts with the lane's name, such as `files:listing`, so
+   * the formulas of one lane share it and no other lane's collide with it, and names the
    * folder a read ran in when it depends on one.
    */
   memo<T>(key: string, read: () => Promise<T>): Promise<T>;
@@ -130,11 +130,11 @@ export type FormulaContext = {
  * 5. Verify: `runOperations` probes again and checks again. A check that still fails fails the
  *    operation.
  *
- * A provider supplies the formulas its planner's operations name, and states the configuration it
+ * A lane supplies the formulas its planner's operations name, and states the configuration it
  * reads.
  */
 export type Formula<Inputs = unknown, Found = unknown> = {
-  /** Unique among the formulas an Agent holds: `<provider>.<thing>`, such as `files.file`. */
+  /** Unique among the formulas an Agent holds: `<lane>.<thing>`, such as `files.file`. */
   name: string;
   /** Raised whenever what the formula does changes, so the Hub sends it only to Agents that hold it. */
   version: number;

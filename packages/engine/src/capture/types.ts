@@ -5,11 +5,10 @@ export type { RunResult } from '../executor/executor.js';
 
 /** What the layers tell capture to look at on the host. The controller composes it and passes it in. */
 export type CaptureScope = {
-  workspaceRoot?: string | undefined;
   files?: readonly string[] | undefined;
 };
 
-/** Everything a provider may read while it captures. Providers never write. */
+/** Everything a capture source may read while it captures. A capture source never writes. */
 export type CaptureContext = {
   /** The fleet host being captured. */
   host: Host;
@@ -22,38 +21,48 @@ export type CaptureContext = {
     args: readonly string[],
     options?: RunOptions,
   ): Promise<RunResult | undefined>;
-  /** Where the layers say workspaces live, home-relative (`~/workspaces`); the controller passes it in. */
-  workspaceRoot: string;
   /** The home-relative config files the layers own (`files/`), which capture reads; the controller passes them in. */
   files: readonly string[];
   /**
-   * The executor over the machine being captured. A provider that reads files reads them through
+   * The executor over the machine being captured. A capture source that reads files reads them through
    * it and the path rule (ADR-0034), never through `node:fs`, so what it sees is that machine's
-   * tree under the executor's home. A lint rule bans `node:fs` under capture and providers.
+   * tree under the executor's home. A lint rule bans `node:fs` under capture.
    */
   executor: Executor;
   /** Aborts when the capture must stop, such as at its time bound; `run` ends its program then. */
   signal: AbortSignal;
-  /** Shares one expensive read between providers in the same capture. */
+  /** Shares one expensive read between capture sources in the same capture. */
   memo<T>(key: string, read: () => Promise<T>): Promise<T>;
 };
 
 export type Observation =
-  /** The provider read the host. `data` is redacted, home-relative, and stable across runs. */
+  /** The source read the host. `data` is redacted, home-relative, and stable across runs. */
   | { status: 'captured'; summary: string; data: unknown }
-  /** What the provider reads is not on this host. */
+  /** What the source reads is not on this host. */
   | { status: 'absent'; summary: string };
 
-export type Provider = {
-  /** Stable id, also the state file name: `state/<host>/<id>.json`. */
+/**
+ * A capture source: the stable identity of one capture outcome and of the `observed` entries of
+ * the Agent's state-shift log that hold it (ADR-0043). A primitive or a lane supplies one or more,
+ * each measuring one thing about the Node, such as the files the Fleet configuration declares.
+ */
+export type CaptureSource = {
+  /**
+   * Stable id, which keys the Node's state on the Hub. It never changes, since an outcome under a
+   * new id starts that source's history over.
+   */
   id: string;
   description: string;
-  /** False when the provider cannot apply to this host at all, such as a macOS-only reader off macOS. */
+  /** False when the source cannot apply to this host at all, such as a macOS-only reader off macOS. */
   appliesTo(host: Host): boolean;
   capture(ctx: CaptureContext): Promise<Observation>;
 };
 
-/** One provider's outcome in a capture, as the agent reports it. */
+/**
+ * One capture source's outcome in a capture, as the Agent logs and reports it. `provider` names
+ * the source: the field keeps the name it had before capture sources were named, because the
+ * report only grows (ADR-0040) and the Hub folds the entries already logged by it.
+ */
 export type CaptureOutcome =
   | ({ provider: string } & Observation)
   | { provider: string; status: 'skipped'; summary: string }

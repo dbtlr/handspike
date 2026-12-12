@@ -231,17 +231,18 @@ test('an Agent’s report is recorded and answered 200 with the last entry the H
 });
 
 test('a recorded answer names the capture scope and check-in interval the Hub has for the Node, and a conflict names neither', async () => {
-  const scope = { files: ['~/.zshrc'], workspaceRoot: '~/work' };
+  const scope = { files: ['~/.zshrc'], workspaceRoot: '~/workspaces' };
   const asked: string[] = [];
   fleetFor = async (node) => {
     asked.push(node);
     return { captureScope: scope, checkInInterval: 600 };
   };
   const entries = agentLog(2);
-  const recorded = reportRecordedSchema.parse(
-    await (await sendReport(JSON.stringify(reportBody({ entries })))).json(),
-  );
-  expect(recorded.captureScope).toEqual(scope);
+  const body: unknown = await (await sendReport(JSON.stringify(reportBody({ entries })))).json();
+  // The answer names the workspace root older Agents require, which this Agent's schema ignores.
+  expect(body).toHaveProperty('captureScope', scope);
+  const recorded = reportRecordedSchema.parse(body);
+  expect(recorded.captureScope).toEqual({ files: ['~/.zshrc'] });
   expect(recorded.checkInInterval).toBe(600);
   expect(asked).toEqual([nodeA]);
   const forked = { digest: 'f'.repeat(64), sequence: 2 };

@@ -5,12 +5,12 @@ import { stringify } from 'smol-toml';
 
 import { sha256 } from '../capture/files.js';
 import type { CapturedOwnedFile } from '../capture/files.js';
+import { maxFileBytes, maxTotalBytes } from '../capture/sources/files.js';
 import { childPath } from '../executor/path.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { operation } from '../formula/formula.js';
 import { filesFile } from '../formulas/files.js';
 import type { Composed } from '../layers/compose.js';
-import { maxFileBytes, maxTotalBytes } from '../providers/files.js';
 import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';

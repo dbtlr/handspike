@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { DriftSnapshot } from '@handspike/api/drift.js';
@@ -169,6 +169,79 @@ test('a secret value set by an operation reaches neither the kept store nor a re
       expect(keptBytes).not.toContain(value);
       expect(reports).not.toContain(value);
     }
+  } finally {
+    await stopRoundTrip(trip);
+  }
+}, 60_000);
+
+test('a thing whose formula was retired is reported as lost coverage, not drift, and nothing on the Node changes', async () => {
+  const trip = await startRoundTrip(scratch, { drift: true });
+  const { agent, hub } = trip;
+  const kept = agent.kept;
+  if (kept === undefined) {
+    throw new Error('The round trip keeps no desired state.');
+  }
+  const skill = join(agent.home, '.agents/skills/demo/SKILL.md');
+  try {
+    await completeRun(trip, [writeFile('steady', 'as written\n')]);
+    // What an Agent from before the retirement kept: a skill folder that `skills.folder` reached,
+    // and a thing of a formula this Agent neither holds nor knows as retired.
+    mkdirSync(join(agent.home, '.agents/skills/demo'), { recursive: true });
+    writeFileSync(skill, 'a skill\n');
+    const at = '2026-12-01T00:00:00.000Z';
+    const retiredThing = 'skills.folder:~/.agents/skills/demo';
+    kept.apply(
+      retiredThing,
+      { formula: 'skills.folder', formulaVersion: 4, kind: 'record', recorded: { sha: 'abc' } },
+      at,
+    );
+    kept.apply(
+      'vendor.thing:x',
+      { formula: 'vendor.thing', formulaVersion: 1, kind: 'record', recorded: { x: 1 } },
+      at,
+    );
+
+    const first = await scheduledCheckIn(agent);
+    // The unknown formula is not retired: it is reported as a version lost, as before.
+    expect(first.things.map(({ reason, thing }) => ({ reason, thing }))).toEqual([
+      { reason: 'formula-version-lost', thing: 'vendor.thing:x' },
+    ]);
+    expect(first.retired).toEqual({
+      omitted: 0,
+      things: [
+        {
+          formula: 'skills.folder',
+          formulaVersion: 4,
+          since: first.checkedAt,
+          thing: retiredThing,
+        },
+      ],
+    });
+
+    // The operator sees the lost coverage in the state answer, apart from drift.
+    const state = await hub.cli().state();
+    expect(state.drift?.things.map(({ thing }) => thing)).toEqual(['vendor.thing:x']);
+    expect(state.drift?.retired).toEqual({
+      omitted: 0,
+      things: [
+        {
+          formula: 'skills.folder',
+          formulaVersion: 4,
+          heardAt: expect.any(String),
+          since: first.checkedAt,
+          thing: retiredThing,
+        },
+      ],
+    });
+
+    // A later check-in names it again from when it was first found, and the Node is untouched:
+    // the skill is as it was, and the Agent keeps what it kept.
+    const second = await scheduledCheckIn(agent);
+    expect(second.retired?.things[0]?.since).toBe(first.checkedAt);
+    expect(readFileSync(skill, 'utf8')).toBe('a skill\n');
+    expect(kept.all().find(({ thing }) => thing === retiredThing)?.recorded).toEqual({
+      sha: 'abc',
+    });
   } finally {
     await stopRoundTrip(trip);
   }

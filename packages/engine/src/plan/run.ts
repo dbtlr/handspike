@@ -15,7 +15,7 @@ const runOrder: readonly string[] = ['files.file', 'handspike.binary', 'settings
  *
  * `combineOperations` then joins equal operations and drops two kinds of requirement: on what a
  * change reports already true (its `satisfied`), and on an id a change names, in its `plannedBy`,
- * a planner left out of `selected`, by provider id. None selected means every planner was, so
+ * a planner left out of `selected`, by capture source id. None selected means every planner was, so
  * none is dropped for the second reason. Any other requirement no operation in the run meets
  * still fails. Two changes that name different planners for one id are a planning error, thrown.
  */

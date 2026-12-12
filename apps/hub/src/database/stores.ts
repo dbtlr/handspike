@@ -20,7 +20,7 @@ export type NodeState = {
   readonly log: string;
   /** The last sequence of `log` folded in, or `undefined` while none is. */
   readonly sequence: number | undefined;
-  /** Each provider's latest `observed` payload, keyed by the provider. */
+  /** Each capture source's latest `observed` payload, keyed by the source. */
   readonly state: Readonly<Record<string, JsonValue>>;
 };
 
@@ -255,6 +255,17 @@ export type HeldDriftThing = {
   readonly heardAt: string;
 };
 
+/** A thing whose formula was retired, as the Hub holds it (ADR-0032): lost coverage, not drift. */
+export type HeldRetiredThing = {
+  readonly thing: string;
+  readonly formula: string;
+  readonly formulaVersion: number;
+  /** When the Agent found the thing's formula retired, by its own clock. */
+  readonly since: string;
+  /** When the Hub first heard of the thing as retired. */
+  readonly heardAt: string;
+};
+
 /** A Node's latest drift snapshot (ADR-0043). */
 export type HeldDrift = {
   /** When the Hub received the snapshot. */
@@ -262,6 +273,14 @@ export type HeldDrift = {
   /** When the Agent re-checked, by its own clock. */
   readonly checkedAt: string;
   readonly omitted: number;
+  /**
+   * The things the Agent stopped checking because their formula was retired, ordered by `thing`,
+   * with how many more it keeps; absent when the snapshot came from an Agent that names none.
+   */
+  readonly retired?: {
+    readonly omitted: number;
+    readonly things: readonly HeldRetiredThing[];
+  };
   /** The things that do not hold, ordered by `thing`. */
   readonly things: readonly HeldDriftThing[];
 };
@@ -271,7 +290,19 @@ export type DriftStore = {
   get: (node: NodeIdentity) => HeldDrift | undefined;
 };
 
-type DriftRow = { heard_at: string; checked_at: string; omitted: number };
+type DriftRow = {
+  heard_at: string;
+  checked_at: string;
+  omitted: number;
+  retired_omitted: number | null;
+};
+type RetiredThingRow = {
+  thing: string;
+  formula: string;
+  formula_version: number;
+  since: string;
+  heard_at: string;
+};
 type DriftThingRow = {
   thing: string;
   formula: string;
@@ -285,7 +316,11 @@ type DriftThingRow = {
 
 export function driftStore(database: Database): DriftStore {
   const find = database.query<DriftRow, [string]>(
-    'SELECT heard_at, checked_at, omitted FROM node_drift WHERE node = ?',
+    'SELECT heard_at, checked_at, omitted, retired_omitted FROM node_drift WHERE node = ?',
+  );
+  const retired = database.query<RetiredThingRow, [string]>(
+    `SELECT thing, formula, formula_version, since, heard_at
+     FROM node_retired_thing WHERE node = ? ORDER BY thing`,
   );
   const things = database.query<DriftThingRow, [string]>(
     `SELECT thing, formula, formula_version, outcome, reason, detail, since, heard_at
@@ -300,6 +335,20 @@ export function driftStore(database: Database): DriftStore {
             checkedAt: row.checked_at,
             heardAt: row.heard_at,
             omitted: row.omitted,
+            ...(row.retired_omitted === null
+              ? {}
+              : {
+                  retired: {
+                    omitted: row.retired_omitted,
+                    things: retired.all(node).map((each) => ({
+                      formula: each.formula,
+                      formulaVersion: each.formula_version,
+                      heardAt: each.heard_at,
+                      since: each.since,
+                      thing: each.thing,
+                    })),
+                  },
+                }),
             things: things.all(node).map((each) => ({
               detail: each.detail,
               formula: each.formula,

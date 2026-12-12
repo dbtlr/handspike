@@ -13,8 +13,8 @@ export type CapturedFile = {
 };
 
 /**
- * A config file the layers own, as the files provider records it. A file carries its `size`, and
- * its `sha256` and `content` unless it is past the provider's bound, when it has only `size`. What
+ * A config file the layers own, as the files capture source records it. A file carries its `size`, and
+ * its `sha256` and `content` unless it is past the source's bound, when it has only `size`. What
  * is not a file is recorded by `type`: `directory`, `symlink` (with its `linkTarget`, unfollowed),
  * or `other`. A record with no `type` is a file.
  */

@@ -1,0 +1,1 @@
+- Add the things that lost coverage to `state`'s drift: a thing a retired tool formula reached is no longer checked for drift and is listed under `drift.retired`, with when the Agent and the Hub first found it, and nothing on the Node is changed. A formula the Agent does not hold and that handspike did not retire is still reported as a lost version and planned again.

@@ -120,6 +120,14 @@ A difference between a Node's observed state and its desired state. A thing has 
 **Capture scope**:
 What the Fleet configuration has an Agent look at when it captures its Node: the paths of the files and keys it owns, and what each of the Node's lanes reads. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
 
+**Capture source**:
+The stable identity of one capture outcome and of the observed entries in a state-shift log that hold it, such as the files the Fleet configuration declares. A primitive or a lane supplies one or more, and the Agent logs a source's whole result only when it changes.
+_Avoid_: Provider, collector
+
+**Lost coverage**:
+Said of a thing the Agent kept whose formula handspike retired: it is no longer checked for drift, what was kept for it stays, and nothing on the Node changed. It is reported apart from drift.
+_Avoid_: Retired drift, orphan
+
 **Silent**:
 Said of a Node whose Agent has not reported for three of its check-in intervals. Whether the Hub can reach the Node is a separate question.
 _Avoid_: Offline, down, dead
@@ -190,6 +198,10 @@ _Avoid_: State, result
 **Formula**:
 Code in handspike's core that says how to reach one kind of desired state: what to probe, how to check it, how to apply it, and how to verify the result. Each primitive and each lane adapter is carried out by formulas.
 _Avoid_: Playbook, module
+
+**Retired formula**:
+A formula handspike's core stopped carrying out on purpose, and names as retired. A thing one reached has lost coverage. A formula an Agent does not hold is not retired by its absence alone.
+_Avoid_: Removed formula, dead formula
 
 **Executor**:
 What a formula runs its probes and programs through: on the Node itself when an Agent runs it, or over SSH when the Hub does.

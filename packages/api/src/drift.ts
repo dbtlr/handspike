@@ -53,20 +53,54 @@ export const driftedThingSchema = z.strictObject({
 
 export type DriftedThing = z.infer<typeof driftedThingSchema>;
 
-/** A report's drift snapshot. An empty `things` with nothing omitted means everything holds. */
+/**
+ * One kept thing whose formula handspike retired on purpose (ADR-0032): the Agent no longer checks
+ * it, keeps what it kept, and changed nothing on the Node. It is lost coverage, not drift.
+ */
+export const retiredThingSchema = z.strictObject({
+  formula: z.string().min(1),
+  /** The version of the formula that reached the thing. */
+  formulaVersion: z.number().int().min(1),
+  /** When the Agent first found the thing's formula retired, by its own clock. */
+  since: instantSchema,
+  /** The operation id that names the thing, `<formula>:<subject>` (ADR-0031). */
+  thing: z.string().min(1).max(1024),
+});
+
+export type RetiredThing = z.infer<typeof retiredThingSchema>;
+
+const namesEachOnce = (things: readonly { thing: string }[]): boolean =>
+  new Set(things.map((t) => t.thing)).size === things.length;
+
+/** The things whose formula was retired, at most `maxDriftThings` of them, by thing. */
+export const retiredThingsSchema = z.strictObject({
+  /** How many more retired things the Agent keeps than `things` names. */
+  omitted: z.number().int().min(0),
+  things: z
+    .array(retiredThingSchema)
+    .max(maxDriftThings)
+    .refine(namesEachOnce, 'A thing is named more than once.'),
+});
+
+export type RetiredThings = z.infer<typeof retiredThingsSchema>;
+
+/** A report's drift snapshot. An empty `things` with nothing omitted means everything the Agent still checks holds. */
 export const driftSnapshotSchema = z
   .strictObject({
     /** When the Agent re-checked, by its own clock. */
     checkedAt: instantSchema,
     /** How many more things did not hold than `things` names. */
     omitted: z.number().int().min(0),
+    /**
+     * The things the Agent stopped checking because their formula was retired, apart from `things`,
+     * so they never crowd out drift. Optional, so an Agent that does not send it still validates
+     * (ADR-0040); an Agent that sends it names every retired thing it keeps, up to the bound.
+     */
+    retired: retiredThingsSchema.optional(),
     /** The things that do not hold, ordered by `thing`, each once, at most `maxDriftThings`. */
     things: z.array(driftedThingSchema).max(maxDriftThings),
   })
-  .refine(
-    (snapshot) => new Set(snapshot.things.map((t) => t.thing)).size === snapshot.things.length,
-    'A thing is named more than once.',
-  );
+  .refine((snapshot) => namesEachOnce(snapshot.things), 'A thing is named more than once.');
 
 export type DriftSnapshot = z.infer<typeof driftSnapshotSchema>;
 
@@ -86,6 +120,18 @@ export const driftStateSchema = z.object({
   thing: z.string(),
 });
 
+/**
+ * One thing whose formula was retired, as the state answer gives it, with when the Hub first heard
+ * of it as retired, which is authoritative; `since` is the Agent's account.
+ */
+export const retiredStateSchema = z.object({
+  formula: z.string(),
+  formulaVersion: z.number().int(),
+  heardAt: z.string(),
+  since: z.string(),
+  thing: z.string(),
+});
+
 /** A Node's latest drift snapshot, as the state answer gives it. */
 export const nodeDriftSchema = z.object({
   /** When the Agent re-checked, by its own clock. */
@@ -93,5 +139,7 @@ export const nodeDriftSchema = z.object({
   /** When the Hub received the snapshot. */
   heardAt: z.string(),
   omitted: z.number().int(),
+  /** The things that lost coverage because their formula was retired: never drift. */
+  retired: z.object({ omitted: z.number().int(), things: z.array(retiredStateSchema) }).optional(),
   things: z.array(driftStateSchema),
 });

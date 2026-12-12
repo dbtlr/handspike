@@ -16,8 +16,24 @@ function describeDrift(drift: StateAnswer['drift']): string[] {
   if (drift === undefined) {
     return ['Drift has not been checked yet.'];
   }
+  const { retired } = drift;
+  const coverage: string[] = [];
+  if (retired !== undefined && retired.things.length + retired.omitted > 0) {
+    coverage.push(
+      `Lost coverage (${plural(retired.things.length + retired.omitted)}):`,
+      ...retired.things.map(
+        ({ heardAt, thing }) =>
+          `  ${thing}: formula retired, no longer checked. The Hub first heard of this at ${heardAt}.`,
+      ),
+    );
+    if (retired.omitted > 0) {
+      coverage.push(`  and ${String(retired.omitted)} more`);
+    }
+  }
   if (drift.things.length === 0 && drift.omitted === 0) {
-    return [`Everything the Agent keeps still holds, as of ${drift.checkedAt}.`];
+    return coverage.length === 0
+      ? [`Everything the Agent keeps still holds, as of ${drift.checkedAt}.`]
+      : [`No drift found as of ${drift.checkedAt}.`, ...coverage];
   }
   return [
     `Drift (${plural(drift.things.length + drift.omitted)}):`,
@@ -25,6 +41,7 @@ function describeDrift(drift: StateAnswer['drift']): string[] {
       ({ detail, heardAt, outcome, thing }) => `  ${thing} ${outcome}, heard ${heardAt}: ${detail}`,
     ),
     ...(drift.omitted === 0 ? [] : [`  and ${String(drift.omitted)} more`]),
+    ...coverage,
   ];
 }
 

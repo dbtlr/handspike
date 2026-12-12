@@ -19,7 +19,7 @@ import { applyPlan } from '../apply/apply.js';
 import type { ApplyContext } from '../apply/apply.js';
 import { planDigest } from '../apply/digest.js';
 import { defaultStopBoundMs, within } from '../apply/finisher.js';
-import { providerOutcomes } from '../apply/observations.js';
+import { sourceOutcomes } from '../apply/observations.js';
 import { planNode, planView } from '../apply/plan.js';
 import { behindStore } from '../database/behind.js';
 import { runStore } from '../database/runs.js';
@@ -328,7 +328,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
                 versions: report.versions,
               },
         node,
-        providers: providerOutcomes(stored?.state ?? {}),
+        providers: sourceOutcomes(stored?.state ?? {}),
         runs: runStore(database).latest(node, stateRunsLimit),
       } satisfies StateAnswer);
     },

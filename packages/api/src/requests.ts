@@ -302,13 +302,17 @@ export type ApplyAnswer = WireOf<typeof applyAnswerSchema>;
 export const stateRunsLimit = 10;
 
 /**
- * A provider's latest capture as the Hub holds it: `ok` for a result that is not a failure,
+ * A capture source's latest capture as the Hub holds it: `ok` for a result that is not a failure,
  * `failed`, `missing` when the Node's current log has reported none, and `unreadable` for a
  * stored result the Hub cannot read as one.
  */
 export const providerOutcomeSchema = z.enum(['ok', 'failed', 'missing', 'unreadable']);
 
-/** One provider's latest capture outcome, as the state answer gives it. */
+/**
+ * One capture source's latest capture outcome, as the state answer gives it. `provider` names the
+ * source: the field keeps the name it had before capture sources were named, since an answer only
+ * grows (ADR-0040).
+ */
 export const providerStateSchema = z.object({
   outcome: providerOutcomeSchema,
   provider: z.string(),

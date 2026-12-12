@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -135,6 +135,69 @@ test('a marker replaces a recorded form, keeping the thing and its formula versi
       unchecked: 'brew.formula version 1 is no longer held',
     },
   ]);
+});
+
+test('a thing whose formula was retired keeps its recorded form, loses its outcome, and stays retired', () => {
+  const kept = open();
+  kept.apply('brew.formula:jq', record({ installed: true }), at);
+  kept.setOutcome('brew.formula:jq', at, { detail: 'jq is gone', outcome: 'drifted', since: at });
+  kept.markFormulaRetired('brew.formula:jq', at, later);
+  const retired = {
+    formula: 'brew.formula',
+    formulaRetiredAt: later,
+    formulaVersion: 1,
+    keptAt: at,
+    recorded: { installed: true },
+    thing: 'brew.formula:jq',
+  };
+  expect(kept.all()).toEqual([retired]);
+  // Marking it again does not move when it was first found retired.
+  kept.markFormulaRetired('brew.formula:jq', at, '2026-12-01T02:00:00.000Z');
+  expect(open(later).all()).toEqual([retired]);
+});
+
+test('a later operation on a retired thing replaces it, and it is checked again', () => {
+  const kept = open();
+  kept.apply('brew.formula:jq', record({ installed: true }), at);
+  kept.markFormulaRetired('brew.formula:jq', at, at);
+  kept.apply('brew.formula:jq', record({ installed: true }, 2), later);
+  expect(kept.all()[0]).not.toHaveProperty('formulaRetiredAt');
+  // A mark meant for the row kept before is not written over the one kept since.
+  kept.markFormulaRetired('brew.formula:jq', at, later);
+  expect(kept.all()[0]).not.toHaveProperty('formulaRetiredAt');
+});
+
+test('a marker for a lost version can still be found retired', () => {
+  const kept = open();
+  kept.apply('brew.formula:jq', record({ installed: true }), at);
+  kept.toMarker('brew.formula:jq', at, 'brew.formula version 1 is no longer held');
+  kept.markFormulaRetired('brew.formula:jq', at, later);
+  expect(kept.all()[0]).toMatchObject({
+    formulaRetiredAt: later,
+    recorded: null,
+    unchecked: 'brew.formula version 1 is no longer held',
+  });
+});
+
+test('a store from before retirement is migrated, keeping every thing it held', () => {
+  mkdirSync(paths.keptFolder, { mode: 0o700 });
+  const database = new Database(paths.kept, { create: true });
+  database.run(keptMigrations[0]!.sql);
+  database.run('PRAGMA user_version = 1');
+  database.run(
+    `INSERT INTO kept_thing (thing, formula, formula_version, recorded, unchecked, kept_at) VALUES ('brew.formula:jq', 'brew.formula', 1, '{"installed":true}', NULL, '${at}')`,
+  );
+  database.close();
+  expect(open().all()).toEqual([
+    {
+      formula: 'brew.formula',
+      formulaVersion: 1,
+      keptAt: at,
+      recorded: { installed: true },
+      thing: 'brew.formula:jq',
+    },
+  ]);
+  expect(warnings).toEqual([]);
 });
 
 test('what is kept survives a restart and the state-shift log moving aside', () => {

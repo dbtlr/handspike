@@ -76,4 +76,5 @@ A plan the Hub refuses to make is an answer, not an error: `plan` and `apply` an
 ## Changelog
 
 - 2026-12-08: State also answers the Node's latest drift snapshot, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
+- 2026-12-11: State names a capture source's outcome, under the field `providers` it had before, and the drift snapshot's things whose formula was retired, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
 - 2026-12-11: Accepted: the four requests, the grant check, the plan digest, and the CLI's and MCP's use of them are enforced by the code in `apps/hub/src/requests/` and `apps/handspike`.

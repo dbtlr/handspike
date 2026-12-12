@@ -9,7 +9,7 @@ import { logChanges } from './capture.js';
 import type { ReportOutcome } from './hub-client.js';
 
 // The Agent's check-in loop (ADR-0043). It checks in as soon as it starts and then every interval,
-// each wait varied by up to a tenth either way. A check-in captures the Node, logs each provider
+// each wait varied by up to a tenth either way. A check-in captures the Node, logs each capture source
 // whose result changed, and reports; a prompt report reports without capturing. One check-in or
 // report runs at a time. A recorded answer that names a capture scope other than the one held
 // asks for one more check-in, which follows the report in progress (ADR-0043).
@@ -19,7 +19,7 @@ import type { ReportOutcome } from './hub-client.js';
 // from that answer, and asks for one prompt report, which names it. Every later report names it,
 // and it caps the wait before a retry after no answer.
 //
-// A capture is bounded in time: at the bound its signal aborts, so the providers it cuts off end
+// A capture is bounded in time: at the bound its signal aborts, so the capture sources it cuts off end
 // `failed`, and a capture still running `captureGraceMs` later is left behind and logs nothing.
 //
 // Reporting: the first report after start, and after a report that got no answer, names no
@@ -101,7 +101,7 @@ export type CheckInOptions = {
   readonly moveAside: (log: LocalLog, now: string) => LocalLog;
   /**
    * Captures the Node. Its signal aborts when the loop stops or the capture passes its bound, and
-   * each provider it then cuts off ends `failed`.
+   * each capture source it then cuts off ends `failed`.
    */
   readonly capture: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
   /** How long a capture runs before the Agent stops it; `defaultCaptureBoundMs` when absent. */

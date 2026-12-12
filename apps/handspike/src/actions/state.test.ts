@@ -80,3 +80,33 @@ test('an empty list with omitted things still reports them', () => {
     '  and 2 more',
   ]);
 });
+
+test('lost coverage names the things no longer checked instead of claiming they still hold', () => {
+  const lines = describeState(
+    answer({
+      checkedAt,
+      heardAt,
+      omitted: 0,
+      retired: {
+        omitted: 2,
+        things: [
+          {
+            formula: 'brew.formula',
+            formulaVersion: 1,
+            heardAt,
+            since: checkedAt,
+            thing: 'brew.formula:jq',
+          },
+        ],
+      },
+      things: [],
+    }),
+  );
+  expect(lines.slice(-4)).toEqual([
+    `No drift found as of ${checkedAt}.`,
+    'Lost coverage (3 things):',
+    `  brew.formula:jq: formula retired, no longer checked. The Hub first heard of this at ${heardAt}.`,
+    '  and 2 more',
+  ]);
+  expect(lines.join('\n')).not.toContain('Everything the Agent keeps still holds');
+});

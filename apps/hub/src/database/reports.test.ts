@@ -517,6 +517,45 @@ test('a drifted thing keeps the reason the Agent gave, and one without has none'
   expect(things?.map(({ reason }) => reason)).toEqual(['formula-version-lost', undefined]);
 });
 
+// A thing whose formula was retired, as an Agent reports it.
+const retiredThing = (thing: string, since = t(-minutes(30))) => ({
+  formula: 'brew.formula',
+  formulaVersion: 3,
+  since,
+  thing,
+});
+
+test('the things whose formula was retired are kept apart from drift, each heard once', () => {
+  hubTime = t(5);
+  const sent: DriftSnapshot = {
+    ...snapshot([drifted('files.file:a')]),
+    retired: { omitted: 4, things: [retiredThing('brew.formula:jq')] },
+  };
+  record(nodeA, report({ drift: sent }));
+  hubTime = t(10);
+  record(nodeA, report({ drift: { ...sent, checkedAt: t(9) } }));
+  const kept = driftStore(database).get(nodeA);
+  expect(kept?.things.map(({ thing }) => thing)).toEqual(['files.file:a']);
+  expect(kept?.retired).toEqual({
+    omitted: 4,
+    things: [{ ...retiredThing('brew.formula:jq'), heardAt: t(5) }],
+  });
+});
+
+test('a snapshot from an Agent that sends no retired things names none, and replaces the ones held', () => {
+  record(
+    nodeA,
+    report({
+      drift: {
+        ...snapshot([]),
+        retired: { omitted: 0, things: [retiredThing('brew.formula:jq')] },
+      },
+    }),
+  );
+  record(nodeA, report({ drift: snapshot([]) }));
+  expect(driftStore(database).get(nodeA)).not.toHaveProperty('retired');
+});
+
 test('a Node that never reported drift has none, and so has another Node', () => {
   record(nodeA, report({ drift: snapshot([]) }));
   expect(driftStore(database).get(nodeB)).toBeUndefined();

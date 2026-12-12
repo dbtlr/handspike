@@ -10,7 +10,7 @@ import type { Report } from '@handspike/api/report.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { recheck } from '@handspike/engine/formula/drift.js';
-import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
@@ -187,7 +187,7 @@ export type RoundTripOptions = {
   /**
    * A checkout of the Fleet configuration. With it the Hub names each Node its capture scope and
    * finishes the apply of a Node that is behind at its reports, and the Agent captures with the
-   * real providers, within that scope, and reports its home folder.
+   * real capture sources, within that scope, and reports its home folder.
    */
   readonly fleet?: string;
   /**
@@ -361,6 +361,7 @@ export async function startRoundTrip(
                         executor: localExecutor(host, stop),
                         formulas: builtInFormulas,
                         recheck,
+                        retired: retiredFormulas,
                         store,
                       },
                       stop,

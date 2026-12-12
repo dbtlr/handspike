@@ -52,8 +52,24 @@ function recheckWith(outcomes: Record<string, Rechecked['outcome']> = {}) {
   return { given, recheck };
 }
 
+// The formulas handspike retired, in these tests: `old.step` alone.
+const retiredOld: ReadonlyMap<string, string> = new Map([['old.step', 'the core retired it']]);
+
+// Keeps a thing that `old.step`, a retired formula, reached.
+const keepOld = (name: string): void => {
+  store.apply(
+    `old.step:${name}`,
+    { formula: 'old.step', formulaVersion: 3, kind: 'record', recorded: { name } },
+    keptAt,
+  );
+};
+
 // The pass at each of the given times, one per call.
-function passOf(recheck: DriftPassOptions['recheck'], formulas = formulasAt(1)) {
+function passOf(
+  recheck: DriftPassOptions['recheck'],
+  formulas = formulasAt(1),
+  retired = retiredOld,
+) {
   const times = [
     '2026-12-01T01:00:00.000Z',
     '2026-12-01T02:00:00.000Z',
@@ -66,6 +82,7 @@ function passOf(recheck: DriftPassOptions['recheck'], formulas = formulasAt(1)) 
         executor: createLocalExecutor(paths.folder, async () => undefined),
         formulas,
         recheck,
+        retired,
         store,
       },
       signal,
@@ -75,7 +92,12 @@ function passOf(recheck: DriftPassOptions['recheck'], formulas = formulasAt(1)) 
 test('when everything kept holds, the snapshot names nothing', async () => {
   keep('a');
   const snapshot = await passOf(recheckWith().recheck)();
-  expect(snapshot).toEqual({ checkedAt: '2026-12-01T01:00:00.000Z', omitted: 0, things: [] });
+  expect(snapshot).toEqual({
+    checkedAt: '2026-12-01T01:00:00.000Z',
+    omitted: 0,
+    retired: { omitted: 0, things: [] },
+    things: [],
+  });
 });
 
 test('each thing that does not hold is named with its formula, version, outcome, and detail', async () => {
@@ -135,11 +157,74 @@ test('a marker for a refused recorded form carries no reason the Hub plans from'
   expect(snapshot.things[0]).not.toHaveProperty('reason');
 });
 
-test('a thing whose formula the Agent no longer holds at all becomes a marker', async () => {
+test('a thing whose formula is unknown, held at no version and not retired, becomes a lost-version marker', async () => {
   keep('a', 1);
   const { given, recheck } = recheckWith();
-  await passOf(recheck, new Map())();
+  const snapshot = await passOf(recheck, new Map())();
   expect(given[0]?.[0]?.unchecked).toBe('test.step version 1 is no longer held');
+  expect(snapshot.things).toEqual([
+    expect.objectContaining({ reason: 'formula-version-lost', thing: 'test.step:a' }),
+  ]);
+  expect(snapshot.retired).toEqual({ omitted: 0, things: [] });
+  expect(store.all()[0]).not.toHaveProperty('formulaRetiredAt');
+});
+
+test('a thing whose formula was retired is not checked again, keeps its record, and is named as retired, not drift', async () => {
+  keep('a');
+  keepOld('jq');
+  const { given, recheck } = recheckWith();
+  const pass = passOf(recheck);
+  const first = await pass();
+  expect(given[0]?.map(({ thing }) => thing)).toEqual(['test.step:a']);
+  expect(first.things).toEqual([]);
+  const retired = {
+    formula: 'old.step',
+    formulaVersion: 3,
+    since: '2026-12-01T01:00:00.000Z',
+    thing: 'old.step:jq',
+  };
+  expect(first.retired).toEqual({ omitted: 0, things: [retired] });
+  expect(store.all().find(({ thing }) => thing === 'old.step:jq')).toMatchObject({
+    formulaRetiredAt: retired.since,
+    recorded: { name: 'jq' },
+  });
+  // A later pass names it again, from when it was first found, and still does not check it.
+  const second = await pass();
+  expect(given[1]?.map(({ thing }) => thing)).toEqual(['test.step:a']);
+  expect(second.retired).toEqual({ omitted: 0, things: [retired] });
+});
+
+test('a lost-version marker an earlier pass kept for a retired formula is retired too, leaving drift', async () => {
+  keepOld('jq');
+  store.toMarker('old.step:jq', keptAt, 'old.step version 3 is no longer held');
+  const snapshot = await passOf(recheckWith().recheck)();
+  expect(snapshot.things).toEqual([]);
+  expect(snapshot.retired?.things.map(({ thing }) => thing)).toEqual(['old.step:jq']);
+});
+
+test('retired things never crowd drift out of the bound, and are bounded on their own', async () => {
+  for (let index = 0; index < maxDriftThings + 2; index += 1) {
+    keepOld(`r${String(index).padStart(4, '0')}`);
+  }
+  keep('z');
+  const snapshot = await passOf(recheckWith({ 'test.step:z': 'drifted' }).recheck)();
+  expect(snapshot.things.map(({ thing }) => thing)).toEqual(['test.step:z']);
+  expect(snapshot.omitted).toBe(0);
+  expect(snapshot.retired?.things).toHaveLength(maxDriftThings);
+  expect(snapshot.retired?.things[0]?.thing).toBe('old.step:r0000');
+  expect(snapshot.retired?.omitted).toBe(2);
+  expect(driftSnapshotSchema.safeParse(snapshot).success).toBe(true);
+});
+
+test('a pass aborted before its re-check finds no formula retired', async () => {
+  keepOld('jq');
+  const controller = new AbortController();
+  const recheck: DriftPassOptions['recheck'] = async () => {
+    controller.abort(new Error('the bound passed'));
+    return [];
+  };
+  await expect(passOf(recheck)(controller.signal)).rejects.toThrow('the bound passed');
+  expect(store.all()[0]).not.toHaveProperty('formulaRetiredAt');
 });
 
 test('the time first seen is kept while the outcome stays, taken again when it changes, and cleared when it holds', async () => {

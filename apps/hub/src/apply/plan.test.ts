@@ -330,6 +330,30 @@ test('plans again an unchecked thing whose formula version is no longer held, th
   expect(lines.join('\n')).toContain('planned again: its formula version is no longer held');
 });
 
+test('a thing whose formula was retired is never planned and never shown as not applied, beside a lost version planned again', async () => {
+  nodeReporter(database, nodeA).report({
+    drift: {
+      ...lostSnapshot([versionLost('files.file:~/.zshrc')]),
+      retired: {
+        omitted: 300,
+        things: [
+          {
+            formula: 'brew.formula',
+            formulaVersion: 3,
+            since: at(-60_000),
+            thing: 'brew.formula:jq',
+          },
+        ],
+      },
+    },
+    observed: settledZshrc('a\n'),
+  });
+  const result = await planned(nodeACheckout({ '.zshrc': 'a\n' }));
+  expect(result.run.map(({ operation }) => operation.id)).toEqual(['files.file:~/.zshrc']);
+  expect(result.cannotApply).toEqual([]);
+  expect(JSON.stringify(result)).not.toContain('brew');
+});
+
 test.each(['drifted', 'unrecognized', 'unchecked'] as const)(
   'plans nothing from a %s thing that carries no version-lost reason',
   async (outcome) => {

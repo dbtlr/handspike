@@ -36,6 +36,11 @@ export type KeptRow = KeptThing & {
   readonly keptAt: string;
   /** Absent when the thing held at its last re-check, or was never re-checked. */
   readonly drift?: KeptDrift;
+  /**
+   * When the Agent first found that handspike retired the formula that reached the thing, by its
+   * own clock. A thing with one is no longer checked. Absent while its formula is not retired.
+   */
+  readonly formulaRetiredAt?: string;
 };
 
 /** The open store of the kept desired state. */
@@ -58,6 +63,12 @@ export type KeptStore = {
    * the row is still the one kept at `keptAt`: a row kept again since is left alone.
    */
   readonly setOutcome: (thing: string, keptAt: string, drift: KeptDrift | undefined) => void;
+  /**
+   * Records that handspike retired the formula that reached `thing`, found at `at`, when the row is
+   * still the one kept at `keptAt` and is not already marked: what was kept stays, and its outcome
+   * is cleared, since the thing is no longer checked. A later operation on the thing replaces it.
+   */
+  readonly markFormulaRetired: (thing: string, keptAt: string, at: string) => void;
   readonly close: () => void;
 };
 
@@ -79,6 +90,7 @@ type Row = {
   outcome: DriftOutcome | null;
   detail: string | null;
   since: string | null;
+  formula_retired_at: string | null;
 };
 
 // What `inspect` found in `kept/`: the store open and migrated, or why it cannot be read.
@@ -177,6 +189,7 @@ function readRow(row: Row): KeptRow {
     ...(row.outcome === null || row.detail === null || row.since === null
       ? {}
       : { drift: { detail: row.detail, outcome: row.outcome, since: row.since } }),
+    ...(row.formula_retired_at === null ? {} : { formulaRetiredAt: row.formula_retired_at }),
   };
 }
 
@@ -189,7 +202,7 @@ function openedStore(database: Database): KeptStore {
   );
   const remove = database.query<never, [string]>('DELETE FROM kept_thing WHERE thing = ?');
   const select = database.query<Row, []>(
-    'SELECT thing, formula, formula_version, recorded, unchecked, kept_at, outcome, detail, since FROM kept_thing ORDER BY thing',
+    'SELECT thing, formula, formula_version, recorded, unchecked, kept_at, outcome, detail, since, formula_retired_at FROM kept_thing ORDER BY thing',
   );
   const mark = database.query<never, [string, string, string]>(
     'UPDATE kept_thing SET recorded = NULL, unchecked = ? WHERE thing = ? AND kept_at = ?',
@@ -198,7 +211,10 @@ function openedStore(database: Database): KeptStore {
     never,
     [string | null, string | null, string | null, string, string]
   >('UPDATE kept_thing SET outcome = ?, detail = ?, since = ? WHERE thing = ? AND kept_at = ?');
-  const statements = [replace, remove, select, mark, outcome];
+  const retire = database.query<never, [string, string, string]>(
+    'UPDATE kept_thing SET formula_retired_at = ?, outcome = NULL, detail = NULL, since = NULL WHERE thing = ? AND kept_at = ? AND formula_retired_at IS NULL',
+  );
+  const statements = [replace, remove, select, mark, outcome, retire];
   let closed = false;
 
   return {
@@ -238,6 +254,10 @@ function openedStore(database: Database): KeptStore {
         }
         database.close();
       }
+    },
+    markFormulaRetired: (thing, keptAt, at) => {
+      assertInstant('at', at);
+      retire.run(at, thing, keptAt);
     },
     setOutcome: (thing, keptAt, drift) => {
       if (drift !== undefined) {

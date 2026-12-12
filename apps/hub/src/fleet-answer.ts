@@ -4,8 +4,9 @@ import {
   checkInIntervalSchema,
   maxCheckInIntervalSeconds,
   minCheckInIntervalSeconds,
+  namedCaptureScope,
 } from '@handspike/api/report.js';
-import type { CaptureScope } from '@handspike/api/report.js';
+import type { NamedCaptureScope } from '@handspike/api/report.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
 
 import { composeNode } from './fleet-node.js';
@@ -16,7 +17,7 @@ import { composeNode } from './fleet-node.js';
 
 /** What the Hub names for a Node from the Fleet configuration, beside the rest of its answer. */
 export type FleetAnswer = {
-  readonly captureScope?: CaptureScope;
+  readonly captureScope?: NamedCaptureScope;
   /** The seconds the Node's file sets, or `null` when it sets none. */
   readonly checkInInterval?: number | null;
 };
@@ -39,7 +40,8 @@ export type NodeFleetAnswer = FleetAnswer & {
  * in the checkout at `checkout`, and gives what the answer to its report names from it:
  *
  * - its capture scope, with the files in one fixed order, so one configuration always gives one
- *   scope, or none, with the reason, when the scope passes the bounds of `captureScopeSchema`;
+ *   scope, or none, with the reason, when the scope passes the bounds of `captureScopeSchema`. It
+ *   is named with the fixed workspace root older Agents require (`namedCaptureScope`);
  * - its check-in interval: the number its file sets, `null` when the file leaves it out or sets it
  *   empty, or none, with the reason, when the file sets a number `checkInIntervalSchema` refuses.
  *
@@ -55,13 +57,10 @@ export async function nodeFleetAnswer(node: string, checkout: string): Promise<N
     return { reasons: { configuration: error instanceof Error ? error.message : String(error) } };
   }
   const declared = captureScope(composed);
-  const scope = captureScopeSchema.safeParse({
-    files: [...(declared.files ?? [])].toSorted(),
-    workspaceRoot: declared.workspaceRoot,
-  });
+  const scope = captureScopeSchema.safeParse({ files: [...(declared.files ?? [])].toSorted() });
   const interval = intervalOf(composed.host.checkInInterval);
   return {
-    ...(scope.success ? { captureScope: scope.data } : {}),
+    ...(scope.success ? { captureScope: namedCaptureScope(scope.data) } : {}),
     ...('reason' in interval ? {} : interval),
     reasons: {
       ...(scope.success

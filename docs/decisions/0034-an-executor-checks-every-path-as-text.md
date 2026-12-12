@@ -4,7 +4,7 @@ title: "ADR-0034 - An executor checks every path as text, and a `..` part reject
 description: "Every path an executor's file methods take goes through one rule that reads only the path's text: it must start with `/`, a `..` part rejects, and empty parts and `.` parts are dropped. What is left goes to the filesystem as written."
 status: accepted
 created: 2026-11-26
-modified: 2026-11-26
+modified: 2026-12-11
 ---
 # ADR-0034 - An executor checks every path as text, and a `..` part rejects
 
@@ -59,3 +59,7 @@ The result goes to the filesystem as written. The rule resolves no symbolic link
 - On a Linux volume that ignores case, the filesystem's real path can keep the spelling it was given, and there a second spelling is a second path, with the same outcome.
 - A backup folder on a volume that ignores the difference cannot hold two sources that differ only in spelling, as two files on a volume that keeps them apart do: the second is not saved.
 - A program the executor runs sees a `PATH` without the entries that do not start with `/`, whether the account's environment or the run set it. A relative entry is looked up in the working folder, which can be a workspace nobody has trusted yet, by the executor for a bare program name and by the program for whatever it starts in turn.
+
+## Changelog
+
+- 2026-12-11: The workspace root in the example above is no longer a declared path. Layers now refuse `workspaces.yaml`. The path rule still applies to files declared under `files/`, such as `~/.zshrc`.

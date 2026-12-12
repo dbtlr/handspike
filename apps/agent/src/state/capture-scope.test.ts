@@ -9,7 +9,7 @@ import { holdCaptureScope, readCaptureScope, writeCaptureScope } from './capture
 const platform = process.platform;
 let folder = '';
 let path = '';
-const scope = { files: ['~/.zshrc', '~/.gitconfig'], workspaceRoot: '~/work' };
+const scope = { files: ['~/.zshrc', '~/.gitconfig'] };
 
 beforeEach(() => {
   folder = makeScratchDirectory('agent-capture-scope');
@@ -46,7 +46,7 @@ test('a file that is not JSON or not a scope is never given, with a warning', ()
   writeFileSync(path, 'not json');
   expect(readCaptureScope(path).scope).toBeUndefined();
   expect(readCaptureScope(path).warning).toContain(path);
-  writeFileSync(path, JSON.stringify({ files: 'no', workspaceRoot: '~/w' }));
+  writeFileSync(path, JSON.stringify({ files: 'no' }));
   expect(readCaptureScope(path).scope).toBeUndefined();
   expect(readCaptureScope(path).warning).toContain(path);
 });
@@ -64,11 +64,19 @@ test('a key the reader does not know is ignored, and a write leaves it out', () 
   expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(scope);
 });
 
+test('a file an earlier Agent wrote with a workspace root reads as its files, and the next write drops the root', () => {
+  writeFileSync(path, JSON.stringify({ ...scope, workspaceRoot: '~/work' }));
+  const holder = holdCaptureScope({ path, platform, warn: () => {} });
+  expect(holder.current()).toEqual(scope);
+  expect(holder.adopt({ files: ['~/.zshrc'] })).toBe(true);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ files: ['~/.zshrc'] });
+});
+
 test('a write that fails throws, leaving the old file', () => {
   writeCaptureScope(path, scope, platform);
   chmodSync(folder, 0o500);
   expect(() => {
-    writeCaptureScope(path, { files: [], workspaceRoot: '~/other' }, platform);
+    writeCaptureScope(path, { files: [] }, platform);
   }).toThrow();
   chmodSync(folder, 0o700);
   expect(readCaptureScope(path)).toEqual({ scope });
@@ -79,12 +87,12 @@ test('a holder loads the kept scope, adopts a different one, and keeps it in mem
   const warnings: string[] = [];
   const holder = holdCaptureScope({ path, platform, warn: (message) => warnings.push(message) });
   expect(holder.current()).toEqual(scope);
-  expect(holder.adopt({ files: [...scope.files], workspaceRoot: scope.workspaceRoot })).toBe(false);
-  const other = { files: [], workspaceRoot: '~/other' };
+  expect(holder.adopt({ files: [...scope.files] })).toBe(false);
+  const other = { files: [] };
   expect(holder.adopt(other)).toBe(true);
   expect(readCaptureScope(path)).toEqual({ scope: other });
   chmodSync(folder, 0o500);
-  const last = { files: ['~/a'], workspaceRoot: '~/last' };
+  const last = { files: ['~/a'] };
   expect(holder.adopt(last)).toBe(true);
   chmodSync(folder, 0o700);
   expect(holder.current()).toEqual(last);

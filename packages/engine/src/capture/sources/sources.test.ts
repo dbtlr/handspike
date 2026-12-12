@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
-import { capture } from '../capture/run.js';
-import type { CaptureContext, RunResult } from '../capture/types.js';
-import { scriptedExecutor } from '../executor/scripted.js';
+import { scriptedExecutor } from '../../executor/scripted.js';
+import { capture } from '../run.js';
+import type { CaptureContext, RunResult } from '../types.js';
 import { files, maxFileBytes, maxTotalBytes } from './files.js';
 
 type Programs = Record<string, (args: readonly string[]) => RunResult>;
@@ -25,7 +25,6 @@ function context(home: string, programs: Programs = {}): CaptureContext {
     },
     home,
     env: { SHELL: '/bin/zsh' },
-    workspaceRoot: '~/workspaces',
     files: [],
     executor: scriptedExecutor(home),
     signal: new AbortController().signal,
@@ -41,7 +40,7 @@ function context(home: string, programs: Programs = {}): CaptureContext {
 
 const home = () => makeScratchDirectory('home');
 
-test('a provider that throws is reported as failed and the rest still run', async () => {
+test('a capture source that throws is reported as failed and the rest still run', async () => {
   const outcomes = await capture(
     [
       {
@@ -83,11 +82,11 @@ type CapturedEntry = {
   content?: string;
 };
 
-/** What the files provider records for `paths`, read through `ctx`. */
+/** What the files source records for `paths`, read through `ctx`. */
 async function filesCaptured(ctx: CaptureContext, paths: string[]): Promise<CapturedEntry[]> {
   const [outcome] = await capture([files], { ...ctx, files: paths });
   if (outcome?.status !== 'captured') {
-    throw new Error(`the files provider did not capture: ${JSON.stringify(outcome)}`);
+    throw new Error(`the files source did not capture: ${JSON.stringify(outcome)}`);
   }
   return (outcome.data as { files: CapturedEntry[] }).files;
 }
