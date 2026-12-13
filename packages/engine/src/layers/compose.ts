@@ -70,44 +70,54 @@ type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** A list whose entries are all objects carrying a `name` merges by name; any other list merges as a set. */
-const isNamedList = (list: unknown[]): boolean =>
-  list.length > 0 && list.every((i) => isObject(i) && typeof i.name === 'string');
+type ListEntry = { remove: string } | { value: unknown };
+
+/** Each pair of leading exclamation marks stands for one literal. An extra one requests removal. */
+function listEntry(value: unknown): ListEntry {
+  if (typeof value !== 'string' || !value.startsWith('!')) {
+    return { value };
+  }
+  let count = 1;
+  while (value[count] === '!') {
+    count++;
+  }
+  const text = value.slice(Math.ceil(count / 2));
+  return count % 2 === 1 ? { remove: text } : { value: text };
+}
+
+const isNamed = (item: unknown): item is Json & { name: string } =>
+  isObject(item) && typeof item.name === 'string';
 
 function mergeLists(base: unknown[], over: unknown[]): unknown[] {
-  if (isNamedList(base) || isNamedList(over)) {
+  // Only the incoming scope carries syntax. Inherited strings are already decoded.
+  const entries = over.map(listEntry);
+  const added = entries.flatMap((entry) => ('value' in entry ? [entry.value] : []));
+  if ((base.length > 0 && base.every(isNamed)) || (added.length > 0 && added.every(isNamed))) {
     const merged = new Map<string, unknown>();
     for (const item of base) {
       if (isObject(item)) {
         merged.set(item.name as string, item);
       }
     }
-    for (const item of over) {
-      if (typeof item === 'string' && item.startsWith('!')) {
-        merged.delete(item.slice(1));
-      } else if (isObject(item)) {
-        const name = item.name as string;
-        const prior = merged.get(name);
-        merged.set(name, isObject(prior) ? mergeValue(prior, item) : item);
+    for (const entry of entries) {
+      if ('remove' in entry) {
+        merged.delete(entry.remove);
+      } else if (isObject(entry.value)) {
+        const name = entry.value.name as string;
+        merged.set(name, mergeValue(merged.get(name), entry.value));
       }
     }
     return [...merged.values()];
   }
-  const removals = new Set(
-    over
-      .filter((i): i is string => typeof i === 'string' && i.startsWith('!'))
-      .map((i) => i.slice(1)),
-  );
+  const removals = new Set(entries.flatMap((entry) => ('remove' in entry ? [entry.remove] : [])));
+  const additions = added.map((item) => mergeValue(undefined, item));
   const result: unknown[] = [];
-  for (const item of [...base, ...over]) {
-    if (typeof item === 'string' && item.startsWith('!')) {
+  for (const value of [...base, ...additions]) {
+    if (typeof value === 'string' && removals.has(value)) {
       continue;
     }
-    if (typeof item === 'string' && removals.has(item)) {
-      continue;
-    }
-    if (!result.some((r) => JSON.stringify(r) === JSON.stringify(item))) {
-      result.push(item);
+    if (!result.some((r) => JSON.stringify(r) === JSON.stringify(value))) {
+      result.push(value);
     }
   }
   return result;
@@ -118,10 +128,11 @@ export function mergeValue(base: unknown, over: unknown): unknown {
   if (over === undefined) {
     return base;
   }
-  if (isObject(base) && isObject(over)) {
-    const merged: Json = { ...base };
+  if (isObject(over)) {
+    const prior = isObject(base) ? base : {};
+    const merged: Json = { ...prior, ...over };
     for (const [key, value] of Object.entries(over)) {
-      merged[key] = mergeValue(base[key], value);
+      merged[key] = mergeValue(prior[key], value);
     }
     return merged;
   }
