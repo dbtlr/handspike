@@ -1,0 +1,78 @@
+---
+type: adr
+title: "ADR-0050 - An operator authorizes sudo for one apply run"
+description: "A recipe declares how a step runs. A program can also reveal a need for sudo. The Hub holds that work until an operator supplies authorization for one run, and keeps only the outcome."
+status: proposed
+created: 2026-12-13
+modified: 2026-12-13
+---
+
+# ADR-0050 - An operator authorizes sudo for one apply run
+
+## Context
+
+A tool can do most of its work as the managed account and ask for sudo for one command. Starting the tool as root can change which files it reads, where it installs things and who owns them. Another recipe may need root for the entire step. Even on the same Node, a later check may need only read access.
+
+The fleet decides how each recipe runs ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)). Handspike needs a way to carry an operator's authorization to the Node without making it available to the next run. Retrying a password request on every check-in risks locking the account.
+
+## Decision
+
+### Choose the account in the recipe
+
+Compose the Node's recipe across scopes under [ADR-0005](0005-tags-are-the-only-grouping.md). Identify the action and its subject explicitly. For a [script step](../fleet-configuration.md#run-script-steps), the step name identifies the subject and its desired state selects apply or down. The selected step in `scripts.yaml` supplies its `elevation` mode as part of the whole declaration. A narrower replacement that omits it gets the default. No formula or lane adapter fixes a list of privileged tools, commands or subjects.
+
+| Mode | Account for the step | When the Hub needs authorization |
+|---|---|---|
+| `user` (default) | The managed account | After a program reveals a need for sudo |
+| `sudo` | The managed account, with individual commands requesting sudo | Before sending the operation |
+| `root` | Root for the entire step | Before sending the operation |
+
+The check inherits the step's account. A root step can explicitly run its check as the managed account. This choice applies to the initial probe, verification after apply or down, and later monitoring. A managed-account check leaves the change itself subject to the declared mode. Reject unknown modes and invalid overrides. A change to either choice changes what must be planned and verified.
+
+Keep the check's account with the recorded check under [ADR-0032](0032-operations-are-carried-out-by-formulas.md). A scheduled check has no run authorization. If it lacks permission, report the thing as **unchecked**. Do not substitute another account, infer absence or drift, or prompt. A consumer that cannot obtain a required fresh output also lacks a result. The existing rules for verification, redaction, retirement and dependency order still apply. Forgetting a withdrawn step's check executes no script and needs no elevation.
+
+### Approve the run that will be sent
+
+The operator supplies the password on standard input to one of these commands. How the operator obtains it is outside handspike.
+
+- `handspike apply --sudo-stdin --yes` acts only on the caller's Node and requires its current `apply` grant.
+- `handspike-hub node apply node-a --fleet <checkout> --sudo-stdin --yes` uses the Hub operator's existing access to the named Node.
+
+Require `--yes` with `--sudo-stdin` so approval never competes with the password for standard input. Reject missing or invalid input without falling back to an ordinary apply. The password grants no new request, choice of Node or command. Ordinary apply keeps its confirmation rules.
+
+For sudo, the plan request indicates only whether the operator intends to supply authorization. Planning neither takes nor tests a password. Show the effective mode and check account, which operations need sudo and why, and the operations selected and held. With authorization, release only holds that it satisfies. A missing formula, unknown inventory fact, unsatisfied prerequisite or other independent restriction still holds the operation.
+
+Bind approval to that choice under [ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md). The digest covers authorization presence, the Node and state, the selected run in order with its inputs and execution choices, and the held operations and reasons. It contains nothing derived from the password. The Hub plans again for the authorization actually supplied and checks the approved digest, including a digest supplied with `--digest`. A different selection or authorization choice requires a fresh plan and approval even with `--yes`. Push nothing on a mismatch. Keep the Node's push lock and state checks. Never add held work to an already approved run.
+
+MCP accepts no password or stdin option. Without approval it returns the ordinary plan. With approval it applies what it can and names any run it pushed for the caller to follow. When sudo is needed, give the next CLI command, `handspike apply --sudo-stdin --yes`. Never ask for a password through MCP.
+
+### Carry authorization once
+
+The password travels only in the apply request to the Hub and the corresponding push to the Agent, or to the Hub's SSH executor for work already assigned there. Keep it separate from operation inputs. Bind it to that Node and run. The CLI sends it only to its configured Hub and the Hub only to the intended executor. Never forward it on a redirect.
+
+Keep the caller, pairing and version checks. Plain HTTP relies on the authenticated, encrypted network of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md). A bearer credential alone provides no transport confidentiality. SSH retains its pinned keys and checked builds under [ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md). Elevation gives no new SSH route, login, adoption privilege or permission to run an account's private executor copy as root. The Agent service stays under the managed account. The access and barrier rules of [ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) still apply.
+
+Establish support before sending a password or relying on an elevation choice. If a participant cannot honor it, refuse or hold the affected work visibly. Never retry with unknown fields stripped, reinterpret a root step as a user step, or send the password to an older receiver that may ignore it. Preserve the version window and exact formula checks of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md). A Node whose work never needs elevation can run without sudo installed or any authorization for sudo.
+
+Keep the password only in memory for as long as each participant needs it. Exclude it from arguments, environment variables, files, databases, Fleet configuration, stored checks, state-shift logs, reports, output, diagnostics and logs, including rejected requests and program failures. Keep even a fingerprint out of plans and records. Release it and end access to it on every exit, including refusal, interruption and restart. Neither the helper nor cached sudo permission from this run may serve another run or a scheduled check. Stopping a follower leaves an accepted run alone.
+
+Preserve the single push and acceptance rules of [ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md). A duplicate cannot replace authorization or start another check. A lost answer leads to withdrawal, never another send. Recovery and report replay can reconstruct outcomes only. An offline Node, a later apply and a run started at check-in never inherit the password.
+
+### Check once and report the outcome
+
+Before any operation in a run carrying authorization, the executor validates the supplied password once on the Node through the sudo password helper (`sudo -A -v`). A prior cached authorization cannot stand in for this check. A refusal ends the run as **sudo password refused** before any change, including independent work. Report the unstarted operations as skipped. Never retry a refusal. If validation cannot run, stop before changes and report the cause. Successful validation leaves each command subject to the Node's sudo rules.
+
+Make the helper available to programs in the run, including managed-account programs whose need was unknown. After validation, the helper can serve the checked password only to sudo requests from that run. Keep it out of script inputs and outputs. End access when the run ends, including for programs that outlive it. A program asking through the helper without authorization ends its operation as **needs sudo**, even if the program would otherwise report a normal check result. Never restart it as root. This signal covers cooperating programs. A terminal prompt, a program reading its own standard input or a graphical prompt may never reach the helper. A timeout, diagnostic text or generic failure alone proves no need for sudo.
+
+When authorization is missing, distinguish two cases.
+
+- **Known at planning.** Hold each declared or previously discovered need and every direct or indirect dependent. Send the remaining independent work. If everything is held, push nothing.
+- **Discovered during execution.** Report the operation's failure with a distinct machine-readable reason. Skip its dependents and continue independent work under [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md). An existing barrier or attended failure still stops the run. Discovery does not retroactively make the operation a barrier or undo work already done.
+
+The Hub records a discovered need against the Node, formula and subject. A need on one Node or subject has no effect on another. Record it before planning catch-up, including when the outcome arrives by report replay. The next plan shows the need up front. Treat it as attended for scheduling, even across restarts. Neither a later report nor an ordinary apply retries it. Clear the mark only when an authorized run completes that operation successfully. Failure, refusal, interruption, a skip or completion of unrelated work leaves it in place. A recipe's declared requirement remains in force after success.
+
+While this work is owed, the Node stays behind for **needs sudo**. Reports can still advance independent work. Both apply commands give **needs sudo** the same distinct nonzero exit for a hold or a discovery, including after a partial run, and show the corresponding command above for the same Node. The next plan also gives that command. **Sudo password refused** has its own nonzero exit. Keep both outcomes distinct from ordinary holds, failures and request refusals, and visible in structured results and run or state reads as applicable.
+
+## Consequences
+
+An operator authorizes the selected run, including programs whose need for sudo first appears during that run. The operator must trust the recipe and the programs it invokes. A newly discovered need may follow partial changes. The next authorized apply probes again before changing anything. Handspike can remember why work waits without keeping the means to perform it unattended.
