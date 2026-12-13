@@ -496,3 +496,29 @@ test('MCP gives the ordinary plan and a command, and approved MCP pushes only in
   expect(pushes).toHaveLength(1);
   expect(received).toBeUndefined();
 });
+
+test('plan --sudo previews the authorized selection without a password or apply grant', async () => {
+  reporter.report({
+    version: Package.version,
+    formulas: [
+      { name: 'files.file', version: 3 },
+      { name: 'scripts.step', version: 1 },
+    ],
+  });
+  writeFileSync(
+    join(checkout, 'layers/base/scripts.yaml'),
+    "setup: {check: 'true', apply: 'true', elevation: root}",
+  );
+  const ordinary = JSON.parse((await cli(['plan'])).mock.stdout.text);
+  expect(ordinary.plan.held).toMatchObject([{ id: 'scripts.step:setup' }]);
+  const { code, mock } = await cli(['plan', '--sudo']);
+  expect(code, mock.stderr.text).toBe(0);
+  const preview = JSON.parse(mock.stdout.text);
+  expect(preview.plan).toMatchObject({ sudo: true, held: [] });
+  expect(preview.plan.run).toContainEqual(
+    expect.objectContaining({ operation: expect.objectContaining({ id: 'scripts.step:setup' }) }),
+  );
+  expect(preview.digest).not.toBe(ordinary.digest);
+  expect(pushes).toEqual([]);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+});

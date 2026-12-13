@@ -1,4 +1,5 @@
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { previewSudoOption } from '@handspike/service/sudo.js';
 import { Command } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 
@@ -18,5 +19,6 @@ export const nodePlanCommand = new Command('plan', {
   })
   .options(fleetOption)
   .options(databaseOption)
+  .option('sudo', previewSudoOption)
   .result<NodePlanResult>({ views: { json: json() } })
   .action(planForNode);

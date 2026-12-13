@@ -1,3 +1,4 @@
 - Choose `user`, `sudo` or `root` for a script step and optionally run a root step’s check as the managed account.
+- Preview the authorized plan and its digest with `handspike plan --sudo` or `handspike-hub node plan --sudo` without supplying a password.
 - Pipe a password to `handspike apply --sudo-stdin --yes` or `handspike-hub node apply node-a --fleet <checkout> --sudo-stdin --yes` to authorize one run.
 - Distinguish work that needs sudo (exit 80) from a refused sudo password (exit 81). Plans show discovered needs on the next apply. MCP returns the command to use without taking a password.

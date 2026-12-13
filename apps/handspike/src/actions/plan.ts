@@ -18,8 +18,8 @@ export class PlanRefusedError extends FatalError {
   }
 }
 
-export const planOnHub: ActionHandler<typeof planCommand> = async ({ out, provided }) => {
-  const answer = await provided.hub.client.plan();
+export const planOnHub: ActionHandler<typeof planCommand> = async ({ options, out, provided }) => {
+  const answer = await provided.hub.client.plan({ sudo: options.sudo });
   await out.results(answer);
   const behind = answer.behind === null ? [] : [describeBehind(answer.behind)];
   if (answer.outcome === 'refused') {

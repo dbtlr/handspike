@@ -58,6 +58,7 @@ export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
       { checkout, database, now: () => new Date().toISOString() },
       args.node,
       'operator',
+      options.sudo,
     );
     const behind = behindStore(database).get(args.node) ?? null;
     const behindLine = behind === null ? [] : [describeBehind(behind)];

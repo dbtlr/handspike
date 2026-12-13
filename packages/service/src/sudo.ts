@@ -4,6 +4,11 @@ import { FatalError, EX_USAGE, provider } from '@loomcli/core';
 import type { Host, Provider } from '@loomcli/core';
 import { mcpInput } from '@loomcli/plugins/mcp/extension';
 
+export const previewSudoOption = {
+  description: 'Show the plan and digest for an authorized apply without reading a password.',
+  type: 'boolean',
+} as const;
+
 export const sudoOption = {
   description: 'Read one sudo password from a pipe for this run. Requires --yes.',
   extensions: [mcpInput({ exclude: true })],

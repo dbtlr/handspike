@@ -294,12 +294,19 @@ handspike-hub node apply node-a --fleet ./checkout --sudo-stdin --yes
 The CLI acts on its own Node with the `apply` grant. The Hub command uses
 the operator's existing access. Neither accepts a password argument. MCP
 can plan and push ordinary work and returns the next command when needed.
-An ordinary plan digest cannot approve an authorized push. If the selection,
-state or authorization choice changed, review the new plan before trying again.
+To review the authorized plan before supplying a password, run
+`handspike plan --sudo` or `handspike-hub node plan node-a --fleet ./checkout --sudo`.
+Both return a digest without reading a password or pushing work. Pass that
+digest to the corresponding apply command with `--digest` to approve only
+the plan you reviewed. An ordinary plan digest cannot approve an authorized
+push. If the selection, state or authorization choice changed, review the
+new plan before trying again.
 
 The Hub checks the Agent's support before sending the password. The Agent
 validates once with `sudo -k -A -v` before starting any operation. A check
-that never calls the helper cannot confirm the password. Authorized runs
+that never calls the helper cannot confirm the password. On accounts where
+sudo validation is passwordless, Handspike stops the authorized run before
+any operation. Authorized runs
 require the system sudo, Perl with Socket and POSIX, and ps on Debian or
 macOS. The helper checks the local socket peer and the process ancestry.
 Sudo policy still controls each command. Use the normal per-terminal or

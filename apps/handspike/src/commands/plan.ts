@@ -1,4 +1,5 @@
 import type { PlanAnswer } from '@handspike/api/requests.js';
+import { previewSudoOption } from '@handspike/service/sudo.js';
 import { Command } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 import { mcpCommand } from '@loomcli/plugins/mcp/extension';
@@ -12,5 +13,6 @@ export const planCommand = new Command('plan', {
   extensions: [mcpCommand({ annotations: { openWorld: true, readOnly: true } })],
   uses: [hubSession],
 })
+  .option('sudo', previewSudoOption)
   .result<PlanAnswer>({ views: { json: json() } })
   .action(planOnHub);
