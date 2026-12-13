@@ -20,6 +20,7 @@ import type {
   PlanView,
   RunRecord,
 } from '@handspike/api/requests.js';
+import { failForSudo, passwordFrom, sudoOutcome, SudoInputError } from '@handspike/service/sudo.js';
 import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 import { confirm } from '@loomcli/prompts';
@@ -40,6 +41,8 @@ const runReadAttempts = 3;
 
 /** What `apply` writes to stdout. */
 export type ApplyResult = {
+  readonly reason?: 'needs-sudo' | 'sudo-password-refused' | undefined;
+  readonly next?: string | undefined;
   readonly node: string;
   readonly outcome:
     | 'refused'
@@ -167,7 +170,11 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
   const { client, invokedBy } = provided.hub;
   const byName = invokedBy === 'name';
 
-  const planned = await client.plan();
+  const sudo = options['sudo-stdin'];
+  if (sudo && (byName || !options.yes)) {
+    throw new SudoInputError('Use --sudo-stdin --yes only on the command line.');
+  }
+  const planned = await client.plan({ sudo });
   if (planned.outcome === 'refused') {
     await out.results({
       behind: planned.behind,
@@ -176,6 +183,14 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
       planRefusal: planned.refusal,
     });
     throw new PlanRefusedError(describePlanRefusal(planned.refusal, planned.node));
+  }
+  if (
+    sudo &&
+    (planned.plan.sudo !== true ||
+      planned.node !== provided.hub.node ||
+      planned.plan.node !== planned.node)
+  ) {
+    throw new SudoInputError('The Hub did not confirm support for sudo on this Node.');
   }
   await out.info(describePlan(planned.plan).join('\n'));
   if (byName && !options.yes) {
@@ -208,7 +223,10 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
       }
     }
     // The request's signal is not given: an operator who stops waiting does not stop the push.
-    answer = await client.apply(options.digest ?? shown.digest);
+    answer = await client.apply(
+      options.digest ?? shown.digest,
+      sudo ? { sudoPassword: await passwordFrom(context.host, byName, options.yes) } : {},
+    );
     if (answer.outcome !== 'plan-changed') {
       break;
     }
@@ -253,6 +271,7 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
         `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
       );
       await out.results({ ...result, outcome: 'held' });
+      failForSudo(sudoOutcome(answer.plan));
       throw new ApplyHeldError(`Every operation for ${node} is held back; none was sent.`);
     }
     case 'not-pushed': {
@@ -313,8 +332,10 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
     // A stop within a read of the run, or the wait to read it again, is a stop between reads.
     followed = { kind: 'stopped', ...(last === undefined ? {} : { record: last }) };
   }
+  const sudoResult = sudoOutcome(answer.plan, followed.record);
   await out.results({
     ...result,
+    ...sudoResult,
     outcome: followed.kind,
     ...(followed.record === undefined ? {} : { record: followed.record }),
     run: answer.run,
@@ -323,6 +344,7 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
     await out.info(`Stopped following run ${answer.run}; it goes on on ${node}.`);
     return;
   }
+  failForSudo(sudoResult);
   const ending = describeRunEnding(followed.record, node, answer.held.length);
   await out.info(ending.lines.join('\n'));
   if (ending.failure?.kind === 'not-completed') {
@@ -339,4 +361,10 @@ const shownOf = ({
   digest,
   node,
   plan,
-}: Pick<Shown, 'behind' | 'digest' | 'node' | 'plan'>) => ({ behind, digest, node, plan });
+}: Pick<Shown, 'behind' | 'digest' | 'node' | 'plan'>) => ({
+  behind,
+  digest,
+  node,
+  plan,
+  ...sudoOutcome(plan),
+});

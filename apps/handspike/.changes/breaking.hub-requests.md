@@ -11,7 +11,7 @@
 
 **Why.** The CLI sends requests to the Hub and does no work itself: the Hub plans each Node from its Fleet configuration and the Node's reported state, and pushes the run to the Node's Agent. A CLI acts only on its own Node.
 
-**Before and after.** `--host` and `--only` have no replacement. `apply` acts only on the Node the CLI runs on, and changes every provider the Hub plans, attended operations included. To push only a plan you have read, take its digest from `plan` and give it to `apply`, which pushes nothing when the plan changed since:
+**Before and after.** `--host` and `--only` have no replacement. `apply` acts only on the Node the CLI runs on, and pushes eligible changes across all providers. Work that needs sudo waits for an authorized apply. To push only a plan you have read, take its digest from `plan` and give it to `apply`, which pushes nothing when the plan changed since:
 
 ```sh
 handspike apply --host node-a --only files --yes
@@ -22,7 +22,7 @@ handspike apply --digest <digest> --yes
 **Steps.**
 
 1. Pair the Node from the Hub, with `handspike-hub node adopt`, or by piping the bundle of `handspike-hub node pair` into the Agent's `pair` on the Node, so the CLI holds its credential file. On the piped route, stop the Agent before `pair` and start it again afterward: a running Agent keeps the hash of the Hub's credential it read when it started.
-2. Remove `--host` and `--only` from each script. Check with `plan` first that every change the Hub plans for the Node is one you want, since `apply` makes them all.
+2. Remove `--host` and `--only` from each script. Check with `plan` first that every change the Hub plans for the Node is one you want, since `apply` can make all eligible changes.
 3. Grant `apply` to each Node whose CLI applies, in a matching scope's `grants.yaml` or under `grants` in the Node's file under `fleet/hosts`.
 4. Run `plan` and `apply` on the Node itself; to plan or apply another Node, run `handspike-hub node plan` or `node apply` on the Hub's machine.
 

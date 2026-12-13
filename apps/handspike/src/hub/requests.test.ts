@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { runsPath } from '@handspike/api/paths.js';
 // The Hub's own modules are imported here alone: this test proves the CLI and the Hub fit together,
@@ -42,6 +42,7 @@ let credentials: IssuedCredentials;
 let reporter: ReturnType<typeof nodeReporter>;
 let hub: Server<undefined>;
 let agent: Server<undefined>;
+let received: string | undefined;
 let pushes: string[] = [];
 // What the stand-in Agent's reports say after it accepts a push: `none` leaves the run working.
 let reports: 'complete' | 'none' = 'complete';
@@ -146,7 +147,20 @@ beforeEach(() => {
   hungRunReads = 0;
   agent = Bun.serve({
     fetch: async (request) => {
-      const { run } = (await request.json()) as { run: string };
+      if (request.method === 'GET') {
+        return Response.json({
+          program: 'agent',
+          node: nodeA,
+          instance: newInstanceIdentity(),
+          version: Package.version,
+          sudo: true,
+        });
+      }
+      const { run, sudoPassword } = (await request.json()) as {
+        run: string;
+        sudoPassword?: string;
+      };
+      received = sudoPassword;
       pushes.push(run);
       if (reports === 'complete') {
         playReports(run);
@@ -422,4 +436,90 @@ test('no message names the credential', async () => {
   for (const { mock } of runs) {
     expect(mock.stderr.text + mock.stdout.text).not.toContain(credentials.cliCredential);
   }
+});
+
+test('only an approved command line can supply one password, and only the push carries it', async () => {
+  writeFleet(['apply']);
+  const stdin = 'fake-value\n';
+  const argv = ['apply', '--sudo-stdin'];
+  const unapproved = await cli(argv, { stdin });
+  expect(unapproved.mock.stderr.text).toContain('--yes');
+  const byName = await handspike.invoke(
+    ['apply'],
+    { options: { yes: true, 'sudo-stdin': true } },
+    { process: mockProcess({ env: { HOME: home }, stdin }) },
+  );
+  expect(byName.status).not.toBe('completed');
+  for (const bad of ['', 'one\ntwo', 'a\0b']) {
+    const invalid = await cli([...argv, '--yes'], { stdin: bad });
+    expect(invalid.code).not.toBe(0);
+  }
+  expect(pushes).toEqual([]);
+  const { code, mock } = await cli([...argv, '--yes'], { stdin });
+  expect(code, mock.stderr.text).toBe(0);
+  expect(received).toBe('fake-value');
+  expect(pushes).toHaveLength(1);
+  expect(
+    mock.stdout.text + mock.stderr.text + JSON.stringify(runStore(database).list(nodeA)),
+  ).not.toContain('fake-value');
+});
+
+function reportRootStep() {
+  reporter.report({
+    version: Package.version,
+    formulas: [
+      { name: 'files.file', version: 3 },
+      { name: 'scripts.step', version: 1 },
+    ],
+  });
+  writeFileSync(
+    join(checkout, 'layers/base/scripts.yaml'),
+    "setup: {check: 'true', apply: 'true', elevation: root}",
+  );
+}
+
+test('MCP gives the ordinary plan and a command, and approved MCP pushes only independent work', async () => {
+  writeFleet(['apply']);
+  reportRootStep();
+  const process = mockProcess({ env: { HOME: home } });
+  reports = 'none';
+  const invoke = async (yes: boolean) => {
+    const result = await handspike.invoke(
+      ['apply'],
+      { options: { yes } },
+      { process, view: 'json' },
+    );
+    if (result.status !== 'completed') {
+      throw new Error(result.status);
+    }
+    return JSON.parse(result.output) as unknown;
+  };
+  expect(await invoke(false)).toMatchObject({
+    next: 'handspike apply --sudo-stdin --yes',
+    outcome: 'planned',
+  });
+  expect(pushes).toHaveLength(0);
+  expect(await invoke(true)).toMatchObject({
+    next: 'handspike apply --sudo-stdin --yes',
+    outcome: 'pushed',
+    run: pushes[0],
+  });
+  expect(pushes).toHaveLength(1);
+  expect(received).toBeUndefined();
+});
+
+test('plan --sudo previews the authorized selection without a password or apply grant', async () => {
+  reportRootStep();
+  const ordinary = JSON.parse((await cli(['plan'])).mock.stdout.text);
+  expect(ordinary.plan.held).toMatchObject([{ id: 'scripts.step:setup' }]);
+  const { code, mock } = await cli(['plan', '--sudo']);
+  expect(code, mock.stderr.text).toBe(0);
+  const preview = JSON.parse(mock.stdout.text);
+  expect(preview.plan).toMatchObject({ sudo: true, held: [] });
+  expect(preview.plan.run).toContainEqual(
+    expect.objectContaining({ operation: expect.objectContaining({ id: 'scripts.step:setup' }) }),
+  );
+  expect(preview.digest).not.toBe(ordinary.digest);
+  expect(pushes).toEqual([]);
+  expect(runStore(database).list(nodeA)).toEqual([]);
 });

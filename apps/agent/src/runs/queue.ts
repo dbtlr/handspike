@@ -10,6 +10,7 @@ import type {
   RunWithdrawAnswer,
 } from '@handspike/api/run.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
+import { authorizeSudo, discoveryExecutor } from '@handspike/engine/executor/sudo.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { runOperations } from '@handspike/engine/formula/run.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
@@ -62,6 +63,7 @@ export type RunAnswer<Body> = {
 };
 
 export type RunQueueOptions = {
+  readonly authorize?: typeof authorizeSudo;
   readonly loop: RunsLoop;
   /** The formulas the Agent carries operations out with: its built-in ones. */
   readonly formulas: ReadonlyMap<string, Formula>;
@@ -104,6 +106,8 @@ export type RunQueue = {
 
 // A run the Agent holds: accepted under `log`, with its operations as pushed.
 type HeldRun = {
+  sudoPassword?: string | undefined;
+  readonly access: AbortController;
   readonly run: RunIdentity;
   readonly log: LogIdentity;
   readonly operations: readonly RunOperation[];
@@ -166,9 +170,18 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   const append = (log: LocalLog, kind: 'operation' | 'run', payload: LogEntry['payload']) =>
     log.append({ kind, occurredAt: now(), payload });
 
+  const release = () => {
+    for (const run of held) {
+      delete run.sudoPassword;
+      run.access.abort();
+    }
+  };
+  signal.addEventListener('abort', release, { once: true });
   loop.onMovedAside(() => {
     for (const run of held) {
       run.dropped = true;
+      run.access.abort();
+      delete run.sudoPassword;
     }
     held = [];
   });
@@ -182,6 +195,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   // Ends the Agent, as a failed move aside does, so its next start recovers from the log.
   const endAgent = (what: string, error: unknown): void => {
     ending = true;
+    release();
     loop.fail(new Error(`${what}: ${messageOf(error)}`, { cause: error }));
   };
 
@@ -252,75 +266,115 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     // The operation, by its index in the run, whose gate did not open: it never started, so its
     // result is not logged.
     let gated: number | undefined;
-    await (options.runner ?? runOperations)(
-      {
-        backupDir: options.backupDir(),
-        // The runner redacts the identities it reports, so each is named by its index instead.
-        ended: (result, index, kept) => {
-          // An operation whose gate did not open never started.
-          if (index === gated) {
-            throw new RunStoppedError();
-          }
-          const operation = run.operations[index]!.id;
-          // Kept before the status is logged, and kept even for a dropped run: the Node holds it.
-          // A store that cannot be written ends the Agent, dropped run or not.
-          try {
-            options.kept.apply(operation, kept, now());
-            options.scripts?.ended(run.run, run.operations[index]!, kept);
-          } catch (error) {
-            endAgent(`The Agent could not keep the desired state of run ${run.run}`, error);
-            throw error;
-          }
-          // A dropped run's log is gone. The rest of a batch already applied is still kept, so
-          // this returns rather than ending the run; `starting` lets nothing more start.
-          if (run.dropped) {
-            return;
-          }
-          append(
-            log,
-            'operation',
-            operationPayload({ operation, run: run.run, status: result.status }, result.detail),
+    const validated =
+      run.sudoPassword === undefined
+        ? { executor: discoveryExecutor(options.executor) }
+        : await (options.authorize ?? authorizeSudo)(
+            options.executor,
+            run.sudoPassword,
+            run.access.signal,
           );
-          loop.reportNow();
-        },
-        executor: options.executor,
-        formulas: options.formulas,
-        previous: new Map(options.kept.all?.().map((row) => [row.thing, row])),
-        secrets: [],
-        starting: async (_id, _description, index) => {
-          if (stopping()) {
-            gated = index;
-            throw new RunStoppedError();
-          }
-          let entry: LogEntry;
-          try {
-            entry = append(log, 'operation', {
-              operation: run.operations[index]!.id,
-              run: run.run,
-              status: 'working',
-            });
-          } catch (error) {
-            // The runner would log this throw as the operation's failure, which the log cannot
-            // take either, so the Agent ends here and the operation never starts.
-            gated = index;
-            endAgent(`The Agent could not go on with run ${run.run}`, error);
-            throw new RunStoppedError();
-          }
-          loop.reportNow();
-          try {
-            await loop.untilHeld(run.log, entry.sequence);
-          } catch (error) {
-            gated = index;
-            throw error;
-          }
-          if (stopping()) {
-            gated = index;
-            throw new RunStoppedError();
-          }
-        },
-      },
-      run.operations,
-    );
+    delete run.sudoPassword;
+    if (stopping()) {
+      return;
+    }
+    if ('reason' in validated) {
+      const { reason } = validated;
+      const detail =
+        reason === 'sudo-password-refused'
+          ? 'sudo password refused'
+          : 'Could not validate sudo through the password helper. Check sudo, Perl and the account policy.';
+      for (const op of run.operations) {
+        append(
+          log,
+          'operation',
+          operationPayload({ operation: op.id, reason, run: run.run, status: 'skipped' }, detail),
+        );
+      }
+      loop.reportNow();
+    } else {
+      try {
+        await (options.runner ?? runOperations)(
+          {
+            backupDir: options.backupDir(),
+            // The runner redacts the identities it reports, so each is named by its index instead.
+            ended: (result, index, kept) => {
+              // An operation whose gate did not open never started.
+              if (index === gated) {
+                throw new RunStoppedError();
+              }
+              const operation = run.operations[index]!.id;
+              // Kept before the status is logged, and kept even for a dropped run: the Node holds it.
+              // A store that cannot be written ends the Agent, dropped run or not.
+              try {
+                options.kept.apply(operation, kept, now());
+                options.scripts?.ended(run.run, run.operations[index]!, kept);
+              } catch (error) {
+                endAgent(`The Agent could not keep the desired state of run ${run.run}`, error);
+                throw error;
+              }
+              // A dropped run's log is gone. The rest of a batch already applied is still kept, so
+              // this returns rather than ending the run; `starting` lets nothing more start.
+              if (run.dropped) {
+                return;
+              }
+              append(
+                log,
+                'operation',
+                operationPayload(
+                  {
+                    operation,
+                    run: run.run,
+                    status: result.status,
+                    ...(result.reason ? { reason: result.reason } : {}),
+                  },
+                  result.detail,
+                ),
+              );
+              loop.reportNow();
+            },
+            executor: validated.executor,
+            formulas: options.formulas,
+            previous: new Map(options.kept.all?.().map((row) => [row.thing, row])),
+            secrets: [],
+            starting: async (_id, _description, index) => {
+              if (stopping()) {
+                gated = index;
+                throw new RunStoppedError();
+              }
+              let entry: LogEntry;
+              try {
+                entry = append(log, 'operation', {
+                  operation: run.operations[index]!.id,
+                  run: run.run,
+                  status: 'working',
+                });
+              } catch (error) {
+                // The runner would log this throw as the operation's failure, which the log cannot
+                // take either, so the Agent ends here and the operation never starts.
+                gated = index;
+                endAgent(`The Agent could not go on with run ${run.run}`, error);
+                throw new RunStoppedError();
+              }
+              loop.reportNow();
+              try {
+                await loop.untilHeld(run.log, entry.sequence);
+              } catch (error) {
+                gated = index;
+                throw error;
+              }
+              if (stopping()) {
+                gated = index;
+                throw new RunStoppedError();
+              }
+            },
+          },
+          run.operations,
+        );
+      } finally {
+        run.access.abort();
+      }
+    }
     if (stopping()) {
       return;
     }
@@ -349,7 +403,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     },
     push: (push) => {
       // An Agent that is ending starts and logs nothing more, so it accepts no run.
-      if (ending) {
+      if (ending || signal.aborted) {
         return { body: { code: 'agent_ending' }, status: 503 };
       }
       const log = loop.log();
@@ -384,10 +438,12 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
         return { body: { code: 'agent_ending' }, status: 503 };
       }
       held.push({
+        access: new AbortController(),
         dropped: false,
         log: log.identity.identity,
         operations: push.operations,
         run: push.run,
+        sudoPassword: push.sudoPassword,
       });
       loop.reportNow();
       kick();

@@ -1117,6 +1117,8 @@ test('an update call that stages the Agent answers at once, lets the working ope
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
   const layout = nodeLayout();
+  // The executor creates a private askpass directory before starting Bash.
+  mkdirSync(join(scratch, 'home'));
   // Once armed, the operation's syntax check asks `bash -n`, which answers only when the test
   // lets it.
   const gate = Promise.withResolvers<void>();

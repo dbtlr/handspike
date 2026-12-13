@@ -45,8 +45,8 @@ import type { KeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { settleRunsAtStart } from './at-start.js';
+import type { RunQueueOptions, RunQueue } from './queue.js';
 import { startRunQueue } from './queue.js';
-import type { RunQueue } from './queue.js';
 
 // What the round trips between the real Hub and the real Agent share: the Hub over its own
 // database, served on the loopback, and the Agent with its check-in loop and run queue on a real
@@ -185,6 +185,7 @@ export type RoundTrip = {
 };
 
 export type RoundTripOptions = {
+  readonly authorize?: RunQueueOptions['authorize'];
   /**
    * A checkout of the Fleet configuration. With it the Hub names each Node its capture scope and
    * finishes the apply of a Node that is behind at its reports, and the Agent captures with the
@@ -201,7 +202,7 @@ export type RoundTripOptions = {
 
 export async function startRoundTrip(
   scratch: string,
-  { drift, fleet }: RoundTripOptions = {},
+  { drift, fleet, authorize }: RoundTripOptions = {},
 ): Promise<RoundTrip> {
   // The Agent's server is first made before the pairing, so the Hub can pair the Node at its real
   // origin; its app is set once it exists.
@@ -409,6 +410,7 @@ export async function startRoundTrip(
         });
         openLog = () => loop.log();
         const queue = startRunQueue({
+          ...(authorize ? { authorize } : {}),
           backupDir: () => mkdtempSync(join(scratch, 'backups-')),
           clock: () => new Date(),
           endAtStart,

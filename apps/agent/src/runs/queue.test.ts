@@ -146,6 +146,7 @@ const step = (
 
 // `runsLoop` gives the queue its view of the loop, so a test can act between the loop and the queue.
 function start({
+  authorize = undefined as RunQueueOptions['authorize'],
   endAtStart = [] as RunIdentity[],
   kept = undefined as KeptWriter | undefined,
   runner = undefined as RunQueueOptions['runner'],
@@ -189,6 +190,7 @@ function start({
     warn: (message) => warnings.push(message),
   });
   queue = startRunQueue({
+    ...(authorize ? { authorize } : {}),
     backupDir: () => `${paths.folder}/backups`,
     clock,
     endAtStart,
@@ -983,4 +985,39 @@ test('a kept-store write that fails for an operation finishing after a move asid
   await runs.idle();
   const error = await running.failure;
   expect(error.message).toContain('could not keep the desired state');
+});
+
+test('a refused password skips the entire accepted run and a duplicate starts no second validation', async () => {
+  let validations = 0;
+  const {
+    queue: runs,
+    loop: running,
+    steps,
+  } = start({
+    authorize: async () => {
+      validations += 1;
+      return { reason: 'sudo-password-refused' } as const;
+    },
+  });
+  const run = newRunIdentity();
+  const request = {
+    log: currentLog(running),
+    operations: [step('a'), step('b')],
+    run,
+    sudoPassword: 'example-secret',
+  };
+  runs.push(request);
+  runs.push({ ...request, sudoPassword: 'other-secret' });
+  await runs.idle();
+  expect(validations).toBe(1);
+  expect(steps.applied).toEqual([]);
+  expect(story(running.log(), run)).toEqual([
+    'run accepted',
+    'test.step:a skipped',
+    'test.step:b skipped',
+    'run ended',
+  ]);
+  const entries = JSON.stringify(running.log().runEntries(run));
+  expect(entries).toContain('sudo-password-refused');
+  expect(entries).not.toContain('secret');
 });

@@ -2,8 +2,10 @@ import type { Database } from 'bun:sqlite';
 
 import { logIdentitySchema, newRunIdentity } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { statusPath } from '@handspike/api/paths.js';
 import { maxRunBytes, runPushSchema } from '@handspike/api/run.js';
 import type { RunOperation, RunPush } from '@handspike/api/run.js';
+import { agentStatusSchema } from '@handspike/api/status.js';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
@@ -12,7 +14,7 @@ import type { RunOutcome } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
 import { describeUpdate } from '../update/describe.js';
-import { agentCallTimeoutMs, pushToAgent, withdrawFromAgent } from './agent-client.js';
+import { callAgent, agentCallTimeoutMs, pushToAgent, withdrawFromAgent } from './agent-client.js';
 import type { AgentCallTarget, Fetch } from './agent-client.js';
 
 // Pushing a run to a Node's Agent and settling a push that got no answer (ADR-0044). The Hub
@@ -68,6 +70,7 @@ export type RunPusherSettings = {
 };
 
 export type PushOptions = {
+  readonly sudoPassword?: string;
   /**
    * Called with the run's identity once the push is found ready and before the run is recorded
    * pending, so a caller can record that the Node is behind before any run of the push exists
@@ -221,6 +224,7 @@ export function runPusher({
   function readyPush(
     node: NodeIdentity,
     operations: readonly RunOperation[],
+    sudoPassword?: string,
   ): { push: RunPush } | PushRefusal {
     const reported = reports.get(node)?.versions.agent;
     const log = logOf(node);
@@ -238,7 +242,12 @@ export function runPusher({
     if (waiting !== undefined) {
       return { kind: 'unanswered-run', run: waiting.run };
     }
-    const parsed = runPushSchema.safeParse({ log, operations, run: newRunIdentity() });
+    const parsed = runPushSchema.safeParse({
+      log,
+      operations,
+      run: newRunIdentity(),
+      ...(sudoPassword === undefined ? {} : { sudoPassword }),
+    });
     if (!parsed.success) {
       return { detail: parsed.error.issues[0]?.message ?? 'Not a run.', kind: 'malformed' };
     }
@@ -261,7 +270,34 @@ export function runPusher({
       if ('kind' in target) {
         return { kind: 'not-pushed', reason: target };
       }
-      const ready = readyPush(node, operations);
+      if (options.sudoPassword !== undefined) {
+        const reply = await callAgent(target, statusPath, { method: 'GET' });
+        const status =
+          reply.kind === 'answer' && reply.status === 200
+            ? agentStatusSchema.safeParse(reply.body).data
+            : undefined;
+        const current = targetFor(node);
+        if ('kind' in current) {
+          return { kind: 'not-pushed', reason: current };
+        }
+        if (
+          !status?.sudo ||
+          status.node !== node ||
+          status.version !== version ||
+          current.credential !== target.credential ||
+          current.agentOrigin !== target.agentOrigin
+        ) {
+          return {
+            kind: 'not-pushed',
+            reason: {
+              detail:
+                'The Agent did not confirm support for sudo on this Node. Update the Agent and plan again.',
+              kind: 'malformed',
+            },
+          };
+        }
+      }
+      const ready = readyPush(node, operations, options.sudoPassword);
       if (!('push' in ready)) {
         return { kind: 'not-pushed', reason: ready };
       }
@@ -270,7 +306,14 @@ export function runPusher({
         return { kind: 'not-admitted' };
       }
       options.onRecording?.(push.run);
-      runs.recordPending(node, push.run, push.log, push.operations, now());
+      runs.recordPending(
+        node,
+        push.run,
+        push.log,
+        push.operations,
+        now(),
+        push.sudoPassword !== undefined,
+      );
       const outcome = await pushToAgent(target, push);
       switch (outcome.kind) {
         case 'accepted': {

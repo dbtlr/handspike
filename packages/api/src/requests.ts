@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { driftReasonSchema, nodeDriftSchema } from './drift.js';
 import { logIdentitySchema, nodeIdentitySchema, runIdentitySchema } from './identity.js';
 import { entryPositionSchema } from './run.js';
+import { sudoPasswordSchema } from './sudo.js';
 
 // The CLI's requests to the Hub (ADR-0046): plan, apply, the run read, and state, each for the Node
 // whose CLI credential the request carries. A request body refuses a field it does not know
@@ -29,11 +30,17 @@ export type WireOf<Schema extends z.ZodType> = Wire<z.output<Schema>>;
  */
 export const planDigestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 
-/** The plan request's body: nothing yet. */
-export const planRequestSchema = z.strictObject({});
+/** A plan states only the operator's intent. */
+export const planRequestSchema = z.strictObject({ sudo: z.boolean().optional() });
 
 /** The apply request's body: the digest of the plan the operator saw, when there is one. */
-export const applyRequestSchema = z.strictObject({ digest: planDigestSchema.optional() });
+
+export const applyRequestSchema = z
+  .strictObject({
+    digest: planDigestSchema.optional(),
+    sudoPassword: sudoPasswordSchema.optional(),
+  })
+  .refine((request) => request.sudoPassword === undefined || request.digest !== undefined);
 
 export type ApplyRequest = z.infer<typeof applyRequestSchema>;
 
@@ -98,9 +105,15 @@ export const operationViewSchema = z.object({
   requires: names,
 });
 
+const choices = {
+  checkAs: z.enum(['user', 'root']).optional(),
+  elevation: z.enum(['user', 'sudo', 'root']).optional(),
+  needsSudo: z.enum(['declared', 'discovered']).optional(),
+};
 export const heldOperationSchema = z.object({
   description: z.string(),
   id: z.string(),
+  ...choices,
   reason: holdReasonSchema,
 });
 
@@ -109,6 +122,7 @@ export const plannedOperationSchema = z.object({
   /** Set when the plan sends the operation again for a reason drift gave (ADR-0040). */
   again: driftReasonSchema.optional(),
   description: z.string(),
+  ...choices,
   operation: operationViewSchema,
 });
 
@@ -120,9 +134,11 @@ export const planViewSchema = z.object({
   cannotApply: z.array(planRowSchema),
   changes: z.array(planRowSchema),
   held: z.array(heldOperationSchema),
+  next: z.string().optional(),
   node: nodeIdentitySchema,
   plannedAt: z.string(),
   run: z.array(plannedOperationSchema),
+  sudo: z.boolean().optional(),
 });
 
 export type PlanView = WireOf<typeof planViewSchema>;
@@ -178,6 +194,7 @@ export type ApplyRefusal = WireOf<typeof applyRefusalSchema>;
 export const behindRecordSchema = z.object({
   /** One sentence for the operator. */
   detail: z.string(),
+  needsSudo: z.boolean().optional(),
   node: nodeIdentitySchema,
   reason: z.enum([
     'applying',
@@ -215,6 +232,7 @@ export const recordedOperationSchema = operationViewSchema.extend({
   neverRan: z.boolean(),
   /** A failure that may have changed the Node. */
   outcomeUnknown: z.boolean(),
+  reason: z.enum(['needs-sudo', 'sudo-password-refused', 'sudo-validation-failed']).optional(),
   status: operationStatusSchema,
   /** The Hub's time of the latest status. */
   statusAt: z.string(),
@@ -337,6 +355,7 @@ export const runSummarySchema = z.object({
   }),
   endedAt: z.string().optional(),
   outcome: runOutcomeSchema,
+  reason: recordedOperationSchema.shape.reason,
   recordedAt: z.string(),
   run: runIdentitySchema,
 });

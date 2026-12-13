@@ -210,7 +210,7 @@ apply. New or edited steps can run then without another apply request
 [ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
 
 The Agent runs each step's check, apply and optional down with non-login Bash
-as the managed account, from its home directory, with the Agent's `PATH` and
+by default as the managed account, from its home directory, with the Agent's `PATH` and
 explicit environment inputs. Bash source
 stays literal. Validate Bash syntax before interpreting a check's exit code.
 Checks must be safe to repeat without changing the managed state.
@@ -238,13 +238,105 @@ to positive whole seconds to change the limits. The change limit applies to
 each apply or down. A check during a drift pass also respects the remaining
 time in the pass. A stalled check must leave later check-ins able to run.
 
+### Choose the account for a step
+
+Set `elevation` on the step in `scripts.yaml`. A narrower scope replaces the
+whole step, so omitting the field there restores the default.
+
+| Mode | Change | Check |
+|---|---|---|
+| `user` (default) | Managed account | Managed account |
+| `sudo` | Managed account, with individual sudo calls | Managed account |
+| `root` | Root | Root unless the step sets `checkAs: user` |
+
+Use `sudo` when the program needs the managed account's files and only some
+commands need privilege. In a script, use `sudo -k -A` for those commands.
+The `-k` ignores cached authorization and avoids updating it. The `-A`
+selects the password helper. Use `root` only when the entire step should run
+as root. The working directory remains the managed account's home. Sudo
+sets the root environment, including its own rules for `HOME` and `PATH`.
+Handspike supplies explicit inputs and the check's output directory to Bash.
+Reserve `SUDO_ASKPASS` and `HANDSPIKE_ENV` for Handspike.
+
+```yaml
+shared-directory:
+  elevation: root
+  checkAs: user
+  check: 'test -d /opt/example'
+  apply: 'install -d -m 755 /opt/example'
+```
+
+Only a root step can set `checkAs: user`. It affects the initial check, verification
+after apply or down, and monitoring. A scheduled check has no authorization.
+A root check, a check that asks the helper for permission, and a consumer
+missing a fresh result are unchecked. Translate other permission errors to a
+check failure explicitly. An exit of 1 still means absence. Removing a step
+forgets its check without sudo. If a scheduled root check cannot run, the
+next ordinary plan still shows the step as needing sudo. Use `checkAs: user`
+when the managed account can verify the result on its own.
+
+### Authorize one apply
+
+Review the plan and the programs it can run. Authorization covers the entire
+selected run, including programs that first ask for sudo during that run.
+Trust the Fleet configuration, the managed account and its programs before
+authorizing. Use the paired, authenticated and encrypted network described in
+[ADR-0042](decisions/0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md).
+The bearer credential alone does not encrypt HTTP.
+
+Have your password source write one nonempty UTF-8 line to a pipe, at most
+255 bytes excluding an optional LF or CRLF. Embedded CR, LF and NUL are
+invalid. Pipe it to one of these commands.
+
+```sh
+handspike apply --sudo-stdin --yes
+handspike-hub node apply node-a --fleet ./checkout --sudo-stdin --yes
+```
+
+The CLI acts on its own Node with the `apply` grant. The Hub command uses
+the operator's existing access. Neither accepts a password argument. MCP
+can plan and push ordinary work and returns the next command when needed.
+To review the authorized plan before supplying a password, run
+`handspike plan --sudo` or `handspike-hub node plan node-a --fleet ./checkout --sudo`.
+Both return a digest without reading a password or pushing work. Pass that
+digest to the corresponding apply command with `--digest` to approve only
+the plan you reviewed. An ordinary plan digest cannot approve an authorized
+push. If the selection, state or authorization choice changed, review the
+new plan before trying again.
+
+The Hub checks the Agent's support before sending the password. The Agent
+validates once with `sudo -k -A -v` before starting any operation. A check
+that never calls the helper cannot confirm the password. On accounts where
+sudo validation is passwordless, Handspike stops the authorized run before
+any operation. Authorized runs require the system sudo, Perl with Socket and POSIX, and ps on Debian or
+macOS. The helper checks the local socket peer and the process ancestry.
+Sudo policy still controls each command. Use the normal per-terminal or
+per-parent sudo timestamps on these Nodes. Avoid shared global timestamps
+and programs that establish reusable sudo sessions. A program that prompts
+on a terminal, reads stdin itself or opens a graphical dialog may never
+reach the helper. Its failure or timeout alone does not establish a need.
+
+| Exit | What happened | What to do |
+|---|---|---|
+| 80 | `needs-sudo`. Known work and its dependents waited, or a program requested sudo during the run. Independent work may have completed. | Read the plan, then authorize the next apply. |
+| 81 | `sudo-password-refused`. All operations were skipped. | Check the password source before making a new request. |
+
+An unavailable validation program also stops the run before changes. Read the
+operation details with `handspike state --run <run>`. A discovered need stays
+with that Node, formula and subject across restarts. Reports can advance
+independent work. Only authorized completion clears the discovery. A declared
+need stays in the recipe. A known need is attended, so its failure in an
+authorized run stops all remaining work. No later run or check-in receives
+the password. See [ADR-0050](decisions/0050-authorize-sudo-for-one-apply-run.md).
+
 ### Pass a result to another step
 
 Each check gets a fresh directory named by `HANDSPIKE_OUTPUTS`. Write one text
 file per declared output, using the output name as the filename. Output names
 must start with an ASCII letter or underscore and contain only ASCII letters,
 digits and underscores. Reject invalid names before apply. The Agent reads
-the file as text, including any final newline. Use `printf '%s'` to omit it. Output values travel as environment
+the file as the managed account, including any final newline. A root check
+must leave each declared output readable by that account. Use `printf '%s'` to omit it. Output values travel as environment
 inputs and stay out of reports, history and stored checks. The Agent cleans up
 the temporary directory on success and failure. A missing required output
 fails the consumer before it runs.

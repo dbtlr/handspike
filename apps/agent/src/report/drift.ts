@@ -1,6 +1,7 @@
 import { maxDriftDetailLength, maxDriftThings } from '@handspike/api/drift.js';
 import type { DriftedThing, DriftSnapshot, RetiredThing } from '@handspike/api/drift.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
+import { discoveryExecutor } from '@handspike/engine/executor/sudo.js';
 import type { recheck } from '@handspike/engine/formula/drift.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 
@@ -82,7 +83,7 @@ export async function driftPass(
   const rows = all.filter((row) => !isRetired(row));
   const results = await recheck(
     formulas,
-    executor,
+    discoveryExecutor(executor),
     rows.map(({ formula, formulaVersion, recorded, thing, unchecked }) => ({
       formula,
       formulaVersion,

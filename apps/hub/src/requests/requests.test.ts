@@ -87,6 +87,9 @@ const pusherFor = () =>
           run,
         });
       }
+      if (init.method === 'GET') {
+        return Response.json({});
+      }
       pushes += 1;
       await agentAnswers;
       const { run } = (await new Request(url, init).json()) as { run: string };
@@ -628,4 +631,29 @@ test('a Node can remove a disputed grant, and a contradictory Node scope fails c
   writeFileSync(join(checkout, 'layers/host-node-a/grants.yaml'), '[apply]');
   expect((await send(app, 'POST', applyPath)).status).toBe(503);
   expect(pushes).toBe(0);
+});
+
+test('sudo requires a matching approval and a current Agent that confirms its capability', async () => {
+  const app = appFor(checkoutWith(['apply']));
+  const plan = await send(app, 'POST', planPath, { body: { sudo: true } });
+  const answer = planAnswerSchema.parse(await plan.json());
+  if (answer.outcome !== 'planned') {
+    throw new Error('no plan');
+  }
+  const { digest } = answer;
+  expect(answer.plan.sudo).toBe(true);
+  await expect(
+    (await send(app, 'POST', applyPath, { body: { digest } })).json(),
+  ).resolves.toMatchObject({ outcome: 'plan-changed' });
+  const sudoPassword = 'stand-in';
+  expect((await send(app, 'POST', applyPath, { body: { sudoPassword } })).status).toBe(400);
+  expect(
+    (await send(appFor(checkoutWith([])), 'POST', applyPath, { body: { digest, sudoPassword } }))
+      .status,
+  ).toBe(403);
+  const result = await answered(app, 'POST', applyPath, { body: { digest, sudoPassword } });
+  expect(result.body).not.toContain(sudoPassword);
+  expect(JSON.parse(result.body)).toMatchObject({ outcome: 'not-pushed' });
+  expect(pushes).toBe(0);
+  expect(runStore(database).list(nodeA)).toEqual([]);
 });

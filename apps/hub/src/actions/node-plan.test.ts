@@ -6,7 +6,7 @@ import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
-import { at, nodeACheckout, nodeReporter } from '../apply/fixture.js';
+import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
@@ -123,6 +123,35 @@ test('node plan leaves a behind record as it was', async () => {
   const after = openDatabase(database);
   try {
     expect(behindStore(after).get(nodeA)).toMatchObject({ reason: 'held', recordedAt: at(1) });
+  } finally {
+    after.close();
+  }
+});
+
+test('node plan --sudo previews an authorized run without changing the Node', async () => {
+  const opened = openDatabase(database);
+  nodeReporter(opened, nodeA).report({ formulas: [{ name: 'scripts.step', version: 1 }] });
+  opened.close();
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': "setup: {check: 'true', apply: 'true', elevation: root}",
+  });
+  const args = ['node', 'plan', 'node-a', '--fleet', checkout];
+  const ordinary = JSON.parse((await run(args)).mock.stdout.text);
+  expect(ordinary.plan.held).toMatchObject([{ id: 'scripts.step:setup' }]);
+  const { code, mock } = await run([...args, '--sudo']);
+  expect(code, mock.stderr.text).toBe(0);
+  const preview = JSON.parse(mock.stdout.text);
+  expect(preview.plan).toMatchObject({
+    held: [],
+    run: [{ operation: { id: 'scripts.step:setup' } }],
+    sudo: true,
+  });
+  expect(preview.digest).not.toBe(ordinary.digest);
+  const after = openDatabase(database);
+  try {
+    expect(behindStore(after).get(nodeA)).toBeUndefined();
+    expect(after.query('SELECT count(*) AS n FROM run').get()).toEqual({ n: 0 });
   } finally {
     after.close();
   }

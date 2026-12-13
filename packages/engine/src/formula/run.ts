@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { redacted, redactString, redactText, redactValue, secretForms } from '../capture/redact.js';
 import { createBackup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
+import { NeedsSudoError } from '../executor/sudo.js';
 import { keep } from './drift.js';
 import type { Kept } from './drift.js';
 import type { Applied, Formula, FormulaContext, Operation, OperationResult } from './formula.js';
@@ -131,8 +132,10 @@ export async function runOperations(
     status: Status,
     detail: string,
     kept: Kept = { kind: 'none' },
+    error?: unknown,
   ): void => {
     const result = {
+      ...(error instanceof NeedsSudoError ? { reason: 'needs-sudo' as const } : {}),
       id: prepared.id,
       operation: prepared.description,
       status,
@@ -231,13 +234,20 @@ export async function runOperations(
               )),
             );
           } catch (error) {
-            resolve(index, prepared, 'failed', `${messageOf(error)}; ${applied.detail}`);
+            resolve(
+              index,
+              prepared,
+              'failed',
+              `${messageOf(error)}; ${applied.detail}`,
+              undefined,
+              error,
+            );
           }
         } else {
           toApply.push({ index, prepared, inputs, found: probed.found });
         }
       } catch (error) {
-        resolve(index, prepared, 'failed', messageOf(error));
+        resolve(index, prepared, 'failed', messageOf(error), undefined, error);
       } finally {
         // In `finally`, so an operation decided before a `continue` is handed over too; a throw
         // from `ended` here leaves the run.
@@ -275,7 +285,7 @@ export async function runOperations(
             )),
           );
         } catch (error) {
-          resolve(index, prepared, 'failed', `${messageOf(error)}; ${detail}`);
+          resolve(index, prepared, 'failed', `${messageOf(error)}; ${detail}`, undefined, error);
         }
         await report();
       }

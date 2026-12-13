@@ -58,12 +58,14 @@ export const operationPayloadSchema = z.discriminatedUnion('status', [
     detail: z.string(),
     interrupted: z.literal(true).optional(),
     operation: operationIdentitySchema,
+    reason: z.literal('needs-sudo').optional(),
     run: runIdentitySchema,
     status: z.literal('failed'),
   }),
   z.strictObject({
     detail: z.string(),
     operation: operationIdentitySchema,
+    reason: z.enum(['sudo-password-refused', 'sudo-validation-failed']).optional(),
     run: runIdentitySchema,
     status: z.literal('skipped'),
   }),
@@ -84,6 +86,7 @@ type EndedFields = {
   readonly operation: string;
   readonly run: string;
   readonly status: EndedStatus;
+  readonly reason?: 'needs-sudo' | 'sudo-password-refused' | 'sudo-validation-failed';
   readonly interrupted?: true;
 };
 

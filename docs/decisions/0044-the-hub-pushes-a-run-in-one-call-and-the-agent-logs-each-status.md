@@ -4,7 +4,7 @@ title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each sta
 description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each operation recorded as working before it starts."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-11
+modified: 2026-12-13
 ---
 
 # ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log
@@ -27,6 +27,8 @@ A status has to outlive the Agent process that wrote it, and reach the Hub in or
   - its inputs;
   - the identities of the operations it requires;
   - whether it is `attended` ([ADR-0004](0004-operations-are-routine-unless-marked-attended.md)) or a `barrier` ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
+
+An operator-authorized apply can also carry the sudo password for that run ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)). It stays in memory apart from the operations, outside every log entry. A duplicate push supplies no new authorization.
 
 The request refuses a field it does not know, at every level, as every request does ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)). A run holds at least one operation and at most 512, and its body at most 4 MiB.
 
@@ -53,6 +55,8 @@ A run refused in any of these ways is not held, and none of it is carried out.
 - otherwise, 200 with `withdrawn`. The Agent first appends a `run` entry with the event `withdrawn`, and the answer names that entry. From then on, a push of that run is refused.
 
 **The Agent works one thing at a time.** It works its runs in the order it accepted them, and a run accepted while another is working waits. Within a run, it starts an operation once every operation it requires has completed, as [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) sets out. It works one operation at a time, or one program call that applies several operations of one formula ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). An attended or barrier operation is never in such a call with others. So when it fails, nothing else is working.
+
+**A run carrying sudo authorization checks it once before the first operation.** A refusal skips every operation and ends the run with a distinct reason. A need for sudo discovered in a run without authorization is a distinct reason for an operation to fail. Both outcomes reach the Hub through the ordinary status and run records ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)).
 
 **An operation starts only once the Hub holds its `working` entry.** Before the Agent carries out an operation, it appends an `operation` entry naming the run, the operation, and the status `working`. It then reports promptly, and waits until a report's answer shows that the Hub holds that entry. Only then does it start the operation. While the Hub cannot be reached, the run waits, and the Node is behind. So every operation that may have run is one whose `working` entry the Hub holds.
 
@@ -144,7 +148,7 @@ This record settles runs that the Agent carries out with its built-in formulas, 
 - Operations the Hub carries out itself over SSH sit in the same run as operations an Agent carries out.
 - The Hub redacts all detail again, against the secret values it holds, before recording it ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
 
-Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secret values to a Node in a run it pushes. Adoption, a run the Hub carries out itself, hands the Agent its pairing bundle through the Agent's `pair` command on its standard input, as [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) sets for pairing. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records a pushed run's detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas. Adoption gives the address at which it makes the Agent listen as the Agent's address when it pairs the Node; a Node an operator pairs by hand keeps the address the operator gave.
+Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secrets named by declarations in a run it pushes. The one-run password of [ADR-0050](0050-authorize-sudo-for-one-apply-run.md) travels separately from those inputs. The executor must exclude it from detail before recording or reporting anything, even if a program echoes it. Adoption, a run the Hub carries out itself, hands the Agent its pairing bundle through the Agent's `pair` command on its standard input, as [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) sets for pairing. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records a pushed run's detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas. Adoption gives the address at which it makes the Agent listen as the Agent's address when it pairs the Node; a Node an operator pairs by hand keeps the address the operator gave.
 
 ## Considered options
 
@@ -176,3 +180,4 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 
 - 2026-12-02: Added the section on a run the Hub carries out itself, for adoption ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Such a run is recorded apart from pushed runs, and a run that mixes the Hub's operations with an Agent's is still left to later records.
 - 2026-12-11: It stays proposed: no barrier the Hub verifies holds a pushed run, and no run mixes the Hub's operations with an Agent's. A fleet writes no formulas, so no run is pinned to a bundle; declared actions rest on ADR-0047.
+- 2026-12-13: The push can carry authorization that never enters the state-shift log. The outcome survives replay. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).

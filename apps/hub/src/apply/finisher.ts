@@ -137,7 +137,11 @@ export function applyFinisher(c: FinisherContext): Finisher {
         ended.lacking > 0
           ? `ended with ${String(ended.lacking)} operation(s) failed or skipped`
           : 'ended with every operation completed, and changes remain';
-      behind.mark(node, 'incomplete', `Run ${ended.run} ${left}.`, ended.run, c.now());
+      if (plan.held.some((entry) => entry.needsSudo)) {
+        behind.mark(node, 'held', 'The Node needs sudo.', ended.run, c.now(), true);
+      } else {
+        behind.mark(node, 'incomplete', `Run ${ended.run} ${left}.`, ended.run, c.now());
+      }
       return;
     }
     await applyLocked(c, plan);

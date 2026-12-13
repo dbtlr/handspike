@@ -109,3 +109,9 @@ test("the digest leaves out the plan's time, its changes, and the descriptions",
   };
   expect(planDigest(reworded)).toBe(planDigest(plan));
 });
+
+test('approval binds authorization even for exactly the same run', async () => {
+  nodeReporter(database, nodeA).report();
+  const plan = await planned(nodeACheckout({ '.profile': 'true' }));
+  expect(planDigest({ ...plan, sudo: true })).not.toBe(planDigest(plan));
+});

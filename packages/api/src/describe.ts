@@ -105,8 +105,8 @@ export function describePlan(plan: PlanView): string[] {
     lines.push(
       `Operations to send (${String(plan.run.length)}):`,
       ...plan.run.map(
-        ({ again, description, operation }) =>
-          `  ${description}${operation.attended ? ' (attended)' : ''}${
+        ({ again, description, operation, needsSudo }) =>
+          `  ${description}${needsSudo ? ` (needs sudo, ${needsSudo})` : ''}${operation.attended ? ' (attended)' : ''}${
             again === undefined ? '' : ' (planned again: its formula version is no longer held)'
           }`,
       ),
@@ -116,9 +116,13 @@ export function describePlan(plan: PlanView): string[] {
     lines.push(
       `Held, not sent (${String(plan.held.length)}):`,
       ...plan.held.map(
-        ({ description, reason }) => `  ${description}: ${describeHoldReason(reason)}`,
+        ({ description, reason, needsSudo }) =>
+          `  ${description}: ${needsSudo ? `needs sudo (${needsSudo}) ` : ''}${needsSudo && reason.kind === 'attended' ? '' : describeHoldReason(reason)}`,
       ),
     );
+  }
+  if (plan.next) {
+    lines.push(`Pipe the password to ${plan.next}`);
   }
   return lines;
 }

@@ -11,6 +11,7 @@ import { openRemoteExecutor } from '../executor/remote/client.js';
 import { memoryChannel } from '../executor/remote/memory.js';
 import { serveExecutor } from '../executor/remote/server.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { discoveryExecutor } from '../executor/sudo.js';
 import { recheck } from '../formula/drift.js';
 import type { Kept, KeptThing } from '../formula/drift.js';
 import { operation } from '../formula/formula.js';
@@ -300,4 +301,82 @@ test('an empty text output is supplied as an empty input', async () => {
     { ...consumer, check: `[[ "\${SOURCE+set}" = set && -z "$SOURCE" ]] || exit 3` },
   ]);
   expect(results.map((result) => result.status)).toEqual(['completed', 'completed']);
+});
+
+test('an askpass request overrides a normal check exit, leaves unrelated work running', async () => {
+  const { run, home, executor } = fixture();
+  const steps = [
+    {
+      name: 'setup',
+      check: '"$SUDO_ASKPASS" || :; exit 0',
+      apply: 'touch changed',
+      outputs: ['TOKEN'],
+    },
+    { name: 'other', check: 'true', apply: 'true' },
+  ];
+  const results = await run(steps, discoveryExecutor(executor));
+  expect(results).toMatchObject([
+    { status: 'failed', reason: 'needs-sudo' },
+    { status: 'completed' },
+  ]);
+  expect(readdirSync(home)).toEqual([]);
+});
+
+test.each(['root', 'user'] as const)(
+  'root changes keep the %s account for both probes and monitoring',
+  async (account) => {
+    const { run, home, executor, kept } = fixture();
+    let elevated = 0;
+    const authorized = {
+      ...executor,
+      sudoAuthorized: true,
+      run: async (program, args, options) => {
+        if (program !== '/usr/bin/sudo') {
+          return executor.run(program, args, options);
+        }
+        elevated += 1;
+        expect(args.slice(0, 4)).toEqual(['-k', '-A', '--', '/bin/bash']);
+        return executor.run('/bin/bash', args.slice(4), options);
+      },
+    } satisfies Executor;
+    const step = {
+      name: 'setup',
+      check: 'test "$X" = "v" || exit 3; test -e done',
+      inputs: { X: 'v' },
+      apply: 'touch done',
+      elevation: 'root',
+      ...(account === 'user' ? { checkAs: 'user' } : {}),
+    };
+    expect(await run([step], authorized)).toMatchObject([{ status: 'completed' }]);
+    expect(elevated).toBe(account === 'root' ? 6 : 2);
+    const row = kept.get('scripts.step:setup');
+    if (row?.kind !== 'record') {
+      throw new Error('no check');
+    }
+    if (account === 'root') {
+      expect(row.recorded).toMatchObject({ account });
+    } else {
+      expect(row.recorded).not.toHaveProperty('account');
+    }
+    const [checked] = await recheck(
+      builtInFormulas,
+      executor,
+      [{ ...row, thing: 'scripts.step:setup' }],
+      { detailLength: 128 },
+    );
+    expect(checked?.outcome).toBe(account === 'root' ? 'unchecked' : 'holds');
+    expect(readdirSync(home)).toEqual(['done']);
+  },
+);
+
+test('an ordinary check keeps the original version 1 record for rollback', async () => {
+  const { run, kept } = fixture();
+  await run([{ name: 'ordinary', check: 'true', apply: 'exit 4' }]);
+  const row = kept.get('scripts.step:ordinary');
+  expect(row).toMatchObject({
+    kind: 'record',
+    formulaVersion: 1,
+    recorded: { name: 'ordinary', check: 'true' },
+  });
+  expect(row).not.toHaveProperty('recorded.account');
 });

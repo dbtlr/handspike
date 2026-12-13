@@ -594,6 +594,18 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    name: 'Sudo decisions for one operation',
+    number: 14,
+    sql: `
+      ALTER TABLE run_operation ADD COLUMN authorized INTEGER NOT NULL DEFAULT 0
+        CHECK (authorized IN (0, 1));
+      ALTER TABLE run_operation ADD COLUMN reason TEXT
+        CHECK (reason IN ('needs-sudo', 'sudo-password-refused', 'sudo-validation-failed'));
+      ALTER TABLE node_behind ADD COLUMN needs_sudo INTEGER NOT NULL DEFAULT 0
+        CHECK (needs_sudo IN (0, 1));
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

@@ -81,7 +81,11 @@ export async function settleRuns(
  * When another pusher holds the lock, it writes nothing: that pusher marks the Node itself. Never
  * throws for a refusal; the result says why nothing was pushed.
  */
-export async function applyPlan(c: ApplyContext, plan: NodePlan): Promise<ApplyResult> {
+export async function applyPlan(
+  c: ApplyContext,
+  plan: NodePlan,
+  sudoPassword?: string,
+): Promise<ApplyResult> {
   const { node } = plan;
   const lock = takePushLock(c.pushLocks, node);
   if (lock === undefined) {
@@ -96,7 +100,7 @@ export async function applyPlan(c: ApplyContext, plan: NodePlan): Promise<ApplyR
     if (unsettled !== undefined) {
       return notPushed(c, node, unsettled, unsettled.kind, unsettled.run);
     }
-    return await applyLocked(c, plan);
+    return await applyLocked(c, plan, sudoPassword);
   } finally {
     lock.release();
   }
@@ -158,10 +162,14 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
  * `settleRuns`, and pushes the run. The Node is marked `applying` just before the run is recorded,
  * and `unreached` when the Agent refuses the push or gives no answer.
  */
-export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<ApplyResult> {
+export async function applyLocked(
+  c: ApplyContext,
+  plan: NodePlan,
+  sudoPassword?: string,
+): Promise<ApplyResult> {
   const { node } = plan;
   const behind = behindStore(c.database);
-  if (stateMoved(c, plan)) {
+  if ((plan.sudo === true) !== (sudoPassword !== undefined) || stateMoved(c, plan)) {
     return {
       behind: behind.get(node) !== undefined,
       kind: 'not-pushed',
@@ -171,8 +179,17 @@ export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<Appl
   if (nothingLeftToDo(plan)) {
     return { behind: behind.clear(node, plan.plannedAt), kind: 'nothing-to-do' };
   }
+  const needsSudo = plan.held.some((entry) => entry.needsSudo);
   if (plan.run.length === 0) {
-    behind.mark(node, 'held', heldDetail(plan.held), undefined, c.now());
+    behind.mark(
+      node,
+      'held',
+      needsSudo ? 'The Node needs sudo.' : heldDetail(plan.held),
+      // Keep the run whose one-run checks still cover this pending apply.
+      needsSudo ? behind.get(node)?.run : undefined,
+      c.now(),
+      needsSudo,
+    );
     return { held: plan.held, kind: 'all-held' };
   }
   const carried = runStore(c.database).inProgress(node);
@@ -184,13 +201,30 @@ export async function applyLocked(c: ApplyContext, plan: NodePlan): Promise<Appl
     node,
     plan.run.map(({ operation }) => operation),
     {
-      ...(c.admit === undefined ? {} : { admit: c.admit }),
+      ...(sudoPassword === undefined ? {} : { sudoPassword }),
+      admit: () => c.admit?.() !== false && !stateMoved(c, plan),
       onRecording: (run) => {
-        behind.mark(node, 'applying', `Run ${run} is being pushed.`, run, c.now());
+        behind.mark(
+          node,
+          'applying',
+          needsSudo
+            ? `The Node needs sudo. Pushing independent work in ${run}.`
+            : `Run ${run} is being pushed.`,
+          run,
+          c.now(),
+          needsSudo,
+        );
       },
     },
   );
   if (result.kind === 'not-admitted') {
+    if (stateMoved(c, plan)) {
+      return {
+        behind: behind.get(node) !== undefined,
+        kind: 'not-pushed',
+        refusal: { kind: 'state-moved' },
+      };
+    }
     return result;
   }
   if (result.kind === 'not-pushed') {

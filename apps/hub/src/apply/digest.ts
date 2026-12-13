@@ -13,9 +13,20 @@ import type { NodePlan } from './plan.js';
 export function planDigest(plan: NodePlan): string {
   const covered = {
     basis: plan.basis,
-    held: plan.held.map(({ id, reason }) => ({ id, reason })),
+    held: plan.held.map(({ id, reason, needsSudo, elevation, checkAs }) => ({
+      checkAs: checkAs ?? null,
+      elevation: elevation ?? null,
+      id,
+      needsSudo: needsSudo ?? null,
+      reason,
+    })),
     node: plan.node,
-    run: plan.run.map(({ operation }) => operation),
+    run: plan.run.map(({ operation, needsSudo, needsFacts }) => ({
+      needsFacts: needsFacts ?? [],
+      needsSudo: needsSudo ?? null,
+      operation,
+    })),
+    sudo: plan.sudo === true,
   };
   return new Bun.CryptoHasher('sha256').update(canonicalJson(covered, 'plan')).digest('hex');
 }

@@ -20,7 +20,10 @@ function checkout() {
 
 test('a narrower step replaces the whole declaration and expands only its environment once', async () => {
   const { read, write } = checkout();
-  write('base', 'version: {check: "exit 1", apply: "exit 4", outputs: [old]}');
+  write(
+    'base',
+    'version: {check: "exit 1", apply: "exit 4", elevation: root, checkAs: user, outputs: [old]}',
+  );
   write(
     'tag-dev',
     `version:
@@ -54,6 +57,10 @@ test('conflicting tag steps must be resolved by a whole Node step', async () => 
 });
 
 test.each([
+  ['elevation: admin', /elevation/u],
+  ['checkAs: user', /checkAs/u],
+  ['elevation: sudo, checkAs: root', /checkAs/u],
+  ['inputs: {SUDO_ASKPASS: nope}', /SUDO_ASKPASS/u],
   ['outputs: [../outside]', /outputs/u],
   ['outputs: [2wrong]', /outputs/u],
   ['outputs: [a, a]', /duplicate/u],

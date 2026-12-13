@@ -1,6 +1,7 @@
 import { sha256 } from '../capture/files.js';
 import { redactText } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
+import { NeedsSudoError } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { dependencies, recordedScript, scriptOperation } from '../layers/scripts.js';
 import type { Script, ScriptOperation, RecordedScript } from '../layers/scripts.js';
@@ -15,18 +16,67 @@ trap 'kill -KILL -- "-$!" 2>/dev/null; exit 143' TERM
 wait "$!"
 `;
 
+// sudo filters the environment. Deliver declared inputs over the empty stdin
+// of a trusted Bash launcher, never in sudo's logged arguments. Encode the
+// three meaningful exits so sudo's own refusal cannot look like absence.
+const elevated = `
+while IFS= read -r -d '' HANDSPIKE_ENV; do
+  export "$HANDSPIKE_ENV" || exit 125
+done
+/bin/bash --noprofile --norc "$@" </dev/null
+case $? in
+  0) exit 90;;
+  1) exit 91;;
+  2) exit 92;;
+  *) exit 125;;
+esac
+`;
+
 async function bash(
   executor: Executor,
   source: string,
   env: Record<string, string>,
   seconds: number,
   action: string,
+  account: 'user' | 'root',
 ) {
   const deadline = performance.now() + seconds * 1000;
   const invoke = async (args: string[]) => {
     const timeoutMs = deadline - performance.now();
     if (timeoutMs <= 0) {
       throw new Error(`${action} timed out`);
+    }
+    if (account === 'root') {
+      if (!executor.sudoAuthorized) {
+        throw new NeedsSudoError();
+      }
+      const result = await executor.run(
+        '/usr/bin/sudo',
+        [
+          '-k',
+          '-A',
+          '--',
+          '/bin/bash',
+          '--noprofile',
+          '--norc',
+          '-c',
+          elevated,
+          'handspike',
+          ...args,
+        ],
+        {
+          cwd: executor.home,
+          isolated: true,
+          timeoutMs,
+          input: Object.entries(env)
+            .map(([key, value]) => `${key}=${value}\0`)
+            .join(''),
+        },
+      );
+      if (!result || result.code < 90 || result.code > 92) {
+        throw new Error(`root ${action} failed`);
+      }
+      return result.code - 90;
     }
     const result = await executor.run('/bin/bash', ['--noprofile', '--norc', ...args], {
       cwd: executor.home,
@@ -60,6 +110,7 @@ async function probe(ctx: FormulaContext, step: Script | RecordedScript): Promis
       { ...env, HANDSPIKE_OUTPUTS: directory },
       step.checkTimeoutSeconds,
       'check',
+      checkAccount(step),
     );
     if (code !== 0 && code !== 1 && code !== 2) {
       throw new Error(`check exited ${code}`);
@@ -85,6 +136,14 @@ export function scriptDigest(step: Script) {
   return sha256(JSON.stringify({ ...step, inputs }));
 }
 
+export function checkAccount(step: Script | RecordedScript) {
+  return 'state' in step
+    ? step.elevation === 'root' && !step.checkAs
+      ? 'root'
+      : 'user'
+    : (step.account ?? 'user');
+}
+
 export const scriptThing = (name: string) => `scripts.step:${name}`;
 
 const drift: Drift<ScriptOperation, number, RecordedScript> = {
@@ -98,7 +157,16 @@ const drift: Drift<ScriptOperation, number, RecordedScript> = {
     if (redactText(check) !== check) {
       throw new Error('cannot keep a check containing a secret');
     }
-    return { name, check, checkTimeoutSeconds, inputs, outputs, digest: scriptDigest(step) };
+    return {
+      name,
+      check,
+      checkTimeoutSeconds,
+      inputs,
+      outputs,
+      // A version 1 Agent reads managed checks with a strict schema on rollback.
+      ...(checkAccount(step) === 'root' ? { account: 'root' as const } : {}),
+      digest: scriptDigest(step),
+    };
   },
   probe,
   holds: (_step, code) => code === 0,
@@ -113,8 +181,16 @@ export const scriptStep: Formula<ScriptOperation, number> = {
   describe: (step) =>
     'retire' in step
       ? `stop monitoring ${step.name}`
-      : `check ${step.name} and run ${step.state === 'absent' ? 'down' : 'apply'} if needed`,
-  probe: async (ctx, step) => ('retire' in step ? { known: true, found: 0 } : probe(ctx, step)),
+      : `check ${step.name} and run ${step.state === 'absent' ? 'down' : 'apply'} if needed (${step.elevation ?? 'user'}, check as ${checkAccount(step)})`,
+  probe: async (ctx, step) => {
+    if ('retire' in step) {
+      return { known: true, found: 0 };
+    }
+    if (step.elevation && step.elevation !== 'user' && !ctx.executor.sudoAuthorized) {
+      throw new NeedsSudoError();
+    }
+    return probe(ctx, step);
+  },
   check: (step, code) => 'retire' in step || code === (step.state === 'absent' ? 1 : 0),
   async apply(ctx, step) {
     if ('retire' in step) {
@@ -127,6 +203,7 @@ export const scriptStep: Formula<ScriptOperation, number> = {
       environment(ctx, step, action === 'down'),
       step.changeTimeoutSeconds,
       action,
+      step.elevation === 'root' ? 'root' : 'user',
     );
     return { ok: code === 0, detail: `${action} exited ${code}` };
   },

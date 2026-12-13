@@ -4,7 +4,7 @@ title: "ADR-0047 - The core owns primitives, lanes, and how they compose, never 
 description: "Handspike's core is the machinery that moves a change and the small set of primitives and lanes a fleet composes. How a fleet is set up is the fleet's recipes, written in the Fleet configuration. Mechanism and faithful adapters may be built in; policy never is. Making a machine a Node is placing and pairing an Agent in one account."
 status: proposed
 created: 2026-12-11
-modified: 2026-12-11
+modified: 2026-12-13
 ---
 # ADR-0047 - The core owns primitives, lanes, and how they compose, never policy
 
@@ -35,7 +35,7 @@ A script is the way out for what is specific to one fleet. It is never how a lan
 
 **Making a machine a Node is placing an Agent in one account and pairing it.** The Hub reaches the machine over SSH as the account the declaration names, places the Agent there, and pairs it ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). Nothing else is required beyond the network the Hub's traffic needs, which today is a tailnet ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)): a Node can be one account with no root, whose operator keeps only its home folder in step. The Hub's own account, sudo rules, a tailnet, and locking a machine down ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)) are a **pattern**, a recipe handspike ships that a fleet may use, change, or leave out.
 
-**Which operations need elevated privilege is discovered or declared.** An operation whose program asks for a password at run time is known to need it from then on, and a Node's declaration can name the operations that run elevated. No formula fixes it.
+**Which operations need elevated privilege is discovered or declared.** The Node's effective recipe can request sudo for individual commands or root for a whole step, with a separate choice to keep its check under the managed account. Discovery records a need for sudo until an authorized run completes the operation. Only an explicit declaration starts a step as root ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)). No formula fixes this policy.
 
 ## Considered options
 
@@ -51,3 +51,7 @@ A script is the way out for what is specific to one fleet. It is never how a lan
 - The records that carried `hq`'s policy are superseded by this one: [0017](0017-handspike-drives-native-tools.md), [0018](0018-each-harness-is-one-provider.md), [0019](0019-every-app-on-a-node-has-a-declared-source.md), [0020](0020-tools-and-harnesses-track-their-latest-release.md), [0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md) to [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md), and [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md), with [0007](0007-extensions-are-packages-on-a-data-contract.md), [0008](0008-new-capability-starts-as-configuration.md), [0035](0035-a-skills-cli-command-is-kept-to-the-folders-handspike-checked.md), [0036](0036-outside-skills-and-harness-plugins-come-from-a-pinned-commit.md), and [0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md). Where code was built for them, it still behaves as they say until it is removed.
 - A Node without the Hub's account, without root, or off a tailnet is a supported shape. Lanes that need root report that the Node cannot carry them, and protecting the Hub's and the Agent's traffic off a tailnet is settled before any real Node relies on it ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md)).
 - A recipe that grows into a large script is a sign that a primitive or a lane is missing, and is the evidence for adding one.
+
+## Changelog
+
+- 2026-12-13: Recipes choose the account. Discovery affects scheduling and leaves that choice alone. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).

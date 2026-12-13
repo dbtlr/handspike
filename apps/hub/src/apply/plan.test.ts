@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describePlan, describePlanRefusal } from '@handspike/api/describe.js';
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { sha256 } from '@handspike/engine/capture/files.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
@@ -607,4 +607,94 @@ test('an empty recipe check list leaves the strict version 1 script inputs uncha
   const empty = await planned(checkout({ ...script, needsFacts: [] }));
   expect(empty.run[0]?.operation).toEqual(original.run[0]?.operation);
   expect(empty.run[0]?.operation.formulaVersion).toBe(1);
+});
+
+test('an operator can release sudo holds and their dependents without releasing inventory holds', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': `
+setup:
+  elevation: root
+  checkAs: user
+  check: 'true'
+  apply: 'true'
+  outputs: [LOCATION]
+use:
+  inputs: {TARGET: {step: setup, output: LOCATION}}
+  check: 'true'
+  apply: 'true'
+wait:
+  elevation: sudo
+  needsFacts: ['program:tool']
+  check: 'true'
+  apply: 'true'
+`,
+  });
+  const ordinary = await planned(checkout);
+  expect(ordinary.run).toEqual([]);
+  expect(ordinary.held[0]).toMatchObject({ needsSudo: 'declared', reason: { kind: 'attended' } });
+  expect(ordinary.held[1]?.reason.kind).toBe('requires-held');
+  const result = await planNode({ checkout, database, now: () => at(0) }, nodeA, 'operator', true);
+  if (result.kind !== 'planned') {
+    throw new Error('no plan');
+  }
+  expect(result.plan.run.map(({ operation }) => operation.attended)).toEqual([true, false]);
+  expect(result.plan.run[0]?.description).toContain('root, check as user');
+  expect(result.plan.held[0]?.reason).toMatchObject({ fact: 'program:tool' });
+  expect(result.plan.sudo).toBe(true);
+});
+
+test('replayed discovery holds only that subject until an authorized completion', async () => {
+  const reporter = nodeReporter(database, nodeA);
+  reporter.report({ formulas: recipeFormulas });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml':
+      "one: {check: 'true', apply: 'true'}\ntwo: {check: 'true', apply: 'true'}",
+  });
+  const first = (await planned(checkout)).run[0]!.operation;
+  const record = (status: 'failed' | 'completed', authorized: boolean) => {
+    const run = newRunIdentity();
+    runStore(database).recordPending(nodeA, run, reporter.log, [first], at(1), authorized);
+    reporter.report({
+      extra: [
+        { kind: 'run', payload: { event: 'accepted', operations: [first.id], run } },
+        { kind: 'operation', payload: { operation: first.id, run, status: 'working' } },
+        {
+          kind: 'operation',
+          payload: {
+            detail: 'example',
+            operation: first.id,
+            run,
+            status,
+            ...(status === 'failed' ? { reason: 'needs-sudo' } : {}),
+          },
+        },
+        { kind: 'run', payload: { event: 'ended', run } },
+      ],
+      formulas: recipeFormulas,
+    });
+    return runStore(database).get(run);
+  };
+  expect(record('failed', false)?.operations[0]).toMatchObject({ reason: 'needs-sudo' });
+  expect((await planned(checkout, 'report')).run.map((x) => x.operation.id)).toEqual([
+    'scripts.step:two',
+  ]);
+  record('completed', false);
+  expect((await planned(checkout)).held[0]).toMatchObject({
+    id: first.id,
+    needsSudo: 'discovered',
+  });
+  const approved = await planNode(
+    { checkout, database, now: () => at(3) },
+    nodeA,
+    'operator',
+    true,
+  );
+  expect(approved).toMatchObject({
+    plan: { run: [{ operation: { attended: true } }, { operation: { attended: false } }] },
+  });
+  record('completed', true);
+  expect((await planned(checkout)).held).toEqual([]);
 });

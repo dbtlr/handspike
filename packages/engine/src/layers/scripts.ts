@@ -45,7 +45,9 @@ const reserved = new Set([
   'SHELLOPTS',
   'SHLVL',
   'SRANDOM',
+  'HANDSPIKE_ENV',
   'HANDSPIKE_OUTPUTS',
+  'SUDO_ASKPASS',
   '__proto__',
 ]);
 const environmentName = identifier.refine((key) => !reserved.has(key), 'reserved environment name');
@@ -60,6 +62,8 @@ export const scriptDefaults = {
 } as const;
 const fields = z.strictObject({
   state: z.enum(['present', 'absent']),
+  elevation: z.enum(['user', 'sudo', 'root']).optional(),
+  checkAs: z.literal('user').optional(),
   check: body,
   apply: body.optional(),
   down: body.optional(),
@@ -70,17 +74,26 @@ const fields = z.strictObject({
 });
 
 // Inventory requirements belong to the recipe. Version 1 Agents know only the script fields.
-const declaration = fields.extend({ needsFacts: needsFactsSchema.optional() });
+function validOverride(step: { checkAs?: string | undefined; elevation?: string | undefined }) {
+  return !step.checkAs || step.elevation === 'root';
+}
+const declaration = fields
+  .extend({ needsFacts: needsFactsSchema.optional() })
+  .refine(validOverride, 'checkAs requires root elevation');
 
 export const recordedScript = fields
   .pick({ check: true, checkTimeoutSeconds: true, inputs: true, outputs: true })
   .extend({
+    account: z.enum(['user', 'root']).optional(),
     name: body,
     digest: z.string().regex(/^[a-f0-9]{64}$/u),
   });
 export type RecordedScript = z.output<typeof recordedScript>;
 
 export const scriptInputs = fields.extend({ name: body }).superRefine((step, ctx) => {
+  if (!validOverride(step)) {
+    ctx.addIssue({ code: 'custom', message: 'checkAs requires root elevation' });
+  }
   const change = step.state === 'absent' ? 'down' : 'apply';
   if (!step[change]) {
     ctx.addIssue({ code: 'custom', message: `state ${step.state} requires ${change}` });
