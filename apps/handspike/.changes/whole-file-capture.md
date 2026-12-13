@@ -1,0 +1,1 @@
+- Keep file contents out of new whole-file observations on the Agent and Hub. The Hub plans changes from hashes and metadata. Earlier observations and backups keep their contents.

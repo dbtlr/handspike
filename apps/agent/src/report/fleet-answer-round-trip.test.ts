@@ -1,7 +1,10 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { nodeIdentitySchema, newInstanceIdentity } from '@handspike/api/identity.js';
+import { sha256 } from '@handspike/engine/capture/files.js';
+import { filesFile } from '@handspike/engine/formulas/files.js';
+import { planNode } from '@handspike/hub/src/apply/plan.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
@@ -116,7 +119,7 @@ async function start(
     clock: () => new Date(),
     completedAttempts: () => [],
     facts: ((instance) => () => ({
-      formulas: [],
+      formulas: [{ name: filesFile.name, version: filesFile.version }],
       instance,
       node: { home, platform },
       versions: { agent: version },
@@ -191,6 +194,57 @@ test('the Hub names the declared scope, the Agent captures with it at once, and 
   // The Agent keeps the files alone, not the fixed workspace root the Hub names for older Agents.
   expect(readCaptureScope(running.statePath).scope).toEqual({ files: ['~/.zshrc'] });
   expect(lastReports(running.database).get(node)).toMatchObject({ home, platform });
+});
+
+test('the Hub plans a sensitive value or mode change from file hashes and metadata alone', async () => {
+  const wanted = 'export TOKEN=first\n';
+  const changed = 'export TOKEN=other\n';
+  write(checkout, 'layers/base/files/.zshrc', wanted);
+  write(checkout, 'layers/base/files.yaml', '"~/.zshrc": {mode: "0600"}');
+  write(checkout, 'layers/base/files/.gitconfig', '[user]\n');
+  write(home, '.zshrc', wanted);
+  chmodSync(join(home, '.zshrc'), 0o600);
+  running = await start();
+  const { database } = running;
+  const plan = () =>
+    planNode({ checkout, database, now: () => new Date().toISOString() }, node, 'operator');
+  const observed = nodeStateStore(database).get(node)?.state.files;
+  expect(observed).toMatchObject({
+    data: {
+      files: [
+        { path: '~/.gitconfig', sha256: sha256('[user]\n') },
+        { mode: 0o600, path: '~/.zshrc', sha256: sha256(wanted) },
+      ],
+    },
+  });
+  expect(observed).not.toHaveProperty('data.files.0.content');
+  expect(observed).not.toHaveProperty('data.files.1.content');
+  expect(await plan()).toMatchObject({ kind: 'planned', plan: { changes: [], run: [] } });
+
+  const update = (text: string, mode: number) => {
+    const inputs = {
+      content: wanted,
+      mode: 0o600,
+      path: '~/.zshrc',
+      replaces: sha256(text),
+      replacesMode: mode,
+    };
+    return {
+      kind: 'planned',
+      plan: {
+        changes: [{ action: 'update', item: '~/.zshrc' }],
+        run: [{ operation: { inputs } }],
+      },
+    };
+  };
+  write(home, '.zshrc', changed);
+  await running.checkIn();
+  expect(await plan()).toMatchObject(update(changed, 0o600));
+
+  write(home, '.zshrc', wanted);
+  chmodSync(join(home, '.zshrc'), 0o640);
+  await running.checkIn();
+  expect(await plan()).toMatchObject(update(wanted, 0o640));
 });
 
 test('a changed checkout reaches the Agent, which checks in again at once', async () => {

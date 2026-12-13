@@ -1,8 +1,9 @@
 import type { Database } from 'bun:sqlite';
-import { cpSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
+import { sha256 } from '@handspike/engine/capture/files.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
@@ -10,11 +11,13 @@ import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { gapLog, nodeStateStore, stateShiftLog } from '@handspike/hub/src/database/stores.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import type { Host } from '@loomcli/core';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { prepareStateFolder } from '../state/folder.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
+import { captureNode } from './capture.js';
 import { startCheckIns } from './check-in.js';
 import type { CheckInLoop, Timers } from './check-in.js';
 import { sendReport } from './hub-client.js';
@@ -272,6 +275,57 @@ test('an Agent that lost the Hub while its Node changed leaves the Hub as one th
     await interrupted.stop();
     steady.database.close();
     interrupted.database.close();
+  }
+});
+
+test('replay preserves an older file body and digest, then records only metadata for the same file', async () => {
+  const paths = state('agent');
+  const text = 'export TOKEN=first\n';
+  writeFileSync(join(scratch, '.zshrc'), text);
+  chmodSync(join(scratch, '.zshrc'), 0o600);
+  const file = {
+    executable: false,
+    exists: true,
+    mode: 0o600,
+    path: '~/.zshrc',
+    sha256: sha256(text),
+    size: Buffer.byteLength(text),
+  };
+  const outcome = { provider: 'files', status: 'captured', summary: '1 of 1 owned files present' };
+  const now = stillClock().toISOString();
+  const previous = openLocalLog({ now, paths, platform: 'linux' });
+  const old = previous.append({
+    kind: 'observed',
+    occurredAt: now,
+    payload: {
+      ...outcome,
+      data: { files: [{ ...file, content: 'export TOKEN=<redacted a7937b64>\n' }] },
+    },
+  });
+  previous.close();
+
+  const host = { cwd: scratch, env: {}, home: scratch, platform: 'linux' } as Partial<Host> as Host;
+  const captured = await captureNode({
+    host,
+    name: node,
+    scope: { files: [file.path] },
+    signal: new AbortController().signal,
+  });
+  const hub = liveHub('hub', stillClock);
+  const agent = startAgent(hub, paths, stillClock, 0, () => captured);
+  try {
+    await agent.loop.idle();
+    await checkInAt(agent, 1);
+    const current = { ...outcome, data: { files: [file] } };
+    const entries = agent.loop.log().readSince(0, 10);
+    expect(entries).toEqual([old, expect.objectContaining({ payload: current, sequence: 2 })]);
+    expect(history(hub)).toEqual(entries);
+    expect(stateOf(hub)).toEqual({ files: current });
+    expect(gapLog(hub.database).list(node)).toEqual([]);
+  } finally {
+    agent.stop();
+    await hub.stop();
+    hub.database.close();
   }
 });
 

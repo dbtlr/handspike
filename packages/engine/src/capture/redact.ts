@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 
 /**
- * Redaction for captured state (ADR-0028). A secret is replaced by a short fingerprint, so drift
- * in the value is still visible while the value itself never reaches the repository.
+ * Redaction for structured values and text outside whole-file capture (ADR-0048).
+ * A short fingerprint makes a change to a redacted value visible.
  */
 
 /** Key names whose values are treated as secrets. */
@@ -94,7 +94,7 @@ export function redactString(value: string): string {
  * Redacts a parsed JSON or TOML value: secret-named keys lose their values, every string is scanned.
  * A value that is compared, as the settings formula and the planners redact it,
  * is put in the `~/` form (`homeRelative`) first, so both sides take a fingerprint over the same
- * text (ADR-0039). File contents, which are only shown, are redacted as they are read.
+ * text (ADR-0039).
  */
 export function redactValue(value: unknown, key?: string): unknown {
   if (typeof value === 'string') {

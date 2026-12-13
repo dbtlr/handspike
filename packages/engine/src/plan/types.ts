@@ -20,8 +20,6 @@ export type Change = {
   action: (typeof actions)[number];
   item: string;
   detail: string;
-  /** For owned files: what is there now (redacted) and what apply will write. */
-  file?: { path: string; before: string | null; after: string };
   /** The formula's operation that apply carries out for this change. Changes with none are reported but not applied yet. */
   op?: Operation;
   /**

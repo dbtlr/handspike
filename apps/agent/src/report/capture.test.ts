@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { canonicalJson } from '@handspike/api/json.js';
 import { maxEntryBytes, captureSourceIdPattern } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
+import { sha256 } from '@handspike/engine/capture/files.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { files, maxFileBytes, maxTotalBytes } from '@handspike/engine/capture/sources/files.js';
 import { captureSourceIds } from '@handspike/engine/capture/sources/index.js';
@@ -216,7 +217,7 @@ test('capture within a scope reads the files it names, and without one reads non
   expect(JSON.stringify(await filesOf())).not.toContain('.zshrc');
 }, 30_000);
 
-// The files provider's outcome over `sizes`, one file of that many bytes each, read through a
+// The files source's outcome over `sizes`, one file of that many bytes each, read through a
 // scripted executor under a scratch home, as one log entry records it.
 async function filesEntry(sizes: readonly number[]) {
   const home = makeScratchDirectory('agent-capture-files');
@@ -228,22 +229,25 @@ async function filesEntry(sizes: readonly number[]) {
   const ctx = captureContext(host, nodeHost('node-a', 'linux'), new AbortController().signal, {
     files: paths,
   });
-  const [entry] = logChanges({
+  logChanges({
     log,
     occurredAt: at,
     outcomes: await capture([files], { ...ctx, executor: scriptedExecutor(home) }),
   });
-  return entry?.payload;
+  return log.entryAt(1)?.payload;
 }
 
-test('the files provider with its largest file under the bound is logged as captured, not failed', async () => {
+test('the Agent logs the hash and metadata of a file at the size limit without its text', async () => {
   const payload = await filesEntry([maxFileBytes]);
-  expect(payload).toMatchObject({ provider: 'files', status: 'captured' });
-  expect(payload).toMatchObject({ data: { files: [{ size: maxFileBytes }] } });
-  expect(JSON.stringify(payload)).toContain('a'.repeat(maxFileBytes));
+  expect(payload).toMatchObject({
+    data: { files: [{ sha256: sha256('a'.repeat(maxFileBytes)), size: maxFileBytes }] },
+    provider: 'files',
+    status: 'captured',
+  });
+  expect(payload).not.toHaveProperty('data.files.0.content');
 });
 
-test('the files provider with files past its total budget is logged as captured, within one entry', async () => {
+test('the files source with files past its total budget is logged as captured, within one entry', async () => {
   const count = Math.ceil(maxTotalBytes / maxFileBytes) + 2;
   const payload = await filesEntry(Array.from({ length: count }, () => maxFileBytes));
   expect(payload).toMatchObject({ provider: 'files', status: 'captured' });
