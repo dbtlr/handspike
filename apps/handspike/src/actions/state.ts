@@ -69,8 +69,8 @@ export function describeState(state: StateAnswer): string[] {
     lines.push(
       `Latest runs (${String(state.runs.length)}):`,
       ...state.runs.map(
-        ({ counts, endedAt, outcome, run }) =>
-          `  ${run} ${outcome}${endedAt === undefined ? ', not ended' : `, ended ${endedAt}`}: ${String(counts.completed)} completed, ${String(counts.failed)} failed, ${String(counts.skipped)} skipped, ${String(counts.other)} not ended`,
+        ({ counts, endedAt, outcome, run, reason }) =>
+          `  ${run} ${outcome}${reason ? ` (${reason.replaceAll('-', ' ')})` : ''}${endedAt === undefined ? ', not ended' : `, ended ${endedAt}`}: ${String(counts.completed)} completed, ${String(counts.failed)} failed, ${String(counts.skipped)} skipped, ${String(counts.other)} not ended`,
       ),
     );
   }

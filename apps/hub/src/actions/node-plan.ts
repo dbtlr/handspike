@@ -4,6 +4,7 @@ import type { PlanView } from '@handspike/api/requests.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
+import { planDigest } from '../apply/digest.js';
 import { planNode, planView } from '../apply/plan.js';
 import type { PlanRefusal } from '../apply/plan.js';
 import type { nodePlanCommand } from '../commands/node-plan.js';
@@ -11,6 +12,7 @@ import { behindStore } from '../database/behind.js';
 import type { BehindRecord } from '../database/behind.js';
 import { openExistingDatabase } from '../database/open.js';
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
+import { nextForNode } from './sudo.js';
 
 // `handspike-hub node plan`: the Hub's plan for a Node, printed and given as a structured result.
 // It pushes nothing and records nothing about the Node; opening the database, as every Hub command
@@ -22,6 +24,7 @@ export type NodePlanResult =
       readonly node: NodeIdentity;
       readonly outcome: 'planned';
       readonly plan: PlanView;
+      readonly digest: string;
       readonly behind: BehindRecord | null;
     }
   | {
@@ -65,13 +68,15 @@ export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
       }
       throw new PlanRefusedError(describePlanRefusal(outcome.refusal, args.node));
     }
+    const view = planView(outcome.plan, nextForNode(args.node, checkout));
     await out.results({
       behind,
+      digest: planDigest(outcome.plan),
       node: args.node,
       outcome: 'planned',
-      plan: planView(outcome.plan),
+      plan: view,
     });
-    await out.info([...describePlan(outcome.plan), ...behindLine].join('\n'));
+    await out.info([...describePlan(view), ...behindLine].join('\n'));
   } finally {
     database.close();
   }

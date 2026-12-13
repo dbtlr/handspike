@@ -215,11 +215,16 @@ const sha256 = (bytes: Uint8Array): string =>
   new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 
 /** Runs the compiled Hub once with `args`, and answers how it ended. */
-async function hubCommand(binary: string, home: string, args: string[]): Promise<RigScriptResult> {
+async function hubCommand(
+  binary: string,
+  home: string,
+  args: string[],
+  input?: string,
+): Promise<RigScriptResult> {
   const child = Bun.spawn([binary, ...args], {
     env: hubEnv(home),
     stderr: 'pipe',
-    stdin: 'ignore',
+    stdin: input === undefined ? 'ignore' : new Blob([input]),
     stdout: 'pipe',
   });
   const [stdout, stderr, code] = await Promise.all([
@@ -323,6 +328,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     return { code: ran.code, stderr: ran.stderr, stdout: ran.stdout };
   };
 
+  const apply = () => cli('apply', '--yes', '--format', 'json');
   const readPlan = async () => {
     const result = await cli('plan', '--format', 'json');
     return parsed(planAnswerSchema, result);
@@ -785,6 +791,129 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(fromHub((opened) => lastReports(opened).get(node)?.intervalSeconds)).toBe(
       checkInInterval,
     );
+  });
+
+  test('one-run sudo, discovery, refusal and monitoring through the installed programs', async () => {
+    const login = await (await theShell()).executor('login');
+    const proof = resolvePath(login, '~/.handspike-rig-sudo');
+    expect(await login.stat(proof)).toBeNull();
+    const recipe = join(checkout, 'layers/base/scripts.yaml');
+
+    const authorized = async (input: string) => {
+      const result = await login.run(
+        resolvePath(login, '~/.local/bin/handspike'),
+        ['apply', '--sudo-stdin', '--yes', '--format', 'json'],
+        { input },
+      );
+      if (!result) {
+        throw new Error('The CLI did not start.');
+      }
+      return result;
+    };
+    try {
+      writeFleet(checkout, rig, node, ['apply']);
+      writeFileSync(
+        recipe,
+        `
+plain:
+  check: 'test "$EUID" != 0'
+  apply: 'exit 3'
+`,
+      );
+      expect((await apply()).code).toBe(0);
+      writeFileSync(
+        recipe,
+        `
+discovered:
+  check: 'test "$EUID" != 0 || exit 3; test -f .handspike-rig-sudo/discovered'
+  apply: 'test "$EUID" != 0 && test "$(sudo -k -A /usr/bin/id -u)" = 0 && touch .handspike-rig-sudo/discovered'
+independent:
+  check: 'test -d .handspike-rig-sudo'
+  apply: 'mkdir .handspike-rig-sudo'
+`,
+      );
+      const first = await apply();
+      expect(first.code, first.stderr).toBe(80);
+      expect(parsed(applyResultSchema, first).record?.operations.slice(-2)).toMatchObject([
+        { reason: 'needs-sudo', status: 'failed' },
+        { status: 'completed' },
+      ]);
+      expect((await login.stat(proof))?.type).toBe('directory');
+      expect(await readPlan()).toMatchObject({ plan: { held: [{ needsSudo: 'discovered' }] } });
+      const prior = fromHub((db) => runStore(db).list(node).length);
+      expect((await apply()).code).toBe(80);
+      expect(fromHub((db) => runStore(db).list(node).length)).toBe(prior);
+      writeFileSync(
+        recipe,
+        `${readFileSync(recipe, 'utf8')}
+ordinary:
+  check: 'test -f .handspike-rig-sudo/ordinary'
+  apply: 'touch .handspike-rig-sudo/ordinary'
+root:
+  elevation: root
+  check: 'test "$EUID" = 0 || exit 3; test -f .handspike-rig-sudo/root'
+  apply: 'test "$EUID" = 0 && touch .handspike-rig-sudo/root'
+managed:
+  elevation: root
+  checkAs: user
+  check: 'test "$EUID" != 0 || exit 3; test -f .handspike-rig-sudo/managed'
+  apply: 'test "$EUID" = 0 && touch .handspike-rig-sudo/managed'
+commands:
+  elevation: sudo
+  check: 'test -f .handspike-rig-sudo/commands'
+  apply: 'test "$EUID" != 0 && test "$(sudo -k -A /usr/bin/id -u)" = 0 && touch .handspike-rig-sudo/commands'
+`,
+      );
+      const refused = await authorized('invalid-example\n');
+      expect(refused.code).toBe(81);
+      expect(
+        parsed(applyResultSchema, refused).record?.operations.every(
+          (op) => op.status === 'skipped' && op.reason === 'sudo-password-refused',
+        ),
+      ).toBe(true);
+      expect(await login.list(proof)).toEqual([]);
+      const accepted = await authorized(`${loginOf(rig).password}\n`);
+      expect(accepted.code, accepted.stderr).toBe(0);
+      expect(await login.list(proof)).toEqual([
+        'commands',
+        'discovered',
+        'managed',
+        'ordinary',
+        'root',
+      ]);
+      await until(
+        'only the root check lacks authorization',
+        state,
+        (seen) =>
+          seen.drift?.things.some(
+            (row) => row.thing === 'scripts.step:root' && row.outcome === 'unchecked',
+          ) === true && !seen.drift.things.some((row) => row.thing === 'scripts.step:managed'),
+      );
+      expect((await apply()).code).toBe(80);
+      const repeated = await hubCommand(
+        hubBinary,
+        home,
+        [
+          'node',
+          'apply',
+          node,
+          '--fleet',
+          checkout,
+          '--database',
+          database,
+          '--sudo-stdin',
+          '--yes',
+        ],
+        `${loginOf(rig).password}\n`,
+      );
+      expect(repeated.code, repeated.stderr).toBe(0);
+      writeFileSync(recipe, '{}\n');
+      expect((await apply()).code).toBe(0);
+      await until('the withdrawn checks leave no work', state, (seen) => seen.behind === null);
+    } finally {
+      writeFileSync(recipe, '{}\n');
+      await login.remove(proof);
+    }
   });
 
   test('one apply converges tagged files, a shared key and dependent scripts, then reports drift', async () => {

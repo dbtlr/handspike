@@ -134,6 +134,7 @@ export function agentApp({
     app.get(statusPath, (context) =>
       context.json({
         instance,
+        ...(runs ? { sudo: true } : {}),
         node: pairing.node,
         program: 'agent',
         version,

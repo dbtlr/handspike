@@ -12,7 +12,7 @@ import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
-import { scriptThing } from '@handspike/engine/formulas/scripts.js';
+import { checkAccount, scriptThing } from '@handspike/engine/formulas/scripts.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
 import { plan } from '@handspike/engine/plan/index.js';
@@ -21,6 +21,7 @@ import type { Change, Observations } from '@handspike/engine/plan/types.js';
 
 import { behindStore } from '../database/behind.js';
 import { readInventory } from '../database/inventory.js';
+import { discoveredNeeds, isRetirement } from '../database/runs.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
@@ -40,7 +41,12 @@ export type PlanRow = {
   readonly detail: string;
 };
 
-export type PlannedOperation = {
+type Elevation = {
+  readonly elevation?: 'user' | 'sudo' | 'root' | undefined;
+  readonly checkAs?: 'user' | 'root' | undefined;
+  readonly needsSudo?: 'declared' | 'discovered' | undefined;
+};
+export type PlannedOperation = Elevation & {
   /** Why the plan sends an operation the Node's state does not call for (ADR-0040). */
   readonly again?: DriftReason | undefined;
   /** Hub-only prerequisites for the last check before pushing. */
@@ -52,13 +58,14 @@ export type PlannedOperation = {
 
 export type { HoldReason } from '@handspike/api/requests.js';
 
-export type HeldOperation = {
+export type HeldOperation = Elevation & {
   readonly id: string;
   readonly description: string;
   readonly reason: HoldReason;
 };
 
 export type NodePlan = {
+  readonly sudo?: boolean;
   readonly node: NodeIdentity;
   readonly plannedAt: string;
   /** The Node's state the plan was made from: its current log and the last sequence folded in. */
@@ -187,11 +194,19 @@ export async function planNode(
   context: PlanContext,
   node: NodeIdentity,
   startedBy: StartedBy,
+  sudo = false,
 ): Promise<PlanOutcome> {
   const plannedAt = context.now();
   const formulas = context.formulas ?? builtInFormulas;
   try {
-    return await planFor(context, formulas, node, startedBy, plannedAt);
+    return await planFor(
+      context,
+      formulas,
+      node,
+      startedBy,
+      plannedAt,
+      startedBy === 'operator' && sudo,
+    );
   } catch (error) {
     return refused({
       detail: error instanceof Error ? error.message : String(error),
@@ -206,6 +221,7 @@ async function planFor(
   node: NodeIdentity,
   startedBy: StartedBy,
   plannedAt: string,
+  sudo: boolean,
 ): Promise<PlanOutcome> {
   let composed;
   try {
@@ -248,12 +264,43 @@ async function planFor(
     return refused({ kind: 'capture-failed', providers: failed });
   }
   const finishingRun = startedBy === 'report' ? behindStore(database).get(node)?.run : undefined;
-  const found = await plan(composed, observed.observations, undefined, reported.home, finishingRun);
+  const discovered = discoveredNeeds(database, node);
+  const found = await plan(
+    composed,
+    observed.observations,
+    undefined,
+    reported.home,
+    finishingRun,
+    discovered,
+  );
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
   const again = await againChanges(composed, reported.home, found, lost.things);
   const changes = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
   const operations = planRun(changes);
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
+  const needs = new Map<string, 'declared' | 'discovered'>();
+  for (const op of operations) {
+    if (discovered.get(op.id) === op.formula && !isRetirement(op)) {
+      needs.set(op.id, 'discovered');
+    }
+  }
+  for (const step of composed.scripts.values()) {
+    if (step.elevation && step.elevation !== 'user') {
+      needs.set(scriptThing(step.name), 'declared');
+    }
+  }
+  for (const id of needs.keys()) {
+    attended.add(id);
+  }
+  const choices = new Map(
+    [...composed.scripts.values()].map(
+      (step) =>
+        [
+          scriptThing(step.name),
+          { checkAs: checkAccount(step), elevation: step.elevation ?? 'user' },
+        ] as const,
+    ),
+  );
   const described = new Map(operations.map((op) => [op.id, describeOperation(formulas, op)]));
   const toSend = operations.map((op) =>
     runOperationSchema.parse({
@@ -277,7 +324,9 @@ async function planFor(
     if (missing) {
       return { fact: missing, kind: 'requires-held', operation: `inventory:${missing}` };
     }
-    return startedBy === 'report' && op.attended ? { kind: 'attended' } : undefined;
+    return (!sudo && needs.has(op.id)) || (startedBy === 'report' && op.attended)
+      ? { kind: 'attended' }
+      : undefined;
   });
   const descriptionOf = (id: string): string => described.get(id) ?? id;
   return {
@@ -286,15 +335,25 @@ async function planFor(
       basis: { log: logIdentitySchema.parse(stored.log), sequence: stored.sequence ?? 0 },
       cannotApply: changes.filter((change) => change.op === undefined).map(rowOf),
       changes: changes.map(rowOf),
-      held: split.held.map(({ id, reason }) => ({ description: descriptionOf(id), id, reason })),
+      held: split.held.map(({ id, reason }) => ({
+        ...choices.get(id),
+        description: descriptionOf(id),
+        id,
+        needsSudo: needs.get(id),
+        reason,
+      })),
       node,
       plannedAt,
       run: split.run.map((operation) => ({
         again: again.ids.has(operation.id) ? ('formula-version-lost' as const) : undefined,
+        checkAs: choices.get(operation.id)?.checkAs,
         description: descriptionOf(operation.id),
+        elevation: choices.get(operation.id)?.elevation,
         needsFacts: requirements.get(operation.id),
+        needsSudo: needs.get(operation.id),
         operation,
       })),
+      sudo,
     },
   };
 }
@@ -391,13 +450,27 @@ async function againChanges(
 }
 
 /** The plan without the inputs of its operations, as `node plan` and the plan request give it. */
-export function planView(nodePlan: NodePlan): PlanView {
+export function planView(
+  nodePlan: NodePlan,
+  next = 'handspike apply --sudo-stdin --yes',
+): PlanView {
   return {
     ...nodePlan,
+    ...(!nodePlan.sudo && nodePlan.held.some((entry) => entry.needsSudo) ? { next } : {}),
     run: nodePlan.run.map(
-      ({ again, description, operation: { inputs: _inputs, ...operation } }) => ({
+      ({
         again,
         description,
+        needsSudo,
+        elevation,
+        checkAs,
+        operation: { inputs: _inputs, ...operation },
+      }) => ({
+        again,
+        checkAs,
+        description,
+        elevation,
+        needsSudo,
         operation,
       }),
     ),

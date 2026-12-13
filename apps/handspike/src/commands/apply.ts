@@ -1,4 +1,5 @@
 import { planDigestSchema } from '@handspike/api/requests.js';
+import { sudoOption } from '@handspike/service/sudo.js';
 import { Command } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 import { mcpCommand } from '@loomcli/plugins/mcp/extension';
@@ -15,6 +16,7 @@ export const applyCommand = new Command('apply', {
   ],
   uses: [hubSession],
 })
+  .option('sudo-stdin', sudoOption)
   .option('yes', { description: 'Push without asking.', short: 'y', type: 'boolean' })
   .option('digest', {
     description: 'Push only the plan with this digest, which plan gave.',

@@ -72,9 +72,14 @@ export type RequestOptions = {
 
 export type HubClient = {
   /** Plans the Node's change; changes nothing. */
-  plan: (options?: RequestOptions) => Promise<z.output<typeof planAnswerSchema>>;
+  plan: (
+    options?: RequestOptions & { sudo?: boolean },
+  ) => Promise<z.output<typeof planAnswerSchema>>;
   /** Plans again, and pushes the plan when its digest is `digest`, or always when none is given. */
-  apply: (digest?: string, options?: RequestOptions) => Promise<z.output<typeof applyAnswerSchema>>;
+  apply: (
+    digest?: string,
+    options?: RequestOptions & { sudoPassword?: string | undefined },
+  ) => Promise<z.output<typeof applyAnswerSchema>>;
   /** One run of the Node. */
   run: (run: string, options?: RequestOptions) => Promise<z.output<typeof runRecordSchema>>;
   /** What the Hub holds about the Node. */
@@ -163,8 +168,15 @@ export function hubClient({
 
   return {
     apply: (digest, options) =>
-      send('POST', applyPath, digest === undefined ? {} : { digest }, applyAnswerSchema, options),
-    plan: (options) => send('POST', planPath, {}, planAnswerSchema, options),
+      send(
+        'POST',
+        applyPath,
+        { digest, sudoPassword: options?.sudoPassword },
+        applyAnswerSchema,
+        options,
+      ),
+    plan: (options) =>
+      send('POST', planPath, options?.sudo ? { sudo: true } : {}, planAnswerSchema, options),
     run: (run, options) => send('GET', hubRunPath(run), undefined, runRecordSchema, options),
     state: (options) => send('GET', statePath, undefined, stateAnswerSchema, options),
   };

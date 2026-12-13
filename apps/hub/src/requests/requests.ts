@@ -140,7 +140,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
   const behindOf = (node: NodeIdentity) => behindStore(database).get(node) ?? null;
 
   // Plans for `node`, which the caller has checked the Hub can plan for.
-  const planFor = async (node: NodeIdentity, from: string) => {
+  const planFor = async (node: NodeIdentity, from: string, sudo = false) => {
     const planned = await planNode(
       {
         checkout: from,
@@ -150,6 +150,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       },
       node,
       'operator',
+      sudo,
     );
     if (planned.kind === 'refused' && planned.refusal.kind === 'planning-failed') {
       settings.warn(`The Hub could not plan for ${node}: ${planned.refusal.detail}`);
@@ -175,7 +176,8 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     if (body.kind === 'malformed') {
       return malformed(body.detail);
     }
-    const planned = await planFor(node, checkout);
+    const { sudoPassword } = body.value;
+    const planned = await planFor(node, checkout, sudoPassword !== undefined);
     if (planned.kind === 'refused') {
       return Response.json({
         behind: behindOf(node),
@@ -207,12 +209,12 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       pusher,
       ...(settings.formulas === undefined ? {} : { formulas: settings.formulas }),
     };
-    const result = await applyPlan(context, plan);
+    const result = await applyPlan(context, plan, sudoPassword);
     const behind = behindOf(node);
     if (result.kind === 'not-pushed' && result.refusal.kind === 'state-moved') {
       // A report landed after the digest check, so the plan compared is no longer the Node's: the
       // caller is shown the new one, as for a digest that differs, and nothing was pushed.
-      const again = await planFor(node, checkout);
+      const again = await planFor(node, checkout, sudoPassword !== undefined);
       return Response.json(
         again.kind === 'refused'
           ? ({ behind, node, outcome: 'refused', refusal: again.refusal } satisfies ApplyAnswer)
@@ -287,7 +289,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       if (body.kind === 'malformed') {
         return malformed(body.detail);
       }
-      const planned = await planFor(node, checkout);
+      const planned = await planFor(node, checkout, body.value.sudo);
       const behind = behindOf(node);
       return Response.json(
         planned.kind === 'refused'

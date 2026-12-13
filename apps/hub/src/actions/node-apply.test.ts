@@ -262,3 +262,32 @@ test('a Node holding only the file formula finishes the write before apply exits
   });
   expect(mock.stderr.text).toContain('files.link');
 });
+
+test('a sudo hold names the command for the same Node and keeps it behind for sudo', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': "one: {check: 'true', apply: 'true', elevation: root}",
+  });
+  const { code, mock } = await apply(checkout, '--yes');
+  expect(code).toBe(80);
+  expect(mock.stderr.text).toContain('handspike-hub node apply node-a --fleet');
+  expect(mock.stderr.text).toContain('--sudo-stdin --yes');
+  expect(behind()?.needsSudo).toBe(true);
+  expect(pushes).toBe(0);
+});
+
+test('an ordinary digest cannot authorize a push even with --yes', async () => {
+  const checkout = nodeACheckout({ '.zshrc': 'one' });
+  const ordinary = await run(['node', 'plan', 'node-a', '--fleet', checkout]);
+  const { digest } = JSON.parse(ordinary.mock.stdout.text);
+  const result = await run(
+    ['node', 'apply', 'node-a', '--fleet', checkout, '--yes', '--sudo-stdin', '--digest', digest],
+    { stdin: 'example\n' },
+  );
+  expect(result.code).not.toBe(0);
+  expect(pushes).toBe(0);
+  expect(JSON.parse(result.mock.stdout.text)).toMatchObject({
+    outcome: 'plan-changed',
+    plan: { sudo: true },
+  });
+});

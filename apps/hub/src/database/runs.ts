@@ -28,6 +28,7 @@ export type OperationStatus = 'pending' | 'working' | 'completed' | 'failed' | '
 
 /** One operation of a recorded run. The Hub keeps no inputs: they can carry secret values. */
 export type RecordedOperation = Omit<RunOperation, 'inputs'> & {
+  readonly reason?: 'needs-sudo' | 'sudo-password-refused' | 'sudo-validation-failed';
   readonly status: OperationStatus;
   /** The detail of the status the operation ended in, or `undefined` while it has not ended. */
   readonly detail: string | undefined;
@@ -63,6 +64,7 @@ export type RunRecord = {
 
 /** A run in a Node's list of latest runs: how it ended, with how many operations ended each way. */
 export type RunSummary = {
+  readonly reason?: RecordedOperation['reason'];
   readonly run: RunIdentity;
   readonly outcome: RunOutcome;
   readonly recordedAt: string;
@@ -87,6 +89,7 @@ export type RunStore = {
     log: LogIdentity,
     operations: readonly RunOperation[],
     at: string,
+    authorized?: boolean,
   ) => void;
   /**
    * Records an acceptance that the answer to a push or a withdrawal named. The place is kept for
@@ -166,6 +169,7 @@ type RunRow = {
 };
 
 type OperationRow = {
+  reason: NonNullable<RecordedOperation['reason']> | null;
   operation: string;
   formula: string;
   formula_version: number;
@@ -293,6 +297,7 @@ function readOperation(row: OperationRow): RecordedOperation {
     attended: row.attended === 1,
     barrier: row.barrier === 1,
     detail: row.detail ?? undefined,
+    ...(row.reason ? { reason: row.reason } : {}),
     formula: row.formula,
     formulaVersion: row.formula_version,
     id: row.operation,
@@ -305,6 +310,32 @@ function readOperation(row: OperationRow): RecordedOperation {
   };
 }
 
+export function isRetirement(operation: { formula: string; inputs: unknown }) {
+  const { inputs } = operation;
+  return (
+    operation.formula === 'scripts.step' &&
+    typeof inputs === 'object' &&
+    inputs !== null &&
+    'retire' in inputs &&
+    inputs.retire === true
+  );
+}
+
+// Derive the mark in push order from the folded history. Replay and restart
+// use the same rows. A late report for older work cannot undo a newer decision.
+export function discoveredNeeds(database: Database, node: NodeIdentity) {
+  const rows = database
+    .query<{ operation: string; formula: string }, [string]>(`
+      SELECT operation, formula FROM (
+        SELECT operation, formula, reason,
+          row_number() OVER (PARTITION BY formula, operation ORDER BY recorded DESC) AS position
+        FROM run_operation JOIN run ON run.identity = run_operation.run
+        WHERE node = ? AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
+      ) WHERE position = 1 AND reason = 'needs-sudo'`)
+    .all(node);
+  return new Map(rows.map((row) => [row.operation, row.formula]));
+}
+
 export function runStore(database: Database): RunStore {
   const statements = runStatements(database);
   const { findRun, heldDigest, keepPlace, markAccepted, markOutcome, skipUndecided } = statements;
@@ -314,8 +345,8 @@ export function runStore(database: Database): RunStore {
   );
   const insertOperation = database.query(
     `INSERT INTO run_operation (run, position, operation, formula, formula_version, requires,
-       attended, barrier, status, detail, status_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
+       attended, barrier, authorized,status, detail, status_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
   );
   const pendingToUnanswered = database.query(
     "UPDATE run SET outcome = 'unanswered', settled_at = ? WHERE node = ? AND outcome = 'pending'",
@@ -357,6 +388,7 @@ export function runStore(database: Database): RunStore {
       outcome: RunOutcome;
       recorded_at: string;
       ended_at: string | null;
+      reason: OperationRow['reason'];
       completed: number;
       failed: number;
       skipped: number;
@@ -365,6 +397,7 @@ export function runStore(database: Database): RunStore {
     [string, number]
   >(
     `SELECT identity, outcome, recorded_at, ended_at,
+       (SELECT reason FROM run_operation WHERE run=run.identity AND reason IS NOT NULL ORDER BY position LIMIT 1) AS reason,
        (SELECT COUNT(*) FROM run_operation WHERE run = run.identity AND status = 'completed') AS completed,
        (SELECT COUNT(*) FROM run_operation WHERE run = run.identity AND status = 'failed') AS failed,
        (SELECT COUNT(*) FROM run_operation WHERE run = run.identity AND status = 'skipped') AS skipped,
@@ -383,6 +416,7 @@ export function runStore(database: Database): RunStore {
       log: LogIdentity,
       operations: readonly RunOperation[],
       at: string,
+      authorized = false,
     ) => {
       insertRun.run(run, node, log, at);
       for (const [position, operation] of operations.entries()) {
@@ -395,6 +429,7 @@ export function runStore(database: Database): RunStore {
           canonicalJson(operation.requires, 'requires'),
           operation.attended ? 1 : 0,
           operation.barrier ? 1 : 0,
+          authorized && !isRetirement(operation) ? 1 : 0,
           at,
         );
       }
@@ -542,6 +577,7 @@ export function runStore(database: Database): RunStore {
         },
         endedAt: row.ended_at ?? undefined,
         outcome: row.outcome,
+        reason: row.reason ?? undefined,
         recordedAt: row.recorded_at,
         run: runIdentitySchema.parse(row.identity),
       })),
@@ -551,9 +587,9 @@ export function runStore(database: Database): RunStore {
       assertInstant('at', at);
       return recordAccepted.immediate(node, run, place, answerTo, at);
     },
-    recordPending: (node, run, log, operations, at) => {
+    recordPending: (node, run, log, operations, at, authorized) => {
       assertInstant('at', at);
-      recordPending.immediate(node, run, log, operations, at);
+      recordPending.immediate(node, run, log, operations, at, authorized);
     },
     recordRefused: (run, refusal, detail, at) => {
       assertInstant('at', at);
@@ -623,7 +659,7 @@ export function runFolder(database: Database): RunFolder {
   );
   const markEndedStatus = database.query(
     `UPDATE run_operation
-     SET status = ?, detail = ?, outcome_unknown = ?, never_ran = ?, status_at = ?,
+     SET status = ?, detail = ?, reason=?, outcome_unknown = ?, never_ran = ?, status_at = ?,
        status_occurred_at = ?
      WHERE run = ? AND operation = ?`,
   );
@@ -722,6 +758,7 @@ export function runFolder(database: Database): RunFolder {
       markEndedStatus.run(
         payload.status,
         payload.detail,
+        'reason' in payload ? (payload.reason ?? null) : null,
         interrupted && !neverRan ? 1 : 0,
         neverRan ? 1 : 0,
         at,

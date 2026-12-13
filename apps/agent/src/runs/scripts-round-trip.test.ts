@@ -1,12 +1,14 @@
 import { readdirSync, unlinkSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { withSudo } from '@handspike/engine/executor/sudo.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { behindStore } from '@handspike/hub/src/database/behind.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 
+import type { RunQueueOptions } from './queue.js';
 import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 
 // The example from docs/fleet-configuration.md. Renaming view to copy below also
@@ -38,13 +40,17 @@ view:
     cp "$SOURCE" "$HOME/.tool-view"
 `;
 
-async function fixture(scripts: string) {
+async function fixture(scripts: string, authorize?: RunQueueOptions['authorize']) {
   const fleet = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ntags: [dev]\ngrants: [apply]',
     'layers/base/variables.yaml': 'tool: {version: "2.1"}',
     'layers/tag-dev/scripts.yaml': scripts,
   });
-  const trip = await startRoundTrip(makeScratchDirectory('agent-scripts'), { drift: true, fleet });
+  const trip = await startRoundTrip(makeScratchDirectory('agent-scripts'), {
+    authorize,
+    drift: true,
+    fleet,
+  });
   onTestFinished(async () => stopRoundTrip(trip));
   const { agent, hub } = trip;
   const cli = hub.cli();
@@ -376,4 +382,104 @@ test('a check error is unchecked and a failed replacement preserves the previous
   expect((await schedule())?.things).toMatchObject([
     { outcome: 'unchecked', thing: 'scripts.step:old' },
   ]);
+}, 15000);
+
+test('a cooperating check cannot mask discovery and check-in only catches up independent work', async () => {
+  const recipe = `setup:
+  check: '"$SUDO_ASKPASS" || :; echo tried >> attempts; exit 0'
+  apply: 'exit 4'
+  outputs: [LOCATION]
+consumer:
+  inputs: {SOURCE: {step: setup, output: LOCATION}}
+  check: 'exit 1'
+  apply: 'exit 4'
+plain:
+  check: 'test -e independent'
+  apply: 'touch independent'
+`;
+  const { agent, apply, behind, edit, hub, plan, runs, schedule, trip } = await fixture(recipe);
+  expect(await apply()).toMatchObject([
+    { reason: 'needs-sudo', status: 'failed' },
+    { status: 'skipped' },
+    { status: 'completed' },
+  ]);
+  await until(() => behind()?.needsSudo === true, 'the Hub marks the Node behind for sudo');
+  expect((await plan()).plan).toMatchObject({
+    held: [{ id: 'scripts.step:setup', needsSudo: 'discovered' }, { id: 'scripts.step:consumer' }],
+    next: 'handspike apply --sudo-stdin --yes',
+    run: [],
+  });
+  await trip.stopAgent();
+  await trip.restartAgent();
+  edit(`${recipe}extra: {check: 'test -e extra', apply: 'touch extra'}\n`);
+  hub.advanceClock(900000);
+  await schedule();
+  await until(
+    () => runs().length === 2 && runs()[1]?.endedAt !== undefined,
+    'the report finishes independent work',
+  );
+  expect(runs()[1]?.operations.map((row) => row.id)).toEqual(['scripts.step:extra']);
+  expect(readFileSync(join(agent.home, 'attempts'), 'utf8')).toBe('tried\n');
+  expect(behind()?.needsSudo).toBe(true);
+}, 15000);
+
+test('refusal, attended failure and successful repair through the two HTTP calls', async () => {
+  let count = 0;
+  const { agent, apply, cli, edit, hub, plan, runs, settled } = await fixture(
+    `tool:
+  check: 'test -f marker || { "$SUDO_ASKPASS" || :; exit 1; }'
+  apply: 'exit 4'
+`,
+    async (base, password, signal) => {
+      count += 1;
+      if (password !== 'checked-example') {
+        return { reason: 'sudo-password-refused' };
+      }
+      return { executor: withSudo(base, password, signal) };
+    },
+  );
+  expect(await apply()).toMatchObject([{ reason: 'needs-sudo' }]);
+  const authorized = async (sudoPassword: string) => {
+    const answer = await cli.plan({ sudo: true });
+    if (answer.outcome !== 'planned') {
+      throw new Error('no plan');
+    }
+    const result = await cli.apply(answer.digest, { sudoPassword });
+    if (result.outcome !== 'pushed') {
+      throw new Error(result.outcome);
+    }
+    await until(() => hub.record(result.run).endedAt !== undefined, 'the authorized run ends');
+    await agent.queue.idle();
+    await agent.loop.idle();
+    return hub.record(result.run).operations;
+  };
+  edit(`tool:
+  check: 'test -f marker'
+  apply: 'exit 4'
+independent:
+  check: 'test -f after'
+  apply: 'touch after'
+`);
+  expect(await authorized('wrong-example')).toMatchObject([
+    { reason: 'sudo-password-refused', status: 'skipped' },
+    { status: 'skipped' },
+  ]);
+  expect((await cli.state()).runs[0]?.reason).toBe('sudo-password-refused');
+  expect(await authorized('checked-example')).toMatchObject([
+    { attended: true, status: 'failed' },
+    { status: 'skipped' },
+  ]);
+  expect(existsSync(join(agent.home, 'after'))).toBe(false);
+  expect((await plan()).plan.held).toHaveLength(1);
+  writeFileSync(join(agent.home, 'marker'), '');
+  expect(await authorized('checked-example')).toMatchObject([
+    { status: 'completed' },
+    { status: 'completed' },
+  ]);
+  await settled();
+  expect((await plan()).plan.held).toEqual([]);
+  expect(count).toBe(3);
+  expect(JSON.stringify([agent.sent, agent.kept?.all(), runs()])).not.toMatch(
+    /wrong-example|checked-example/u,
+  );
 }, 15000);

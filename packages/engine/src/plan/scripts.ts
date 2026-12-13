@@ -12,13 +12,19 @@ const requires = (step: Script) => [
 
 export const scriptsPlanner: Planner = {
   provider: 'scripts',
-  async plan({ scripts }, observations, _home, finishingRun) {
+  async plan({ scripts }, observations, _home, finishingRun, discovered) {
     const data = observed<unknown>(observations, 'scripts');
     const { steps: current, markers } =
       data === undefined ? { steps: [], markers: [] } : scriptData.parse(data);
     const seen = new Map(current.map((row) => [row.thing, row]));
     // Keep the digest and the operation on the same version 1 shape.
-    const steps = [...scripts.values()].map(({ needsFacts: _facts, ...step }) => step);
+    const steps = [...scripts.values()].map(({ needsFacts: _facts, ...step }) => {
+      // An explicit default must still work with a version 1 Agent.
+      if (step.elevation === 'user') {
+        delete step.elevation;
+      }
+      return step;
+    });
     const needed = new Set<string>();
     // A changed producer can change its consumers. Visit those downstream first,
     // then include all the checks they need to obtain live inputs in this run.
@@ -26,6 +32,7 @@ export const scriptsPlanner: Planner = {
       const id = scriptThing(step.name);
       const row = seen.get(id);
       if (
+        discovered?.get(id) === scriptStep.name ||
         row?.status !== 'settled' ||
         row.digest !== scriptDigest(step) ||
         (row.verifiedIn !== undefined && row.verifiedIn !== finishingRun) ||

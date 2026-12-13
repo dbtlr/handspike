@@ -21,6 +21,7 @@ export type BehindReason =
   | 'incomplete';
 
 export type BehindRecord = {
+  readonly needsSudo?: boolean;
   readonly node: NodeIdentity;
   readonly reason: BehindReason;
   /** One sentence for the operator. */
@@ -41,6 +42,7 @@ export type BehindStore = {
     detail: string,
     run: RunIdentity | undefined,
     at: string,
+    needsSudo?: boolean,
   ) => void;
   /**
    * Ends the mark of `node` after a plan that started at `plannedAt` found nothing left to do, in
@@ -52,6 +54,7 @@ export type BehindStore = {
 };
 
 type BehindRow = {
+  needs_sudo: number;
   node: string;
   reason: BehindReason;
   detail: string;
@@ -63,10 +66,10 @@ type BehindRow = {
 export function behindStore(database: Database): BehindStore {
   const runs = runStore(database);
   const upsert = database.query(
-    `INSERT INTO node_behind (node, reason, detail, run, since, recorded_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+    `INSERT INTO node_behind (node, reason, detail, run, since, recorded_at,needs_sudo)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?5,?6)
      ON CONFLICT (node) DO UPDATE SET
-       reason = excluded.reason,
+       reason = excluded.reason, needs_sudo=excluded.needs_sudo,
        detail = excluded.detail,
        run = excluded.run,
        recorded_at = MAX(recorded_at, excluded.recorded_at)`,
@@ -99,6 +102,7 @@ export function behindStore(database: Database): BehindStore {
         ? undefined
         : {
             detail: row.detail,
+            ...(row.needs_sudo ? { needsSudo: true } : {}),
             node: nodeIdentitySchema.parse(row.node),
             reason: row.reason,
             recordedAt: row.recorded_at,
@@ -106,9 +110,9 @@ export function behindStore(database: Database): BehindStore {
             since: row.since,
           };
     },
-    mark: (node, reason, detail, run, at) => {
+    mark: (node, reason, detail, run, at, needsSudo) => {
       assertInstant('at', at);
-      upsert.run(node, reason, detail, run ?? null, at);
+      upsert.run(node, reason, detail, run ?? null, at, needsSudo ? 1 : 0);
     },
   };
 }

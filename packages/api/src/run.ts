@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { logIdentitySchema, runIdentitySchema } from './identity.js';
 import { digestSchema } from './report.js';
 import { operationIdentitySchema } from './run-entry.js';
+import { sudoPasswordSchema } from './sudo.js';
 
 export {
   maxOperationPayloadBytes,
@@ -48,6 +49,7 @@ export const runPushSchema = z
     log: logIdentitySchema,
     operations: z.array(runOperationSchema).min(1).max(maxRunOperations),
     run: runIdentitySchema,
+    sudoPassword: sudoPasswordSchema.optional(),
   })
   .superRefine((push, context) => {
     const seen = new Set<string>();

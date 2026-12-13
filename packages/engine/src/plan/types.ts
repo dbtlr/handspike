@@ -65,6 +65,7 @@ export type Planner = {
     observations: Observations,
     home: string | undefined,
     finishingRun?: string,
+    discovered?: ReadonlyMap<string, string>,
   ): Promise<Change[]>;
 };
 

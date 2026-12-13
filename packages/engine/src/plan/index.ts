@@ -21,13 +21,14 @@ export async function plan(
   home: string | undefined,
   /** Only this pending run may use evidence from a check the Agent retired. */
   finishingRun?: string,
+  discovered?: ReadonlyMap<string, string>,
 ): Promise<Change[]> {
   const named = only ?? [];
   const selected =
     named.length === 0 ? planners : planners.filter((p) => named.includes(p.provider));
   const changes: Change[] = [];
   for (const planner of selected) {
-    changes.push(...(await planner.plan(composed, observations, home, finishingRun)));
+    changes.push(...(await planner.plan(composed, observations, home, finishingRun, discovered)));
   }
   return mergeSameOperation(changes);
 }

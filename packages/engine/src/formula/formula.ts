@@ -282,6 +282,7 @@ export function operation<Inputs, Found>(
  * complete.
  */
 export type OperationResult = {
+  reason?: 'needs-sudo';
   id: string;
   /** The formula's one-line description of it. Redacted. */
   operation: string;

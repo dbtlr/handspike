@@ -168,10 +168,10 @@ export async function callAgent(
       signal: timeout,
     });
   } catch (error) {
-    const detail = (error instanceof Error ? error.message : String(error)).replaceAll(
-      credential,
-      '…',
-    );
+    const detail =
+      path === runsPath
+        ? 'push failed'
+        : (error instanceof Error ? error.message : String(error)).replaceAll(credential, '…');
     if (timeout.aborted) {
       return { kind: 'no-answer', reason: `the Agent did not answer within ${timeoutMs / 1000} s` };
     }

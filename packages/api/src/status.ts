@@ -17,6 +17,7 @@ export const agentStatusSchema = z.object({
   /** The Node the Agent was paired as. */
   node: nodeIdentitySchema,
   program: z.literal('agent'),
+  sudo: z.boolean().optional(),
   version: z.string(),
 });
 
