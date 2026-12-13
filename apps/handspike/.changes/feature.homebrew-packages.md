@@ -1,0 +1,3 @@
+- Manage Homebrew formulae, casks and taps on macOS with `packages.yaml`. Request upgrades with `version: latest` and removals with `state: absent`.
+- Show installed versions, available updates and undeclared Homebrew items in `handspike state`.
+- Plan setup for a Mac without Homebrew and warn when an existing installation needs write access.

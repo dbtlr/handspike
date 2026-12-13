@@ -135,7 +135,7 @@ test.each([
 });
 
 test('compose refuses a layer document or folder that handspike no longer reads, naming it', async () => {
-  for (const path of ['packages.yaml', 'mise.yaml', 'shell/zshrc/50-mise.zsh', 'agents/x.md']) {
+  for (const path of ['mise.yaml', 'shell/zshrc/50-mise.zsh', 'agents/x.md']) {
     const dir = repo({ [`layers/tag-server/${path}`]: 'x: 1\n' });
     await expect(compose(dir, host), path).rejects.toThrow(`layers/tag-server/${path}`);
   }
@@ -582,4 +582,25 @@ test('a Node settles peer package policies by replacing the declaration, leaving
     { manager: 'brew', name: 'tool', kind: 'cask', greedy: true, state: 'present' },
     { manager: 'brew', name: 'tool', kind: 'formula', greedy: false, state: 'present' },
   ]);
+});
+
+test.each([
+  'items: [{manager: brew, name: hello, version: "^2"}]',
+  'items: [{manager: brew, name: hello, options: {greedy: true}}]',
+  'items: [{manager: brew, name: example/tools, version: latest, options: {kind: tap}}]',
+  'items: [{manager: brew, name: hello, state: absent, version: latest}]',
+  'items: [{manager: brew, name: -q}]',
+  'items: [{manager: brew, name: tool, options: {kind: cask}}, {manager: brew, name: TOOL, options: {kind: cask}}]',
+])('rejects unsupported or ambiguous Homebrew configuration at read time: %s', async (text) => {
+  await expect(
+    compose(repo({ 'layers/base/packages.yaml': text }), { ...host, os: 'darwin' }),
+  ).rejects.toThrow('layers/base/packages.yaml');
+});
+
+test('a fleet script cannot replace a package setup step by reusing its identity', async () => {
+  const dir = repo({
+    'layers/base/packages.yaml': 'items: [{manager: brew, name: hello}]',
+    'layers/base/scripts.yaml': 'packages.homebrew: {check: "true", apply: "true"}',
+  });
+  await expect(compose(dir, { ...host, os: 'darwin' })).rejects.toThrow('packages.homebrew');
 });

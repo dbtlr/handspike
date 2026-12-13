@@ -108,6 +108,13 @@ grant takes effect on the next request. Invalid configuration never grants acces
 See [ADR-0015](decisions/0015-grants-set-what-a-node-may-ask.md) and
 [ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md).
 
+## Manage Homebrew packages
+
+On macOS, use [packages.yaml](packages.md) to manage formulae, casks and
+taps. The Hub plans setup from inspection and uses package observations from
+the Agent to plan changes. Run `handspike state` to see installed versions,
+available updates and undeclared items.
+
 ## Manage a shared setting
 
 Use `keys.yaml` for keys in JSON, TOML and YAML files. Each declaration has a

@@ -94,7 +94,9 @@ that requires it. The package manager runs as the managed account.
 
 The fleet can replace either Bash step under `setup` in `packages.yaml`.
 The keys are `xcode` and `homebrew`. Each replacement supplies a complete
-`check` and `apply` pair with the script step's account and timeout options.
+`check` and `apply` pair with the script step's account and timeout options. Leave
+the step names `packages.xcode` and `packages.homebrew` free in `scripts.yaml`
+when using `packages.yaml`.
 Keep updates to the tools in the setup recipe. A fleet can check a required
 tool version and supply its update command without changing package policy.
 

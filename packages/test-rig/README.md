@@ -135,6 +135,25 @@ Run the test from `apps/hub`. Point `HANDSPIKE_RIG_STATE` at the state directory
 
 For the update suite, replace the filename with `src/update/update.rig.test.ts`. After the last test, run `bun run rig:down` from the repository root and close the session with `tmux kill-session -t handspike-rig`.
 
+### Test Homebrew on disposable Macs
+
+Use a new macOS rig for each case. Run the command below with
+`HANDSPIKE_BREW_RIG=existing`, remove the rig, then repeat on another new
+rig with `HANDSPIKE_BREW_RIG=fresh`. Both cases need network access. The
+existing case grants group write access inside the VM after checking the
+hold. The fresh case moves the base image's Homebrew aside and installs
+Homebrew with the rig account's one-run authorization. Discard the VM
+afterward. Neither case restores the guest's installation.
+
+```sh
+(
+  cd apps/hub || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    HANDSPIKE_BREW_RIG=existing bun --bun vp test --run src/phase-one.rig.test.ts \
+    -t 'compiled Hub adopts|CLI reaches the Hub|Homebrew package convergence'
+)
+```
+
 ### Test the rig itself
 
 `bun run test` runs the unit tests. With no rig running, run the integration test from `packages/test-rig`. It starts a real rig, logs in to each test machine with its password, and removes the rig, twice:

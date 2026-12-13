@@ -179,6 +179,15 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const grants = await composeGrants(repo, host, origins);
   const variables = composeVariables(variableMaps, origins);
   const composed = await composeFiles(repo, parts, variables, origins);
+  if (packageParts.length) {
+    for (const name of ['packages.homebrew', 'packages.xcode']) {
+      if (scriptParts.has(name)) {
+        throw new InvalidFleetFileError('scripts.yaml', [
+          `${name} conflicts with package setup. Use setup in packages.yaml to replace that step`,
+        ]);
+      }
+    }
+  }
   return {
     repo,
     host,
