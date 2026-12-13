@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0028 - Capture redacts credentials and keeps a fingerprint"
 description: "Before captured state is recorded, every value under a secret-named key and every value that looks like a credential is replaced by a short fingerprint. op:// references stay readable."
-status: accepted
+status: superseded
+superseded_by: ADR-0048
 created: 2026-11-25
-modified: 2026-11-26
+modified: 2026-12-12
 ---
 # ADR-0028 - Capture redacts credentials and keeps a fingerprint
 
@@ -34,3 +35,4 @@ Redaction works only by key name and value shape. A secret under an ordinary key
 ## Changelog
 
 - 2026-11-26: Addendum. The copied code this record binds moved when the repository split into the Hub, the Agent, and the CLI: the CLI keeps its commands in `apps/handspike`, and the rest is in `packages/engine`.
+- 2026-12-12: Superseded by [ADR-0048](0048-whole-file-capture-keeps-hashes-and-metadata.md). New whole-file observations omit file bodies. The redaction rules still apply to other records.

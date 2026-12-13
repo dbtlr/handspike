@@ -70,6 +70,26 @@ test('a host that matches its layers plans no changes', async () => {
   expect(await plan(composed, observations, undefined, nodeHome)).toEqual([]);
 });
 
+test('files: earlier observations give the same plan without copying their text into it', async () => {
+  const wanted = 'export TOKEN=other\n';
+  const composed = await compose(repo({ 'layers/base/files/.profile': wanted }), host);
+  const file = {
+    path: '~/.profile',
+    exists: true,
+    sha256: sha256('export TOKEN=first\n'),
+    mode: 0o600,
+  };
+  const earlier = { ...file, content: 'export TOKEN=<redacted a7937b64>\n' };
+  const from = (entry: typeof file) =>
+    plan(composed, new Map([captured('files', { files: [entry] })]), ['files'], nodeHome);
+  const changes = await from(earlier);
+  expect(changes).toEqual(await from(file));
+  expect(changes.map((change) => change.op?.inputs)).toEqual([
+    { path: file.path, content: wanted, replaces: file.sha256, replacesMode: file.mode },
+  ]);
+  expect(await from({ ...earlier, sha256: sha256(wanted) })).toEqual([]);
+});
+
 test('files: copies keep their bytes, .toml.yaml data merges across layers, and a matching file plans nothing', async () => {
   const composed = await compose(
     repo({
@@ -93,11 +113,11 @@ test('files: copies keep their bytes, .toml.yaml data merges across layers, and 
     ['install', '~/.config/app/settings.yaml'],
     ['install', '~/.config/starship.toml'],
   ]);
-  expect(changes[0]?.file?.after).toBe('copied: true\n');
-  const starship = changes[1]?.file?.after ?? '';
-  expect(starship).toMatch(/^# Managed by handspike\./);
-  expect(starship).toContain('accent = "#b16286"');
-  expect(starship).toContain('fg = "#fbf1c7"');
+  expect(changes[0]?.op?.inputs).toMatchObject({ content: 'copied: true\n' });
+  const starship = changes[1]?.op?.inputs;
+  expect(starship).toMatchObject({ content: expect.stringMatching(/^# Managed by handspike\./) });
+  expect(starship).toMatchObject({ content: expect.stringContaining('accent = "#b16286"') });
+  expect(starship).toMatchObject({ content: expect.stringContaining('fg = "#fbf1c7"') });
 });
 
 test('files: a folder, a link, or a file too long to read at an owned path is reported, not written over', async () => {
@@ -263,7 +283,10 @@ test('a link or absence resets rendered data and permissions before the next fil
     host,
   );
   const changes = await plan(composed, new Map(), undefined, nodeHome);
-  expect(changes.map((c) => c.file?.after)).toEqual(['{\n  "keep": true\n}\n', 'plain']);
+  expect(changes.map((c) => c.op?.inputs)).toMatchObject([
+    { content: '{\n  "keep": true\n}\n' },
+    { content: 'plain' },
+  ]);
   expect(changes[0]?.op?.inputs).not.toHaveProperty('mode');
 });
 

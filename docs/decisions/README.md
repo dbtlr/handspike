@@ -8,9 +8,9 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0047 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0048 extend the design and bind the same way as 0001 to 0016.
 
-[ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the other records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction stays in the core. Where code was built for a superseded record, it behaves as the record says until it is removed.
+[ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the other records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction rules [ADR-0048](0048-whole-file-capture-keeps-hashes-and-metadata.md) carries forward for other records. Where code was built for a superseded record, it behaves as the record says until it is removed.
 
 | Status | How it binds |
 |---|---|
@@ -48,7 +48,7 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0025](0025-new-workspaces-bootstrap-from-owners-and-copier-templates.md) | New workspaces bootstrap from declared owners and Copier templates | superseded |
 | [0026](0026-declared-workspaces-are-t3-code-projects.md) | Declared workspaces are T3 Code projects on Nodes with its CLI | superseded |
 | [0027](0027-handspike-marks-the-skills-it-installs-and-removes-them-once-undeclared.md) | Handspike marks the skills it installs and removes them once undeclared | superseded |
-| [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md) | Capture redacts credentials and keeps a fingerprint | accepted |
+| [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md) | Capture redacts credentials and keeps a fingerprint | superseded |
 | [0029](0029-shell-startup-files-are-built-from-ordered-fragments.md) | Shell startup files are built from ordered fragments | superseded |
 | [0030](0030-tests-run-on-vitest-on-the-bun-runtime.md) | Tests run on Vitest, on the Bun runtime | accepted |
 | [0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) | The Hub plans each change and pushes it to the Agent as a run of operations | proposed |
@@ -68,13 +68,14 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md) | The Hub's SSH executor runs the local executor on the far machine | proposed |
 | [0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md) | A CLI request acts on its own Node, and apply pushes only the plan it showed | accepted |
 | [0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) | The core owns primitives, lanes, and how they compose, never policy | proposed |
+| [0048](0048-whole-file-capture-keeps-hashes-and-metadata.md) | Whole-file capture keeps hashes and metadata | accepted |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0047) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0048) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 

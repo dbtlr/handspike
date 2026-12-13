@@ -82,12 +82,26 @@ The program receives `["**", "!**/dist"]`. A narrower scope that adds another pa
 keeps the inherited exclusion. A scope that declares `includes: ["!!!**/dist"]`
 removes the exclusion and leaves `["**"]`. Plain files under `files/` need no escaping.
 
+## What the Agent records
+
+For each declared path the Agent records whether it exists and what kind of entry it holds.
+For a regular file it records the size, permissions, executable flag and SHA-256 of the
+original bytes. New observations omit file contents. Even a change to a single sensitive
+value changes the hash. Older observations can still contain text, and replay preserves
+them unchanged ([ADR-0048](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md)).
+
+The Agent hashes up to 256 KiB per file and 512 KiB in total, in capture scope order.
+Only the original bytes of files hashed in full count toward the total. A file that exceeds
+either limit keeps its size alone, leaving the remaining budget for later paths. The Hub
+refuses to replace a file without a hash or write one larger than 256 KiB.
+
 ## Plan, apply and drift
 
 The Hub plans from the Node's capture. It shows conversions in either direction between
 regular files and symbolic links, as well as permission changes, target changes and explicit
 removals. It refuses to replace a directory, a special file or a file capture could not read.
-The Agent checks the entry against the plan before changing it. An already satisfied
+The operation to write a file carries its desired content. The Agent checks the entry
+against the plan before changing it. An already satisfied
 operation needs no write. An unexpected change calls for a new plan. The Agent backs up
 the entry it replaces or removes, keeping a link as a link. Replacing or removing a link
 leaves its target alone. As with other executor paths, the filesystem follows links in

@@ -4,19 +4,17 @@ export function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-/** One text file as state records it: present or not, its hash, and its redacted content. */
+/** A declared path and the hash of its original bytes when read in full (ADR-0048). */
 export type CapturedFile = {
   path: string;
   exists: boolean;
   sha256?: string;
-  content?: string;
 };
 
 /**
- * A config file the layers own, as the files capture source records it. A file carries its `size`, and
- * its `sha256` and `content` unless it is past the source's bound, when it has only `size`. What
- * is not a file is recorded by `type`: `directory`, `symlink` (with its `linkTarget`, unfollowed),
- * or `other`. A record with no `type` is a file.
+ * An existing entry with no `type` is a regular file. A file beyond the capture limits
+ * carries only its size. Older observations can also hold `content`, which stays in the
+ * state-shift log for replay and plays no part in planning.
  */
 export type CapturedOwnedFile = CapturedFile & {
   size?: number;

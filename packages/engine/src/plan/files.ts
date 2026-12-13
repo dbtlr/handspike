@@ -242,7 +242,6 @@ export const filesPlanner: Planner = {
               ? `${file.source}; replaces the current file (backed up)`
               : file.source) +
           (requested === undefined ? '' : `; mode ${requested.toString(8).padStart(4, '0')}`),
-        file: { path: file.path, before: exists ? (now.content ?? '') : null, after: file.content },
         op: operation(filesFile, {
           path: file.path,
           content: file.content,
