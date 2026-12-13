@@ -271,7 +271,9 @@ after apply or down, and monitoring. A scheduled check has no authorization.
 A root check, a check that asks the helper for permission, and a consumer
 missing a fresh result are unchecked. Translate other permission errors to a
 check failure explicitly. An exit of 1 still means absence. Removing a step
-forgets its check without sudo.
+forgets its check without sudo. If a scheduled root check cannot run, the
+next ordinary plan still shows the step as needing sudo. Use `checkAs: user`
+when the managed account can verify the result on its own.
 
 ### Authorize one apply
 
@@ -306,8 +308,7 @@ The Hub checks the Agent's support before sending the password. The Agent
 validates once with `sudo -k -A -v` before starting any operation. A check
 that never calls the helper cannot confirm the password. On accounts where
 sudo validation is passwordless, Handspike stops the authorized run before
-any operation. Authorized runs
-require the system sudo, Perl with Socket and POSIX, and ps on Debian or
+any operation. Authorized runs require the system sudo, Perl with Socket and POSIX, and ps on Debian or
 macOS. The helper checks the local socket peer and the process ancestry.
 Sudo policy still controls each command. Use the normal per-terminal or
 per-parent sudo timestamps on these Nodes. Avoid shared global timestamps
@@ -334,7 +335,8 @@ Each check gets a fresh directory named by `HANDSPIKE_OUTPUTS`. Write one text
 file per declared output, using the output name as the filename. Output names
 must start with an ASCII letter or underscore and contain only ASCII letters,
 digits and underscores. Reject invalid names before apply. The Agent reads
-the file as text, including any final newline. Use `printf '%s'` to omit it. Output values travel as environment
+the file as the managed account, including any final newline. A root check
+must leave each declared output readable by that account. Use `printf '%s'` to omit it. Output values travel as environment
 inputs and stay out of reports, history and stored checks. The Agent cleans up
 the temporary directory on success and failure. A missing required output
 fails the consumer before it runs.
