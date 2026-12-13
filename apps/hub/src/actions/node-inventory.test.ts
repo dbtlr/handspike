@@ -113,3 +113,23 @@ test('refresh returns only a publication recorded for this pairing after the req
   expect(await run('--refresh')).toMatchObject({ code: 69, stdout: '' });
   expect(JSON.parse((await run()).stdout)).toMatchObject({ inventory, sequence: 2 });
 });
+
+test('an offline read reports when the first inspection failed and clears that notice on success', async () => {
+  const agent = credentialHash(nodeCredentials(database).pair(node, now).agentCredential);
+  const publish = inventoryRecorder(database, () => now);
+  publish(agent, { inventory: null, sequence: 1 });
+  const failed = await run();
+  expect(failed.code).toBe(69);
+  expect(failed.stdout).toBe('');
+  expect(failed.stderr).toContain('inspection failed');
+  expect(failed.stderr).toContain(now);
+  publish(agent, { inventory, sequence: 2 });
+  const recovered = await run();
+  expect(recovered.code).toBe(0);
+  expect(JSON.parse(recovered.stdout)).toEqual({
+    inventory,
+    lastKnown: {},
+    receivedAt: now,
+    sequence: 2,
+  });
+});

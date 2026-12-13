@@ -7,6 +7,7 @@ import {
   namedCaptureScope,
 } from '@handspike/api/report.js';
 import type { NamedCaptureScope } from '@handspike/api/report.js';
+import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
 
 import { composeNode } from './fleet-node.js';
@@ -28,7 +29,7 @@ export type FleetAnswer = {
  */
 export type Omission = (typeof omissions)[number];
 
-const omissions = ['configuration', 'captureScope', 'checkInInterval'] as const;
+const omissions = ['configuration', 'captureScope', 'checkInInterval', 'needsFacts'] as const;
 
 /** One Node's answer from the Fleet configuration, with the reason for each thing it leaves out. */
 export type NodeFleetAnswer = FleetAnswer & {
@@ -56,9 +57,13 @@ export async function nodeFleetAnswer(node: string, checkout: string): Promise<N
   } catch (error) {
     return { reasons: { configuration: error instanceof Error ? error.message : String(error) } };
   }
-  const declared = captureScope(composed);
+  // Valid lists on individual steps can exceed the bound once composed. Withdraw
+  // those extra checks without keeping stale file and key locations on the Agent.
+  const { needsFacts, ...declared } = captureScope(composed);
+  const checks = needsFactsSchema.safeParse(needsFacts ?? []);
   const scope = captureScopeSchema.safeParse({
     ...declared,
+    ...(checks.success && checks.data.length ? { needsFacts: checks.data } : {}),
     files: [...(declared.files ?? [])].toSorted(),
   });
   const interval = intervalOf(composed.host.checkInInterval);
@@ -71,6 +76,9 @@ export async function nodeFleetAnswer(node: string, checkout: string): Promise<N
         : {
             captureScope: `its capture scope passes the bounds of an answer: ${scope.error.issues.map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ')}`,
           }),
+      ...(checks.success
+        ? {}
+        : { needsFacts: checks.error.issues.map((issue) => issue.message).join(', ') }),
       ...('reason' in interval ? { checkInInterval: interval.reason } : {}),
     },
   };
@@ -102,6 +110,8 @@ const omissionNotice: Record<Omission, (node: string) => string> = {
     `The Hub names no check-in interval for Node ${node}, so it checks in as it was last told`,
   configuration: (node) =>
     `The Hub names no capture scope or check-in interval for Node ${node}, so it captures and checks in as it was last told`,
+  needsFacts: (node) =>
+    `The combined inventory checks for Node ${node} exceed the limit. Only built-in checks will run`,
 };
 
 /**

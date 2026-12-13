@@ -44,7 +44,7 @@ within this pairing. Compare `inventory.collectedAt` (the collection time) with
 `receivedAt` (the Hub's clock). A successful refresh advances the sequence even
 if nothing changed. If a whole inspection failed and the Agent reported that
 failure, `failedAt` marks the old inventory as historical. A Node without a
-successful publication has no inventory to read. Pairing again starts over.
+successful publication has no inventory to read. If its first inspections failed, the Hub reports the last failure time. Pairing again starts over.
 
 ## Read the evidence
 
@@ -79,7 +79,7 @@ time to receive a changed scope and report again.
 | `program:NAME` | An executable file of that name appears on the inspecting account's `PATH`. |
 | `writable:PATH` | The account can write and search the directory. Use a normalized absolute path or a path under `~/`. |
 
-The first three checks run by default. On macOS the Agent also checks
+The first three checks run by default. On macOS every inspection also checks
 `writable:/opt/homebrew`. Homebrew can be installed outside `PATH` or owned by
 a different account. Check access separately and verify the tool at setup time.
 
@@ -100,7 +100,9 @@ answer holds the step and every operation that depends on it. Unrelated
 changes can still proceed. Existing capture failures keep their normal rules.
 
 Keep names and paths free of secrets. The diagnostic reads metadata without
-running arbitrary commands from the recipe. Each list accepts up to 128 checks
-and 16 KiB of JSON. An inspection has a 15-second time limit and a 16 MiB
+running arbitrary commands from the recipe. Each list and the combined set of distinct checks on a Node can contain up to
+128 checks and 16 KiB of JSON. If the combined set exceeds either limit, the
+Hub warns and omits the additional checks. Default checks and file and key
+capture continue. An inspection has a 15-second time limit and a 16 MiB
 output limit. Inventory publication has its own 16 MiB bound, separate from
 the Agent's ordinary reports.

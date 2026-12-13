@@ -47,13 +47,25 @@ function stored(row: Row | null): StoredInventory | undefined {
   };
 }
 
-export function readInventory(database: Database, node: NodeIdentity): StoredInventory | undefined {
+/** Distinguish a first failed inspection from a pairing that has never reported. */
+export function inventoryStatus(
+  database: Database,
+  node: NodeIdentity,
+): StoredInventory | { failedAt: string } | undefined {
   const row = database
     .query<Row, [string]>(`
     SELECT i.* FROM node_inventory i JOIN credential c ON c.hash = i.agent
     WHERE c.node = ? AND c.kind = 'agent'`)
     .get(node);
+  if (row?.inventory === null && row.failed_at !== null) {
+    return { failedAt: row.failed_at };
+  }
   return stored(row);
+}
+
+export function readInventory(database: Database, node: NodeIdentity): StoredInventory | undefined {
+  const result = inventoryStatus(database, node);
+  return result && 'inventory' in result ? result : undefined;
 }
 
 // Keep only the last successful answer for each check still in scope and now inconclusive.

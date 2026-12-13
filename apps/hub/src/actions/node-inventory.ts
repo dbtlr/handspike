@@ -12,7 +12,7 @@ import Package from '../../package.json' with { type: 'json' };
 import type { nodeInventoryCommand } from '../commands/node-inventory.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
-import { readInventory } from '../database/inventory.js';
+import { inventoryStatus, readInventory } from '../database/inventory.js';
 import type { StoredInventory } from '../database/inventory.js';
 import { openExistingDatabase } from '../database/open.js';
 import { databasePathFrom } from './serve.js';
@@ -105,10 +105,15 @@ export const showInventory: ActionHandler<typeof nodeInventoryCommand> = async (
   try {
     const stored = options.refresh
       ? await refresh(database, args.node, signal)
-      : readInventory(database, args.node);
+      : inventoryStatus(database, args.node);
     if (!stored) {
       throw new InventoryUnavailableError(
         `The Hub has no inventory for ${args.node}. Wait for a check-in or try --refresh.`,
+      );
+    }
+    if (!('inventory' in stored)) {
+      throw new InventoryUnavailableError(
+        `The latest inspection failed for ${args.node} at ${stored.failedAt}. No earlier inventory is available. Try --refresh.`,
       );
     }
     await out.results(stored);
