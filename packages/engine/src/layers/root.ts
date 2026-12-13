@@ -1,4 +1,5 @@
 import type { CaptureScope } from '../capture/types.js';
+import { packageSelection } from '../packages/schema.js';
 import { ownedFilePaths } from '../plan/files.js';
 import { subject } from '../settings/schema.js';
 import type { Composed } from './compose.js';
@@ -9,6 +10,7 @@ export const captureScope = (composed: Composed): CaptureScope => {
   return {
     ...(checks.size ? { needsFacts: [...checks].toSorted() } : {}),
     files: ownedFilePaths(composed),
+    ...(composed.host.os === 'darwin' ? { packages: packageSelection(composed.packages) } : {}),
     ...(composed.keys?.size
       ? {
           keys: [...composed.keys.values()]

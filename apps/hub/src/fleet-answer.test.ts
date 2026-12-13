@@ -288,3 +288,21 @@ test.each([
     expect(warnings[0]).toContain('inventory checks');
   },
 );
+
+test('a Mac captures Homebrew before any declaration and receives package selection without installer code', async () => {
+  const host = { 'fleet/hosts/node-a.yaml': 'name: node-a\nos: darwin\n' };
+  const initial = await nodeFleetAnswer('node-a', checkout(host));
+  expect(initial.captureScope?.packages).toEqual({ inventory: true, items: [] });
+  const scoped = await nodeFleetAnswer(
+    'node-a',
+    checkout({
+      ...host,
+      'layers/base/packages.yaml':
+        'inventory: false\nitems: [{manager: brew, name: editor, options: {kind: cask, greedy: true}}]',
+    }),
+  );
+  expect(scoped.captureScope?.packages).toEqual({
+    inventory: false,
+    items: [{ greedy: true, kind: 'cask', manager: 'brew', name: 'editor', state: 'present' }],
+  });
+});

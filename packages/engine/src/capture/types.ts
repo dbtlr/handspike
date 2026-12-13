@@ -1,6 +1,7 @@
 import type { Executor, RunOptions, RunResult } from '../executor/executor.js';
 import type { Host } from '../fleet/schema.js';
 import type { KeptThing } from '../formula/drift.js';
+import type { PackageScope } from '../packages/schema.js';
 import type { KeyLocation } from '../settings/schema.js';
 
 export type { RunResult } from '../executor/executor.js';
@@ -8,12 +9,14 @@ export type { RunResult } from '../executor/executor.js';
 /** What the layers tell capture to look at on the host. The controller composes it and passes it in. */
 export type CaptureScope = {
   needsFacts?: readonly string[] | undefined;
+  packages?: PackageScope | undefined;
   keys?: readonly KeyLocation[] | undefined;
   files?: readonly string[] | undefined;
 };
 
 /** Everything a capture source may read while it captures. A capture source never writes. */
 export type CaptureContext = {
+  packages?: PackageScope | undefined;
   keys?: readonly KeyLocation[] | undefined;
   kept?: readonly KeptThing[] | undefined;
   /** The fleet host being captured. */

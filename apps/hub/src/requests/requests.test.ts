@@ -657,3 +657,50 @@ test('sudo requires a matching approval and a current Agent that confirms its ca
   expect(pushes).toBe(0);
   expect(runStore(database).list(nodeA)).toEqual([]);
 });
+
+test('state reports undeclared dependencies and updates, without exposing kept checks', async () => {
+  const packages = {
+    installed: true,
+    otherOwner: true,
+    rows: [
+      {
+        declared: false,
+        installedByHandspike: false,
+        kind: 'formula',
+        manager: 'brew',
+        name: 'tool',
+        outdated: true,
+        reason: 'dependency',
+        versions: ['1'],
+      },
+    ],
+    writable: false,
+  };
+  reporter.report({
+    observed: {
+      packages: {
+        data: {
+          ...packages,
+          checks: [],
+          markers: [],
+          selection: 'a'.repeat(64),
+        },
+        provider: 'packages',
+        status: 'captured',
+        summary: '',
+      },
+    },
+    platform: 'darwin',
+  });
+  const app = appFor(undefined);
+  const state = async () =>
+    stateAnswerSchema.parse(await (await send(app, 'GET', statePath)).json());
+  expect((await state()).packages).toEqual(packages);
+  reporter.report({
+    observed: { packages: { provider: 'packages', status: 'failed', summary: 'failed listing' } },
+    platform: 'darwin',
+  });
+  const failed = await state();
+  expect(failed.packages).toBeUndefined();
+  expect(failed.providers).toContainEqual({ outcome: 'failed', provider: 'packages' });
+});

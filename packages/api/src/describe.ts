@@ -56,6 +56,9 @@ export function describeHoldReason(reason: HoldReason): string {
       return `the Agent does not hold formula ${reason.formula} at version ${String(reason.version)}`;
     }
     case 'requires-held': {
+      if (reason.operation === 'packages:brew:write-access') {
+        return 'Homebrew is not writable. Ask the operator to grant write access or change ownership.';
+      }
       if (reason.fact !== undefined) {
         return `the inventory has no reliable answer for ${reason.fact}`;
       }

@@ -4,6 +4,7 @@ import { maxEntryBytes } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
 import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { captureSources } from '@handspike/engine/capture/sources/index.js';
+import { packages } from '@handspike/engine/capture/sources/packages.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import type { Host as NodeHost } from '@handspike/engine/fleet/schema.js';
 import type { KeptThing } from '@handspike/engine/formula/drift.js';
@@ -47,7 +48,7 @@ export async function captureNode({
   readonly scope?: CaptureScope | undefined;
   readonly signal: AbortSignal;
 }): Promise<CaptureOutcome[]> {
-  return capture(captureSources, {
+  return capture(scope?.packages ? [...captureSources, packages] : captureSources, {
     ...captureContext(host, nodeHost(name, host.platform), signal, scope),
     kept,
   });

@@ -15,6 +15,8 @@ import { isRepo, loadFleet } from '@handspike/engine/fleet/repo.js';
 import type { GrantName } from '@handspike/engine/fleet/schema.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { composeGrants } from '@handspike/engine/layers/compose.js';
+import { packageState } from '@handspike/engine/packages/schema.js';
+import { z } from 'zod';
 
 import { applyPlan } from '../apply/apply.js';
 import type { ApplyContext } from '../apply/apply.js';
@@ -30,6 +32,13 @@ import type { RunPusher } from '../runs/push.js';
 // The CLI's requests to the Hub (ADR-0046): plan, apply, the run read, and state, each for the
 // caller's own Node. The HTTP application routes them here after the version check and the
 // credential check have accepted a CLI's credential; each answers with its status and body.
+
+// Expose observations only. The scope fingerprint and recorded checks stay on the Hub.
+const capturedPackages = z.object({
+  data: packageState,
+  provider: z.literal('packages'),
+  status: z.literal('captured'),
+});
 
 /** What the Hub's requests act through: the same database, checkout, and pusher as `node apply`. */
 export type RequestSettings = {
@@ -317,7 +326,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       const report = lastReports(database).get(node);
       const stored = nodeStateStore(database).get(node);
       const drift = driftStore(database).get(node);
+      const packages = capturedPackages.safeParse(stored?.state.packages);
       return Response.json({
+        ...(packages.success ? { packages: packages.data.data } : {}),
         behind: behindOf(node),
         ...(drift === undefined ? {} : { drift }),
         lastReport:

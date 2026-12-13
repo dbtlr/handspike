@@ -19,6 +19,7 @@ export function captureContext(
     home: loom.home,
     env: loom.env,
     keys: scope.keys,
+    packages: scope.packages,
     files: scope.files ?? [],
     signal,
     executor,

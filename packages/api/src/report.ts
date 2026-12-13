@@ -1,5 +1,6 @@
 import { declaredPath } from '@handspike/engine/executor/path.js';
 import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
+import { packageScope } from '@handspike/engine/packages/schema.js';
 import { keyLocation } from '@handspike/engine/settings/schema.js';
 import { z } from 'zod';
 
@@ -263,6 +264,9 @@ export const captureScopeSchema = z.object({
     .max(maxCaptureScopeFiles)
     .optional(),
   needsFacts: needsFactsSchema.optional(),
+  packages: packageScope
+    .extend({ items: packageScope.shape.items.max(maxCaptureScopeFiles) })
+    .optional(),
 });
 
 export type CaptureScope = z.infer<typeof captureScopeSchema>;

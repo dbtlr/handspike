@@ -110,3 +110,31 @@ test('lost coverage names the things no longer checked instead of claiming they 
   ]);
   expect(lines.join('\n')).not.toContain('Everything the Agent keeps still holds');
 });
+
+test('state distinguishes an update and an undeclared dependency from permission to change it', () => {
+  const lines = describeState({
+    ...answer(),
+    packages: {
+      installed: true,
+      writable: false,
+      otherOwner: true,
+      rows: [
+        {
+          manager: 'brew',
+          kind: 'formula',
+          name: 'tool',
+          versions: ['1'],
+          outdated: true,
+          declared: false,
+          installedByHandspike: false,
+          reason: 'dependency',
+        },
+      ],
+    },
+  }).join('\n');
+  expect(lines).toContain('tool 1');
+  expect(lines).toContain('outdated');
+  expect(lines).toContain('undeclared');
+  expect(lines).toContain('dependency');
+  expect(lines).toContain('grant write access or change ownership');
+});

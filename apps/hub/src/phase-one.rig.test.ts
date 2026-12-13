@@ -1103,4 +1103,112 @@ consumer:
       await login.unlink(loop);
     }
   });
+  const ready = async () => {
+    const result = await readPlan();
+    if (result.outcome !== 'planned') {
+      return undefined;
+    }
+    return result.plan;
+  };
+  // Opt in on a new disposable Mac for each case. The operator changes this
+  // fixture outside the recipe and the whole VM is discarded after the proof.
+  const scenario = process.env.HANDSPIKE_BREW_RIG;
+  test.runIf(rig.kind === 'macos' && (scenario === 'existing' || scenario === 'fresh'))(
+    'Homebrew package convergence',
+    async () => {
+      const remote = await theShell();
+      const login = await remote.executor('login');
+      const run = async (account: 'root' | 'login', command: string) => {
+        const result = await remote.run(account, command);
+        expect(result.code, result.stderr).toBe(0);
+        return result.stdout.trim();
+      };
+      const owner = () => run('login', 'stat -f %Su /opt/homebrew');
+      const initialOwner = await owner();
+      expect(initialOwner).not.toBe(rig.user);
+      if (scenario === 'fresh') {
+        await run(
+          'root',
+          'test ! -e /opt/rig-original-brew && mv /opt/homebrew /opt/rig-original-brew',
+        );
+      }
+      writeFleet(checkout, rig, node, ['apply']);
+      const recipe = join(checkout, 'layers/base/packages.yaml');
+      writeFileSync(recipe, 'items: [{manager: brew, name: hello}]\n');
+      await inspectInventory(true);
+      const id = 'packages.item:brew:formula:hello';
+      if (scenario === 'existing') {
+        const blocked = await until(
+          'the read-only prefix holds installation',
+          ready,
+          (p) =>
+            p?.held.some(
+              (h) =>
+                h.id === id &&
+                h.reason.kind === 'requires-held' &&
+                h.reason.operation === 'packages:brew:write-access',
+            ) ?? false,
+        );
+        expect(blocked?.run.some((r) => r.operation.id === id)).toBe(false);
+        expect(await owner()).toBe(initialOwner);
+        // Only the disposable rig operator grants access. Preserve the base image owner.
+        await run('root', 'chmod -R g+rwX /opt/homebrew');
+        await inspectInventory(true);
+        await until(
+          'the managed account can install without sudo',
+          ready,
+          (p) => p?.run.some((r) => r.operation.id === id && !r.needsSudo) ?? false,
+        );
+        const applied = await apply();
+        expect(applied.code, applied.stdout + applied.stderr).toBe(0);
+        expect(await owner()).toBe(initialOwner);
+      } else {
+        await until(
+          'the default Homebrew setup needs authorization',
+          ready,
+          (p) =>
+            p?.held.some(
+              (h) => h.id === 'scripts.step:packages.homebrew' && h.needsSudo === 'declared',
+            ) ?? false,
+        );
+        const applied = await login.run(
+          resolvePath(login, '~/.local/bin/handspike'),
+          ['apply', '--yes', '--sudo-stdin', '--format', 'json'],
+          { input: `${loginOf(rig).password}\n` },
+        );
+        expect(applied?.code, applied?.stdout).toBe(0);
+        // Bring back one real, older keg from the pinned image as undeclared software.
+        await run('login', 'cp -R /opt/rig-original-brew/Cellar/aws-c-auth /opt/homebrew/Cellar/');
+      }
+      expect(await run('login', '/opt/homebrew/bin/brew list --versions hello')).toMatch(
+        /^hello /u,
+      );
+      const reported = await until(
+        'the Hub reports installation and outdated unmanaged software',
+        state,
+        (s) =>
+          Boolean(
+            s.packages?.rows.some(
+              (row) => row.name === 'hello' && row.installedByHandspike && row.declared,
+            ),
+          ) && Boolean(s.packages?.rows.some((row) => row.outdated && !row.declared)),
+        180_000,
+      );
+      expect(reported.packages?.otherOwner).toBe(scenario === 'existing');
+      await until(
+        'a second plan has nothing left',
+        ready,
+        (p) => p?.run.length === 0 && p.held.length === 0,
+      );
+      writeFileSync(recipe, 'items: []\n');
+      await until('the withdrawal is visible', state, (s) =>
+        Boolean(s.packages?.rows.some((row) => row.name === 'hello' && !row.declared)),
+      );
+      const retired = await apply();
+      expect(retired.code, retired.stdout + retired.stderr).toBe(0);
+      expect(await run('login', '/opt/homebrew/bin/brew list --versions hello')).toMatch(
+        /^hello /u,
+      );
+    },
+  );
 });
