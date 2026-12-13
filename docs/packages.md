@@ -65,12 +65,15 @@ Handspike's operations. It keeps these questions separate.
 
 None of those observations authorizes removal. Use the installed list for
 coverage. Homebrew can omit installed formulae from its metadata response.
-A failed listing cannot establish an empty inventory. A failed capture
+A failed listing cannot establish that nothing is installed. A failed capture
 refuses planning. Keep tap URLs and raw installer output out of reports.
 
-On macOS, report Homebrew inventory by default wherever Homebrew is present,
+Package observations are a capture source in the Agent’s state-shift log.
+The separate [machine inventory](machine-inspection.md) supplies setup facts.
+
+On macOS, report Homebrew packages by default wherever Homebrew is present,
 even before the first declaration and after the last one is withdrawn.
-The fleet can opt out of background inventory. An opt-out cannot turn an
+The fleet can opt out of reporting undeclared items. An opt-out cannot turn an
 unobserved package into a missing one.
 
 The Hub plans operations and tracks which Nodes still owe work. The Agent
