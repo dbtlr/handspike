@@ -483,3 +483,48 @@ independent:
     /wrong-example|checked-example/u,
   );
 }, 15000);
+
+test.each(['declared', 'discovered'])(
+  'a %s sudo hold does not renew settled inputs or absence on each report',
+  async (kind) => {
+    const { apply, behind, hub, runs, schedule, plan, cli } = await fixture(`producer:
+  outputs: [LOC]
+  check: 'echo here > "$HANDSPIKE_OUTPUTS/LOC"'
+  apply: 'exit 4'
+consumer:
+  inputs: {LOC: {step: producer, output: LOC}}
+  elevation: ${kind === 'declared' ? 'root' : 'user'}
+  check: '"$SUDO_ASKPASS" || :; exit 1'
+  apply: 'exit 4'
+gone:
+  state: absent
+  check: 'test -e gone'
+  down: 'exit 4'
+`);
+    await apply();
+    await until(() => behind()?.needsSudo === true, 'only sudo work remains');
+    expect((await plan()).plan.run.map(({ operation }) => operation.id)).toEqual([
+      'scripts.step:gone',
+    ]);
+    for (let pass = 0; pass < 3; pass++) {
+      hub.advanceClock(900000);
+      const before = behind()?.recordedAt;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- finish each report before the next.
+      await schedule();
+      // oxlint-disable-next-line eslint/no-await-in-loop -- wait until the finisher has handled this report.
+      await until(() => behind()?.recordedAt !== before, 'finisher records the hold');
+      expect(runs()).toHaveLength(1);
+    }
+    const authorized = await cli.plan({ sudo: true });
+    if (authorized.outcome !== 'planned') {
+      throw new Error('expected a plan');
+    }
+    expect(authorized.plan.run.map(({ operation }) => operation.id)).toEqual(
+      expect.arrayContaining([
+        'scripts.step:producer',
+        'scripts.step:consumer',
+        'scripts.step:gone',
+      ]),
+    );
+  },
+);

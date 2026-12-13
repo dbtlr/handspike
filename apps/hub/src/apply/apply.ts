@@ -185,7 +185,8 @@ export async function applyLocked(
       node,
       'held',
       needsSudo ? 'The Node needs sudo.' : heldDetail(plan.held),
-      undefined,
+      // Keep the run whose one-run checks still cover this pending apply.
+      needsSudo ? behind.get(node)?.run : undefined,
       c.now(),
       needsSudo,
     );

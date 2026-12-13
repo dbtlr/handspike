@@ -264,12 +264,23 @@ test('a Node holding only the file formula finishes the write before apply exits
 });
 
 test('a sudo hold names the command for the same Node and keeps it behind for sudo', async () => {
+  const opened = openDatabase(database);
+  nodeReporter(opened, nodeA).report({
+    formulas: [{ name: 'scripts.step', version: 1 }],
+    version: Package.version,
+  });
+  opened.close();
   const checkout = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
     'layers/base/scripts.yaml': "one: {check: 'true', apply: 'true', elevation: root}",
   });
-  const { code, mock } = await apply(checkout, '--yes');
+  const args = ['node-a', '--fleet', checkout, '--database', database];
+  const preview = await run(['node', 'plan', ...args], { env: {} });
+  const { code, mock } = await run(['node', 'apply', ...args, '--yes'], { env: {} });
   expect(code).toBe(80);
+  for (const response of [preview.mock, mock]) {
+    expect(response.stderr.text).toContain(`--database '${database}'`);
+  }
   expect(mock.stderr.text).toContain('handspike-hub node apply node-a --fleet');
   expect(mock.stderr.text).toContain('--sudo-stdin --yes');
   expect(behind()?.needsSudo).toBe(true);
@@ -291,3 +302,40 @@ test('an ordinary digest cannot authorize a push even with --yes', async () => {
     plan: { sudo: true },
   });
 });
+
+test.each(['formula', 'inventory', 'producer'])(
+  'a missing %s cannot be resolved by sudo',
+  async (missing) => {
+    if (missing !== 'formula') {
+      const opened = openDatabase(database);
+      nodeReporter(opened, nodeA).report({
+        formulas: [{ name: 'scripts.step', version: 1 }],
+        version: Package.version,
+      });
+      opened.close();
+    }
+    const checkout = writeCheckout({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+      'layers/base/scripts.yaml':
+        missing === 'producer'
+          ? `
+source:
+  needsFacts: ['program:tool']
+  outputs: [LOC]
+  check: 'true'
+  apply: 'true'
+use:
+  elevation: root
+  inputs: {T: {step: source, output: LOC}}
+  check: 'true'
+  apply: 'true'
+`
+          : "wait: {elevation: sudo, needsFacts: ['program:tool'], check: 'true', apply: 'true'}",
+    });
+    const { code, mock } = await apply(checkout, '--yes');
+    expect(code).toBe(EX_TEMPFAIL);
+    expect(mock.stderr.text).not.toContain('--sudo-stdin');
+    expect(behind()?.needsSudo).toBeFalsy();
+    expect(pushes).toBe(0);
+  },
+);

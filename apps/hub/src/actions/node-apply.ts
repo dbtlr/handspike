@@ -119,7 +119,7 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
       throw new PlanRefusedError(describePlanRefusal(planned.refusal, node));
     }
     const { plan } = planned;
-    const next = nextForNode(node, checkout);
+    const next = nextForNode(node, checkout, databasePath);
     const view = planView(plan, next);
     const digest = planDigest(plan);
     await out.info(describePlan(view).join('\n'));

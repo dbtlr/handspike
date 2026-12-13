@@ -316,7 +316,8 @@ async function planFor(
     ),
   );
   const missingFact = inventoryCheck(database, node);
-  const split = holdBack(toSend, (op): HoldReason | undefined => {
+  // Propagate missing prerequisites first. Authorization cannot release those holds.
+  const prerequisites = holdBack(toSend, (op): HoldReason | undefined => {
     if (!heldFormulas.has(`${op.formula}\n${op.formulaVersion}`)) {
       return { formula: op.formula, kind: 'formula-not-held', version: op.formulaVersion };
     }
@@ -324,38 +325,76 @@ async function planFor(
     if (missing) {
       return { fact: missing, kind: 'requires-held', operation: `inventory:${missing}` };
     }
+    return undefined;
+  });
+  const blocked = new Map(prerequisites.held.map(({ id, reason }) => [id, reason]));
+  const split = holdBack(toSend, (op) => {
+    const reason = blocked.get(op.id);
+    if (reason) {
+      return reason;
+    }
     return (!sudo && needs.has(op.id)) || (startedBy === 'report' && op.attended)
       ? { kind: 'attended' }
       : undefined;
   });
+  const omitted = split.held.some(({ id, reason }) => reason.kind === 'attended' && needs.has(id))
+    ? unusedChecks(changes, split.run)
+    : new Set<string>();
   const descriptionOf = (id: string): string => described.get(id) ?? id;
   return {
     kind: 'planned',
     plan: {
       basis: { log: logIdentitySchema.parse(stored.log), sequence: stored.sequence ?? 0 },
       cannotApply: changes.filter((change) => change.op === undefined).map(rowOf),
-      changes: changes.map(rowOf),
+      changes: changes.filter(({ op }) => !op || !omitted.has(op.id)).map(rowOf),
       held: split.held.map(({ id, reason }) => ({
         ...choices.get(id),
         description: descriptionOf(id),
         id,
-        needsSudo: needs.get(id),
+        needsSudo: reason.kind === 'attended' ? needs.get(id) : undefined,
         reason,
       })),
       node,
       plannedAt,
-      run: split.run.map((operation) => ({
-        again: again.ids.has(operation.id) ? ('formula-version-lost' as const) : undefined,
-        checkAs: choices.get(operation.id)?.checkAs,
-        description: descriptionOf(operation.id),
-        elevation: choices.get(operation.id)?.elevation,
-        needsFacts: requirements.get(operation.id),
-        needsSudo: needs.get(operation.id),
-        operation,
-      })),
+      run: split.run
+        .filter(({ id }) => !omitted.has(id))
+        .map((operation) => ({
+          again: again.ids.has(operation.id) ? ('formula-version-lost' as const) : undefined,
+          checkAs: choices.get(operation.id)?.checkAs,
+          description: descriptionOf(operation.id),
+          elevation: choices.get(operation.id)?.elevation,
+          needsFacts: requirements.get(operation.id),
+          needsSudo: needs.get(operation.id),
+          operation,
+        })),
       sudo,
     },
   };
+}
+
+// A held consumer cannot use fresh outputs. Renew one-run proofs together
+// only if script work can proceed, then keep the inputs that work requires.
+function unusedChecks(changes: readonly Change[], run: readonly RunOperation[]) {
+  const extra = new Map(
+    changes.flatMap(({ op, recheckOnly }) =>
+      op && recheckOnly ? [[op.id, recheckOnly] as const] : [],
+    ),
+  );
+  const renew = run.some((op) => op.formula === 'scripts.step' && !extra.has(op.id));
+  const required = new Set<string>();
+  const omitted = new Set<string>();
+  // Script operations are in dependency order.
+  for (const op of run.toReversed()) {
+    const kind = extra.get(op.id);
+    if (kind && !required.has(op.id) && !(renew && kind === 'proof')) {
+      omitted.add(op.id);
+      continue;
+    }
+    for (const id of op.requires) {
+      required.add(id);
+    }
+  }
+  return omitted;
 }
 
 type LostThings = {

@@ -41,6 +41,7 @@ export const scriptsPlanner: Planner = {
         needed.add(id);
       }
     }
+    const changed = new Set(needed);
     // A retry must renew all one-run checks together. Otherwise two removals,
     // one of which failed, would take turns invalidating each other's proof.
     if (needed.size) {
@@ -91,6 +92,9 @@ export const scriptsPlanner: Planner = {
         action: step.state === 'absent' ? 'remove' : seen.has(op.id) ? 'update' : 'install',
         item: step.name,
         detail: scriptStep.describe(step),
+        ...(changed.has(op.id)
+          ? {}
+          : { recheckOnly: seen.get(op.id)?.verifiedIn ? 'proof' : 'input' }),
         op,
       });
     }

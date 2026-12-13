@@ -464,12 +464,23 @@ test('only an approved command line can supply one password, and only the push c
   ).not.toContain('fake-value');
 });
 
-test('MCP gives the ordinary plan and a command, and approved MCP pushes only independent work', async () => {
-  writeFleet(['apply']);
+function reportRootStep() {
+  reporter.report({
+    version: Package.version,
+    formulas: [
+      { name: 'files.file', version: 3 },
+      { name: 'scripts.step', version: 1 },
+    ],
+  });
   writeFileSync(
     join(checkout, 'layers/base/scripts.yaml'),
     "setup: {check: 'true', apply: 'true', elevation: root}",
   );
+}
+
+test('MCP gives the ordinary plan and a command, and approved MCP pushes only independent work', async () => {
+  writeFleet(['apply']);
+  reportRootStep();
   const process = mockProcess({ env: { HOME: home } });
   reports = 'none';
   const invoke = async (yes: boolean) => {
@@ -498,17 +509,7 @@ test('MCP gives the ordinary plan and a command, and approved MCP pushes only in
 });
 
 test('plan --sudo previews the authorized selection without a password or apply grant', async () => {
-  reporter.report({
-    version: Package.version,
-    formulas: [
-      { name: 'files.file', version: 3 },
-      { name: 'scripts.step', version: 1 },
-    ],
-  });
-  writeFileSync(
-    join(checkout, 'layers/base/scripts.yaml'),
-    "setup: {check: 'true', apply: 'true', elevation: root}",
-  );
+  reportRootStep();
   const ordinary = JSON.parse((await cli(['plan'])).mock.stdout.text);
   expect(ordinary.plan.held).toMatchObject([{ id: 'scripts.step:setup' }]);
   const { code, mock } = await cli(['plan', '--sudo']);

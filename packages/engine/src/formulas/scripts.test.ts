@@ -353,7 +353,11 @@ test.each(['root', 'user'] as const)(
     if (row?.kind !== 'record') {
       throw new Error('no check');
     }
-    expect(row.recorded).toMatchObject({ account });
+    if (account === 'root') {
+      expect(row.recorded).toMatchObject({ account });
+    } else {
+      expect(row.recorded).not.toHaveProperty('account');
+    }
     const [checked] = await recheck(
       builtInFormulas,
       executor,
@@ -364,3 +368,15 @@ test.each(['root', 'user'] as const)(
     expect(readdirSync(home)).toEqual(['done']);
   },
 );
+
+test('an ordinary check keeps the original version 1 record for rollback', async () => {
+  const { run, kept } = fixture();
+  await run([{ name: 'ordinary', check: 'true', apply: 'exit 4' }]);
+  const row = kept.get('scripts.step:ordinary');
+  expect(row).toMatchObject({
+    kind: 'record',
+    formulaVersion: 1,
+    recorded: { name: 'ordinary', check: 'true' },
+  });
+  expect(row).not.toHaveProperty('recorded.account');
+});

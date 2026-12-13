@@ -22,6 +22,8 @@ export type Change = {
   detail: string;
   /** The formula's operation that apply carries out for this change. Changes with none are reported but not applied yet. */
   op?: Operation;
+  /** A settled script included only to supply fresh outputs or renew one-run evidence. */
+  recheckOnly?: 'input' | 'proof';
   /**
    * The ids of operations this change's `op` requires that its planner found already true, so no
    * operation for them is in the run. `planRun` drops requirements on them.

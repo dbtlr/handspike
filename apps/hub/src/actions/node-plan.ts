@@ -52,7 +52,8 @@ export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
   out,
 }) => {
   const checkout = await requiredFleetCheckout(host, options.fleet);
-  const database = openExistingDatabase(databasePathFrom(host, options.database));
+  const databasePath = databasePathFrom(host, options.database);
+  const database = openExistingDatabase(databasePath);
   try {
     const outcome = await planNode(
       { checkout, database, now: () => new Date().toISOString() },
@@ -69,7 +70,7 @@ export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
       }
       throw new PlanRefusedError(describePlanRefusal(outcome.refusal, args.node));
     }
-    const view = planView(outcome.plan, nextForNode(args.node, checkout));
+    const view = planView(outcome.plan, nextForNode(args.node, checkout, databasePath));
     await out.results({
       behind,
       digest: planDigest(outcome.plan),

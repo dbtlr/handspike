@@ -163,7 +163,8 @@ const drift: Drift<ScriptOperation, number, RecordedScript> = {
       checkTimeoutSeconds,
       inputs,
       outputs,
-      account: checkAccount(step),
+      // A version 1 Agent reads managed checks with a strict schema on rollback.
+      ...(checkAccount(step) === 'root' ? { account: 'root' as const } : {}),
       digest: scriptDigest(step),
     };
   },
