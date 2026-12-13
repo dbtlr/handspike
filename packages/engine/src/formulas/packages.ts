@@ -51,8 +51,11 @@ const messageOf = (error: unknown) =>
  * Where Homebrew is and what it has installed, read locally and offline, shared by every probe of
  * a run or drift pass. A failure rejects; it never reads as nothing installed.
  */
-async function observe(ctx: FormulaContext) {
-  const install = await ctx.memo('packages:brew:locate', () => brewAdapter.locate(ctx.executor));
+async function observe(ctx: FormulaContext, item?: PackageItem) {
+  const install =
+    item === undefined
+      ? await ctx.memo('packages:brew:locate', () => brewAdapter.locate(ctx.executor))
+      : await brewAdapter.locate(ctx.executor, [item]);
   const rows =
     install === null
       ? []
@@ -102,7 +105,7 @@ function installedByHandspike(ctx: FormulaContext, item: PackageItem, row: BrewR
 async function probeItem(ctx: FormulaContext, item: PackageItem): Promise<Probed<PackageFound>> {
   let seen;
   try {
-    seen = await observe(ctx);
+    seen = await observe(ctx, item);
   } catch (error) {
     return unknown(item, messageOf(error));
   }

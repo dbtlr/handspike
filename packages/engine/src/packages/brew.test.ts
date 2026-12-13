@@ -132,6 +132,7 @@ test('every installed formula, cask, and tap is a row under its native full name
     HOMEBREW_NO_INSTALL_FROM_API: '1',
   });
   expect(env['outdated --json=v2']?.HOMEBREW_NO_AUTO_UPDATE).toBe('1');
+  expect(env['outdated --json=v2']?.HOMEBREW_FORCE_API_AUTO_UPDATE).toBe('1');
   expect(env['outdated --json=v2']?.HOMEBREW_UPGRADE_GREEDY).toBe('');
 });
 
@@ -167,7 +168,7 @@ test('only casks opted in to greedy are checked greedily, by their installed nam
   expect(reading.rows.filter((r) => r.outdated).map((r) => r.name)).toEqual(['firefox']);
 });
 
-test('an account that cannot write keeps outdated offline, and another owner is reported', async () => {
+test('a read-only prefix allows API refresh without changing Homebrew, and another owner is reported', async () => {
   const { executor, env } = fixture(
     { ...listing, 'outdated --json=v2': ok(outdatedJson([], [])) },
     'found 1 no other\n',
@@ -176,6 +177,7 @@ test('an account that cannot write keeps outdated offline, and another owner is 
   expect(reading).toMatchObject({ installed: true, writable: false, otherOwner: true });
   expect(executor.calls.some(([program]) => program === '/usr/local/Homebrew/bin/brew')).toBe(true);
   expect(env['outdated --json=v2']?.HOMEBREW_NO_AUTO_UPDATE).toBe('1');
+  expect(env['outdated --json=v2']?.HOMEBREW_FORCE_API_AUTO_UPDATE).toBe('1');
 });
 
 test('failures fail the whole reading without native output, never an empty inventory', async () => {
@@ -260,6 +262,7 @@ test('the adapter installs, upgrades, and removes exactly the named item, never 
   for (const options of Object.values(env)) {
     expect(options).toMatchObject({
       HOMEBREW_NO_AUTO_UPDATE: '1',
+      HOMEBREW_NO_AUTOREMOVE: '1',
       HOMEBREW_NO_INSTALL_UPGRADE: '1',
       HOMEBREW_NO_INSTALL_CLEANUP: '1',
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1',
@@ -302,9 +305,9 @@ test('a row matches only its exact manager, kind, and name', () => {
 });
 
 /** Runs the real locate script with real `/bin/sh` on scratch trees. */
-async function locate(trees: string[]) {
+async function locate(trees: string[], targets = '') {
   const child = Bun.spawn(['/bin/sh', '-c', locateScript, 'sh', ...trees], {
-    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', HANDSPIKE_BREW_FORMULAE: targets },
     stdout: 'pipe',
   });
   const out = await new Response(child.stdout).text();
@@ -342,4 +345,64 @@ test('the locate script finds the first complete tree, its write access, and its
   mkdirSync(join(root, 'partial/bin'), { recursive: true });
   expect(await locate([join(root, 'partial')])).toBe('unknown');
   expect(await locate([join(root, 'partial'), first])).toBe('found 1 yes own');
+});
+
+test('explicit absence removes every keg of the named formula and leaves dependencies alone', async () => {
+  const { executor, env } = fixture({
+    'uninstall --formula --force hello': ok(),
+    'uninstall --formula hello': ok(),
+  });
+  const install = { launcher, writable: true, otherOwner: false };
+  const declared = item({ name: 'hello', state: 'absent' });
+  await brewAdapter.remove(executor, install, declared, {
+    manager: 'brew',
+    kind: 'formula',
+    name: 'hello',
+    versions: ['2', '1'],
+    reason: 'direct',
+    outdated: false,
+  });
+  expect(executor.calls).toEqual([[launcher, 'uninstall', '--formula', '--force', 'hello']]);
+  expect(env['uninstall --formula --force hello']?.HOMEBREW_NO_AUTOREMOVE).toBe('1');
+});
+
+test.each([
+  'share/man/man1',
+  'etc/bash_completion.d',
+  'lib/pkgconfig',
+  'var/homebrew/locks',
+  'var/homebrew/linked',
+  'var/log',
+  'share',
+])('a partial grant missing %s holds Homebrew writes', async (name) => {
+  const root = makeScratchDirectory('brew-permissions');
+  const prefix = tree(root, 'brew');
+  const dir = join(prefix, name);
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  chmodSync(dir, 0o555);
+  try {
+    expect(await locate([prefix])).toBe('found 0 no own');
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+});
+
+test('a lock or keg owned by another account must be writable before unlinking that formula', async () => {
+  const prefix = tree(makeScratchDirectory('brew-partial'), 'brew');
+  const locks = join(prefix, 'var/homebrew/locks');
+  const keg = join(prefix, 'Cellar/jq/1.8');
+  mkdirSync(locks, { recursive: true });
+  mkdirSync(keg, { recursive: true });
+  const lock = join(locks, 'jq.formula.lock');
+  writeFileSync(lock, '', { mode: 0o444 });
+  expect(await locate([prefix], 'jq')).toBe('found 0 no own');
+  chmodSync(lock, 0o644);
+  chmodSync(keg, 0o555);
+  try {
+    expect(await locate([prefix], 'jq')).toBe('found 0 no own');
+    expect(await locate([prefix], 'hello')).toBe('found 0 yes own');
+  } finally {
+    chmodSync(keg, 0o755);
+  }
+  expect(await locate([prefix], 'jq')).toBe('found 0 yes own');
 });

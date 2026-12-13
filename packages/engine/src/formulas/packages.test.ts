@@ -464,3 +464,14 @@ test('keptPackage reads only a packages.item record of the version held', () => 
   expect(keptPackage(thing({ recorded: null, unchecked: 'lost' }))).toBeUndefined();
   expect(keptPackage(thing({ recorded: { ...recordedForm, extra: 1 } }))).toBeUndefined();
 });
+
+test('absence recognizes the repository prefix brew strips when listing a tap', async () => {
+  const m = machine();
+  m.state.taps.add('example/tools');
+  const result = await m.run(
+    item({ kind: 'tap', name: 'example/homebrew-tools', state: 'absent' }),
+  );
+  expect(result.status).toBe('completed');
+  expect(m.writesSince()).toEqual(['untap example/tools']);
+  expect(m.state.taps.size).toBe(0);
+});

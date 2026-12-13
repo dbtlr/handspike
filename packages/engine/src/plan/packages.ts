@@ -3,7 +3,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { operation } from '../formula/formula.js';
 import { packageFormula } from '../formulas/packages.js';
 import { matchesPackage } from '../packages/brew.js';
-import { packageItem, packageKey, packageObservation } from '../packages/schema.js';
+import {
+  canonicalPackageName,
+  packageItem,
+  packageKey,
+  packageObservation,
+} from '../packages/schema.js';
 import type { PackageItem } from '../packages/schema.js';
 import { selectionDigest } from '../packages/selection.js';
 import { observed } from './types.js';
@@ -73,10 +78,9 @@ export const packagesPlanner: Planner = {
       if (stale) {
         hold = 'a current package capture';
       } else if (data?.installed && !data.writable && write) {
-        hold =
-          'writable Homebrew directories. Ask the operator to grant write access or change ownership';
+        hold = 'packages:brew:write-access';
       }
-      const name = item.name.toLowerCase();
+      const name = canonicalPackageName(item.kind, item.name);
       const tap = name.split('/').slice(0, -1).join('/');
       const prerequisite = taps.get(tap);
       let requires: string[] = [];

@@ -98,6 +98,7 @@ test('a different owner warns, and only write access releases a package change e
   const held = await plan(true);
   expect(held.run.map((r) => r.operation.id)).toEqual(['files.link:~/link']);
   expect(held.held.map((h) => h.id)).toContain('packages.item:brew:formula:hello');
+  expect(describePlan(planView(held)).join('\n')).not.toContain('ownership, which is held');
   expect(describePlan(planView(held)).join('\n')).toContain(
     'grant write access or change ownership',
   );
@@ -231,4 +232,31 @@ test('withdrawing the last declaration also retires an unchecked marker without 
   const result = await plan();
   expect(result.run.map((r) => r.operation.id)).toEqual(['packages.item:brew:formula:hello']);
   expect(result.run[0]?.operation.inputs).toMatchObject({ retire: true });
+});
+
+test('a tap prerequisite follows the same native identity as a qualified formula', async () => {
+  const { checkout, reporter, inspect, plan } = mac();
+  inspect('yes');
+  writeFileSync(
+    join(checkout, 'layers/base/packages.yaml'),
+    'items: [{manager: brew, name: example/tools/hello}, {manager: brew, name: example/homebrew-tools, options: {kind: tap}}]',
+  );
+  const items = [
+    { ...hello, name: 'example/tools/hello' },
+    { ...hello, kind: 'tap', name: 'example/homebrew-tools' },
+  ];
+  reporter.report({
+    formulas,
+    observed: {
+      packages: {
+        data: { ...reading, selection: sha256(stableJson({ inventory: true, items })) },
+        provider: 'packages',
+        status: 'captured',
+        summary: '',
+      },
+    },
+    platform: 'darwin',
+  });
+  const ops = (await plan()).run.map((r) => r.operation);
+  expect(ops[1]?.requires).toEqual(['packages.item:brew:tap:example/tools']);
 });

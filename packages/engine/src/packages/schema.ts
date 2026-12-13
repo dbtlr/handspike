@@ -31,14 +31,15 @@ export type PackageItem = z.infer<typeof packageItem>;
 /** The official tap a short name means for each kind; `homebrew/core/x` is the formula `x`. */
 const officialTap = { formula: 'homebrew/core/', cask: 'homebrew/cask/', tap: undefined };
 
-const canonical = (kind: PackageItem['kind'], name: string) => {
-  const lower = name.toLowerCase();
+export const canonicalPackageName = (kind: PackageItem['kind'], name: string) => {
+  // Tap.fetch strips the repository prefix from both taps and qualified names.
+  const lower = name.toLowerCase().replace(/^([^/]+)\/(?:home|linux)brew-(?=[^/])/u, '$1/');
   const tap = officialTap[kind];
   return tap !== undefined && lower.startsWith(tap) ? lower.slice(tap.length) : lower;
 };
 
 export function packageKey(item: Pick<PackageItem, 'manager' | 'kind' | 'name'>) {
-  return [item.manager, item.kind, canonical(item.kind, item.name)].join(':');
+  return [item.manager, item.kind, canonicalPackageName(item.kind, item.name)].join(':');
 }
 
 export const packageScope = z.object({

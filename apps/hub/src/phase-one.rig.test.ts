@@ -1146,7 +1146,7 @@ consumer:
               (h) =>
                 h.id === id &&
                 h.reason.kind === 'requires-held' &&
-                h.reason.operation.includes('grant write access'),
+                h.reason.operation === 'packages:brew:write-access',
             ) ?? false,
         );
         expect(blocked?.run.some((r) => r.operation.id === id)).toBe(false);

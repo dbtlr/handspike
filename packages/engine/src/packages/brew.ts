@@ -45,7 +45,7 @@ export type Changed = { ok: boolean; detail: string };
 export type PackageAdapter = {
   manager: PackageItem['manager'];
   /** Null when the manager is not installed in a known place. */
-  locate(executor: Executor): Promise<BrewInstall | null>;
+  locate(executor: Executor, items?: readonly PackageItem[]): Promise<BrewInstall | null>;
   /** Every installed item, read locally and offline, with `outdated` false. */
   installed(executor: Executor, install: BrewInstall): Promise<BrewRow[]>;
   /**
@@ -104,7 +104,27 @@ for tree in "$@"; do
      [ -f "$tree/Library/Homebrew/brew.rb" ] && [ -r "$tree/Library/Homebrew/brew.rb" ]; then
     case "$tree" in */Homebrew) prefix=\${tree%/Homebrew};; *) prefix=$tree;; esac
     writable=yes
-    for dir in "$tree" "$prefix/Cellar" "$prefix/Caskroom" "$prefix/bin" "$prefix/opt"; do
+    # Homebrew's Keg.must_be_writable_directories also checks existing link
+    # destinations, even for formulae that do not use those destinations.
+    set -- "$tree"
+    for part in Cellar Caskroom bin etc include lib opt sbin share var/homebrew/locks var/homebrew/linked var/log \
+        etc/bash_completion.d lib/cps lib/pkgconfig share/aclocal share/doc share/info share/locale share/man \
+        share/man/man1 share/man/man2 share/man/man3 share/man/man4 share/man/man5 share/man/man6 \
+        share/man/man7 share/man/man8 share/cps share/zsh share/zsh/site-functions share/pwsh share/pwsh/completions; do
+      set -- "$@" "$prefix/$part"
+    done
+    # Uninstall can unlink executables before noticing an unwritable keg.
+    # The declaration schema excludes whitespace and glob characters.
+    for formula in $HANDSPIKE_BREW_FORMULAE; do
+      lock="$prefix/var/homebrew/locks/$formula.formula.lock"
+      if [ ! -w "$lock" ] && ! missing "$lock"; then writable=no; fi
+      rack="$prefix/Cellar/$formula"
+      set -- "$@" "$rack"
+      for keg in "$rack"/*; do
+        if [ -d "$keg" ]; then set -- "$@" "$keg"; fi
+      done
+    done
+    for dir in "$@"; do
       if [ -d "$dir" ]; then
         if ! { [ -w "$dir" ] && [ -x "$dir" ]; }; then writable=no; fi
       elif ! missing "$dir"; then
@@ -140,6 +160,7 @@ const offline = { ...base, HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_FRO
 const exact = {
   ...base,
   HOMEBREW_NO_AUTO_UPDATE: '1',
+  HOMEBREW_NO_AUTOREMOVE: '1',
   HOMEBREW_NO_INSTALL_UPGRADE: '1',
   HOMEBREW_NO_INSTALL_CLEANUP: '1',
   HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1',
@@ -250,10 +271,16 @@ async function change(executor: Executor, install: BrewInstall, args: string[]):
 /** The Homebrew adapter. It never runs a `brew` found on PATH, and never changes ownership. */
 export const brewAdapter: PackageAdapter = {
   manager: 'brew',
-  async locate(executor) {
+  async locate(executor, items = []) {
     const trees = homebrewTrees(executor.home);
     const ran = await executor.run('/bin/sh', ['-c', locateScript, 'sh', ...trees], {
-      env: { LC_ALL: 'C' },
+      env: {
+        LC_ALL: 'C',
+        HANDSPIKE_BREW_FORMULAE: items
+          .filter((item) => item.kind === 'formula')
+          .map((item) => shortName(item.name))
+          .join(' '),
+      },
       timeoutMs: readTimeout,
     });
     const answer = ran?.code === 0 ? ran.stdout.trim() : undefined;
@@ -311,7 +338,8 @@ export const brewAdapter: PackageAdapter = {
     ];
   },
   async outdated(executor, install, greedy) {
-    const env = base;
+    // Refresh stale API data without updating the Homebrew installation or its taps.
+    const env = { ...base, HOMEBREW_FORCE_API_AUTO_UPDATE: '1' };
     const args =
       greedy === undefined
         ? ['outdated', '--json=v2']
@@ -333,8 +361,15 @@ export const brewAdapter: PackageAdapter = {
       row?.name ?? item.name,
     ]);
   },
-  remove: (executor, install, item, row) =>
-    change(executor, install, [...verbs.remove[item.kind], row?.name ?? item.name]),
+  remove(executor, install, item, row) {
+    // Plain uninstall leaves older kegs in place. Never force a cask or ignore dependents.
+    const allKegs = item.kind === 'formula' && row && row.versions.length > 1 ? ['--force'] : [];
+    return change(executor, install, [
+      ...verbs.remove[item.kind],
+      ...allKegs,
+      row?.name ?? item.name,
+    ]);
+  },
 };
 
 /** True when an outdated listing names this row, by its full or its short name. */
@@ -358,7 +393,7 @@ export async function readBrew(
   executor: Executor,
   items: readonly PackageItem[],
 ): Promise<BrewReading> {
-  const install = await brewAdapter.locate(executor);
+  const install = await brewAdapter.locate(executor, items);
   if (install === null) {
     return { installed: false, writable: false, otherOwner: false, rows: [] };
   }
