@@ -147,7 +147,7 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
     return true;
   }
   const missingFact = inventoryCheck(c.database, plan.node);
-  return plan.run.some(({ operation }) => missingFact(operation) !== undefined);
+  return plan.run.some(({ needsFacts }) => missingFact(needsFacts) !== undefined);
 }
 
 /**

@@ -564,6 +564,12 @@ test('a negative answer permits setup, but an inconclusive refresh invalidates t
   });
   const initial = await planned(checkout);
   expect(initial.run.map((entry) => entry.operation.id)).toContain('scripts.step:setup');
+  const setup = initial.run.find(({ operation }) => operation.id === 'scripts.step:setup')!;
+  expect(setup.operation.formulaVersion).toBe(1);
+  expect(setup.operation.inputs).not.toHaveProperty('needsFacts');
+  expect(planView(initial).run).not.toContainEqual(
+    expect.objectContaining({ needsFacts: expect.anything() }),
+  );
   expect(stateMoved({ database }, initial)).toBe(false);
   publish(agent, {
     inventory: {
@@ -587,4 +593,18 @@ test('a negative answer permits setup, but an inconclusive refresh invalidates t
   expect((await planned(checkout)).run.map((entry) => entry.operation.formula)).toEqual([
     'files.file',
   ]);
+});
+
+test('an empty recipe check list leaves the strict version 1 script inputs unchanged', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const script = { apply: 'true', check: 'true' };
+  const checkout = (step: typeof script & { needsFacts?: string[] }) =>
+    writeCheckout({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+      'layers/base/scripts.yaml': JSON.stringify({ setup: step }),
+    });
+  const original = await planned(checkout(script));
+  const empty = await planned(checkout({ ...script, needsFacts: [] }));
+  expect(empty.run[0]?.operation).toEqual(original.run[0]?.operation);
+  expect(empty.run[0]?.operation.formulaVersion).toBe(1);
 });
