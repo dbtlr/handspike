@@ -1,0 +1,303 @@
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, test } from 'vite-plus/test';
+
+import { programHost } from '../executor/contract-suite.js';
+import type { Executor } from '../executor/executor.js';
+import { localExecutor } from '../executor/local.js';
+import { openRemoteExecutor } from '../executor/remote/client.js';
+import { memoryChannel } from '../executor/remote/memory.js';
+import { serveExecutor } from '../executor/remote/server.js';
+import { scriptedExecutor } from '../executor/scripted.js';
+import { recheck } from '../formula/drift.js';
+import type { Kept, KeptThing } from '../formula/drift.js';
+import { operation } from '../formula/formula.js';
+import { runOperations } from '../formula/run.js';
+import { scriptInputs, scriptDefaults } from '../layers/scripts.js';
+import { builtInFormulas } from './index.js';
+import { scriptStep } from './scripts.js';
+
+function fixture() {
+  const home = makeScratchDirectory('script-home');
+  const executor = localExecutor(programHost(home), new AbortController().signal);
+  const kept = new Map<string, Kept>();
+  const run = async (steps: object[], through: Executor = executor) =>
+    runOperations(
+      {
+        formulas: builtInFormulas,
+        executor: through,
+        backupDir: join(home, 'backup'),
+        secrets: [],
+        starting: async () => {},
+        ended(result, _index, entry) {
+          kept.set(result.id, entry);
+        },
+      },
+      steps.map((step) =>
+        operation(scriptStep, scriptInputs.parse({ ...scriptDefaults, ...step })),
+      ),
+    );
+  return { home, run, kept, executor };
+}
+
+test('a non-login Bash check and change run at home with only declared inputs and the Agent PATH', async () => {
+  const { home, run } = fixture();
+  writeFileSync(join(home, '.bash_profile'), 'exit 20');
+  writeFileSync(join(home, '.bashrc'), 'exit 21');
+  const verify = `[[ "$PWD" = "$HOME" && "$PATH" = '/usr/bin:/bin' && -z "$KEEP" ]] || exit 9
+shopt -q login_shell && exit 10
+[[ "$VALUE" = '$(exit 1)' ]] || exit 11`;
+  const step = {
+    name: 'file',
+    inputs: { VALUE: '$(exit 1)' },
+    check: `${verify}
+test -d "$HANDSPIKE_OUTPUTS" || exit 8
+test -f done`,
+    apply: `${verify}
+test -z "$HANDSPIKE_OUTPUTS" || exit 8
+echo yes >> done`,
+  };
+  expect(await run([step])).toMatchObject([{ status: 'completed' }]);
+  expect(await run([step])).toMatchObject([{ status: 'completed', detail: 'already holds' }]);
+  expect(readFileSync(join(home, 'done'), 'utf8')).toBe('yes\n');
+  expect(readdirSync(home).toSorted()).toEqual(['.bash_profile', '.bashrc', 'done']);
+});
+
+test.each([
+  ['present', 0, 'completed', false],
+  ['present', 1, 'completed', true],
+  ['present', 2, 'completed', true],
+  ['present', 3, 'failed', false],
+  ['absent', 0, 'completed', true],
+  ['absent', 1, 'completed', false],
+  ['absent', 2, 'completed', true],
+  ['absent', 3, 'failed', false],
+] as const)('state %s, check exit %i', async (state, code, status, changed) => {
+  const { run, home, kept } = fixture();
+  const step = {
+    name: 'tool',
+    state,
+    check: `if test -e changed; then exit ${state === 'absent' ? 1 : 0}; fi; exit ${code}`,
+    apply: 'echo apply > changed',
+    down: 'echo down > changed',
+  };
+  expect(await run([step])).toMatchObject([{ status }]);
+  expect(existsSync(join(home, 'changed'))).toBe(changed);
+  if (changed) {
+    expect(readFileSync(join(home, 'changed'), 'utf8').trim()).toBe(
+      state === 'present' ? 'apply' : 'down',
+    );
+  }
+  expect(kept.get('scripts.step:tool')?.kind).toBe(
+    status === 'failed' ? 'none' : state === 'present' ? 'record' : 'retire',
+  );
+});
+
+test.each([
+  { check: 'echo bad > started; if', detail: /syntax/u },
+  { check: 'kill -TERM $$', detail: /143/u },
+  { check: 'exit 2', detail: /still fails/u },
+  { check: 'exit 0', state: 'absent', down: ':', detail: /still fails/u },
+  { check: 'exit 2', apply: 'exit 5', detail: /apply.*5/u },
+  { check: 'exit 2', apply: 'echo bad > started; if', detail: /syntax/u },
+])('a failed step leaves no new record ($check, $detail)', async ({ detail, ...options }) => {
+  const { run, home, kept } = fixture();
+  const step = { name: 'tool', apply: ':', ...options };
+  const [result] = await run([step]);
+  expect(result).toMatchObject({ status: 'failed', detail: expect.stringMatching(detail) });
+  expect(kept.get('scripts.step:tool')).toEqual({ kind: 'none' });
+  expect(existsSync(join(home, 'started'))).toBe(false);
+  expect(readdirSync(home)).toEqual([]);
+});
+
+test('a failed launch fails the step and cleans up the output folder', async () => {
+  const { run, home } = fixture();
+  const stopped = scriptedExecutor(home);
+  const result = await run([{ name: 'tool', check: 'exit 1', apply: 'touch started' }], stopped);
+  expect(result).toMatchObject([
+    { status: 'failed', detail: expect.stringContaining('could not start Bash') },
+  ]);
+  expect(readdirSync(home)).toEqual([]);
+});
+
+test.each(['check', 'apply', 'down'] as const)(
+  'a %s timeout stops the whole Bash job and fails only that step',
+  async (action) => {
+    const { run, home } = fixture();
+    const script = {
+      name: 'slow',
+      state: action === 'down' ? 'absent' : 'present',
+      check: 'exit 2',
+      apply: ':',
+      checkTimeoutSeconds: 1,
+      changeTimeoutSeconds: 1,
+      [action]: `trap '' TERM; (sleep 1.4; touch leaked); exit 0`,
+    };
+    const results = await run([script, { name: 'ok', check: ':', apply: 'exit 3' }]);
+    expect(results).toMatchObject([
+      { status: 'failed', detail: expect.stringMatching(/time/u) },
+      { status: 'completed' },
+    ]);
+    await Bun.sleep(600);
+    expect(readdirSync(home)).toEqual([]);
+  },
+  5000,
+);
+
+const producer = {
+  name: 'version',
+  check: `if ! test -f file; then echo stale > "$HANDSPIKE_OUTPUTS/location"; exit 1; fi
+cat file > "$HANDSPIKE_OUTPUTS/location"
+echo misleading`,
+  apply: 'echo changed >> file',
+  outputs: ['location'],
+};
+const consumer = {
+  name: 'copy',
+  inputs: { SOURCE: { step: 'version', output: 'location' } },
+  check: 'test -f view || exit 1; cmp file view >/dev/null || exit 2',
+  apply: 'printf "%s" "$SOURCE" > view',
+};
+
+test('only fresh files from a successful check reach consumers, including a final newline', async () => {
+  const { run, home, kept } = fixture();
+  const first = await run([producer, consumer]);
+  expect(first).toMatchObject([{ status: 'completed' }, { status: 'completed' }]);
+  expect(readFileSync(join(home, 'view'), 'utf8')).toBe('changed\n');
+  writeFileSync(join(home, 'file'), 'a fresh\nvalue\n');
+  const next = await run([producer, consumer]);
+  expect(next).toMatchObject([
+    { status: 'completed', detail: 'already holds' },
+    { status: 'completed' },
+  ]);
+  expect(readFileSync(join(home, 'view'), 'utf8')).toBe('a fresh\nvalue\n');
+  expect(JSON.stringify([next, [...kept]])).not.toContain('fresh');
+  expect(readdirSync(home).toSorted()).toEqual(['file', 'view']);
+});
+
+test('a missing output fails the consumer before its check, even after an earlier probe wrote one', async () => {
+  const { run, home } = fixture();
+  const result = await run([
+    {
+      ...producer,
+      check: 'test -f file && exit 0; echo stale > "$HANDSPIKE_OUTPUTS/location"; exit 1',
+    },
+    { ...consumer, check: 'touch started' },
+  ]);
+  expect(result).toMatchObject([
+    { status: 'completed' },
+    { status: 'failed', detail: expect.stringContaining('location') },
+  ]);
+  expect(readdirSync(home)).toEqual(['file']);
+});
+
+test.each([0, 2])(
+  'a down consumes its own outputs from exit %i and the declared inputs',
+  async (code) => {
+    const { run, home } = fixture();
+    writeFileSync(join(home, 'file'), 'present');
+    const result = await run([
+      {
+        name: 'tool',
+        state: 'absent',
+        outputs: ['location'],
+        inputs: { EXPECTED: 'file' },
+        check: `test -f file || exit 1; printf file > "$HANDSPIKE_OUTPUTS/location"; exit ${code}`,
+        down: 'test "$location" = "$EXPECTED" && mv "$location" saved',
+      },
+    ]);
+    expect(result).toMatchObject([{ status: 'completed' }]);
+    expect(readdirSync(home)).toEqual(['saved']);
+  },
+);
+
+test('down cannot consume missing values and a symlink is not a text output', async () => {
+  const { run, home } = fixture();
+  const step = {
+    name: 'tool',
+    state: 'absent',
+    outputs: ['location'],
+    check: 'exit 2',
+    down: 'touch started',
+  };
+  expect(await run([step])).toMatchObject([
+    { status: 'failed', detail: expect.stringContaining('location') },
+  ]);
+  expect(
+    await run([{ ...step, check: 'ln -s "$HOME/file" "$HANDSPIKE_OUTPUTS/location"' }]),
+  ).toMatchObject([{ status: 'failed' }]);
+  expect(readdirSync(home)).toEqual([]);
+});
+
+test('drift rechecks in dependency order from stored checks, skips blocked consumers and exposes no values', async () => {
+  const { run, home, kept, executor } = fixture();
+  await run([
+    producer,
+    {
+      ...consumer,
+      check: 'test -f view || exit 1; test "$(printf "%s" "$SOURCE")" = "$(cat view)" || exit 2',
+    },
+  ]);
+  const rows: KeptThing[] = [...kept]
+    .toReversed()
+    .flatMap(([thing, value]) => (value.kind === 'record' ? [{ thing, ...value }] : []));
+  expect(rows.map((row) => row.thing)).toEqual(['scripts.step:copy', 'scripts.step:version']);
+  expect(JSON.stringify(rows)).not.toContain('>> file');
+  const check = async () => recheck(builtInFormulas, executor, rows, { detailLength: 512 });
+  expect((await check()).map((r) => r.outcome)).toEqual(['holds', 'holds']);
+  writeFileSync(join(home, 'file'), 'unique-new-value');
+  const drift = await check();
+  expect(drift.map((r) => r.outcome)).toEqual(['drifted', 'holds']);
+  expect(JSON.stringify(drift)).not.toContain('unique-new-value');
+  await executor.unlink(join(home, 'file'));
+  const missing = await check();
+  expect(missing.map((r) => r.outcome)).toEqual(['unchecked', 'drifted']);
+});
+
+test('remote transport gives Bash the far account environment, private files, cancellation and cleanup', async () => {
+  const { run, home } = fixture();
+  const { channel, server } = memoryChannel();
+  const served = (async () => {
+    try {
+      await serveExecutor({
+        executor: (signal) => localExecutor(programHost(home), signal),
+        input: server.input,
+        send: server.send,
+        version: '1.0.0',
+      });
+    } finally {
+      server.end();
+    }
+  })();
+  const session = await openRemoteExecutor(channel, '1.0.0');
+  try {
+    const result = await run(
+      [
+        { ...producer, check: `test -z "$KEEP" || exit 5; ${producer.check}` },
+        consumer,
+        { name: 'slow', check: 'sleep 3', apply: ':', checkTimeoutSeconds: 1 },
+      ],
+      session.executor,
+    );
+    expect(result).toMatchObject([
+      { status: 'completed' },
+      { status: 'completed' },
+      { status: 'failed', detail: expect.stringMatching(/timed out/u) },
+    ]);
+    expect(readdirSync(home).toSorted()).toEqual(['file', 'view']);
+  } finally {
+    await session.close();
+    await served;
+  }
+}, 5000);
+
+test('an empty text output is supplied as an empty input', async () => {
+  const { run } = fixture();
+  const results = await run([
+    { ...producer, check: ': > "$HANDSPIKE_OUTPUTS/location"' },
+    { ...consumer, check: `[[ "\${SOURCE+set}" = set && -z "$SOURCE" ]] || exit 3` },
+  ]);
+  expect(results.map((result) => result.status)).toEqual(['completed', 'completed']);
+});

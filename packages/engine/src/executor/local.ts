@@ -6,6 +6,7 @@ import {
   cp,
   lstat,
   mkdir,
+  mkdtemp,
   open,
   readdir,
   readlink,
@@ -21,6 +22,7 @@ import { basename, dirname } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
+import { boundedExit } from './bounded.js';
 import { codeOf, orNull, realText, utf8Name } from './disk.js';
 import { commandEnv } from './env.js';
 import type { Executor, FileInfo, ReadOptions } from './executor.js';
@@ -329,6 +331,7 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
   return {
     home: executorPath(home),
     run: checkedRun(run),
+    temporaryDirectory: async () => mkdtemp(childPath(home, '.handspike-')),
     readFile: readFileOnly,
     stat,
     list,
@@ -353,20 +356,30 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
 /** The executor for this machine: file changes through node:fs, programs through Loom's spawn. */
 export function localExecutor(loom: LoomHost, signal: AbortSignal): Executor {
   const executor = createLocalExecutor(loom.home, async (program, args, options) => {
-    let exit;
+    let child;
+    if (options?.timeoutMs !== undefined) {
+      signal.throwIfAborted();
+    }
     try {
-      const env = commandEnv(loom.env, executor.home, options?.env);
+      const env = options?.isolated
+        ? { HOME: executor.home, PATH: loom.env.PATH, ...options.env }
+        : commandEnv(loom.env, executor.home, options?.env);
       const cwd = options?.cwd;
       const input = options?.input;
-      exit = await loom.spawn(program, [...args], {
+      child = loom.spawn(program, [...args], {
         ...(cwd === undefined ? {} : { cwd }),
         env,
+        ...(options?.isolated ? ({ stdout: 'ignore', stderr: 'ignore' } as const) : {}),
         ...(input === undefined ? {} : { input }),
-        signal,
-      }).exited;
+        ...(options?.timeoutMs === undefined ? { signal } : {}),
+      });
     } catch {
       return undefined;
     }
+    const exit =
+      options?.timeoutMs === undefined
+        ? await child.exited
+        : await boundedExit(child, signal, options.timeoutMs);
     if (exit.kind !== 'exited') {
       return undefined;
     }

@@ -22,6 +22,7 @@ import { realTimers, startCheckIns } from '../report/check-in.js';
 import type { CheckInLoop } from '../report/check-in.js';
 import { driftPass } from '../report/drift.js';
 import { sendReport } from '../report/hub-client.js';
+import { scriptChecks } from '../report/scripts.js';
 import { settleRunsAtStart } from '../runs/at-start.js';
 import { startRunQueue } from '../runs/queue.js';
 import type { RunQueue } from '../runs/queue.js';
@@ -198,6 +199,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       });
       const store = openKeptStore({ now, paths, platform, warn });
       kept = store;
+      const scripts = scriptChecks(store);
       // The runs' executor, never cancelled: when the Agent stops, the program call that is working
       // finishes.
       const executor = localExecutor(host, new AbortController().signal);
@@ -245,6 +247,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
               stop,
             ),
           runsHeld: () => runs?.held() ?? 0,
+          scripts: scripts.capture,
         },
         facts: () => withCli(facts, cli),
         intervalSeconds: interval.current(),
@@ -264,6 +267,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         formulas: builtInFormulas,
         kept: store,
         loop: checkIns,
+        scripts,
         signal: running,
       });
       if (completedNow) {

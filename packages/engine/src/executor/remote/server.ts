@@ -62,6 +62,8 @@ function runOptions(options: RunCall['options']): RunOptions | undefined {
     return undefined;
   }
   return {
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.isolated === undefined ? {} : { isolated: options.isolated }),
     cwd: options.cwd,
     input: options.input,
     env: options.env === undefined ? undefined : variables(options.env),
@@ -88,6 +90,9 @@ async function perform(executor: Executor, call: Call): Promise<Value> {
     }
     case 'stat': {
       return executor.stat(call.path, follow(call.options));
+    }
+    case 'temporaryDirectory': {
+      return executor.temporaryDirectory();
     }
     case 'list': {
       return executor.list(call.path);

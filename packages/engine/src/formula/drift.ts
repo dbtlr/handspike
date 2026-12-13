@@ -147,7 +147,8 @@ export type RecheckOptions = {
 
 /**
  * Checks every kept thing again through `executor`, one after another, sharing one memo between
- * probes, and resolves one result for each, in the order given. A marker, a formula or version the
+ * probes. A prerequisite is checked before its consumer, once per pass. Results stay in
+ * the order given. A marker, a formula or version the
  * Agent no longer holds, a recorded form the schema rejects, and a probe that throws are each
  * `unchecked`; a probe that finds an unknown shape is `unrecognized`; a check that fails is
  * `drifted`, with what the probe found. Nothing is backed up or changed: a probe that asks for a
@@ -162,6 +163,7 @@ export async function recheck(
 ): Promise<Rechecked[]> {
   const memos = new Map<string, Promise<unknown>>();
   const ctx: FormulaContext = {
+    outputs: new Map(),
     executor,
     backup: () => Promise.reject(new Error('re-checking backs nothing up')),
     changeWithBackup: () => Promise.reject(new Error('re-checking changes nothing')),
@@ -183,12 +185,33 @@ export async function recheck(
       }
     },
   };
-  const results: Rechecked[] = [];
-  for (const thing of kept) {
-    const [outcome, detail] = await recheckOne(formulas, ctx, thing);
-    results.push({ thing: thing.thing, outcome, detail: cut(detail, options.detailLength) });
+  const pending = new Map(kept.map((row) => [row.thing, row]));
+  const results = new Map<string, Rechecked>();
+  async function visit(row: KeptThing): Promise<void> {
+    if (results.has(row.thing)) {
+      return;
+    }
+    pending.delete(row.thing);
+    const [outcome, detail] = await recheckOne(formulas, ctx, row, async (id) => {
+      const dependency = pending.get(id);
+      if (dependency) {
+        await visit(dependency);
+      }
+      // Missing, cyclic, failed and drifted checks cannot supply a fresh result.
+      if (results.get(id)?.outcome !== 'holds') {
+        throw new Error(`no settled check for ${id}`);
+      }
+    });
+    results.set(row.thing, {
+      thing: row.thing,
+      outcome,
+      detail: cut(detail, options.detailLength),
+    });
   }
-  return results;
+  for (const row of kept) {
+    await visit(row);
+  }
+  return kept.map((row) => results.get(row.thing)!);
 }
 
 type Outcome = Rechecked['outcome'];
@@ -198,6 +221,7 @@ async function recheckOne(
   formulas: ReadonlyMap<string, Formula>,
   ctx: FormulaContext,
   thing: KeptThing,
+  requireCheck: (id: string) => Promise<void>,
 ): Promise<[Outcome, string]> {
   const unchecked = (why: string): [Outcome, string] => ['unchecked', redactText(why)];
   if (thing.recorded === null) {
@@ -227,6 +251,9 @@ async function recheckOne(
     const parsed = drift.recorded.safeParse(thing.recorded);
     if (!parsed.success) {
       return unchecked(`its recorded form does not fit ${formula.name}'s schema`);
+    }
+    for (const id of drift.requires?.(parsed.data) ?? []) {
+      await requireCheck(id);
     }
     const probed = await drift.probe(ctx, parsed.data);
     if (!probed.known) {

@@ -60,7 +60,12 @@ export type Planner = {
    * declaration is then compared as written. Every caller passes it, so none skips the form by
    * leaving it out.
    */
-  plan(composed: Composed, observations: Observations, home: string | undefined): Promise<Change[]>;
+  plan(
+    composed: Composed,
+    observations: Observations,
+    home: string | undefined,
+    finishingRun?: string,
+  ): Promise<Change[]>;
 };
 
 /**

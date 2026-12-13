@@ -1,7 +1,13 @@
 import type { CaptureSource } from '../types.js';
 import { files } from './files.js';
 
-/** Every capture source, in the order capture runs and reports them. */
+/** Sources read on each capture, in order. The Agent observes scripts when it checks them. */
 export const captureSources: readonly CaptureSource[] = [files];
 
 export const captureSourceIds = captureSources.map((p) => p.id) as [string, ...string[]];
+
+// Earlier Agents have no script observations. Once the Agent reports one, the Hub
+// must account for it, including a failure, just as for every other source.
+export function currentCaptureSourceIds(state: Readonly<Record<string, unknown>>) {
+  return Object.hasOwn(state, 'scripts') ? [...captureSourceIds, 'scripts'] : captureSourceIds;
+}

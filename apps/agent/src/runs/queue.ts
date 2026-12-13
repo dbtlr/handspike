@@ -15,6 +15,7 @@ import { runOperations } from '@handspike/engine/formula/run.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
 
 import type { CheckInLoop } from '../report/check-in.js';
+import type { scriptChecks } from '../report/scripts.js';
 import type { KeptStore } from '../state/kept.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 
@@ -71,6 +72,7 @@ export type RunQueueOptions = {
   readonly executor: Executor;
   /** Where what each operation leaves for its thing's desired state is kept (ADR-0032). */
   readonly kept: KeptWriter;
+  readonly scripts?: ReturnType<typeof scriptChecks> | undefined;
   /** Carries out each run's operations; `runOperations` when absent. Tests give their own. */
   readonly runner?: Runner;
   /** The backup folder of a run that starts now. */
@@ -264,6 +266,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
           // A store that cannot be written ends the Agent, dropped run or not.
           try {
             options.kept.apply(operation, kept, now());
+            options.scripts?.ended(run.run, run.operations[index]!, kept);
           } catch (error) {
             endAgent(`The Agent could not keep the desired state of run ${run.run}`, error);
             throw error;

@@ -87,6 +87,7 @@ export async function runOperations(
   const backup = createBackup(ctx.executor, ctx.backupDir);
   const memos = new Map<string, Promise<unknown>>();
   const formulaCtx: FormulaContext = {
+    outputs: new Map(),
     executor: ctx.executor,
     ...backup,
     memo: async <T>(key: string, read: () => Promise<T>): Promise<T> => {

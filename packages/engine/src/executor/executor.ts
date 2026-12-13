@@ -48,6 +48,8 @@ import { declaredPath, executorPath } from './path.js';
 export type Executor = {
   /** The home folder of the account the executor acts as, as `executorPath` gives it. */
   home: string;
+  /** A fresh private folder under home. The caller removes it when finished. */
+  temporaryDirectory(): Promise<string>;
   /**
    * Runs one program with its arguments, which reach it exactly as given, and no shell interprets
    * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
@@ -58,6 +60,9 @@ export type Executor = {
    * see, the one `options.env` sets or else the account's, without those that do not start with
    * `/`: such an entry is looked up in the working folder, which can be a workspace nobody has
    * trusted. A home that holds a colon is left off, since `PATH` would read it as two entries.
+   * An isolated run instead receives the account's PATH as given, HOME and the explicit
+   * environment. It discards both output streams. If a timeout is set, expiry stops the
+   * program and rejects the call, as does cancellation of that bounded call.
    * A variable named `__proto__` never reaches the program: Node.js's process spawning drops it.
    *
    * Resolves `undefined` only when the program is not installed or cannot start. Cancelling the
@@ -182,6 +187,10 @@ export function destinationChanged(path: string, detail = ''): Error {
 }
 
 export type RunOptions = {
+  /** Limit the environment to HOME, the account's PATH and explicit inputs. Discard program output. */
+  isolated?: boolean | undefined;
+  /** Reject a call that passes this deadline, stopping its program first. */
+  timeoutMs?: number | undefined;
   /**
    * The working folder. Absent runs wherever the executor starts programs, so a program whose
    * result depends on its folder, such as a tool that reads a project file, is always given one.

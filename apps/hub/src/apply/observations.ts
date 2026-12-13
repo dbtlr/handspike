@@ -1,6 +1,9 @@
 import type { JsonValue } from '@handspike/api/json.js';
 import { captureSourceIdPattern } from '@handspike/api/report.js';
-import { captureSourceIds } from '@handspike/engine/capture/sources/index.js';
+import {
+  captureSourceIds,
+  currentCaptureSourceIds,
+} from '@handspike/engine/capture/sources/index.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import type { Observations } from '@handspike/engine/plan/types.js';
 
@@ -94,7 +97,7 @@ export type SourceOutcome = {
  */
 export function sourceOutcomes(
   state: Readonly<Record<string, JsonValue>>,
-  expected: readonly string[] = captureSourceIds,
+  expected: readonly string[] = currentCaptureSourceIds(state),
 ): SourceOutcome[] {
   return expected.map((provider) => {
     const value = Object.hasOwn(state, provider) ? state[provider] : undefined;

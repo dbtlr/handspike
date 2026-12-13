@@ -116,6 +116,8 @@ function wireRunOptions(options: RunOptions | undefined) {
     return undefined;
   }
   return {
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.isolated === undefined ? {} : { isolated: options.isolated }),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     ...(options.input === undefined ? {} : { input: options.input }),
     // Own names only, `__proto__` included, in order.
@@ -267,6 +269,8 @@ export async function openRemoteExecutor(
 
   const executor: Executor = {
     home: hello.home,
+    temporaryDirectory: async () =>
+      request({ method: 'temporaryDirectory' }, valueSchemas.temporaryDirectory),
     run: async (program, args, options) => {
       const result = await request(
         { method: 'run', program, args: [...args], options: wireRunOptions(options) },

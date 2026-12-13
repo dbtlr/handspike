@@ -37,6 +37,7 @@ import {
 import type { CheckInLoop, Timers } from '../report/check-in.js';
 import { driftPass } from '../report/drift.js';
 import { sendReport } from '../report/hub-client.js';
+import { scriptChecks } from '../report/scripts.js';
 import { holdCaptureScope } from '../state/capture-scope.js';
 import { prepareStateFolder } from '../state/folder.js';
 import { openKeptStore } from '../state/kept.js';
@@ -328,6 +329,7 @@ export async function startRoundTrip(
             ? openKeptStore({ now: now(), paths, platform, warn: () => {} })
             : undefined;
         const store = kept;
+        const scripts = store && scriptChecks(store);
         // Set once the queue exists: the loop asks it how many runs it holds.
         const started: { queue?: RunQueue } = {};
         const loop = startCheckIns({
@@ -349,7 +351,7 @@ export async function startRoundTrip(
               : async (signal) => captureNode({ host, name: node, scope: scope.current(), signal }),
           clock: () => new Date(),
           completedAttempts: () => [],
-          ...(store === undefined
+          ...(store === undefined || scripts === undefined
             ? {}
             : {
                 drift: {
@@ -367,6 +369,7 @@ export async function startRoundTrip(
                       stop,
                     ),
                   runsHeld: () => started.queue?.held() ?? 0,
+                  scripts: scripts.capture,
                 },
               }),
           facts: ((instance) => () => ({
@@ -407,6 +410,7 @@ export async function startRoundTrip(
           // Without `drift`, the round trips prove the protocol and keep nothing.
           kept: store ?? { apply: () => {} },
           loop,
+          scripts,
           signal: controller.signal,
         });
         started.queue = queue;

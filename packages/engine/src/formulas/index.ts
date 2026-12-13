@@ -1,11 +1,12 @@
 import type { Formula } from '../formula/formula.js';
 import { filesFile, filesLink } from './files.js';
 import { handspikeBinary } from './handspike.js';
+import { scriptStep } from './scripts.js';
 import { settingsKey } from './settings.js';
 
 /** The formulas handspike itself supplies, by name (ADR-0032). */
 export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
-  [filesFile, filesLink, handspikeBinary, settingsKey].map((f): [string, Formula] => [
+  [filesFile, filesLink, handspikeBinary, settingsKey, scriptStep].map((f): [string, Formula] => [
     f.name,
     f as Formula,
   ]),

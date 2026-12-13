@@ -7,6 +7,7 @@ import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import type { LocalLog } from '../state/log.js';
 import { logChanges } from './capture.js';
 import type { ReportOutcome } from './hub-client.js';
+import type { scriptChecks } from './scripts.js';
 
 // The Agent's check-in loop (ADR-0043). It checks in as soon as it starts and then every interval,
 // each wait varied by up to a tenth either way. A check-in captures the Node, logs each capture source
@@ -87,6 +88,8 @@ export type DriftCheck = {
   readonly pass: (signal: AbortSignal) => Promise<DriftSnapshot>;
   /** How many runs the Agent holds. A check-in re-checks only when it holds none. */
   readonly runsHeld: () => number;
+  /** A script observation comes from the same checks as the run or drift pass. */
+  readonly scripts?: ReturnType<typeof scriptChecks>['capture'];
   /** How long a pass runs before the Agent abandons it; `defaultDriftBoundMs` when absent. */
   readonly boundMs?: number;
 };
@@ -394,6 +397,13 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       );
       return;
     }
+    record(outcomes);
+    if (options.drift && options.drift.runsHeld() > 0) {
+      observeScripts('run');
+    }
+  }
+
+  function record(outcomes: readonly CaptureOutcome[]) {
     try {
       logChanges({ log, occurredAt: now(), outcomes });
     } catch (error) {
@@ -406,12 +416,39 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     }
   }
 
+  function observeScripts(phase: 'run' | 'rechecked' | 'incomplete') {
+    const scripts = options.drift?.scripts;
+    if (!scripts) {
+      return;
+    }
+    let outcome: CaptureOutcome;
+    try {
+      outcome = scripts(phase);
+      // A Node with no script history keeps its files-only log. Once it has
+      // reported checks, an empty reading must clear the previous observation.
+      if (outcome.status === 'absent' && !log.latestObserved().has(outcome.provider)) {
+        return;
+      }
+    } catch {
+      outcome = {
+        provider: 'scripts',
+        status: 'failed',
+        summary: 'The Agent could not read its script checks.',
+      };
+    }
+    record([outcome]);
+  }
+
   // Captures, re-checks for drift, then reports, unless a retry after no answer is waiting, which
   // reports instead, without drift.
   async function checkIn(): Promise<void> {
     await captureIntoLog();
     try {
+      const checking = options.drift?.runsHeld() === 0;
       drift = await recheck();
+      if (checking && options.drift?.runsHeld() === 0) {
+        observeScripts(drift ? 'rechecked' : 'incomplete');
+      }
       if (cancelRetry === undefined) {
         wantReport = false;
         await reportUntilHeld();

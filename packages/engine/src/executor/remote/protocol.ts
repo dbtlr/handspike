@@ -53,6 +53,8 @@ export const callSchema = z.discriminatedUnion('method', [
     args: z.array(z.string()),
     options: z
       .strictObject({
+        timeoutMs: z.number().positive().optional(),
+        isolated: z.boolean().optional(),
         cwd: z.string().optional(),
         input: z.string().optional(),
         /**
@@ -71,6 +73,7 @@ export const callSchema = z.discriminatedUnion('method', [
     options: z.strictObject({ maxBytes: z.number().int().nonnegative().optional() }).optional(),
   }),
   z.strictObject({ id, method: z.literal('stat'), path: z.string(), options: followSchema }),
+  z.strictObject({ id, method: z.literal('temporaryDirectory') }),
   z.strictObject({ id, method: z.literal('list'), path: z.string() }),
   z.strictObject({
     id,
@@ -131,6 +134,7 @@ export const valueSchemas = {
   // at most about 190 MiB.
   readFile: z.object({ base64: z.base64() }).nullable(),
   stat: fileInfoSchema.nullable(),
+  temporaryDirectory: z.string(),
   list: z.array(z.string()).nullable(),
   physicalPath: z.string(),
   guardedChange: z.null(),
