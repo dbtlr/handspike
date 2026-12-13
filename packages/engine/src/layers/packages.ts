@@ -30,18 +30,25 @@ const item = z
 // A replacement keeps only the account and timeout options, so it stays one self-contained step.
 // The script schema still validates every value it supplies.
 function setupStep(name: string) {
+  const { check, apply, elevation, checkAs, checkTimeoutSeconds, changeTimeoutSeconds } =
+    scriptInputs.shape;
   return z
     .strictObject({
-      check: z.unknown(),
-      apply: z.unknown(),
-      elevation: z.unknown().optional(),
-      checkAs: z.unknown().optional(),
-      checkTimeoutSeconds: z.unknown().optional(),
-      changeTimeoutSeconds: z.unknown().optional(),
+      check,
+      apply: apply.unwrap(),
+      elevation,
+      checkAs,
+      checkTimeoutSeconds: checkTimeoutSeconds.default(scriptDefaults.checkTimeoutSeconds),
+      changeTimeoutSeconds: changeTimeoutSeconds.default(scriptDefaults.changeTimeoutSeconds),
     })
-    .pipe(
-      z.preprocess((value) => ({ ...scriptDefaults, ...(value as object), name }), scriptInputs),
-    );
+    .transform((value): z.input<typeof scriptInputs> => ({
+      ...value,
+      name,
+      state: 'present',
+      inputs: {},
+      outputs: [],
+    }))
+    .pipe(scriptInputs);
 }
 
 export const packageDocument = z

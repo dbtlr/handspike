@@ -234,13 +234,11 @@ LIST`,
     expect(machine.calls()).toEqual([
       '/usr/bin/uname -s',
       '/usr/bin/xcode-select -p',
-      `/usr/bin/sudo -k -A /usr/bin/touch -- ${placeholder}`,
       '/usr/sbin/softwareupdate --list',
       '/usr/bin/sudo -k -A /usr/sbin/softwareupdate --install Command Line Tools for Xcode-16.2',
       '/usr/sbin/softwareupdate --install Command Line Tools for Xcode-16.2',
       '/usr/bin/sudo -k -A /usr/bin/xcode-select --switch /Library/Developer/CommandLineTools',
       '/usr/bin/xcode-select --switch /Library/Developer/CommandLineTools',
-      `/usr/bin/sudo -k -A /bin/rm -f -- ${placeholder}`,
     ]);
     expect(existsSync(join(machine.root, placeholder))).toBe(false);
   });
@@ -364,4 +362,23 @@ describe('the default Homebrew step', () => {
     );
     expect(apply).toContain('1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e454c6530b');
   });
+});
+
+test('after a fresh install a positive inspection keeps the checks that setup established', () => {
+  const config = packages(hello);
+  const fresh = setupSteps(config, { homebrew: no, git: no, 'xcode-tools': no });
+  const retained = new Set(fresh.map((step) => step.name));
+  expect(setupSteps(config, { homebrew: yes, git: yes, 'xcode-tools': yes }, retained)).toEqual(
+    fresh,
+  );
+});
+
+test('a request already in progress keeps its developer tools marker', () => {
+  const machine = node();
+  machine.program('/usr/bin/xcode-select', noDeveloperDirectory);
+  const marker = '/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress';
+  machine.file(marker, 'existing');
+  const { apply } = defaultSetup({ root: machine.root }).xcode;
+  expect(machine.run(apply ?? '').code).not.toBe(0);
+  expect(readFileSync(join(machine.root, marker), 'utf8')).toBe('existing');
 });

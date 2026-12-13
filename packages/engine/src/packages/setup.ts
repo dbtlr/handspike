@@ -15,6 +15,7 @@ const toolsPath = 'PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C';
 // and 3 for anything an installer must not touch. Only ENOENT is absence.
 function prelude(root: string, step: string) {
   return `
+export LC_ALL=C
 if [[ $(${root}/usr/bin/uname -s) != Darwin ]]; then
   echo "The ${step} setup step supports macOS only." >&2
   exit 3
@@ -64,8 +65,8 @@ case $? in
   *) exit 3;;
 esac
 placeholder=${root}/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-${root}/usr/bin/sudo -k -A /usr/bin/touch -- "$placeholder" || exit 3
-trap '${root}/usr/bin/sudo -k -A /bin/rm -f -- "$placeholder"' EXIT
+missing "$placeholder" && (set -C; : > "$placeholder") || exit 3
+trap '/bin/rm -- "$placeholder"' EXIT
 list=$(${root}/usr/sbin/softwareupdate --list 2>&1) || {
   echo "Software Update could not list available updates." >&2
   exit 3
@@ -176,13 +177,14 @@ export function defaultSetup(
 
 /**
  * The setup steps that must run before the Node's package operations, in order.
- * A default step runs only where the paired inventory does not show the tool
- * working, and waits on the facts that chose it. A fleet replacement always runs,
- * so it can keep a present tool up to date.
+ * Keep monitoring a step after setup succeeds. Otherwise the next positive
+ * inspection would schedule a retirement. A fleet replacement can update a tool
+ * already present when Handspike first takes over.
  */
 export function setupSteps(
   config: ReturnType<typeof composePackages>,
   facts: Inventory['facts'],
+  monitored: ReadonlySet<string> = new Set(),
 ): Script[] {
   if (!config.items.some((item) => item.state === 'present')) {
     return [];
@@ -192,12 +194,15 @@ export function setupSteps(
   const steps: Script[] = [];
   if (config.setup.xcode) {
     steps.push(config.setup.xcode);
-  } else if (!working('homebrew') && !(working('git') && working('xcode-tools'))) {
+  } else if (
+    monitored.has(defaults.xcode.name) ||
+    (!working('homebrew') && !(working('git') && working('xcode-tools')))
+  ) {
     steps.push({ ...defaults.xcode, needsFacts: ['git', 'homebrew', 'xcode-tools'] });
   }
   if (config.setup.homebrew) {
     steps.push(config.setup.homebrew);
-  } else if (!working('homebrew')) {
+  } else if (monitored.has(defaults.homebrew.name) || !working('homebrew')) {
     steps.push({ ...defaults.homebrew, needsFacts: ['homebrew'] });
   }
   return steps;
