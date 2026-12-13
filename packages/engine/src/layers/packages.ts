@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 import { packageItem, packageKey } from '../packages/schema.js';
 import type { PackageItem } from '../packages/schema.js';
+import { scriptDefaults, scriptInputs } from './scripts.js';
+import type { Script } from './scripts.js';
 import { selectValue, scopedField } from './values.js';
 import type { Origin, Scoped } from './values.js';
 
@@ -25,10 +27,33 @@ const item = z
   }))
   .pipe(packageItem);
 
+// A replacement keeps only the account and timeout options, so it stays one self-contained step.
+// The script schema still validates every value it supplies.
+function setupStep(name: string) {
+  return z
+    .strictObject({
+      check: z.unknown(),
+      apply: z.unknown(),
+      elevation: z.unknown().optional(),
+      checkAs: z.unknown().optional(),
+      checkTimeoutSeconds: z.unknown().optional(),
+      changeTimeoutSeconds: z.unknown().optional(),
+    })
+    .pipe(
+      z.preprocess((value) => ({ ...scriptDefaults, ...(value as object), name }), scriptInputs),
+    );
+}
+
 export const packageDocument = z
   .strictObject({
     items: z.array(item).default([]),
     inventory: z.boolean().optional(),
+    setup: z
+      .strictObject({
+        xcode: setupStep('packages.xcode').optional(),
+        homebrew: setupStep('packages.homebrew').optional(),
+      })
+      .optional(),
   })
   .refine(
     (doc) => new Set(doc.items.map(packageKey)).size === doc.items.length,
@@ -48,7 +73,15 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
     }
   }
   const reports = scopedField(parts, (doc) => doc.inventory);
+  const setup: Partial<Record<'xcode' | 'homebrew', Script>> = {};
+  for (const key of ['xcode', 'homebrew'] as const) {
+    const choices = scopedField(parts, (doc) => doc.setup?.[key]);
+    if (choices.length) {
+      setup[key] = selectValue(choices, ['packages', 'setup', key], origins);
+    }
+  }
   return {
+    setup,
     inventory: reports.length === 0 || selectValue(reports, ['packages', 'inventory'], origins),
     items: [...declarations].map(([key, choices]) =>
       selectValue(choices, ['packages', key], origins),
