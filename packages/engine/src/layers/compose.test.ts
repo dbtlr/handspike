@@ -561,3 +561,25 @@ test('a Node adding an entry after an unopposed tag removal starts fresh', async
     profiles: [{ name: 'work', enabled: true }],
   });
 });
+
+test('a Node settles peer package policies by replacing the declaration, leaving other kinds alone', async () => {
+  const checkout = repo({
+    'layers/base/packages.yaml':
+      'inventory: false\nitems: [{manager: brew, name: tool, options: {kind: cask, greedy: true}}]',
+    'layers/tag-dev/packages.yaml': 'items: [{manager: brew, name: tool, version: latest}]',
+    'layers/tag-server/packages.yaml': 'items: [{manager: brew, name: tool, state: absent}]',
+  });
+  const mac = { ...host, os: 'darwin' as const, tags: ['dev', 'server'] };
+  await expect(compose(checkout, mac)).rejects.toThrow(/conflicting declarations/);
+  mkdirSync(join(checkout, 'layers/host-box'));
+  writeFileSync(
+    join(checkout, 'layers/host-box/packages.yaml'),
+    'items: [{manager: brew, name: tool}]',
+  );
+  const { packages } = await compose(checkout, mac);
+  expect(packages?.inventory).toBe(false);
+  expect(packages?.items).toEqual([
+    { manager: 'brew', name: 'tool', kind: 'cask', greedy: true, state: 'present' },
+    { manager: 'brew', name: 'tool', kind: 'formula', greedy: false, state: 'present' },
+  ]);
+});
