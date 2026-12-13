@@ -48,6 +48,12 @@ when the displayed paths look alike ([ADR-0039](decisions/0039-a-native-tool-get
   absence discards earlier content and mode. A subsequent file starts fresh. While the
   destination remains a file, content and mode are inherited independently.
 
+After composing all scopes, Handspike rejects any file, link or removal beneath a declared
+link. For example, if `~/config` links to `~/active-profile`, declare `~/active-profile/obsolete`
+directly. A change at `~/config/obsolete` could otherwise reach the old target before the
+link changes. Destinations still need to be home-relative, even when a link points outside
+the home folder.
+
 ## Plan, apply and drift
 
 The Hub plans from the Node's capture. It shows conversions in either direction between

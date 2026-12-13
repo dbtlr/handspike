@@ -125,3 +125,31 @@ test('a declared file must stay readable by its owner for verification and drift
   await expect(withMode('0400')).resolves.toBeDefined();
   await expect(withMode('0777')).resolves.toBeDefined();
 });
+
+test.each([
+  ['a copied file', 'layers/base/files/config/item', 'text'],
+  ['a rendered file', 'layers/host-box/files/config/item.json.yaml', 'name: example'],
+  ['a removal', 'layers/host-box/files.yaml', '"~/config/item": {state: absent}'],
+  ['a link', 'layers/host-box/files.yaml', '"~/config/item": {link: "/opt/tool"}'],
+])(
+  'rejects %s beneath a declared link before a run can touch the old target',
+  async (_, source, value) => {
+    const dir = repo({
+      'layers/base/files.yaml': '"~/config": {link: "~/active-profile"}',
+      [source]: value,
+    });
+    await expect(compose(dir, host)).rejects.toThrow(
+      /~\/config\/item.*~\/config.*~\/active-profile\/item/,
+    );
+  },
+);
+
+test('checks link ancestors on path boundaries after all scopes have composed', async () => {
+  const dir = repo({
+    'layers/base/files.yaml': '"~/config": {link: "~/base"}',
+    'layers/host-box/files.yaml': '"~/config": {link: "~/current"}',
+    'layers/base/files/config-old/item': 'allowed',
+    'layers/base/files/current/item': 'direct',
+  });
+  await expect(compose(dir, host)).resolves.toBeDefined();
+});

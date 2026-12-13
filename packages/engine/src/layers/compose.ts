@@ -190,12 +190,30 @@ function declarations(value: unknown) {
   return entries;
 }
 
+/** A child observed through the old link cannot safely be applied through the new one. */
+function checkLinkAncestors(path: string, entries: ReadonlyMap<string, Entry>) {
+  for (let end = path.indexOf('/', 2); end !== -1; end = path.indexOf('/', end + 1)) {
+    const parent = path.slice(0, end);
+    const entry = entries.get(parent);
+    if (entry && 'link' in entry) {
+      const target = childPath(entry.link, path.slice(end + 1));
+      const remedy = target.startsWith('~/')
+        ? `declare ${target} directly`
+        : `the target is ${target}, so remove the nested declaration or use a home-relative destination`;
+      throw new InvalidFleetFileError('layers/*/files.yaml', [
+        `${path} is under the declared link ${parent}; ${remedy}`,
+      ]);
+    }
+  }
+}
+
 /** Loads and merges every layer a host composes. Layers that do not exist are skipped. */
 export async function compose(repo: string, host: Host): Promise<Composed> {
   const data: Json = {};
   const files = new Map<string, LayerFile>();
   const layers = [];
   const effective = new Map<string, Entry>();
+  const destinations = new Set<string>();
   for (const name of layerNames(host)) {
     const dir = join(repo, 'layers', name);
     const present = isDir(dir);
@@ -237,6 +255,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     // A new source keeps inherited permissions but supersedes a link or absence.
     for (const key of supplied) {
       const path = childPath('~', key.slice('files/'.length));
+      destinations.add(path);
       const prior = effective.get(path);
       if (prior && !('mode' in prior)) {
         effective.delete(path);
@@ -257,8 +276,12 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
           `${path} has a mode but no file content`,
         ]);
       }
+      destinations.add(path);
       effective.set(path, entry);
     }
+  }
+  for (const path of destinations) {
+    checkLinkAncestors(path, effective);
   }
   return { repo, host, layers, data, files, entries: effective };
 }
