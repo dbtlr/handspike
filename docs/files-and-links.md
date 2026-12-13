@@ -32,8 +32,10 @@ checks the target stored in the link, without following it.
   without the final `.yaml`. Other files supply UTF-8 text as written. A copy and rendered
   data cannot supply the same file. Both rules apply only since the last link or absence
   at this destination.
-- **Mode.** A quoted four-digit octal string from `"0000"` through `"0777"` sets the permission
-  bits. The file needs a content source in this scope or an inherited one. With no explicit
+- **Mode.** A quoted four-digit octal string from `"0400"` through `"0777"` sets the permission
+  bits. Handspike rejects a mode without owner-read permission before applying it and
+  explains that the Agent needs to read the file to verify its contents and check for drift.
+  The file needs a content source in this scope or an inherited one. With no explicit
   mode, existing rules apply. Executable sources request 0755, other sources clear an
   executable file to 0644 and otherwise preserve existing permissions or use 0644 for a new file.
 - **Link or absence.** A scope that declares either cannot also supply content for that
