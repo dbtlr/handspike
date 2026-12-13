@@ -14,6 +14,7 @@ import type {
 import { isRepo, loadFleet } from '@handspike/engine/fleet/repo.js';
 import type { GrantName } from '@handspike/engine/fleet/schema.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
+import { composeGrants } from '@handspike/engine/layers/compose.js';
 
 import { applyPlan } from '../apply/apply.js';
 import type { ApplyContext } from '../apply/apply.js';
@@ -93,13 +94,14 @@ const notFound = () => Response.json({ code: 'not_found' }, { status: 404 });
 const malformed = (detail: string) => Response.json({ code: 'malformed', detail }, { status: 400 });
 
 /**
- * The grants each Node declares in the checkout as it stands now, or `undefined` when the Hub has
+ * The effective grants of this Node in the checkout as it stands now, or `undefined` when the Hub has
  * no checkout or cannot read it, which it warns of. A Node the checkout does not declare holds none.
  */
 async function readGrants(
+  node: NodeIdentity,
   checkout: string | undefined,
   warn: (message: string) => void,
-): Promise<((node: NodeIdentity) => readonly GrantName[]) | undefined> {
+): Promise<readonly GrantName[] | undefined> {
   if (checkout === undefined) {
     return undefined;
   }
@@ -108,7 +110,8 @@ async function readGrants(
       throw new Error('it holds no fleet/hosts folder.');
     }
     const fleet = await loadFleet(checkout);
-    return (node) => fleet.hosts.find((host) => host.name === node)?.grants ?? [];
+    const host = fleet.hosts.find((candidate) => candidate.name === node);
+    return host ? await composeGrants(checkout, host) : [];
   } catch (error) {
     warn(
       `The Hub cannot read its Fleet configuration at ${checkout}, so it answers the CLI's plan and apply that it has none: ${error instanceof Error ? error.message : String(error)}`,
@@ -120,10 +123,9 @@ async function readGrants(
 /**
  * The CLI's requests over the Hub's database and its checkout of the Fleet configuration. Plan and
  * apply answer 503 `no_fleet_configuration` when the Hub has no checkout or cannot read it, which
- * it warns of, before
- * any grant check; apply then answers 403 `not_granted` to a Node whose file in the checkout does
- * not declare the `apply` grant, and 400 `malformed` to a body it cannot take. Apply plans again,
- * and pushes nothing when the request names a digest the new plan does not have, or when the
+ * it warns of before any grant check. Apply then answers 403 `not_granted` to a Node without
+ * the `apply` grant, and 400 `malformed` to a body it cannot take. Apply plans again and
+ * pushes nothing when the request names a digest the new plan does not have, or when the
  * Node's state moves before the push; either answers the plan as it is now. The push is the
  * Hub's: it is never given a signal of the request, so a caller that goes away does not stop it.
  * The run read answers 404 for a run of another Node, and for one the Hub does not hold. `stop`
@@ -162,11 +164,11 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     if (stopped) {
       return stopping();
     }
-    const grants = await readGrants(checkout, settings.warn);
+    const grants = await readGrants(node, checkout, settings.warn);
     if (checkout === undefined || grants === undefined) {
       return noFleetConfiguration();
     }
-    if (!grants(node).includes('apply')) {
+    if (!grants.includes('apply')) {
       return notGranted('apply');
     }
     const body = readBody(text === '' ? '{}' : text, applyRequestSchema, 'The request', 'the Hub');
@@ -277,7 +279,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     },
 
     plan: async (node, text) => {
-      const grants = await readGrants(checkout, settings.warn);
+      const grants = await readGrants(node, checkout, settings.warn);
       if (checkout === undefined || grants === undefined) {
         return noFleetConfiguration();
       }

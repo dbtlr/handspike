@@ -217,6 +217,7 @@ test('apply without the apply grant is refused, and nothing is pushed or recorde
   const { code, mock } = await cli(['apply', '--yes']);
   expect(code).toBe(EX_NOPERM);
   expect(mock.stderr.text).toContain('does not hold the apply grant');
+  expect(mock.stderr.text).toContain('grants.yaml');
   expect(pushes).toEqual([]);
   expect(runStore(database).list(nodeA)).toEqual([]);
 });

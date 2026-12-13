@@ -128,3 +128,37 @@ test('a parent redirected during the open cannot substitute different source byt
   onTestFinished(() => spy.mockRestore());
   await expect(renderFiles(composed)).rejects.toThrow('layers/base/files/item');
 });
+
+test.each(['json', 'toml'])(
+  'substitutes composed values once in %s with typed whole references and literal names',
+  async (format) => {
+    const repo = makeScratchDirectory('render-values');
+    const node = hostSchema.parse({ name: 'node-a', os: 'debian' });
+    mkdirSync(join(repo, 'layers/base/files'), { recursive: true });
+    mkdirSync(join(repo, 'layers/host-node-a/files'), { recursive: true });
+    writeFileSync(
+      join(repo, 'layers/base/variables.yaml'),
+      `editor: {enabled: true, count: 5, data: "\${other}"}`,
+    );
+    writeFileSync(
+      join(repo, 'layers/base/files', `tool.${format}.yaml`),
+      [
+        `enabled: "\${editor.enabled}"`,
+        `count: "\${editor.count}"`,
+        `label: "enabled=\${editor.enabled} count=\${editor.count} $ \${editor.data} $\${HOME}"`,
+        `"\${key}": "\${missing}"`,
+        `profiles: [{name: "\${literal}", value: "\${editor.count}"}]`,
+      ].join('\n'),
+    );
+    writeFileSync(join(repo, 'layers/host-node-a/files', `tool.${format}.yaml`), `"\${key}": true`);
+    const [file] = await renderFiles(await compose(repo, node));
+    const content = file?.content ?? '';
+    expect(format === 'json' ? JSON.parse(content) : parseToml(content)).toEqual({
+      enabled: true,
+      count: 5,
+      label: `enabled=true count=5 $ \${other} \${HOME}`,
+      [`\${key}`]: true,
+      profiles: [{ name: `\${literal}`, value: 5 }],
+    });
+  },
+);

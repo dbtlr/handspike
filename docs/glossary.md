@@ -264,7 +264,7 @@ One part of a procedure's stage, carried out as an operation, which can produce 
 _Avoid_: Task, job
 
 **Down**:
-What undoes a step when its procedure rolls back.
+What undoes a step when an apply calls for its absence or a procedure rolls back.
 _Avoid_: Rollback script, undo
 
 **Pattern**:

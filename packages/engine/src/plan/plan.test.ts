@@ -28,7 +28,6 @@ import { planRun } from './run.js';
 const host: Host = {
   name: 'mac',
   os: 'darwin',
-  roles: [],
   access: 'admin',
   lifecycle: 'long-lived',
   tags: [],
@@ -414,4 +413,48 @@ test('a link retargeted between capture and apply survives until a fresh plan', 
   expect(readlinkSync(join(dir, 'entry'))).toBe('/opt/target');
   expect(readlinkSync(join(dir, 'backups/home/entry'))).toBe('/manual');
   expect(await applyFrom('/opt/target')).toEqual([]);
+});
+
+test('files: templates inherit independently of sources and modes, links and absence reset them', async () => {
+  const dir = repo({
+    'layers/base/variables.yaml': 'enabled: false\nmode: "0600"\ntarget: "~/data/./current"',
+    'layers/base/files/script': `echo "\${HOME}"`,
+    'layers/base/files/version': `\${missing}`,
+    'layers/base/files/reset': `\${enabled}`,
+    'layers/base/files/plain': `\${missing}`,
+    'layers/base/files.yaml': [
+      `"~/version": {template: true, mode: "\${mode}"}`,
+      '"~/plain": {template: true}',
+      '"~/reset": {template: true}',
+      `"~/ref": {link: "\${target}"}`,
+    ].join('\n'),
+    'layers/os-darwin/files.yaml': '"~/reset": {state: absent}',
+    'layers/host-mac/files.yaml': '"~/plain": {template: false}\n"~/script": {mode: "0640"}',
+    'layers/host-mac/files/version': `\${enabled} $\${HOME}`,
+    'layers/host-mac/files/reset': `\${HOME}`,
+  });
+  const composed = await compose(dir, host);
+  const changes = await plan(composed, new Map(), ['files'], nodeHome);
+  expect(changes.map((change) => change.op?.inputs)).toMatchObject([
+    { path: '~/plain', content: `\${missing}` },
+    { path: '~/ref', target: '~/data/current' },
+    { path: '~/reset', content: `\${HOME}` },
+    { path: '~/script', content: `echo "\${HOME}"`, mode: 0o640 },
+    { path: '~/version', content: `false \${HOME}`, mode: 0o600 },
+  ]);
+  expect(composed.origins).toContainEqual({ path: ['~/version', 'template'], scopes: ['base'] });
+  expect(composed.origins).toContainEqual({ path: ['~/version', 'content'], scopes: ['host-mac'] });
+});
+
+test('files: a missing variable in a template stops planning and identifies the source', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/files/item': `\${missing}`,
+      'layers/base/files.yaml': '"~/item": {template: true}',
+    }),
+    host,
+  );
+  await expect(plan(composed, new Map(), ['files'], nodeHome)).rejects.toThrow(
+    /base.*item.*missing/,
+  );
 });

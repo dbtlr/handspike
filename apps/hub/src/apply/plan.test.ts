@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { runStore } from '../database/runs.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
 import { holdBack, isAttended, nothingLeftToDo, planNode, planView } from './plan.js';
 import type { HoldReason, NodePlan, PlanOutcome } from './plan.js';
@@ -445,4 +446,54 @@ test('shows a lost thing no operation can be planned again for as not applied, w
   expect(again.cannotApply.map(({ item }) => item)).toContain(id);
   const lines = describePlan(planView(again)).join('\n');
   expect(lines).toContain('no operation could be planned again');
+});
+
+test('one Fleet variable edit changes both readers’ next plans and leaves another Node settled', async () => {
+  const nodeB = nodeIdentitySchema.parse('node-b');
+  const nodeC = nodeIdentitySchema.parse('node-c');
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ntags: [tool]',
+    'fleet/hosts/node-b.yaml': 'name: node-b\nos: debian\ntags: [tool]',
+    'fleet/hosts/node-c.yaml': 'name: node-c\nos: debian',
+    'layers/base/files/version': '1.0',
+    'layers/base/variables.yaml': 'tool: {version: "1.0"}',
+    'layers/tag-tool/files.yaml': '"~/version": {template: true}',
+    'layers/tag-tool/files/version': `\${tool.version}`,
+  });
+  const nodes = [nodeA, nodeB, nodeC];
+  for (const node of nodes) {
+    if (node !== nodeA) {
+      nodeCredentials(database).pair(node, at(0));
+    }
+    nodeReporter(database, node).report({
+      observed: {
+        files: {
+          data: { files: [{ exists: true, path: '~/version', sha256: sha256('1.0') }] },
+          provider: 'files',
+          status: 'captured',
+          summary: 'one file',
+        },
+      },
+    });
+  }
+  const plans = () =>
+    Promise.all(
+      nodes.map(async (node) => {
+        const result = await planNode({ checkout, database, now: () => at(5) }, node, 'operator');
+        if (result.kind !== 'planned') {
+          throw new Error(JSON.stringify(result.refusal));
+        }
+        return result.plan.run.map((item) => item.operation.inputs);
+      }),
+    );
+  expect(await plans()).toEqual([[], [], []]);
+  writeFileSync(join(checkout, 'layers/base/variables.yaml'), 'tool: {version: "2.0"}');
+  expect(await plans()).toEqual([
+    [expect.objectContaining({ content: '2.0', path: '~/version' })],
+    [expect.objectContaining({ content: '2.0', path: '~/version' })],
+    [],
+  ]);
+  for (const node of nodes) {
+    expect(runStore(database).list(node)).toEqual([]);
+  }
 });

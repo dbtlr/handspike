@@ -1,13 +1,12 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
 import { EX_DATAERR, FatalError } from '@loomcli/core';
-import { parse } from 'yaml';
-import type { z } from 'zod';
+import { isScalar, parseDocument } from 'yaml';
 
-import { hostSchema, roleSchema } from './schema.js';
-import type { Host, Role } from './schema.js';
+import { hostSchema } from './schema.js';
+import type { Host } from './schema.js';
 
 export class InvalidFleetFileError extends FatalError {
   static override readonly code = 'invalid-fleet-file';
@@ -40,29 +39,76 @@ export function isRepo(dir: string): boolean {
   }
 }
 
-/** Reads and validates every `*.yaml` file in one fleet directory, checking each file's name matches its `name`. */
-async function loadAll<Schema extends z.ZodType<{ name: string }>>(
-  repo: string,
-  folder: string,
-  schema: Schema,
-): Promise<z.output<Schema>[]> {
-  const dir = join(repo, 'fleet', folder);
+// An unresolved YAML tag would otherwise be dropped, turning e.g. "!apply apply" into "apply".
+export function parseFleetYaml(text: string): unknown {
+  const document = parseDocument(text);
+  const problem = document.errors[0] ?? document.warnings[0];
+  if (problem) {
+    throw new Error(
+      `${problem.message}${problem.code === 'TAG_RESOLVE_FAILED' ? ' Quote list items that start with !.' : ''}`,
+    );
+  }
+  // An empty document contributes nothing. An explicit YAML null still needs validation.
+  const root = document.contents;
+  if (root === null || (isScalar(root) && root.value === null && root.source === '')) {
+    return undefined;
+  }
+  return document.toJS();
+}
+
+function rejectRole(path: string): never {
+  throw new InvalidFleetFileError(path, [
+    'replace roles with tags, keeping existing tags. Move layers/role-<name> to layers/tag-<name>, retire fleet/roles declarations and resolve conflicting tag values at Node scope',
+  ]);
+}
+
+/** Even an unselected role must not silently drop out of the configuration. */
+export async function rejectRoles(repo: string) {
+  for (const folder of ['fleet/roles', 'layers']) {
+    const path = join(repo, folder);
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (folder === 'fleet/roles' && info?.isSymbolicLink()) {
+      rejectRole(folder);
+    }
+    if (info?.isDirectory()) {
+      const old = (await readdir(path)).find((name) =>
+        folder === 'layers' ? name.startsWith('role-') : name.endsWith('.yaml'),
+      );
+      if (old !== undefined) {
+        rejectRole(join(folder, old));
+      }
+    }
+  }
+}
+
+export type Fleet = {
+  repo: string;
+  hosts: Host[];
+};
+
+/** Read every Node and check that its name matches the file declaring it. */
+export async function loadFleet(repo: string): Promise<Fleet> {
+  await rejectRoles(repo);
+  const dir = join(repo, 'fleet', 'hosts');
   const files = existsSync(dir)
     ? (await readdir(dir)).filter((f) => f.endsWith('.yaml')).toSorted()
     : [];
-  return Promise.all(
+  const hosts = await Promise.all(
     files.map(async (file) => {
       const path = join(dir, file);
       const shown = relative(repo, path);
       let raw: unknown;
       try {
-        raw = parse(await readFile(path, 'utf8'));
+        raw = parseFleetYaml(await readFile(path, 'utf8'));
       } catch (error) {
         throw new InvalidFleetFileError(shown, [
           error instanceof Error ? error.message : 'not valid YAML',
         ]);
       }
-      const parsed = schema.safeParse(raw);
+      if (raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'roles')) {
+        rejectRole(shown);
+      }
+      const parsed = hostSchema.safeParse(raw);
       if (!parsed.success) {
         throw new InvalidFleetFileError(
           shown,
@@ -78,30 +124,7 @@ async function loadAll<Schema extends z.ZodType<{ name: string }>>(
       return parsed.data;
     }),
   );
-}
-
-export type Fleet = {
-  repo: string;
-  hosts: Host[];
-  roles: Role[];
-};
-
-/** Loads every host and role, and checks that each host's roles are declared. */
-export async function loadFleet(repo: string): Promise<Fleet> {
-  const [hosts, roles] = await Promise.all([
-    loadAll(repo, 'hosts', hostSchema),
-    loadAll(repo, 'roles', roleSchema),
-  ]);
-  const known = new Set(roles.map((r) => r.name));
-  for (const host of hosts) {
-    const missing = host.roles.filter((r) => !known.has(r));
-    if (missing.length > 0) {
-      throw new InvalidFleetFileError(`fleet/hosts/${host.name}.yaml`, [
-        `roles ${missing.join(', ')} have no fleet/roles/<role>.yaml`,
-      ]);
-    }
-  }
-  return { repo, hosts, roles };
+  return { repo, hosts };
 }
 
 export function findHost(fleet: Fleet, name: string): Host {

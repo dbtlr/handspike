@@ -149,7 +149,7 @@ export function requestFailure(error: HubRequestError): FatalError {
     }
     case 'not-granted': {
       return new NotGrantedError(
-        `This Node does not hold the ${escapeControlCharacters(problem.grant)} grant. Declare it under grants in the Node's file under fleet/hosts of the Hub's Fleet configuration.`,
+        `This Node does not hold the ${escapeControlCharacters(problem.grant)} grant. Check grants in the Node's file under fleet/hosts and grants.yaml in its matching scopes on the Hub.`,
       );
     }
     case 'no-fleet-configuration': {

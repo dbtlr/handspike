@@ -5,15 +5,20 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import type { Host } from '../fleet/schema.js';
-import { compose, layerNames, mergeValue } from './compose.js';
+import { compose, layerNames } from './compose.js';
+import { composeValue } from './values.js';
+
+function mergeValue(base: unknown, over: unknown) {
+  const parts = base === undefined ? [] : [{ scope: 'base', value: base }];
+  return composeValue([...parts, { scope: 'host-box', value: over }], ['settings'], []);
+}
 
 const host: Host = {
   name: 'box',
   os: 'debian',
-  roles: ['server'],
   access: 'admin',
   lifecycle: 'long-lived',
-  tags: [],
+  tags: ['server'],
   grants: [],
 };
 
@@ -26,8 +31,14 @@ function repo(files: Record<string, string>): string {
   return dir;
 }
 
-test('a host composes base, os, roles, then itself', () => {
-  expect(layerNames(host)).toEqual(['base', 'os-debian', 'role-server', 'host-box']);
+test('a Node composes each tag once in lexical order after its OS and before itself', () => {
+  expect(layerNames({ ...host, tags: ['server', 'dev', 'server'] })).toEqual([
+    'base',
+    'os-debian',
+    'tag-dev',
+    'tag-server',
+    'host-box',
+  ]);
 });
 
 test('maps deep-merge and scalars are replaced', () => {
@@ -86,17 +97,17 @@ test('compose merges YAML across layers and lets a later file replace an earlier
     'layers/base/files/.config/tool/settings.json.yaml': 'theme: dark\nmode: fast\n',
     'layers/host-box/files/.config/tool/settings.json.yaml': 'mode: slow\n',
     'layers/base/files/.config/tool/init.sh': 'base',
-    'layers/role-server/files/.config/tool/init.sh': 'server',
+    'layers/tag-server/files/.config/tool/init.sh': 'server',
   });
   const composed = await compose(dir, host);
   expect(composed.data['files/.config/tool/settings.json']).toEqual({
     theme: 'dark',
     mode: 'slow',
   });
-  expect(composed.files.get('files/.config/tool/init.sh')?.layer).toBe('role-server');
+  expect(composed.files.get('files/.config/tool/init.sh')?.layer).toBe('tag-server');
   expect(composed.layers.filter((l) => l.present).map((l) => l.name)).toEqual([
     'base',
-    'role-server',
+    'tag-server',
     'host-box',
   ]);
 });
@@ -108,6 +119,8 @@ test.each([
   ['layers/base/files/sub', 'elsewhere/base/files'],
   ['layers/base/files/item', 'elsewhere/base/files/item'],
   ['layers/base/files.yaml', 'elsewhere/base/files.yaml'],
+  ['layers/tag-server/grants.yaml', 'elsewhere/base/files.yaml'],
+  ['layers/tag-server/variables.yaml', 'elsewhere/base/files.yaml'],
   ['layers/base/files/settings.json.yaml', 'elsewhere/base/files.yaml'],
   ['layers/base/files/dangling', 'missing'],
   ['layers/base/files/.gitkeep', 'missing'],
@@ -122,9 +135,16 @@ test.each([
 });
 
 test('compose refuses a layer document or folder that handspike no longer reads, naming it', async () => {
-  for (const path of ['packages.yaml', 'mise.yaml', 'shell/zshrc/50-mise.zsh', 'agents/x.md']) {
-    const dir = repo({ [`layers/role-server/${path}`]: 'x: 1\n' });
-    await expect(compose(dir, host), path).rejects.toThrow(`layers/role-server/${path}`);
+  for (const path of [
+    'keys.yaml',
+    'scripts.yaml',
+    'packages.yaml',
+    'mise.yaml',
+    'shell/zshrc/50-mise.zsh',
+    'agents/x.md',
+  ]) {
+    const dir = repo({ [`layers/tag-server/${path}`]: 'x: 1\n' });
+    await expect(compose(dir, host), path).rejects.toThrow(`layers/tag-server/${path}`);
   }
 });
 
@@ -196,4 +216,355 @@ test('checks link ancestors on path boundaries after all scopes have composed', 
     'layers/base/files/current/item': 'direct',
   });
   await expect(compose(dir, host)).resolves.toBeDefined();
+});
+
+test('only the Node can settle a tag conflict at the exact variable, retaining sibling values and their scopes', async () => {
+  const dir = repo({
+    'layers/base/variables.yaml': 'editor: {theme: light, tabs: 2}',
+    'layers/os-debian/variables.yaml': 'editor: {tabs: 4}',
+    'layers/tag-server/variables.yaml': 'editor: {theme: dark, wrap: true}',
+    'layers/tag-dev/variables.yaml': 'editor: {theme: light, wrap: true}',
+    'layers/host-box/variables.yaml': 'editor: {tabs: 8}',
+  });
+  const node = { ...host, tags: ['server', 'dev'] };
+  await expect(compose(dir, node)).rejects.toThrow(
+    /variables.*editor.theme.*tag-dev.*tag-server.*Node/,
+  );
+  writeFileSync(join(dir, 'layers/host-box/variables.yaml'), 'editor: {theme: auto}');
+  const composed = await compose(dir, node);
+  expect(Object.fromEntries(composed.variables)).toEqual({
+    'editor.theme': 'auto',
+    'editor.tabs': 4,
+    'editor.wrap': true,
+  });
+  expect(composed.origins).toEqual(
+    expect.arrayContaining([
+      { path: ['variables', 'editor', 'theme'], scopes: ['host-box'] },
+      { path: ['variables', 'editor', 'tabs'], scopes: ['os-debian'] },
+      { path: ['variables', 'editor', 'wrap'], scopes: ['tag-dev', 'tag-server'] },
+    ]),
+  );
+  const reversed = await compose(dir, { ...node, tags: ['dev', 'server', 'dev'] });
+  expect(reversed.variables).toEqual(composed.variables);
+  expect(reversed.origins).toEqual(composed.origins);
+});
+
+test.each(['a.b: 1', 'a: {"": 1}', 'a: null', 'a: .inf', 'a: []', '[bad]', 'null'])(
+  'refuses invalid variables %s even when overridden',
+  async (text) => {
+    const dir = repo({
+      'layers/base/variables.yaml': text,
+      'layers/host-box/variables.yaml': 'a: 1',
+    });
+    await expect(compose(dir, host)).rejects.toThrow('layers/base/variables.yaml');
+  },
+);
+
+test('rendered maps and named list entries merge across tags without a last tag winning', async () => {
+  const dir = repo({
+    'layers/base/files/tool.json.yaml':
+      'plugins: ["!!glob",old]\nprofiles: [{name: "!work", indent: 2}]',
+    'layers/tag-server/files/tool.json.yaml':
+      'plugins: [server, "!old"]\nprofiles: [{name: "!work", theme: light, wrap: true}]',
+    'layers/tag-dev/files/tool.json.yaml':
+      'plugins: [dev, "!!glob"]\nprofiles: [{name: "!work", theme: dark}]',
+    'layers/host-box/files/tool.json.yaml': 'profiles: [{name: "!work", font: mono}]',
+  });
+  const node = { ...host, tags: ['server', 'dev'] };
+  await expect(compose(dir, node)).rejects.toThrow(
+    /tool.json.*profiles.*theme.*tag-dev.*tag-server/,
+  );
+  writeFileSync(
+    join(dir, 'layers/host-box/files/tool.json.yaml'),
+    'profiles: [{name: "!work", theme: auto}]',
+  );
+  const composed = await compose(dir, node);
+  expect(composed.data['files/tool.json']).toEqual({
+    plugins: ['!glob', 'dev', 'server'],
+    profiles: [{ name: '!work', indent: 2, theme: 'auto', wrap: true }],
+  });
+  expect(composed.origins).toContainEqual({
+    path: ['files/tool.json', 'profiles', 0, 'wrap'],
+    scopes: ['tag-server'],
+  });
+  expect(composed.origins).toContainEqual({
+    path: ['files/tool.json', 'plugins', 1],
+    scopes: ['tag-dev'],
+  });
+});
+
+test('opposite list directions conflict until the Node settles that item', async () => {
+  const dir = repo({
+    'layers/tag-a/files/tool.json.yaml': 'items: ["!!x"]',
+    'layers/tag-b/files/tool.json.yaml': 'items: ["!!!x"]',
+    'layers/host-box/files/tool.json.yaml': 'items: [y]',
+  });
+  const node = { ...host, tags: ['a', 'b'] };
+  await expect(compose(dir, node)).rejects.toThrow(/items.*!x.*tag-a.*tag-b/);
+  writeFileSync(join(dir, 'layers/host-box/files/tool.json.yaml'), 'items: ["!!x"]');
+  expect((await compose(dir, node)).data['files/tool.json']).toEqual({ items: ['!x'] });
+});
+
+test('a missing reference names the declaration and missing variable', async () => {
+  const dir = repo({
+    'layers/base/files/tool.json.yaml': 'editor: {enabled: true}',
+    'layers/tag-server/files/tool.json.yaml': `editor: {theme: "\${editor.theme}"}`,
+  });
+  await expect(compose(dir, host)).rejects.toThrow(
+    /layers\/tag-server\/files\/tool.json.yaml.*editor.theme/,
+  );
+});
+
+test.each(['json', 'toml'])(
+  'unions and removes substituted list values once in %s',
+  async (format) => {
+    const file = `files/tool.${format}`;
+    const dir = repo({
+      'layers/base/variables.yaml': `version: "2.1"\npattern: "!x"\nnumber: 2\nraw: "\${literal}"`,
+      [`layers/base/${file}.yaml`]: [
+        `keep: ["\${version}"]`,
+        `remove: ["\${version}", "3"]`,
+        `patterns: ["\${pattern}", "!!\${version}", "\${raw}"]`,
+        `numbers: ["\${number}", 2]`,
+        `profiles: [{name: "\${literal}", versions: ["\${version}"]}]`,
+      ].join('\n'),
+      [`layers/tag-server/${file}.yaml`]: [
+        'keep: ["2.1"]',
+        'remove: ["!2.1"]',
+        `profiles: [{name: "\${literal}", versions: ["2.1"]}]`,
+      ].join('\n'),
+    });
+    expect((await compose(dir, host)).data[file]).toEqual({
+      keep: ['2.1'],
+      remove: ['3'],
+      patterns: ['!x', '!2.1', `\${literal}`],
+      numbers: [2],
+      profiles: [{ name: `\${literal}`, versions: ['2.1'] }],
+    });
+  },
+);
+
+test('comment-only variables and grants contribute no values or grant directions', async () => {
+  const dir = repo({
+    'layers/base/variables.yaml': 'theme: dark',
+    'layers/base/grants.yaml': '[apply]',
+    'layers/tag-server/variables.yaml': '# none yet\n',
+    'layers/tag-server/grants.yaml': '# none yet\n',
+  });
+  const composed = await compose(dir, host);
+  expect(composed.grants).toEqual(['apply']);
+  expect(Object.fromEntries(composed.variables)).toEqual({ theme: 'dark' });
+});
+
+test('grant directions identify the winning scope even for a removal, and tag conflicts need a Node choice', async () => {
+  const dir = repo({
+    'layers/base/grants.yaml': '[apply]',
+    'layers/os-debian/grants.yaml': '["!apply"]',
+    'layers/tag-a/grants.yaml': '[apply]',
+    'layers/tag-b/grants.yaml': '["!apply"]',
+  });
+  const os = await compose(dir, host);
+  expect(os.grants).toEqual([]);
+  expect(os.origins).toContainEqual({ path: ['grants', 'apply'], scopes: ['os-debian'] });
+  for (const tags of [
+    ['a', 'b'],
+    ['b', 'a'],
+  ]) {
+    await expect(compose(dir, { ...host, tags })).rejects.toThrow(
+      /grants.*apply.*tag-a.*tag-b.*Node/,
+    );
+    const node = await compose(dir, { ...host, tags, grants: ['apply'] });
+    expect(node.grants).toEqual(['apply']);
+    expect(node.origins).toContainEqual({ path: ['grants', 'apply'], scopes: ['host-box'] });
+  }
+});
+
+test('a Node declaration and its scope grant cannot contradict each other', async () => {
+  const dir = repo({ 'layers/host-box/grants.yaml': '["!apply"]' });
+  await expect(compose(dir, { ...host, grants: ['apply'] })).rejects.toThrow(/host-box.*apply/);
+});
+
+test.each(['[apply, "!apply"]', '[other]', `["\${grant}"]`, '{}', 'null'])(
+  'refuses invalid grant declarations %s even when overridden',
+  async (text) => {
+    const dir = repo({ 'layers/base/grants.yaml': text });
+    await expect(compose(dir, { ...host, grants: ['apply'] })).rejects.toThrow(
+      /layers\/base\/grants.yaml.*apply/,
+    );
+  },
+);
+
+test.each([
+  ['mode', `"\${bad}"`, 'bad: "0377"', 'owner'],
+  ['mode', `"\${bad}"`, 'bad: 600', 'octal'],
+  ['link', `"\${bad}"`, 'bad: "~/../x"', '..'],
+  ['link', `"\${bad}"`, 'bad: true', 'path'],
+])('validates %s after substitution of %s from %s', async (field, value, variables, reason) => {
+  const dir = repo({
+    'layers/base/files.yaml': `"~/item": {${field}: ${value}}`,
+    'layers/base/variables.yaml': variables,
+    ...(field === 'mode' ? { 'layers/base/files/item': 'text' } : {}),
+  });
+  await expect(compose(dir, host)).rejects.toThrow(reason);
+});
+
+test('a template needs plain content, and cannot accompany a link or absence', async () => {
+  for (const value of [
+    '{template: true}',
+    '{template: false, link: "~/a"}',
+    '{template: true, state: absent}',
+  ]) {
+    await expect(
+      compose(repo({ 'layers/base/files.yaml': `"~/item": ${value}` }), host),
+    ).rejects.toThrow('files.yaml');
+  }
+  await expect(
+    compose(
+      repo({
+        'layers/base/files.yaml': '"~/item.json": {template: true}',
+        'layers/base/files/item.json.yaml': 'a: 1',
+      }),
+      host,
+    ),
+  ).rejects.toThrow(/template.*plain/);
+});
+
+test('a Node mode settles only a mode conflict and different plain files still conflict', async () => {
+  const dir = repo({
+    'layers/tag-a/files/tool': 'one',
+    'layers/tag-b/files/tool': 'two',
+    'layers/tag-a/files.yaml': '"~/tool": {mode: "0644"}',
+    'layers/tag-b/files.yaml': '"~/tool": {mode: "0600"}',
+    'layers/host-box/files.yaml': '"~/tool": {mode: "0640"}',
+  });
+  const node = { ...host, tags: ['b', 'a'] };
+  await expect(compose(dir, node)).rejects.toThrow(/tool.*content.*tag-a.*tag-b/);
+  writeFileSync(join(dir, 'layers/tag-b/files/tool'), 'one');
+  const result = await compose(dir, node);
+  expect(result.origins).toContainEqual({
+    path: ['~/tool', 'content'],
+    scopes: ['tag-a', 'tag-b'],
+  });
+  expect(result.entries.get('~/tool')).toMatchObject({ mode: 0o640 });
+  writeFileSync(join(dir, 'layers/host-box/files.yaml'), '{}');
+  await expect(compose(dir, node)).rejects.toThrow(/tool.*mode.*tag-a.*tag-b/);
+  mkdirSync(join(dir, 'layers/host-box/files'));
+  writeFileSync(join(dir, 'layers/host-box/files/tool'), 'node');
+  await expect(compose(dir, node)).rejects.toThrow(/tool.*mode.*tag-a.*tag-b/);
+});
+
+test.each([
+  ['{link: "~/a"}', '{link: "~/b"}'],
+  ['{link: "~/a"}', '{state: absent}'],
+  ['{template: false}', '{template: true}'],
+  ['{mode: "0600"}', '{state: absent}'],
+])('two tags disagreeing on %s and %s need an explicit Node choice', async (left, right) => {
+  const dir = repo({
+    'layers/base/files/tool': 'one',
+    'layers/tag-a/files.yaml': `"~/tool": ${left}`,
+    'layers/tag-b/files.yaml': `"~/tool": ${right}`,
+    'layers/host-box/files.yaml': '{}',
+  });
+  const node = { ...host, tags: ['b', 'a'] };
+  await expect(compose(dir, node)).rejects.toThrow(/tool.*tag-a.*tag-b/);
+  writeFileSync(join(dir, 'layers/host-box/files.yaml'), '"~/tool": {link: "~/node"}');
+  expect((await compose(dir, node)).entries.get('~/tool')).toEqual({ link: '~/node' });
+});
+
+test.each(['{link: "~/target"}', '{state: absent}'])(
+  'a tag %s clears inherited content, permissions and template choice',
+  async (declaration) => {
+    const dir = repo({
+      'layers/base/files/item': 'base',
+      'layers/base/files.yaml': '"~/item": {template: true, mode: "0600"}',
+      'layers/tag-server/files.yaml': `"~/item": ${declaration}`,
+      'layers/host-box/files/item': 'node',
+    });
+    expect((await compose(dir, host)).entries.has('~/item')).toBe(false);
+    const noContent = repo({
+      'layers/base/files/item': 'base',
+      'layers/tag-server/files.yaml': `"~/item": ${declaration}`,
+      'layers/host-box/files.yaml': '"~/item": {mode: "0640"}',
+    });
+    await expect(compose(noContent, host)).rejects.toThrow(/no file content/);
+  },
+);
+
+test('a scalar tag replacement discards the broader map before a new Node map', async () => {
+  const dir = repo({
+    'layers/base/variables.yaml': 'editor: {theme: dark}',
+    'layers/tag-server/variables.yaml': 'editor: true',
+    'layers/host-box/variables.yaml': 'editor: {wrap: true}',
+  });
+  expect(Object.fromEntries((await compose(dir, host)).variables)).toEqual({ 'editor.wrap': true });
+});
+
+test('a string removal applies to the whole incoming list and later scopes may add it back', async () => {
+  const dir = repo({
+    'layers/base/files/tool.json.yaml': 'items: ["!!!x", "!!x", "!!y"]',
+  });
+  expect((await compose(dir, host)).data['files/tool.json']).toEqual({ items: ['!y'] });
+  mkdirSync(join(dir, 'layers/tag-server/files'), { recursive: true });
+  writeFileSync(join(dir, 'layers/tag-server/files/tool.json.yaml'), 'items: ["!!x"]');
+  expect((await compose(dir, host)).data['files/tool.json']).toEqual({ items: ['!y', '!x'] });
+});
+
+test('empty merged collections retain their origins, including the scope removing the last item', async () => {
+  const dir = repo({
+    'layers/base/files/tool.json.yaml': 'items: [last]\nsettings: {}',
+    'layers/tag-server/files/tool.json.yaml': 'items: ["!last"]',
+  });
+  const result = await compose(dir, host);
+  expect(result.data['files/tool.json']).toEqual({ items: [], settings: {} });
+  expect(result.origins).toContainEqual({
+    path: ['files/tool.json', 'items'],
+    scopes: ['tag-server'],
+  });
+  expect(result.origins).toContainEqual({
+    path: ['files/tool.json', 'settings'],
+    scopes: ['base'],
+  });
+});
+
+test('a copy and rendered data from different tags identify both scopes', async () => {
+  const dir = repo({
+    'layers/tag-a/files/tool.json': '{}',
+    'layers/tag-b/files/tool.json.yaml': 'settings: {}',
+  });
+  await expect(compose(dir, { ...host, tags: ['a', 'b'] })).rejects.toThrow(
+    /tool.json.*tag-a.*tag-b/,
+  );
+});
+
+test.each([
+  ['a', 'b'],
+  ['b', 'a'],
+])(
+  'a Node keeping a named entry settles tag %s adding and tag %s removing it',
+  async (add, remove) => {
+    const dir = repo({
+      'layers/base/files/tool.json.yaml': 'profiles: [{name: work, color: blue, size: 1}]',
+      [`layers/tag-${add}/files/tool.json.yaml`]: 'profiles: [{name: work, count: 2}]',
+      [`layers/tag-${remove}/files/tool.json.yaml`]: 'profiles: ["!work"]',
+      'layers/host-box/files/tool.json.yaml': 'profiles: [{name: work, enabled: true}]',
+    });
+    const result = await compose(dir, { ...host, tags: ['a', 'b'] });
+    expect(result.data['files/tool.json']).toEqual({
+      profiles: [{ name: 'work', color: 'blue', size: 1, count: 2, enabled: true }],
+    });
+    writeFileSync(join(dir, 'layers/host-box/files/tool.json.yaml'), 'profiles: ["!work"]');
+    const removed = await compose(dir, { ...host, tags: ['a', 'b'] });
+    expect(removed.data['files/tool.json']).toEqual({ profiles: [] });
+  },
+);
+
+test('a Node adding an entry after an unopposed tag removal starts fresh', async () => {
+  const dir = repo({
+    'layers/base/files/tool.json.yaml': 'profiles: [{name: work, color: blue}]',
+    'layers/tag-server/files/tool.json.yaml': 'profiles: ["!work"]',
+    'layers/host-box/files/tool.json.yaml': 'profiles: [{name: work, enabled: true}]',
+  });
+  expect((await compose(dir, host)).data['files/tool.json']).toEqual({
+    profiles: [{ name: 'work', enabled: true }],
+  });
 });

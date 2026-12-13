@@ -24,7 +24,8 @@ the configuration never requests deletion.
 ## What a scope declares
 
 Each key names one destination under the Node account's home, starting with `~/`. Each value
-has exactly one of the three fields above. An empty document adds nothing. Paths follow
+specifies a mode, link, absence or [template flag](fleet-configuration.md#share-values).
+Only mode and template may appear together. An empty document adds nothing. Paths follow
 [ADR-0034](decisions/0034-an-executor-checks-every-path-as-text.md). The home itself, absolute
 destinations, duplicate destinations after normalization, and paths containing a `..` part
 are errors. A link target may be home-relative or absolute. The Agent expands the home on
@@ -36,7 +37,7 @@ when the displayed paths look alike ([ADR-0039](decisions/0039-a-native-tool-get
 - **File.** A file under `files/` supplies the content at the corresponding path under `~/`.
   Handspike skips `README.md`, `.gitkeep` and `.DS_Store` at every depth.
   A name ending in `.json.yaml` or `.toml.yaml` supplies data merged across scopes and rendered
-  without the final `.yaml`. Other files supply UTF-8 text as written. A copy and rendered
+  without the final `.yaml`. Other files supply UTF-8 text as written unless marked as templates. A copy and rendered
   data cannot supply the same file. Both rules apply only since the last link or absence
   at this destination.
 - **Mode.** A quoted four-digit octal string from `"0400"` through `"0777"` sets the permission
@@ -49,8 +50,8 @@ when the displayed paths look alike ([ADR-0039](decisions/0039-a-native-tool-get
   the existing permissions.
 - **Link or absence.** A scope that declares either cannot also supply content for that
   destination. A narrower scope can replace an inherited file, link or absence. A link or
-  absence discards earlier content and mode. A subsequent file starts fresh. While the
-  destination remains a file, content and mode are inherited independently.
+  absence discards earlier content, mode and template choice. A subsequent file starts fresh.
+  While the destination remains a file, content, mode and template choice inherit independently.
 
 After composing all scopes, Handspike rejects any file, link or removal beneath a declared
 link. For example, if `~/config` links to `~/active-profile`, declare `~/active-profile/obsolete`
