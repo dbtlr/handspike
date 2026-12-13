@@ -1,6 +1,10 @@
 # Files and symbolic links
 
 A scope in the Fleet configuration can supply files under `files/` and an optional `files.yaml` beside that folder.
+The Hub refuses a symbolic link in a source path from `layers/` down, including a
+link to a directory or to another source in the same checkout. The error names the
+link. Use a `link` declaration to create a symbolic link on the Node.
+
 For example, put the text of a profile in `layers/base/files/.profile` and these declarations in
 `layers/base/files.yaml`:
 
@@ -106,6 +110,36 @@ operation needs no write. An unexpected change calls for a new plan. The Agent b
 the entry it replaces or removes, keeping a link as a link. Replacing or removing a link
 leaves its target alone. As with other executor paths, the filesystem follows links in
 parent folders.
+
+### A save during apply
+
+The run's backup can contain only a verified match for the entry the plan would
+replace or remove. An unexpected version stays out of the backup even if the
+original returns before the next check. A planned creation adds no backup entry.
+For a whole file the Agent
+compares the content hash and permissions it observed. For a symbolic link it
+compares the stored target. For a shared settings file it guards the bytes and
+permissions of the version it read to prepare the edit. A missing entry must still
+be missing when the Agent creates it.
+
+For a replacement or removal, the executor moves the entry aside and checks the
+entry it actually moved. A reader can briefly find the path empty during replacement.
+The executor installs a new file or link only at an empty path. The same rules
+apply locally and through the SSH executor.
+
+If the entry changed, the operation fails and asks for a fresh plan. The executor
+restores an unexpected entry if it can do so without overwriting another save.
+If it cannot restore the entry, it keeps it separately from the run's backup and
+reports its recovery path. A new occupant stays in place. Removing a link or
+restoring it leaves its target alone. If several settings share a refused write,
+each affected operation fails, even if the new occupant has the requested values.
+Operations on other files still verify independently
+([ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md)).
+
+These checks cover saves at the destination path. They cannot prevent a program
+from continuing to write through an open file descriptor after its file has moved.
+
+### Drift
 
 The Agent checks the state the last successful operation reached on the Node.
 It keeps a hash of the file content and the requested permissions, or a hash of the link

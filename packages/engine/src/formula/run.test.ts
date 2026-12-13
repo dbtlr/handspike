@@ -416,6 +416,39 @@ test('an applyMany that gives details gives each item its own, by index, and the
   expect(results.map((r) => r.detail)).toEqual(['for a', 'for b', 'all']);
 });
 
+test('an explicit refusal fails its input position without verifying or recording a matching save', async () => {
+  const { state, calls, formula } = machine({ done: 'v' });
+  const many = formula('t.many', {
+    async applyMany() {
+      state.a = 'v';
+      state.b = 'v';
+      return {
+        ok: false,
+        detail: 'general error',
+        refused: new Map([[1, 'recovery path: /kept']]),
+      };
+    },
+  });
+  const kept: Kept[] = [];
+  const results = await runOperations(
+    context([many], {
+      ended: (_result, index, value) => {
+        kept[index] = value;
+      },
+    }),
+    [
+      op('t.many', 'done'),
+      op('t.many', 'a'),
+      op('t.many', 'b'),
+      op('t.many', 'after', 'v', ['t.many:b']),
+    ],
+  );
+  expect(results.map((r) => r.status)).toEqual(['completed', 'completed', 'failed', 'skipped']);
+  expect(results[2]?.detail).toBe('recovery path: /kept');
+  expect(kept[2]).toEqual({ kind: 'none' });
+  expect(calls).toEqual(['probe done', 'probe a', 'probe b', 'probe a']);
+});
+
 test('an applyMany that throws still lets each verify decide', async () => {
   const { state, formula } = machine();
   const ctx = context([

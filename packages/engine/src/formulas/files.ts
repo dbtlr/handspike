@@ -1,10 +1,8 @@
-import { isDeepStrictEqual } from 'node:util';
-
 import { z } from 'zod';
 
 import { sha256 } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
-import type { FileInfo, Executor } from '../executor/executor.js';
+import type { FileInfo, Executor, NewEntry } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
 import type { Drift, Formula, Probed, FormulaContext } from '../formula/formula.js';
 
@@ -112,7 +110,7 @@ async function inspect(ctx: FormulaContext, shown: string): Promise<Probed<Entry
   if (read.sha256 === null) {
     throw new Error(`${shown} changed while reading it; run handspike plan again`);
   }
-  return { known: true, found: { exists: true, sha256: read.sha256, mode: read.mode & 0o777 } };
+  return { known: true, found: { exists: true, sha256: read.sha256, mode: read.mode } };
 }
 
 function expected(inputs: Destination, found: Entry) {
@@ -124,23 +122,23 @@ function expected(inputs: Destination, found: Entry) {
   }
   return (
     inputs.replaces === found.sha256 &&
-    (inputs.replacesMode === undefined || inputs.replacesMode === found.mode)
+    (inputs.replacesMode === undefined || inputs.replacesMode === (found.mode & 0o777))
   );
 }
 
-/** Check against capture before the backup and against the live probe after it. */
-async function prepare(ctx: FormulaContext, inputs: Destination, found: Entry) {
-  const path = resolvePath(ctx.executor, inputs.path);
+/** Check the probe against capture. Guard the probed version through backup and publication. */
+async function change(ctx: FormulaContext, inputs: Destination, found: Entry, next: NewEntry) {
   const changed = `${inputs.path} changed since the plan${found.exists ? '' : ': deleted'}; run handspike plan again`;
   if (!expected(inputs, found)) {
     throw new Error(`${changed}; found ${JSON.stringify(found)}`);
   }
-  const backup = await ctx.backup(path);
-  const current = await inspect(ctx, inputs.path);
-  if (!current.known || !isDeepStrictEqual(found, current.found)) {
-    throw new Error(changed);
-  }
-  return { path, saved: backup === null ? '' : `; backup in ${backup}` };
+  const guard = !found.exists
+    ? null
+    : 'targetHash' in found
+      ? { targetHash: found.targetHash }
+      : { sha256: found.sha256, mode: found.mode };
+  const backup = await ctx.changeWithBackup(inputs.path, guard, next);
+  return backup === null ? '' : `; backup in ${backup}`;
 }
 
 const fileOperation = z.union([fileInputs, destination.extend({ state: z.literal('absent') })]);
@@ -161,7 +159,7 @@ export const filesFile: Formula<FileOperation, Entry> = {
       : found.exists &&
         'sha256' in found &&
         found.sha256 === sha256(inputs.content) &&
-        (inputs.mode === undefined || inputs.mode === found.mode),
+        (inputs.mode === undefined || inputs.mode === (found.mode & 0o777)),
   drift: {
     recorded: fileRecorded,
     record: (inputs) =>
@@ -177,12 +175,11 @@ export const filesFile: Formula<FileOperation, Entry> = {
       found.exists &&
       'sha256' in found &&
       found.sha256 === recorded.sha256 &&
-      (recorded.mode === undefined || recorded.mode === found.mode),
+      (recorded.mode === undefined || recorded.mode === (found.mode & 0o777)),
   } satisfies Drift<FileOperation, Entry, z.infer<typeof fileRecorded>>,
   async apply(ctx, inputs, found) {
     if ('state' in inputs) {
-      const { path, saved } = await prepare(ctx, inputs, found);
-      await ctx.executor.unlink(path);
+      const saved = await change(ctx, inputs, found, null);
       return { ok: true, detail: `removed ${inputs.path}${saved}` };
     }
     if (inputs.syntax !== undefined) {
@@ -194,9 +191,8 @@ export const filesFile: Formula<FileOperation, Entry> = {
         return { ok: false, detail: `${inputs.syntax} -n rejected it: ${errorLines(checked)}` };
       }
     }
-    const { path, saved } = await prepare(ctx, inputs, found);
-    const mode = inputs.mode ?? (found.exists && 'mode' in found ? found.mode : 0o644);
-    await ctx.executor.writeFile(path, inputs.content, mode);
+    const mode = inputs.mode ?? (found.exists && 'mode' in found ? found.mode & 0o777 : 0o644);
+    const saved = await change(ctx, inputs, found, { content: inputs.content, mode });
     return { ok: true, detail: `wrote ${Buffer.byteLength(inputs.content)} bytes${saved}` };
   },
 };
@@ -229,8 +225,7 @@ export const filesLink: Formula<LinkInputs, Entry> = {
   } satisfies Drift<LinkInputs, Entry, z.infer<typeof linkRecorded>>,
   async apply(ctx, inputs, found) {
     const target = resolvePath(ctx.executor, inputs.target);
-    const { path, saved } = await prepare(ctx, inputs, found);
-    await ctx.executor.writeLink(path, target);
+    const saved = await change(ctx, inputs, found, { target });
     return { ok: true, detail: `linked ${inputs.path} to ${inputs.target}${saved}` };
   },
 };

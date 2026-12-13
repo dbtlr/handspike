@@ -36,9 +36,9 @@ import { declaredPath, executorPath } from './path.js';
  * and `physicalPath` reports the spelling the filesystem gives a real path.
  *
  * A name or a link target on disk that is not valid UTF-8 has no string to carry it. `list`
- * rejects a folder that holds such a name, and `physicalPath`, `copy`, `move`, and `remove`
- * reject where a real path they take is not valid UTF-8. Nothing checks a link's target, or the
- * names inside a folder that is copied.
+ * rejects a folder that holds such a name. Methods that take a real path reject one that is not
+ * valid UTF-8. A guarded change refuses to recreate a link whose target is not valid UTF-8.
+ * A folder copy does not check the names inside it.
  *
  * A promise rejects when the machine cannot be reached, such as over a lost SSH connection, when
  * a file change fails, such as for want of space or permission, or when a method is used on the
@@ -114,6 +114,19 @@ export type Executor = {
    * named as a link, and each part that does not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
+  /**
+   * Changes only the expected file, link or absence. Never follows the final link. A replacement
+   * can briefly leave the path empty. Creates parents for a new entry. A backup, when requested,
+   * is created from the verified original before displacement. A conflict rejects with ECHANGED
+   * and the recovery path if the displaced entry could not be restored. Both destinations reject
+   * the root, and a new link target must be absolute. Null as the new entry requests removal.
+   */
+  guardedChange(
+    path: string,
+    expected: ExpectedEntry,
+    next: NewEntry,
+    backup?: string,
+  ): Promise<void>;
   /** Installs a symbolic link to an absolute target by rename. Creates parents, never follows the final link. */
   writeLink(path: string, target: string): Promise<void>;
   /** Removes one entry without following links or descending into a folder. Folders and the root reject. */
@@ -155,6 +168,18 @@ export type Executor = {
    */
   remove(path: string): Promise<void>;
 };
+
+/** A link is identified by the hash of its raw target, including any relative parts. */
+export type ExpectedEntry = { sha256: string; mode: number } | { targetHash: string } | null;
+export type NewEntry = { content: string; mode: number } | { target: string } | null;
+
+/** The code survives remote transport so a formula can identify a refused write. */
+export function destinationChanged(path: string, detail = ''): Error {
+  return Object.assign(
+    new Error(`${path} changed since the plan; run handspike plan again${detail}`),
+    { code: 'ECHANGED' },
+  );
+}
 
 export type RunOptions = {
   /**

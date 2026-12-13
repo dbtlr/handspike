@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 import { redactString } from '../capture/redact.js';
+import type { Backup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
 
 /**
@@ -79,7 +80,8 @@ export type Probed<Found> =
 
 /**
  * How `apply` went: a program that fails fails the operation, and nothing more of it runs. For
- * `applyMany`, each item's verify decides instead. `detail` says what ran and what it printed.
+ * `applyMany`, verification decides each item except those explicitly refused (ADR-0032).
+ * `detail` says what ran and what it printed.
  */
 export type Applied = ({ ok: true; detail: string } | { ok: false; detail: string }) & {
   /**
@@ -87,6 +89,8 @@ export type Applied = ({ ok: true; detail: string } | { ok: false; detail: strin
    * `runOperations` gives an item `details[i]` when present and the shared `detail` otherwise.
    */
   details?: readonly string[];
+  /** Refused guarded writes by input position, each with its own conflict and recovery detail. */
+  refused?: ReadonlyMap<number, string>;
 };
 
 /** What a formula is handed while it probes and applies. */
@@ -105,6 +109,8 @@ export type FormulaContext = {
    * null when nothing was at the path before the run. It is the same backup apply makes.
    */
   backup(path: string): Promise<string | null>;
+  /** Guard the entry through backup and change, sharing this run's record with `backup`. */
+  changeWithBackup: Backup['changeWithBackup'];
   /**
    * Shares one expensive read, such as one program's listing, between probes. `runOperations` forgets
    * every memo after every apply, including one that fails or throws, so a verify or a later probe
@@ -169,10 +175,11 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /**
    * Applies several of this formula's operations together, in as few program calls as their
    * changes allow, such as one install of `a` and `b` and one upgrade of `c`. Each item probed and
-   * failed its check on its own. `runOperations` then verifies each item on its own, and the
-   * verify alone decides each one's status, even when `applyMany` reports a failure or throws, so one
-   * bad item fails only itself. The detail is shared by every item, unless `details`
-   * gives an item its own.
+   * failed its check on its own. A formula reports a refused guarded write by the positions
+   * of the affected items in this call, with their conflict and recovery detail. Those items
+   * fail without verification. For all others, verification decides each status independently,
+   * even when `applyMany` reports a general failure or throws. The detail is shared by every
+   * item unless `details` gives an item its own.
    * Absent applies them one at a time.
    */
   applyMany?(

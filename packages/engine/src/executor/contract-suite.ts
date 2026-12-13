@@ -17,6 +17,7 @@ import { processHandle } from '@loomcli/core';
 import type { Host as LoomHost } from '@loomcli/core';
 import { describe, expect, onTestFinished, test } from 'vite-plus/test';
 
+import { sha256 } from '../capture/files.js';
 import { readText, resolvePath } from './executor.js';
 import type { Executor } from './executor.js';
 
@@ -194,6 +195,12 @@ function everyMethod(e: Executor, path: string, other: string): [string, () => P
     ['physicalPath with follow', () => e.physicalPath(path, { follow: true })],
     ['writeLink', () => e.writeLink(path, other)],
     ['link target', () => e.writeLink(other, path)],
+    ['guarded path', () => e.guardedChange(path, null, { content: 'a', mode: 0o600 })],
+    ['guarded link target', () => e.guardedChange(other, null, { target: path })],
+    [
+      'guarded backup',
+      () => e.guardedChange(other, { sha256: sha256('a'), mode: 0o600 }, null, path),
+    ],
     ['unlink', () => e.unlink(path)],
     ['writeFile', () => e.writeFile(path, 'x', 0o644)],
     ['copy from', () => e.copy(path, `${other}-copy`)],
@@ -221,6 +228,76 @@ export function describeExecutorContract(
   };
   describe(executorName, () => {
     describe('files', () => {
+      test('a guarded creation installs a complete file only at an empty name', async () => {
+        const s = await subject();
+        const at = s.at('sub/file');
+        const file = { content: 'first', mode: 0o640 };
+        await s.executor.guardedChange(at, null, file);
+        expect(await s.executor.stat(at)).toMatchObject({ type: 'file', mode: 0o640 });
+        await expect(
+          s.executor.guardedChange(at, null, { target: s.at('missing') }),
+        ).rejects.toMatchObject({
+          code: 'ECHANGED',
+          message: expect.stringContaining('plan again'),
+        });
+        expect(await readText(s.executor, at)).toBe('first');
+      });
+
+      test('a guarded conversion backs up the file and then the raw dangling link before removal', async () => {
+        const s = await subject();
+        const at = s.at('file');
+        const target = s.at('missing');
+        const expected = { sha256: sha256('first'), mode: 0o640 };
+        await s.executor.guardedChange(at, null, { content: 'first', mode: 0o640 });
+        await s.executor.guardedChange(at, expected, { target }, s.at('backup/file'));
+        expect(await readText(s.executor, s.at('backup/file'))).toBe('first');
+        expect((await s.executor.stat(s.at('backup/file')))?.mode).toBe(0o640);
+        expect((await s.executor.stat(at))?.linkTarget).toBe(target);
+        await s.executor.guardedChange(
+          `${at}/.`,
+          { targetHash: sha256(target) },
+          null,
+          s.at('backup/link'),
+        );
+        expect(await s.exists('file')).toBe(false);
+        expect((await s.executor.stat(s.at('backup/link')))?.linkTarget).toBe(target);
+      });
+
+      test('a guarded removal refuses a changed mode, content or raw target before backup', async () => {
+        const s = await subject();
+        const at = s.at('file');
+        await s.executor.guardedChange(at, null, { content: 'first', mode: 0o640 });
+        await s.link('link', '../missing');
+        const backup = s.at('backup');
+        for (const expected of [
+          { sha256: sha256('first'), mode: 0o644 },
+          { sha256: sha256('other'), mode: 0o640 },
+        ]) {
+          await expect(s.executor.guardedChange(at, expected, null, backup)).rejects.toMatchObject({
+            code: 'ECHANGED',
+          });
+        }
+        await expect(
+          s.executor.guardedChange(s.at('link'), { targetHash: sha256('missing') }, null, backup),
+        ).rejects.toMatchObject({ code: 'ECHANGED' });
+        expect(await readText(s.executor, at)).toBe('first');
+        expect((await s.executor.stat(s.at('link')))?.linkTarget).toBe('../missing');
+        expect(await s.exists('backup')).toBe(false);
+      });
+
+      test('guarded replacement through a parent that depends on the old link keeps access during the gap', async () => {
+        const s = await subject();
+        await s.dir('sub');
+        await s.link('entry', 'sub');
+        await s.link('via', 'entry/..');
+        await s.executor.guardedChange(
+          s.at('via/entry'),
+          { targetHash: sha256('sub') },
+          { target: s.at('sub') },
+        );
+        expect((await s.executor.stat(s.at('entry')))?.linkTarget).toBe(s.at('sub'));
+      });
+
       test('a path with nothing at it reads, stats, and lists as null', async () => {
         const { executor, at } = await subject();
         expect(await executor.readFile(at('none'))).toBeNull();

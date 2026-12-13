@@ -1,8 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import fs from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { expect, test } from 'vite-plus/test';
+import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
 import type { Executor } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
@@ -103,7 +112,6 @@ test('a missing file is created, with no backup, and a TOML file is re-serialize
 test('the file keeps its permission bits', async () => {
   const dir = home();
   seed(dir, '{}');
-  const { chmodSync } = await import('node:fs');
   chmodSync(settingsFile(dir), 0o640);
   await run(dir, [set(['a'], 1)]);
   expect(statSync(settingsFile(dir)).mode & 0o777).toBe(0o640);
@@ -229,13 +237,89 @@ test('several keys of one file are written in one write', async () => {
   let writes = 0;
   const results = await run(dir, [set(['a'], 1), set(['b'], 2), set(['c', 'd'], 3)], [], (e) => ({
     ...e,
-    writeFile: async (...args) => {
+    guardedChange: async (...args) => {
       writes += 1;
-      return e.writeFile(...args);
+      return e.guardedChange(...args);
     },
   }));
   expect(results.map((r) => r.status)).toEqual(['completed', 'completed', 'completed']);
   expect(writes).toBe(1);
+});
+
+test('a matching concurrent save fails just the keys in the refused write and keeps recovery detail', async () => {
+  const dir = home();
+  const file = settingsFile(dir);
+  const original = '{"theme":"light"}';
+  const concurrent = '{"theme":"dark","other":1,"size":4}';
+  seed(dir, original);
+  const rename = fs.rename;
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (from === file) {
+      writeFileSync(file, '{"other":2}');
+    }
+    await rename(from, to);
+    if (from === file) {
+      writeFileSync(file, concurrent);
+    }
+  });
+  onTestFinished(() => spy.mockRestore());
+  const theme = set(['theme'], 'dark');
+  const results = await run(dir, [
+    theme,
+    set(['other'], 3, { path: '~/other.json' }),
+    set(['size'], 4),
+    { ...set(['dependent'], true), requires: [theme.id] },
+  ]);
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed', 'failed', 'skipped']);
+  expect(results[0]?.detail).toContain('plan again');
+  expect(results[2]?.detail).toBe(results[0]?.detail);
+  expect(results[1]?.detail).not.toContain('recovery path');
+  const saved = /recovery path: ([^;]+)/.exec(results[0]!.detail)?.[1];
+  expect(readFileSync(saved!, 'utf8')).toBe('{"other":2}');
+  expect(readFileSync(file, 'utf8')).toBe(concurrent);
+  expect(readFileSync(join(dir, 'backups/home/.claude/settings.json'), 'utf8')).toBe(original);
+  expect(JSON.parse(readFileSync(join(dir, 'other.json'), 'utf8'))).toEqual({ other: 3 });
+});
+
+test.each(['bytes', 'mode'])(
+  'the settings write guards the %s read to prepare the edit',
+  async (kind) => {
+    const dir = home();
+    const file = settingsFile(dir);
+    seed(dir, '{"theme":"light"}');
+    chmodSync(file, 0o640);
+    const [result] = await run(dir, [set(['theme'], 'dark')], [], (e) => ({
+      ...e,
+      guardedChange: async (...args) => {
+        if (kind === 'bytes') {
+          writeFileSync(file, '{"theme":"dark","other":1}');
+        } else {
+          chmodSync(file, 0o600);
+        }
+        return e.guardedChange(...args);
+      },
+    }));
+    expect(result).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining('plan again'),
+    });
+    expect(readFileSync(file, 'utf8')).toBe(
+      kind === 'bytes' ? '{"theme":"dark","other":1}' : '{"theme":"light"}',
+    );
+    expect(statSync(file).mode & 0o777).toBe(kind === 'bytes' ? 0o640 : 0o600);
+    expect(existsSync(join(dir, 'backups/home/.claude/settings.json'))).toBe(false);
+  },
+);
+
+test('inherited names are absent keys and become own settings tables', async () => {
+  const dir = home();
+  seed(dir, '{"keep":1}');
+  const [result] = await run(dir, [set(['toString', 'valueOf'], 2)]);
+  expect(result?.status).toBe('completed');
+  expect(JSON.parse(readFileSync(settingsFile(dir), 'utf8'))).toEqual({
+    keep: 1,
+    toString: { valueOf: 2 },
+  });
 });
 
 test('a value that is or holds a table in a TOML file holds once written', async () => {

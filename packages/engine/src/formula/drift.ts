@@ -164,6 +164,7 @@ export async function recheck(
   const ctx: FormulaContext = {
     executor,
     backup: () => Promise.reject(new Error('re-checking backs nothing up')),
+    changeWithBackup: () => Promise.reject(new Error('re-checking changes nothing')),
     memo: async <T>(key: string, read: () => Promise<T>): Promise<T> => {
       const held = memos.get(key);
       if (held !== undefined) {

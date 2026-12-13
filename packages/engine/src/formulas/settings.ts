@@ -1,9 +1,10 @@
 import { parse, stringify } from 'smol-toml';
 import { z } from 'zod';
 
+import { sha256 } from '../capture/files.js';
 import { homeRelative, isTable } from '../capture/home.js';
 import { redactValue } from '../capture/redact.js';
-import { resolvePath } from '../executor/executor.js';
+import { destinationChanged, resolvePath } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import type { Drift, Formula, FormulaContext } from '../formula/formula.js';
 
@@ -196,7 +197,7 @@ export async function readSettingsFile(
   path: string,
   format: 'json' | 'toml',
 ): Promise<
-  | { ok: true; text: string | null; data: Json; mode: number | null }
+  | { ok: true; text: string | null; data: Json; expected: { sha256: string; mode: number } | null }
   | { ok: false; reason: string; findings: unknown }
 > {
   const info = await executor.stat(path);
@@ -208,9 +209,14 @@ export async function readSettingsFile(
     };
   }
   const bytes = info === null ? null : await executor.readFile(path);
+  if (info !== null && bytes === null) {
+    throw destinationChanged(path);
+  }
+  const expected =
+    bytes !== null && info !== null ? { sha256: sha256(bytes), mode: info.mode } : null;
   const text = bytes === null ? null : new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
   try {
-    return { ok: true, text, data: parseSettings(text, format), mode: info?.mode ?? null };
+    return { ok: true, text, data: parseSettings(text, format), expected };
   } catch (error) {
     return {
       ok: false,
@@ -243,9 +249,11 @@ async function writeFileOf(
   for (const item of items) {
     setKey(read.data, item.inputs.key, expandHome(item.inputs.value, ctx.executor.home));
   }
-  const backup = await ctx.backup(file);
   // A file that was not there is made for the account alone: a value set in it can be a secret.
-  await ctx.executor.writeFile(file, renderSettings(read.data, inputs.format), read.mode ?? 0o600);
+  const backup = await ctx.changeWithBackup(file, read.expected, {
+    content: renderSettings(read.data, inputs.format),
+    mode: read.expected?.mode ?? 0o600,
+  });
   return `set ${items.map((i) => i.inputs.key.join('.')).join(', ')} in ${path}, kept every other key${
     backup === null ? '' : `; backup in ${backup}`
   }`;
@@ -313,11 +321,11 @@ export const settingsKey: Formula<SettingsInputs, SettingsFound> = {
   } satisfies Drift<SettingsInputs, SettingsFound, SettingsInputs>,
   apply: (ctx, inputs, found) => settingsKey.applyMany!(ctx, [{ inputs, found }]),
   async applyMany(ctx, items) {
-    // Each file on its own: one that fails neither stops nor relabels the others. The detail is
-    // shared by every item, so it names each file's outcome.
     const outcomes: string[] = [];
+    const refused = new Map<number, string>();
+    const indexed = items.map((item, position) => ({ ...item, position }));
     let ok = true;
-    for (const [path, group] of Map.groupBy(items, (i) => i.inputs.path)) {
+    for (const [path, group] of Map.groupBy(indexed, (i) => i.inputs.path)) {
       const conflict = ancestorConflict(group.map((i) => i.inputs.key));
       try {
         if (conflict !== undefined) {
@@ -328,9 +336,18 @@ export const settingsKey: Formula<SettingsInputs, SettingsFound> = {
         outcomes.push(await writeFileOf(ctx, path, group));
       } catch (error) {
         ok = false;
-        outcomes.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+        const detail = `${path}: ${error instanceof Error ? error.message : String(error)}`;
+        if (error instanceof Error && 'code' in error && error.code === 'ECHANGED') {
+          for (const { position } of group) {
+            refused.set(position, detail);
+          }
+        } else {
+          outcomes.push(detail);
+        }
       }
     }
-    return { ok, detail: outcomes.join('; ') };
+    // Keep recovery details with the refused items, away from unrelated successes.
+    const detail = outcomes.length > 0 ? outcomes.join('; ') : (refused.get(0) ?? '');
+    return { ok, detail, refused };
   },
 };
