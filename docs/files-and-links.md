@@ -54,6 +54,34 @@ directly. A change at `~/config/obsolete` could otherwise reach the old target b
 link changes. Destinations still need to be home-relative, even when a link points outside
 the home folder.
 
+## Lists in rendered JSON and TOML
+
+Scopes contribute entries to a list by union. A list of maps with a string `name` on
+every entry merges by name. For example, a narrower scope can change one field of a
+named entry and keep the fields it inherits.
+
+In a YAML list, write each leading `!` of a literal string twice. To remove an
+inherited string or a map entry by name, double each leading `!` in the string or
+name, then prefix it with one more `!`. Quote the result so YAML reads it as text.
+This rule applies to list items only. The `name` field inside a map stays literal.
+
+| List item | Effect |
+|---|---|
+| `"!x"` | Remove `x` or the entry named `x`. |
+| `"!!x"` | Add the string `!x`. |
+| `"!!!x"` | Remove `!x` or the entry named `!x`. |
+| `"!!!!x"` | Add the string `!!x`. |
+
+For example, this declaration keeps the exclusion pattern in the rendered file.
+
+```yaml
+includes: ["**", "!!**/dist"]
+```
+
+The program receives `["**", "!**/dist"]`. A narrower scope that adds another pattern
+keeps the inherited exclusion. A scope that declares `includes: ["!!!**/dist"]`
+removes the exclusion and leaves `["**"]`. Plain files under `files/` need no escaping.
+
 ## Plan, apply and drift
 
 The Hub plans from the Node's capture. It shows conversions in either direction between

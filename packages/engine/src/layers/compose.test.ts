@@ -57,6 +57,30 @@ test('lists of named entries merge by name', () => {
   ).toEqual([{ name: 'handspike', remote: 'git@h:handspike' }]);
 });
 
+test('a removal decodes the name, while the name field itself stays literal', () => {
+  const base = mergeValue(undefined, [{ name: 'important' }, { name: '!important' }]);
+  expect(mergeValue(base, ['!!!important'])).toEqual([{ name: 'important' }]);
+  expect(mergeValue(base, ['!important'])).toEqual([{ name: '!important' }]);
+});
+
+test('a new named entry composes its own lists before another entry extends it', () => {
+  const first = mergeValue(undefined, {
+    profiles: [
+      { name: 'main', fonts: ['mono', 'mono', '!unused'], theme: 'light' },
+      { name: 'main', theme: 'dark' },
+    ],
+  });
+  expect(first).toEqual({ profiles: [{ name: 'main', fonts: ['mono'], theme: 'dark' }] });
+});
+
+test('lists inside unnamed entries compose before the outer list takes their union', () => {
+  expect(
+    mergeValue(undefined, {
+      groups: [{ tools: ['find', 'find', '!unused'] }, { tools: ['find'] }],
+    }),
+  ).toEqual({ groups: [{ tools: ['find'] }] });
+});
+
 test('compose merges YAML across layers and lets a later file replace an earlier one', async () => {
   const dir = repo({
     'layers/base/files/.config/tool/settings.json.yaml': 'theme: dark\nmode: fast\n',
