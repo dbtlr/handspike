@@ -1,6 +1,3 @@
-import { statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-
 import { stringify } from 'smol-toml';
 
 import { sha256 } from '../capture/files.js';
@@ -8,6 +5,7 @@ import type { CapturedOwnedFile } from '../capture/files.js';
 import { maxFileBytes, maxTotalBytes } from '../capture/sources/files.js';
 import { resolvePath } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
+import { readSource } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { operation } from '../formula/formula.js';
 import { filesFile, filesLink } from '../formulas/files.js';
@@ -82,11 +80,11 @@ export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
       if (file === undefined) {
         continue;
       }
-      const executable = (statSync(file.source).mode & 0o111) !== 0;
+      const { bytes, mode } = await readSource(composed.repo, file.source);
       rendered.push({
         path,
-        content: textOf(await readFile(file.source)),
-        executable,
+        content: textOf(bytes),
+        executable: (mode & 0o111) !== 0,
         source: `${file.layer}/${file.path}`,
       });
     } else if (data !== undefined) {

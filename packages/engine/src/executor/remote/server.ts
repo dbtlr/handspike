@@ -103,6 +103,10 @@ async function perform(executor: Executor, call: Call): Promise<Value> {
       await executor.writeFile(call.path, content, call.mode);
       return null;
     }
+    case 'guardedChange': {
+      await executor.guardedChange(call.path, call.expected, call.next, call.backup);
+      return null;
+    }
     case 'writeLink': {
       await executor.writeLink(call.path, call.target);
       return null;

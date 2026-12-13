@@ -9,7 +9,6 @@ import {
   open,
   readdir,
   readlink,
-  realpath,
   rename,
   rm,
   stat as statFollowing,
@@ -22,26 +21,11 @@ import { basename, dirname } from 'node:path';
 
 import type { Host as LoomHost } from '@loomcli/core';
 
+import { codeOf, orNull, realText, utf8Name } from './disk.js';
 import { commandEnv } from './env.js';
 import type { Executor, FileInfo, ReadOptions } from './executor.js';
+import { guardedChange } from './guarded.js';
 import { changeablePath, childPath, executorPath } from './path.js';
-
-const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
-
-/**
- * Runs `read`, turning "nothing is there" into null and rethrowing every other error. A file where
- * the path needs a folder (`ENOTDIR`) means nothing is at the path, too.
- */
-async function orNull<T>(read: () => Promise<T>): Promise<T | null> {
-  try {
-    return await read();
-  } catch (error) {
-    if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') {
-      return null;
-    }
-    throw error;
-  }
-}
 
 async function stat(path: string, options?: { follow?: boolean }): Promise<FileInfo | null> {
   const at = executorPath(path);
@@ -113,18 +97,6 @@ async function readBounded(
   }
 }
 
-const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-/** The name as a string, or null when its bytes are not valid UTF-8 and so no string holds it. */
-function utf8Name(bytes: Buffer): string | null {
-  try {
-    const name = strictUtf8.decode(bytes);
-    return Buffer.from(name, 'utf8').equals(bytes) ? name : null;
-  } catch {
-    return null;
-  }
-}
-
 async function list(path: string): Promise<string[] | null> {
   const at = executorPath(path);
   let entries: Buffer[];
@@ -149,18 +121,6 @@ async function list(path: string): Promise<string[] | null> {
     names.push(name);
   }
   return names.toSorted();
-}
-
-/**
- * The real path of `path`. One that is not valid UTF-8 rejects: a string made from it would have
- * the replacement character where the bytes were, and could name another entry.
- */
-async function realText(path: string): Promise<string> {
-  const text = utf8Name(await realpath(path, { encoding: 'buffer' }));
-  if (text === null) {
-    throw new Error(`EINVAL: the real path of ${JSON.stringify(path)} is not valid UTF-8`);
-  }
-  return text;
 }
 
 /** The real path of `path`, or null when it does not exist or leads to nothing. */
@@ -374,6 +334,7 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
     list,
     physicalPath,
     writeFile: writeAtomically,
+    guardedChange,
     async writeLink(path, target) {
       const at = changeablePath(path);
       const to = executorPath(target);

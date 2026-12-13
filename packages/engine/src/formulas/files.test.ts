@@ -4,15 +4,17 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import fs from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { expect, test } from 'vite-plus/test';
+import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
 import { scriptedExecutor } from '../executor/scripted.js';
@@ -247,6 +249,87 @@ test('a file created during the syntax check survives the planned write', async 
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('changed since the plan');
   expect(readFileSync(join(dir, 'g'), 'utf8')).toBe('written meanwhile');
+  expect(existsSync(join(dir, 'backups/home/g'))).toBe(false);
+});
+
+test('a backup never commits a different file opened briefly while the original returns', async () => {
+  const dir = home();
+  const file = join(dir, 'file');
+  const original = join(dir, 'original');
+  writeFileSync(file, 'original');
+  const open = fs.open;
+  let swapped = false;
+  const { results } = run(
+    dir,
+    [write({ path: '~/file', content: 'new', replaces: sha256('original'), syntax: 'zsh' })],
+    {
+      zsh: () => {
+        // The probe is done. At the next open, swap the original back before the reader
+        // gets its handle. A second path check alone would accept the wrong backup.
+        const spy = vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+          if (path !== file || swapped) {
+            return open(path, flags, mode);
+          }
+          swapped = true;
+          renameSync(file, original);
+          writeFileSync(file, 'during backup');
+          const handle = await open(path, flags, mode);
+          renameSync(original, file);
+          return handle;
+        });
+        onTestFinished(() => spy.mockRestore());
+        return { code: 0, stdout: '', stderr: '' };
+      },
+    },
+  );
+  const [result] = await results;
+  expect(swapped).toBe(true);
+  expect(result).toMatchObject({ status: 'failed', detail: expect.stringContaining('plan again') });
+  expect(readFileSync(file, 'utf8')).toBe('original');
+  expect(existsSync(join(dir, 'backups/home/file'))).toBe(false);
+});
+
+test('a refused removal keeps its verified backup for a later change at the same path', async () => {
+  const dir = home();
+  const path = join(dir, 'entry');
+  writeFileSync(path, 'original');
+  const save = join(dir, 'save');
+  symlinkSync('missing', save);
+  const rename = fs.rename;
+  let first = true;
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (first && from === path) {
+      first = false;
+      renameSync(save, path);
+    }
+    await rename(from, to);
+  });
+  onTestFinished(() => spy.mockRestore());
+  const results = await run(dir, [
+    operation(filesFile, { path: '~/entry', state: 'absent', replaces: sha256('original') }),
+    write({ path: '~/entry/', content: 'new', replaces: { targetHash: sha256('missing') } }),
+  ]).results;
+  expect(results[0]).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('plan again'),
+  });
+  expect(results[1]).toMatchObject({
+    status: 'completed',
+    detail: expect.stringContaining('backup in ~/backups/home/entry'),
+  });
+  expect(readFileSync(join(dir, 'backups/home/entry'), 'utf8')).toBe('original');
+  expect(readFileSync(path, 'utf8')).toBe('new');
+});
+
+test('a file created and then changed under another spelling in the same run stays absent from the backup', async () => {
+  const dir = home();
+  const results = await run(dir, [
+    write({ path: '~/f/', content: 'first' }),
+    write({ path: '~/f', content: 'second', replaces: sha256('first') }),
+  ]).results;
+  expect(results.map(({ status }) => status)).toEqual(['completed', 'completed']);
+  expect(readFileSync(join(dir, 'f'), 'utf8')).toBe('second');
+  expect(existsSync(join(dir, 'backups/home/f'))).toBe(false);
 });
 
 test('a file that starts with a byte order mark is the file the plan saw, and is replaced', async () => {

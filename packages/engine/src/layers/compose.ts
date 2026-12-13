@@ -1,12 +1,11 @@
-import { statSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
 import { parse } from 'yaml';
 import { z } from 'zod';
 
 import { childPath, declaredPath } from '../executor/path.js';
-import { isDir } from '../fleet/disk.js';
+import { readSource, sourceInfo } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import type { Host } from '../fleet/schema.js';
 import { requestedFileMode } from '../formulas/files.js';
@@ -145,15 +144,16 @@ export function mergeValue(base: unknown, over: unknown): unknown {
   return over;
 }
 
-async function walk(dir: string): Promise<string[]> {
+async function walk(repo: string, dir: string): Promise<string[]> {
   const found: string[] = [];
   for (const name of (await readdir(dir)).toSorted()) {
+    const path = join(dir, name);
+    const info = sourceInfo(repo, path);
     if (name === '.DS_Store' || name === '.gitkeep' || name === 'README.md') {
       continue;
     }
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) {
-      found.push(...(await walk(path)));
+    if (info?.isDirectory()) {
+      found.push(...(await walk(repo, path)));
     } else {
       found.push(path);
     }
@@ -225,16 +225,17 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const layers = [];
   const effective = new Map<string, Entry>();
   const destinations = new Set<string>();
+  sourceInfo(repo, join(repo, 'layers'));
   for (const name of layerNames(host)) {
     const dir = join(repo, 'layers', name);
-    const present = isDir(dir);
+    const present = sourceInfo(repo, dir)?.isDirectory() ?? false;
     layers.push({ name, present });
     if (!present) {
       continue;
     }
     const supplied = new Set<string>();
     let entries = new Map<string, Entry>();
-    for (const source of await walk(dir)) {
+    for (const source of await walk(repo, dir)) {
       const path = relative(dir, source).split(sep).join('/');
       const unread = unreadPath(path);
       if (unread !== null) {
@@ -247,12 +248,15 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
       if (path.endsWith('.yaml') && (!path.startsWith('files/') || renderedFormat(path) !== null)) {
         let parsed: unknown;
         try {
-          parsed = parse(await readFile(source, 'utf8')) ?? {};
+          parsed = parse((await readSource(repo, source)).bytes.toString('utf8')) ?? {};
           if (path === 'files.yaml') {
             entries = declarations(parsed);
             continue;
           }
         } catch (error) {
+          if (error instanceof InvalidFleetFileError) {
+            throw error;
+          }
           throw new InvalidFleetFileError(`layers/${name}/${path}`, [
             error instanceof Error ? error.message : 'not valid YAML',
           ]);

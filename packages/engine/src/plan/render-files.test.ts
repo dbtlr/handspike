@@ -1,9 +1,10 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { parse as parseToml } from 'smol-toml';
-import { expect, test } from 'vite-plus/test';
+import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
 import { hostSchema } from '../fleet/schema.js';
 import { compose } from '../layers/compose.js';
@@ -85,3 +86,45 @@ editor:
     });
   },
 );
+
+test.each(['layers', 'layers/base/files', 'layers/base/files/source'])(
+  'rechecks %s before reading a copy after composition',
+  async (path) => {
+    const repo = makeScratchDirectory('render-files');
+    const node = hostSchema.parse({ name: 'node-a', os: 'debian' });
+    mkdirSync(join(repo, 'layers/base/files'), { recursive: true });
+    writeFileSync(join(repo, 'layers/base/files/source'), 'text');
+    const composed = await compose(repo, node);
+    const source = join(repo, path);
+    renameSync(source, join(repo, 'moved'));
+    symlinkSync(join(repo, 'moved'), source);
+    await expect(renderFiles(composed)).rejects.toThrow(`${path} is invalid: symbolic link`);
+  },
+);
+
+test('a parent redirected during the open cannot substitute different source bytes', async () => {
+  const repo = makeScratchDirectory('render-files');
+  const node = hostSchema.parse({ name: 'node-a', os: 'debian' });
+  const dir = join(repo, 'layers/base/files');
+  const other = join(repo, 'other');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(other);
+  const source = join(dir, 'item');
+  writeFileSync(source, 'planned');
+  writeFileSync(join(other, 'item'), 'wrong');
+  const composed = await compose(repo, node);
+  const open = fs.open;
+  const spy = vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+    if (path !== source) {
+      return open(path, flags, mode);
+    }
+    renameSync(dir, join(repo, 'original'));
+    symlinkSync(other, dir);
+    const file = await open(path, flags, mode);
+    renameSync(dir, join(repo, 'link'));
+    renameSync(join(repo, 'original'), dir);
+    return file;
+  });
+  onTestFinished(() => spy.mockRestore());
+  await expect(renderFiles(composed)).rejects.toThrow('layers/base/files/item');
+});

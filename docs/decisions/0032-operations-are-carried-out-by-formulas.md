@@ -4,7 +4,7 @@ title: "ADR-0032 - Operations are carried out by formulas, which never guess"
 description: "A formula is code that says how to reach one kind of desired state: its inputs, a probe, a check, how to apply it, and a verification. It runs through an executor, locally on an Agent or over SSH from the Hub, and fails with what it found when a machine does not match what it knows. Each primitive and lane adapter in the core is a formula; a fleet writes recipes, not formulas."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-11
+modified: 2026-12-12
 ---
 # ADR-0032 - Operations are carried out by formulas, which never guess
 
@@ -24,7 +24,9 @@ An operation names a **formula** and gives it inputs. A formula is everything ha
 | Apply | Runs fixed programs with their arguments, in order, chosen from the probed facts ([ADR-0017](0017-handspike-drives-native-tools.md)). |
 | Verify | Probes again after applying and confirms the check now passes. |
 
-A program that fails while applying, or a verify that does not pass, fails the operation, and nothing more of it runs. A formula may apply several of its own operations in one program call, such as installing several packages at once; then each operation's verify alone decides whether it completed, so one bad package fails only itself, and the call's output is the detail of each. A simple formula, such as setting firewall rules, runs a few programs. A complex one, such as linking a workspace, runs more. Both have the same five parts.
+A program that fails while applying, or a verify that does not pass, fails the operation, and nothing more of it runs. A formula may apply several of its own operations in one program call, such as installing several packages at once. Each operation's verify then decides whether it completed, so one bad package fails only itself. The call's output supplies the detail for each operation.
+
+**A refused write fails the operations that shared that write.** When a destination changes during a guarded write, the formula names the operations in that call that shared the write and reports the conflict and any recovery path for each. Another program may have saved the desired value, so verifying that value cannot establish that recovery succeeded. Those operations fail without further verification and cannot satisfy a dependency. They keep no new recorded form, leaving any earlier recorded form unchanged. The runner still verifies each other operation in the call independently. A general failure of the call alone does not identify any operation as refused.
 
 **A formula never guesses.** When the probe finds a shape the formula does not recognize, the operation fails, and its detail carries everything the probe found, redacted ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)), up to the bound on a status's detail, past which it is cut with a note of how much ([ADR-0044](0044-the-hub-pushes-a-run-in-one-call-and-the-agent-logs-each-status.md)). The formula does not improvise. Working out what to do on an unfamiliar machine is a job for an Orchestrator, over SSH, and what it learns becomes a recipe, or a new case of an existing formula.
 
@@ -64,3 +66,4 @@ A program that fails while applying, or a verify that does not pass, fails the o
 - 2026-12-08: A formula keeps a recorded form of the desired state it reached, with its own probe and check, which default to its inputs, probe, and check. A recorded form that capture's redaction or the formula's own would still change is not kept, a formula that reaches no state of its own keeps nothing, and a dropped formula version leaves a marker until a later operation. Re-checking reports a thing as drifted, unrecognized, or unchecked, and a newer release of what a Node follows is not drift.
 - 2026-12-11: Only an explicit retirement ends the checking of a thing. A thing whose formula handspike retired keeps what was kept, is no longer checked, and is reported as lost coverage apart from drift; a formula the Agent does not hold and that is not named as retired is reported as a lost version.
 - 2026-12-11: Formulas are the core's: each primitive and lane adapter is one, and a fleet writes recipes, not formulas, so no `formulas/` folder is bundled from the Fleet configuration. The privilege an operation needs is discovered at run time or declared on a Node, not stated by its formula. Providers are lanes. From [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). The Hub's SSH executor takes the operations a declaration or the server pattern gives it, not a fixed list.
+- 2026-12-12: A guarded write refused after a concurrent save fails the operations that shared the write, even when the saved values match the declaration.

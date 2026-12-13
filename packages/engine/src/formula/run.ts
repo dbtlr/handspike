@@ -5,7 +5,7 @@ import { createBackup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
 import { keep } from './drift.js';
 import type { Kept } from './drift.js';
-import type { Formula, FormulaContext, Operation, OperationResult } from './formula.js';
+import type { Applied, Formula, FormulaContext, Operation, OperationResult } from './formula.js';
 
 export type RunContext = {
   executor: Executor;
@@ -53,8 +53,9 @@ export type RunContext = {
  * - Batching: when the operation about to start names a formula with `applyMany`, every other
  *   operation of that formula that is ready at that moment starts with it, ahead of operations of
  *   other formulas given before them. Each is probed and checked; those that need a change are
- *   applied in one `applyMany`, and each is verified on its own, whatever `applyMany` reported
- *   or threw. Operations that become ready during the batch wait for the next pick.
+ *   applied in one `applyMany`. An explicit refusal of a guarded write fails its affected
+ *   items. Each other item verifies independently, even on a general failure or throw.
+ *   Operations that become ready during the batch wait for the next pick.
  * - Backups: `backup` never overwrites what it saved earlier in the run (see `FormulaContext`).
  * - Memos are forgotten after every apply, whether it succeeded, failed, or threw.
  * - Redaction (ADR-0028, ADR-0031): the inputs and what the probe found are redacted as
@@ -87,7 +88,7 @@ export async function runOperations(
   const memos = new Map<string, Promise<unknown>>();
   const formulaCtx: FormulaContext = {
     executor: ctx.executor,
-    backup: (path) => backup.backup(path),
+    ...backup,
     memo: async <T>(key: string, read: () => Promise<T>): Promise<T> => {
       const held = memos.get(key);
       if (held !== undefined) {
@@ -235,20 +236,23 @@ export async function runOperations(
 
     if (toApply.length > 0) {
       const f = toApply[0]!.prepared.formula!;
-      let shared: string;
-      let details: readonly string[] = [];
+      let applied: Applied;
       try {
         const items = toApply.map(({ inputs, found }) => ({ inputs, found }));
-        const applied = await f.applyMany!(formulaCtx, items);
-        shared = applied.detail;
-        details = applied.details ?? [];
+        applied = await f.applyMany!(formulaCtx, items);
       } catch (error) {
-        shared = messageOf(error);
+        applied = { ok: false, detail: messageOf(error) };
       } finally {
         forget();
       }
       for (const [position, { index, prepared }] of toApply.entries()) {
-        const detail = details[position] ?? shared;
+        const refusal = applied.refused?.get(position);
+        if (refusal !== undefined) {
+          resolve(index, prepared, 'failed', refusal);
+          await report();
+          continue;
+        }
+        const detail = applied.details?.[position] ?? applied.detail;
         try {
           resolve(index, prepared, ...(await verify(formulaCtx, prepared, detail)));
         } catch (error) {

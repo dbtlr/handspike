@@ -1,7 +1,7 @@
 import { dirname } from 'node:path';
 
 import { resolvePath } from './executor.js';
-import type { Executor } from './executor.js';
+import type { Executor, ExpectedEntry, NewEntry } from './executor.js';
 import { childPath, executorPath } from './path.js';
 
 /** The backup one apply or one run makes of what it replaces or deletes. */
@@ -27,6 +27,8 @@ export type Backup = {
    * before the run.
    */
   backup(path: string): Promise<string | null>;
+  /** Request a verified backup from the executor only for the first change at this path. */
+  changeWithBackup(path: string, expected: ExpectedEntry, next: NewEntry): Promise<string | null>;
 };
 
 /** Where one apply or run backs up what it replaces: `~/.local/state/handspike/backups/<stamp>`. */
@@ -48,29 +50,69 @@ export function createBackup(executor: Executor, backupDir: string): Backup {
   const absent = new Set<string>();
   const shown = (path: string): string => shownFrom(home, path);
 
-  return {
-    async backup(path) {
-      // Copied from the path as given, and named, with the records of what is saved and absent,
-      // by where the filesystem finds it, so two spellings that reach one entry on disk get one
-      // backup.
-      const from = resolvePath(executor, path);
-      const realHome = await executor.physicalPath(home, { follow: true });
-      const named = await executor.physicalPath(from);
-      const inHome = inside(realHome, named);
-      const target =
-        inHome === null
-          ? under(childPath(dir, 'root'), named.slice(1))
-          : under(childPath(dir, 'home'), inHome);
-      if (inside(named, await executor.physicalPath(dir, { follow: true })) !== null) {
-        throw new Error(`${shown(from)}: holds the backup folder ${shown(dir)}`);
+  async function locate(path: string) {
+    // Copied from the path as given, and named, with the records of what is saved and absent,
+    // by where the filesystem finds it, so two spellings that reach one entry on disk get one
+    // backup.
+    const from = resolvePath(executor, path);
+    const realHome = await executor.physicalPath(home, { follow: true });
+    const named = await executor.physicalPath(from);
+    const inHome = inside(realHome, named);
+    const target =
+      inHome === null
+        ? under(childPath(dir, 'root'), named.slice(1))
+        : under(childPath(dir, 'home'), inHome);
+    if (inside(named, await executor.physicalPath(dir, { follow: true })) !== null) {
+      throw new Error(`${shown(from)}: holds the backup folder ${shown(dir)}`);
+    }
+    for (let at = target; at !== dirname(at); at = dirname(at)) {
+      if (absent.has(at)) {
+        return { from, target, prior: null };
       }
-      for (let at = target; at !== dirname(at); at = dirname(at)) {
-        if (absent.has(at)) {
-          return null;
+      if (saved.has(at)) {
+        return {
+          from,
+          target,
+          prior: (await executor.stat(target)) === null ? null : shown(target),
+        };
+      }
+    }
+    return { from, target, prior: undefined };
+  }
+
+  return {
+    async changeWithBackup(path, expected, next) {
+      const { from, target, prior } = await locate(path);
+      if (prior !== undefined) {
+        await executor.guardedChange(from, expected, next);
+        return prior;
+      }
+      if (expected === null) {
+        absent.add(target);
+        await executor.guardedChange(from, expected, next);
+        return null;
+      }
+      const existing = await executor.stat(target);
+      if (existing !== null && existing.type !== ('targetHash' in expected ? 'symlink' : 'file')) {
+        throw new Error(`${shown(from)}: the backup already holds a different kind of thing there`);
+      }
+      try {
+        await executor.guardedChange(from, expected, next, existing === null ? target : undefined);
+      } catch (error) {
+        // Displacement can fail after committing the first backup. Remember it even if a
+        // later operation finds a different kind of entry. Preserve the recovery diagnostic.
+        if (await executor.stat(target).catch(() => null)) {
+          saved.add(target);
         }
-        if (saved.has(at)) {
-          return (await executor.stat(target)) === null ? null : shown(target);
-        }
+        throw error;
+      }
+      saved.add(target);
+      return shown(target);
+    },
+    async backup(path) {
+      const { from, target, prior } = await locate(path);
+      if (prior !== undefined) {
+        return prior;
       }
       if ((await executor.stat(from)) === null) {
         absent.add(target);

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -99,6 +99,26 @@ test('compose merges YAML across layers and lets a later file replace an earlier
     'role-server',
     'host-box',
   ]);
+});
+
+test.each([
+  ['layers', 'elsewhere'],
+  ['layers/base', 'elsewhere/base'],
+  ['layers/base/files', 'elsewhere/base/files'],
+  ['layers/base/files/sub', 'elsewhere/base/files'],
+  ['layers/base/files/item', 'elsewhere/base/files/item'],
+  ['layers/base/files.yaml', 'elsewhere/base/files.yaml'],
+  ['layers/base/files/settings.json.yaml', 'elsewhere/base/files.yaml'],
+  ['layers/base/files/dangling', 'missing'],
+  ['layers/base/files/.gitkeep', 'missing'],
+])('refuses a source link at %s even inside the checkout', async (path, target) => {
+  const dir = repo({
+    'elsewhere/base/files/item': 'text',
+    'elsewhere/base/files.yaml': '"~/declared": {link: "~/missing"}',
+  });
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  symlinkSync(join(dir, target), join(dir, path));
+  await expect(compose(dir, host)).rejects.toThrow(`${path} is invalid: symbolic link`);
 });
 
 test('compose refuses a layer document or folder that handspike no longer reads, naming it', async () => {
