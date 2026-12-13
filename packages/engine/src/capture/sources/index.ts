@@ -10,5 +10,5 @@ export const captureSourceIds = captureSources.map((p) => p.id) as [string, ...s
 // Earlier Agents have no script observations. Once the Agent reports one, the Hub
 // must account for it, including a failure, just as for every other source.
 export function currentCaptureSourceIds(state: Readonly<Record<string, unknown>>) {
-  return Object.hasOwn(state, 'scripts') ? [...captureSourceIds, 'scripts'] : captureSourceIds;
+  return [...captureSourceIds, ...['scripts', 'packages'].filter((id) => Object.hasOwn(state, id))];
 }

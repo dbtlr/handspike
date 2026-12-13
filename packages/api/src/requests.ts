@@ -1,3 +1,4 @@
+import { packageState } from '@handspike/engine/packages/schema.js';
 import { z } from 'zod';
 
 import { driftReasonSchema, nodeDriftSchema } from './drift.js';
@@ -385,6 +386,7 @@ export const stateAnswerSchema = z.object({
     })
     .nullable(),
   node: nodeIdentitySchema,
+  packages: packageState.optional(),
   providers: z.array(providerStateSchema),
   /** The Node's latest runs, newest first, at most `stateRunsLimit`. */
   runs: z.array(runSummarySchema),
