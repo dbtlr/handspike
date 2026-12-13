@@ -4,7 +4,7 @@ title: "ADR-0039 - A native tool gets the declared value as written, and a path 
 description: "Handspike hands a native tool exactly what is declared, with no guard, rewrite, or refusal that takes a choice from the tool. To decide whether an item is settled, the declared value and the value found on the Node are both put in the form captured state is kept in, with the Node's home written as ~/, so a ~/ path and its full form are one value."
 status: proposed
 created: 2026-11-30
-modified: 2026-11-30
+modified: 2026-12-12
 ---
 
 # ADR-0039 - A native tool gets the declared value as written, and a path compares in one form
@@ -21,6 +21,8 @@ A declared `~/work` can also reach the Node as the full path under the home fold
 
 **A path compares in one form.** The form is the one captured state is already kept in: in every string value, including each one inside a list or map, the Node's home folder followed by `/`, as its Agent reports it, is written as `~/`. Map keys are kept as written. To decide whether an item is settled, planning puts the declared value in that form and compares it with the captured state, and the formula's check puts both the declared value and the value it reads live in that form. A `~/` path and the same path written in full are then one value, so the plan and the formula's check agree. Nothing in the comparison rejects a value.
 
+**A symbolic link stores its target literally.** A target declared with `~/` expands to an absolute path on the Node. The filesystem treats a literal `~/` in a stored link as a relative path through a folder named `~`. Capture therefore hashes the stored target before rewriting the home in the displayed text. Planning, the operation and drift compare that hash with the hash of the expanded target. This exception keeps a broken link distinguishable from the intended one.
+
 Handspike does not learn how each tool rewrites what it stores. How to compare a value that a tool stores in some other way is decided when such a tool is found, and the option below of recording what the tool wrote is the first to weigh for it.
 
 ## Considered options
@@ -31,6 +33,10 @@ Handspike does not learn how each tool rewrites what it stores. How to compare a
 
 ## Consequences
 
-- The form applies to every string, not only to paths, because capture cannot tell which strings are paths. A declared string that changes only between the full home path and its `~/` form, such as `/home/user/work` to `~/work`, is not a change, and the Node keeps the text it has.
+- The display form applies to every string, because capture cannot tell which strings are paths. A declared string that changes only between the full home path and its `~/` form, such as `/home/user/work` to `~/work`, is not a change, and the Node keeps the text it has.
 - A settings value that handspike writes in full, because the tool needs the full path, counts as settled when another writer has put its `~/` form in the file, since capture records both as `~/`. Handspike does not then rewrite it in full, and a tool that cannot read `~/` keeps the value it was given.
 - Two spellings of one path that differ only in case, in Unicode form, or through a link are two values, as they are under [ADR-0034](0034-an-executor-checks-every-path-as-text.md). A tool that stores one of them in place of the declared one shows as a change on every run.
+
+## Changelog
+
+- 2026-12-12: Compare symbolic link targets by their stored text against the expanded declaration. The filesystem does not expand `~` inside a link.

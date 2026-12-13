@@ -25,9 +25,12 @@ has exactly one of the three fields above. An empty document adds nothing. Paths
 destinations, duplicate destinations after normalization, and paths containing a `..` part
 are errors. A link target may be home-relative or absolute. The Agent expands the home on
 the Node and writes an absolute target. A link can point to a missing entry. Handspike
-checks the target stored in the link, without following it.
+checks the target stored in the link, without following it. A literal `~/` inside an existing
+link is relative to its parent folder. It differs from the expanded absolute target even
+when the displayed paths look alike ([ADR-0039](decisions/0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md)).
 
 - **File.** A file under `files/` supplies the content at the corresponding path under `~/`.
+  Handspike skips `README.md`, `.gitkeep` and `.DS_Store` at every depth.
   A name ending in `.json.yaml` or `.toml.yaml` supplies data merged across scopes and rendered
   without the final `.yaml`. Other files supply UTF-8 text as written. A copy and rendered
   data cannot supply the same file. Both rules apply only since the last link or absence
@@ -36,8 +39,10 @@ checks the target stored in the link, without following it.
   bits. Handspike rejects a mode without owner-read permission before applying it and
   explains that the Agent needs to read the file to verify its contents and check for drift.
   The file needs a content source in this scope or an inherited one. With no explicit
-  mode, existing rules apply. Executable sources request 0755, other sources clear an
-  executable file to 0644 and otherwise preserve existing permissions or use 0644 for a new file.
+  mode, the plan compares content and whether the file is executable. Matching files keep
+  their permissions. When writing an executable source the Agent uses 0755. For other
+  sources it uses 0644 for new or previously executable files and otherwise preserves
+  the existing permissions.
 - **Link or absence.** A scope that declares either cannot also supply content for that
   destination. A narrower scope can replace an inherited file, link or absence. A link or
   absence discards earlier content and mode. A subsequent file starts fresh. While the
@@ -60,3 +65,5 @@ target. A manual edit, a change on the Node to requested permissions, a missing 
 by hand appears in the drift report. Conversion supersedes the previous check. Removal
 retires the check under [ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md).
 The next plan still compares an explicit `absent` declaration with captured state.
+If someone already removed the entry by hand, the plan includes no removal operation
+and a previous drift check can remain active.
