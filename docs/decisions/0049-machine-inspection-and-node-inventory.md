@@ -1,0 +1,44 @@
+---
+type: adr
+title: "ADR-0049 - Inspect before adoption and refresh inventory after pairing"
+description: "The Hub inspects a machine over SSH without installing anything. A paired Agent keeps the Hub's inventory current. A missing observation holds only the work that requires it."
+status: proposed
+created: 2026-12-13
+modified: 2026-12-13
+---
+
+# ADR-0049 - Inspect before adoption and refresh inventory after pairing
+
+## Context
+
+An operator needs to see what a machine already has before writing its Fleet configuration. A recipe can require facts about a tool that handspike does not recognize. A failed read of an applications folder says nothing about the need to install a tool or the ability to apply an unrelated file.
+
+## Decision
+
+**Inspect as the login account before changing the machine.** `handspike-hub node inspect --declaration <file>` accepts the SSH address, optional port, host keys and bootstrap login from an adoption declaration, without requiring a Node identity, Agent build, Hub URL or Fleet checkout. A full adoption declaration works too. The Hub returns a JSON inventory directly to the operator. Standalone inspection makes no pairing or inventory record. It keeps the ordinary SSH host key pin on the Hub ([ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md)). Adoption runs the same inspection automatically before its first remote change and includes the result in its answer.
+
+This extends the fixed programs of ADR-0045 with one read-only inspection program. It installs nothing, uses no elevation and runs no recipe shell text. It reads names and metadata without opening the discovered files for content or running each program to identify it. Only built-in checks can ask known system tools about their capabilities. A recipe selects checks as data. Operator-supplied Bash still belongs to a script step after adoption ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)).
+
+**Report what the account can see.** Identify the account and its groups, platform and version, CPU and architecture, memory, mounted disk capacity and space available, and access to relevant locations. List executable files on the account's PATH, including unfamiliar names and duplicate names at different paths, and inventory common system and user install locations, including application bundles on macOS. Identify the locations checked and mark gaps. Keep evidence of Git, Xcode Command Line Tools and Homebrew separate from the general listing. A name alone cannot prove a working installation. The calling Orchestrator gets the list even when no recipe recognizes its entries. Exclude credentials, environment dumps and file contents.
+
+A check can establish a positive or negative answer, or report that no answer is available. An unreadable location, a check that failed and a result exceeding a limit must never establish absence. Keep incomplete results visible. When inspection itself cannot run, report failure. A failed SSH connection retains its usual refusal.
+
+**Keep one dated inventory for the current pairing.** A paired Agent inspects as its own account at scheduled check-ins, including startup. This can differ from the bootstrap account. Its results replace the Hub's current observations, even when the values have not changed. The Hub keeps the last successful value and date of an inconclusive check separately for reference. A new pairing starts without the previous pairing's inventory. A failed refresh never turns the last successful inventory into a fresh one.
+
+`handspike-hub node inventory <node>` reads the stored result without contacting the Node. It works offline and says when there is no inventory. With `--refresh` the Hub asks the paired Agent for a new inspection and reports a failure to obtain one, including when no Agent address is available. The option neither waits for a scheduled check-in nor starts an apply.
+
+Inventory is a current snapshot alongside the state-shift log ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). It has no replay history. The Agent posts the snapshot to the Hub at `POST /api/v1/inventory`. The Hub can request a fresh publication at the same path on the Agent. Both use the existing version and caller credential checks for that direction. Only the Agent can publish for its own Node and only its Hub can request a refresh. Bound the calls and snapshot independently of ordinary reports. Do not truncate a list silently or let a late result replace a newer one. Failure to publish leaves ordinary check-ins working.
+
+**Recipes declare the observations they need.** A script step in `scripts.yaml` can name `needsFacts`, a list of built-in facts or requests for a program lookup or a writable directory check. The Hub includes requested checks in the Agent's capture scope. Standalone inspection and adoption can request the same checks in the declaration. Check names describe facts, never commands. A new or changed request needs a matching answer.
+
+An unknown or missing answer holds that step and its dependents in the plan. A known negative answer allows the step's own check and installer to run. A fact grants no permission and makes no change by itself. An unrelated change can proceed. Historical values cannot release a hold. This rule concerns only inventory. Failure of a required capture source still refuses planning under [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md). Existing plan approval, grants and catch-up rules still apply.
+
+## Considered options
+
+- Discover only after pairing. An operator would have to adopt before deciding how to configure the machine.
+- Run arbitrary Bash before pairing. A purported check could change the machine during read-only inspection.
+- Log the whole inventory as one ordinary capture source. A large inventory could exceed the entry limit and block even unrelated changes. Unchanged values would also conceal the time of the last successful inspection.
+
+## Consequences
+
+Inspection gives recipes facts to plan from. Setup, package policy and one-off SSH sessions remain separate. The report describes the account and environment at collection time. An installer must still verify its prerequisites when it runs.
