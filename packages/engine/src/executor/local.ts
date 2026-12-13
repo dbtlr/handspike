@@ -13,6 +13,8 @@ import {
   rename,
   rm,
   stat as statFollowing,
+  symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
@@ -372,6 +374,15 @@ export function createLocalExecutor(home: string, run: Executor['run']): Executo
     list,
     physicalPath,
     writeFile: writeAtomically,
+    async writeLink(path, target) {
+      const at = changeablePath(path);
+      const to = executorPath(target);
+      await mkdir(dirname(at), { recursive: true });
+      await replaceVia(at, (temporary) => symlink(to, temporary));
+    },
+    async unlink(path) {
+      await unlink(changeablePath(path));
+    },
     copy,
     move,
     remove,

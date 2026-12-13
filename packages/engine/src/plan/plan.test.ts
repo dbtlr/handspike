@@ -1,15 +1,29 @@
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  readlinkSync,
+  symlinkSync,
+  lstatSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { sha256 } from '../capture/files.js';
-import { maxFileBytes, maxTotalBytes } from '../capture/sources/files.js';
+import { capture } from '../capture/run.js';
+import { files as fileSource, maxFileBytes, maxTotalBytes } from '../capture/sources/files.js';
 import type { CaptureOutcome } from '../capture/types.js';
+import { scriptedExecutor } from '../executor/scripted.js';
 import type { Host } from '../fleet/schema.js';
+import { runOperations } from '../formula/run.js';
+import { builtInFormulas } from '../formulas/index.js';
 import { compose } from '../layers/compose.js';
+import { captureScope } from '../layers/root.js';
 import { plan } from './index.js';
+import { planRun } from './run.js';
 
 const host: Host = {
   name: 'mac',
@@ -210,4 +224,171 @@ test('files: an executable layer file is written executable, and a copy that los
       },
     ],
   ]);
+});
+
+test('a narrower scope can change permissions alone or inherit them with new content', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/files/a': 'base',
+      'layers/base/files/b': 'base',
+      'layers/base/files.yaml': '"~/b": { mode: "0640" }',
+      'layers/host-mac/files/b': 'local',
+      'layers/host-mac/files.yaml': '"~/a": { mode: "0600" }',
+    }),
+    host,
+  );
+  const observations = new Map([
+    captured('files', {
+      files: [{ path: '~/a', exists: true, sha256: sha256('base'), mode: 0o644 }],
+    }),
+  ]);
+  const changes = await plan(composed, observations, undefined, nodeHome);
+  expect(changes.map((c) => c.op?.inputs)).toMatchObject([
+    { path: '~/a', content: 'base', mode: 0o600 },
+    { path: '~/b', content: 'local', mode: 0o640 },
+  ]);
+  expect(changes[0]?.detail).toContain('0600');
+});
+
+test('a link or absence resets rendered data and permissions before the next file', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/files/a.json.yaml': 'discard: true',
+      'layers/base/files/b.json.yaml': 'discard: true',
+      'layers/base/files.yaml': '"~/a.json": { mode: "0600" }',
+      'layers/os-darwin/files.yaml': '"~/a.json": {link: "/opt/a"}\n"~/b.json": {state: absent}',
+      'layers/host-mac/files/a.json.yaml': 'keep: true',
+      'layers/host-mac/files/b.json': 'plain',
+    }),
+    host,
+  );
+  const changes = await plan(composed, new Map(), undefined, nodeHome);
+  expect(changes.map((c) => c.file?.after)).toEqual(['{\n  "keep": true\n}\n', 'plain']);
+  expect(changes[0]?.op?.inputs).not.toHaveProperty('mode');
+});
+
+test('a plan converts files and links with backups, and a second plan is empty', async () => {
+  const dir = repo({ a: 'original', target: 'untouched' });
+  symlinkSync('target', join(dir, 'b'));
+  const composed = await compose(
+    repo({
+      'layers/base/files.yaml': '"~/a": {link: "~/missing"}\n"~/b": {mode: "0600"}',
+      'layers/base/files/b': 'replacement',
+    }),
+    host,
+  );
+  expect(captureScope(composed).files).toEqual(['~/a', '~/b']);
+  const executor = scriptedExecutor(dir);
+  async function planFromDisk() {
+    const outcomes = await capture([fileSource], {
+      host,
+      home: dir,
+      env: {},
+      executor,
+      files: captureScope(composed).files ?? [],
+      run: executor.run,
+      signal: new AbortController().signal,
+      memo: (_key, read) => read(),
+    });
+    expect(outcomes[0]?.status).toBe('captured');
+    return plan(
+      composed,
+      new Map(outcomes.map((outcome) => [outcome.provider, outcome])),
+      undefined,
+      dir,
+    );
+  }
+  const changes = await planFromDisk();
+  expect(changes.map((c) => c.action)).toEqual(['convert', 'convert']);
+  const results = await runOperations(
+    {
+      executor: scriptedExecutor(dir),
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    planRun(changes),
+  );
+  expect(results.map((r) => r.status)).toEqual(['completed', 'completed']);
+  expect(readlinkSync(join(dir, 'a'))).toBe(join(dir, 'missing'));
+  expect(readFileSync(join(dir, 'b'), 'utf8')).toBe('replacement');
+  expect(lstatSync(join(dir, 'b')).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(dir, 'target'), 'utf8')).toBe('untouched');
+  expect(readFileSync(join(dir, 'backups/home/a'), 'utf8')).toBe('original');
+  expect(readlinkSync(join(dir, 'backups/home/b'))).toBe('target');
+  expect(await planFromDisk()).toEqual([]);
+});
+
+test('absence backs up a dangling link and refuses a path changed since capture', async () => {
+  const dir = repo({ changed: 'manual' });
+  symlinkSync('/missing', join(dir, 'old'));
+  const composed = await compose(
+    repo({
+      'layers/base/files.yaml':
+        '"~/old": {state: absent}\n"~/changed": {state: absent}\n"~/gone": {state: absent}',
+    }),
+    host,
+  );
+  const current = new Map([
+    captured('files', {
+      files: [
+        { path: '~/old', exists: true, type: 'symlink', targetHash: sha256('/missing') },
+        { path: '~/changed', exists: true, sha256: sha256('initial') },
+        { path: '~/gone', exists: false },
+      ],
+    }),
+  ]);
+  const changes = await plan(composed, current, undefined, dir);
+  expect(changes.map((c) => c.action)).toEqual(['remove', 'remove']);
+  const results = await runOperations(
+    {
+      executor: scriptedExecutor(dir),
+      formulas: builtInFormulas,
+      backupDir: join(dir, 'backups'),
+      secrets: [],
+      starting: async () => {},
+    },
+    planRun(changes),
+  );
+  expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
+  expect(readFileSync(join(dir, 'changed'), 'utf8')).toBe('manual');
+  expect(lstatSync(join(dir, 'old'), { throwIfNoEntry: false })).toBeUndefined();
+  expect(readlinkSync(join(dir, 'backups/home/old'))).toBe('/missing');
+});
+
+test('a link retargeted between capture and apply survives until a fresh plan', async () => {
+  const dir = repo({});
+  symlinkSync('/manual', join(dir, 'entry'));
+  const composed = await compose(
+    repo({ 'layers/base/files.yaml': '"~/entry": {link: "/opt/target"}' }),
+    host,
+  );
+  const executor = scriptedExecutor(dir);
+  async function applyFrom(target: string) {
+    const observed = new Map([
+      captured('files', {
+        files: [{ path: '~/entry', type: 'symlink', exists: true, targetHash: sha256(target) }],
+      }),
+    ]);
+    const changes = await plan(composed, observed, undefined, dir);
+    return runOperations(
+      {
+        executor,
+        formulas: builtInFormulas,
+        backupDir: join(dir, 'backups'),
+        secrets: [],
+        starting: async () => {},
+      },
+      planRun(changes),
+    );
+  }
+  expect(await applyFrom('/initial')).toMatchObject([
+    { status: 'failed', detail: expect.stringContaining('changed since the plan') },
+  ]);
+  expect(readlinkSync(join(dir, 'entry'))).toBe('/manual');
+  expect(await applyFrom('/manual')).toMatchObject([{ status: 'completed' }]);
+  expect(readlinkSync(join(dir, 'entry'))).toBe('/opt/target');
+  expect(readlinkSync(join(dir, 'backups/home/entry'))).toBe('/manual');
+  expect(await applyFrom('/opt/target')).toEqual([]);
 });

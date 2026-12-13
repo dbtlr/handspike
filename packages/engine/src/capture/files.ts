@@ -22,5 +22,8 @@ export type CapturedOwnedFile = CapturedFile & {
   size?: number;
   type?: 'directory' | 'symlink' | 'other';
   linkTarget?: string;
+  /** Hash the raw target before capture rewrites the home in strings. */
+  targetHash?: string;
   executable?: boolean;
+  mode?: number;
 };

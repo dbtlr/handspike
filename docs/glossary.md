@@ -227,10 +227,6 @@ _Avoid_: Project, repo, clone
 The single step, run on the Hub, that creates a new workspace's repository, its first files, and its shared records.
 _Avoid_: Init, scaffold, create
 
-**Link**:
-The step, run on each Node that holds a workspace, that binds its clone to what bootstrap created.
-_Avoid_: Setup, install
-
 **Integration**:
 An outside tool that a workspace is bootstrapped into and linked with.
 
@@ -239,6 +235,9 @@ An outside tool that a workspace is bootstrapped into and linked with.
 **Primitive**:
 One of the core's kinds of declaration, stated as data: a file, a link, a key in a structured file, or a script with a check, an apply, and an optional down.
 _Avoid_: Resource, module
+
+**Link**:
+A symbolic link declared in `files.yaml`. The Agent checks the stored target without following it.
 
 **Lane**:
 A pre-built interface in handspike's core for one kind of upkeep, such as packages or scheduled jobs, that tracks what is declared, installed, current, and drifted, whichever tool does the work.

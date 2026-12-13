@@ -87,6 +87,8 @@ export const callSchema = z.discriminatedUnion('method', [
     /** Passed to the local executor as given, as a local caller's mode is. */
     mode: z.number().int().nonnegative(),
   }),
+  z.strictObject({ id, method: z.literal('writeLink'), path: z.string(), target: z.string() }),
+  z.strictObject({ id, method: z.literal('unlink'), path: z.string() }),
   z.strictObject({ id, method: z.literal('copy'), from: z.string(), to: z.string() }),
   z.strictObject({ id, method: z.literal('move'), from: z.string(), to: z.string() }),
   z.strictObject({ id, method: z.literal('remove'), path: z.string() }),
@@ -113,6 +115,8 @@ export const valueSchemas = {
   stat: fileInfoSchema.nullable(),
   list: z.array(z.string()).nullable(),
   physicalPath: z.string(),
+  writeLink: z.null(),
+  unlink: z.null(),
   writeFile: z.null(),
   copy: z.null(),
   move: z.null(),

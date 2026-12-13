@@ -114,6 +114,10 @@ export type Executor = {
    * named as a link, and each part that does not exist, is spelled as given.
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
+  /** Installs a symbolic link to an absolute target by rename. Creates parents, never follows the final link. */
+  writeLink(path: string, target: string): Promise<void>;
+  /** Removes one entry without following links or descending into a folder. Folders and the root reject. */
+  unlink(path: string): Promise<void>;
   /**
    * Replaces the file atomically: writes a temporary file beside it, sets its mode, and renames it
    * into place. Creates the parent folders. A symbolic link at the path is replaced, not followed.

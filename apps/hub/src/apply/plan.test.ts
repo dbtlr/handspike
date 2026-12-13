@@ -175,7 +175,7 @@ test('an operation whose formula the Agent lacks is held, naming the formula and
   expect(result.held[0]?.reason).toEqual({
     formula: 'files.file',
     kind: 'formula-not-held',
-    version: 2,
+    version: 3,
   });
 });
 
@@ -189,7 +189,7 @@ const op = (id: string, requires: string[] = []): RunOperation => ({
   attended: false,
   barrier: false,
   formula: 'files.file',
-  formulaVersion: 2,
+  formulaVersion: 3,
   id,
   inputs: {},
   requires,

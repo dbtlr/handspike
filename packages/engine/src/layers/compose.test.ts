@@ -92,3 +92,64 @@ test('compose refuses a workspaces document, saying to remove it, since nothing 
     await expect(refused, text).rejects.toThrow(/remove it/);
   }
 });
+
+test.each([
+  '"~/": {state: absent}',
+  '"/opt/file": {state: absent}',
+  '"~/a/../b": {state: absent}',
+  '"~/a": {link: "relative"}',
+  '"~/a": {link: "~/b/../c"}',
+  '"~/a": {mode: "600"}',
+  '"~/a": {mode: "0600", state: absent}',
+  '"~/no-source": {mode: "0644"}',
+  '"~/a": {state: absent}\n"~//a": {link: "/opt/a"}',
+  '"~/a": {link: "~/b"}',
+  '"~/a": {state: absent}',
+  '"__proto__": {state: absent}',
+])('refuses an invalid or conflicting files.yaml entry %s', async (text) => {
+  const dir = repo({ 'layers/base/files/a': 'content', 'layers/base/files.yaml': text });
+  await expect(compose(dir, host)).rejects.toThrow('layers/base/files.yaml');
+});
+
+test('a declared file must stay readable by its owner for verification and drift', async () => {
+  const withMode = (mode: string) =>
+    compose(
+      repo({
+        'layers/base/files/a': 'content',
+        'layers/base/files.yaml': `"~/a": { mode: "${mode}" }`,
+      }),
+      host,
+    );
+  await expect(withMode('0377')).rejects.toThrow(/~\/a.*owner.*read.*verify.*drift/i);
+  await expect(withMode('0000')).rejects.toThrow(/owner.*read/);
+  await expect(withMode('0400')).resolves.toBeDefined();
+  await expect(withMode('0777')).resolves.toBeDefined();
+});
+
+test.each([
+  ['a copied file', 'layers/base/files/config/item', 'text'],
+  ['a rendered file', 'layers/host-box/files/config/item.json.yaml', 'name: example'],
+  ['a removal', 'layers/host-box/files.yaml', '"~/config/item": {state: absent}'],
+  ['a link', 'layers/host-box/files.yaml', '"~/config/item": {link: "/opt/tool"}'],
+])(
+  'rejects %s beneath a declared link before a run can touch the old target',
+  async (_, source, value) => {
+    const dir = repo({
+      'layers/base/files.yaml': '"~/config": {link: "~/active-profile"}',
+      [source]: value,
+    });
+    await expect(compose(dir, host)).rejects.toThrow(
+      /~\/config\/item.*~\/config.*~\/active-profile\/item/,
+    );
+  },
+);
+
+test('checks link ancestors on path boundaries after all scopes have composed', async () => {
+  const dir = repo({
+    'layers/base/files.yaml': '"~/config": {link: "~/base"}',
+    'layers/host-box/files.yaml': '"~/config": {link: "~/current"}',
+    'layers/base/files/config-old/item': 'allowed',
+    'layers/base/files/current/item': 'direct',
+  });
+  await expect(compose(dir, host)).resolves.toBeDefined();
+});

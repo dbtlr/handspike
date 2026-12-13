@@ -3,10 +3,13 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
 import { parse } from 'yaml';
+import { z } from 'zod';
 
+import { childPath, declaredPath } from '../executor/path.js';
 import { isDir } from '../fleet/disk.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import type { Host } from '../fleet/schema.js';
+import { requestedFileMode } from '../formulas/files.js';
 
 /**
  * The layers a host composes, in order, later winning. These are hq's layers, which ADR-0005
@@ -34,6 +37,8 @@ export type Composed = {
   data: Record<string, unknown>;
   /** Every other file, keyed by its path in the layer. A later layer's file replaces an earlier one. */
   files: Map<string, LayerFile>;
+  /** Effective files.yaml entries, keyed by home-relative destination. */
+  entries: Map<string, Entry>;
 };
 
 /**
@@ -46,19 +51,19 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
 }
 
 /**
- * Why handspike refuses a layer path, or null when it reads it. A layer holds only `files/`. The
+ * Why handspike refuses a layer path, or null when it reads it. A layer holds `files/` and optional `files.yaml`. The
  * documents and folders of the tool formulas ADR-0047 removed from the core, such as
  * `packages.yaml` or `shell/`, are refused rather than ignored, so a declaration nothing carries
  * out is never taken as applied. So is `workspaces.yaml`, whose root no capture reads any more.
  */
 function unreadPath(path: string): string | null {
-  if (path.startsWith('files/')) {
+  if (path === 'files.yaml' || path.startsWith('files/')) {
     return null;
   }
   if (path === 'workspaces.yaml') {
     return 'handspike no longer reads a workspace root, so nothing carries out this document: remove it (ADR-0047)';
   }
-  return 'handspike reads only files/ in a layer (ADR-0047)';
+  return 'handspike reads only files/ and files.yaml in a layer (ADR-0047)';
 }
 
 type Json = Record<string, unknown>;
@@ -145,11 +150,70 @@ async function walk(dir: string): Promise<string[]> {
   return found;
 }
 
+const entrySchema = z.union([
+  z.strictObject({
+    mode: z
+      .string()
+      .regex(/^0[0-7]{3}$/)
+      .transform((text) => Number.parseInt(text, 8)),
+  }),
+  z.strictObject({ link: z.string().transform(declaredPath) }),
+  z.strictObject({ state: z.literal('absent') }),
+]);
+type Entry = z.infer<typeof entrySchema>;
+
+function declarations(value: unknown) {
+  const entries = new Map<string, Entry>();
+  if (!isObject(value)) {
+    throw new Error('expected a map of destinations to declarations');
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    const path = declaredPath(key);
+    if (!path.startsWith('~/')) {
+      throw new Error(`${key} must name an entry under ~/`);
+    }
+    if (entries.has(path)) {
+      throw new Error(`${path} is declared twice`);
+    }
+    const parsed = entrySchema.safeParse(entry);
+    if (!parsed.success) {
+      throw new Error(`${path} needs one of mode (quoted octal), link (a path), or state: absent`);
+    }
+    if ('mode' in parsed.data) {
+      const checked = requestedFileMode.safeParse(parsed.data.mode);
+      if (!checked.success) {
+        throw new Error(`${path}: ${checked.error.issues[0]?.message}`);
+      }
+    }
+    entries.set(path, parsed.data);
+  }
+  return entries;
+}
+
+/** A child observed through the old link cannot safely be applied through the new one. */
+function checkLinkAncestors(path: string, entries: ReadonlyMap<string, Entry>) {
+  for (let end = path.indexOf('/', 2); end !== -1; end = path.indexOf('/', end + 1)) {
+    const parent = path.slice(0, end);
+    const entry = entries.get(parent);
+    if (entry && 'link' in entry) {
+      const target = childPath(entry.link, path.slice(end + 1));
+      const remedy = target.startsWith('~/')
+        ? `declare ${target} directly`
+        : `the target is ${target}, so remove the nested declaration or use a home-relative destination`;
+      throw new InvalidFleetFileError('layers/*/files.yaml', [
+        `${path} is under the declared link ${parent}; ${remedy}`,
+      ]);
+    }
+  }
+}
+
 /** Loads and merges every layer a host composes. Layers that do not exist are skipped. */
 export async function compose(repo: string, host: Host): Promise<Composed> {
   const data: Json = {};
   const files = new Map<string, LayerFile>();
   const layers = [];
+  const effective = new Map<string, Entry>();
+  const destinations = new Set<string>();
   for (const name of layerNames(host)) {
     const dir = join(repo, 'layers', name);
     const present = isDir(dir);
@@ -157,16 +221,26 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     if (!present) {
       continue;
     }
+    const supplied = new Set<string>();
+    let entries = new Map<string, Entry>();
     for (const source of await walk(dir)) {
       const path = relative(dir, source).split(sep).join('/');
       const unread = unreadPath(path);
       if (unread !== null) {
         throw new InvalidFleetFileError(`layers/${name}/${path}`, [unread]);
       }
+      if (path.startsWith('files/')) {
+        const key = renderedFormat(path) === null ? path : path.slice(0, -'.yaml'.length);
+        supplied.add(key);
+      }
       if (path.endsWith('.yaml') && (!path.startsWith('files/') || renderedFormat(path) !== null)) {
         let parsed: unknown;
         try {
           parsed = parse(await readFile(source, 'utf8')) ?? {};
+          if (path === 'files.yaml') {
+            entries = declarations(parsed);
+            continue;
+          }
         } catch (error) {
           throw new InvalidFleetFileError(`layers/${name}/${path}`, [
             error instanceof Error ? error.message : 'not valid YAML',
@@ -178,6 +252,36 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
         files.set(path, { layer: name, path, source });
       }
     }
+    // A new source keeps inherited permissions but supersedes a link or absence.
+    for (const key of supplied) {
+      const path = childPath('~', key.slice('files/'.length));
+      destinations.add(path);
+      const prior = effective.get(path);
+      if (prior && !('mode' in prior)) {
+        effective.delete(path);
+      }
+    }
+    for (const [path, entry] of entries) {
+      const key = `files/${path.slice(2)}`;
+      if (!('mode' in entry)) {
+        if (supplied.has(key)) {
+          throw new InvalidFleetFileError(`layers/${name}/files.yaml`, [
+            `${path} also has content in this scope`,
+          ]);
+        }
+        files.delete(key);
+        delete data[key];
+      } else if (!files.has(key) && !Object.hasOwn(data, key)) {
+        throw new InvalidFleetFileError(`layers/${name}/files.yaml`, [
+          `${path} has a mode but no file content`,
+        ]);
+      }
+      destinations.add(path);
+      effective.set(path, entry);
+    }
   }
-  return { repo, host, layers, data, files };
+  for (const path of destinations) {
+    checkLinkAncestors(path, effective);
+  }
+  return { repo, host, layers, data, files, entries: effective };
 }

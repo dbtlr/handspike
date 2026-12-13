@@ -45,7 +45,9 @@ async function captureOwned(
       path: declared,
       exists: true,
       type: info.type,
-      ...(info.linkTarget === null ? {} : { linkTarget: info.linkTarget }),
+      ...(info.linkTarget === null
+        ? {}
+        : { linkTarget: info.linkTarget, targetHash: sha256(info.linkTarget) }),
     };
   }
   const tooLong = { path: declared, exists: true, size: info.size };
@@ -71,6 +73,7 @@ async function captureOwned(
     size: bytes.length,
     sha256: sha256(bytes),
     content: redactText(new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)),
+    mode: info.mode & 0o777,
     executable: (info.mode & 0o111) !== 0,
   };
 }
@@ -78,7 +81,7 @@ async function captureOwned(
 /** Reads the config files the layers own. Which ones comes from the controller (`ctx.files`). */
 export const files: CaptureSource = {
   id: 'files',
-  description: 'Config files the layers own under files/, such as tmux.conf and starship.toml.',
+  description: 'Files and symbolic links declared by the Fleet configuration.',
   appliesTo: () => true,
   async capture(ctx) {
     // Declared paths are checked first, so none is read when one is refused.
