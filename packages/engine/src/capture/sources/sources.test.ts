@@ -19,7 +19,6 @@ function context(home: string, programs: Programs = {}): CaptureContext {
     host: {
       name: 'box',
       os: 'darwin',
-      roles: [],
       access: 'admin',
       lifecycle: 'long-lived',
       tags: [],

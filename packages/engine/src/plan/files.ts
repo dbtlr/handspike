@@ -6,10 +6,10 @@ import { maxFileBytes, maxTotalBytes } from '../capture/sources/files.js';
 import { resolvePath } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import { readSource } from '../fleet/disk.js';
-import { InvalidFleetFileError } from '../fleet/repo.js';
 import { operation } from '../formula/formula.js';
 import { filesFile, filesLink } from '../formulas/files.js';
 import type { Composed } from '../layers/compose.js';
+import { substituteText } from '../layers/variables.js';
 import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -42,12 +42,6 @@ function declared(composed: Composed): Map<string, { copy?: string; data?: strin
       continue;
     }
     const target = childPath('~', key.slice(prefix.length));
-    const prior = targets.get(target);
-    if (prior?.copy !== undefined) {
-      throw new InvalidFleetFileError(`layers/*/${key}.yaml`, [
-        `${target} is also copied from layers/*/${prior.copy}; declare it one way`,
-      ]);
-    }
     targets.set(target, { data: key });
   }
   return new Map([...targets].toSorted(([a], [b]) => a.localeCompare(b)));
@@ -69,8 +63,8 @@ function textOf(bytes: Uint8Array): string | null {
 }
 
 /**
- * Renders every owned config file. A copy keeps its text as it is, and one that is not UTF-8 text
- * has no content here; data gets a handspike header where the format allows one.
+ * Only an opted-in template expands variables in plain text. Invalid UTF-8 has no content
+ * here. Rendered data gets a handspike header where the format allows one.
  */
 export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
   const rendered: OwnedFile[] = [];
@@ -81,9 +75,15 @@ export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
         continue;
       }
       const { bytes, mode } = await readSource(composed.repo, file.source);
+      const text = textOf(bytes);
+      const entry = composed.entries.get(path);
+      const template = entry && 'template' in entry && entry.template;
       rendered.push({
         path,
-        content: textOf(bytes),
+        content:
+          text !== null && template
+            ? substituteText(text, composed.variables, `layers/${file.layer}/${file.path}`)
+            : text,
         executable: (mode & 0o111) !== 0,
         source: `${file.layer}/${file.path}`,
       });
@@ -147,7 +147,7 @@ export const filesPlanner: Planner = {
     );
     const changes: Change[] = [];
     for (const [path, entry] of composed.entries) {
-      if ('mode' in entry) {
+      if (!('state' in entry || 'link' in entry)) {
         continue;
       }
       const now = current.get(path);

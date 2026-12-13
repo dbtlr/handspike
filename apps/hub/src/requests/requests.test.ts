@@ -581,3 +581,51 @@ test('an apply handed in after stop pushes nothing and answers 503 stopping', as
   expect(pushes).toBe(0);
   expect(runStore(database).list(nodeA)).toEqual([]);
 });
+
+test('a tag grant and its removal take effect on the very next request', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ntags: [dev]',
+    'layers/base/files/.profile': 'export A=1',
+    'layers/base/grants.yaml': '[apply]',
+    'layers/tag-dev/grants.yaml': '["!apply"]',
+  });
+  const app = appFor(checkout);
+  const grant = join(checkout, 'layers/tag-dev/grants.yaml');
+  expect((await send(app, 'POST', planPath)).status).toBe(200);
+  expect((await send(app, 'POST', applyPath)).status).toBe(403);
+  writeFileSync(grant, '[apply]');
+  expect(await (await send(app, 'POST', applyPath)).json()).toMatchObject({ outcome: 'pushed' });
+  writeFileSync(grant, '["!apply"]');
+  expect((await send(app, 'POST', applyPath)).status).toBe(403);
+  writeFileSync(grant, '[apply, manage]');
+  expect((await send(app, 'POST', applyPath)).status).toBe(503);
+  expect(warnings.join(' ')).toContain('layers/tag-dev/grants.yaml');
+  expect(pushes).toBe(1);
+});
+
+test.each(['layers/base/grants.yaml', 'fleet/hosts/node-a.yaml'])(
+  'unrecognized YAML tags in %s never grant apply',
+  async (path) => {
+    const checkout = checkoutWith([]);
+    const prefix = path.startsWith('fleet/') ? 'name: node-a\nos: debian\ngrants: ' : '';
+    writeFileSync(join(checkout, path), `${prefix}[!apply apply]`);
+    const app = appFor(checkout);
+    expect((await send(app, 'POST', applyPath)).status).toBe(503);
+    expect(warnings.join(' ')).toContain(path);
+    expect(pushes).toBe(0);
+  },
+);
+
+test('a Node can remove a disputed grant, and a contradictory Node scope fails closed', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ntags: [a,b]\ngrants: ["!apply"]',
+    'layers/host-node-a/grants.yaml': '[]',
+    'layers/tag-a/grants.yaml': '[apply]',
+    'layers/tag-b/grants.yaml': '["!apply"]',
+  });
+  const app = appFor(checkout);
+  expect((await send(app, 'POST', applyPath)).status).toBe(403);
+  writeFileSync(join(checkout, 'layers/host-node-a/grants.yaml'), '[apply]');
+  expect((await send(app, 'POST', applyPath)).status).toBe(503);
+  expect(pushes).toBe(0);
+});

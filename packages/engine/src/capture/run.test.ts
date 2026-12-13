@@ -15,7 +15,6 @@ const node: Host = {
   lifecycle: 'long-lived',
   name: 'node-a',
   os: 'debian',
-  roles: [],
   tags: [],
   grants: [],
 };

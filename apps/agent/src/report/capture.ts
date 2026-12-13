@@ -15,8 +15,8 @@ import type { LocalLog, LogEntry } from '../state/log.js';
 
 /**
  * The host description capture reads, built from what the Agent knows: the Node's name and its
- * operating system from the platform, darwin or else debian, the two the engine knows. The fleet's
- * roles, tags, and grants come from layers the Agent does not hold yet, so they are empty.
+ * operating system from the platform, darwin or else debian, the two the engine knows. The
+ * Agent holds no Fleet configuration, so tags and grants are empty.
  */
 export function nodeHost(name: string, platform: string): NodeHost {
   return {
@@ -25,7 +25,6 @@ export function nodeHost(name: string, platform: string): NodeHost {
     lifecycle: 'long-lived',
     name,
     os: platform === 'darwin' ? 'darwin' : 'debian',
-    roles: [],
     tags: [],
   };
 }

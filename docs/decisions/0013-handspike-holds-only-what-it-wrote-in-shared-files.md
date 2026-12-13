@@ -4,7 +4,7 @@ title: "ADR-0013 - Handspike holds only what it wrote in a file another program 
 description: "In a settings file or shell startup file that another program also writes, handspike manages only its own entries, records what it wrote, and never asserts that something is absent."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-11
+modified: 2026-12-12
 ---
 # ADR-0013 - Handspike holds only what it wrote in a file another program also writes
 
@@ -24,13 +24,13 @@ In a file another program also writes, handspike holds only what it wrote.
 |---|---|
 | Enforce | Handspike sets the value and resets it when it changes. |
 | Default | Handspike sets the value only when it is absent. A later change is kept and reported. |
-| Contain | For a list or a map: handspike makes sure its own entries are present and leaves every other entry alone. |
+| Contain | Handspike keeps its entries in a list or map and leaves other entries alone. A conflicting map value from another writer is reported and preserved. |
 
-The Agent records what it wrote. For any setting, handspike knows one of three things: it added it, it expects it to have a certain value, or it needs to remove something it added. Removing a declaration removes what handspike wrote for it.
+The Agent records what it wrote. For any setting, handspike knows one of three things: it added it, it expects it to have a certain value, or it needs to remove something it added. Removing a declaration ends management of the key.
 
 Handspike never asserts that a key does not exist. It removes only what it added.
 
-What another writer puts in the file is observed state: recorded, unmanaged, and available to manage later.
+The Agent reports only managed keys, their status and the evidence needed to track ownership. Unrelated keys and the body of the shared file stay out of the report. A matching value alone never proves that handspike added it. When a declaration is withdrawn, a pre-existing key keeps its current value. A later outside edit also stays in place. The Agent removes only additions that still match its record.
 
 Handspike edits a file in place and keeps its comments and formatting. Where the program that owns a settings file reads a separate layered file of its own, a declaration can name that file for enforced values in place of patching.
 
@@ -52,3 +52,4 @@ Handspike edits a file in place and keeps its comments and formatting. Where the
 
 - 2026-11-30: Added the exception for a harness's instructions file, from [ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md).
 - 2026-12-11: The hold modes stay as the key primitive's. Handspike no longer compiles a Node's shell configuration itself: a marked section in a plain text file is held for whatever a declaration puts there, and a layered settings file is named by the declaration, not checked per harness, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). A harness's instructions file is no longer an exception owned whole.
+- 2026-12-12: Limit reporting to managed keys and evidence of ownership. Preserve pre-existing keys and later edits on withdrawal. A matching value supplied by another writer remains unmanaged unless a declaration says how to hold it.

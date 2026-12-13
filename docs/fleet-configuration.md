@@ -1,0 +1,257 @@
+# Composing a Node's configuration
+
+The Hub reads the Fleet checkout when it plans. Editing a declaration changes the
+next plan for each Node that uses it. An edit alone starts no run.
+
+## Select scopes with tags
+
+A Node declares its tags in `fleet/hosts/<name>.yaml`. For example, this Node
+inherits the Fleet defaults, the Debian scope and the editor and development scopes.
+
+```yaml
+name: node-a
+os: debian
+tags: [editor, dev]
+```
+
+| Scope, widest first | Folder in this example |
+|---|---|
+| Fleet | `layers/base/` |
+| Operating system | `layers/os-debian/` |
+| Each tag | `layers/tag-dev/`, `layers/tag-editor/` |
+| Node | `layers/host-node-a/` |
+
+A tag needs no registry or folder. The Hub considers each tag once. Tag order in the
+Node file makes no difference. Where a list needs a stable order, visit tag names
+in lexical order. Keep the source scope of composed values available for diagnosis.
+A conflict names the scopes and the declaration that disagree.
+
+[ADR-0005](decisions/0005-tags-are-the-only-grouping.md) defines how declarations
+compose. Narrower values win, settings maps merge recursively and lists take a
+union with explicit removals. See [files and links](files-and-links.md) for list
+syntax and the rules for inheriting file content and mode. Two tags may agree or
+supply different parts of a map. If they set the same single value differently,
+the Node must settle that conflict explicitly. A tag cannot win by sorting last.
+For example, when two tags disagree on `editor.theme`, put the chosen value in
+`layers/host-node-a/variables.yaml`. An explicit Node choice can also settle
+conflicting additions and removals of the same grant.
+
+### Migrating roles
+
+The Hub refuses old role configuration and names what to change. Move each
+`layers/role-<name>/` to `layers/tag-<name>/`, replace the Node's `roles` with
+`tags` (keeping existing tags), and retire the old `fleet/roles/` declarations.
+For example, if `dev` sets `editor.theme` to `dark` and `editor` sets it to `light`,
+choose explicitly in `layers/host-node-a/variables.yaml` even if the old role order
+already gave the desired result.
+
+```yaml
+editor:
+  theme: dark
+```
+
+Check the plans before applying.
+
+## Share values
+
+Put a map in `variables.yaml` in any scope. A variable's name is the path through
+the map, joined with dots. Leaves are strings, finite numbers or booleans.
+Use separate nested keys for each part of a name. An empty part or a dot within
+a key is an error.
+
+```yaml
+editor:
+  enabled: true
+  theme: dark
+tool:
+  version: "2.1"
+```
+
+Compose the variables for the Node before substituting them. A reference like
+`${editor.enabled}` that fills a structured value keeps the variable's type.
+Inside text, including a template or an environment input, it supplies text.
+Substitution happens once. Variable values are data and are never evaluated as
+expressions. Write `$${HOME}` for literal `${HOME}` in a field that supports
+substitution. A missing reference fails planning and identifies the variable
+and the declaration that uses it.
+
+References work in rendered JSON and TOML values, file modes and link targets,
+shared setting values and script inputs. After substitution the normal rules for
+that field still apply. Names, destination paths, selectors, grants, and Bash
+source stay literal. There are no conditional expressions.
+
+Text supplied under `files/` stays literal unless a scope opts in for that
+destination in `files.yaml`. For example, use the following declaration
+with a file at `files/.config/tool/version` containing `${tool.version}`.
+
+```yaml
+"~/.config/tool/version": {template: true, mode: "0600"}
+```
+
+The template flag applies to plain text. It can stand alone or accompany a mode.
+It inherits independently like a mode. A narrower scope can turn it off with
+`template: false`. A link or absence clears it.
+
+## Grant apply
+
+A scope can supply a list in `grants.yaml`. For example, `[apply]` gives each
+matching Node the `apply` grant so its CLI can apply its own plan. A narrower
+scope can remove that grant with `["!apply"]`. The existing `grants` field in a Node's file
+still contributes at Node scope. For example, `grants: ["!apply"]` there settles
+a disagreement between two tags by removing the grant. Contradictory directions
+within a scope are invalid, including a Node file and its
+`layers/host-<name>/grants.yaml` giving opposite directions. Only `apply` is
+supported. Read requests for the caller's own Node still need no grant.
+
+The Hub uses the effective grants from the checkout on each request. A removed
+grant takes effect on the next request. Invalid configuration never grants access.
+See [ADR-0015](decisions/0015-grants-set-what-a-node-may-ask.md) and
+[ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md).
+
+## Manage a shared setting
+
+Use `keys.yaml` for keys in JSON, TOML and YAML files. Each declaration has a
+unique name. Its `key` lists the actual keys from the root down, so a key that
+contains a dot stays one part. Scopes contribute to the same declaration by name.
+Each of `path`, `format`, `key` and `hold` takes a single value. A narrower scope
+wins, and two tags that disagree need a Node override. The same rule applies
+to a scalar `value`. A map `value` merges recursively and a list `value` takes
+the union with removals described in [files and links](files-and-links.md).
+
+```yaml
+color-scheme:
+  path: ~/.config/editor/settings.json
+  format: json
+  key: [display, theme]
+  hold: enforce
+  value: "${editor.theme}"
+extra-plugins:
+  path: ~/.config/editor/settings.json
+  format: json
+  key: [plugins]
+  hold: contain
+  value: [format]
+```
+
+The path must be under `~/`. Use one format (`json`, `toml` or `yaml`) per file.
+For example, a tag can extend `extra-plugins` above with just `value: [lint]`
+to keep both `format` and `lint`. After composition, two declarations in the same
+file cannot target the same key or a key and its ancestor.
+A file managed by key cannot also be a managed whole file,
+link or removal, or sit beneath a declared link. The Agent backs up a changed
+file and protects concurrent saves as described in [files and links](files-and-links.md).
+It preserves unrelated content, comments and formatting. If it cannot edit a
+document unambiguously it reports why and leaves the file alone.
+
+| Hold | Effect |
+|---|---|
+| `enforce` | Set the value and correct later changes. |
+| `default` | Set a missing key. Keep a different existing value and report it as a difference without treating it as drift. |
+| `contain` | Keep the requested list elements or map entries present alongside other writers' entries. |
+
+A matching entry that was already there remains someone else's. A conflicting
+map entry under `contain` stays intact and produces a conflict unless the Agent
+added it and can still verify its last write. A list that already contains a
+requested element needs no additional copy.
+
+Only managed keys, their status and the evidence needed to track ownership enter
+the report. The Agent keeps ownership across restarts. Withdrawing a declaration
+removes only additions it can still identify and verify. It leaves pre-existing
+keys at their current value, preserves later outside edits and retires monitoring
+for the withdrawn key. Losing evidence never grants permission to delete.
+
+A refused edit leaves earlier monitoring state intact. The next plan must account
+for a missing or outdated check even when the value already matches. Establishing
+a check on a matching value grants no ownership.
+
+## Run script steps
+
+Use `scripts.yaml` for named Bash steps. A narrower scope replaces a step as a
+unit by name. This example keeps a version in one file and gives
+its location to a second step on the same Node.
+
+```yaml
+version:
+  inputs:
+    VERSION: "${tool.version}"
+  outputs: [location]
+  check: |
+    file="$HOME/.tool-version"
+    test -f "$file" || exit 1
+    printf '%s' "$file" > "$HANDSPIKE_OUTPUTS/location" || exit 3
+    current=$(cat "$file") || exit 3
+    test "$current" = "$VERSION" || exit 2
+  apply: |
+    printf '%s\n' "$VERSION" > "$HOME/.tool-version"
+view:
+  inputs:
+    SOURCE: {step: version, output: location}
+  check: |
+    test -f "$HOME/.tool-view" || exit 1
+    cmp -s "$SOURCE" "$HOME/.tool-view"
+    case $? in
+      0) exit 0 ;;
+      1) exit 2 ;;
+      *) exit 3 ;;
+    esac
+  apply: |
+    cp "$SOURCE" "$HOME/.tool-view"
+```
+
+Editing the checkout alone starts no run. If an earlier apply left the Node
+behind, the Hub plans again from the current checkout when it finishes that
+apply. New or edited steps can run then without another apply request
+([ADR-0031](decisions/0031-the-hub-plans-and-pushes-runs-of-operations.md),
+[ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
+
+The Agent runs each step's check, apply and optional down with non-login Bash
+as the managed account, from its home directory, with the Agent's `PATH` and
+explicit environment inputs. Bash source
+stays literal. Validate Bash syntax before interpreting a check's exit code.
+Checks must be safe to repeat without changing the managed state.
+
+| Check exit | Meaning | `state: present` (default) | `state: absent` |
+|---|---|---|---|
+| 0 | Settled | Keep | Run down |
+| 1 | Absent | Run apply | Keep |
+| 2 | Present, needs an update | Run apply | Run down |
+| Other | Check failed | Fail | Fail |
+
+Translate command errors explicitly so they cannot be mistaken for 1 or 2.
+A failed launch, signal or timeout fails the step. After a successful apply
+the check must return 0. After a successful down it must return 1. Absence
+requires a `down` body. Removing a declaration alone never runs it. A procedure's
+automatic rollback is separate from ordinary apply.
+
+Set `checkTimeoutSeconds` (default 30) and `changeTimeoutSeconds` (default 600)
+to positive whole seconds to change the limits. The change limit applies to
+each apply or down. A check during a drift pass also respects the remaining
+time in the pass. A stalled check must leave later check-ins able to run.
+
+### Pass a result to another step
+
+Each check gets a fresh directory named by `HANDSPIKE_OUTPUTS`. Write one text
+file per declared output, using the output name as the filename. Output names
+must start with an ASCII letter or underscore and contain only ASCII letters,
+digits and underscores. Reject invalid names before apply. The Agent reads
+the file as text, including any final newline. Use `printf '%s'` to omit it. Output values travel as environment
+inputs and stay out of reports, history and stored checks. The Agent cleans up
+the temporary directory on success and failure. A missing required output
+fails the consumer before it runs.
+
+A reference such as `{step: version, output: location}` orders the producer
+before the consumer. Reject unknown steps, undeclared outputs and cycles before
+apply. Use fresh outputs from the check that found the producer settled or from
+verification after it changed. A step's own down can also receive its declared
+outputs from the check that returned 0 or 2, under their names as environment
+variables. Reject collisions with its other inputs.
+
+A later check-in rechecks the steps the Agent monitors in dependency order,
+using fresh outputs. A monitored step that no longer meets its declaration
+reports drift. A check that cannot run reports the lack of a result.
+
+Once the Agent verifies absence, it retires that step's drift check under
+[ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md).
+Recreating the resource alone produces no drift report for that step. The next
+apply still checks the explicit `absent` declaration before deciding whether
+to run `down` again.

@@ -178,7 +178,6 @@ test('the Node is described by its name and its platform, with nothing the layer
     lifecycle: 'long-lived',
     name: 'node-a',
     os: 'darwin',
-    roles: [],
     tags: [],
   });
   expect(nodeHost('node-b', 'linux').os).toBe('debian');

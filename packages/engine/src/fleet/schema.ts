@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-/** A fleet name: lowercase letters, digits, and inner hyphens. Used for hosts, roles, and layers. */
+/** A fleet name: lowercase letters, digits, and inner hyphens. Used for Node identities and tags. */
 export const fleetName = z
   .string()
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, digits, and inner hyphens.');
@@ -16,19 +16,25 @@ export const grantNames = ['apply'] as const;
 
 export type GrantName = (typeof grantNames)[number];
 
+export const grantList = z
+  .array(z.enum([...grantNames, '!apply']))
+  .refine(
+    (grants) => !(grants.includes('apply') && grants.includes('!apply')),
+    'A scope cannot both give and remove apply.',
+  );
+
 /** One host in the fleet, as `fleet/hosts/<name>.yaml` declares it. */
 export const hostSchema = z.strictObject({
   name: fleetName,
   os: z.enum(operatingSystems),
-  roles: z.array(fleetName).default([]),
   access: z.enum(accessModes).default('admin'),
   lifecycle: z.enum(lifecycles).default('long-lived'),
   /** `user@address` for a remote host; omitted for a controller's own machine. */
   ssh: z.string().min(1).optional(),
   /** Free labels that group Nodes (ADR-0005), such as `agent-runner`. */
   tags: z.array(fleetName).default([]),
-  /** The grants the Node holds, until scopes carry them (ADR-0046). A name outside `grantNames` is invalid. */
-  grants: z.array(z.enum(grantNames)).default([]),
+  /** The Node scope also includes layers/host-<name>/grants.yaml. */
+  grants: grantList.default([]),
   /**
    * Seconds between the Agent's check-ins, which the Hub names to the Agent (ADR-0043); omitted or
    * empty for the interval of the Agent's service command. Any number parses, so a bad one costs
@@ -44,11 +50,3 @@ export const hostSchema = z.strictObject({
 });
 
 export type Host = z.output<typeof hostSchema>;
-
-/** One role, as `fleet/roles/<name>.yaml` declares it. Its layer is `layers/role-<name>`. */
-export const roleSchema = z.strictObject({
-  name: fleetName,
-  description: z.string().optional(),
-});
-
-export type Role = z.output<typeof roleSchema>;
