@@ -21,7 +21,7 @@ export type CaptureContext = {
     args: readonly string[],
     options?: RunOptions,
   ): Promise<RunResult | undefined>;
-  /** The home-relative config files the layers own (`files/`), which capture reads; the controller passes them in. */
+  /** The home-relative files and links the scopes declare, which capture reads; the controller passes them in. */
   files: readonly string[];
   /**
    * The executor over the machine being captured. A capture source that reads files reads them through

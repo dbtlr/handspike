@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
-import { at, nodeACheckout, nodeReporter } from '../apply/fixture.js';
+import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
@@ -245,4 +245,20 @@ test('an abort while following stops the follower and leaves the run going', asy
   } finally {
     opened.close();
   }
+});
+
+test('a Node holding only the file formula finishes the write before apply exits EX_TEMPFAIL for the link', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/files.yaml': '"~/.other": {link: "~/.profile"}',
+    'layers/base/files/.profile': 'content',
+  });
+  const { code, mock } = await apply(checkout, '--yes');
+  expect(code).toBe(EX_TEMPFAIL);
+  expect(pushes).toBe(1);
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({
+    outcome: 'ended',
+    run: { operations: [{ formula: 'files.file', status: 'completed' }] },
+  });
+  expect(mock.stderr.text).toContain('files.link');
 });

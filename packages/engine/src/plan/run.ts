@@ -3,10 +3,15 @@ import { combineOperations } from '../formula/run.js';
 import type { Change } from './types.js';
 
 /**
- * The order of a run, by formula: files first, so programs see their new configuration, then
+ * The order of a run, by formula: files and links first, so programs see their new configuration, then
  * handspike's own binary, then keys in shared settings files.
  */
-const runOrder: readonly string[] = ['files.file', 'handspike.binary', 'settings.key'];
+const runOrder: readonly string[] = [
+  'files.file',
+  'files.link',
+  'handspike.binary',
+  'settings.key',
+];
 
 /**
  * The run for the changes the selected planners made (ADR-0031): their operations in `runOrder`

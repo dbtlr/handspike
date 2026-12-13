@@ -1,9 +1,17 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  symlinkSync,
+  unlinkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import type { DriftSnapshot } from '@handspike/api/drift.js';
 import type { RunIdentity } from '@handspike/api/identity.js';
 import type { RunOperation } from '@handspike/api/run.js';
+import { sha256 } from '@handspike/engine/capture/files.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
@@ -29,7 +37,7 @@ const writeFile = (name: string, content: string): RunOperation => ({
   attended: false,
   barrier: false,
   formula: 'files.file',
-  formulaVersion: 2,
+  formulaVersion: 3,
   id: `files.file:~/${name}`,
   inputs: { content, path: `~/${name}`, replaces: null },
   requires: [],
@@ -57,9 +65,10 @@ async function completeRun(trip: RoundTrip, operations: readonly RunOperation[])
   await until(() => trip.hub.record(run).endedAt !== undefined, 'the Hub holds the run as ended');
   await trip.agent.queue.idle();
   await trip.agent.loop.idle();
-  expect(trip.hub.record(run).operations.map(({ status }) => status)).toEqual(
-    operations.map(() => 'completed'),
-  );
+  expect(
+    trip.hub.record(run).operations.map(({ status }) => status),
+    JSON.stringify(trip.hub.record(run).operations),
+  ).toEqual(operations.map(() => 'completed'));
 }
 
 // Fires the Agent's scheduled check-in and gives the drift snapshot its report carried.
@@ -101,7 +110,7 @@ test('a file changed by hand after its run completed is reported as drift, and t
       {
         detail: expect.stringContaining('found'),
         formula: 'files.file',
-        formulaVersion: 2,
+        formulaVersion: 3,
         outcome: 'drifted',
         since: drifted.checkedAt,
         thing,
@@ -114,7 +123,7 @@ test('a file changed by hand after its run completed is reported as drift, and t
       {
         detail: drifted.things[0]?.detail,
         formula: 'files.file',
-        formulaVersion: 2,
+        formulaVersion: 3,
         heardAt: expect.any(String),
         outcome: 'drifted',
         since: drifted.checkedAt,
@@ -242,6 +251,49 @@ test('a thing whose formula was retired is reported as lost coverage, not drift,
     expect(kept.all().find(({ thing }) => thing === retiredThing)?.recorded).toEqual({
       sha: 'abc',
     });
+  } finally {
+    await stopRoundTrip(trip);
+  }
+}, 60_000);
+
+test('a conversion replaces the drift check and removing the entry retires it', async () => {
+  const trip = await startRoundTrip(scratch, { drift: true });
+  const { agent } = trip;
+  try {
+    const write = writeFile('entry', 'original');
+    await completeRun(trip, [write]);
+    const link = {
+      ...write,
+      formula: 'files.link',
+      formulaVersion: 1,
+      id: 'files.link:~/entry',
+      inputs: { path: '~/entry', replaces: sha256('original'), target: '~/target' },
+    };
+    await completeRun(trip, [link]);
+    expect(keptThings(agent)).toEqual([link.id]);
+    expect((await scheduledCheckIn(agent)).things).toEqual([]);
+    const path = join(agent.home, 'entry');
+    unlinkSync(path);
+    symlinkSync('~/target', path);
+    expect((await scheduledCheckIn(agent)).things).toMatchObject([
+      { outcome: 'drifted', thing: link.id },
+    ]);
+    await completeRun(trip, [
+      {
+        ...write,
+        inputs: {
+          content: 'restored',
+          path: '~/entry',
+          replaces: { targetHash: sha256('~/target') },
+        },
+      },
+    ]);
+    expect(keptThings(agent)).toEqual([write.id]);
+    await completeRun(trip, [
+      { ...write, inputs: { path: '~/entry', replaces: sha256('restored'), state: 'absent' } },
+    ]);
+    expect(keptThings(agent)).toEqual([]);
+    expect((await scheduledCheckIn(agent)).things).toEqual([]);
   } finally {
     await stopRoundTrip(trip);
   }

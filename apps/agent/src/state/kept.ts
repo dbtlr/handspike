@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { DriftOutcome } from '@handspike/api/drift.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { Kept, KeptThing } from '@handspike/engine/formula/drift.js';
+import { otherFileThing } from '@handspike/engine/formulas/files.js';
 import { assertInstant, migrate, userVersion } from '@handspike/service/migrations.js';
 
 import { syncFolder } from './durable.js';
@@ -217,35 +218,43 @@ function openedStore(database: Database): KeptStore {
   const statements = [replace, remove, select, mark, outcome, retire];
   let closed = false;
 
+  // A conversion must not leave the previous kind checked if the Agent stops mid-write.
+  const apply = database.transaction((thing: string, kept: Kept, at: string) => {
+    assertInstant('at', at);
+    if (kept.kind !== 'none') {
+      const previous = otherFileThing(thing);
+      if (previous !== undefined) {
+        remove.run(previous);
+      }
+    }
+    switch (kept.kind) {
+      case 'record': {
+        replace.run(
+          thing,
+          kept.formula,
+          kept.formulaVersion,
+          canonicalJson(kept.recorded, 'recorded'),
+          null,
+          at,
+        );
+        return;
+      }
+      case 'refused': {
+        replace.run(thing, kept.formula, kept.formulaVersion, null, kept.reason, at);
+        return;
+      }
+      case 'retire': {
+        remove.run(thing);
+        return;
+      }
+      case 'none': {
+        return;
+      }
+    }
+  });
   return {
     all: () => select.all().map(readRow),
-    apply: (thing, kept, at) => {
-      assertInstant('at', at);
-      switch (kept.kind) {
-        case 'record': {
-          replace.run(
-            thing,
-            kept.formula,
-            kept.formulaVersion,
-            canonicalJson(kept.recorded, 'recorded'),
-            null,
-            at,
-          );
-          return;
-        }
-        case 'refused': {
-          replace.run(thing, kept.formula, kept.formulaVersion, null, kept.reason, at);
-          return;
-        }
-        case 'retire': {
-          remove.run(thing);
-          return;
-        }
-        case 'none': {
-          return;
-        }
-      }
-    },
+    apply,
     close: () => {
       if (!closed) {
         closed = true;

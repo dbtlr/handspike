@@ -1,10 +1,11 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { scriptedExecutor } from '../../executor/scripted.js';
+import { sha256 } from '../files.js';
 import { capture } from '../run.js';
 import type { CaptureContext, RunResult } from '../types.js';
 import { files, maxFileBytes, maxTotalBytes } from './files.js';
@@ -101,6 +102,7 @@ test('files records a link at a declared path as a link, and does not follow it'
     exists: true,
     type: 'symlink',
     linkTarget: 'real.conf',
+    targetHash: sha256('real.conf'),
   });
 });
 
@@ -157,4 +159,17 @@ test('files refuses a declared path that holds a .. part, without reading', asyn
   const ctx = context(dir);
   const [outcome] = await capture([files], { ...ctx, files: ['~/../secret'] });
   expect(outcome).toMatchObject({ status: 'failed' });
+});
+
+test('files records permission bits and distinguishes literal tilde link text from the expanded target', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'a'), 'a');
+  chmodSync(join(dir, 'a'), 0o640);
+  symlinkSync('~/a', join(dir, 'literal'));
+  symlinkSync(join(dir, 'a'), join(dir, 'expanded'));
+  expect(await filesCaptured(context(dir), ['~/a', '~/literal', '~/expanded'])).toMatchObject([
+    { mode: 0o640 },
+    { targetHash: sha256('~/a') },
+    { targetHash: sha256(join(dir, 'a')) },
+  ]);
 });

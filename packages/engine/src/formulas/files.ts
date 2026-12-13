@@ -1,19 +1,29 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { z } from 'zod';
 
 import { sha256 } from '../capture/files.js';
 import { resolvePath } from '../executor/executor.js';
 import type { FileInfo, Executor } from '../executor/executor.js';
 import { errorLines } from '../executor/output.js';
-import type { Drift, Formula, Probed } from '../formula/formula.js';
+import type { Drift, Formula, Probed, FormulaContext } from '../formula/formula.js';
 
-const fileInputs = z.strictObject({
+const permissions = z.number().int().min(0).max(0o777);
+export const requestedFileMode = permissions.min(
+  0o400,
+  'the owner must be able to read the file so the Agent can verify its contents and check for drift',
+);
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const destination = z.strictObject({
   /** Home-relative: `~/.profile`. */
   path: z.string().startsWith('~/'),
+  /** The captured file hash, link target hash or absence. */
+  replaces: z.union([z.string(), z.strictObject({ targetHash: digest })]).nullable(),
+  replacesMode: permissions.optional(),
+});
+const fileInputs = destination.extend({
   content: z.string(),
-  /** Permission bits to set, such as 0o755 for a script. Absent keeps the file's own, or 0o644 for a new one. */
-  mode: z.number().int().min(0).max(0o777).optional(),
-  /** The sha256 of the file the plan saw, or null when it saw no file. */
-  replaces: z.string().nullable(),
+  mode: requestedFileMode.optional(),
   /** Syntax-check the content with this shell before writing. */
   syntax: z.enum(['zsh', 'bash']).optional(),
 });
@@ -26,8 +36,8 @@ export type FileFound = { exists: false } | { exists: true; sha256: string; mode
 /** The recorded form of a file (ADR-0032): its hash, never its content, and the bits declared. */
 const fileRecorded = z.strictObject({
   path: z.string().startsWith('~/'),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  mode: z.number().int().min(0).max(0o777).optional(),
+  sha256: digest,
+  mode: requestedFileMode.optional(),
 });
 
 /**
@@ -81,69 +91,100 @@ export async function fileState(
     : { known: true, found: { exists: false } };
 }
 
-/**
- * One file handspike owns in the home folder, with its whole content (ADR-0024). A file that is
- * neither the content nor the one the plan saw was changed by someone else since the plan, and a
- * link, a folder, or anything else at the path is a shape it does not know: both fail, untouched.
- */
-export const filesFile: Formula<FileInputs, FileFound> = {
+type Destination = z.infer<typeof destination>;
+type Entry = FileFound | { exists: true; targetHash: string };
+
+async function inspect(ctx: FormulaContext, shown: string): Promise<Probed<Entry>> {
+  const read = await readOwnedFile(ctx.executor, resolvePath(ctx.executor, shown));
+  if (read.kind === 'missing') {
+    return { known: true, found: { exists: false } };
+  }
+  if (read.kind === 'not-file') {
+    if (read.info.type === 'symlink' && read.info.linkTarget !== null) {
+      return { known: true, found: { exists: true, targetHash: sha256(read.info.linkTarget) } };
+    }
+    return {
+      known: false,
+      reason: `a ${read.info.type} is at ${shown}`,
+      findings: { path: shown, type: read.info.type },
+    };
+  }
+  if (read.sha256 === null) {
+    throw new Error(`${shown} changed while reading it; run handspike plan again`);
+  }
+  return { known: true, found: { exists: true, sha256: read.sha256, mode: read.mode & 0o777 } };
+}
+
+function expected(inputs: Destination, found: Entry) {
+  if (!found.exists) {
+    return inputs.replaces === null;
+  }
+  if ('targetHash' in found) {
+    return typeof inputs.replaces === 'object' && inputs.replaces?.targetHash === found.targetHash;
+  }
+  return (
+    inputs.replaces === found.sha256 &&
+    (inputs.replacesMode === undefined || inputs.replacesMode === found.mode)
+  );
+}
+
+/** Check against capture before the backup and against the live probe after it. */
+async function prepare(ctx: FormulaContext, inputs: Destination, found: Entry) {
+  const path = resolvePath(ctx.executor, inputs.path);
+  const changed = `${inputs.path} changed since the plan${found.exists ? '' : ': deleted'}; run handspike plan again`;
+  if (!expected(inputs, found)) {
+    throw new Error(`${changed}; found ${JSON.stringify(found)}`);
+  }
+  const backup = await ctx.backup(path);
+  const current = await inspect(ctx, inputs.path);
+  if (!current.known || !isDeepStrictEqual(found, current.found)) {
+    throw new Error(changed);
+  }
+  return { path, saved: backup === null ? '' : `; backup in ${backup}` };
+}
+
+const fileOperation = z.union([fileInputs, destination.extend({ state: z.literal('absent') })]);
+type FileOperation = z.infer<typeof fileOperation>;
+
+/** One file write, or explicit absence of either kind of entry at this path. */
+export const filesFile: Formula<FileOperation, Entry> = {
   name: 'files.file',
-  version: 2,
+  version: 3,
   privilege: 'user',
-  inputs: fileInputs,
+  inputs: fileOperation,
   subject: (inputs) => inputs.path,
-  describe: (inputs) => `write ${inputs.path}`,
-  async probe(ctx, inputs) {
-    const path = resolvePath(ctx.executor, inputs.path);
-    const read = await readOwnedFile(ctx.executor, path);
-    if (read.kind === 'missing') {
-      return inputs.replaces === null
-        ? { known: true, found: { exists: false } }
-        : {
-            known: false,
-            reason: `${inputs.path} changed since the plan: deleted; run handspike plan again`,
-            findings: { path: inputs.path, exists: false, planSaw: inputs.replaces },
-          };
-    }
-    if (read.kind === 'not-file') {
-      const { info } = read;
-      return {
-        known: false,
-        reason: `a ${info.type} is at ${inputs.path}, not a file`,
-        findings: { path: inputs.path, type: info.type, linkTarget: info.linkTarget },
-      };
-    }
-    const hash = read.sha256 ?? sha256(new Uint8Array());
-    const mode = read.mode & 0o777;
-    if (hash !== sha256(inputs.content) && hash !== inputs.replaces) {
-      return {
-        known: false,
-        reason: `${inputs.path} changed since the plan; run handspike plan again`,
-        findings: { path: inputs.path, sha256: hash, mode, planSaw: inputs.replaces },
-      };
-    }
-    return { known: true, found: { exists: true, sha256: hash, mode } };
-  },
+  describe: (inputs) => `${'state' in inputs ? 'remove' : 'write'} ${inputs.path}`,
+  probe: (ctx, inputs) => inspect(ctx, inputs.path),
   check: (inputs, found) =>
-    found.exists &&
-    found.sha256 === sha256(inputs.content) &&
-    (inputs.mode === undefined || found.mode === inputs.mode),
-  // The file's hash and declared bits: what the plan saw, the content, and its syntax are not kept.
+    'state' in inputs
+      ? !found.exists
+      : found.exists &&
+        'sha256' in found &&
+        found.sha256 === sha256(inputs.content) &&
+        (inputs.mode === undefined || inputs.mode === found.mode),
   drift: {
     recorded: fileRecorded,
-    record: (inputs) => ({
-      path: inputs.path,
-      sha256: sha256(inputs.content),
-      ...(inputs.mode === undefined ? {} : { mode: inputs.mode }),
-    }),
-    probe: (ctx, recorded) =>
-      fileState(ctx.executor, resolvePath(ctx.executor, recorded.path), recorded.path),
+    record: (inputs) =>
+      'state' in inputs
+        ? null
+        : {
+            path: inputs.path,
+            sha256: sha256(inputs.content),
+            ...(inputs.mode === undefined ? {} : { mode: inputs.mode }),
+          },
+    probe: (ctx, recorded) => inspect(ctx, recorded.path),
     holds: (recorded, found) =>
       found.exists &&
+      'sha256' in found &&
       found.sha256 === recorded.sha256 &&
-      (recorded.mode === undefined || (found.mode & 0o777) === recorded.mode),
-  } satisfies Drift<FileInputs, FileFound, z.infer<typeof fileRecorded>>,
+      (recorded.mode === undefined || recorded.mode === found.mode),
+  } satisfies Drift<FileOperation, Entry, z.infer<typeof fileRecorded>>,
   async apply(ctx, inputs, found) {
+    if ('state' in inputs) {
+      const { path, saved } = await prepare(ctx, inputs, found);
+      await ctx.executor.unlink(path);
+      return { ok: true, detail: `removed ${inputs.path}${saved}` };
+    }
     if (inputs.syntax !== undefined) {
       const checked = await ctx.executor.run(inputs.syntax, ['-n'], { input: inputs.content });
       if (checked === undefined) {
@@ -153,14 +194,56 @@ export const filesFile: Formula<FileInputs, FileFound> = {
         return { ok: false, detail: `${inputs.syntax} -n rejected it: ${errorLines(checked)}` };
       }
     }
-    const path = resolvePath(ctx.executor, inputs.path);
-    const backup = await ctx.backup(path);
-    const mode = inputs.mode ?? (found.exists ? found.mode : 0o644);
+    const { path, saved } = await prepare(ctx, inputs, found);
+    const mode = inputs.mode ?? (found.exists && 'mode' in found ? found.mode : 0o644);
     await ctx.executor.writeFile(path, inputs.content, mode);
-    const bytes = new TextEncoder().encode(inputs.content).length;
-    return {
-      ok: true,
-      detail: `wrote ${bytes} bytes${backup === null ? '' : `; backup in ${backup}`}`,
-    };
+    return { ok: true, detail: `wrote ${Buffer.byteLength(inputs.content)} bytes${saved}` };
   },
 };
+
+const linkInputs = destination.extend({ target: z.string() });
+const linkRecorded = z.strictObject({ path: destination.shape.path, targetHash: digest });
+type LinkInputs = z.infer<typeof linkInputs>;
+
+export const filesLink: Formula<LinkInputs, Entry> = {
+  name: 'files.link',
+  version: 1,
+  privilege: 'user',
+  inputs: linkInputs,
+  subject: (inputs) => inputs.path,
+  describe: (inputs) => `link ${inputs.path} to ${inputs.target}`,
+  probe: (ctx, inputs) => inspect(ctx, inputs.path),
+  check: (inputs, found, home) =>
+    found.exists &&
+    'targetHash' in found &&
+    found.targetHash === sha256(resolvePath({ home }, inputs.target)),
+  drift: {
+    recorded: linkRecorded,
+    record: (inputs, _found, home) => ({
+      path: inputs.path,
+      targetHash: sha256(resolvePath({ home }, inputs.target)),
+    }),
+    probe: (ctx, recorded) => inspect(ctx, recorded.path),
+    holds: (recorded, found) =>
+      found.exists && 'targetHash' in found && found.targetHash === recorded.targetHash,
+  } satisfies Drift<LinkInputs, Entry, z.infer<typeof linkRecorded>>,
+  async apply(ctx, inputs, found) {
+    const target = resolvePath(ctx.executor, inputs.target);
+    const { path, saved } = await prepare(ctx, inputs, found);
+    await ctx.executor.writeLink(path, target);
+    return { ok: true, detail: `linked ${inputs.path} to ${inputs.target}${saved}` };
+  },
+};
+
+/** The two formulas share one destination. Only its most recent check can hold. */
+export function otherFileThing(thing: string): string | undefined {
+  for (const [current, other] of [
+    [filesFile.name, filesLink.name],
+    [filesLink.name, filesFile.name],
+  ] as const) {
+    if (thing.startsWith(`${current}:~/`)) {
+      return other + thing.slice(current.length);
+    }
+  }
+  return undefined;
+}

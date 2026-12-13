@@ -19,7 +19,7 @@ const change = (provider: string, op?: Change['op']): Change => ({
 /**
  * The order of a run, written out here rather than imported, so a change to it fails this test.
  */
-const runOrder = ['files.file', 'handspike.binary', 'settings.key'];
+const runOrder = ['files.file', 'files.link', 'handspike.binary', 'settings.key'];
 
 /** An operation of a formula, by hand: planning reads only its formula, id, and requirements. */
 const of = (formula: string, subject = 'x'): Operation => ({

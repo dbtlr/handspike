@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { hubClient } from '@handspike/api/hub-client.js';
@@ -399,7 +399,7 @@ export async function startRoundTrip(
         });
         openLog = () => loop.log();
         const queue = startRunQueue({
-          backupDir: () => join(scratch, 'backups'),
+          backupDir: () => mkdtempSync(join(scratch, 'backups-')),
           clock: () => new Date(),
           endAtStart,
           executor,

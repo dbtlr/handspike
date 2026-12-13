@@ -192,6 +192,9 @@ function everyMethod(e: Executor, path: string, other: string): [string, () => P
     ['list', () => e.list(path)],
     ['physicalPath', () => e.physicalPath(path)],
     ['physicalPath with follow', () => e.physicalPath(path, { follow: true })],
+    ['writeLink', () => e.writeLink(path, other)],
+    ['link target', () => e.writeLink(other, path)],
+    ['unlink', () => e.unlink(path)],
     ['writeFile', () => e.writeFile(path, 'x', 0o644)],
     ['copy from', () => e.copy(path, `${other}-copy`)],
     ['copy to', () => e.copy(other, path)],
@@ -260,6 +263,18 @@ export function describeExecutorContract(
         expect(await readText(s.executor, s.at('a/b/c.txt'))).toBe('two');
         expect((await s.executor.stat(s.at('a/b/c.txt')))?.mode).toBe(0o755);
         expect(await s.executor.list(s.at('a/b'))).toEqual(['c.txt']);
+      });
+
+      test('a link replaces an entry, permits a missing target and unlinks without removing folders', async () => {
+        const s = await subject();
+        await s.executor.writeLink(s.at('dir/link'), s.at('missing'));
+        expect((await s.executor.stat(s.at('dir/link')))?.linkTarget).toBe(s.at('missing'));
+        await s.file('target', 'safe');
+        await s.executor.writeLink(s.at('dir/link'), s.at('target'));
+        await expect(s.executor.unlink(s.at('dir'))).rejects.toThrow();
+        await s.executor.unlink(s.at('dir/link'));
+        expect(await s.exists('dir/link')).toBe(false);
+        expect(await readText(s.executor, s.at('target'))).toBe('safe');
       });
 
       test('a write replaces a link rather than following it', async () => {

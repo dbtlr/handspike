@@ -294,6 +294,12 @@ export async function openRemoteExecutor(
       const wire = typeof content === 'string' ? content : { base64: base64(content) };
       await request({ method: 'writeFile', path, content: wire, mode }, valueSchemas.writeFile);
     },
+    writeLink: async (path, target) => {
+      await request({ method: 'writeLink', path, target }, valueSchemas.writeLink);
+    },
+    unlink: async (path) => {
+      await request({ method: 'unlink', path }, valueSchemas.unlink);
+    },
     copy: async (from, to) => {
       await request({ method: 'copy', from, to }, valueSchemas.copy);
     },

@@ -51,7 +51,7 @@ test('files.file is a user formula named for the path, described as a write', ()
   const op = write({ path: '~/.zshrc', content: 'x' });
   expect(op.id).toBe('files.file:~/.zshrc');
   expect(filesFile.describe(op.inputs as FileInputs)).toBe('write ~/.zshrc');
-  expect([filesFile.privilege, filesFile.version]).toEqual(['user', 2]);
+  expect([filesFile.privilege, filesFile.version]).toEqual(['user', 3]);
   expect(() => operation(filesFile, { path: '/etc/x', content: '', replaces: null })).toThrow();
 });
 
@@ -147,7 +147,7 @@ test('an existing file keeps only its permission bits, not setuid, setgid, or st
   expect(statSync(join(dir, 'tool')).mode & 0o7777).toBe(0o755);
 });
 
-test('a symbolic link, a folder, or anything else at the path is an unknown shape', async () => {
+test('an unexpected link and a folder both stop the write', async () => {
   const dir = home();
   writeFileSync(join(dir, 'real'), 'x');
   symlinkSync(join(dir, 'real'), join(dir, 'link'));
@@ -157,8 +157,8 @@ test('a symbolic link, a folder, or anything else at the path is an unknown shap
     write({ path: '~/folder', content: 'new' }),
   ]).results;
   expect(results.map((r) => r.status)).toEqual(['failed', 'failed']);
-  expect(results[0]?.detail).toContain('symlink');
-  expect(results[0]?.detail).toContain(join(dir, 'real'));
+  expect(results[0]?.detail).toContain('changed since the plan');
+  expect(results[0]?.detail).toContain(sha256(join(dir, 'real')));
   expect(results[1]?.detail).toContain('directory');
   expect(lstatSync(join(dir, 'link')).isSymbolicLink()).toBe(true);
   expect(readFileSync(join(dir, 'real'), 'utf8')).toBe('x');
@@ -236,7 +236,7 @@ test('with a home given with a trailing slash, the backup is reported as ~/', as
   expect(result?.detail).toBe('wrote 3 bytes; backup in ~/backups/home/f');
 });
 
-test('a file the syntax shell created before the write is backed up as it was then, and replaced', async () => {
+test('a file created during the syntax check survives the planned write', async () => {
   const dir = nodeHome();
   const [result] = await run(dir, [write({ path: '~/g', content: 'planned', syntax: 'zsh' })], {
     zsh: () => {
@@ -244,10 +244,9 @@ test('a file the syntax shell created before the write is backed up as it was th
       return { code: 0, stdout: '', stderr: '' };
     },
   }).results;
-  expect(result?.status).toBe('completed');
-  expect(result?.detail).toContain('backup in ~/backups/home/g');
-  expect(readFileSync(join(dir, 'g'), 'utf8')).toBe('planned');
-  expect(readFileSync(join(dir, 'backups/home/g'), 'utf8')).toBe('written meanwhile');
+  expect(result?.status).toBe('failed');
+  expect(result?.detail).toContain('changed since the plan');
+  expect(readFileSync(join(dir, 'g'), 'utf8')).toBe('written meanwhile');
 });
 
 test('a file that starts with a byte order mark is the file the plan saw, and is replaced', async () => {
@@ -326,4 +325,11 @@ test('files.file holds while the file is as written, and a hand edit, a chmod, o
   expect((await recheckOf(filesFile, executor, recorded)).outcome).toBe('drifted');
   mkdirSync(path);
   expect((await recheckOf(filesFile, executor, recorded)).outcome).toBe('unrecognized');
+});
+
+test('a write operation refuses permissions that would prevent verification', () => {
+  expect(() => write({ path: '~/a', content: 'text', mode: 0o377 })).toThrow();
+  expect(write({ path: '~/a', content: 'text', mode: 0o400 }).inputs).toMatchObject({
+    mode: 0o400,
+  });
 });

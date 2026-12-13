@@ -92,3 +92,36 @@ test('compose refuses a workspaces document, saying to remove it, since nothing 
     await expect(refused, text).rejects.toThrow(/remove it/);
   }
 });
+
+test.each([
+  '"~/": {state: absent}',
+  '"/opt/file": {state: absent}',
+  '"~/a/../b": {state: absent}',
+  '"~/a": {link: "relative"}',
+  '"~/a": {link: "~/b/../c"}',
+  '"~/a": {mode: "600"}',
+  '"~/a": {mode: "0600", state: absent}',
+  '"~/no-source": {mode: "0644"}',
+  '"~/a": {state: absent}\n"~//a": {link: "/opt/a"}',
+  '"~/a": {link: "~/b"}',
+  '"~/a": {state: absent}',
+  '"__proto__": {state: absent}',
+])('refuses an invalid or conflicting files.yaml entry %s', async (text) => {
+  const dir = repo({ 'layers/base/files/a': 'content', 'layers/base/files.yaml': text });
+  await expect(compose(dir, host)).rejects.toThrow('layers/base/files.yaml');
+});
+
+test('a declared file must stay readable by its owner for verification and drift', async () => {
+  const withMode = (mode: string) =>
+    compose(
+      repo({
+        'layers/base/files/a': 'content',
+        'layers/base/files.yaml': `"~/a": { mode: "${mode}" }`,
+      }),
+      host,
+    );
+  await expect(withMode('0377')).rejects.toThrow(/~\/a.*owner.*read.*verify.*drift/i);
+  await expect(withMode('0000')).rejects.toThrow(/owner.*read/);
+  await expect(withMode('0400')).resolves.toBeDefined();
+  await expect(withMode('0777')).resolves.toBeDefined();
+});
