@@ -3,6 +3,7 @@
 The Hub plans package changes from the Fleet configuration and the paired
 Agent's observations. The Agent runs the package manager on its Node. Normal
 package work needs no SSH route from the Hub.
+See [the Mac pilot](mac-pilot.md) to apply packages and dotfiles together.
 
 ## Declare packages
 
