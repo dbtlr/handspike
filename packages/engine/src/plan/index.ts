@@ -2,11 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { Composed } from '../layers/compose.js';
 import { filesPlanner } from './files.js';
+import { keysPlanner } from './keys.js';
 import { scriptsPlanner } from './scripts.js';
 import type { Change, Observations, Planner } from './types.js';
 
 /** One planner per capture source, in the order capture runs them. */
-export const planners: readonly Planner[] = [filesPlanner, scriptsPlanner];
+export const planners: readonly Planner[] = [filesPlanner, keysPlanner, scriptsPlanner];
 
 /**
  * Plans the changes of every planner, or of the capture sources in `only` when it names any. `home` is the home folder of

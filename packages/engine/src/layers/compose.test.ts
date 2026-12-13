@@ -135,13 +135,7 @@ test.each([
 });
 
 test('compose refuses a layer document or folder that handspike no longer reads, naming it', async () => {
-  for (const path of [
-    'keys.yaml',
-    'packages.yaml',
-    'mise.yaml',
-    'shell/zshrc/50-mise.zsh',
-    'agents/x.md',
-  ]) {
+  for (const path of ['packages.yaml', 'mise.yaml', 'shell/zshrc/50-mise.zsh', 'agents/x.md']) {
     const dir = repo({ [`layers/tag-server/${path}`]: 'x: 1\n' });
     await expect(compose(dir, host), path).rejects.toThrow(`layers/tag-server/${path}`);
   }

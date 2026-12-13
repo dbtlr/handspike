@@ -6,6 +6,7 @@ import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { captureSources } from '@handspike/engine/capture/sources/index.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import type { Host as NodeHost } from '@handspike/engine/fleet/schema.js';
+import type { KeptThing } from '@handspike/engine/formula/drift.js';
 import type { Host } from '@loomcli/core';
 
 import type { LocalLog, LogEntry } from '../state/log.js';
@@ -36,18 +37,20 @@ export function nodeHost(name: string, platform: string): NodeHost {
 export async function captureNode({
   host,
   name,
+  kept,
   scope,
   signal,
 }: {
   readonly host: Host;
   readonly name: string;
+  readonly kept?: readonly KeptThing[] | undefined;
   readonly scope?: CaptureScope | undefined;
   readonly signal: AbortSignal;
 }): Promise<CaptureOutcome[]> {
-  return capture(
-    captureSources,
-    captureContext(host, nodeHost(name, host.platform), signal, scope),
-  );
+  return capture(captureSources, {
+    ...captureContext(host, nodeHost(name, host.platform), signal, scope),
+    kept,
+  });
 }
 
 /**

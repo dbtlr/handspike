@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { redactString } from '../capture/redact.js';
 import type { Backup } from '../executor/backup.js';
 import type { Executor } from '../executor/executor.js';
+import type { KeptThing } from './drift.js';
 
 /**
  * One typed change to a Node: the desired state of one thing, and the formula that reaches it
@@ -91,12 +92,17 @@ export type Applied = ({ ok: true; detail: string } | { ok: false; detail: strin
   details?: readonly string[];
   /** Refused guarded writes by input position, each with its own conflict and recovery detail. */
   refused?: ReadonlyMap<number, string>;
+  /** Evidence of successful writes, by item, for that item's verification probe alone. */
+  written?: ReadonlyMap<number, unknown>;
 };
 
 /** What a formula is handed while it probes and applies. */
 export type FormulaContext = {
   /** Named results live only for this run or drift pass, across applies that invalidate probe memos. */
   outputs: Map<string, ReadonlyMap<string, string>>;
+  /** Agent-local records from before the run. Operation inputs cannot confer ownership. */
+  previous?: ReadonlyMap<string, KeptThing> | undefined;
+  written?: unknown;
   executor: Executor;
   /**
    * Copies a file or folder that apply is about to replace or delete into this run's backup folder,

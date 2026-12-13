@@ -1,4 +1,5 @@
 import { declaredPath } from '@handspike/engine/executor/path.js';
+import { keyLocation } from '@handspike/engine/settings/schema.js';
 import { z } from 'zod';
 
 import { driftSnapshotSchema } from './drift.js';
@@ -252,6 +253,14 @@ export const captureScopeSchema = z.object({
     )
     .max(maxCaptureScopeFiles)
     .refine((files) => new Set(files).size === files.length, 'A file is named more than once.'),
+  keys: z
+    .array(
+      keyLocation
+        .strip()
+        .refine((location) => Buffer.byteLength(JSON.stringify(location)) <= maxPathLength),
+    )
+    .max(maxCaptureScopeFiles)
+    .optional(),
 });
 
 export type CaptureScope = z.infer<typeof captureScopeSchema>;

@@ -17,6 +17,7 @@ import { healthPath } from '@handspike/api/paths.js';
 import { planAnswerSchema, runRecordSchema, stateAnswerSchema } from '@handspike/api/requests.js';
 import type { StateAnswer } from '@handspike/api/requests.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
+import { childPath } from '@handspike/engine/executor/path.js';
 import { agentStateUnderHome } from '@handspike/service/state-folder.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
@@ -311,6 +312,11 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       throw new Error('The CLI is not on the machine.');
     }
     return { code: ran.code, stderr: ran.stderr, stdout: ran.stdout };
+  };
+
+  const readPlan = async () => {
+    const result = await cli('plan', '--format', 'json');
+    return parsed(planAnswerSchema, result);
   };
 
   const state = async (): Promise<StateAnswer> => {
@@ -666,5 +672,134 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(fromHub((opened) => lastReports(opened).get(node)?.intervalSeconds)).toBe(
       checkInInterval,
     );
+  });
+
+  test('one apply converges tagged files, a shared key and dependent scripts, then reports drift', async () => {
+    const login = await (await theShell()).executor('login');
+    const root = resolvePath(login, '~/.handspike-rig-tools');
+    expect(await login.stat(root)).toBeNull();
+    const at = (name: string) => childPath(root, name);
+    const read = async (name: string) => {
+      const bytes = await login.readFile(at(name));
+      if (bytes === null) {
+        throw new Error(`missing ${name}`);
+      }
+      return new TextDecoder().decode(bytes);
+    };
+    try {
+      await login.writeFile(at('obsolete'), 'remove this', 0o600);
+      await login.writeFile(at('prefs.json'), '{"plugins":["local"],"other":true}\n', 0o600);
+      const scope = join(checkout, 'layers/tag-tools');
+      mkdirSync(join(scope, 'files/.handspike-rig-tools'), { recursive: true });
+      writeFileSync(join(scope, 'files/.handspike-rig-tools/config'), `version=\${tool.version}\n`);
+      writeFileSync(join(scope, 'variables.yaml'), 'tool: {version: "2.1"}\n');
+      writeFileSync(join(scope, 'grants.yaml'), '[apply]\n');
+      writeFileSync(
+        join(scope, 'files.yaml'),
+        `
+"~/.handspike-rig-tools/config": {mode: "0600", template: true}
+"~/.handspike-rig-tools/current": {link: "~/.handspike-rig-tools/config"}
+"~/.handspike-rig-tools/obsolete": {state: absent}
+`,
+      );
+      writeFileSync(
+        join(scope, 'keys.yaml'),
+        `
+plugins:
+  path: ~/.handspike-rig-tools/prefs.json
+  format: json
+  key: [plugins]
+  hold: contain
+  value: [format]
+`,
+      );
+      writeFileSync(
+        join(scope, 'scripts.yaml'),
+        `
+produce:
+  inputs:
+    VERSION: "\${tool.version}"
+  outputs: [location]
+  check: |
+    file="$HOME/.handspike-rig-tools/version"
+    test -f "$file" || exit 1
+    printf '%s' "$file" > "$HANDSPIKE_OUTPUTS/location" || exit 3
+    current=$(cat "$file") || exit 3
+    test "$current" = "$VERSION" || exit 2
+  apply: |
+    printf '%s' "$VERSION" > "$HOME/.handspike-rig-tools/version"
+consume:
+  inputs:
+    SOURCE: {step: produce, output: location}
+  check: |
+    view="$HOME/.handspike-rig-tools/view"
+    test -f "$view" || exit 1
+    cmp -s "$SOURCE" "$view" && exit 0
+    exit 2
+  apply: |
+    cp "$SOURCE" "$HOME/.handspike-rig-tools/view"
+`,
+      );
+      writeFileSync(
+        join(checkout, 'fleet/hosts', `${node}.yaml`),
+        [
+          `name: ${node}`,
+          `os: ${rig.kind === 'linux' ? 'debian' : 'darwin'}`,
+          `checkInInterval: ${String(checkInInterval)}`,
+          'tags: [tools]',
+          '',
+        ].join('\n'),
+      );
+
+      // The Agent learns the new capture scope at a check-in, then reports the existing file.
+      await until(
+        'the plan includes the explicit removal',
+        readPlan,
+        (answer) =>
+          answer.outcome === 'planned' &&
+          answer.plan.changes.some(
+            (change) =>
+              change.action === 'remove' && change.item === '~/.handspike-rig-tools/obsolete',
+          ),
+      );
+      const applied = await cli('apply', '--yes', '--format', 'json');
+      expect(applied.code, applied.stderr + applied.stdout).toBe(0);
+      const result = parsed(applyResultSchema, applied);
+      expect(result.outcome).toBe('ended');
+      expect(result.record?.operations.every((op) => op.status === 'completed')).toBe(true);
+      expect(await read('config')).toBe('version=2.1\n');
+      expect((await login.stat(at('config')))?.mode).toBe(0o600);
+      expect(await login.stat(at('current'))).toMatchObject({
+        linkTarget: at('config'),
+        type: 'symlink',
+      });
+      expect(await login.stat(at('obsolete'))).toBeNull();
+      expect(JSON.parse(await read('prefs.json'))).toEqual({
+        other: true,
+        plugins: ['local', 'format'],
+      });
+      expect(await read('view')).toBe('2.1');
+      await until(
+        'the Hub clears the Node after applying the tools',
+        state,
+        (seen) => seen.behind === null,
+      );
+      expect(await readPlan()).toMatchObject({
+        outcome: 'planned',
+        plan: { cannotApply: [], changes: [], held: [], run: [] },
+      });
+      await login.writeFile(at('config'), handEdited, 0o600);
+      await login.writeFile(at('view'), handEdited, 0o600);
+      await until('both the file and the consuming script report drift', state, (seen) => {
+        const drift =
+          seen.drift?.things.filter((t) => t.outcome === 'drifted').map((t) => t.thing) ?? [];
+        return (
+          drift.includes('files.file:~/.handspike-rig-tools/config') &&
+          drift.includes('scripts.step:consume')
+        );
+      });
+    } finally {
+      await login.remove(root);
+    }
   });
 });

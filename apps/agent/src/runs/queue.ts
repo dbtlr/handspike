@@ -50,7 +50,7 @@ export type RunsLoop = Pick<
 >;
 
 /** What the run queue uses of the kept desired state. */
-export type KeptWriter = Pick<KeptStore, 'apply'>;
+export type KeptWriter = Pick<KeptStore, 'apply'> & Partial<Pick<KeptStore, 'all'>>;
 
 /** Carries out a run's operations, as `runOperations` does. */
 export type Runner = (context: RunContext, operations: readonly RunOperation[]) => Promise<unknown>;
@@ -285,6 +285,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
         },
         executor: options.executor,
         formulas: options.formulas,
+        previous: new Map(options.kept.all?.().map((row) => [row.thing, row])),
         secrets: [],
         starting: async (_id, _description, index) => {
           if (stopping()) {

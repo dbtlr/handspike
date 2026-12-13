@@ -71,31 +71,3 @@ export function substituteScalar(text: string, variables: Variables, declaration
 export function substituteText(text: string, variables: Variables, declaration: string) {
   return String(substituteScalar(text, variables, declaration));
 }
-
-/** Structured leaves retain scalar types. Keys and named list identities stay literal. */
-export function substituteValue(
-  value: unknown,
-  variables: Variables,
-  declaration: string,
-  listMember = false,
-): unknown {
-  if (typeof value === 'string') {
-    return substituteScalar(value, variables, declaration);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item, index) =>
-      substituteValue(item, variables, `${declaration}[${index}]`, true),
-    );
-  }
-  if (isMap(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [
-        key,
-        listMember && key === 'name'
-          ? item
-          : substituteValue(item, variables, `${declaration}.${key}`),
-      ]),
-    );
-  }
-  return value;
-}

@@ -1,0 +1,1 @@
+- Manage individual JSON, TOML and YAML settings in `keys.yaml`. Enforce a value, supply a default or keep selected list and map entries alongside local ones. Withdrawing a declaration removes only verified additions.

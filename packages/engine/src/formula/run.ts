@@ -8,6 +8,7 @@ import type { Kept } from './drift.js';
 import type { Applied, Formula, FormulaContext, Operation, OperationResult } from './formula.js';
 
 export type RunContext = {
+  previous?: FormulaContext['previous'];
   executor: Executor;
   /** The formulas this Agent holds, by name. */
   formulas: ReadonlyMap<string, Formula>;
@@ -90,6 +91,7 @@ export async function runOperations(
     outputs: new Map(),
     executor: ctx.executor,
     ...backup,
+    previous: ctx.previous,
     memo: async <T>(key: string, read: () => Promise<T>): Promise<T> => {
       const held = memos.get(key);
       if (held !== undefined) {
@@ -219,7 +221,15 @@ export async function runOperations(
             continue;
           }
           try {
-            resolve(index, prepared, ...(await verify(formulaCtx, prepared, applied.detail)));
+            resolve(
+              index,
+              prepared,
+              ...(await verify(
+                { ...formulaCtx, written: applied.written?.get(0) },
+                prepared,
+                applied.detail,
+              )),
+            );
           } catch (error) {
             resolve(index, prepared, 'failed', `${messageOf(error)}; ${applied.detail}`);
           }
@@ -255,7 +265,15 @@ export async function runOperations(
         }
         const detail = applied.details?.[position] ?? applied.detail;
         try {
-          resolve(index, prepared, ...(await verify(formulaCtx, prepared, detail)));
+          resolve(
+            index,
+            prepared,
+            ...(await verify(
+              { ...formulaCtx, written: applied.written?.get(position) },
+              prepared,
+              detail,
+            )),
+          );
         } catch (error) {
           resolve(index, prepared, 'failed', `${messageOf(error)}; ${detail}`);
         }
@@ -421,7 +439,9 @@ function unknownShape(
   probed: { reason: string; findings: unknown },
 ): string {
   const findings = JSON.stringify(prepared.structure(probed.findings)) ?? 'nothing';
-  return `${formula.name} does not know this shape: ${probed.reason}; found ${findings}`;
+  const reason =
+    formula.name === 'settings.key' ? 'cannot change this setting' : 'does not know this shape';
+  return `${formula.name} ${reason}: ${probed.reason}; found ${findings}`;
 }
 
 /**

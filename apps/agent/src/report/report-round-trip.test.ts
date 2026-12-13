@@ -318,9 +318,14 @@ test('replay preserves an older file body and digest, then records only metadata
     await checkInAt(agent, 1);
     const current = { ...outcome, data: { files: [file] } };
     const entries = agent.loop.log().readSince(0, 10);
-    expect(entries).toEqual([old, expect.objectContaining({ payload: current, sequence: 2 })]);
+    // Every new capture source adds its own first entry after the files observation.
+    expect(entries).toHaveLength(1 + captured.length);
+    expect(entries.slice(0, 2)).toEqual([
+      old,
+      expect.objectContaining({ payload: current, sequence: 2 }),
+    ]);
     expect(history(hub)).toEqual(entries);
-    expect(stateOf(hub)).toEqual({ files: current });
+    expect(stateOf(hub)?.files).toEqual(current);
     expect(gapLog(hub.database).list(node)).toEqual([]);
   } finally {
     agent.stop();
