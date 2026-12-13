@@ -260,3 +260,29 @@ test('a tap prerequisite follows the same native identity as a qualified formula
   const ops = (await plan()).run.map((r) => r.operation);
   expect(ops[1]?.requires).toEqual(['packages.item:brew:tap:example/tools']);
 });
+
+test('a current working Homebrew capture permits ordinary package work before inspection arrives', async () => {
+  const { inspect, plan, reporter, checkout } = mac();
+  reporter.report({
+    formulas,
+    observed: {
+      packages: { data: reading, provider: 'packages', status: 'captured', summary: '' },
+    },
+    platform: 'darwin',
+  });
+  const pendingInspection = await plan();
+  expect(pendingInspection.run.map(({ operation }) => operation.id)).toEqual([
+    'packages.item:brew:formula:hello',
+  ]);
+  expect(pendingInspection.held).toEqual([]);
+
+  const recipe = join(checkout, 'layers/base/packages.yaml');
+  writeFileSync(
+    recipe,
+    'items: [{manager: brew, name: hello}]\nsetup: {homebrew: {check: "true", apply: "true"}}',
+  );
+  expect((await plan(true)).run).toEqual([]);
+  writeFileSync(recipe, 'items: [{manager: brew, name: hello}]');
+  inspect('no');
+  expect((await plan(true)).run).toEqual([]);
+});

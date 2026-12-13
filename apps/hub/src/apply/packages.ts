@@ -11,7 +11,8 @@ import type { Change, Observations } from '@handspike/engine/plan/types.js';
 import { isRetirement } from '../database/runs.js';
 
 // Setup goes through the ordinary script planner and authorization path. Inventory
-// and package capture arrive independently. Neither can stand in for the other.
+// and package capture arrive independently. A successful live listing proves
+// Homebrew is present for routine work, but cannot authorize a setup step.
 export function preparePackages(
   composed: Composed,
   observations: Observations,
@@ -24,7 +25,17 @@ export function preparePackages(
   const data = observed<unknown>(observations, 'packages');
   const reading = data === undefined ? undefined : packageObservation.parse(data);
   const fresh = reading?.selection === selectionDigest(config);
-  const installed = facts.homebrew?.status;
+  const status = facts.homebrew?.status;
+  const existing =
+    fresh &&
+    reading?.installed &&
+    (status === undefined || status === 'unknown') &&
+    !config.setup.homebrew &&
+    !config.setup.xcode;
+  // Use the capture only to select defaults. The Hub still checks needsFacts
+  // against actual inspection results for every monitored step it must rerun.
+  const selection = existing ? { ...facts, homebrew: { status: 'yes' as const } } : facts;
+  const installed = selection.homebrew?.status;
   let hold;
   if (!fresh) {
     hold = 'a current package capture';
@@ -43,7 +54,7 @@ export function preparePackages(
       }
     }
   }
-  const steps = setupSteps(config, facts, monitored);
+  const steps = setupSteps(config, selection, monitored);
   for (const step of steps) {
     composed.scripts.set(step.name, step);
   }
