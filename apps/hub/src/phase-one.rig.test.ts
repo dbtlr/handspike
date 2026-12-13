@@ -18,6 +18,7 @@ import { planAnswerSchema, runRecordSchema, stateAnswerSchema } from '@handspike
 import type { StateAnswer } from '@handspike/api/requests.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
+import { inventorySchema } from '@handspike/engine/inventory/schema.js';
 import { agentStateUnderHome } from '@handspike/service/state-folder.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
@@ -27,6 +28,7 @@ import type { DeclarationJson } from './adoption/declaration.js';
 import { hubAccount } from './adoption/declaration.js';
 import { adoptionFormulas } from './adoption/formulas.js';
 import { behindStore } from './database/behind.js';
+import { readInventory } from './database/inventory.js';
 import { openExistingDatabase } from './database/open.js';
 import { runStore } from './database/runs.js';
 import { gapLog, lastReports, stateShiftLog } from './database/stores.js';
@@ -228,7 +230,14 @@ async function hubCommand(binary: string, home: string, args: string[]): Promise
   return { code, stderr, stdout };
 }
 
+const storedInventorySchema = z.object({
+  inventory: inventorySchema,
+  receivedAt: z.string(),
+  sequence: z.number(),
+});
+
 const adoptionResultSchema = z.object({
+  inspection: inventorySchema,
   operations: z.array(
     z.object({
       account: z.string(),
@@ -429,6 +438,62 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
   });
 
+  const inspectInventory = async (refresh = false) => {
+    const result = await hubCommand(hubBinary, home, [
+      'node',
+      'inventory',
+      node,
+      '--database',
+      database,
+      ...(refresh ? ['--refresh'] : []),
+    ]);
+    expect(result.code, result.stderr).toBe(0);
+    return parsed(storedInventorySchema, result);
+  };
+
+  test('standalone inspection needs no Agent build or pairing and finds software outside PATH', async () => {
+    const file = join(scratch, 'inspect.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        address: rig.address,
+        bootstrap: loginOf(rig),
+        host_keys: rig.hostKeys,
+        needs_facts: ['program:sh', 'writable:~'],
+        port: rig.port,
+      }),
+      { mode: 0o600 },
+    );
+    const result = await hubCommand(hubBinary, home, [
+      'node',
+      'inspect',
+      '--declaration',
+      file,
+      '--database',
+      database,
+    ]);
+    expect(result.code, result.stderr).toBe(0);
+    const report = parsed(inventorySchema, result);
+    expect(report.account).toBe(rig.user);
+    expect(report.memoryBytes).toBeGreaterThan(0);
+    expect(report.cores).toBeGreaterThan(0);
+    expect(report.disks.some((d) => d.mount === '/' && d.totalKiB > 0)).toBe(true);
+    expect(report.facts['program:sh']?.status).toBe('yes');
+    expect(report.facts['writable:~']?.status).toBe('yes');
+    expect(report.software.some((s) => s.path === '/bin/sh')).toBe(true);
+    if (rig.kind === 'macos') {
+      expect(report.software.some((s) => s.path === '/opt/homebrew/bin/brew')).toBe(true);
+      expect(report.facts.homebrew?.status).toBe('yes');
+      expect(report.facts['writable:/opt/homebrew']?.status).toBe('no');
+      expect(report.facts['xcode-tools']?.status).toBe('yes');
+      expect(report.facts.git?.status).toBe('yes');
+    } else {
+      expect(report.facts.git?.status).toBe('no');
+    }
+    expect(fromHub((opened) => readInventory(opened, node))).toBeUndefined();
+    expect(fromHub((opened) => lastReports(opened).get(node))).toBeUndefined();
+  });
+
   test('the compiled Hub adopts the machine and receives the first Agent report', async () => {
     const declaration = join(scratch, 'declaration.json');
     const json = {
@@ -437,6 +502,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       bootstrap: loginOf(rig),
       host_keys: rig.hostKeys,
       hub_url: theHub().origin,
+      needs_facts: ['program:sh'],
       node,
       port: rig.port,
       system: rig.kind,
@@ -455,6 +521,8 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     ]);
     expect(ran.code, `${ran.stderr}\n${readFileSync(theHub().log, 'utf8')}`).toBe(0);
     const result = parsed(adoptionResultSchema, ran);
+    expect(result.inspection.account).toBe(rig.user);
+    expect(result.inspection.facts['program:sh']?.status).toBe('yes');
     expect(result.operations.map(({ operation, status }) => [operation, status])).toEqual(
       result.operations.map(({ operation }) => [operation, 'completed']),
     );
@@ -508,6 +576,40 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     );
     expect(answer.node).toBe(node);
     expect(answer.behind).toBeNull();
+  });
+
+  test('scheduled and immediate inspections see new software and renew an unchanged inventory', async () => {
+    const login = await (await theShell()).executor('login');
+    const tool = resolvePath(login, '~/.local/bin/rig-new-tool');
+    expect(await login.stat(tool)).toBeNull();
+    await login.writeFile(tool, '#!/bin/sh\nexit 0\n', 0o700);
+    try {
+      const scheduled = await until(
+        'the Agent lists the new executable',
+        () =>
+          fromHub((opened) =>
+            readInventory(opened, node)?.inventory.software.some((entry) =>
+              entry.path.endsWith('/rig-new-tool'),
+            ),
+          ),
+        Boolean,
+      );
+      expect(scheduled).toBe(true);
+      const first = await inspectInventory();
+      const next = await inspectInventory(true);
+      expect(next.sequence).toBeGreaterThan(first.sequence);
+      expect(next.inventory.collectedAt).not.toEqual(first.inventory.collectedAt);
+      expect(next.inventory.software.some((entry) => entry.path.endsWith('/rig-new-tool'))).toBe(
+        true,
+      );
+    } finally {
+      await login.remove(tool);
+    }
+    const latest = await inspectInventory(true);
+    expect(latest.inventory.software.some((entry) => entry.path.endsWith('/rig-new-tool'))).toBe(
+      false,
+    );
+    expect(fromHub((opened) => runStore(opened).list(node))).toEqual([]);
   });
 
   test('without the apply grant, an apply from the CLI is refused and nothing is pushed', async () => {
@@ -625,6 +727,17 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
   test('with the Agent down, an apply leaves the Node behind, and the Hub finishes it once the Agent returns', async () => {
     await agentService('stop');
     await until('the Agent stops answering', agentAnswers, (up) => !up, 60_000);
+    const cached = await inspectInventory();
+    const unavailable = await hubCommand(hubBinary, home, [
+      'node',
+      'inventory',
+      node,
+      '--database',
+      database,
+      '--refresh',
+    ]);
+    expect(unavailable.code).not.toBe(0);
+    expect((await inspectInventory()).inventory.collectedAt).toBe(cached.inventory.collectedAt);
     const runsBefore = fromHub((opened) => runStore(opened).list(node)).length;
 
     const applied = await cli('apply', '--yes', '--format', 'json');
@@ -717,6 +830,7 @@ plugins:
         join(scope, 'scripts.yaml'),
         `
 produce:
+  needsFacts: ['program:sh']
   inputs:
     VERSION: "\${tool.version}"
   outputs: [location]
@@ -757,6 +871,7 @@ consume:
         readPlan,
         (answer) =>
           answer.outcome === 'planned' &&
+          answer.plan.held.length === 0 &&
           answer.plan.changes.some(
             (change) =>
               change.action === 'remove' && change.item === '~/.handspike-rig-tools/obsolete',
@@ -800,6 +915,63 @@ consume:
       });
     } finally {
       await login.remove(root);
+    }
+  });
+
+  test('an inconclusive inspection holds dependent scripts but the Agent still applies an unrelated file', async () => {
+    const login = await (await theShell()).executor('login');
+    const loop = resolvePath(login, '~/.rig-inventory-loop');
+    expect(await login.stat(loop)).toBeNull();
+    await login.writeLink(loop, loop);
+    try {
+      writeFleet(checkout, rig, node, ['apply']);
+      const base = join(checkout, 'layers/base');
+      writeFileSync(join(base, 'files', declaredPath), 'independent change\n');
+      writeFileSync(
+        join(base, 'scripts.yaml'),
+        `
+probe:
+  needsFacts: ['writable:~/.rig-inventory-loop/dir']
+  check: 'exit 1'
+  apply: 'exit 3'
+  outputs: [file]
+consumer:
+  inputs:
+    FILE: {step: probe, output: file}
+  check: 'exit 1'
+  apply: 'exit 3'
+`,
+      );
+      await until(
+        'the Agent reports an inconclusive directory check',
+        () =>
+          fromHub(
+            (opened) =>
+              readInventory(opened, node)?.inventory.facts['writable:~/.rig-inventory-loop/dir']
+                ?.status,
+          ),
+        (status) => status === 'unknown',
+      );
+      const answer = await readPlan();
+      expect(answer).toMatchObject({
+        outcome: 'planned',
+        plan: {
+          held: [
+            { id: 'scripts.step:probe', reason: { fact: 'writable:~/.rig-inventory-loop/dir' } },
+            { id: 'scripts.step:consumer', reason: { operation: 'scripts.step:probe' } },
+          ],
+        },
+      });
+      const applied = await cli('apply', '--yes', '--format', 'json');
+      expect(applied.code, applied.stderr).toBe(75);
+      expect(await declaredFile()).toBe('independent change\n');
+      expect(
+        fromHub((opened) => runStore(opened).list(node))
+          .at(-1)
+          ?.operations.map((op) => op.id),
+      ).not.toContain('scripts.step:probe');
+    } finally {
+      await login.unlink(loop);
     }
   });
 });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { needsFactsSchema } from '../inventory/schema.js';
 import { isMap, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
 import { substituteText } from './variables.js';
@@ -58,6 +59,7 @@ export const scriptDefaults = {
   outputs: [],
 } as const;
 const declaration = z.strictObject({
+  needsFacts: needsFactsSchema.optional(),
   state: z.enum(['present', 'absent']),
   check: body,
   apply: body.optional(),

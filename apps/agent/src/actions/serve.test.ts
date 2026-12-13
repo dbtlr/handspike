@@ -12,7 +12,16 @@ import { join } from 'node:path';
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { newInstanceIdentity, newRunIdentity } from '@handspike/api/identity.js';
-import { apiPrefix, healthPath, reportPath, runsPath, updatePath } from '@handspike/api/paths.js';
+import { publicationSchema, inventorySequenceHeader } from '@handspike/api/inventory.js';
+import type { Publication } from '@handspike/api/inventory.js';
+import {
+  apiPrefix,
+  healthPath,
+  inventoryPath,
+  reportPath,
+  runsPath,
+  updatePath,
+} from '@handspike/api/paths.js';
 import { reportSchema } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
 import { agentStatusSchema } from '@handspike/api/status.js';
@@ -77,6 +86,7 @@ let state = '';
 // answers that it holds the last entry sent, unless a test sets `answer`.
 type FakeHub = {
   origin: string;
+  inventories: Publication[];
   received: { report: Report; authorization: string | null; version: string | null }[];
   answer: ((report: Report) => Response) | undefined;
   stop: () => Promise<void>;
@@ -86,12 +96,17 @@ let hub: FakeHub;
 function startFakeHub(): FakeHub {
   const fake: FakeHub = {
     answer: undefined,
+    inventories: [],
     origin: '',
     received: [],
     stop: async () => {},
   };
   const server = Bun.serve({
     fetch: async (request) => {
+      if (new URL(request.url).pathname === inventoryPath) {
+        fake.inventories.push(publicationSchema.parse(await request.json()));
+        return new Response(null, { status: fake.inventories.length === 1 ? 503 : 204 });
+      }
       if (new URL(request.url).pathname !== reportPath) {
         return new Response(null, { status: 404 });
       }
@@ -797,7 +812,7 @@ test('a paired serve ends at its start the runs its log held, after the capture 
 // a check-in interval when `interval`.
 function recorded(
   report: Report,
-  scope?: { files: string[]; workspaceRoot?: string },
+  scope?: { files: string[]; needsFacts?: string[]; workspaceRoot?: string },
   interval?: number,
 ): Response {
   const last = report.entries.at(-1);
@@ -1199,3 +1214,50 @@ test('an update call that stages the Agent answers at once, lets the working ope
     reopened.close();
   }
 }, 60_000);
+
+test('a refused startup inventory leaves reports working, a new scope and a requested refresh each publish a new inspection', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  hub.answer = (report) => recorded(report, { files: [], needsFacts: ['program:example'] });
+  const stdout = [
+    'inventory',
+    'Linux',
+    '6.1',
+    'x86_64',
+    'CPU',
+    '4',
+    '8000000',
+    'user',
+    'user staff',
+    'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk 1024 64 960 7% /',
+    'git',
+    'no',
+    'xcode-tools',
+    'no',
+    'homebrew',
+    'no',
+    'path',
+    '/bin/example',
+    'end',
+    '',
+  ].join('\0');
+  const { mock, port } = await startServe({
+    programs: { '/bin/sh': () => ({ code: 0, stdout }) },
+  });
+  await expect.poll(() => hub.inventories.length).toBe(2);
+  expect(mock.stderr.text).toContain('could not publish');
+  expect(hub.inventories[0]?.inventory?.facts['program:example']).toBeUndefined();
+  expect(hub.inventories[1]?.inventory?.facts['program:example']).toEqual({ status: 'yes' });
+  expect(hub.received.length).toBeGreaterThanOrEqual(2);
+  expect(JSON.stringify(hub.received)).not.toContain('/bin/example');
+  const response = await fetch(`http://127.0.0.1:${port}${inventoryPath}`, {
+    headers: {
+      Authorization: authorizationHeader(hubCredential),
+      [versionHeader]: `hub/${Package.version}`,
+    },
+    method: 'POST',
+  });
+  expect(response.status).toBe(204);
+  expect(response.headers.get(inventorySequenceHeader)).toBe('3');
+  expect(hub.inventories.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
+});

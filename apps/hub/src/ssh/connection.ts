@@ -1,5 +1,6 @@
 import type { buildTargets } from '@handspike/api/update.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
+import type { Inventory } from '@handspike/engine/inventory/schema.js';
 
 // The Hub's SSH executor (ADR-0045): a connection to one machine over OpenSSH, and executors on
 // it that run the Agent build's `executor` command as one account each.
@@ -36,7 +37,14 @@ export type SshAccount = 'login' | 'root' | { account: string };
 /** An Agent build target, as ADR-0041 names them, such as `linux-x64-musl`. */
 export type BuildTarget = (typeof buildTargets)[number];
 
+export type InspectionResult = Inventory | { readonly error: string };
+
 export type SshConnectOptions = {
+  /** On the bootstrap login only, report inspection even if a later build check refuses adoption. */
+  inspection?: {
+    needsFacts: readonly string[];
+    report: (result: InspectionResult) => void;
+  };
   /**
    * The Hub's known-hosts file, which lasts beyond the connection. Holds no key for the
    * machine's identity before first contact. A first contact checks the machine against the

@@ -1,27 +1,38 @@
 import { credentialCheck } from '@handspike/api/credential-middleware.js';
 import type { Authenticate, CredentialVariables } from '@handspike/api/credential-middleware.js';
+import {
+  authorizationHeaderName,
+  bearerToken,
+  credentialHash,
+  unauthenticated,
+} from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
+import { inventorySequenceHeader, publicationSchema } from '@handspike/api/inventory.js';
 import {
   apiPrefix,
   applyPath,
   healthPath,
   hubRunRoute,
+  inventoryPath,
   planPath,
   reportPath,
   statePath,
   statusPath,
 } from '@handspike/api/paths.js';
+import { readBody } from '@handspike/api/read-body.js';
 import { maxReportBytes, reportAnswerStatuses } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
 import { maxRequestBytes } from '@handspike/api/requests.js';
 import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
+import { maxInventoryBytes } from '@handspike/engine/inventory/schema.js';
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
 import type { HubCaller } from '../database/credentials.js';
+import type { RecordInventory } from '../database/inventory.js';
 import type { RecordReport } from '../database/reports.js';
 import type { FleetAnswer } from '../fleet-answer.js';
 import type { RequestHandlers } from '../requests/requests.js';
@@ -41,6 +52,8 @@ export type HubAppSettings = {
   readonly authenticate: Authenticate<HubCaller>;
   /** Records an Agent's report for its Node and gives the answer (ADR-0043). */
   readonly recordReport: RecordReport;
+  /** Replaces the inventory of the Agent's current pairing (ADR-0049). */
+  readonly recordInventory?: RecordInventory;
   /**
    * What the Hub names for a Node from the Fleet configuration in its answer to a recorded report:
    * its capture scope and check-in interval, each when it has one. Absent when the Hub has no
@@ -97,6 +110,7 @@ export function hubApp({
   authenticate,
   readiness,
   recordReport,
+  recordInventory,
   fleetAnswerFor,
   reportRecorded,
   requests,
@@ -128,6 +142,32 @@ export function hubApp({
       requests.run(node(context), context.req.param('run')),
     );
     app.get(statePath, only('cli'), (context) => requests.state(node(context)));
+  }
+  if (recordInventory !== undefined) {
+    app.post(inventoryPath, only('agent'), limited(maxInventoryBytes), async (context) => {
+      const token = bearerToken(context.req.header(authorizationHeaderName));
+      if (token === undefined) {
+        return unauthenticated();
+      }
+      const read = readBody(
+        await context.req.text(),
+        publicationSchema,
+        'The inventory',
+        'the Hub',
+      );
+      if (read.kind === 'malformed') {
+        return context.json({ code: 'malformed' }, 400);
+      }
+      const result = recordInventory(credentialHash(token), read.value);
+      if (result.outcome === 'unpaired') {
+        return unauthenticated();
+      }
+      if (result.outcome === 'stale') {
+        context.header(inventorySequenceHeader, String(result.sequence));
+        return context.json({ code: 'stale' }, 409);
+      }
+      return context.body(null, 204);
+    });
   }
   app.post(reportPath, only('agent'), limited(maxReportBytes), async (context) => {
     const read = readReport(await context.req.text());

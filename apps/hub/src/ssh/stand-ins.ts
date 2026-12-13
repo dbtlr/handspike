@@ -17,6 +17,8 @@ export type StandInSettings = {
   password: string;
   /** Whether the stand-in sudo asks for no password. */
   passwordlessSudo?: boolean;
+  /** Script a fixed response instead of running a session locally. */
+  reply?: { code: number; stdout: string; delayMs?: number };
   /** The login account's home, as a session's `HOME`; unset when omitted. */
   home?: string;
   /** The login account's umask, which each session starts with, such as 0o002; the test's own when omitted. */
@@ -88,6 +90,15 @@ if (!master) {
     process.stderr.write('Control socket connect(' + control + '): No such file or directory\n');
     process.stderr.write('Permission denied (none).\n');
     process.exit(255);
+  }
+  if (settings.reply) {
+    if (settings.reply.delayMs) {
+      process.on('SIGTERM', () => {});
+      writeFileSync(join(process.cwd(), 'waiting'), '');
+      await Bun.sleep(settings.reply.delayMs);
+    }
+    await Bun.write(Bun.stdout, settings.reply.stdout);
+    process.exit(settings.reply.code);
   }
   if (settings.umask !== undefined) {
     process.umask(settings.umask);

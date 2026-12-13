@@ -229,3 +229,29 @@ test('a Node warned once and then given a scope is warned afresh when the same r
   await source(nodeId);
   expect(warnings).toHaveLength(2);
 });
+
+test('the capture scope names the checks selected by effective scripts once in stable order', async () => {
+  const dir = checkout({
+    ...nodeA,
+    'layers/base/scripts.yaml': `
+setup:
+  needsFacts: [homebrew]
+  check: "true"
+  apply: "true"
+other:
+  needsFacts: [git, 'program:clang++']
+  check: "true"
+  apply: "true"
+`,
+    'layers/host-node-a/scripts.yaml': `
+setup:
+  needsFacts: ['writable:~/Build Tools', git]
+  check: "true"
+  apply: "true"
+`,
+  });
+  expect((await nodeFleetAnswer('node-a', dir)).captureScope).toEqual({
+    ...defaultScope,
+    needsFacts: ['git', 'program:clang++', 'writable:~/Build Tools'],
+  });
+});

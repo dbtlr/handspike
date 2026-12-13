@@ -2,9 +2,11 @@ import { credentialCheck } from '@handspike/api/credential-middleware.js';
 import type { Authenticate, CredentialVariables } from '@handspike/api/credential-middleware.js';
 import { credentialHash, sameHash } from '@handspike/api/credential.js';
 import type { InstanceIdentity } from '@handspike/api/identity.js';
+import { inventorySequenceHeader } from '@handspike/api/inventory.js';
 import {
   apiPrefix,
   healthPath,
+  inventoryPath,
   runsPath,
   statusPath,
   updatePath,
@@ -41,6 +43,8 @@ export type AgentAppSettings = {
   readonly pairing: Pairing | undefined;
   /** This process's instance identity, which the status call answers. */
   readonly instance: InstanceIdentity;
+  /** Publish a fresh inventory and answer with its sequence (ADR-0049). */
+  readonly refreshInventory?: (() => Promise<number | undefined>) | undefined;
   /**
    * What answers a push and a withdrawal (ADR-0044): the run queue, which a paired Agent starts
    * with its check-in loop before it serves. Absent, the run call and the withdrawal answer 404.
@@ -100,6 +104,7 @@ export function agentApp({
   instance,
   pairing,
   readiness,
+  refreshInventory,
   runs,
   update,
   version,
@@ -133,6 +138,23 @@ export function agentApp({
         program: 'agent',
         version,
       } satisfies AgentStatus),
+    );
+  }
+  if (refreshInventory !== undefined) {
+    app.post(
+      inventoryPath,
+      bodyLimit({
+        maxSize: 0,
+        onError: (context) => context.json({ code: 'too_large' }, 413),
+      }),
+      async (context) => {
+        const sequence = await refreshInventory();
+        if (sequence === undefined) {
+          return context.json({ code: 'inventory_unavailable' }, 503);
+        }
+        context.header(inventorySequenceHeader, String(sequence));
+        return context.body(null, 204);
+      },
     );
   }
   if (runs !== undefined) {

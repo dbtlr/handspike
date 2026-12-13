@@ -1,22 +1,21 @@
-import { chmod, mkdir, readFile } from 'node:fs/promises';
+import { chmod, mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
-import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
+import { EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
 import { adopt, adoptionLockFolder, machineAddress, machineLockName } from '../adoption/adopt.js';
 import type { AdoptionRecord } from '../adoption/adopt.js';
 import { readDeclaration } from '../adoption/declaration.js';
-import type { Declaration } from '../adoption/declaration.js';
+import { readDeclarationFile } from '../adoption/file.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
 import { hubKey } from '../adoption/hub-key.js';
 import type { nodeAdoptCommand } from '../commands/node-adopt.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
-import type { HubRunRecord } from '../database/hub-runs.js';
 import { openExistingDatabase } from '../database/open.js';
 import { lastReports } from '../database/stores.js';
 import { sshConnect } from '../ssh/connect.js';
@@ -35,6 +34,8 @@ import { databasePathFrom } from './serve.js';
  * when it reported under the pairing the Hub holds.
  */
 export type AdoptionResult = {
+  /** What the bootstrap account saw before any change, or why inspection failed. */
+  readonly inspection: AdoptionRecord['inspection'];
   readonly node: NodeIdentity;
   readonly run: string;
   /**
@@ -57,17 +58,6 @@ export type AdoptionResult = {
    */
   readonly reportedAt: string | null;
 };
-
-/** The declaration file could not be read, or does not declare a machine. */
-export class DeclarationError extends FatalError {
-  static override readonly code = 'bad-declaration';
-  static override readonly exitCode = EX_DATAERR;
-
-  constructor(file: string, issues: readonly string[]) {
-    super(`The declaration ${file} does not declare a machine:\n- ${issues.join('\n- ')}`);
-    this.name = 'DeclarationError';
-  }
-}
 
 /** Another adoption, or a reinstall, of the same Node or the same machine holds its lock. */
 export class AdoptionUnderWayError extends FatalError {
@@ -96,7 +86,7 @@ export class AdoptionFailedError extends FatalError {
 
 export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, options, out }) => {
   const file = resolve(host.cwd, options.declaration);
-  const declaration = await readDeclarationFile(file);
+  const declaration = await readDeclarationFile(file, readDeclaration);
   const databasePath = databasePathFrom(host, options.database);
   const sshFolder = join(dirname(databasePath), 'ssh');
   const database = openExistingDatabase(databasePath);
@@ -180,30 +170,6 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, 
 // The Hub's time, in `toISOString` form.
 function now(): string {
   return new Date().toISOString();
-}
-
-/**
- * Reads the declaration file. A file that is not valid JSON is refused saying only that, since
- * the parser's message quotes the text, which holds the bootstrap password.
- */
-export async function readDeclarationFile(file: string): Promise<Declaration> {
-  let text: string;
-  try {
-    text = await readFile(file, 'utf8');
-  } catch (error) {
-    throw new DeclarationError(file, [error instanceof Error ? error.message : String(error)]);
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new DeclarationError(file, ['the file is not valid JSON']);
-  }
-  const read = readDeclaration(value);
-  if (!read.ok) {
-    throw new DeclarationError(file, read.issues);
-  }
-  return read.declaration;
 }
 
 async function mkdirOwned(folder: string): Promise<void> {
@@ -294,10 +260,11 @@ export async function firstReportSince(
 }
 
 function resultOf(
-  record: HubRunRecord,
+  record: AdoptionRecord,
   state: Awaited<ReturnType<typeof adoptionState>>,
 ): AdoptionResult {
   return {
+    inspection: record.inspection,
     node: record.node,
     operations: record.operations.map((each) => ({
       account: each.account,

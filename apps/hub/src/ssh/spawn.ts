@@ -29,8 +29,8 @@ export type SshProcess = {
   stderr: Promise<string>;
   /** Its exit code once it ended, 128 plus the signal's number when a signal ended it. */
   exited: Promise<number>;
-  /** Ends it with SIGTERM; does nothing once it exited. */
-  kill: () => void;
+  /** Sends SIGTERM by default, or SIGKILL at a deadline. Does nothing once it exited. */
+  kill: (signal?: 'SIGTERM' | 'SIGKILL') => void;
 };
 
 /**
@@ -79,8 +79,8 @@ export function startSsh(
       void onInput(() => sink.end());
     },
     exited: exitCode(),
-    kill: () => {
-      child.kill('SIGTERM');
+    kill: (signal = 'SIGTERM') => {
+      child.kill(signal);
     },
     stderr: tailOf(child.stderr),
     stdout: child.stdout,

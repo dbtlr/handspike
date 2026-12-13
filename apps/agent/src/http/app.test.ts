@@ -443,3 +443,28 @@ test('without a run queue the run routes answer 404', async () => {
   expect(response.status).toBe(404);
   expect(await response.json()).toEqual({ code: 'not_found' });
 });
+
+test('a refresh requires this Agent’s Hub, an empty request and a successful publication', async () => {
+  let called = 0;
+  const serving = agentApp({
+    instance,
+    pairing,
+    readiness: ready,
+    refreshInventory: async () => {
+      called += 1;
+      return undefined;
+    },
+    version: '0.5.2',
+  });
+  const post = (credential: string, body?: string) =>
+    serving.request('/api/v1/inventory', {
+      ...(body ? { body } : {}),
+      headers: { Authorization: authorizationHeader(credential), [versionHeader]: 'hub/0.5.2' },
+      method: 'POST',
+    });
+  await expectRefused(await post(newCredential('hub')));
+  expect((await post(hubCredential, '{}')).status).toBe(413);
+  expect(called).toBe(0);
+  expect((await post(hubCredential)).status).toBe(503);
+  expect(called).toBe(1);
+});

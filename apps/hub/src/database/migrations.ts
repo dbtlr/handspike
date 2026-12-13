@@ -576,6 +576,24 @@ export const migrations: readonly Migration[] = [
       ) STRICT, WITHOUT ROWID;
     `,
   },
+  {
+    name: 'The current inventory of a pairing',
+    number: 13,
+    // Both revocation and pairing again delete the old Agent credential. The sequence orders
+    // publications within that pairing, independent of the clocks on the Agent and Hub.
+    sql: `
+      CREATE TABLE node_inventory (
+        agent TEXT PRIMARY KEY REFERENCES credential (hash) ON DELETE CASCADE,
+        sequence INTEGER NOT NULL CHECK (sequence > 0),
+        ${optionalInstant('received_at')},
+        ${optionalInstant('failed_at')},
+        inventory TEXT CHECK (inventory IS NULL OR json_valid(inventory)),
+        last_known TEXT NOT NULL CHECK (json_valid(last_known)),
+        CHECK ((inventory IS NULL) = (received_at IS NULL)),
+        CHECK (inventory IS NOT NULL OR failed_at IS NOT NULL)
+      ) STRICT;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

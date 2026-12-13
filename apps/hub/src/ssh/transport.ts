@@ -5,6 +5,13 @@ import { join, resolve } from 'node:path';
 
 import type { Channel } from '@handspike/engine/executor/remote/channel.js';
 import { linesOf } from '@handspike/engine/executor/remote/lines.js';
+import {
+  inspectionArgs,
+  inspectionTimeoutMs,
+  parseInspection,
+} from '@handspike/engine/inventory/probe.js';
+import { maxInventoryBytes } from '@handspike/engine/inventory/schema.js';
+import type { Inventory } from '@handspike/engine/inventory/schema.js';
 import type { Host } from '@loomcli/core';
 
 import { servePassword } from './askpass.js';
@@ -19,6 +26,7 @@ import type {
 import {
   ElevationRefusedError,
   HostKeyRefusedError,
+  InspectionFailedError,
   LoginRefusedError,
   SshConnectionError,
   SshSettingError,
@@ -241,19 +249,16 @@ async function masterListening(
   return !state.exited;
 }
 
-/**
- * Opens a transport with a new login. Rejects with `HostKeyRefusedError` when the declared keys
- * differ from the pin, before `ssh` runs, or when the machine offers a key that is not trusted,
- * before a credential is sent; with `LoginRefusedError` when the login is refused; and with
- * `UnsupportedTargetError` when the Hub has no build for the machine's target.
- */
-export async function openSshTransport(
+type LoginOptions = Pick<SshConnectOptions, 'folder' | 'knownHostsFile' | 'signal'>;
+
+/** Connect and pin once, before any work that depends on a build. */
+async function openLogin(
   host: SshHost,
   given: SshMachine,
   login: SshLogin,
-  options: SshConnectOptions,
-  layout: InstallLayout = options.copy === 'login' ? accountLayout : systemLayout,
-): Promise<SshTransport> {
+  options: LoginOptions,
+  layout: InstallLayout,
+): Promise<Transport> {
   const { declared, machine } = checkSettings(given, login);
   const knownHostsFile = resolve(host.cwd, options.knownHostsFile);
   const folder = resolve(host.cwd, options.folder);
@@ -333,7 +338,7 @@ export async function openSshTransport(
       : error;
   }
 
-  const transport = new Transport({
+  return new Transport({
     env,
     folder,
     knownHostsFile: trustedKnownHosts,
@@ -343,12 +348,55 @@ export async function openSshTransport(
     master,
     signal: options.signal,
   });
+}
+
+/** Standalone inspection never looks up the build target or opens an executor. */
+export async function inspectOverSsh(
+  host: SshHost,
+  machine: SshMachine,
+  login: SshLogin,
+  options: LoginOptions,
+  needsFacts: readonly string[],
+): Promise<Inventory> {
+  const transport = await openLogin(host, machine, login, options, accountLayout);
+  try {
+    return await transport.inspect(needsFacts);
+  } finally {
+    await transport.close();
+  }
+}
+
+/**
+ * Opens a transport with a new login. Rejects with `HostKeyRefusedError` when the declared keys
+ * differ from the pin, before `ssh` runs, or when the machine offers a key that is not trusted,
+ * before a credential is sent; with `LoginRefusedError` when the login is refused; and with
+ * `UnsupportedTargetError` when the Hub has no build for the machine's target.
+ */
+export async function openSshTransport(
+  host: SshHost,
+  given: SshMachine,
+  login: SshLogin,
+  options: SshConnectOptions,
+  layout: InstallLayout = options.copy === 'login' ? accountLayout : systemLayout,
+): Promise<SshTransport> {
+  const transport = await openLogin(host, given, login, options, layout);
   // The signal may have fired before the transport listened to it, or fire while it reads.
   const cancelled = (): boolean => options.signal?.aborted === true;
   // Any value can be thrown, even undefined, so the failure is kept with a mark of its own.
   let failure: { error: unknown } | undefined;
   try {
     if (!cancelled()) {
+      if (options.inspection) {
+        const result = await transport
+          .inspect(options.inspection.needsFacts)
+          .catch((error: unknown) => {
+            if (error instanceof InspectionFailedError) {
+              return { error: error.message };
+            }
+            throw error;
+          });
+        options.inspection.report(result);
+      }
       await transport.readTarget(options, host.cwd);
     }
   } catch (error) {
@@ -357,10 +405,32 @@ export async function openSshTransport(
   if (cancelled() || failure !== undefined) {
     await transport.close();
     throw cancelled()
-      ? new SshConnectionError(`The connection to ${machine.identity} was cancelled.`)
+      ? new SshConnectionError(`The connection to ${given.identity} was cancelled.`)
       : failure?.error;
   }
   return transport.handle();
+}
+
+/** Reject a large reply as it arrives, before buffering or decoding it in full. */
+async function inspectionOutput(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  await stream.pipeTo(
+    new WritableStream<Uint8Array>({
+      write(chunk) {
+        size += chunk.byteLength;
+        if (size > maxInventoryBytes) {
+          throw new InspectionFailedError('Inspection exceeded its output limit.');
+        }
+        chunks.push(chunk);
+      },
+    }),
+    { signal },
+  );
+  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
 }
 
 type TransportParts = {
@@ -417,6 +487,50 @@ class Transport {
       startSession: (as, options) => this.#serialized(() => this.#startSession(as, options)),
       target,
     };
+  }
+
+  /** Read inventory as the login account without starting an executor (ADR-0049). */
+  async inspect(needsFacts: readonly string[]): Promise<Inventory> {
+    const { login, signal } = this.#parts;
+    this.#assertOpen();
+    if (signal?.aborted) {
+      throw new SshConnectionError('The connection was cancelled.');
+    }
+    const child = this.#start(['/bin/sh', ...inspectionArgs(needsFacts)], { kind: 'none' });
+    const deadline = AbortSignal.timeout(inspectionTimeoutMs);
+    const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
+    const cancel = () => child.kill('SIGKILL');
+    stop.addEventListener('abort', cancel, { once: true });
+    try {
+      const [data, code] = await Promise.all([inspectionOutput(child.stdout, stop), child.exited]);
+      stop.throwIfAborted();
+      this.#assertOpen();
+      if (code === 255) {
+        throw new SshConnectionError('The SSH session ended during inspection.');
+      }
+      if (code !== 0) {
+        throw new InspectionFailedError('The inspection program failed.');
+      }
+      if ('password' in login && data.includes(login.password)) {
+        throw new InspectionFailedError('Inspection returned sensitive data.');
+      }
+      return parseInspection(data, needsFacts, new Date().toISOString());
+    } catch (error) {
+      cancel();
+      if (signal?.aborted) {
+        throw new SshConnectionError('The connection was cancelled.');
+      }
+      if (deadline.aborted) {
+        throw new InspectionFailedError('Inspection timed out.');
+      }
+      if (error instanceof InspectionFailedError || error instanceof SshConnectionError) {
+        throw error;
+      }
+      // Neither the remote output nor a parser diagnostic belongs in the result.
+      throw new InspectionFailedError('Inspection returned unreadable or incomplete data.');
+    } finally {
+      stop.removeEventListener('abort', cancel);
+    }
   }
 
   /** Reads the machine's build target, and the Hub's build for it, a path from `cwd`. */

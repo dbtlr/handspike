@@ -7,6 +7,7 @@ export type { RunResult } from '../executor/executor.js';
 
 /** What the layers tell capture to look at on the host. The controller composes it and passes it in. */
 export type CaptureScope = {
+  needsFacts?: readonly string[] | undefined;
   keys?: readonly KeyLocation[] | undefined;
   files?: readonly string[] | undefined;
 };

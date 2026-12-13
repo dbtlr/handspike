@@ -12,7 +12,7 @@ A change is planned before it becomes the upstream configuration. The Hub pushes
 
 ## Status
 
-Handspike is in its first phase, and nothing is deployable yet. `apps/handspike` holds the command-line tool that handspike starts from: one program that plans and applies configuration on the machine it runs on, over the engine in `packages/engine`. `apps/hub` and `apps/agent` are the Hub and the Agent, each with only a placeholder `serve` command until their services are built.
+Use the [test rig](packages/test-rig/README.md) for development. Handspike is not ready for real Nodes. The Hub can [inspect a machine](docs/machine-inspection.md) before adoption and keep its inventory current afterward. The [Fleet configuration guide](docs/fleet-configuration.md) explains how to declare changes, plan them and apply them through the Hub.
 
 ## Development
 

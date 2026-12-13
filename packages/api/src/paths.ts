@@ -27,6 +27,9 @@ export const statusPath = `${apiPrefix}/status`;
  */
 export const reportPath = `${apiPrefix}/report`;
 
+/** The Agent publishes inventory here. The Hub requests a refresh here on the Agent (ADR-0049). */
+export const inventoryPath = `${apiPrefix}/inventory`;
+
 /**
  * The Agent's run call (ADR-0044): the Hub pushes a run here, once. Behind the version check and the
  * Hub's credential.

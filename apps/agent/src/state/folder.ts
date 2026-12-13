@@ -194,6 +194,8 @@ export type AgentStatePaths = {
   readonly captureScope: string;
   /** The check-in interval the Hub last gave the Agent (`check-in-interval.ts`). */
   readonly checkInInterval: string;
+  /** The last inventory sequence reserved before publication (ADR-0049). */
+  readonly inventorySequence: string;
   /** The credential store. */
   readonly credentials: string;
   /** The update record: the attempt expected, and the attempts completed most recently. */
@@ -220,6 +222,7 @@ export function agentStatePaths(folder: string): AgentStatePaths {
     credentials: join(folder, 'credentials.json'),
     folder,
     incoming: join(folder, 'incoming'),
+    inventorySequence: join(folder, 'inventory-sequence.json'),
     kept: join(keptFolder, 'kept.db'),
     keptFolder,
     lock: join(folder, 'agent.lock'),
@@ -419,13 +422,17 @@ export function lockStateFolder(paths: AgentStatePaths): StateLock {
 
 /**
  * Removes the temporary files a crash may leave beside the credential store, the update record, the capture scope,
- * and the check-in interval, `<name>.tmp-<random>`, under the lock and before any of those files is read. A leftover `log.next/` is not this function's:
+ * the inventory sequence and the check-in interval, `<name>.tmp-<random>`, under the lock and before any of those files is read. A leftover `log.next/` is not this function's:
  * `openLocalLog` either finishes the swap it belongs to or removes it.
  */
 export function removeLeftovers(paths: AgentStatePaths): void {
-  const prefixes = [paths.credentials, paths.update, paths.captureScope, paths.checkInInterval].map(
-    (path) => `${basename(path)}${temporarySuffix}`,
-  );
+  const prefixes = [
+    paths.credentials,
+    paths.update,
+    paths.captureScope,
+    paths.checkInInterval,
+    paths.inventorySequence,
+  ].map((path) => `${basename(path)}${temporarySuffix}`);
   for (const name of readdirSync(paths.folder)) {
     if (prefixes.some((prefix) => name.startsWith(prefix))) {
       unlinkSync(join(paths.folder, name));

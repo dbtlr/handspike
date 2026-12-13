@@ -6,7 +6,7 @@ import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import type { PushRefusal, RunPusher } from '../runs/push.js';
 import { notAtVersionDetail } from '../update/describe.js';
-import { nothingLeftToDo } from './plan.js';
+import { inventoryCheck, nothingLeftToDo } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
@@ -143,7 +143,11 @@ function behindDetail(refusal: ApplyRefusal): string {
 /** Whether the Node's stored state is no longer the one `plan` was made from. */
 export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): boolean {
   const state = nodeStateStore(c.database).get(plan.node);
-  return state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence;
+  if (state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence) {
+    return true;
+  }
+  const missingFact = inventoryCheck(c.database, plan.node);
+  return plan.run.some(({ operation }) => missingFact(operation) !== undefined);
 }
 
 /**

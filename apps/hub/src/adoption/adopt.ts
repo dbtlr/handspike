@@ -29,7 +29,7 @@ import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
-import type { SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
+import type { InspectionResult, SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
 import {
   knownHostsName,
   normalHostKey,
@@ -92,6 +92,7 @@ export class AdoptionRefusedError extends FatalError {
 
 /** The two logins an adoption opens: the bootstrap credential's, then the Hub's key's. */
 type Logins = {
+  inspection: () => InspectionResult;
   executor: (login: HubLogin, as: SshAccount) => Promise<Executor>;
   /** The connection the Hub's key logs in by, opened when first needed. */
   hubConnection: () => Promise<SshConnection>;
@@ -166,7 +167,11 @@ export async function adopt(
       run,
       steps,
     );
-    return { ...record, startsAtNextLogin: activation.startsAtNextLogin };
+    return {
+      ...record,
+      inspection: logins.inspection(),
+      startsAtNextLogin: activation.startsAtNextLogin,
+    };
   } finally {
     await logins.closeAll();
   }
@@ -183,7 +188,10 @@ export const hubLoginAccount = (declaration: Pick<Declaration, 'account' | 'serv
  * What an adoption ends with: the run as the Hub recorded it, and whether the Agent, paired and in
  * place, starts only at its account's next desktop login, so it cannot report before then.
  */
-export type AdoptionRecord = HubRunRecord & { readonly startsAtNextLogin: boolean };
+export type AdoptionRecord = HubRunRecord & {
+  readonly inspection: InspectionResult;
+  readonly startsAtNextLogin: boolean;
+};
 
 /**
  * The folder of the adoption locks, beside the Hub's database: one per Node, `<node>.lock`, and one
@@ -225,6 +233,15 @@ function openLogins(
   contacted: () => Promise<void>,
 ): Logins {
   const machine = { hostKeys: declaration.hostKeys, identity: address, port: declaration.port };
+  let inspection: InspectionResult = {
+    error: 'The bootstrap connection could not run inspection.',
+  };
+  const inspect = {
+    needsFacts: declaration.needsFacts ?? [],
+    report: (result: InspectionResult) => {
+      inspection = result;
+    },
+  };
   const connections = new Map<HubLogin, Promise<SshConnection>>();
   const executors = new Map<string, Promise<Executor>>();
 
@@ -246,6 +263,7 @@ function openLogins(
           copy: declaration.serverPattern ? 'root' : 'login',
           folder,
           knownHostsFile: context.knownHostsFile,
+          ...(login === 'bootstrap' ? { inspection: inspect } : {}),
           version: context.version,
         },
       );
@@ -337,6 +355,7 @@ function openLogins(
       return opening;
     },
     hubConnection: async () => connection('hub'),
+    inspection: () => inspection,
   };
 }
 

@@ -39,6 +39,7 @@ const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
  * the account has a desktop session; and how the Hub logged in and which accounts it acted as.
  */
 type World = {
+  inspections: { login: string; checks: readonly string[]; priorExecutors: number }[];
   running: boolean;
   pairFails: boolean;
   events: string[];
@@ -99,6 +100,7 @@ function harness(options: { connect?: SshConnect } = {}) {
     actedAs: [],
     closed: 0,
     events: [],
+    inspections: [],
     logins: [],
     opened: 0,
     pairFails: false,
@@ -151,6 +153,14 @@ function harness(options: { connect?: SshConnect } = {}) {
       knownHostsLines(knownHostsName(machine.identity, machine.port), machine.hostKeys),
     );
     world.opened += 1;
+    if (connectOptions.inspection) {
+      world.inspections.push({
+        checks: connectOptions.inspection.needsFacts,
+        login: login.account,
+        priorExecutors: world.actedAs.length,
+      });
+      connectOptions.inspection.report({ error: 'Inspection timed out.' });
+    }
     const copy = connectOptions.copy ?? 'root';
     world.logins.push({
       account: login.account,
@@ -573,4 +583,15 @@ test('on macOS with a desktop session, the run does not wait for a next login', 
   const record = await adopt(context, h.accountOnly(nodeA, 'macos'));
   expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
   expect(record.startsAtNextLogin).toBe(false);
+});
+
+test('the bootstrap login inspects once before any executor and a failed inspection still permits adoption', async () => {
+  const h = harness();
+  const record = await adopt(h.context, { ...h.declaration(), needsFacts: ['program:editor'] });
+  expect(h.world.inspections).toEqual([
+    { checks: ['program:editor'], login: 'admin', priorExecutors: 0 },
+  ]);
+  expect(record.inspection).toEqual({ error: 'Inspection timed out.' });
+  expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(h.world.events).toEqual(['stop', 'pair', 'start']);
 });

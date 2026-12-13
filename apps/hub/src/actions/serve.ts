@@ -13,6 +13,7 @@ import { applyFinisher } from '../apply/finisher.js';
 import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
 import type { serveCommand } from '../commands/serve.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
+import { inventoryRecorder } from '../database/inventory.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
 import { fleetAnswerSource } from '../fleet-answer.js';
@@ -203,6 +204,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const app = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => databaseReadiness(database),
+      recordInventory: inventoryRecorder(database, now),
       recordReport: reportRecorder(database, now),
       reportRecorded: async (node, report) => {
         updates.afterReport(node, report);
