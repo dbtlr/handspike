@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite';
 import type { DriftReason } from '@handspike/api/drift.js';
 import { logIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
-import type { PlanView } from '@handspike/api/requests.js';
+import type { HoldReason, PlanView } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { currentCaptureSourceIds } from '@handspike/engine/capture/sources/index.js';
@@ -12,12 +12,15 @@ import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { scriptThing } from '@handspike/engine/formulas/scripts.js';
+import type { Inventory } from '@handspike/engine/inventory/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
 
 import { behindStore } from '../database/behind.js';
+import { readInventory } from '../database/inventory.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
@@ -40,16 +43,14 @@ export type PlanRow = {
 export type PlannedOperation = {
   /** Why the plan sends an operation the Node's state does not call for (ADR-0040). */
   readonly again?: DriftReason | undefined;
+  /** Hub-only prerequisites for the last check before pushing. */
+  readonly needsFacts?: readonly string[] | undefined;
   readonly operation: RunOperation;
   /** What the formula says the operation does, redacted. */
   readonly description: string;
 };
 
-/** Why an operation of the run is not sent. */
-export type HoldReason =
-  | { readonly kind: 'attended' }
-  | { readonly kind: 'formula-not-held'; readonly formula: string; readonly version: number }
-  | { readonly kind: 'requires-held'; readonly operation: string };
+export type { HoldReason } from '@handspike/api/requests.js';
 
 export type HeldOperation = {
   readonly id: string;
@@ -108,6 +109,25 @@ const rowOf = ({ action, detail, item, provider }: Change): PlanRow => ({
   item,
   provider,
 });
+
+/** Use the same prerequisites at plan time and immediately before pushing.
+ * Only read inventory for work that needs it. Historical answers never release a hold. */
+export function inventoryCheck(database: Database, node: NodeIdentity) {
+  let facts: Inventory['facts'] | undefined;
+  return (required: readonly string[] | undefined): string | undefined => {
+    if (!required?.length) {
+      return undefined;
+    }
+    if (facts === undefined) {
+      const stored = readInventory(database, node);
+      facts = stored && !stored.failedAt ? stored.inventory.facts : {};
+    }
+    return required.find((name) => {
+      const answer = facts?.[name];
+      return !answer || answer.status === 'unknown';
+    });
+  };
+}
 
 /** Whether an operation needs a person: its formula wants more than the user account, or it says so. */
 export function isAttended(op: Operation, formulas: ReadonlyMap<string, Formula>): boolean {
@@ -243,9 +263,19 @@ async function planFor(
     }),
   );
   const heldFormulas = new Set(reported.formulas.map(({ name, version }) => `${name}\n${version}`));
+  const requirements = new Map(
+    [...composed.scripts.values()].map(
+      (step) => [scriptThing(step.name), step.needsFacts] as const,
+    ),
+  );
+  const missingFact = inventoryCheck(database, node);
   const split = holdBack(toSend, (op): HoldReason | undefined => {
     if (!heldFormulas.has(`${op.formula}\n${op.formulaVersion}`)) {
       return { formula: op.formula, kind: 'formula-not-held', version: op.formulaVersion };
+    }
+    const missing = missingFact(requirements.get(op.id));
+    if (missing) {
+      return { fact: missing, kind: 'requires-held', operation: `inventory:${missing}` };
     }
     return startedBy === 'report' && op.attended ? { kind: 'attended' } : undefined;
   });
@@ -262,6 +292,7 @@ async function planFor(
       run: split.run.map((operation) => ({
         again: again.ids.has(operation.id) ? ('formula-version-lost' as const) : undefined,
         description: descriptionOf(operation.id),
+        needsFacts: requirements.get(operation.id),
         operation,
       })),
     },

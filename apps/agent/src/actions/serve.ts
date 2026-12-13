@@ -4,11 +4,14 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
+import { inventoryRefreshTimeoutMs } from '@handspike/api/inventory.js';
+import { inventoryPath } from '@handspike/api/paths.js';
 import { nodeFactsSchema } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
 import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
+import { inspectLocally } from '@handspike/engine/inventory/probe.js';
 import { parseListen } from '@handspike/service/listen.js';
 import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
@@ -22,6 +25,8 @@ import { realTimers, startCheckIns } from '../report/check-in.js';
 import type { CheckInLoop } from '../report/check-in.js';
 import { driftPass } from '../report/drift.js';
 import { sendReport } from '../report/hub-client.js';
+import { inventoryPublisher } from '../report/inventory.js';
+import type { InventoryPublisher } from '../report/inventory.js';
 import { scriptChecks } from '../report/scripts.js';
 import { settleRunsAtStart } from '../runs/at-start.js';
 import { startRunQueue } from '../runs/queue.js';
@@ -159,6 +164,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   });
   let log: LocalLog | undefined;
   let checkIns: CheckInLoop | undefined;
+  let inventory: InventoryPublisher | undefined;
   let runs: RunQueue | undefined;
   let kept: KeptStore | undefined;
   let update: Updater | undefined;
@@ -172,6 +178,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   const stopWork = async (): Promise<void> => {
     halt.abort();
     await checkIns?.idle();
+    await inventory?.idle();
     await runs?.idle();
     await update?.idle();
   };
@@ -221,10 +228,21 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         }
         return read;
       };
+      inventory = inventoryPublisher({
+        ...hubOf(pairing),
+        inspect: async (stop) =>
+          inspectLocally(localExecutor(host, stop), scope.current()?.needsFacts ?? []),
+        path: paths.inventorySequence,
+        platform,
+        signal: running,
+        warn,
+      });
       checkIns = startCheckIns({
         adoptCaptureScope: scope.adopt,
         adoptCheckInInterval: interval.adopt,
         capture: async (stop) => {
+          // A change of scope asks for a check-in too. No report waits on inspection (ADR-0049).
+          void inventory?.refresh();
           // A CLI placed or replaced while the Agent runs reaches the next report (ADR-0041).
           await readCli();
           return captureNode({
@@ -298,12 +316,19 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       instance,
       pairing,
       readiness: () => (checkIns?.log() ?? opened).readiness(),
+      refreshInventory: inventory?.refresh,
       runs,
       update,
       version: Package.version,
     });
     const server = Bun.serve({
-      fetch: app.fetch,
+      fetch: (request, serving) => {
+        // A new inspection may wait on one already running, beyond Bun's default idle timeout.
+        if (new URL(request.url).pathname === inventoryPath) {
+          serving.timeout(request, inventoryRefreshTimeoutMs / 1000);
+        }
+        return app.fetch(request);
+      },
       hostname,
       maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       port,

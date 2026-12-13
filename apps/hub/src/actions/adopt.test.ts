@@ -7,9 +7,11 @@ import { expect, test } from 'vite-plus/test';
 
 import { machineLockName } from '../adoption/adopt.js';
 import type { AdoptionRecord } from '../adoption/adopt.js';
+import { readDeclaration } from '../adoption/declaration.js';
+import { readDeclarationFile } from '../adoption/file.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
-import { adoptionState, readDeclarationFile, reportUnderPairing } from './adopt.js';
+import { adoptionState, reportUnderPairing } from './adopt.js';
 
 // How `node adopt` tells that the Agent reports: a report the Hub heard under the pairing it holds.
 
@@ -40,7 +42,7 @@ test('only a report heard since the current pairing counts', async () => {
 test('a declaration that is not valid JSON is refused without quoting its text', async () => {
   const file = join(makeScratchDirectory('adopt-declaration-'), 'node-a.json');
   await writeFile(file, '{"bootstrap": {"password": "s3cret-passw0rd" ');
-  const refused = readDeclarationFile(file);
+  const refused = readDeclarationFile(file, readDeclaration);
   await expect(refused).rejects.toThrow('is not valid JSON');
   await expect(refused).rejects.not.toThrow('s3cret');
 });

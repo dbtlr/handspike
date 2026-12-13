@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
-import { readDeclaration } from './declaration.js';
+import { readDeclaration, readInspectionDeclaration } from './declaration.js';
 
 const declared = {
   account: 'user',
@@ -84,4 +84,31 @@ test('a bootstrap password shorter than 8 characters is refused, saying why', ()
 test('the managed account cannot be root', () => {
   const read = readDeclaration({ ...declared, account: 'root' });
   expect(read.ok ? '' : read.issues.join('\n')).toMatch(/account: the Agent never runs as root/u);
+});
+
+test('inspection and adoption accept the same named checks and reject other instructions', () => {
+  const { address, bootstrap, host_keys } = declared;
+  const checks = { needs_facts: ['git', 'program:editor', 'writable:~/bin'] };
+  const minimal = { address, bootstrap, host_keys, ...checks };
+  const full = { ...declared, ...checks };
+  for (const input of [minimal, full]) {
+    expect(readInspectionDeclaration(input)).toEqual({
+      declaration: {
+        address,
+        bootstrap,
+        hostKeys: host_keys,
+        needsFacts: checks.needs_facts,
+        port: 22,
+      },
+      ok: true,
+    });
+    expect(readInspectionDeclaration({ ...input, unknown: 1 }).ok).toBe(false);
+    expect(readInspectionDeclaration({ ...input, needs_facts: ['whoami'] }).ok).toBe(false);
+  }
+  expect(readDeclaration(minimal).ok).toBe(false);
+  expect(readDeclaration(full)).toMatchObject({
+    declaration: { needsFacts: checks.needs_facts },
+    ok: true,
+  });
+  expect(readDeclaration({ ...declared, needs_facts: ['whoami'] }).ok).toBe(false);
 });

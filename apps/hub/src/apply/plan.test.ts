@@ -12,8 +12,10 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
+import { inventoryRecorder } from '../database/inventory.js';
 import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
+import { stateMoved } from './apply.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
 import { holdBack, isAttended, nothingLeftToDo, planNode, planView } from './plan.js';
 import type { HoldReason, NodePlan, PlanOutcome } from './plan.js';
@@ -496,4 +498,113 @@ test('one Fleet variable edit changes both readers’ next plans and leaves anot
   for (const node of nodes) {
     expect(runStore(database).list(node)).toEqual([]);
   }
+});
+
+function setupRecipe() {
+  return writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/files/.profile': 'export EDITOR=vi\n',
+    'layers/base/scripts.yaml': `
+setup:
+  needsFacts: ['program:tool']
+  check: 'test -x ~/bin/tool'
+  apply: 'install tool ~/bin/tool'
+  outputs: [path]
+use:
+  inputs:
+    BIN: {step: setup, output: path}
+  check: 'test -x "$BIN"'
+  apply: 'true'
+`,
+  });
+}
+
+const recipeFormulas = [
+  { name: 'files.file', version: 3 },
+  { name: 'scripts.step', version: 1 },
+];
+
+test('a missing inventory fact holds a script and its consumer but still sends the file', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const result = await planned(setupRecipe());
+  expect(result.run.map(({ operation }) => operation.formula)).toEqual(['files.file']);
+  expect(result.held.map(({ id, reason }) => [id, reason])).toEqual([
+    [
+      'scripts.step:setup',
+      { fact: 'program:tool', kind: 'requires-held', operation: 'inventory:program:tool' },
+    ],
+    ['scripts.step:use', { kind: 'requires-held', operation: 'scripts.step:setup' }],
+  ]);
+  expect(describePlan(planView(result)).join('\n')).toContain('program:tool');
+});
+
+test('a negative answer permits setup, but an inconclusive refresh invalidates the push even with a prior answer', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const agent = nodeCredentials(database).pairingHashes(nodeA)!.agentCredentialSha256;
+  const publish = inventoryRecorder(database, () => at(4));
+  const inventory = {
+    account: 'user',
+    architecture: 'arm64',
+    collectedAt: at(1),
+    cores: 2,
+    cpu: 'arm64',
+    disks: [],
+    groups: ['staff'],
+    issues: [],
+    locations: [],
+    memoryBytes: 2048,
+    platform: 'Linux',
+    release: '13',
+    software: [],
+  };
+  const checkout = setupRecipe();
+  publish(agent, {
+    inventory: { ...inventory, facts: { 'program:tool': { status: 'no' } } },
+    sequence: 1,
+  });
+  const initial = await planned(checkout);
+  expect(initial.run.map((entry) => entry.operation.id)).toContain('scripts.step:setup');
+  const setup = initial.run.find(({ operation }) => operation.id === 'scripts.step:setup')!;
+  expect(setup.operation.formulaVersion).toBe(1);
+  expect(setup.operation.inputs).not.toHaveProperty('needsFacts');
+  expect(planView(initial).run).not.toContainEqual(
+    expect.objectContaining({ needsFacts: expect.anything() }),
+  );
+  expect(stateMoved({ database }, initial)).toBe(false);
+  publish(agent, {
+    inventory: {
+      ...inventory,
+      facts: { 'program:tool': { reason: 'unreadable', status: 'unknown' } },
+    },
+    sequence: 2,
+  });
+  expect(stateMoved({ database }, initial)).toBe(true);
+  const partial = await planned(checkout, 'report');
+  expect(partial.run.map((entry) => entry.operation.formula)).toEqual(['files.file']);
+  expect(stateMoved({ database }, partial)).toBe(false);
+  publish(agent, {
+    inventory: { ...inventory, facts: { 'program:tool': { status: 'yes' } } },
+    sequence: 3,
+  });
+  const known = await planned(checkout);
+  expect(known.held).toEqual([]);
+  publish(agent, { inventory: null, sequence: 4 });
+  expect(stateMoved({ database }, known)).toBe(true);
+  expect((await planned(checkout)).run.map((entry) => entry.operation.formula)).toEqual([
+    'files.file',
+  ]);
+});
+
+test('an empty recipe check list leaves the strict version 1 script inputs unchanged', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const script = { apply: 'true', check: 'true' };
+  const checkout = (step: typeof script & { needsFacts?: string[] }) =>
+    writeCheckout({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+      'layers/base/scripts.yaml': JSON.stringify({ setup: step }),
+    });
+  const original = await planned(checkout(script));
+  const empty = await planned(checkout({ ...script, needsFacts: [] }));
+  expect(empty.run[0]?.operation).toEqual(original.run[0]?.operation);
+  expect(empty.run[0]?.operation.formulaVersion).toBe(1);
 });

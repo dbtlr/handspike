@@ -1,10 +1,11 @@
 import { hubOriginOf, hubUrlSchema } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
+import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
 import { z } from 'zod';
 
-// The declaration `node adopt` reads: one machine, as a JSON file the operator writes (ADR-0033's
-// changelog of 2026-12-02). By default the Hub places and pairs the Agent in the one account the
+// A JSON file declares one machine. Inspection needs only the SSH settings (ADR-0049).
+// Adoption (ADR-0033) places and pairs the Agent by default in the one account the
 // declaration names, logging in as that account; `"pattern": "server"` opts into the server
 // pattern, which adds the Hub's own account, its sudo rule, and root's work (ADR-0047).
 // The file stands in for the Fleet configuration's declaration of a machine and the secret store's
@@ -29,7 +30,7 @@ export type System = (typeof systems)[number];
 
 const port = z.number().int().min(1).max(65535);
 
-export const declarationSchema = z.strictObject({
+const declarationFields = z.strictObject({
   /** The account the Agent runs as and manages. It must already exist on the machine. */
   account: z.string().min(1),
   /**
@@ -56,6 +57,8 @@ export const declarationSchema = z.strictObject({
   host_keys: z.array(z.string().min(1)).min(1),
   /** The origin at which the Agent and the Node's CLI reach the Hub, such as `http://hub.example.com:7420`. */
   hub_url: hubUrlSchema,
+  /** Additional checks for the inspection before adoption. */
+  needs_facts: needsFactsSchema.optional(),
   /** The Node identity the machine becomes, such as `node-a`. */
   node: nodeIdentitySchema,
   /**
@@ -69,15 +72,70 @@ export const declarationSchema = z.strictObject({
   system: z.enum(systems),
 });
 
-export type DeclarationJson = z.input<typeof declarationSchema>;
+const sshFields = declarationFields.pick({
+  address: true,
+  bootstrap: true,
+  host_keys: true,
+  needs_facts: true,
+  port: true,
+});
 
-/** A machine to adopt, as the declaration states it, with defaults filled in. */
-export type Declaration = {
-  readonly node: NodeIdentity;
+// Checks travel as arguments. Refuse a declaration that repeats the secret in one of them.
+function publicChecks(json: z.output<typeof sshFields>): boolean {
+  return !json.needs_facts?.some((fact) => fact.includes(json.bootstrap.password));
+}
+
+const checkIssue = {
+  message: 'an inspection check contains the bootstrap password',
+  path: ['needs_facts'],
+};
+export const declarationSchema = declarationFields.refine(publicChecks, checkIssue);
+export type DeclarationJson = z.input<typeof declarationSchema>;
+const inspectionSchema = sshFields.refine(publicChecks, checkIssue);
+
+export type InspectionDeclaration = {
   readonly address: string;
   readonly port: number;
   readonly hostKeys: readonly string[];
   readonly bootstrap: { readonly account: string; readonly password: string };
+  readonly needsFacts?: readonly string[];
+};
+
+function inspectionOf(json: z.output<typeof inspectionSchema>): InspectionDeclaration {
+  return {
+    address: json.address,
+    bootstrap: json.bootstrap,
+    hostKeys: json.host_keys,
+    ...(json.needs_facts === undefined ? {} : { needsFacts: json.needs_facts }),
+    port: json.port,
+  };
+}
+
+/** Inspect with just the SSH settings, or use an adoption declaration unchanged. */
+export function readInspectionDeclaration(value: unknown): DeclarationRead<InspectionDeclaration> {
+  const full = typeof value === 'object' && value !== null && 'node' in value;
+  const parsed = (full ? declarationSchema : inspectionSchema).safeParse(value);
+  return parsed.success
+    ? { declaration: inspectionOf(parsed.data), ok: true }
+    : { issues: declarationIssues(parsed.error), ok: false };
+}
+
+// An unknown key can itself be a secret. Only show the enclosing, known field.
+function declarationIssues(error: z.ZodError): string[] {
+  return error.issues.map((issue) => {
+    const path = issue.path.map(String).join('.') || '(the declaration)';
+    const reason = issue.code === 'unrecognized_keys' ? 'contains an unknown field' : issue.message;
+    return `${path}: ${reason}`;
+  });
+}
+
+export type DeclarationRead<T> =
+  | { ok: true; declaration: T }
+  | { ok: false; issues: readonly string[] };
+
+/** A machine to adopt, as the declaration states it, with defaults filled in. */
+export type Declaration = InspectionDeclaration & {
+  readonly node: NodeIdentity;
   readonly account: string;
   /** The Hub's origin, as `hubOriginOf` writes it. */
   readonly hubOrigin: string;
@@ -92,17 +150,10 @@ export type Declaration = {
 };
 
 /** Reads a declaration from its JSON value, or returns the schema's issues. */
-export function readDeclaration(
-  value: unknown,
-): { ok: true; declaration: Declaration } | { ok: false; issues: readonly string[] } {
+export function readDeclaration(value: unknown): DeclarationRead<Declaration> {
   const parsed = declarationSchema.safeParse(value);
   if (!parsed.success) {
-    return {
-      issues: parsed.error.issues.map(
-        (issue) => `${issue.path.map(String).join('.') || '(the declaration)'}: ${issue.message}`,
-      ),
-      ok: false,
-    };
+    return { issues: declarationIssues(parsed.error), ok: false };
   }
   const json = parsed.data;
   const hubOrigin = hubOriginOf(json.hub_url);
@@ -130,14 +181,11 @@ export function readDeclaration(
   }
   return {
     declaration: {
+      ...inspectionOf(json),
       account: json.account,
-      address: json.address,
       agentPort: json.agent_port,
-      bootstrap: json.bootstrap,
-      hostKeys: json.host_keys,
       hubOrigin,
       node: json.node,
-      port: json.port,
       serverPattern,
       system: json.system,
     },

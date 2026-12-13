@@ -4,7 +4,7 @@ title: "ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has th
 description: "Making a machine a Node is placing an Agent in the account its declaration names and pairing it. A server pattern, which a declaration opts into, adds the Hub's own account and access, verifies it, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has declared, limited sudo rules, and an operator authorizes anything beyond them."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-12
+modified: 2026-12-13
 ---
 # ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works
 
@@ -76,3 +76,4 @@ The privilege an operation needs is discovered or declared ([ADR-0032](0032-oper
   - **Availability.** The Agent is available while the account's user environment is, and catches up when it returns ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). On Linux it is the account's systemd user unit, and the account turns its own lingering on where logind lets it, as Debian's does, without sudo; where lingering stays off, the Agent stops when the account's last session ends and starts at its next login, and the service operation says so. On macOS it is a launchd agent in the account's login session. The server pattern stays the way to unattended availability.
   - **Deferred activation.** When the account has no desktop session on macOS, launchd cannot load the agent: the account's `gui/<uid>` domain does not exist. The Agent's `service install` then leaves the agent's file for launchd to load at the account's next login, and adoption completes with the Agent placed and paired but not running. `node adopt` reports the Agent paired and awaiting its first report, and exits 0 without waiting; the machine is not a Node until that report, which comes without a second adoption. An unreachable machine, a refused login, or a failed installation or pairing is a failure, never deferred activation.
   - **Reinstall.** The reinstall of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)'s step 2 logs in as the account adoption recorded, and uses the executor copy and the service of that arrangement.
+- 2026-12-13: Adoption inspects as the login account before the first remote change and includes the result or diagnostic failure in its answer. A diagnostic failure alone leaves adoption free to continue. Connection and adoption checks still apply. See [ADR-0049](0049-machine-inspection-and-node-inventory.md).

@@ -505,3 +505,57 @@ test('a large body without a length is refused 413 as it streams', async () => {
   expect(response.status).toBe(413);
   expect(await response.json()).toEqual({ code: 'too_large' });
 });
+
+test('only an Agent can publish inventory, with its own credential and a bounded, validated body', async () => {
+  const app = hubApp({
+    readiness: ready,
+    recordInventory: (agent, publication) => {
+      expect(agent).toBe(credentialHash(agentCredential));
+      expect(publication.sequence).toBe(1);
+      expect(publication.inventory?.software.at(-1)).toEqual({
+        kind: 'executable',
+        path: '/bin/last',
+      });
+      return { outcome: 'recorded' };
+    },
+    version: '0.5.2',
+  });
+  const inventory = {
+    account: 'user',
+    architecture: 'arm64',
+    collectedAt: '2026-12-13T12:00:00.000Z',
+    cores: 4,
+    cpu: 'arm64',
+    disks: [],
+    facts: {},
+    groups: [],
+    issues: [],
+    locations: [],
+    memoryBytes: 4096,
+    platform: 'Linux',
+    release: '6',
+    software: [
+      ...Array.from({ length: 6000 }, (_, index) => ({
+        kind: 'executable',
+        path: `/bin/${'x'.repeat(180)}${String(index)}`,
+      })),
+      { kind: 'executable', path: '/bin/last' },
+    ],
+  };
+  const post = (body: string, cli = false) =>
+    app.request('/api/v1/inventory', {
+      body,
+      headers: {
+        Authorization: authorizationHeader(cli ? cliCredential : agentCredential),
+        [versionHeader]: cli ? 'cli/0.5.2' : 'agent/0.5.2',
+      },
+      method: 'POST',
+    });
+  const valid = JSON.stringify({ inventory, sequence: 1 });
+  expect(Buffer.byteLength(valid)).toBeGreaterThan(1024 * 1024);
+  expect((await post(valid, true)).status).toBe(404);
+  expect((await post(valid)).status).toBe(204);
+  expect((await post(JSON.stringify({ inventory, node: 'node-b', sequence: 1 }))).status).toBe(400);
+  expect((await post(JSON.stringify({ inventory, sequence: 0 }))).status).toBe(400);
+  expect((await post(' '.repeat(16 * 1024 * 1024 + 1))).status).toBe(413);
+});

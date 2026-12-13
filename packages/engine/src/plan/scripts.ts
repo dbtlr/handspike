@@ -17,7 +17,8 @@ export const scriptsPlanner: Planner = {
     const { steps: current, markers } =
       data === undefined ? { steps: [], markers: [] } : scriptData.parse(data);
     const seen = new Map(current.map((row) => [row.thing, row]));
-    const steps = [...scripts.values()];
+    // Keep the digest and the operation on the same version 1 shape.
+    const steps = [...scripts.values()].map(({ needsFacts: _facts, ...step }) => step);
     const needed = new Set<string>();
     // A changed producer can change its consumers. Visit those downstream first,
     // then include all the checks they need to obtain live inputs in this run.

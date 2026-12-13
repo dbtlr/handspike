@@ -198,7 +198,7 @@ test('a second process is refused the lock on a lock file a previous run left', 
   expect(await lockFromAnotherProcess(paths.folder)).toBe('locked');
 });
 
-test('leftover temporary files of the credential store, the update record, the capture scope, and the check-in interval are removed', () => {
+test('a restart removes leftover temporary files beside durable state', () => {
   const paths = prepareStateFolder(join(scratch, 'state'), uid, platform, warn);
   for (const name of [
     'credentials.json',
@@ -206,6 +206,7 @@ test('leftover temporary files of the credential store, the update record, the c
     'update.json.tmp-89ef',
     'capture-scope.json.tmp-4d2c',
     'check-in-interval.json.tmp-77aa',
+    'inventory-sequence.json.tmp-12ab',
     'other.tmp-1',
   ]) {
     writeFileSync(join(paths.folder, name), '{}');
@@ -217,5 +218,6 @@ test('leftover temporary files of the credential store, the update record, the c
   expect(existsSync(join(paths.folder, 'update.json.tmp-89ef'))).toBe(false);
   expect(existsSync(join(paths.folder, 'capture-scope.json.tmp-4d2c'))).toBe(false);
   expect(existsSync(join(paths.folder, 'check-in-interval.json.tmp-77aa'))).toBe(false);
+  expect(existsSync(join(paths.folder, 'inventory-sequence.json.tmp-12ab'))).toBe(false);
   expect(paths.checkInInterval).toBe(join(paths.folder, 'check-in-interval.json'));
 });

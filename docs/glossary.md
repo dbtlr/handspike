@@ -56,7 +56,7 @@ The exchange that gives an Agent, the Hub, and the Node's CLI their credentials 
 _Avoid_: Enrollment, registration
 
 **Adoption**:
-The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, placing the Agent in the account the declaration names, and pairing it, with the Hub's own access first when the declaration opts into the server pattern. It ends when the Agent has reported under the pairing the Hub holds.
+The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, inspection as the login account, placing the Agent in the account the declaration names, and pairing it, with the Hub's own access first when the declaration opts into the server pattern. It ends when the Agent has reported under the pairing the Hub holds.
 _Avoid_: Enrollment, onboarding, provisioning, bootstrap
 
 **Credential**:
@@ -105,7 +105,16 @@ _Avoid_: Deploy, publish
 
 **Observed state**:
 What an Agent found on its Node, declared or not.
-_Avoid_: Facts, snapshot, inventory
+_Avoid_: Snapshot, or using inventory or facts for all observed state
+
+**Inspection**:
+A read-only check of a machine as one account, over SSH before adoption or by the paired Agent afterward.
+
+**Inventory**:
+The dated result of inspection, including the software the account can see. The Hub keeps the latest inventory separately from Node state.
+
+**Fact**:
+A named answer from inspection that a recipe can require. An unknown answer gives no evidence of absence.
 
 **Managed item**:
 Something on a Node that the Fleet configuration declares.
@@ -118,7 +127,7 @@ _Avoid_: Foreign, unknown
 A difference between a Node's observed state and its desired state. A thing has drifted when the Node moved away from the state an operation reached. A newer release of something a Node follows at its latest is not drift.
 
 **Capture scope**:
-What the Fleet configuration has an Agent look at when it captures its Node: the paths of the files and keys it owns, and what each of the Node's lanes reads. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
+What the Fleet configuration has an Agent look at when it captures its Node: the paths of the files and keys it owns, the inventory checks its scripts name, and what each of the Node's lanes reads. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
 
 **Capture source**:
 The stable identity of one capture outcome and of the observed entries in a state-shift log that hold it, such as the files the Fleet configuration declares. A primitive or a lane supplies one or more, and the Agent logs a source's whole result only when it changes.

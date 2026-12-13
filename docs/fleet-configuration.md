@@ -166,6 +166,11 @@ a check on a matching value grants no ownership.
 
 ## Run script steps
 
+A script may list the [inventory checks](machine-inspection.md#select-checks)
+it needs under `needsFacts`. A missing or inconclusive answer holds the step
+and its consumers. A known negative result lets the step run its own check
+and install what is missing.
+
 Use `scripts.yaml` for named Bash steps. A narrower scope replaces a step as a
 unit by name. This example keeps a version in one file and gives
 its location to a second step on the same Node.

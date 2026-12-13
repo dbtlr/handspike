@@ -229,3 +229,62 @@ test('a Node warned once and then given a scope is warned afresh when the same r
   await source(nodeId);
   expect(warnings).toHaveLength(2);
 });
+
+test('the capture scope names the checks selected by effective scripts once in stable order', async () => {
+  const dir = checkout({
+    ...nodeA,
+    'layers/base/scripts.yaml': `
+setup:
+  needsFacts: [homebrew]
+  check: "true"
+  apply: "true"
+other:
+  needsFacts: [git, 'program:clang++']
+  check: "true"
+  apply: "true"
+`,
+    'layers/host-node-a/scripts.yaml': `
+setup:
+  needsFacts: ['writable:~/Build Tools', git]
+  check: "true"
+  apply: "true"
+`,
+  });
+  expect((await nodeFleetAnswer('node-a', dir)).captureScope).toEqual({
+    ...defaultScope,
+    needsFacts: ['git', 'program:clang++', 'writable:~/Build Tools'],
+  });
+});
+
+test.each([
+  ['count', 65, 1],
+  ['bytes', 10, 840],
+] as const)(
+  'exceeding the combined check %s limit preserves file and key capture and warns once',
+  async (_kind, count, length) => {
+    const step = (prefix: string) => ({
+      apply: 'true',
+      check: 'true',
+      needsFacts: Array.from(
+        { length: count },
+        (_, i) => `writable:/${prefix}${i}/${'a'.repeat(length)}`,
+      ),
+    });
+    const dir = checkout({
+      ...nodeA,
+      'layers/base/files/.extra': 'content',
+      'layers/base/keys.yaml':
+        'theme: {path: ~/.prefs.json, format: json, key: [theme], hold: enforce, value: dark}',
+      'layers/base/scripts.yaml': JSON.stringify({ first: step('a'), second: step('b') }),
+    });
+    const warnings: string[] = [];
+    const answer = fleetAnswerSource({ checkout: dir, warn: (message) => warnings.push(message) });
+    const node = nodeIdentitySchema.parse('node-a');
+    const scope = (await answer(node)).captureScope;
+    expect(scope).toMatchObject({ files: ['~/.extra'], keys: [{ path: '~/.prefs.json' }] });
+    expect(scope).not.toHaveProperty('needsFacts');
+    expect((await answer(node)).captureScope).toEqual(scope);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('inventory checks');
+  },
+);

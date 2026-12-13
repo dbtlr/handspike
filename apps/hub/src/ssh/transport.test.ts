@@ -29,7 +29,7 @@ import { accountLayout } from './programs.js';
 import type { InstallLayout } from './programs.js';
 import { writeStandIns } from './stand-ins.js';
 import type { StandIns } from './stand-ins.js';
-import { openSshTransport } from './transport.js';
+import { inspectOverSsh, openSshTransport } from './transport.js';
 import type { SshHost, SshTransport } from './transport.js';
 
 const offered = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfferedKeyOfTheStandInMachine0000000000';
@@ -644,4 +644,78 @@ test('close ends every session, ends the master, and removes the folder', async 
   expect(await lines).toEqual(['ended']);
   expect(existsSync(join(scratch, 'connection'))).toBe(false);
   await expect(transport.startSession('login')).rejects.toThrow(/closed/u);
+});
+
+test('cancelling a stalled inspection stops waiting for the session and closes the master', async () => {
+  setUp();
+  const { bin } = writeStandIns(
+    join(scratch, 'stand-ins'),
+    {
+      offeredKeys: [offered],
+      password,
+      reply: { code: 0, delayMs: 2500, stdout: '' },
+    },
+    process.execPath,
+  );
+  const controller = new AbortController();
+  const folder = join(scratch, 'connection');
+  const result = inspectOverSsh(
+    host(bin),
+    machine(),
+    passwordLogin,
+    {
+      folder,
+      knownHostsFile: join(scratch, 'known_hosts'),
+      signal: controller.signal,
+    },
+    [],
+  );
+  while (!existsSync(join(folder, 'waiting'))) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- wait for the inspection to start.
+    await Bun.sleep(10);
+  }
+  const started = Date.now();
+  controller.abort();
+  await expect(result).rejects.toThrow(/cancelled/u);
+  expect(Date.now() - started).toBeLessThan(1500);
+  expect(existsSync(folder)).toBe(false);
+});
+
+test('an unreadable inspection is reported and the bootstrap connection can still read its target', async () => {
+  setUp();
+  // Valid target probe, invalid inspection. Both calls get the same scripted answer.
+  const { bin } = writeStandIns(
+    join(scratch, 'stand-ins'),
+    {
+      offeredKeys: [offered],
+      password,
+      reply: { code: 0, stdout: 'Linux\nx86_64\nother\navx2\n' },
+    },
+    process.execPath,
+  );
+  const results: unknown[] = [];
+  const transport = await openSshTransport(
+    host(bin),
+    machine(),
+    passwordLogin,
+    {
+      build: () => build,
+      folder: join(scratch, 'connection'),
+      inspection: {
+        needsFacts: [],
+        report: (result) => {
+          results.push(result);
+        },
+      },
+      knownHostsFile: join(scratch, 'known_hosts'),
+      version: '1.2.3',
+    },
+    layout,
+  );
+  try {
+    expect(results).toEqual([{ error: 'Inspection returned unreadable or incomplete data.' }]);
+    expect(transport.target).toBe('linux-x64');
+  } finally {
+    await transport.close();
+  }
 });

@@ -2,6 +2,8 @@ import { Command } from '@loomcli/core';
 
 import { nodeAdoptCommand } from './node-adopt.js';
 import { nodeApplyCommand } from './node-apply.js';
+import { nodeInspectCommand } from './node-inspect.js';
+import { nodeInventoryCommand } from './node-inventory.js';
 import { nodeListCommand } from './node-list.js';
 import { nodePairCommand } from './node-pair.js';
 import { nodePlanCommand } from './node-plan.js';
@@ -17,6 +19,8 @@ export const nodeCommand = new Command('node', {
 })
   .command(nodeAdoptCommand)
   .command(nodeApplyCommand)
+  .command(nodeInspectCommand)
+  .command(nodeInventoryCommand)
   .command(nodeListCommand)
   .command(nodePairCommand)
   .command(nodePlanCommand)

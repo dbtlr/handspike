@@ -53,37 +53,17 @@ test('the database, its log files, its folder, and its backups are readable by t
     expect(mode(file)).toBe(0o600);
   }
 
-  database.run('PRAGMA user_version = 0');
-  for (const table of [
-    'node_update',
-    'update_attempt',
-    'node_target',
-    'node_retired_thing',
-    'node_drift_thing',
-    'node_drift',
-    'hub_run_operation',
-    'hub_run',
-    'node_behind',
-    'ssh_route',
-    'answered_place',
-    'run_operation',
-    'run',
-    'node_state',
-    'gap',
-    'node_report',
-    'node_log',
-    'state_shift',
-  ]) {
-    database.run(`DROP TABLE ${table}`);
+  // Start with an unversioned database so the first migration has data to back up.
+  const previous = join(folder, 'previous.db');
+  const original = new Database(previous, { create: true });
+  try {
+    original.run('CREATE TABLE kept (value TEXT)');
+    original.run("INSERT INTO kept VALUES ('a')");
+  } finally {
+    original.close();
   }
-  database.run('DROP TABLE credential');
-  database.run('DROP TABLE hub_credential');
-  database.run('DROP TABLE node');
-  database.run('CREATE TABLE kept (value TEXT)');
-  database.run("INSERT INTO kept VALUES ('a')");
-  database.close();
-  opened(path);
-  expect(mode(`${path}.pre-1`)).toBe(0o600);
+  opened(previous);
+  expect(mode(`${previous}.pre-1`)).toBe(0o600);
 });
 
 test('a database file another account could read becomes readable by its owner alone', () => {

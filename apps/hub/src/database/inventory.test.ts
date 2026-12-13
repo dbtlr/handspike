@@ -1,0 +1,102 @@
+import { Database } from 'bun:sqlite';
+
+import { credentialHash } from '@handspike/api/credential.js';
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import type { Inventory } from '@handspike/engine/inventory/schema.js';
+import { migrate } from '@handspike/service/migrations.js';
+import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+
+import { nodeCredentials } from './credentials.js';
+import { inventoryRecorder, readInventory } from './inventory.js';
+import { migrations } from './migrations.js';
+
+const node = nodeIdentitySchema.parse('node-a');
+const first = '2026-12-13T12:00:00.000Z';
+const earlier = '2026-12-12T10:00:00.000Z';
+const inventory: Inventory = {
+  account: 'user',
+  architecture: 'arm64',
+  collectedAt: first,
+  cores: 4,
+  cpu: 'arm64',
+  disks: [],
+  facts: { git: { status: 'no' } },
+  groups: [],
+  issues: [],
+  locations: [],
+  memoryBytes: 4096,
+  platform: 'Linux',
+  release: '6',
+  software: [],
+};
+let database: Database;
+beforeEach(() => {
+  database = new Database(':memory:', { strict: true });
+  database.run('PRAGMA foreign_keys = ON');
+  migrate(database, migrations);
+});
+afterEach(() => {
+  database.close();
+});
+
+test('a later inspection wins even when both clocks move backwards, retaining the last dated answer to an inconclusive check', () => {
+  const agent = credentialHash(nodeCredentials(database).pair(node, first).agentCredential);
+  let now = first;
+  const record = inventoryRecorder(database, () => now);
+  record(agent, { inventory, sequence: 1 });
+  now = earlier;
+  const unknown: Inventory = {
+    ...inventory,
+    collectedAt: earlier,
+    facts: { git: { reason: 'Timed out.', status: 'unknown' } },
+  };
+  record(agent, { inventory: unknown, sequence: 3 });
+  record(agent, { inventory: unknown, sequence: 4 });
+  expect(record(agent, { inventory, sequence: 2 })).toEqual({ outcome: 'stale', sequence: 4 });
+  expect(readInventory(database, node)).toEqual({
+    inventory: unknown,
+    lastKnown: { git: { collectedAt: first, status: 'no' } },
+    receivedAt: earlier,
+    sequence: 4,
+  });
+});
+
+test('pairing again clears the old inventory and refuses a late upload even in the same millisecond', () => {
+  const credentials = nodeCredentials(database);
+  const record = inventoryRecorder(database, () => first);
+  const old = credentialHash(credentials.pair(node, first).agentCredential);
+  record(old, { inventory, sequence: 15 });
+  const current = credentialHash(credentials.pair(node, first).agentCredential);
+  expect(readInventory(database, node)).toBeUndefined();
+  expect(record(old, { inventory, sequence: 16 })).toEqual({ outcome: 'unpaired' });
+  expect(record(current, { inventory, sequence: 1 })).toEqual({ outcome: 'recorded' });
+  credentials.revoke(node, first);
+  expect(readInventory(database, node)).toBeUndefined();
+  expect(record(current, { inventory, sequence: 2 })).toEqual({ outcome: 'unpaired' });
+});
+
+test('a failed inspection advances the sequence but leaves the last inventory dated and marked until recovery', () => {
+  const agent = credentialHash(nodeCredentials(database).pair(node, first).agentCredential);
+  let now = earlier;
+  const record = inventoryRecorder(database, () => now);
+  record(agent, { inventory: null, sequence: 2 });
+  expect(readInventory(database, node)).toBeUndefined();
+  expect(record(agent, { inventory, sequence: 1 })).toEqual({ outcome: 'stale', sequence: 2 });
+  record(agent, { inventory, sequence: 3 });
+  now = first;
+  record(agent, { inventory: null, sequence: 4 });
+  expect(readInventory(database, node)).toEqual({
+    failedAt: first,
+    inventory,
+    lastKnown: {},
+    receivedAt: earlier,
+    sequence: 4,
+  });
+  record(agent, { inventory, sequence: 5 });
+  expect(readInventory(database, node)).toEqual({
+    inventory,
+    lastKnown: {},
+    receivedAt: first,
+    sequence: 5,
+  });
+});

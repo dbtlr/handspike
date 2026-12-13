@@ -1,0 +1,3 @@
+- Inspect a machine over SSH with `handspike-hub node inspect --declaration machine.json` before installing an Agent. Read the same inspection in the result of `node adopt`.
+- Read the latest dated inventory with `handspike-hub node inventory <node>` or add `--refresh` to ask the Agent for a new one.
+- List checks under `needsFacts` in a script step to hold that step and its dependents while the answer is unknown. Unrelated changes can still proceed.

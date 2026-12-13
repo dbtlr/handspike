@@ -56,6 +56,9 @@ export function describeHoldReason(reason: HoldReason): string {
       return `the Agent does not hold formula ${reason.formula} at version ${String(reason.version)}`;
     }
     case 'requires-held': {
+      if (reason.fact !== undefined) {
+        return `the inventory has no reliable answer for ${reason.fact}`;
+      }
       return `it requires ${reason.operation}, which is held`;
     }
     default: {

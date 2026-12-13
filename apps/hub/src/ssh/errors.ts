@@ -92,3 +92,14 @@ export class ElevationRefusedError extends FatalError {
     this.name = 'ElevationRefusedError';
   }
 }
+
+/** A diagnostic failure after login. It cannot, by itself, stop adoption. */
+export class InspectionFailedError extends FatalError {
+  static override readonly code = 'inspection-failed';
+  static override readonly exitCode = EX_UNAVAILABLE;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'InspectionFailedError';
+  }
+}

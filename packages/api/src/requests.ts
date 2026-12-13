@@ -78,7 +78,12 @@ export const holdReasonSchema = z.discriminatedUnion('kind', [
     kind: z.literal('formula-not-held'),
     version: z.number().int(),
   }),
-  z.object({ kind: z.literal('requires-held'), operation: z.string() }),
+  // An inventory prerequisite has a readable name for older CLIs that ignore fact.
+  z.object({
+    fact: z.string().optional(),
+    kind: z.literal('requires-held'),
+    operation: z.string(),
+  }),
 ]);
 
 export type HoldReason = WireOf<typeof holdReasonSchema>;

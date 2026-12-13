@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { needsFactsSchema } from '../inventory/schema.js';
 import { isMap, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
 import { substituteText } from './variables.js';
@@ -57,7 +58,7 @@ export const scriptDefaults = {
   inputs: {},
   outputs: [],
 } as const;
-const declaration = z.strictObject({
+const fields = z.strictObject({
   state: z.enum(['present', 'absent']),
   check: body,
   apply: body.optional(),
@@ -68,7 +69,10 @@ const declaration = z.strictObject({
   outputs: z.array(identifier),
 });
 
-export const recordedScript = declaration
+// Inventory requirements belong to the recipe. Version 1 Agents know only the script fields.
+const declaration = fields.extend({ needsFacts: needsFactsSchema.optional() });
+
+export const recordedScript = fields
   .pick({ check: true, checkTimeoutSeconds: true, inputs: true, outputs: true })
   .extend({
     name: body,
@@ -76,7 +80,7 @@ export const recordedScript = declaration
   });
 export type RecordedScript = z.output<typeof recordedScript>;
 
-export const scriptInputs = declaration.extend({ name: body }).superRefine((step, ctx) => {
+export const scriptInputs = fields.extend({ name: body }).superRefine((step, ctx) => {
   const change = step.state === 'absent' ? 'down' : 'apply';
   if (!step[change]) {
     ctx.addIssue({ code: 'custom', message: `state ${step.state} requires ${change}` });
@@ -90,7 +94,8 @@ export const scriptInputs = declaration.extend({ name: body }).superRefine((step
     }
   }
 });
-export type Script = z.output<typeof scriptInputs>;
+const recipeStep = scriptInputs.safeExtend({ needsFacts: declaration.shape.needsFacts });
+export type Script = z.output<typeof recipeStep>;
 // Withdrawal only forgets a check. It carries no executable body.
 export const scriptOperation = z.union([
   scriptInputs,
@@ -130,7 +135,7 @@ export function composeScripts(parts: ScriptParts, variables: Variables, origins
           : value,
       ]),
     );
-    const parsed = scriptInputs.safeParse({ ...step, name, inputs });
+    const parsed = recipeStep.safeParse({ ...step, name, inputs });
     if (!parsed.success) {
       throw new InvalidFleetFileError(`scripts.yaml: ${name}`, [parsed.error.message]);
     }
