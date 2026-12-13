@@ -7,6 +7,8 @@ import { grantList } from '../fleet/schema.js';
 import type { Host, GrantName } from '../fleet/schema.js';
 import { addFiles, composeFiles, fileDeclarations } from './files.js';
 import type { FileParts, FileEntry, Content, Declaration, LayerFile } from './files.js';
+import { addKeys, composeKeys } from './keys.js';
+import type { KeyParts } from './keys.js';
 import { readDocument } from './read.js';
 import { composeScripts, scriptDeclarations } from './scripts.js';
 import type { Script, ScriptParts } from './scripts.js';
@@ -62,6 +64,7 @@ export type Composed = {
   repo: string;
   host: Host;
   variables: Variables;
+  keys?: ReturnType<typeof composeKeys>;
   grants: GrantName[];
   origins: Origin[];
   scripts: Map<string, Script>;
@@ -87,7 +90,7 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
 function unreadPath(path: string): string {
   return path === 'workspaces.yaml'
     ? 'handspike no longer reads a workspace root, so nothing carries out this document: remove it (ADR-0047)'
-    : 'a scope can hold files/, files.yaml, scripts.yaml, variables.yaml and grants.yaml (ADR-0047)';
+    : 'a scope can hold files/, files.yaml, keys.yaml, scripts.yaml, variables.yaml and grants.yaml (ADR-0047)';
 }
 
 async function walk(repo: string, dir: string): Promise<string[]> {
@@ -111,6 +114,7 @@ async function walk(repo: string, dir: string): Promise<string[]> {
 export async function compose(repo: string, host: Host): Promise<Composed> {
   const origins: Origin[] = [];
   const variableMaps: Scoped<unknown>[] = [];
+  const keyParts: KeyParts = new Map();
   const parts: FileParts = new Map();
   const scriptParts: ScriptParts = new Map();
   const layers = [];
@@ -141,6 +145,8 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
           choices.push({ scope: name, value: step.value });
           scriptParts.set(step.name, choices);
         }
+      } else if (path === 'keys.yaml') {
+        await readDocument(repo, source, (raw) => addKeys(keyParts, name, raw ?? {}));
       } else if (path === 'files.yaml') {
         entries = await readDocument(repo, source, (raw) => fileDeclarations(raw ?? {}));
       } else if (path.startsWith('files/')) {
@@ -166,6 +172,15 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const grants = await composeGrants(repo, host, origins);
   const variables = composeVariables(variableMaps, origins);
   const composed = await composeFiles(repo, parts, variables, origins);
-  const scripts = composeScripts(scriptParts, variables, origins);
-  return { repo, host, grants, layers, scripts, ...composed, origins, variables };
+  return {
+    repo,
+    host,
+    grants,
+    layers,
+    scripts: composeScripts(scriptParts, variables, origins),
+    ...composed,
+    origins,
+    variables,
+    keys: composeKeys(keyParts, variables, origins, parts, composed.entries),
+  };
 }

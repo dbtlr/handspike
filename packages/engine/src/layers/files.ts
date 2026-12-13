@@ -6,7 +6,7 @@ import { InvalidFleetFileError } from '../fleet/repo.js';
 import { requestedFileMode } from '../formulas/files.js';
 import { composeValue, isMap, isTag, scopeGroups, scopedField, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
-import { substituteScalar, substituteValue } from './variables.js';
+import { substituteScalar } from './variables.js';
 import type { Variables } from './variables.js';
 
 export type LayerFile = { layer: string; path: string; source: string };
@@ -131,7 +131,7 @@ function resolveField<T>(
 ) {
   const text = selectValue(choices, [path, name], origins);
   const source = `layers/${choices.at(-1)?.scope}/files.yaml`;
-  const value = substituteValue(text, variables, `${source} ${path} ${name}`);
+  const value = substituteScalar(text, variables, `${source} ${path} ${name}`);
   try {
     return check(path, value);
   } catch (error) {

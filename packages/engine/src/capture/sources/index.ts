@@ -1,8 +1,9 @@
 import type { CaptureSource } from '../types.js';
 import { files } from './files.js';
+import { keys } from './keys.js';
 
 /** Sources read on each capture, in order. The Agent observes scripts when it checks them. */
-export const captureSources: readonly CaptureSource[] = [files];
+export const captureSources: readonly CaptureSource[] = [files, keys];
 
 export const captureSourceIds = captureSources.map((p) => p.id) as [string, ...string[]];
 

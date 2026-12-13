@@ -208,7 +208,11 @@ async function planFor(
   if (reported.platform !== platformOf[declared]) {
     return refused({ declared, kind: 'platform-mismatch', reported: reported.platform });
   }
-  const observed = observationsFromState(stored.state);
+  const captureSourceIds = currentCaptureSourceIds(stored.state);
+  const observed = observationsFromState(
+    stored.state,
+    captureSourceIds.filter((id) => id !== 'keys' || composed.keys?.size),
+  );
   if (observed.kind === 'incomplete') {
     return refused({ kind: 'state-incomplete', missing: observed.missing });
   }
@@ -217,7 +221,6 @@ async function planFor(
   }
   // A failed capture of a capture source the Hub no longer has, stored before it was removed, is never
   // captured again, so it does not hold the plan back.
-  const captureSourceIds = currentCaptureSourceIds(stored.state);
   const failed = [...observed.observations.values()]
     .filter((outcome) => outcome.status === 'failed' && captureSourceIds.includes(outcome.provider))
     .map((outcome) => outcome.provider);

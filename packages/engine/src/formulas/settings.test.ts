@@ -60,7 +60,7 @@ const seed = (dir: string, text: string, file = '.claude/settings.json') => {
 test('settings.key names its subject by the file and the key, and runs as the user', () => {
   const op = set(['env', 'MODE'], 'fast');
   expect(op.id).toBe('settings.key:["~/.claude/settings.json",["env","MODE"]]');
-  expect([settingsKey.privilege, settingsKey.version]).toEqual(['user', 2]);
+  expect([settingsKey.privilege, settingsKey.version]).toEqual(['user', 3]);
   expect(describeOperation(builtInFormulas, op)).toBe('set env.MODE in ~/.claude/settings.json');
 });
 
@@ -75,7 +75,7 @@ test('several keys of one file are set together, creating tables and keeping eve
     a: { b: { c: [1, 2] } },
   });
   expect(readFileSync(settingsFile(dir), 'utf8')).toBe(
-    `${JSON.stringify(JSON.parse(readFileSync(settingsFile(dir), 'utf8')), null, 2)}\n`,
+    `{"keep":{"me":1},"env":{"OLD":"x","MODE":"fast"},"a":{"b":{"c":[1,2]}}}\n`,
   );
   expect(readFileSync(join(dir, 'backups/home/.claude/settings.json'), 'utf8')).toBe(
     '{"keep":{"me":1},"env":{"OLD":"x"}}\n',
@@ -92,7 +92,7 @@ test('a key that already holds its value completes with nothing written or backe
   expect(existsSync(join(dir, 'backups'))).toBe(false);
 });
 
-test('a missing file is created, with no backup, and a TOML file is re-serialized with the key set', async () => {
+test('a missing file is created, with no backup, and a TOML file keeps its original assignments', async () => {
   const dir = home();
   const [created] = await run(dir, [set(['theme'], 'dark')]);
   expect(created?.status).toBe('completed');
@@ -183,13 +183,13 @@ test('a key that could reach an object prototype is rejected', async () => {
   expect(existsSync(settingsFile(dir))).toBe(false);
 });
 
-test('a file that is not the declared format, not an object, or not a file is a shape it does not know', async () => {
+test('refuses a malformed document, non-object or non-file with a settings diagnostic', async () => {
   const dir = home();
   seed(dir, '{ "a": ');
   const [broken] = await run(dir, [set(['a'], 1)]);
   expect([broken?.status, broken?.detail]).toEqual([
     'failed',
-    expect.stringContaining('does not know this shape'),
+    expect.stringContaining('cannot change this setting'),
   ]);
   expect(readFileSync(settingsFile(dir), 'utf8')).toBe('{ "a": ');
 
@@ -205,19 +205,19 @@ test('a file that is not the declared format, not an object, or not a file is a 
   expect(readFileSync(join(linked, 'real.json'), 'utf8')).toBe('{}');
 });
 
-test('a scalar where a table must go is a shape it does not know, and the file is untouched', async () => {
+test('a scalar blocking the requested key is reported and left untouched', async () => {
   const dir = home();
   const text = '{"env":"none"}';
   seed(dir, text);
   const [result] = await run(dir, [set(['env', 'MODE'], 'fast')]);
   expect([result?.status, result?.detail]).toEqual([
     'failed',
-    expect.stringMatching(/does not know this shape.*"at":\["env"\]/),
+    expect.stringMatching(/cannot change this setting.*"at":\["env"\]/),
   ]);
   expect(readFileSync(settingsFile(dir), 'utf8')).toBe(text);
 });
 
-test('a TOML date where a table must go is a shape it does not know, and the file is untouched', async () => {
+test('a TOML date blocking the requested key is reported and left untouched', async () => {
   const dir = home();
   const text = 'when = 2026-01-01T00:00:00Z\n';
   seed(dir, text, '.codex/config.toml');
@@ -226,7 +226,7 @@ test('a TOML date where a table must go is a shape it does not know, and the fil
   ]);
   expect([result?.status, result?.detail]).toEqual([
     'failed',
-    expect.stringMatching(/does not know this shape.*"at":\["when"\]/),
+    expect.stringMatching(/cannot change this setting.*"at":\["when"\]/),
   ]);
   expect(readFileSync(join(dir, '.codex/config.toml'), 'utf8')).toBe(text);
 });

@@ -52,7 +52,7 @@ const setSecret: RunOperation = {
   attended: false,
   barrier: false,
   formula: 'settings.key',
-  formulaVersion: 2,
+  formulaVersion: 3,
   id: secretThing,
   inputs: { format: 'json', key: secretKey, path: settingsPath, value: secret },
   requires: [],
@@ -151,18 +151,20 @@ test('a secret value set by an operation reaches neither the kept store nor a re
     expect(rows.map(({ thing }) => thing)).toEqual([secretThing]);
     expect(rows[0]?.unchecked).toBeUndefined();
     expect(rows[0]?.recorded).toMatchObject({
-      value: expect.stringMatching(/^<redacted [0-9a-f]{8}>$/u),
+      target: { hash: expect.stringMatching(/^[0-9a-f]{64}$/u), kind: 'enforce' },
     });
     expect((await scheduledCheckIn(agent)).things).toEqual([]);
 
-    // Changed by hand to another secret, it drifts, and the report shows only fingerprints.
+    // A change reports the state without identifying the value another writer supplied.
     const other = 'example-other-secret';
     writeFileSync(settingsFile, JSON.stringify({ env: { API_TOKEN: other } }));
     const drifted = await scheduledCheckIn(agent);
     expect(drifted.things.map(({ outcome, thing }) => ({ outcome, thing }))).toEqual([
       { outcome: 'drifted', thing: secretThing },
     ]);
-    expect(drifted.things[0]?.detail).toMatch(/<redacted [0-9a-f]{8}>/u);
+    expect(drifted.things[0]?.detail).toBe('found {"present":true,"state":"drifted"}');
+    writeFileSync(settingsFile, JSON.stringify({ env: { API_TOKEN: 'another-value' } }));
+    expect((await scheduledCheckIn(agent)).things[0]?.detail).toBe(drifted.things[0]?.detail);
     expect(JSON.stringify((await hub.cli().state()).drift)).not.toContain(other);
 
     // Neither value is in the kept store, read through it or as the bytes of its files, nor in any

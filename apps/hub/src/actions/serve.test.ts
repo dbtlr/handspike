@@ -36,6 +36,11 @@ beforeEach(() => {
   home = makeScratchDirectory('hub-serve');
 });
 
+// The first startup on a busy CI worker can outlast the default polling window.
+async function waitForListening(mock: ReturnType<typeof mockProcess>) {
+  await expect.poll(() => mock.stderr.text, { timeout: 4000 }).toContain('Listening on 127.0.0.1:');
+}
+
 test('the default database is under XDG_STATE_HOME when it is set', () => {
   expect(defaultDatabasePath({ HOME: '/home/user', XDG_STATE_HOME: '/state' })).toBe(
     '/state/handspike-hub/hub.db',
@@ -68,16 +73,20 @@ test('serve puts the database under HOME, listens, and stops when told to', asyn
   });
   const running = hub.run({ process: mock });
   const database = join(home, '.local', 'state', 'handspike-hub', 'hub.db');
-  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
-  expect(existsSync(database)).toBe(true);
+  let code;
+  try {
+    await waitForListening(mock);
+    expect(existsSync(database)).toBe(true);
 
-  const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-  const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
-  expect(health.status).toBe(200);
-  expect((await fetch(`http://127.0.0.1:${port}/api/v1/other`)).status).toBe(426);
-
-  mock.signals.raise('SIGTERM');
-  expect(await running).toBe(143);
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+    const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
+    expect(health.status).toBe(200);
+    expect((await fetch(`http://127.0.0.1:${port}/api/v1/other`)).status).toBe(426);
+  } finally {
+    mock.signals.raise('SIGTERM');
+    code = await running;
+  }
+  expect(code).toBe(143);
 });
 
 test('serve makes its default folder its own alone, even when service install made it first', async () => {
@@ -85,7 +94,7 @@ test('serve makes its default folder its own alone, even when service install ma
   mkdirSync(folder, { mode: 0o755, recursive: true });
   const mock = mockProcess({ argv: ['serve', '--listen', '127.0.0.1:0'], env: { HOME: home } });
   const running = hub.run({ process: mock });
-  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  await waitForListening(mock);
   expect(statSync(folder).mode & 0o777).toBe(0o700);
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
@@ -98,7 +107,7 @@ test('serve takes the database and the address from the environment', async () =
     env: { HANDSPIKE_HUB_DATABASE: database, HANDSPIKE_HUB_LISTEN: '127.0.0.1:0' },
   });
   const running = hub.run({ process: mock });
-  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  await waitForListening(mock);
   expect(existsSync(database)).toBe(true);
   mock.signals.raise('SIGTERM');
   await running;
@@ -112,7 +121,7 @@ async function serveFromHome(argv: string[], env: Record<string, string>): Promi
     env: { HOME: join(home, 'home'), ...env },
   });
   const running = hub.run({ process: mock });
-  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  await waitForListening(mock);
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
   return mock.stderr.text;
@@ -136,7 +145,7 @@ test('serve stops with a half-sent request open, and closes the database', async
     env: {},
   });
   const running = hub.run({ process: mock });
-  await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+  await waitForListening(mock);
   const port = Number(/Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1]);
   const socket = connect(port, '127.0.0.1');
   await once(socket, 'connect');
@@ -166,7 +175,7 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
   const running = hub.run({ process: mock });
   let stopped = false;
   try {
-    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    await waitForListening(mock);
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
 
     const operator = openDatabase(database);
@@ -212,7 +221,7 @@ test('serve answers the CLI’s requests: without --fleet, plan says there is no
   const running = hub.run({ process: mock });
   let stopped = false;
   try {
-    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    await waitForListening(mock);
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
     const operator = openDatabase(database);
     const { cliCredential } = nodeCredentials(operator).pair(
@@ -254,7 +263,7 @@ test('serve records an Agent’s report in its database', async () => {
   const running = hub.run({ process: mock });
   let stopped = false;
   try {
-    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    await waitForListening(mock);
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
 
     const operator = openDatabase(database);
@@ -345,7 +354,7 @@ test('serve holds a run whose push recorded no outcome as unanswered', async () 
   const running = hub.run({ process: mock });
   let code: number | undefined;
   try {
-    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    await waitForListening(mock);
   } finally {
     // The Hub stops, and the test waits for it, whether or not it became ready.
     mock.signals.raise('SIGTERM');
@@ -422,7 +431,7 @@ test('serve with --fleet answers an Agent’s report with the capture scope its 
   });
   const running = hub.run({ process: mock });
   try {
-    await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+    await waitForListening(mock);
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
     const operator = openDatabase(database);
     let agentCredential = '';
@@ -516,7 +525,7 @@ test('serve with --fleet pushes to a Node that is behind when its report arrives
     });
     const running = hub.run({ process: mock });
     try {
-      await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+      await waitForListening(mock);
       const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
       const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
         body: JSON.stringify(sent),
@@ -586,7 +595,7 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
     });
     const running = hub.run({ process: mock });
     try {
-      await expect.poll(() => mock.stderr.text).toContain('Listening on 127.0.0.1:');
+      await waitForListening(mock);
       const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
       const applying = fetch(`http://127.0.0.1:${port}${applyPath}`, {
         body: '{}',

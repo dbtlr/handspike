@@ -1,8 +1,16 @@
 import type { CaptureScope } from '../capture/types.js';
 import { ownedFilePaths } from '../plan/files.js';
+import { subject } from '../settings/schema.js';
 import type { Composed } from './compose.js';
 
-/** Everything capture needs from the layers: the paths of the files they own. */
+/** Everything capture needs from the layers: declared files and key locations, without setting values. */
 export const captureScope = (composed: Composed): CaptureScope => ({
   files: ownedFilePaths(composed),
+  ...(composed.keys?.size
+    ? {
+        keys: [...composed.keys.values()]
+          .map(({ path, format, key }) => ({ path, format, key }))
+          .toSorted((a, b) => (subject(a) < subject(b) ? -1 : 1)),
+      }
+    : {}),
 });

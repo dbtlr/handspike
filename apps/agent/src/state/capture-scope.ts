@@ -8,10 +8,10 @@ import { readStateJson } from './file-system.js';
 // The capture scope the Hub last gave the Agent (ADR-0043): `capture-scope.json` in the state
 // folder, beside the update record. It holds the scope as `captureScopeSchema` writes it:
 //
-//   { "files": ["<path>", ...] }
+//   { "files": ["<path>", ...], "keys": [{ "path": "...", "format": "...", "key": ["..."] }] }
 //
-// A reader ignores any other key, such as the `workspaceRoot` an earlier Agent wrote, and a write
-// writes `files` alone. A file that cannot be read or
+// Keys are optional. A reader ignores any other field, such as the `workspaceRoot` an earlier Agent wrote, and a write
+// keeps only recognized scope fields. A file that cannot be read or
 // is not a capture scope counts as a scope never given, with a warning, and the next write
 // replaces it. It never stops the Agent. Every write goes through `writeFileDurably`, under the
 // state folder's lock.
@@ -50,7 +50,7 @@ export function writeCaptureScope(
   scope: CaptureScope,
   platform: NodeJS.Platform,
 ): void {
-  writeFileDurably(path, JSON.stringify({ files: scope.files }), platform);
+  writeFileDurably(path, JSON.stringify(captureScopeSchema.parse(scope)), platform);
 }
 
 /** The capture scope the Agent holds while it runs, which every capture uses. */

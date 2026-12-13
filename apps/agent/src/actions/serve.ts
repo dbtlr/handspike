@@ -227,7 +227,13 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         capture: async (stop) => {
           // A CLI placed or replaced while the Agent runs reaches the next report (ADR-0041).
           await readCli();
-          return captureNode({ host, name: pairing.node, scope: scope.current(), signal: stop });
+          return captureNode({
+            host,
+            kept: store.all(),
+            name: pairing.node,
+            scope: scope.current(),
+            signal: stop,
+          });
         },
         clock: () => new Date(),
         completedAttempts: () => readUpdateRecord(paths.update).completed,

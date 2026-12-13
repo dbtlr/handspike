@@ -57,7 +57,10 @@ export async function nodeFleetAnswer(node: string, checkout: string): Promise<N
     return { reasons: { configuration: error instanceof Error ? error.message : String(error) } };
   }
   const declared = captureScope(composed);
-  const scope = captureScopeSchema.safeParse({ files: [...(declared.files ?? [])].toSorted() });
+  const scope = captureScopeSchema.safeParse({
+    ...declared,
+    files: [...(declared.files ?? [])].toSorted(),
+  });
   const interval = intervalOf(composed.host.checkInInterval);
   return {
     ...(scope.success ? { captureScope: namedCaptureScope(scope.data) } : {}),

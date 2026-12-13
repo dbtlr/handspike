@@ -348,7 +348,14 @@ export async function startRoundTrip(
                     },
                   ];
                 }
-              : async (signal) => captureNode({ host, name: node, scope: scope.current(), signal }),
+              : async (signal) =>
+                  captureNode({
+                    host,
+                    kept: store?.all(),
+                    name: node,
+                    scope: scope.current(),
+                    signal,
+                  }),
           clock: () => new Date(),
           completedAttempts: () => [],
           ...(store === undefined || scripts === undefined
