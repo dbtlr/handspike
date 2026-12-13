@@ -25,6 +25,7 @@ import { discoveredNeeds, isRetirement } from '../database/runs.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
+import { preparePackages, connectSetup } from './packages.js';
 
 // The Hub's plan for one Node (ADR-0031): what the Node's composed configuration changes on it, from
 // the state it last reported, and the run of operations that carries the changes out. A plan is
@@ -265,6 +266,12 @@ async function planFor(
   }
   const finishingRun = startedBy === 'report' ? behindStore(database).get(node)?.run : undefined;
   const discovered = discoveredNeeds(database, node);
+  const inspection = composed.packages?.items.length ? readInventory(database, node) : undefined;
+  const setup = preparePackages(
+    composed,
+    observed.observations,
+    inspection && !inspection.failedAt ? inspection.inventory.facts : {},
+  );
   const found = await plan(
     composed,
     observed.observations,
@@ -276,6 +283,7 @@ async function planFor(
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
   const again = await againChanges(composed, reported.home, found, lost.things);
   const changes = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
+  connectSetup(changes, setup);
   const operations = planRun(changes);
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
   const needs = new Map<string, 'declared' | 'discovered'>();
@@ -315,11 +323,18 @@ async function planFor(
       (step) => [scriptThing(step.name), step.needsFacts] as const,
     ),
   );
+  const holds = new Map(
+    changes.flatMap(({ op, hold }) => (op && hold ? [[op.id, hold] as const] : [])),
+  );
   const missingFact = inventoryCheck(database, node);
   // Propagate missing prerequisites first. Authorization cannot release those holds.
   const prerequisites = holdBack(toSend, (op): HoldReason | undefined => {
     if (!heldFormulas.has(`${op.formula}\n${op.formulaVersion}`)) {
       return { formula: op.formula, kind: 'formula-not-held', version: op.formulaVersion };
+    }
+    const hold = holds.get(op.id);
+    if (hold) {
+      return { kind: 'requires-held', operation: hold };
     }
     const missing = missingFact(requirements.get(op.id));
     if (missing) {

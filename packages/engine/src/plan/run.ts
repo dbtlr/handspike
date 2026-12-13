@@ -4,7 +4,7 @@ import type { Change } from './types.js';
 
 /**
  * The order of a run, by formula: files and links first, so programs see their new configuration, then
- * handspike's own binary, keys in shared settings files and finally script steps.
+ * handspike's own binary, keys in shared settings files script steps and then packages.
  */
 const runOrder: readonly string[] = [
   'files.file',
@@ -12,6 +12,7 @@ const runOrder: readonly string[] = [
   'handspike.binary',
   'settings.key',
   'scripts.step',
+  'packages.item',
 ];
 
 /**

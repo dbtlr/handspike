@@ -313,7 +313,7 @@ function readOperation(row: OperationRow): RecordedOperation {
 export function isRetirement(operation: { formula: string; inputs: unknown }) {
   const { inputs } = operation;
   return (
-    operation.formula === 'scripts.step' &&
+    (operation.formula === 'scripts.step' || operation.formula === 'packages.item') &&
     typeof inputs === 'object' &&
     inputs !== null &&
     'retire' in inputs &&

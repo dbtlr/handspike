@@ -252,3 +252,19 @@ test('the files source with files past its total budget is logged as captured, w
   expect(payload).toMatchObject({ provider: 'files', status: 'captured' });
   expect(Buffer.byteLength(canonicalJson(payload))).toBeLessThanOrEqual(maxEntryBytes);
 });
+
+test('an opted-out Mac without declarations does not run Homebrew or report an empty installation', async () => {
+  const home = makeScratchDirectory('no-brew');
+  const host = { cwd: home, env: {}, home, platform: 'darwin' } as Partial<Host> as Host;
+  const captured = await captureNode({
+    host,
+    name: 'node-a',
+    scope: { files: [], packages: { inventory: false, items: [] } },
+    signal: new AbortController().signal,
+  });
+  expect(captured.find((outcome) => outcome.provider === 'packages')).toEqual({
+    provider: 'packages',
+    status: 'absent',
+    summary: 'Package reporting disabled',
+  });
+});

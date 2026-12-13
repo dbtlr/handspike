@@ -123,12 +123,15 @@ test('every installed formula, cask, and tap is a row under its native full name
   // The tree is found by the fixed script, handed the known trees as arguments.
   expect(sh.args?.slice(0, 1)).toEqual(['-c']);
   expect(sh.args?.slice(3)).toEqual(homebrewTrees(executor.home));
-  // Local listings stay offline; outdated may refresh metadata when the account can write.
+  // Reason queries need the API. With it disabled, Homebrew clones its entire core tap.
+  expect(
+    env['list --formula --installed-on-request']?.HOMEBREW_NO_INSTALL_FROM_API,
+  ).toBeUndefined();
   expect(env['list --formula --versions']).toMatchObject({
     HOMEBREW_NO_AUTO_UPDATE: '1',
     HOMEBREW_NO_INSTALL_FROM_API: '1',
   });
-  expect(env['outdated --json=v2']?.HOMEBREW_NO_AUTO_UPDATE).toBeUndefined();
+  expect(env['outdated --json=v2']?.HOMEBREW_NO_AUTO_UPDATE).toBe('1');
   expect(env['outdated --json=v2']?.HOMEBREW_UPGRADE_GREEDY).toBe('');
 });
 
@@ -153,7 +156,7 @@ test('only casks opted in to greedy are checked greedily, by their installed nam
   const { executor } = fixture({
     ...listing,
     'outdated --json=v2': ok(outdatedJson([], [])),
-    'outdated --cask --greedy --json=v2 firefox': ok(outdatedJson([], ['firefox'])),
+    'outdated --cask --greedy --json=v2 firefox': { ...ok(outdatedJson([], ['firefox'])), code: 1 },
   });
   const reading = await readBrew(executor, [
     item({ kind: 'cask', name: 'Firefox', greedy: true, version: 'latest' }),
@@ -208,6 +211,7 @@ test('the adapter reads installed rows without asking about updates', async () =
   const rows = await brewAdapter.installed(executor, install!);
   expect(rows.map((r) => r.name)).toContain('example/tap/tools');
   expect(executor.calls.some((call) => call.includes('outdated'))).toBe(false);
+  expect(executor.calls.flat().some((arg) => arg.endsWith('installed-on-request'))).toBe(false);
 });
 
 test('the adapter installs, upgrades, and removes exactly the named item, never implicitly upgrading or cleaning', async () => {

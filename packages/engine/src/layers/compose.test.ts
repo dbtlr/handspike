@@ -590,6 +590,7 @@ test.each([
   'items: [{manager: brew, name: example/tools, version: latest, options: {kind: tap}}]',
   'items: [{manager: brew, name: hello, state: absent, version: latest}]',
   'items: [{manager: brew, name: -q}]',
+  'items: [{manager: brew, name: hello}, {manager: brew, name: homebrew/core/hello, state: absent}]',
   'items: [{manager: brew, name: tool, options: {kind: cask}}, {manager: brew, name: TOOL, options: {kind: cask}}]',
 ])('rejects unsupported or ambiguous Homebrew configuration at read time: %s', async (text) => {
   await expect(

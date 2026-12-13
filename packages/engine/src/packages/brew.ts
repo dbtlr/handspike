@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import type { Executor, RunOptions } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
+import { packageKey } from './schema.js';
 import type { PackageItem } from './schema.js';
 
 /** One installed Homebrew formula, cask, or tap, under the full name brew gives it. */
@@ -125,6 +126,8 @@ printf '%s\\n' "$result"
 /** Keeps a user's greedy preference from widening a check or an upgrade the fleet did not ask for. */
 const base = {
   HOMEBREW_NO_ENV_HINTS: '1',
+  HOMEBREW_NO_AUTO_UPDATE: '1',
+  HOMEBREW_NO_ANALYTICS: '1',
   HOMEBREW_UPGRADE_GREEDY: '',
   HOMEBREW_UPGRADE_GREEDY_CASKS: '',
 };
@@ -157,6 +160,15 @@ async function brewOutput(
   const ran = await executor.run(install.launcher, args, options);
   if (ran === undefined) {
     throw new Error(`Homebrew could not start for brew ${args.join(' ')}`);
+  }
+  // Named outdated checks return 1 when an update exists. A failed lookup
+  // can also return 1, so require a report naming one of the requested casks.
+  if (ran.code === 1 && args[0] === 'outdated' && args[2] === '--greedy') {
+    const names = args.slice(4);
+    const { cask } = outdatedOf(ran.stdout);
+    if (cask.some((value) => names.some((name) => value === name || value === shortName(name)))) {
+      return ran.stdout;
+    }
   }
   if (ran.code !== 0) {
     throw new Error(`Homebrew failed brew ${args.join(' ')} with code ${ran.code}`);
@@ -272,10 +284,6 @@ export const brewAdapter: PackageAdapter = {
       formulae,
       'formulae',
     );
-    const requested = new Set(lines(await read(['list', '--formula', '--installed-on-request'])));
-    const dependencies = new Set(
-      lines(await read(['list', '--formula', '--no-installed-on-request'])),
-    );
     const casks = versionsOf(await read(['list', '--cask', '--versions']), 'casks');
     const caskNames = fullNames(await read(['list', '--cask', '--full-name']), casks, 'casks');
     const taps = lines(await read(['tap']));
@@ -293,13 +301,9 @@ export const brewAdapter: PackageAdapter = {
       outdated: false,
     });
     return [
-      ...[...formulae].map(([short, versions]) => {
-        // brew prints no evidence for some formulae, and could print both.
-        const direct = requested.has(short);
-        const dependency = dependencies.has(short);
-        const reason = direct === dependency ? 'unknown' : direct ? 'direct' : 'dependency';
-        return row('formula', formulaNames.get(short.toLowerCase())!, versions, reason);
-      }),
+      ...[...formulae].map(([short, versions]) =>
+        row('formula', formulaNames.get(short.toLowerCase())!, versions, 'unknown'),
+      ),
       ...[...casks].map(([short, versions]) =>
         row('cask', caskNames.get(short.toLowerCase())!, versions, 'unknown'),
       ),
@@ -307,7 +311,7 @@ export const brewAdapter: PackageAdapter = {
     ];
   },
   async outdated(executor, install, greedy) {
-    const env = install.writable ? base : { ...base, HOMEBREW_NO_AUTO_UPDATE: '1' };
+    const env = base;
     const args =
       greedy === undefined
         ? ['outdated', '--json=v2']
@@ -359,6 +363,31 @@ export async function readBrew(
     return { installed: false, writable: false, otherOwner: false, rows: [] };
   }
   const rows = await brewAdapter.installed(executor, install);
+  // Keep these metadata queries out of drift checks. Disabling the API here
+  // causes brew to clone homebrew/core on a writable installation.
+  if (rows.some((row) => row.kind === 'formula')) {
+    const reasons = async (flag: string) =>
+      new Set(
+        lines(
+          await brewOutput(executor, install, ['list', '--formula', flag], {
+            env: base,
+            timeoutMs: readTimeout,
+          }),
+        ),
+      );
+    const requested = await reasons('--installed-on-request');
+    const dependencies = await reasons('--no-installed-on-request');
+    for (const row of rows) {
+      if (row.kind !== 'formula') {
+        continue;
+      }
+      const name = shortName(row.name);
+      const direct = requested.has(name);
+      if (direct !== dependencies.has(name)) {
+        row.reason = direct ? 'direct' : 'dependency';
+      }
+    }
+  }
   const outdated = await brewAdapter.outdated(executor, install);
   const greedy = rows
     .filter((row) => items.some((item) => item.greedy && matchesPackage(row, item)))
@@ -375,26 +404,13 @@ export async function readBrew(
   };
 }
 
-/** The official tap a short name means for each kind; `homebrew/core/x` is the formula `x`. */
-const officialTap = { formula: 'homebrew/core/', cask: 'homebrew/cask/', tap: undefined };
-
-const canonical = (kind: BrewRow['kind'], name: string) => {
-  const lower = name.toLowerCase();
-  const tap = officialTap[kind];
-  return tap !== undefined && lower.startsWith(tap) ? lower.slice(tap.length) : lower;
-};
-
 /**
  * True when the row is exactly the declared item: the same manager and kind, and the same name in
  * any letter case, with an official tap spelled out or not. Another tap's item of the same short
  * name, an alias, and an old name never match.
  */
 export function matchesPackage(row: BrewRow, item: PackageItem): boolean {
-  return (
-    row.manager === item.manager &&
-    row.kind === item.kind &&
-    canonical(row.kind, row.name) === canonical(item.kind, item.name)
-  );
+  return packageKey(row) === packageKey(item);
 }
 
 /**
