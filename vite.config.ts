@@ -274,6 +274,7 @@ export default defineConfig({
           'apps/agent/src/runs/run-round-trip.test.ts',
           'apps/agent/src/runs/apply-round-trip.test.ts',
           'apps/agent/src/runs/drift-round-trip.test.ts',
+          'apps/agent/src/runs/scripts-round-trip.test.ts',
           'apps/agent/src/runs/round-trip-fixture.ts',
           'apps/agent/src/service.test.ts',
         ],

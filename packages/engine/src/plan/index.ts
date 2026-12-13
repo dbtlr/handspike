@@ -2,10 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { Composed } from '../layers/compose.js';
 import { filesPlanner } from './files.js';
+import { scriptsPlanner } from './scripts.js';
 import type { Change, Observations, Planner } from './types.js';
 
 /** One planner per capture source, in the order capture runs them. */
-export const planners: readonly Planner[] = [filesPlanner];
+export const planners: readonly Planner[] = [filesPlanner, scriptsPlanner];
 
 /**
  * Plans the changes of every planner, or of the capture sources in `only` when it names any. `home` is the home folder of
@@ -17,13 +18,15 @@ export async function plan(
   observations: Observations,
   only: readonly string[] | undefined,
   home: string | undefined,
+  /** Only this pending run may use evidence from a check the Agent retired. */
+  finishingRun?: string,
 ): Promise<Change[]> {
   const named = only ?? [];
   const selected =
     named.length === 0 ? planners : planners.filter((p) => named.includes(p.provider));
   const changes: Change[] = [];
   for (const planner of selected) {
-    changes.push(...(await planner.plan(composed, observations, home)));
+    changes.push(...(await planner.plan(composed, observations, home, finishingRun)));
   }
   return mergeSameOperation(changes);
 }

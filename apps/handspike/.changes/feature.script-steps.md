@@ -1,0 +1,1 @@
+- Declare Bash steps in `scripts.yaml` with scoped inputs, named outputs, time limits and an optional down for explicit removal. The Agent verifies changes and checks settled steps for drift.

@@ -6,7 +6,7 @@ import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import type { PlanView } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
-import { captureSourceIds } from '@handspike/engine/capture/sources/index.js';
+import { currentCaptureSourceIds } from '@handspike/engine/capture/sources/index.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
@@ -17,6 +17,7 @@ import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
 
+import { behindStore } from '../database/behind.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
@@ -216,13 +217,15 @@ async function planFor(
   }
   // A failed capture of a capture source the Hub no longer has, stored before it was removed, is never
   // captured again, so it does not hold the plan back.
+  const captureSourceIds = currentCaptureSourceIds(stored.state);
   const failed = [...observed.observations.values()]
     .filter((outcome) => outcome.status === 'failed' && captureSourceIds.includes(outcome.provider))
     .map((outcome) => outcome.provider);
   if (failed.length > 0) {
     return refused({ kind: 'capture-failed', providers: failed });
   }
-  const found = await plan(composed, observed.observations, undefined, reported.home);
+  const finishingRun = startedBy === 'report' ? behindStore(database).get(node)?.run : undefined;
+  const found = await plan(composed, observed.observations, undefined, reported.home, finishingRun);
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
   const again = await againChanges(composed, reported.home, found, lost.things);
   const changes = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];

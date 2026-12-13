@@ -137,7 +137,6 @@ test.each([
 test('compose refuses a layer document or folder that handspike no longer reads, naming it', async () => {
   for (const path of [
     'keys.yaml',
-    'scripts.yaml',
     'packages.yaml',
     'mise.yaml',
     'shell/zshrc/50-mise.zsh',

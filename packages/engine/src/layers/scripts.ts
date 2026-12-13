@@ -1,0 +1,177 @@
+import { z } from 'zod';
+
+import { InvalidFleetFileError } from '../fleet/repo.js';
+import { isMap, selectValue } from './values.js';
+import type { Origin, Scoped } from './values.js';
+import { substituteText } from './variables.js';
+import type { Variables } from './variables.js';
+
+const text = z.string().refine((s) => s.isWellFormed() && !s.includes('\0'), 'invalid text');
+const body = text.refine((s) => s.trim() !== '', 'expected a Bash body');
+const identifier = z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/, 'expected a shell identifier');
+// Bash assigns special variables even in a non-login shell. A check and its apply
+// could otherwise agree on a value the declaration never supplied.
+const reserved = new Set([
+  '_',
+  'BASH',
+  'BASH_ARGC',
+  'BASH_ARGV',
+  'BASH_COMMAND',
+  'BASH_ENV',
+  'BASH_LINENO',
+  'BASH_SOURCE',
+  'BASH_SUBSHELL',
+  'BASH_VERSION',
+  'BASH_VERSINFO',
+  'BASHOPTS',
+  'BASHPID',
+  'ENV',
+  'EPOCHREALTIME',
+  'EPOCHSECONDS',
+  'FUNCNAME',
+  'HOME',
+  'IFS',
+  'LINENO',
+  'OLDPWD',
+  'OPTERR',
+  'OPTIND',
+  'PATH',
+  'PIPESTATUS',
+  'PPID',
+  'PWD',
+  'RANDOM',
+  'SECONDS',
+  'SHELLOPTS',
+  'SHLVL',
+  'SRANDOM',
+  'HANDSPIKE_OUTPUTS',
+  '__proto__',
+]);
+const environmentName = identifier.refine((key) => !reserved.has(key), 'reserved environment name');
+const reference = z.strictObject({ step: body, output: identifier });
+const seconds = z.number().int().positive();
+export const scriptDefaults = {
+  state: 'present',
+  checkTimeoutSeconds: 30,
+  changeTimeoutSeconds: 600,
+  inputs: {},
+  outputs: [],
+} as const;
+const declaration = z.strictObject({
+  state: z.enum(['present', 'absent']),
+  check: body,
+  apply: body.optional(),
+  down: body.optional(),
+  checkTimeoutSeconds: seconds,
+  changeTimeoutSeconds: seconds,
+  inputs: z.record(environmentName, z.union([text, reference])),
+  outputs: z.array(identifier),
+});
+
+export const recordedScript = declaration
+  .pick({ check: true, checkTimeoutSeconds: true, inputs: true, outputs: true })
+  .extend({
+    name: body,
+    digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  });
+export type RecordedScript = z.output<typeof recordedScript>;
+
+export const scriptInputs = declaration.extend({ name: body }).superRefine((step, ctx) => {
+  const change = step.state === 'absent' ? 'down' : 'apply';
+  if (!step[change]) {
+    ctx.addIssue({ code: 'custom', message: `state ${step.state} requires ${change}` });
+  }
+  if (new Set(step.outputs).size !== step.outputs.length) {
+    ctx.addIssue({ code: 'custom', message: 'duplicate output name' });
+  }
+  for (const key of step.outputs) {
+    if (Object.hasOwn(step.inputs, key) || (step.down && reserved.has(key))) {
+      ctx.addIssue({ code: 'custom', message: `output ${key} collides with an environment input` });
+    }
+  }
+});
+export type Script = z.output<typeof scriptInputs>;
+// Withdrawal only forgets a check. It carries no executable body.
+export const scriptOperation = z.union([
+  scriptInputs,
+  z.strictObject({ name: body, retire: z.literal(true) }),
+]);
+export type ScriptOperation = z.output<typeof scriptOperation>;
+type Declaration = z.output<typeof declaration>;
+export type ScriptParts = Map<string, Scoped<Declaration>[]>;
+
+export function scriptDeclarations(raw: unknown) {
+  if (!isMap(raw)) {
+    throw new Error('expected a map of names to script steps');
+  }
+  return Object.entries(raw).map(([name, value]) => {
+    if (isMap(value) && isMap(value.inputs) && Object.hasOwn(value.inputs, '__proto__')) {
+      throw new Error(`${name}: __proto__ cannot be passed as an environment input`);
+    }
+    const parsed = declaration.safeParse(isMap(value) ? { ...scriptDefaults, ...value } : value);
+    if (!parsed.success) {
+      throw new Error(
+        `${name}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')}`,
+      );
+    }
+    return { name, value: parsed.data };
+  });
+}
+
+export function composeScripts(parts: ScriptParts, variables: Variables, origins: Origin[]) {
+  const scripts = new Map<string, Script>();
+  for (const [name, choices] of parts) {
+    const step = selectValue(choices, ['scripts', name], origins);
+    const inputs = Object.fromEntries(
+      Object.entries(step.inputs).map(([key, value]) => [
+        key,
+        typeof value === 'string'
+          ? substituteText(value, variables, `scripts.yaml: ${name}.inputs.${key}`)
+          : value,
+      ]),
+    );
+    const parsed = scriptInputs.safeParse({ ...step, name, inputs });
+    if (!parsed.success) {
+      throw new InvalidFleetFileError(`scripts.yaml: ${name}`, [parsed.error.message]);
+    }
+    scripts.set(name, parsed.data);
+  }
+  return orderScripts(scripts);
+}
+
+export function dependencies(step: Pick<Script, 'inputs'>) {
+  return Object.values(step.inputs).filter((input) => typeof input !== 'string');
+}
+
+// Keep every producer ahead of its consumers, even across scopes.
+function orderScripts(scripts: Map<string, Script>) {
+  const ordered = new Map<string, Script>();
+  const visiting = new Set<string>();
+  function visit(step: Script) {
+    if (ordered.has(step.name)) {
+      return;
+    }
+    const invalid = (reason: string) =>
+      new InvalidFleetFileError(`scripts.yaml: ${step.name}`, [reason]);
+    if (visiting.has(step.name)) {
+      throw invalid(`dependency cycle through ${[...visiting, step.name].join(' → ')}`);
+    }
+    visiting.add(step.name);
+    for (const input of dependencies(step)) {
+      const producer = scripts.get(input.step);
+      if (!producer) {
+        throw invalid(`unknown step ${input.step}`);
+      }
+      if (producer.state === 'absent' || !producer.outputs.includes(input.output)) {
+        throw invalid(`undeclared output ${input.output} from present step ${input.step}`);
+      }
+      visit(producer);
+    }
+    visiting.delete(step.name);
+    ordered.set(step.name, step);
+  }
+  for (const step of scripts.values()) {
+    visit(step);
+  }
+  return ordered;
+}

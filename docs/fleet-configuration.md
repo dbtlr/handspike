@@ -220,7 +220,12 @@ Checks must be safe to repeat without changing the managed state.
 Translate command errors explicitly so they cannot be mistaken for 1 or 2.
 A failed launch, signal or timeout fails the step. After a successful apply
 the check must return 0. After a successful down it must return 1. Absence
-requires a `down` body. Removing a declaration alone never runs it. A procedure's
+requires a `down` body. As long as the absence declaration remains, each operator
+plan shows the check that the next apply will perform.
+
+Removing a declaration leaves its resources in place. If the Agent still monitors
+the step, the next plan shows an operation to stop monitoring it. Applying that
+operation forgets the check without running Bash or calling `down`. A procedure's
 automatic rollback is separate from ordinary apply.
 
 Set `checkTimeoutSeconds` (default 30) and `changeTimeoutSeconds` (default 600)
@@ -244,11 +249,22 @@ before the consumer. Reject unknown steps, undeclared outputs and cycles before
 apply. Use fresh outputs from the check that found the producer settled or from
 verification after it changed. A step's own down can also receive its declared
 outputs from the check that returned 0 or 2, under their names as environment
-variables. Reject collisions with its other inputs.
+variables. Reject collisions with its other inputs. Use names that Bash leaves
+unchanged. Handspike rejects reserved names such as `IFS` and `SHLVL` for inputs
+and for outputs passed to a down.
 
 A later check-in rechecks the steps the Agent monitors in dependency order,
 using fresh outputs. A monitored step that no longer meets its declaration
 reports drift. A check that cannot run reports the lack of a result.
+
+To monitor a step, the Agent must be able to keep its check and inputs unchanged.
+If [redaction](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md)
+would change that record, the Agent leaves the step unchecked. It cannot report
+drift for the step, and each new plan shows the check again. This can happen
+when a check contains sensitive text, a value looks like a credential, or an
+input name contains a word such as `token`, `password` or `cookie`. For example,
+if the input holds an ordinary file path, use a name such as `TOOL_FILE`
+instead of `API_TOKEN_FILE`. Keep actual secrets out of script declarations.
 
 Once the Agent verifies absence, it retires that step's drift check under
 [ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md).

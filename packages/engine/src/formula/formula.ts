@@ -95,6 +95,8 @@ export type Applied = ({ ok: true; detail: string } | { ok: false; detail: strin
 
 /** What a formula is handed while it probes and applies. */
 export type FormulaContext = {
+  /** Named results live only for this run or drift pass, across applies that invalidate probe memos. */
+  outputs: Map<string, ReadonlyMap<string, string>>;
   executor: Executor;
   /**
    * Copies a file or folder that apply is about to replace or delete into this run's backup folder,
@@ -217,6 +219,8 @@ export type Formula<Inputs = unknown, Found = unknown> = {
 export type Drift<Inputs, Found, Recorded> = {
   /** The schema of the recorded form. It rejects a key it does not know, as `inputs` does. */
   recorded: z.ZodType<Recorded, Recorded>;
+  /** Other things whose checks must supply results for this probe in the same pass. */
+  requires?(recorded: Recorded): readonly string[];
   /**
    * The recorded form of what a completed operation reached, from its inputs and what its last
    * probe found, or null when the operation removed the thing, which retires the thing's record.
