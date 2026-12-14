@@ -10,7 +10,7 @@ import Package from '../../package.json' with { type: 'json' };
 import { adopt, adoptionLockFolder, machineAddress, machineLockName } from '../adoption/adopt.js';
 import type { AdoptionRecord } from '../adoption/adopt.js';
 import { readDeclaration } from '../adoption/declaration.js';
-import { readDeclarationFile } from '../adoption/file.js';
+import { readBootstrapPassword, readDeclarationFile } from '../adoption/file.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
 import { hubKey } from '../adoption/hub-key.js';
 import type { nodeAdoptCommand } from '../commands/node-adopt.js';
@@ -84,9 +84,15 @@ export class AdoptionFailedError extends FatalError {
   }
 }
 
-export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({ host, options, out }) => {
+export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({
+  host,
+  options,
+  out,
+  stdin,
+}) => {
   const file = resolve(host.cwd, options.declaration);
-  const declaration = await readDeclarationFile(file, readDeclaration);
+  const password = await readBootstrapPassword(stdin);
+  const declaration = await readDeclarationFile(file, (value) => readDeclaration(value, password));
   const databasePath = databasePathFrom(host, options.database);
   const sshFolder = join(dirname(databasePath), 'ssh');
   const database = openExistingDatabase(databasePath);
@@ -224,7 +230,7 @@ export async function reportUnderPairing(
     return undefined;
   }
   const heard = await firstReportSince(database, node, paired.pairedAt, timeoutMs);
-  // A `node revoke` or `node pair` while it waited ends the pairing it waited under, even one at
+  // A `node revoke` or an approval while it waited ends the pairing it waited under, even one at
   // the same instant: the pairing is told by its credentials, not by when it was made.
   const after = credentials.pairingHashes(node);
   return after?.agentCredentialSha256 === hashes.agentCredentialSha256 &&

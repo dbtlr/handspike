@@ -35,8 +35,10 @@ import { hub } from '../application.js';
 import { nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { agentConnections } from '../database/agent-connections.js';
 import { behindStore } from '../database/behind.js';
-import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
+import type { TestPairing } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import { hubStore, trustAnchorEntry } from '../store/store.js';
@@ -219,7 +221,7 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
     const operator = openDatabase(database);
     const nodeA = nodeIdentitySchema.parse('node-a');
     try {
-      const { cliCredential } = nodeCredentials(operator).pair(nodeA, new Date().toISOString());
+      const { cliCredential } = pairForTest(operator, nodeA, new Date().toISOString());
       const status = () =>
         hubFetch(database, `https://127.0.0.1:${port}/api/v1/status`, {
           headers: {
@@ -262,7 +264,8 @@ test('serve answers the CLI’s requests: without --fleet, plan says there is no
     await waitForListening(mock);
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
     const operator = openDatabase(database);
-    const { cliCredential } = nodeCredentials(operator).pair(
+    const { cliCredential } = pairForTest(
+      operator,
       nodeIdentitySchema.parse('node-a'),
       new Date().toISOString(),
     );
@@ -307,7 +310,7 @@ test('serve records an Agent’s report in its database', async () => {
     const operator = openDatabase(database);
     const nodeA = nodeIdentitySchema.parse('node-a');
     try {
-      const { agentCredential } = nodeCredentials(operator).pair(nodeA, new Date().toISOString());
+      const { agentCredential } = pairForTest(operator, nodeA, new Date().toISOString());
       const entry = {
         kind: 'observed',
         occurredAt: new Date().toISOString(),
@@ -359,7 +362,7 @@ test('serve holds a run whose push recorded no outcome as unanswered', async () 
   const run = newRunIdentity();
   const at = new Date().toISOString();
   try {
-    nodeCredentials(before).pair(nodeA, at, 'http://node-a.example.com:7421');
+    pairForTest(before, nodeA, at, 'http://node-a.example.com:7421');
     before.run(
       `INSERT INTO node_log (node, log, created_at, origin, heard_at, heard)
        VALUES ('node-a', ?, ?, '{"kind":"first-start"}', ?, 1)`,
@@ -474,7 +477,8 @@ test('serve with --fleet answers an Agent’s report with the capture scope its 
     const operator = openDatabase(database);
     let agentCredential = '';
     try {
-      agentCredential = nodeCredentials(operator).pair(
+      agentCredential = pairForTest(
+        operator,
         nodeIdentitySchema.parse('node-a'),
         new Date().toISOString(),
       ).agentCredential;
@@ -542,7 +546,8 @@ test('serve with --fleet pushes to a Node that is behind when its report arrives
     const operator = openDatabase(database);
     let agentCredential = '';
     try {
-      agentCredential = nodeCredentials(operator).pair(
+      agentCredential = pairForTest(
+        operator,
         nodeA,
         new Date().toISOString(),
         `http://127.0.0.1:${agent.port}`,
@@ -617,7 +622,8 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
     const operator = openDatabase(database);
     let cliCredential = '';
     try {
-      cliCredential = nodeCredentials(operator).pair(
+      cliCredential = pairForTest(
+        operator,
         nodeA,
         new Date().toISOString(),
         `http://127.0.0.1:${agent.port}`,
@@ -808,9 +814,9 @@ test('serve opens the Agent connection for an Agent credential, probes it, and r
   const database = join(home, 'hub.db');
   const before = openDatabase(database);
   const nodeA = nodeIdentitySchema.parse('node-a');
-  const set = newCredentialSet();
+  let set: TestPairing;
   try {
-    nodeCredentials(before).record(nodeA, set, new Date().toISOString(), undefined);
+    set = pairForTest(before, nodeA, new Date().toISOString());
     // A connection a Hub that stopped without closing it left recorded as open.
     agentConnections(before).opened(crypto.randomUUID(), nodeA, new Date().toISOString());
   } finally {
@@ -846,14 +852,9 @@ test('serve opens the Agent connection for an Agent credential, probes it, and r
 test('serve refuses the Agent connection to a CLI credential and to one it does not hold', async () => {
   const database = join(home, 'hub.db');
   const before = openDatabase(database);
-  const set = newCredentialSet();
+  let set: TestPairing;
   try {
-    nodeCredentials(before).record(
-      nodeIdentitySchema.parse('node-a'),
-      set,
-      new Date().toISOString(),
-      undefined,
-    );
+    set = pairForTest(before, nodeIdentitySchema.parse('node-a'), new Date().toISOString());
   } finally {
     before.close();
   }

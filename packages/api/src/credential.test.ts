@@ -102,7 +102,7 @@ test('the refusal is 401, WWW-Authenticate Bearer, and exactly {"code":"unauthen
   expect(await response.text()).toBe('{"code":"unauthenticated"}');
 });
 
-test.each(['http://hub.example.com', 'https://hub.example.com:7420', 'http://127.0.0.1:7420'])(
+test.each(['https://hub.example.com', 'https://hub.example.com:7420', 'https://127.0.0.1:7420'])(
   'the Hub origin schema accepts %s',
   (origin) => {
     expect(hubOriginSchema.safeParse(origin).success).toBe(true);
@@ -111,6 +111,8 @@ test.each(['http://hub.example.com', 'https://hub.example.com:7420', 'http://127
 
 test.each([
   'hub.example.com',
+  'http://127.0.0.1:7420',
+  'http://hub.example.com:7420',
   'ftp://hub.example.com',
   'http://hub.example.com/',
   'http://hub.example.com/api',

@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { ActionHandler } from '@loomcli/core';
 
 import { readInspectionDeclaration } from '../adoption/declaration.js';
-import { readDeclarationFile } from '../adoption/file.js';
+import { readBootstrapPassword, readDeclarationFile } from '../adoption/file.js';
 import type { nodeInspectCommand } from '../commands/node-inspect.js';
 import { inspectOverSsh } from '../ssh/transport.js';
 import { databasePathFrom } from './serve.js';
@@ -14,10 +14,11 @@ export const inspectNode: ActionHandler<typeof nodeInspectCommand> = async ({
   options,
   out,
   signal,
+  stdin,
 }) => {
-  const declaration = await readDeclarationFile(
-    resolve(host.cwd, options.declaration),
-    readInspectionDeclaration,
+  const password = await readBootstrapPassword(stdin);
+  const declaration = await readDeclarationFile(resolve(host.cwd, options.declaration), (value) =>
+    readInspectionDeclaration(value, password),
   );
   const sshFolder = join(dirname(databasePathFrom(host, options.database)), 'ssh');
   const inventory = await inspectOverSsh(

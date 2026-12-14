@@ -8,8 +8,8 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 import { hub } from '../application.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
-import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 
 let database = '';
 const nodeA = nodeIdentitySchema.parse('node-a');
@@ -17,7 +17,7 @@ const nodeA = nodeIdentitySchema.parse('node-a');
 beforeEach(() => {
   database = join(makeScratchDirectory('hub-node-plan'), 'hub.db');
   const opened = openDatabase(database);
-  nodeCredentials(opened).pair(nodeA, at(0));
+  pairForTest(opened, nodeA, at(0));
   nodeReporter(opened, nodeA).report();
   opened.close();
 });
@@ -65,7 +65,7 @@ test('node plan names the formula an operation is held on, with its reason', asy
   opened.close();
   const other = join(makeScratchDirectory('hub-node-plan-held'), 'hub.db');
   const second = openDatabase(other);
-  nodeCredentials(second).pair(nodeA, at(0));
+  pairForTest(second, nodeA, at(0));
   nodeReporter(second, nodeA).report({ formulas: [] });
   second.close();
   const { mock } = await run(

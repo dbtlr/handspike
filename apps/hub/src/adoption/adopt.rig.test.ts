@@ -3,13 +3,16 @@ import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { healthPath } from '@handspike/api/paths.js';
+import { issueServingCertificate } from '@handspike/service/hub-identity.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
-import { afterAll, describe, expect, test, vi } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { adoptionState, firstReportSince } from '../actions/adopt.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
+import { pairingRequests } from '../database/pairing-requests.js';
 import { reportRecorder } from '../database/reports.js';
 import { hubApp } from '../http/app.js';
 import { sshConnect } from '../ssh/connect.js';
@@ -26,6 +29,7 @@ import {
   rigTarget,
 } from '../ssh/rig.js';
 import type { RigMachine } from '../ssh/rig.js';
+import { hubTrustAnchor } from '../store/trust-anchor.js';
 import { hubBuilds } from '../update/builds.js';
 import { adopt } from './adopt.js';
 import type { AdoptionContext } from './adopt.js';
@@ -48,19 +52,38 @@ afterAll(() => {
   builds.remove();
 });
 
-/** A Hub serving in this process, over a database of its own, at the rig's gateway. */
-function startHub(scratch: string, gateway: string) {
+const now = () => new Date().toISOString();
+
+/**
+ * A Hub serving in this process, over a database of its own, at the rig's gateway: only TLS, with
+ * a serving certificate its trust anchor signed for the gateway, and the pairing exchange
+ * (ADR-0053), as `serve` serves.
+ */
+async function startHub(scratch: string, gateway: string) {
   const database = openDatabase(join(scratch, 'state', 'hub.db'));
+  const anchor = await hubTrustAnchor(database, runOpenssl);
+  const serving = await issueServingCertificate({
+    anchor,
+    names: [gateway],
+    run: runOpenssl,
+    workFolder: scratch,
+  });
   const app = hubApp({
     authenticate: authenticateWith(nodeCredentials(database)),
+    pairing: { anchor: anchor.certificate, now, requests: pairingRequests(database) },
     readiness: () => databaseReadiness(database),
-    recordReport: reportRecorder(database, () => new Date().toISOString()),
+    recordReport: reportRecorder(database, now),
     version: Package.version,
   });
-  const server = Bun.serve({ fetch: app.fetch, hostname: gateway, port: 0 });
+  const server = Bun.serve({
+    fetch: app.fetch,
+    hostname: gateway,
+    port: 0,
+    tls: { cert: serving.cert, key: serving.key },
+  });
   return {
     database,
-    origin: `http://${gateway}:${String(server.port)}`,
+    origin: `https://${gateway}:${String(server.port)}`,
     stop: async () => {
       await server.stop(true);
       database.close();
@@ -153,7 +176,17 @@ const rootCopy = '/usr/local/libexec/handspike/handspike-agent';
 function arrangement(rig: RigMachine, name: string) {
   mkdirSync(scratchRoot, { recursive: true });
   const scratch = mkdtempSync(join(scratchRoot, `adopt-rig-${rig.kind}-${name}-`));
-  const hub = startHub(scratch, rigGateway(rig));
+  // The Hub starts before the arrangement's first test, since making its anchor runs openssl.
+  let started: Awaited<ReturnType<typeof startHub>> | undefined;
+  const running = () => {
+    if (started === undefined) {
+      throw new Error('The Hub of this arrangement has not started.');
+    }
+    return started;
+  };
+  beforeAll(async () => {
+    started = await startHub(scratch, rigGateway(rig));
+  });
   afterAll(async () => {
     try {
       try {
@@ -164,12 +197,20 @@ function arrangement(rig: RigMachine, name: string) {
           `${rigCleanupScript(rig)}\nrm -f ${passwordlessRule}\nrm -rf /usr/local/libexec/handspike`,
         );
       } finally {
-        await hub.stop();
+        await started?.stop();
       }
     } finally {
       rmSync(scratch, { force: true, recursive: true });
     }
   });
+  const hub = {
+    get database() {
+      return running().database;
+    },
+    get origin() {
+      return running().origin;
+    },
+  };
   return { hub, scratch };
 }
 
@@ -325,6 +366,8 @@ launchctl bootstrap user/$(id -u) "$job"`,
       const other = makeScratchDirectory(`adopt-rig-${rig.kind}-refused-`);
       const database = openDatabase(join(other, 'state', 'hub.db'));
       try {
+        // A Hub that has served, since adoption refuses one with no trust anchor before it starts.
+        await hubTrustAnchor(database, runOpenssl);
         const wrongKey =
           'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB';
         const record = await adopt(

@@ -12,9 +12,9 @@ import type { Server } from 'bun';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { behindStore } from '../database/behind.js';
-import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { runPusher } from '../runs/push.js';
 import { applyFinisher } from './finisher.js';
@@ -87,7 +87,7 @@ beforeEach(() => {
     hostname: '127.0.0.1',
     port: 0,
   });
-  nodeCredentials(database).pair(nodeA, at(0), `http://127.0.0.1:${server.port}`);
+  pairForTest(database, nodeA, at(0), `http://127.0.0.1:${server.port}`);
   reporter = nodeReporter(database, nodeA);
   // The Node's first report, so the Hub holds its log and its Agent's version.
   reporter.report({ version });
@@ -408,7 +408,7 @@ test('a run that ends while an earlier report waits on a withdrawal is not pushe
 test('the report’s own entries never decide the wait: a replayed end, or another Node’s run', async () => {
   markBehind();
   const nodeB = nodeIdentitySchema.parse('node-b');
-  nodeCredentials(database).pair(nodeB, at(0));
+  pairForTest(database, nodeB, at(0));
   const otherReporter = nodeReporter(database, nodeB);
   otherReporter.report({ version });
   const runB = newRunIdentity();

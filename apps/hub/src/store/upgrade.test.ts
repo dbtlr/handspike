@@ -17,6 +17,7 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import { migrations } from '../database/migrations.js';
 import { pairingSummaries } from '../database/node-list.js';
 import { openDatabase, PlainCredentialsRemainError } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 
 // A Hub that kept its Hub credentials in plain form, taking the store (ADR-0052).
 
@@ -106,7 +107,7 @@ test('a Node a bundle paired before the upgrade keeps no credential, and is to b
 test('pairing such a Node again gives it a Hub credential, kept only as ciphertext', () => {
   const database = openDatabase(path);
   try {
-    nodeCredentials(database).pair(nodeA, '2026-12-14T12:00:00.000Z');
+    pairForTest(database, nodeA, '2026-12-14T12:00:00.000Z');
     const credential = hubCredentials(database).get(nodeA) ?? '';
     expect(credential).toMatch(/^hs_hub_/u);
     expect(pairingSummaries(database).get(nodeA)?.pairing).toBe('paired');

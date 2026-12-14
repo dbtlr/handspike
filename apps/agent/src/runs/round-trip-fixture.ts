@@ -2,7 +2,6 @@ import type { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { credentialHash } from '@handspike/api/credential.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import { hubClient } from '@handspike/api/hub-client.js';
 import type { HubClient } from '@handspike/api/hub-client.js';
@@ -15,12 +14,9 @@ import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
-import {
-  authenticateWith,
-  newCredentialSet,
-  nodeCredentials,
-} from '@handspike/hub/src/database/credentials.js';
+import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
+import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import type { RunRecord } from '@handspike/hub/src/database/runs.js';
@@ -158,12 +154,11 @@ export function pairOnHub(
   at: string,
   agentOrigin?: string,
 ): NodePart {
-  const set = newCredentialSet();
-  nodeCredentials(database).record(pairedNode, set, at, undefined, agentOrigin);
+  const set = pairForTest(database, pairedNode, at, agentOrigin);
   return {
     agentCredential: set.agentCredential,
     cliCredential: set.cliCredential,
-    hubCredentialSha256: credentialHash(set.hubCredential),
+    hubCredentialSha256: set.hubCredentialSha256,
   };
 }
 

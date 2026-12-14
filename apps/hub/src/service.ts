@@ -1,13 +1,17 @@
+import { Database } from 'bun:sqlite';
 import { resolve } from 'node:path';
 
 import { probeHealth } from '@handspike/service/health-probe.js';
+import { parseListen } from '@handspike/service/listen.js';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
-import { defaultListen } from './actions/serve.js';
+import { databasePathFrom, defaultListen, servingNames } from './actions/serve.js';
+import { storedTrustAnchor } from './store/trust-anchor.js';
 
 // The Hub as a per-user service of the platform: what its unit carries from the installing
-// host, and how `service status` asks the running Hub for its health.
+// host, and how `service status` asks the running Hub for its health. The Hub serves only TLS
+// (ADR-0053), so the probe asks over HTTPS and verifies the Hub by the trust anchor its store holds.
 
 /** The unit's reverse-DNS name. */
 const serviceLabel = 'dev.handspike.hub';
@@ -48,17 +52,68 @@ export function serviceEnvironment(host: Pick<Host, 'cwd' | 'env'>): Record<stri
 }
 
 /**
- * Asks the running Hub for its health, at the address the status host's environment names, and
- * reports the answer as a `health` row.
+ * The certificate of the trust anchor the store of the Hub's database at `path` holds, read without
+ * changing the database, or why there is none to verify the Hub by.
  */
-export function probeHub({
+function anchorToProbe(path: string): { readonly anchor: string } | { readonly none: string } {
+  let database: Database;
+  try {
+    database = new Database(path, { readonly: true, strict: true });
+  } catch {
+    return { none: `the Hub has no database at ${path}, so it has never served` };
+  }
+  try {
+    const anchor = storedTrustAnchor(database);
+    return anchor === undefined
+      ? { none: 'the Hub has never served, so its store holds no trust anchor to verify it by' }
+      : { anchor: anchor.certificate };
+  } catch (error) {
+    return { none: error instanceof Error ? error.message : String(error) };
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * Asks the running Hub for its health, at the address the status host's environment names, over
+ * HTTPS verified by the trust anchor its store holds and the first name it serves as, and reports
+ * the answer as a `health` row. A Hub whose store holds no anchor has never served, and is not
+ * asked.
+ */
+export async function probeHub({
   host,
   signal,
-}: Pick<ProbeContext, 'host' | 'signal'>): Promise<readonly ServiceDetail[]> {
+}: {
+  readonly host: Pick<ProbeContext['host'], 'cwd' | 'env'>;
+  readonly signal: AbortSignal;
+}): Promise<readonly ServiceDetail[]> {
+  const listen = host.env.HANDSPIKE_HUB_LISTEN || defaultListen;
+  const given = (host.env.HANDSPIKE_HUB_NAMES ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '');
+  let found: ReturnType<typeof anchorToProbe>;
+  let name: string | undefined;
+  try {
+    // The database and the names as `serve` reads them from the same environment.
+    found = anchorToProbe(databasePathFrom(host, host.env.HANDSPIKE_HUB_DATABASE || undefined));
+    [name] = servingNames(given, parseListen(listen).hostname);
+  } catch (error) {
+    return [
+      {
+        name: 'health',
+        value: `no answer: ${error instanceof Error ? error.message : String(error)}`,
+      },
+    ];
+  }
+  if ('none' in found) {
+    return [{ name: 'health', value: `no answer: ${found.none}` }];
+  }
   return probeHealth({
-    listen: host.env.HANDSPIKE_HUB_LISTEN || defaultListen,
+    listen,
     program: 'hub',
     signal,
+    tls: { anchor: found.anchor, name: name ?? '' },
   });
 }
 

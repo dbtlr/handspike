@@ -8,13 +8,10 @@ import { runsPath } from '@handspike/api/paths.js';
 // The Hub's own modules are imported here alone: this test proves the CLI and the Hub fit together,
 // so it serves a real Hub (AGENTS.md). Nothing the CLI runs imports them.
 import { at, nodeReporter, writeCheckout } from '@handspike/hub/src/apply/fixture.js';
-import {
-  authenticateWith,
-  newCredentialSet,
-  nodeCredentials,
-} from '@handspike/hub/src/database/credentials.js';
-import type { CredentialSet } from '@handspike/hub/src/database/credentials.js';
+import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
+import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
+import type { TestPairing } from '@handspike/hub/src/database/pairing-fixture.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
@@ -46,7 +43,7 @@ let folder = '';
 let home = '';
 let checkout = '';
 let database: Database;
-let credentials: CredentialSet;
+let credentials: TestPairing;
 // The Hub's trust anchor and the serving certificate it signed, made once for the file.
 let anchor: TrustAnchor | undefined;
 let serving: ServingCertificate | undefined;
@@ -224,14 +221,7 @@ beforeEach(async () => {
     port: 0,
   });
   database = openDatabase(join(folder, 'hub.db'));
-  credentials = newCredentialSet();
-  nodeCredentials(database).record(
-    nodeA,
-    credentials,
-    at(0),
-    undefined,
-    `http://127.0.0.1:${agent.port}`,
-  );
+  credentials = pairForTest(database, nodeA, at(0), `http://127.0.0.1:${agent.port}`);
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version: Package.version });
   hub = serve(checkout);

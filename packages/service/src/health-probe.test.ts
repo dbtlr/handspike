@@ -1,6 +1,10 @@
+import { runOpenssl } from '@handspike/testing/openssl.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test, vi } from 'vite-plus/test';
 
 import { probeHealth } from './health-probe.js';
+import { issueServingCertificate, makeTrustAnchor } from './hub-identity.js';
+import type { TrustAnchor } from './hub-identity.js';
 
 const answerFrom = async (
   body: unknown,
@@ -160,6 +164,91 @@ test('an answer longer than 64 KiB is no answer, read no further', async () => {
       signal: new AbortController().signal,
     });
     expect(row?.value).toMatch(/^no answer: .*64 KiB/u);
+  } finally {
+    await server.stop(true);
+  }
+});
+
+// A Hub serves only TLS under its trust anchor (ADR-0053), so its probe verifies it by that anchor.
+
+async function tlsAnswer(
+  anchor: TrustAnchor,
+  names: readonly string[],
+  probeWith: { anchor: string; name: string },
+): Promise<string | undefined> {
+  const serving = await issueServingCertificate({
+    anchor,
+    names,
+    run: runOpenssl,
+    workFolder: makeScratchDirectory('health-probe'),
+  });
+  const server = Bun.serve({
+    fetch: () => Response.json({ program: 'hub', status: 'ok', version: '0.5.2' }),
+    hostname: '127.0.0.1',
+    port: 0,
+    tls: { cert: serving.cert, key: serving.key },
+  });
+  try {
+    const [row] = await probeHealth({
+      listen: `127.0.0.1:${server.port}`,
+      program: 'hub',
+      signal: new AbortController().signal,
+      tls: probeWith,
+    });
+    return row?.value;
+  } finally {
+    await server.stop(true);
+  }
+}
+
+test('a Hub serving a certificate its anchor signed for the serving name answers over TLS', async () => {
+  const anchor = await makeTrustAnchor(runOpenssl);
+  expect(
+    await tlsAnswer(anchor, ['127.0.0.1'], { anchor: anchor.certificate, name: '127.0.0.1' }),
+  ).toBe('ok, hub 0.5.2');
+  // Reached at the loopback, verified as the name its certificate carries.
+  expect(
+    await tlsAnswer(anchor, ['hub.example.com'], {
+      anchor: anchor.certificate,
+      name: 'hub.example.com',
+    }),
+  ).toBe('ok, hub 0.5.2');
+});
+
+test('a Hub whose certificate another anchor signed, or that names another host, is no answer', async () => {
+  const anchor = await makeTrustAnchor(runOpenssl);
+  const other = await makeTrustAnchor(runOpenssl);
+  expect(
+    await tlsAnswer(other, ['127.0.0.1'], { anchor: anchor.certificate, name: '127.0.0.1' }),
+  ).toMatch(/^no answer: /u);
+  expect(
+    await tlsAnswer(anchor, ['hub.example.com'], {
+      anchor: anchor.certificate,
+      name: '127.0.0.1',
+    }),
+  ).toMatch(/^no answer: /u);
+});
+
+test('with an anchor the probe never asks over plain HTTP', async () => {
+  const anchor = await makeTrustAnchor(runOpenssl);
+  const asked: string[] = [];
+  const server = Bun.serve({
+    fetch: (request) => {
+      asked.push(request.url);
+      return Response.json({ program: 'hub', status: 'ok', version: '0.5.2' });
+    },
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  try {
+    const [row] = await probeHealth({
+      listen: `127.0.0.1:${server.port}`,
+      program: 'hub',
+      signal: new AbortController().signal,
+      tls: { anchor: anchor.certificate, name: '127.0.0.1' },
+    });
+    expect(row?.value).toMatch(/^no answer: /u);
+    expect(asked).toEqual([]);
   } finally {
     await server.stop(true);
   }

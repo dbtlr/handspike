@@ -20,6 +20,7 @@ import { writeCheckout } from '../apply/fixture.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { readKeyFile, storeKeyPath } from '../store/key-file.js';
 import { nextKeyPath } from '../store/state.js';
 import { hubStore } from '../store/store.js';
@@ -59,8 +60,8 @@ function seed(): { hubCredential: string } {
   const database = openDatabase(path);
   try {
     const credentials = nodeCredentials(database);
-    credentials.pair(nodeA, at(0));
-    credentials.pair(nodeB, at(1));
+    pairForTest(database, nodeA, at(0));
+    pairForTest(database, nodeB, at(1));
     credentials.revoke(nodeB, at(2));
     hubStore(database).put('tls-anchor', synthetic);
     return { hubCredential: hubCredentials(database).get(nodeA) ?? '' };

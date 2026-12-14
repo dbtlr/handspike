@@ -4,8 +4,8 @@ import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
-import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
 import { planNode } from './plan.js';
 
@@ -13,7 +13,7 @@ test('an older files-only report still plans files and cannot stand in for a cur
   const database = openDatabase(join(makeScratchDirectory('key-history'), 'hub.db'));
   const node = nodeIdentitySchema.parse('node-a');
   try {
-    nodeCredentials(database).pair(node, at(0));
+    pairForTest(database, node, at(0));
     nodeReporter(database, node).report();
     database.query('UPDATE node_state SET state = ? WHERE node = ?').run(
       JSON.stringify({

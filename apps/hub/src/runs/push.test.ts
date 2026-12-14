@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
 import { runStore } from '../database/runs.js';
 import { runPusher } from './push.js';
@@ -112,7 +113,7 @@ beforeEach(() => {
   calls = [];
   answers = {};
   origin = startAgent();
-  nodeCredentials(database).pair(nodeA, t(0), origin);
+  pairForTest(database, nodeA, t(0), origin);
   reportFrom(logOne);
 });
 
@@ -395,7 +396,7 @@ test.each([
   [
     'a Node with no Agent address',
     () => {
-      nodeCredentials(database).pair(nodeA, t(5));
+      pairForTest(database, nodeA, t(5));
     },
     { kind: 'no-agent-address' },
   ],
@@ -415,7 +416,7 @@ test.each([
 
 test('a Node that never reported is not at the Hub’s version', async () => {
   const nodeB = nodeIdentitySchema.parse('node-b');
-  nodeCredentials(database).pair(nodeB, t(0), origin);
+  pairForTest(database, nodeB, t(0), origin);
   expect(await pusher().pushRun(nodeB, operations)).toEqual({
     kind: 'not-pushed',
     reason: { agentVersion: undefined, kind: 'not-at-hub-version' },

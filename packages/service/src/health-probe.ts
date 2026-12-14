@@ -1,3 +1,5 @@
+import type { PeerCertificate } from 'node:tls';
+
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import type { HealthAnswer } from '@handspike/api/health.js';
 import { healthPath } from '@handspike/api/paths.js';
@@ -5,14 +7,37 @@ import { escapeControlCharacters } from '@loomcli/core';
 import type { ServiceDetail } from '@loomcli/plugins/service';
 
 import { parseListen } from './listen.js';
+import { verifiedHub } from './verified-hub.js';
 
 // A wildcard address cannot be called; its loopback is the same program.
-function healthUrl(listen: string): string {
+function healthUrl(listen: string, scheme: 'http' | 'https'): string {
   const { hostname, port } = parseListen(listen);
   const loopbacks: Record<string, string> = { '0.0.0.0': '127.0.0.1', '::': '::1' };
   const callable = loopbacks[hostname] ?? hostname;
   const authority = callable.includes(':') ? `[${callable}]` : callable;
-  return `http://${authority}:${port}${healthPath}`;
+  return `${scheme}://${authority}:${port}${healthPath}`;
+}
+
+/** How the probe verifies a program that serves only TLS, as the Hub does (ADR-0053). */
+export type ProbeTls = {
+  /** The certificate of the program's trust anchor, as PEM. */
+  readonly anchor: string;
+  /** A name its serving certificate carries, which the certificate is checked against. */
+  readonly name: string;
+};
+
+// The TLS settings of a caller that trusts only `tls.anchor` and expects a certificate for
+// `tls.name`, whatever address it calls: the probe reaches a wildcard listener at its loopback,
+// which the certificate need not name. The anchor's checks are `verifiedHub`'s own.
+function anchoredTls(tls: ProbeTls, port: string) {
+  const name = tls.name.includes(':') ? `[${tls.name}]` : tls.name;
+  const verified = verifiedHub(`https://${name}:${port}`, tls.anchor).tls;
+  const check = verified.checkServerIdentity;
+  return {
+    ...verified,
+    checkServerIdentity: (_called: string, peer: PeerCertificate) =>
+      check === undefined ? new Error('No identity check.') : check(tls.name, peer),
+  };
 }
 
 /** The most of a health answer the probe reads; a health answer is a few dozen bytes. */
@@ -50,7 +75,8 @@ const displayName = (program: HealthAnswer['program']): string =>
   program === 'hub' ? 'Hub' : 'Agent';
 
 /**
- * Asks the program at `listen` for its health, and reports the answer as a `health` row. It says
+ * Asks the program at `listen` for its health, over HTTPS verified by `tls` when given, and
+ * reports the answer as a `health` row. It says
  * so when a program other than `program` answers there, and gives the reason when nothing does.
  * The answer's `version` and `cause` are escaped with `escapeControlCharacters`, so whatever
  * answers there cannot add a line to the status it is shown in, and an answer past 64 KiB is no
@@ -60,18 +86,32 @@ export async function probeHealth({
   listen,
   program,
   signal,
+  tls,
 }: {
   /** The address to ask, as `host:port`. */
   readonly listen: string;
   /** The program that should answer there. */
   readonly program: HealthAnswer['program'];
   readonly signal: AbortSignal;
+  /**
+   * For a program that serves only TLS: the anchor and serving name it is verified by. The probe
+   * then asks over HTTPS alone, never unverified and never over plain HTTP.
+   */
+  readonly tls?: ProbeTls;
 }): Promise<readonly ServiceDetail[]> {
   const name = 'health';
   try {
-    const response = await fetch(healthUrl(listen), {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-    });
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+    const verified =
+      tls === undefined
+        ? {}
+        : {
+            keepalive: false,
+            redirect: 'error' as const,
+            tls: anchoredTls(tls, String(parseListen(listen).port)),
+          };
+    const url = healthUrl(listen, tls === undefined ? 'http' : 'https');
+    const response = await fetch(url, { ...verified, signal: timeout });
     const answer = healthAnswerSchema.parse(await readBoundedJson(response));
     if (answer.program !== program) {
       return [

@@ -22,6 +22,7 @@ import { hubAccount } from '../adoption/declaration.js';
 import { openExistingDatabase } from '../database/open.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
+import { probeHub } from '../service.js';
 import {
   loginOf,
   closeRigNode,
@@ -102,11 +103,12 @@ async function hubCommand(
   binary: string,
   env: Record<string, string>,
   args: string[],
+  input?: string,
 ): Promise<RigScriptResult> {
   const child = Bun.spawn([binary, ...args], {
     env,
     stderr: 'pipe',
-    stdin: 'ignore',
+    stdin: input === undefined ? 'ignore' : new Blob([input]),
     stdout: 'pipe',
   });
   const [stdout, stderr, code] = await Promise.all([
@@ -141,7 +143,8 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     void probe.stop(true);
     return free;
   })();
-  const origin = `http://${gateway}:${String(port)}`;
+  const listen = `${gateway}:${String(port)}`;
+  const origin = `https://${listen}`;
   const log = join(scratch, 'hub.log');
   let hub: ReturnType<typeof Bun.spawn> | undefined;
   let shell: RigShell | undefined;
@@ -159,21 +162,27 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
   const startHub = async (binary: string, builds: string): Promise<void> => {
     const out = openSync(log, 'a');
     try {
-      hub = Bun.spawn(
-        [binary, 'serve', '--listen', `${gateway}:${String(port)}`, '--builds', builds],
-        { env: hubEnv(home, database), stderr: out, stdin: 'ignore', stdout: out },
-      );
+      hub = Bun.spawn([binary, 'serve', '--listen', listen, '--builds', builds], {
+        env: hubEnv(home, database),
+        stderr: out,
+        stdin: 'ignore',
+        stdout: out,
+      });
     } finally {
       closeSync(out);
     }
     await until(
       'the Hub answers its health check',
+      // The Hub serves only TLS (ADR-0053): `service status`'s probe verifies it by its anchor.
       async () => {
-        try {
-          return (await fetch(`${origin}${healthPath}`)).ok;
-        } catch {
-          return false;
-        }
+        const [row] = await probeHub({
+          host: {
+            cwd: home,
+            env: { HANDSPIKE_HUB_DATABASE: database, HANDSPIKE_HUB_LISTEN: listen },
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+        return row?.value.startsWith('ok,') ?? false;
       },
       (up) => up,
       30_000,
@@ -238,7 +247,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       JSON.stringify({
         account: rig.user,
         address: rig.address,
-        bootstrap: loginOf(rig),
+        bootstrap: { account: rig.user },
         host_keys: rig.hostKeys,
         hub_url: origin,
         node,
@@ -252,6 +261,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       await older.build('darwin-arm64', 'hub'),
       hubEnv(home, database),
       ['node', 'adopt', '--declaration', declaration, '--builds', older.folder()],
+      `${loginOf(rig).password}\n`,
     );
     expect(adopted.code, `${adopted.stderr}\n${readFileSync(log, 'utf8')}`).toBe(0);
     expect(z.object({ state: z.string() }).parse(JSON.parse(adopted.stdout)).state).toBe(

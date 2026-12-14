@@ -10,9 +10,9 @@ import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { nodeCredentials } from './credentials.js';
 import { hubRunStore } from './hub-runs.js';
 import { openDatabase } from './open.js';
+import { pairForTest } from './pairing-fixture.js';
 import { reportRecorder } from './reports.js';
 import { runStore } from './runs.js';
 import type { RunStore } from './runs.js';
@@ -114,8 +114,8 @@ beforeEach(() => {
   database = openDatabase(join(directory, 'hub.db'));
   runs = runStore(database);
   hubTime = t(0);
-  nodeCredentials(database).pair(nodeA, t(0), 'http://node-a.example.com:7421');
-  nodeCredentials(database).pair(nodeB, t(0), 'http://node-b.example.com:7421');
+  pairForTest(database, nodeA, t(0), 'http://node-a.example.com:7421');
+  pairForTest(database, nodeB, t(0), 'http://node-b.example.com:7421');
   agent = new AgentLog(logOne);
   // The Hub hears each Node's log before it pushes it anything.
   agent.send(0);

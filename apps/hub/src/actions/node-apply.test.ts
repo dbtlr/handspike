@@ -13,8 +13,8 @@ import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
-import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 
 // `handspike-hub node apply`: the Hub's database and a fake Agent on the loopback that accepts a
@@ -64,7 +64,7 @@ beforeEach(() => {
     port: 0,
   });
   const opened = openDatabase(database);
-  nodeCredentials(opened).pair(nodeA, at(0), `http://127.0.0.1:${server.port}`);
+  pairForTest(opened, nodeA, at(0), `http://127.0.0.1:${server.port}`);
   reporter = nodeReporter(opened, nodeA);
   reporter.report({ version: Package.version });
   opened.close();

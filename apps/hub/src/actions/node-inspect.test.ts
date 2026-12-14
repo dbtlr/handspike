@@ -13,7 +13,7 @@ const offered = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfferedKeyOfTheStandInMach
 const password = 'bootstrap-password';
 const machine = {
   address: 'node-a.example.com',
-  bootstrap: { account: 'user', password },
+  bootstrap: { account: 'user' },
   host_keys: [offered],
   needs_facts: ['writable:~/bin'],
 };
@@ -40,7 +40,11 @@ const output = [
   '',
 ].join('\0');
 
-async function inspect(declaration: unknown, reply = { code: 0, stdout: output }) {
+async function inspect(
+  declaration: unknown,
+  reply = { code: 0, stdout: output },
+  stdin = `${password}\n`,
+) {
   const cwd = makeScratchDirectory('inspect-');
   const ssh = writeStandIns(cwd, { offeredKeys: [offered], password, reply }, process.execPath);
   await writeFile(join(cwd, 'machine.json'), JSON.stringify(declaration));
@@ -48,6 +52,7 @@ async function inspect(declaration: unknown, reply = { code: 0, stdout: output }
     argv: ['node', 'inspect', '--declaration', 'machine.json', '--database', 'state/hub.db'],
     cwd,
     env: { PATH: `${ssh.bin}:/usr/bin:/bin` },
+    stdin,
   });
   // Only mkfifo is real. The stand-in ssh uses its own askpass pipe in the scratch folder.
   const code = await hub.run({
@@ -80,6 +85,25 @@ test('node inspect refuses a check containing the bootstrap password before star
   const result = await inspect({ ...machine, needs_facts: [`program:${password}`] });
   expect(result.code).not.toBe(0);
   expect(result.records).toEqual([]);
+});
+
+test('node inspect refuses a declaration that holds the bootstrap password, naming the field, before starting SSH', async () => {
+  const result = await inspect({ ...machine, bootstrap: { account: 'user', password } });
+  expect(result.code).not.toBe(0);
+  expect(result.records).toEqual([]);
+  expect(result.stderr).toContain('bootstrap.password');
+  expect(result.stderr).toContain('standard input');
+});
+
+test('node inspect needs the bootstrap password on standard input, and refuses one too short', async () => {
+  const missing = await inspect(machine, undefined, '');
+  expect(missing.code).not.toBe(0);
+  expect(missing.records).toEqual([]);
+  const short = await inspect(machine, undefined, 'short\n');
+  expect(short.code).not.toBe(0);
+  expect(short.records).toEqual([]);
+  expect(short.stderr).toContain('at least 8 characters');
+  expect(short.stderr).not.toContain('short\n');
 });
 
 test('node inspect refuses a changed host key before login and leaves no pin', async () => {

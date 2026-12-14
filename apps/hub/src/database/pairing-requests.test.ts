@@ -17,9 +17,10 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { readState } from '../store/state.js';
-import { newCredentialSet, nodeCredentials } from './credentials.js';
+import { nodeCredentials } from './credentials.js';
 import { hubCredentials } from './hub-credentials.js';
 import { openDatabase } from './open.js';
+import { pairForTest } from './pairing-fixture.js';
 import { pairingRequests } from './pairing-requests.js';
 
 let database: Database;
@@ -186,10 +187,10 @@ test('the pending list says what the Hub holds under each identity', () => {
   const credentials = nodeCredentials(database);
   const nodeC = nodeIdentitySchema.parse('node-c');
   const nodeD = nodeIdentitySchema.parse('node-d');
-  credentials.record(nodeB, newCredentialSet(), t(0), undefined);
-  credentials.record(nodeC, newCredentialSet(), t(0), undefined);
+  pairForTest(database, nodeB, t(0));
+  pairForTest(database, nodeC, t(0));
   credentials.revoke(nodeC, t(0));
-  credentials.record(nodeD, newCredentialSet(), t(0), undefined);
+  pairForTest(database, nodeD, t(0));
   hubCredentials(database).remove(nodeD);
   const requests = pairingRequests(database);
   for (const node of [nodeA, nodeB, nodeC, nodeD]) {
@@ -299,7 +300,7 @@ test('an approved pairing request is dropped once its Node is revoked or paired 
   const second = agentAsks();
   requests.post(second.request, t(4));
   approve(second.code, t(5));
-  nodeCredentials(database).record(nodeA, newCredentialSet(), t(6), undefined);
+  pairForTest(database, nodeA, t(6));
   expect(requests.read(second.request.signature, t(7))).toBeUndefined();
 });
 
@@ -368,8 +369,7 @@ test('a code that makes the signature of two pairing requests is spent, and refu
 
 test('a pairing request that names a paired Node needs --replace, and the code is not spent', () => {
   const credentials = nodeCredentials(database);
-  const old = newCredentialSet();
-  credentials.record(nodeA, old, t(0), undefined);
+  const old = pairForTest(database, nodeA, t(0));
   const requests = pairingRequests(database);
   const asked = agentAsks();
   requests.post(asked.request, t(1));
@@ -390,9 +390,9 @@ test('a pairing request that names a paired Node needs --replace, and the code i
 
 test('a revoked Node, and one to pair again, need no --replace', () => {
   const credentials = nodeCredentials(database);
-  credentials.record(nodeA, newCredentialSet(), t(0), undefined);
+  pairForTest(database, nodeA, t(0));
   credentials.revoke(nodeA, t(1));
-  credentials.record(nodeB, newCredentialSet(), t(0), undefined);
+  pairForTest(database, nodeB, t(0));
   hubCredentials(database).remove(nodeB);
   const requests = pairingRequests(database);
   const forA = agentAsks(nodeA);

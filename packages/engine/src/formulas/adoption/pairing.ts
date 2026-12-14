@@ -17,14 +17,12 @@ const pairingInputs = z.strictObject({
   state: absolutePath,
   /** The Node's identity the Agent is paired as. */
   node: z.string().min(1),
-  /** The Hub's origin, the only place the Agent sends its credential. */
+  /** The Hub's HTTPS origin, the only place the Agent sends its credential. */
   hubOrigin: z.string().min(1),
-  /** The SHA-256 of the credential the Hub issued the Agent. */
+  /** The SHA-256 of the Agent's credential, as the Hub holds it for the Node. */
   agentCredentialSha256: hash,
   /** The SHA-256 of the Hub's credential, which the Agent checks every call against. */
   hubCredentialSha256: hash,
-  /** The pairing bundle, as JSON: a secret, which only pairing reads and nothing shows. */
-  bundle: z.string().optional(),
 });
 
 export type PairingInputs = z.infer<typeof pairingInputs>;
@@ -117,26 +115,83 @@ export async function readAgentStore(executor: Executor, state: string): Promise
   return readStore(path, (await readText(executor, path)) ?? '');
 }
 
+/** What the Agent's `pair --no-wait` answered (ADR-0053). */
+export type PairAnswer =
+  | { readonly kind: 'paired' }
+  /** Its pairing request is pending: `code` is its pairing code, a secret until it is approved. */
+  | { readonly kind: 'pending'; readonly code: string }
+  /** It failed, or answered what this reader cannot read. `detail` never holds its result. */
+  | { readonly kind: 'failed'; readonly detail: string };
+
+const pairResultSchema = z.union([
+  z.object({ state: z.literal('paired') }),
+  z.object({ state: z.literal('pending'), code: z.string().min(1) }),
+]);
+
 /**
- * The Agent is paired with the credentials the Hub issued in this adoption (ADR-0010, ADR-0042):
- * its credential store, `credentials.json` in its state folder, names the Node and the Hub's origin,
- * and holds the Agent's credential and the Hub's credential's hash that the inputs name by hash.
+ * Runs the Agent's `pair --hub <origin> --node <node> --no-wait` through `executor`, as the
+ * account the Agent manages, and reads its JSON result. The one way the Hub runs `pair`, both to
+ * send a pairing request and to finish one it approved. With `--no-wait` it never waits for an
+ * approval: a pending pairing request answers at once with its code. A failure's detail is built
+ * from standard error alone, since standard output carries the code.
+ */
+export async function askToPair(
+  executor: Executor,
+  inputs: Pick<PairingInputs, 'agent' | 'state' | 'node' | 'hubOrigin'>,
+): Promise<PairAnswer> {
+  const ran = await executor.run(inputs.agent, [
+    'pair',
+    '--hub',
+    inputs.hubOrigin,
+    '--node',
+    inputs.node,
+    '--state',
+    inputs.state,
+    '--no-wait',
+  ]);
+  if (ran === undefined) {
+    return { kind: 'failed', detail: `${inputs.agent} could not run` };
+  }
+  if (ran.code !== 0) {
+    return {
+      kind: 'failed',
+      detail: `${inputs.agent} pair failed: ${errorLines({ ...ran, stdout: '' })}`,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(ran.stdout);
+  } catch {
+    parsed = undefined;
+  }
+  const result = pairResultSchema.safeParse(parsed);
+  if (!result.success) {
+    return { kind: 'failed', detail: `${inputs.agent} pair gave a result handspike cannot read` };
+  }
+  return result.data.state === 'paired'
+    ? { kind: 'paired' }
+    : { kind: 'pending', code: result.data.code };
+}
+
+/**
+ * The Agent is paired with the Hub (ADR-0053): its credential store, `credentials.json` in its
+ * state folder, names the Node and the Hub's origin, and holds the Agent's credential and the Hub's
+ * credential's hash that the inputs name by hash, which are what the Hub holds for the Node.
  * Carried out as the account the Agent manages.
  *
- * Neither a credential nor the bundle ever leaves the probe or the run: what it found holds the
- * Agent's credential only as its SHA-256, and `redact` drops the bundle, which `runOperations`
- * then removes from every detail. Apply runs the Agent's `pair` with the bundle on its standard
- * input. Without a bundle it cannot pair, and fails: a store that does not match holds credentials
- * the Hub did not issue in this adoption.
+ * The Hub approves the Agent's pairing request before this operation runs, so apply only finishes
+ * it: it runs the Agent's `pair` with `--no-wait`, which reads the approval, checks its proof, and
+ * writes the store. A pairing request still pending fails the operation, never naming its code. No
+ * credential ever leaves the probe or the run: what it found holds the Agent's credential only as
+ * its SHA-256.
  */
 export const agentPairing: Formula<PairingInputs, PairingFound> = {
   name: 'agent.pairing',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: pairingInputs,
   subject: (inputs) => inputs.node,
   describe: (inputs) => `pair the Agent at ${inputs.state} as ${inputs.node}`,
-  redact: ({ bundle: _bundle, ...inputs }) => inputs,
   async probe(ctx, inputs) {
     const store = await readAgentStore(ctx.executor, inputs.state);
     return store.kind === 'unknown'
@@ -149,25 +204,21 @@ export const agentPairing: Formula<PairingInputs, PairingFound> = {
     found.hubOrigin === inputs.hubOrigin &&
     found.agentCredentialSha256 === inputs.agentCredentialSha256 &&
     found.hubCredentialSha256 === inputs.hubCredentialSha256,
-  async apply(ctx, inputs, found) {
-    if (inputs.bundle === undefined) {
-      return {
-        ok: false,
-        detail:
-          found.kind === 'paired'
-            ? `the Agent holds credentials the Hub did not issue for this adoption; pair it again with a new bundle`
-            : `the Agent at ${inputs.state} is not paired, and the operation carries no bundle to pair it with`,
-      };
+  async apply(ctx, inputs) {
+    const answer = await askToPair(ctx.executor, inputs);
+    switch (answer.kind) {
+      case 'failed': {
+        return { ok: false, detail: answer.detail };
+      }
+      case 'pending': {
+        return {
+          ok: false,
+          detail: `the Agent's pairing request for ${inputs.node} is not approved, so pair could not finish it`,
+        };
+      }
+      default: {
+        return { ok: true, detail: `paired the Agent as ${inputs.node}` };
+      }
     }
-    const paired = await ctx.executor.run(inputs.agent, ['pair', '--state', inputs.state], {
-      input: inputs.bundle,
-    });
-    if (paired === undefined) {
-      return { ok: false, detail: `${inputs.agent} could not run` };
-    }
-    if (paired.code !== 0) {
-      return { ok: false, detail: `${inputs.agent} pair failed: ${errorLines(paired)}` };
-    }
-    return { ok: true, detail: `paired the Agent as ${inputs.node}` };
   },
 };

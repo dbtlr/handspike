@@ -14,9 +14,10 @@ import type { MockFields } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
-import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { pairingRequests } from '../database/pairing-requests.js';
 import { hubTrustAnchor } from '../store/trust-anchor.js';
 
@@ -189,9 +190,8 @@ test('node approve of a code whose pairing request ended says it ended and is sp
 });
 
 test('node approve of a paired Node needs --replace, which then replaces its pairing', async () => {
-  const old = newCredentialSet();
   const opened = openDatabase(database);
-  nodeCredentials(opened).record(nodeA, old, new Date().toISOString(), undefined);
+  const old = pairForTest(opened, nodeA, new Date().toISOString());
   opened.close();
   const asked = agentAsks();
   const refused = await run(['node', 'approve', 'node-a', '--code', asked.code]);
