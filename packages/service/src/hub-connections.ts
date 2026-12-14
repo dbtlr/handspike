@@ -1,67 +1,136 @@
+import {
+  frameKind,
+  hubFrameLimit,
+  parseAnswer,
+  parseReply,
+  unauthenticatedCloseCode,
+  unauthenticatedCloseReason,
+  writeCall,
+  writeHello,
+  writeProbe,
+} from '@handspike/api/connection.js';
+import type { CallName, Exchange } from '@handspike/api/connection.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 
-// The Hub's side of the Agent connection (ADR-0051, ADR-0053). Each Node holds at most one open
-// connection, and only the socket authenticated for a Node may answer its current probe. The Hub
-// checks each connection every 15 seconds with a ping, and, when it is told how, checks again that
-// it still accepts the connection's credential, then and before each probe, closing a connection
+// The Hub's side of the Agent connection (ADR-0051, ADR-0053, ADR-0054). Each Node holds at most
+// one open connection, and only the socket authenticated for a Node may answer its current probe
+// or a call sent on it. At a connection's opening the Hub presents its credential for the Node in
+// a `hello`, then probes; the connection is open for calls from the Agent's reply until it closes.
+// The Hub checks each connection every 15 seconds with a ping, and checks again that it still
+// accepts the connection's credential, then and before each probe and call, closing a connection
 // whose credential it no longer accepts: so revocation and replacement close it by the next check.
 
 /**
- * What a connection was opened with: the Node, and the hash of the Agent credential it presented
- * when the Hub can check that credential again. A bare Node identity is never checked again.
+ * What a connection was opened with: the Node, the hash of the Agent credential it presented, so
+ * the Hub can check that credential again, and the Agent's version as its upgrade's
+ * `Handspike-Version` header named it.
  */
-export type ConnectionData =
-  | NodeIdentity
-  | { readonly node: NodeIdentity; readonly credentialHash: CredentialHash };
+export type ConnectionData = {
+  readonly node: NodeIdentity;
+  readonly credentialHash: CredentialHash;
+  readonly version: string;
+};
 
 /** Where the serving Hub records each connection's opening, its answered probe, and its closing. */
 export type ConnectionRecord = {
   readonly opened: (connection: string, node: NodeIdentity) => void;
+  /** The connection became open for calls: the Agent answered the probe after the `hello`. */
   readonly ready: (connection: string) => void;
   readonly closed: (connection: string) => void;
+  /** The Agent closed the connection at the `hello`: it refused the Hub's credential. */
+  readonly refused?: (connection: string) => void;
+};
+
+/** How long the Hub waits for one call's answer, and whether it gives up on the connection then. */
+export type CallOptions = {
+  readonly timeoutMs: number;
+  /**
+   * Close the connection when no answer comes in time, which ends every other call outstanding
+   * on it, so a frame still queued never reaches the Agent after one the Hub sends later.
+   */
+  readonly closeOnNoAnswer?: boolean;
 };
 
 type Socket = Bun.ServerWebSocket<ConnectionData>;
 type Link = {
-  socket: Socket;
-  connection: string;
-  heartbeat: ReturnType<typeof setInterval>;
+  readonly socket: Socket;
+  readonly connection: string;
+  readonly heartbeat: ReturnType<typeof setInterval>;
+  /** The last ping got no pong yet. */
   waiting: boolean;
-  pending?: { reply: string; finish: (failure?: string) => void };
+  /** A frame arrived from the Agent since the last check. */
+  heard: boolean;
+  /** What the runtime still held to send at the last check. */
+  buffered: number;
+  /** Open for calls: the Agent answered the probe after the `hello`. */
+  open: boolean;
+  /** The opening probe, while it is outstanding. */
+  opening?: Promise<void>;
+  /** The one outstanding probe. */
+  pending?: { readonly id: string; readonly finish: (failure?: string) => void };
+  /** The calls waiting for an answer on this connection, by id. */
+  readonly calls: Map<string, (exchange: Exchange) => void>;
 };
 
-const nodeOf = (data: ConnectionData): NodeIdentity =>
-  typeof data === 'string' ? data : data.node;
-
-/** The close code of a connection whose credential the Hub no longer accepts: a policy violation. */
-const refusedCode = 1008;
+/** How long the Hub waits for a probe's reply (ADR-0051). */
+const probeTimeoutMs = 5000;
 
 /**
- * The Hub's Agent connections. With `accepts`, every check and every probe first asks whether the
- * Hub still accepts the connection's credential, and closes it when not. With `record`, each
- * connection is recorded as it opens, becomes ready and closes, and the Hub probes each connection
- * once when it opens, recording it ready when the probe is answered. `checkEvery` is the interval
- * of the check, 15 seconds unless a test shortens it.
+ * The Hub's Agent connections. `version` is the Hub's own version, named in each `hello` and
+ * compared with each Agent's. `hubCredential` gives the Hub credential of a Node, read at each
+ * connection's opening; `undefined` is the "to pair again" state, in which the Hub sends nothing
+ * on the connection but its checks. With `accepts`, every check, probe and call first asks
+ * whether the Hub still accepts the connection's Agent credential, and closes it when not. With
+ * `record`, each connection is recorded as it opens, becomes open for calls, is refused and
+ * closes. `checkEvery` is the interval of the check, 15 seconds unless a test shortens it.
  */
 export function hubConnections({
   accepts,
   checkEvery = 15000,
+  hubCredential,
+  onOpenForCalls,
   record,
+  version,
 }: {
+  readonly version: string;
+  readonly hubCredential: (node: NodeIdentity) => string | undefined;
+  readonly onOpenForCalls?: (node: NodeIdentity) => void;
   readonly accepts?: (data: ConnectionData) => boolean;
   readonly checkEvery?: number;
   readonly record?: ConnectionRecord;
-} = {}) {
+}) {
   const links = new Map<NodeIdentity, Link>();
-  function drop(socket: Socket) {
-    const link = links.get(nodeOf(socket.data));
-    if (link?.socket === socket) {
-      clearInterval(link.heartbeat);
-      links.delete(nodeOf(socket.data));
-      link.pending?.finish('disconnected');
-      record?.closed(link.connection);
+  // The Nodes whose Agent refused the Hub's credential, until a connection opens for calls again.
+  const refused = new Set<NodeIdentity>();
+  // Who waits for each Node's connection to open for calls.
+  const openWaiters = new Map<NodeIdentity, Set<() => void>>();
+
+  function current(socket: Socket): Link | undefined {
+    const link = links.get(socket.data.node);
+    return link?.socket === socket ? link : undefined;
+  }
+  function drop(socket: Socket, code?: number) {
+    const link = current(socket);
+    if (link === undefined) {
+      return;
     }
+    clearInterval(link.heartbeat);
+    links.delete(socket.data.node);
+    link.pending?.finish('disconnected');
+    for (const settle of link.calls.values()) {
+      settle({ kind: 'no-answer', reason: 'The Agent connection closed before the answer came.' });
+    }
+    link.calls.clear();
+    if (code === unauthenticatedCloseCode && !link.open) {
+      refused.add(socket.data.node);
+      record?.refused?.(link.connection);
+    }
+    record?.closed(link.connection);
+  }
+  function terminate(socket: Socket) {
+    drop(socket);
+    socket.terminate();
   }
   // Closes the connection when the Hub no longer accepts its credential. Answers whether it stays.
   function stillAccepted(socket: Socket): boolean {
@@ -69,65 +138,120 @@ export function hubConnections({
       return true;
     }
     drop(socket);
-    socket.close(refusedCode, 'unauthenticated');
+    socket.close(unauthenticatedCloseCode, unauthenticatedCloseReason);
     return false;
   }
+  // The Hub credential for a Node, or `undefined` when it holds none or cannot read it.
+  function credentialFor(node: NodeIdentity): string | undefined {
+    try {
+      return hubCredential(node);
+    } catch {
+      return undefined;
+    }
+  }
+  // A check: closes a connection the Hub no longer accepts, and one whose last ping got no answer
+  // unless it shows it is alive another way: a frame came from the Agent, or the runtime sent part
+  // of what it held, since the last check. A connection busy with a large frame queues its ping
+  // behind that frame, so its pong comes late.
+  function check(socket: Socket) {
+    const link = current(socket);
+    if (link === undefined || !stillAccepted(socket)) {
+      return;
+    }
+    const buffered = socket.getBufferedAmount();
+    if (link.waiting && !link.heard && buffered >= link.buffered) {
+      terminate(socket);
+      return;
+    }
+    link.waiting = true;
+    link.heard = false;
+    link.buffered = buffered;
+    socket.ping();
+  }
+  function openedForCalls(node: NodeIdentity, link: Link) {
+    link.open = true;
+    refused.delete(node);
+    record?.ready(link.connection);
+    onOpenForCalls?.(node);
+    const waiters = openWaiters.get(node);
+    openWaiters.delete(node);
+    for (const wake of waiters ?? []) {
+      wake();
+    }
+  }
   const websocket: Bun.WebSocketHandler<ConnectionData> = {
-    close: drop,
+    close: (socket, code) => drop(socket, code),
     idleTimeout: 0,
-    maxPayloadLength: 128,
+    maxPayloadLength: hubFrameLimit,
     message(socket, message) {
-      const link = links.get(nodeOf(socket.data));
-      if (link?.socket === socket && link.pending?.reply === message) {
-        link.pending.finish();
+      const link = current(socket);
+      if (link === undefined) {
+        return;
+      }
+      link.heard = true;
+      if (typeof message !== 'string') {
+        return;
+      }
+      const kind = frameKind(message);
+      if (kind === 'reply') {
+        const id = parseReply(message);
+        if (id !== undefined && link.pending?.id === id) {
+          link.pending.finish();
+        }
+      } else if (kind === 'answer') {
+        const answer = parseAnswer(message);
+        if (answer !== undefined) {
+          link.calls.get(answer.id)?.({ body: answer.body, kind: 'answer', status: answer.status });
+        }
       }
     },
     open(socket) {
-      const node = nodeOf(socket.data);
+      const { node } = socket.data;
       const old = links.get(node);
       if (old) {
-        drop(old.socket);
-        old.socket.terminate();
+        terminate(old.socket);
       }
-      const heartbeat = setInterval(() => {
-        const link = links.get(node);
-        if (link?.socket !== socket || !stillAccepted(socket)) {
-          return;
-        }
-        if (link.waiting) {
-          drop(socket);
-          socket.terminate();
-        } else {
-          link.waiting = true;
-          socket.ping();
-        }
-      }, checkEvery);
       const connection = crypto.randomUUID();
-      links.set(node, { connection, heartbeat, socket, waiting: false });
-      if (record !== undefined) {
-        record.opened(connection, node);
-        void probeAtOpening(socket, connection, record);
+      const link: Link = {
+        buffered: 0,
+        calls: new Map(),
+        connection,
+        heard: false,
+        heartbeat: setInterval(() => check(socket), checkEvery),
+        open: false,
+        socket,
+        waiting: false,
+      };
+      links.set(node, link);
+      record?.opened(connection, node);
+      const credential = credentialFor(node);
+      if (credential === undefined) {
+        return;
       }
+      socket.send(writeHello({ program: 'hub', version }, credential));
+      link.opening = probeAtOpening(socket, link);
     },
     pong(socket) {
-      const link = links.get(nodeOf(socket.data));
-      if (link?.socket === socket) {
+      const link = current(socket);
+      if (link !== undefined) {
         link.waiting = false;
+        link.heard = true;
       }
     },
     sendPings: false,
   };
-  // Probes a connection that just opened, and records it ready once it answers while still open.
-  // A connection that does not answer its first probe stays open and is not ready.
-  async function probeAtOpening(socket: Socket, connection: string, recorder: ConnectionRecord) {
-    const node = nodeOf(socket.data);
+  // Probes a connection after its `hello`, and opens it for calls once the Agent answers while it
+  // is still the Node's. A connection that does not answer stays open and is not open for calls.
+  async function probeAtOpening(socket: Socket, link: Link): Promise<void> {
     try {
-      await probe(node);
+      await probe(socket.data.node);
     } catch {
       return;
+    } finally {
+      delete link.opening;
     }
-    if (links.get(node)?.socket === socket) {
-      recorder.ready(connection);
+    if (current(socket) === link) {
+      openedForCalls(socket.data.node, link);
     }
   }
   function probe(node: NodeIdentity): Promise<void> {
@@ -152,12 +276,126 @@ export function hubConnections({
         resolve();
       }
     };
-    const timer = setTimeout(() => finish('probe timeout'), 5000);
-    link.pending = { finish, reply: `reply ${id}` };
-    if (link.socket.send(`probe ${id}`) === 0) {
+    const timer = setTimeout(() => finish('probe timeout'), probeTimeoutMs);
+    link.pending = { finish, id };
+    if (link.socket.send(writeProbe(id)) === 0) {
       finish('disconnected');
     }
     return promise;
   }
-  return { connected: (node: NodeIdentity) => links.has(node), probe, websocket };
+  /**
+   * Sends the call `name` with `body` to the Node's Agent and waits for its answer. Never throws,
+   * and no reason it gives names a credential. The call is not reached when the Node has no
+   * connection open for calls, once any opening probe has settled; when the Hub no longer accepts
+   * the connection's Agent credential, which closes it; when the connection names another version
+   * than the Hub's and the call is not `update`; or when the runtime refuses the frame. A frame the
+   * runtime queues counts as sent. It got no answer when none came on the same connection within
+   * `timeoutMs`, or the connection closed first.
+   */
+  async function call(
+    node: NodeIdentity,
+    name: CallName,
+    body: unknown,
+    options: CallOptions,
+  ): Promise<Exchange> {
+    const opening = links.get(node)?.opening;
+    if (opening !== undefined) {
+      await opening;
+    }
+    const link = links.get(node);
+    if (link === undefined) {
+      return { kind: 'not-reached', reason: 'The Node has no Agent connection.' };
+    }
+    if (!link.open) {
+      return { kind: 'not-reached', reason: "The Node's Agent connection is not open for calls." };
+    }
+    if (!stillAccepted(link.socket)) {
+      return {
+        kind: 'not-reached',
+        reason: 'The Hub no longer accepts the Agent credential the connection was opened with.',
+      };
+    }
+    const agentVersion = link.socket.data.version;
+    if (agentVersion !== version && name !== 'update') {
+      return {
+        kind: 'not-reached',
+        reason: `The Agent is at version ${agentVersion} and the Hub at version ${version}, so the Hub sends it only the update call.`,
+      };
+    }
+    const id = crypto.randomUUID();
+    const { promise, resolve } = Promise.withResolvers<Exchange>();
+    const settle = (exchange: Exchange) => {
+      clearTimeout(timer);
+      link.calls.delete(id);
+      resolve(exchange);
+    };
+    const timer = setTimeout(() => {
+      settle({
+        kind: 'no-answer',
+        reason: `The Agent did not answer within ${options.timeoutMs} ms.`,
+      });
+      if (options.closeOnNoAnswer === true) {
+        terminate(link.socket);
+      }
+    }, options.timeoutMs);
+    link.calls.set(id, settle);
+    // Bun answers 0 for a frame it dropped, -1 for one it queued, and the bytes sent otherwise.
+    if (link.socket.send(writeCall(body === undefined ? { id, name } : { body, id, name })) === 0) {
+      settle({ kind: 'not-reached', reason: 'The Agent connection could not take the call.' });
+    }
+    return promise;
+  }
+  /**
+   * Resolves `true` as soon as the Node has a connection open for calls, and `false` once
+   * `timeoutMs` passes or `signal` aborts first.
+   */
+  function whenOpenForCalls(
+    node: NodeIdentity,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (openForCalls(node)) {
+      return Promise.resolve(true);
+    }
+    if (signal?.aborted === true) {
+      return Promise.resolve(false);
+    }
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const waiters = openWaiters.get(node) ?? new Set();
+    openWaiters.set(node, waiters);
+    const end = (opened: boolean) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', aborted);
+      waiters.delete(wake);
+      if (waiters.size === 0 && openWaiters.get(node) === waiters) {
+        openWaiters.delete(node);
+      }
+      resolve(opened);
+    };
+    const wake = () => end(true);
+    const aborted = () => end(false);
+    const timer = setTimeout(aborted, timeoutMs);
+    signal?.addEventListener('abort', aborted, { once: true });
+    waiters.add(wake);
+    return promise;
+  }
+  /** Whether the Node has a connection open for calls. */
+  function openForCalls(node: NodeIdentity): boolean {
+    return links.get(node)?.open === true;
+  }
+  return {
+    /** The version the Node's current connection names, or `undefined` when it has none. */
+    agentVersion: (node: NodeIdentity): string | undefined => links.get(node)?.socket.data.version,
+    call,
+    connected: (node: NodeIdentity) => links.has(node),
+    openForCalls,
+    probe,
+    /**
+     * Whether the Node's Agent refused the Hub's credential: it closed a connection at the
+     * `hello`, and no connection of the Node opened for calls since.
+     */
+    refusedHello: (node: NodeIdentity): boolean => refused.has(node),
+    websocket,
+    whenOpenForCalls,
+  };
 }
