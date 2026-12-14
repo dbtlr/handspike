@@ -70,6 +70,29 @@ _Avoid_: Key, password
 Ending a Node's three credentials on the Hub, so its Agent and CLI are refused, the Hub no longer calls its Agent, and the Hub leaves the Node out of its work until it is paired again. It leaves the Hub's SSH access to the Node in place.
 _Avoid_: Unpairing, deregistration
 
+**Store**:
+The Hub's encrypted record of the secrets it keeps, each an entry with a name. Nothing outside the Hub reads it.
+_Avoid_: Vault, keychain, secret manager
+
+**Store key**:
+The key that encrypts the entries of the store, kept in a file beside the Hub's database and never in it.
+_Avoid_: Master key, passphrase
+
+**Recovery key**:
+A copy of the store key that the fleet's owner keeps off the Hub, to rebuild the Hub from a copy of its database.
+_Avoid_: Backup key, escrow key
+
+**Trust count**:
+The number of pairings and revocations a Hub has made, kept in both its database and its store key file.
+
+**Restore hold**:
+The state of a Hub whose database and store key file disagree on the trust count. The Hub accepts no credential and starts no work until an operator confirms the restore.
+_Avoid_: Lockdown, quarantine
+
+**Trust anchor**:
+The certificate a caller is given before it first contacts the Hub. Its key signs the certificates the Hub serves, and a caller accepts no other.
+_Avoid_: Root certificate, pinned certificate
+
 **Tag**:
 A label a Node declares. Tags are the only way to group Nodes.
 _Avoid_: Role, group

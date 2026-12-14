@@ -4,7 +4,7 @@ title: "ADR-0051 - The Agent opens an encrypted connection to the Hub"
 description: "How the rig proves immediate delivery and verifies the Hub for both the Agent and the CLI."
 status: proposed
 created: 2026-12-13
-modified: 2026-12-13
+modified: 2026-12-14
 ---
 # ADR-0051 - The Agent opens an encrypted connection to the Hub
 
@@ -20,9 +20,11 @@ The Agent opens one persistent secure WebSocket to the Hub. The Hub decides when
 
 ### Trust before contact
 
-Handspike generates a disposable Hub TLS identity. The rig stands in for verified setup. It supplies the intended HTTPS origin and the Hub's public trust anchor to each caller independently of that connection. The private key stays on the Hub. Each caller checks the certificate against the supplied trust anchor and the intended name before presenting its own credential. A public root or the address alone cannot establish trust. Require TLS from the first byte on every network. Refuse plaintext, redirects and an unexpected peer. Do not learn a replacement identity by reconnecting.
+The Hub's TLS identity is a trust anchor: a certificate authority of its own that the Hub makes once and keeps in its store ([ADR-0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md)). The anchor's key signs nothing but the Hub's serving certificates. When it starts, the Hub issues a serving certificate for the names and addresses it is reached at, valid for 90 days, with a key it keeps only in memory. It never serves a certificate with less than 30 days left: it issues another and replaces its listener, because the runtime cannot change the certificate of a listener that is open. The connections of the old listener close, and each Agent reconnects as below. The Hub makes both certificates with `openssl`, and the anchor's key reaches `openssl` on standard input, never in a file or an argument.
 
-The same trust anchor must survive a Hub restart. A changed anchor requires fresh verified setup. The proof has no key renewal and no lasting pairing. Operator approval of a specific pending Agent, protected storage, revocation of live sessions and key renewal belong with pairing before ordinary use. Only synthetic credentials are used here. Keep them out of arguments, diagnostics, results and history.
+The rig stands in for verified setup. It supplies the intended HTTPS origin and the anchor's certificate to each caller independently of that connection. The private keys stay on the Hub. Each caller accepts only a serving certificate that the anchor's key signed and that names the intended origin, and checks both before presenting its own credential. A public root or the address alone cannot establish trust. Require TLS from the first byte on every network. Refuse plaintext, redirects and an unexpected peer. Do not learn a replacement identity by reconnecting.
+
+The same trust anchor survives a Hub restart and a new serving certificate, so neither disturbs a caller. A changed anchor requires fresh verified setup, and nothing replaces an anchor yet. The proof has no lasting pairing. Operator approval of a specific pending Agent, revocation of live sessions and replacing the anchor belong with pairing before ordinary use. Only synthetic credentials are used here. Keep them out of arguments, diagnostics, results and history.
 
 ### Two callers
 
@@ -44,3 +46,9 @@ The proof leaves run delivery, acknowledgment, withdrawal, reporting, inventory,
 ## Considered options
 
 Polling would tie delivery latency to the poll interval. A second route back to the Agent would retain the reachability problem. Client certificates would require issuing and renewing a second set of identities alongside the separate bearer credentials.
+
+Pinning one exact serving certificate, as the first proof did, needs no certificate authority. Every caller then needs fresh verified setup whenever the certificate expires or the Hub is reached at another address.
+
+## Changelog
+
+- 2026-12-14: The Hub's identity is a trust anchor kept in its store, which signs short-lived serving certificates. The first proof pinned one certificate made in memory for one day.
