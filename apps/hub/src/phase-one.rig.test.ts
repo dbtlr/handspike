@@ -1,6 +1,7 @@
 import { Database, SQLiteError } from 'bun:sqlite';
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -1112,6 +1113,83 @@ consumer:
   };
   // Opt in on a new disposable Mac for each case. The operator changes this
   // fixture outside the recipe and the whole VM is discarded after the proof.
+  test('a database restored from before a revocation is held, and a Hub rebuilt from a copy and its recovery key serves the Node again', async () => {
+    const hubDo = (...args: string[]) =>
+      hubCommand(hubBinary, home, [...args, '--database', database]);
+    // A Hub that cannot open its store, or is held, ends at once instead of listening.
+    const serveOnce = () => hubDo('serve', '--listen', `${rigGateway(rig)}:0`);
+    const replaceDatabase = (copy: string, files: readonly string[]) => {
+      for (const suffix of files) {
+        rmSync(`${database}${suffix}`, { force: true });
+      }
+      copyFileSync(copy, database);
+    };
+    expect((await cli('state', '--format', 'json')).code).toBe(0);
+
+    // What the fleet's owner keeps: the recovery key, and a copy of the database.
+    const recovery = join(scratch, 'recovery.key');
+    const exported = await hubDo('store', 'export-key', recovery);
+    expect(exported.code, exported.stderr).toBe(0);
+    const copy = join(scratch, 'before-revocation.db');
+    fromHub((opened) => opened.run('VACUUM INTO ?', [copy]));
+
+    const revoked = await hubDo('node', 'revoke', node);
+    expect(revoked.code, revoked.stderr).toBe(0);
+    expect((await cli('state', '--format', 'json')).code).not.toBe(0);
+
+    // The copy is restored over the database while the Hub is stopped. The Hub is then held: it
+    // does not start, so the Node revoked since the copy reaches no credential check.
+    await theHub().stop();
+    replaceDatabase(copy, ['', '-wal', '-shm']);
+    const heldServe = await serveOnce();
+    expect(heldServe.code).not.toBe(0);
+    expect(heldServe.stderr).toContain('restore hold');
+    expect(heldServe.stderr).toContain('from before a pairing or a revocation');
+    const heldList = await hubDo('node', 'list', '--fleet', checkout);
+    expect(heldList.code).not.toBe(0);
+    expect(heldList.stderr).toContain('store confirm-restore');
+
+    // Confirming shows the operator that the restored database trusts the Node again.
+    const confirmed = await hubDo('store', 'confirm-restore');
+    expect(confirmed.code, confirmed.stderr).toBe(0);
+    expect(confirmed.stderr).toContain(`${node}: paired at`);
+    await theHub().start();
+    expect((await cli('state', '--format', 'json')).code).toBe(0);
+    const again = await hubDo('node', 'revoke', node);
+    expect(again.code, again.stderr).toBe(0);
+    expect((await cli('state', '--format', 'json')).code).not.toBe(0);
+
+    // A Hub rebuilt from the copy alone: no store key file and no trust file beside it.
+    await theHub().stop();
+    replaceDatabase(copy, ['', '-wal', '-shm', '.store-key', '.trust']);
+    const noKey = await serveOnce();
+    expect(noKey.code).not.toBe(0);
+    expect(noKey.stderr).toContain('store restore-key');
+    const restored = await hubDo('store', 'restore-key', recovery);
+    expect(restored.code, restored.stderr).toBe(0);
+    const rebuiltServe = await serveOnce();
+    expect(rebuiltServe.code).not.toBe(0);
+    expect(rebuiltServe.stderr).toContain('restore hold');
+    const rebuilt = await hubDo('store', 'confirm-restore');
+    expect(rebuilt.code, rebuilt.stderr).toBe(0);
+    expect(rebuilt.stderr).toContain(`${node}: paired at`);
+
+    // The rebuilt Hub accepts the Node's CLI, and the Hub credential in the copy opens under the
+    // recovery key: the Agent accepts it when the Hub calls for a fresh inventory.
+    await theHub().start();
+    expect((await cli('state', '--format', 'json')).code).toBe(0);
+    const inventory = await inspectInventory(true);
+    expect(inventory.inventory.collectedAt).toBeDefined();
+
+    // No command printed the store key, and no file but the key files holds it.
+    const key = z.object({ key: z.string() }).parse(JSON.parse(readFileSync(recovery, 'utf8'))).key;
+    for (const printed of [exported, heldServe, heldList, confirmed, noKey, restored, rebuilt]) {
+      expect(printed.stdout + printed.stderr).not.toContain(key);
+    }
+    expect(readFileSync(theHub().log, 'utf8')).not.toContain(key);
+    expect(readFileSync(database).includes(key)).toBe(false);
+  });
+
   const scenario = process.env.HANDSPIKE_BREW_RIG;
   test.runIf(rig.kind === 'macos' && (scenario === 'existing' || scenario === 'fresh'))(
     'Homebrew package convergence',

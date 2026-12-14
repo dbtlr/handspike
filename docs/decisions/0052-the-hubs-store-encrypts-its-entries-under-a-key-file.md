@@ -2,7 +2,7 @@
 type: adr
 title: "ADR-0052 - The Hub's store encrypts its entries under a key file, and a restored database is held"
 description: "The Hub keeps each secret as an encrypted entry in its database, under one key in a file beside it. The owner exports that key as the recovery key. A trust count, kept in the database and in a second file, stops a Hub whose database was restored from before a pairing or a revocation."
-status: proposed
+status: accepted
 created: 2026-12-14
 modified: 2026-12-14
 ---
@@ -91,10 +91,11 @@ In the hold every command that opens the database refuses, and names the hold an
 
 A write to the trust file that the database's transaction then fails to follow also leaves the two different. The hold that follows is the safe outcome, and `confirm-restore` ends it.
 
-The hold has three limits:
+The hold has four limits:
 
 - A Hub that is running compares the two again only at its next pairing or revocation, which refuses in the hold. Until then it serves as it did. A database is restored while the Hub is stopped.
 - A database copied before the store existed, opened where no key file and no trust file is, looks like a Hub taking the store for the first time, and is not held. The operator revokes again every Node revoked after that copy, as [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) had the operator do after every restore.
+- A restore that puts back the trust file of the same moment with the database is not held, because the two agree. A backup of the database leaves the trust file out.
 - The count shows a restore. It is not a defense against someone who can write the database, who can also change the count.
 
 ### Moving a Hub that kept Hub credentials in plain form
@@ -130,3 +131,7 @@ A backup made before the migration still holds the Hub credentials of that time.
 - **Printing the recovery key once when the store is made.** The value then sits in a terminal, a service log or an Orchestrator's transcript.
 - **Keeping the trust count in the key file.** One file fewer. The Hub would then rewrite its only copy of the key at every pairing, and a recovery key would carry a count that `restore-key` and rotation each need a rule for.
 - **A count with no lineage.** After a confirmed restore the count starts again from the restored database's, so a later restore of another old copy can carry the same count and pass unheld.
+
+## Changelog
+
+- 2026-12-14: The store landed with this record, in `apps/hub/src/store`, so it is accepted. The Hub credentials are its only entries on a shipped Hub. The rig's proof alone makes the trust anchor.

@@ -72,7 +72,7 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0049](0049-machine-inspection-and-node-inventory.md) | Inspect before adoption and refresh inventory after pairing | proposed |
 | [0050](0050-authorize-sudo-for-one-apply-run.md) | An operator authorizes sudo for one apply run | proposed |
 | [0051](0051-the-agent-opens-an-encrypted-connection.md) | The Agent opens an encrypted connection to the Hub | proposed |
-| [0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md) | The Hub's store encrypts its entries under a key file, and a restored database is held | proposed |
+| [0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md) | The Hub's store encrypts its entries under a key file, and a restored database is held | accepted |
 
 ## Founding and restated records
 
