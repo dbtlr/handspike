@@ -9,6 +9,13 @@ import {
 import type { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import {
+  parseAnswer,
+  parseReply,
+  writeCall,
+  writeHello,
+  writeProbe,
+} from '@handspike/api/connection.js';
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { newInstanceIdentity, newRunIdentity } from '@handspike/api/identity.js';
@@ -26,9 +33,11 @@ import { reportSchema } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
 import { agentStatusSchema } from '@handspike/api/status.js';
 import { versionHeader } from '@handspike/api/version.js';
+import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
+import type { ServerWebSocket } from 'bun';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
@@ -39,6 +48,7 @@ import { interruptedDetail, stoppedAtStartDetail } from '../runs/at-start.js';
 import { NoUserIdsError, RunsAsRootError } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
 import { otherAnchor, serveStandInHub } from '../stand-in-hub.js';
+import type { StandInTalk } from '../stand-in-hub.js';
 import { readCheckInInterval, writeCheckInInterval } from '../state/check-in-interval.js';
 import { readCredentials, writeCredentials } from '../state/credentials.js';
 import type { CredentialStore } from '../state/credentials.js';
@@ -65,7 +75,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 // Whether the capture's logging fails, as an append to a full disk would.
-const logging = vi.hoisted(() => ({ fails: false }));
+// It counts the captures that logged, so a test can tell a prompt report from a check-in.
+const logging = vi.hoisted(() => ({ captures: 0, fails: false }));
 
 vi.mock('../report/capture.js', async (importOriginal) => {
   const capture = await importOriginal<{ readonly logChanges: typeof logChanges }>();
@@ -75,6 +86,7 @@ vi.mock('../report/capture.js', async (importOriginal) => {
       if (logging.fails) {
         throw new Error('the disk is full');
       }
+      logging.captures += 1;
       return capture.logChanges(...args);
     },
   };
@@ -94,6 +106,8 @@ type FakeHub = {
   inventories: Publication[];
   received: { report: Report; authorization: string | null; version: string | null }[];
   answer: ((report: Report) => Response) | undefined;
+  /** How the test plays the Hub's end of the Agent connection; without it the Hub sends nothing. */
+  talk: StandInTalk | undefined;
   stop: () => Promise<void>;
 };
 let hub: FakeHub;
@@ -107,6 +121,7 @@ async function startFakeHub(): Promise<FakeHub> {
     origin: '',
     received: [],
     stop: async () => {},
+    talk: undefined,
   };
   const served = await serveStandInHub({
     acceptConnections: true,
@@ -134,6 +149,10 @@ async function startFakeHub(): Promise<FakeHub> {
         outcome: 'recorded',
       });
     },
+    talk: {
+      message: (socket, frame) => fake.talk?.message?.(socket, frame),
+      open: (socket) => fake.talk?.open?.(socket),
+    },
   });
   fake.origin = served.origin;
   fake.anchor = served.anchor;
@@ -160,6 +179,7 @@ afterEach(async () => {
   await Promise.allSettled(stopping.map(async ({ running }) => running));
   daemon.installed = false;
   logging.fails = false;
+  logging.captures = 0;
   await hub.stop();
 });
 
@@ -340,6 +360,153 @@ test('a paired serve holds the Agent connection open while it serves, and closes
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
   await expect.poll(() => hub.connections.closed).toBe(1);
+});
+
+// Plays the Hub's end of the Agent connection: on open it presents `credential` in a hello as the
+// Hub at `version`, and it keeps what the Agent sends. `probe` and `call` send a frame and resolve
+// with the Agent's reply or answer.
+function hubEnd(credential: string, version = Package.version) {
+  let socket: ServerWebSocket | undefined;
+  const replies = new Set<string>();
+  const answers = new Map<string, { status: number; body: unknown }>();
+  hub.talk = {
+    message: (_socket, frame) => {
+      const reply = parseReply(frame);
+      if (reply !== undefined) {
+        replies.add(reply);
+      }
+      const answer = parseAnswer(frame);
+      if (answer !== undefined) {
+        answers.set(answer.id, { body: answer.body, status: answer.status });
+      }
+    },
+    open: (opened) => {
+      socket = opened;
+      opened.send(writeHello({ program: 'hub', version }, credential));
+    },
+  };
+  return {
+    answers,
+    call: async (name: string, body?: unknown) => {
+      const id = crypto.randomUUID();
+      socket?.send(writeCall({ body, id, name }));
+      await expect.poll(() => answers.has(id)).toBe(true);
+      return answers.get(id)!;
+    },
+    opened: () => socket !== undefined,
+    probe: async () => {
+      const id = crypto.randomUUID();
+      socket?.send(writeProbe(id));
+      await expect.poll(() => replies.has(id)).toBe(true);
+    },
+  };
+}
+
+test('once the Agent answers the first probe after the hello, it reports promptly without capturing', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  const end = hubEnd(hubCredential);
+  const { mock, running } = await startServe();
+  // The check-in at start captures and reports; the connection is then open, and not yet for calls.
+  await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  await expect.poll(end.opened).toBe(true);
+  await Bun.sleep(200);
+  const reports = hub.received.length;
+  const captures = logging.captures;
+  expect(captures).toBeGreaterThanOrEqual(1);
+  await end.probe();
+  await expect.poll(() => hub.received.length).toBeGreaterThan(reports);
+  // The prompt report sends what follows the entries the Hub held, and carries no drift. This
+  // stand-in answers a report of no entries without naming what it holds, so the loop then sends
+  // the log again, as it does after any such answer.
+  expect(hub.received[reports]?.report.after).toBeDefined();
+  expect(hub.received[reports]?.report.entries).toEqual([]);
+  expect(hub.received[reports]?.report.drift).toBeUndefined();
+  await Bun.sleep(300);
+  const settled = hub.received.length;
+  // A later probe on the same connection makes no other report.
+  await end.probe();
+  await Bun.sleep(300);
+  expect(hub.received.length).toBe(settled);
+  expect(logging.captures).toBe(captures);
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+});
+
+test('a paired serve serves the Hub’s calls on the connection, and keeps no sudo password or Hub credential', async () => {
+  const hubCredential = newCredential('hub');
+  const agentCredential = pairWithFakeHub(hubCredential);
+  const sudoPassword = 'example-sudo-password-2';
+  const end = hubEnd(hubCredential);
+  const { mock, running } = await startServe();
+  await expect.poll(end.opened).toBe(true);
+  await end.probe();
+
+  const status = await end.call('status');
+  expect(status.status).toBe(200);
+  expect(agentStatusSchema.parse(status.body)).toMatchObject({
+    node: 'node-a',
+    program: 'agent',
+    version: Package.version,
+  });
+  const operation = {
+    attended: false,
+    barrier: false,
+    formula: 'brew.formula',
+    formulaVersion: 1,
+    id: 'brew.formula:jq',
+    inputs: { name: 'jq' },
+    requires: [],
+  };
+  const push = {
+    log: newRunIdentity(),
+    operations: [operation],
+    run: newRunIdentity(),
+    sudoPassword,
+  };
+  // A push naming a log that is not the Agent's is refused before anything runs.
+  const refused = await end.call('run', push);
+  expect(refused).toEqual({ body: { code: 'log_changed' }, status: 409 });
+  const malformed = await end.call('run', { ...push, extra: sudoPassword });
+  expect(malformed.status).toBe(400);
+  expect(await end.call('withdraw', { log: push.log, run: push.run })).toMatchObject({
+    status: 409,
+  });
+  expect(await end.call('reboot')).toEqual({ body: { code: 'not_found' }, status: 404 });
+  const update = await end.call('update', { attempt: sudoPassword });
+  expect(update.status).toBe(422);
+  expect(update.body).toMatchObject({ outcome: 'refused', reason: 'malformed' });
+
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  const said = [JSON.stringify([...end.answers.values()]), mock.stderr.text, mock.stdout.text];
+  for (const secret of [sudoPassword, hubCredential, agentCredential]) {
+    expect(textsHolding(said, secret)).toEqual([]);
+  }
+  for (const secret of [sudoPassword, hubCredential]) {
+    expect(scanFolder(state, secret).holding).toEqual([]);
+  }
+});
+
+test('a call from a Hub at another version is refused 426, and the update call is still served', async () => {
+  const hubCredential = newCredential('hub');
+  pairWithFakeHub(hubCredential);
+  const end = hubEnd(hubCredential, '99.0.0');
+  const { mock, running } = await startServe();
+  await expect.poll(end.opened).toBe(true);
+  await end.probe();
+  expect((await end.call('status')).status).toBe(426);
+  const update = await end.call('update', {
+    attempt: crypto.randomUUID(),
+    binaries: {},
+    target: 'linux-x64',
+    version: '99.0.0',
+  });
+  expect(update.status).toBe(422);
+  // This Agent runs through a runtime, so it is not built for a release target.
+  expect(update.body).toMatchObject({ outcome: 'refused', reason: 'wrong_platform' });
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
 });
 
 test('a paired serve sends nothing to a Hub its anchor does not verify', async () => {
