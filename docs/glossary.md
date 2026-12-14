@@ -52,7 +52,7 @@ The stable name by which the Hub addresses a Node.
 _Avoid_: Hostname, address
 
 **Agent connection**:
-The persistent encrypted connection an Agent opens to the Hub in the [rig proof](decisions/0051-the-agent-opens-an-encrypted-connection.md). The Hub can send a request over it without waiting for a check-in.
+The persistent encrypted connection an Agent opens to the Hub in the [rig proof](decisions/0051-the-agent-opens-an-encrypted-connection.md). The Hub can send a probe over it without waiting for a check-in.
 
 **Pairing**:
 The exchange that gives an Agent, the Hub, and the Node's CLI their credentials for each other.

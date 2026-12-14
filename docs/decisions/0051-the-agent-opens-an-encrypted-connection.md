@@ -31,7 +31,7 @@ The same trust anchor must survive a Hub restart. A changed anchor requires fres
 
 ### Delivery and recovery
 
-The Hub sends a text frame `probe <id>` with a fresh UUID. Only `reply <id>` on that connection completes the request. Allow one outstanding request per Node. Fail promptly when disconnected or busy. Fail a pending request on replacement, disconnect or after five seconds. Never queue or replay probes. This exchange conveys no authority to execute a command.
+The Hub sends a text frame `probe <id>` with a fresh UUID. Only `reply <id>` on that connection completes the probe. Allow one outstanding probe per Node. Fail promptly when disconnected or busy. Fail a pending probe on replacement, disconnect or after five seconds. Never queue or replay probes. This exchange conveys no authority to execute a command.
 
 Detect idle link loss independently of capture. The Hub checks the connection every 15 seconds and drops it after a missed response at the next check. The Agent abandons a silent connection within 45 seconds. Bound a connection attempt to ten seconds. Retry after one second, doubling consecutive delays up to 30 seconds. Reset after a healthy exchange. Stopping cancels retries. A failed verification never enables a different route.
 
