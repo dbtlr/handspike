@@ -13,7 +13,7 @@ test('the adoption formulas are the Hub’s, at their versions, and none is the 
     ['access.no-passwordless-sudo', 1, 'sudo'],
     ['agent.lingering', 1, 'sudo'],
     ['agent.stopped', 1, 'sudo'],
-    ['agent.pairing', 2, 'user'],
+    ['agent.pairing', 3, 'user'],
     ['agent.service', 1, 'sudo'],
     ['agent.expected-attempt', 1, 'user'],
   ]);

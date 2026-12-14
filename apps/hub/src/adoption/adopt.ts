@@ -750,10 +750,33 @@ function pairingPlan(
  * account. A pending pairing request is approved here, with replacement, the Agent's listener as its
  * address, and the Hub's own anchor; its pairing code is held only in this call, until the
  * approval, and no message names it. An Agent that answers paired finished a pairing request the Hub
- * approved before, in an adoption that stopped part way, so nothing is approved. Throws naming why
- * when `pair` fails, or the approval ends as anything but approved.
+ * approved before, in an adoption that stopped part way, so nothing is approved; when that approval
+ * recorded another Agent origin than `agentOrigin`, the Agent is asked once more, which makes a new
+ * pairing request that is approved with `agentOrigin`. Throws naming why when `pair` fails, the
+ * approval ends as anything but approved, or the Hub still holds another Agent origin.
  */
 async function pairThroughExchange(
+  context: AdoptionContext,
+  executor: Executor,
+  asked: Pick<PairingInputs, 'agent' | 'state' | 'hubOrigin'> & { readonly node: NodeIdentity },
+  agentOrigin: string,
+): Promise<PairingHashes> {
+  const held = () => nodeCredentials(context.database).node(asked.node)?.agentOrigin;
+  let hashes = await askAndApprove(context, executor, asked, agentOrigin);
+  if (held() !== agentOrigin) {
+    hashes = await askAndApprove(context, executor, asked, agentOrigin);
+  }
+  const recorded = held();
+  if (recorded !== agentOrigin) {
+    throw new Error(
+      `The Hub holds ${recorded ?? 'no Agent origin'} for the Agent of ${asked.node}, not ${agentOrigin}, after pairing it twice.`,
+    );
+  }
+  return hashes;
+}
+
+/** One ask of the Agent's `pair --no-wait`, with the approval of a pending pairing request. */
+async function askAndApprove(
   context: AdoptionContext,
   executor: Executor,
   asked: Pick<PairingInputs, 'agent' | 'state' | 'hubOrigin'> & { readonly node: NodeIdentity },

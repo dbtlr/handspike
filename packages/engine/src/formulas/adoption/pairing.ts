@@ -29,11 +29,13 @@ export type PairingInputs = z.infer<typeof pairingInputs>;
 
 /**
  * What the Agent's credential store says of its pairing: none (no store, or one without the pairing
- * keys), a pairing with the Agent's credential as its SHA-256, or a shape handspike cannot read,
- * whose findings name only keys, never a value.
+ * keys), a pairing request the Agent has not finished (its `pairing-request.json` is still in the
+ * state folder, whatever the store holds), a pairing with the Agent's credential as its SHA-256, or
+ * a shape handspike cannot read, whose findings name only keys, never a value.
  */
 export type AgentStore =
   | { readonly kind: 'missing' }
+  | { readonly kind: 'unfinished' }
   | { readonly kind: 'unknown'; readonly reason: string; readonly findings: unknown }
   | {
       readonly kind: 'paired';
@@ -97,9 +99,14 @@ function readStore(path: string, text: string): AgentStore {
 /**
  * Reads the Agent's credential store, `credentials.json` in its `state` folder, through an
  * executor of the account the Agent manages. The one reader of it outside the Agent: the formula's
- * probe and the Hub's plan for a pairing both use it.
+ * probe and the Hub's plan for a pairing both use it. The Agent removes `pairing-request.json` last
+ * when `pair` finishes (ADR-0053), so while that file is there the pairing is `unfinished`, and
+ * running `pair` again finishes it.
  */
 export async function readAgentStore(executor: Executor, state: string): Promise<AgentStore> {
+  if ((await executor.stat(childPath(state, 'pairing-request.json'))) !== null) {
+    return { kind: 'unfinished' };
+  }
   const path = childPath(state, 'credentials.json');
   const info = await executor.stat(path);
   if (info === null) {
@@ -187,7 +194,7 @@ export async function askToPair(
  */
 export const agentPairing: Formula<PairingInputs, PairingFound> = {
   name: 'agent.pairing',
-  version: 2,
+  version: 3,
   privilege: 'user',
   inputs: pairingInputs,
   subject: (inputs) => inputs.node,

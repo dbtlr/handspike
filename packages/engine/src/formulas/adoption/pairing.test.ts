@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -39,7 +39,7 @@ const pending = (): RunResult =>
 
 /**
  * A home with the Agent's state folder, and an Agent whose `pair` answers as `pair` says, writing
- * the store when it answers paired, as the Agent's `pair` does once its pairing request is approved.
+ * the store and removing its pairing request file when it answers paired, as the Agent's `pair` does once its pairing request is approved.
  */
 function fixture(pair: (args: readonly string[]) => RunResult = paired) {
   const root = makeScratchDirectory('pairing');
@@ -50,6 +50,7 @@ function fixture(pair: (args: readonly string[]) => RunResult = paired) {
         const folder = args[args.indexOf('--state') + 1] ?? '';
         mkdirSync(folder, { recursive: true });
         writeFileSync(join(folder, 'credentials.json'), JSON.stringify(store));
+        rmSync(join(folder, 'pairing-request.json'), { force: true });
       }
       return answer;
     },
@@ -77,7 +78,7 @@ test('agent.pairing is the managed account’s, named for the Node it pairs', ()
   const { inputs } = fixture();
   const op = operation(agentPairing, inputs());
   expect(op.id).toBe(`agent.pairing:${inputs().node}`);
-  expect([agentPairing.privilege, agentPairing.version]).toEqual(['user', 2]);
+  expect([agentPairing.privilege, agentPairing.version]).toEqual(['user', 3]);
   expect(() => operation(agentPairing, inputs({ agent: 'agent' }))).toThrow();
   expect(() => operation(agentPairing, inputs({ state: '~/state' }))).toThrow();
   expect(() => operation(agentPairing, inputs({ hubCredentialSha256: 'abc' }))).toThrow();
@@ -99,6 +100,17 @@ test('an Agent paired with these credentials holds, without running pair', async
   holds();
   expect((await run())[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
   expect(executor.calls).toEqual([]);
+});
+
+test('an Agent whose store holds the pairing but whose pairing request is unfinished is finished by pair', async () => {
+  const { executor, holds, run, state } = fixture();
+  holds();
+  writeFileSync(join(state, 'pairing-request.json'), '{}');
+  expect(await readAgentStore(executor, state)).toEqual({ kind: 'unfinished' });
+  const [result] = await run();
+  expect(result).toMatchObject({ status: 'completed', detail: 'paired the Agent as node-a' });
+  expect(executor.calls).toHaveLength(1);
+  expect(existsSync(join(state, 'pairing-request.json'))).toBe(false);
 });
 
 test('a pairing request still pending fails the operation, and its code shows nowhere', async () => {
