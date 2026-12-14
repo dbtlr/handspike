@@ -86,7 +86,7 @@ export const rotateStoreKey: ActionHandler<typeof rotateKeyCommand> = async ({
     database.close();
   }
   await out.info(
-    'Made a new store key and encrypted every entry again under it. A recovery key exported before now opens nothing: export a new one with handspike-hub store export-key.',
+    'Made a new store key and encrypted every entry again under it. A recovery key exported before now no longer opens this database, only copies of it made before now: export a new one with handspike-hub store export-key.',
   );
 };
 

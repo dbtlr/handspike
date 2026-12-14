@@ -34,7 +34,7 @@ export const restoreKeyCommand = new Command('restore-key', {
 
 export const rotateKeyCommand = new Command('rotate-key', {
   description:
-    'Make a new store key and encrypt every entry again under it. A running Hub needs no restart. A recovery key exported earlier opens nothing afterward, so export a new one. It refuses on a store that does not open.',
+    'Make a new store key and encrypt every entry again under it. A running Hub needs no restart. A recovery key exported earlier no longer opens the database, only copies of it made before the rotation, so export a new one. It refuses on a store that does not open.',
 })
   .options(databaseOption)
   .action(rotateStoreKey);
