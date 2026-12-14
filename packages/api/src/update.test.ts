@@ -180,6 +180,7 @@ describe('the answer', () => {
       'hash_mismatch',
       'not_at_version',
       'staging_failed',
+      'download_failed',
     ]);
   });
 });
