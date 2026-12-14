@@ -1,7 +1,7 @@
 import { checkInIntervalSchema } from '@handspike/api/report.js';
+import { removeFileDurably, writeFileDurably } from '@handspike/service/durable.js';
 import { z } from 'zod';
 
-import { removeFileDurably, writeFileDurably } from './durable.js';
 import { readStateJson } from './file-system.js';
 
 // The check-in interval the Hub last gave the Agent (ADR-0043): `check-in-interval.json` in the

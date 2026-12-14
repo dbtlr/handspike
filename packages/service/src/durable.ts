@@ -3,9 +3,10 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-// Writes and removals that survive a power loss, for every file and folder the Agent keeps in its
-// state folder: the credential store, the update record, the capture scope and check-in interval
-// the Hub last gave, and the folders the state-shift log moves through.
+// Writes and removals that survive a power loss. The Agent uses them for every file and folder it
+// keeps in its state folder: the credential store, the update record, the capture scope and
+// check-in interval the Hub last gave, and the folders the state-shift log moves through. The Hub
+// uses them for its store key file (ADR-0052).
 //
 // On macOS `fsync` hands the data to the drive but does not make the drive flush its cache, so a
 // power loss can still tear a file that `fsync` returned for (fsync(2) on macOS). Only
@@ -101,8 +102,9 @@ export function syncFolder(path: string, platform: NodeJS.Platform): void {
  * 3. Renames it over `path`.
  * 4. Flushes the folder with `syncFolder`, so the rename itself survives.
  *
- * The writes are synchronous, so two writes in one process never interleave; the state folder's
- * lock keeps every other process out. `removeLeftovers` removes a temporary file a crash left.
+ * The writes are synchronous, so two writes in one process never interleave. The caller keeps every
+ * other process out: the Agent by its state folder's lock, the Hub by its database's write lock.
+ * A crash can leave the temporary file, which the caller removes.
  */
 export function writeFileDurably(path: string, text: string, platform: NodeJS.Platform): void {
   const temporary = `${path}${temporarySuffix}${randomBytes(8).toString('hex')}`;

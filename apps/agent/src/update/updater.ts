@@ -3,8 +3,8 @@ import { basename, join } from 'node:path';
 
 import type { AttemptIdentity, InstanceIdentity } from '@handspike/api/identity.js';
 import type { BinaryName, UpdateAnswer } from '@handspike/api/update.js';
+import { syncFolder } from '@handspike/service/durable.js';
 
-import { syncFolder } from '../state/durable.js';
 import { errorCodeText } from '../state/file-system.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { cliBeside } from '../state/installed-programs.js';

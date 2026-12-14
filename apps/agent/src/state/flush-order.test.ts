@@ -3,10 +3,10 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'nod
 import type { fsyncSync, openSync, renameSync, rmdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
+import { writeFileDurably } from '@handspike/service/durable.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
-import { writeFileDurably } from './durable.js';
 import type { AgentStatePaths } from './folder.js';
 import { prepareStateFolder } from './folder.js';
 import { openLocalLog } from './log.js';

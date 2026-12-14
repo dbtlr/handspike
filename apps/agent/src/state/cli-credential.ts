@@ -2,8 +2,8 @@ import { readdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import type { CliCredentialFile } from '@handspike/service/cli-credential.js';
+import { temporarySuffix, writeFileDurably } from '@handspike/service/durable.js';
 
-import { temporarySuffix, writeFileDurably } from './durable.js';
 import { securePrivateFolder } from './folder.js';
 
 // Removes the temporary files an earlier write of the file at `path` left when it crashed before its

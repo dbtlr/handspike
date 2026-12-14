@@ -14,10 +14,10 @@ import { attemptIdentitySchema } from '@handspike/api/identity.js';
 import type { AttemptIdentity } from '@handspike/api/identity.js';
 import { completedAttemptsKept } from '@handspike/api/report.js';
 import { isSemanticVersion, semanticVersionSchema } from '@handspike/api/version.js';
+import { writeFileDurably } from '@handspike/service/durable.js';
 import type { Child, Host } from '@loomcli/core';
 import { z } from 'zod';
 
-import { writeFileDurably } from './durable.js';
 import type { AgentStatePaths } from './folder.js';
 
 // The update record: `update.json` in the state folder. It carries attempt identities across the

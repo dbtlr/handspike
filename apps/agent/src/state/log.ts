@@ -18,9 +18,9 @@ import { canonicalJson } from '@handspike/api/json.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import type { LogOrigin, EntryKind } from '@handspike/api/report.js';
 import { entryDigest, entryKinds } from '@handspike/api/report.js';
+import { syncFolder } from '@handspike/service/durable.js';
 import { assertInstant, migrate, userVersion } from '@handspike/service/migrations.js';
 
-import { syncFolder } from './durable.js';
 import { errorCode, occupied } from './file-system.js';
 import type { AgentStatePaths } from './folder.js';
 import { latestMigration, migrations } from './migrations.js';

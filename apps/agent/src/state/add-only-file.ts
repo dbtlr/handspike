@@ -1,9 +1,9 @@
 import { chmodSync, readFileSync } from 'node:fs';
 
 import { canonicalJson } from '@handspike/api/json.js';
+import { writeFileDurably } from '@handspike/service/durable.js';
 import { EX_CONFIG, FatalError } from '@loomcli/core';
 
-import { writeFileDurably } from './durable.js';
 import { errorCode } from './file-system.js';
 
 // The form of the Agent's add-only files: the credential store, and the statuses the Agent has not

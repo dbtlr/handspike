@@ -233,6 +233,12 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The Hub's store seals its entries and reads and writes its key file inside a database
+        // transaction, which is synchronous, with the platform's crypto, fs, and path modules.
+        files: ['apps/hub/src/store/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         // The Agent's state, service, and LaunchDaemon code moves and writes its state files and
         // unit files, and its serve action resolves paths, with the platform's fs and path modules.
         files: [

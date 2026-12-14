@@ -3,6 +3,7 @@ import { lstat, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { syncDescriptor, syncFolder } from '@handspike/service/durable.js';
 import {
   escapeControlCharacters,
   EX_CONFIG,
@@ -25,7 +26,6 @@ import {
   serviceLabel,
 } from '../service.js';
 import type { UnitVariable } from '../service.js';
-import { syncDescriptor, syncFolder } from '../state/durable.js';
 import { errorCode } from '../state/file-system.js';
 import {
   daemonLogFolder,
