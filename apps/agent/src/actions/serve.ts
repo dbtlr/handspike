@@ -202,7 +202,11 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       // The Hub of the pairing, verified by its anchor on every call (ADR-0053).
       const hub = verifiedHub(pairing.hubOrigin, pairing.hubAnchor);
       // The Agent connection (ADR-0051), open while the Agent serves.
-      connection = connectAgent(hub, pairing.agentCredential, Package.version);
+      // Until the calls move onto it, it answers every call 404.
+      connection = connectAgent(hub, pairing.agentCredential, Package.version, {
+        hubCredentialHash: pairing.hubCredentialSha256,
+        serve: async () => ({ body: { code: 'not_found' }, status: 404 }),
+      });
       const endAtStart = settleRunsAtStart(opened, now);
       const warn = (message: string): void => {
         void out.warn(message);

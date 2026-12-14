@@ -18,6 +18,7 @@ import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
 import type { serveCommand } from '../commands/serve.js';
 import { agentConnections } from '../database/agent-connections.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
+import { hubCredentials } from '../database/hub-credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { nodesToPairAgain } from '../database/node-list.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
@@ -283,6 +284,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const openssl = opensslThrough(host);
     const anchor = await hubTrustAnchor(database, openssl);
     const credentials = nodeCredentials(database);
+    const hubCredentialStore = hubCredentials(database);
     // A Hub that stopped without closing its Agent connections left them recorded as open.
     const connections = agentConnections(database);
     connections.closeAll(now());
@@ -290,17 +292,17 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // A connection stays open only while the Hub accepts the Agent credential it presented, so
       // revocation and replacement close it by the next check (ADR-0053).
       accepts: (data) => {
-        if (typeof data === 'string') {
-          return false;
-        }
         const caller = credentials.callerFor(data.credentialHash);
         return caller?.kind === 'agent' && caller.node === data.node;
       },
+      // The Hub credential it presents in each connection's hello, read as the connection opens.
+      hubCredential: (node) => hubCredentialStore.get(node),
       record: {
         closed: (connection) => connections.closed(connection, now()),
         opened: (connection, node) => connections.opened(connection, node, now()),
         ready: (connection) => connections.ready(connection, now()),
       },
+      version: Package.version,
     });
     const app = hubApp({
       authenticate: authenticateWith(credentials),

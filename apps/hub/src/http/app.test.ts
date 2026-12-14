@@ -671,7 +671,7 @@ test('a Hub without the pairing exchange asks for a credential on its paths', as
   await expectRefused(response);
 });
 
-test('the Agent connection upgrades an Agent with the Node and the hash of its credential', async () => {
+test('the Agent connection upgrades an Agent with the Node, the hash of its credential, and its version', async () => {
   const upgraded: unknown[] = [];
   const response = await hubApp({ readiness: ready, version: '0.5.2' }).request(
     connectionPath,
@@ -686,7 +686,9 @@ test('the Agent connection upgrades an Agent with the Node and the hash of its c
     },
   );
   expect(response.status).toBe(200);
-  expect(upgraded).toEqual([{ credentialHash: credentialHash(agentCredential), node: 'node-a' }]);
+  expect(upgraded).toEqual([
+    { credentialHash: credentialHash(agentCredential), node: 'node-a', version: '0.5.2' },
+  ]);
 });
 
 const upgrade = () => true;

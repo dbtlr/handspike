@@ -35,6 +35,7 @@ import type { Report } from '@handspike/api/report.js';
 import { maxRequestBytes } from '@handspike/api/requests.js';
 import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
+import type { VersionVariables } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
 import { maxInventoryBytes } from '@handspike/engine/inventory/schema.js';
 import type { ConnectionData } from '@handspike/service/hub-connections.js';
@@ -103,7 +104,10 @@ export type HubBindings = {
   readonly upgrade?: (request: Request, data: ConnectionData) => boolean;
 };
 
-type HubEnvironment = { Bindings: HubBindings; Variables: CredentialVariables<HubCaller> };
+type HubEnvironment = {
+  Bindings: HubBindings;
+  Variables: CredentialVariables<HubCaller> & VersionVariables;
+};
 
 const notFound = (context: Context) => context.json({ code: 'not_found' } as const, 404);
 
@@ -137,8 +141,9 @@ const limited = (maxSize: number) =>
  * answered 429, and a read of a signature the Hub does not hold 404. No answer says whether the
  * Hub knows a Node identity.
  *
- * The Agent connection's path upgrades an Agent's request only, with the Node and the hash of the
- * credential it presented, so the connection's credential can be checked again.
+ * The Agent connection's path upgrades an Agent's request only, with the Node, the hash of the
+ * credential it presented, so the connection's credential can be checked again, and the Agent's
+ * version as the version check read it.
  *
  * The CLI's requests, plan, apply, the run read, and state, are served to a CLI caller only, and
  * to an Agent caller they do not exist; each acts on the caller's own Node.
@@ -273,7 +278,11 @@ export function hubApp({
     if (token === undefined || upgrade === undefined) {
       return notFound(context);
     }
-    const data = { credentialHash: credentialHash(token), node: context.get('caller').node };
+    const data = {
+      credentialHash: credentialHash(token),
+      node: context.get('caller').node,
+      version: context.get('sender').version,
+    };
     // Bun sends the upgrade's own answer once it succeeds, and ignores this one.
     return upgrade(context.req.raw, data)
       ? new Response(null)
