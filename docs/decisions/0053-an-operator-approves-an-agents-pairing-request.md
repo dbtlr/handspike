@@ -40,7 +40,7 @@ A pending pairing request is not a pairing. The Hub keeps it apart from the cred
 - It is **approved** from its approval for as long as the pairing it made stands.
 - It has **ended** when it expired or was refused. The Hub keeps an ended pairing request for one day, so that the Agent learns which of the two happened and so that the Hub knows its code if it is given later. Ended pairing requests do not count toward the limits.
 
-The read answers `pending` with the time left, `approved`, `refused` or `expired`, and 404 for a signature the Hub does not hold. Posting a pairing request the Hub already holds changes nothing and answers with that pairing request's state.
+The read answers `pending` with the time the pairing request expires by the Hub's clock, `approved`, `refused` or `expired`, and 404 for a signature the Hub does not hold. Posting a pairing request the Hub already holds changes nothing and answers with that pairing request's state.
 
 **The pairing request file has one way out of every state.** When `pair` finds a pairing request file, it reads that pairing request on the Hub before it does anything else, with or without `--no-wait`:
 
@@ -90,7 +90,7 @@ Pairing requests are managed from the Hub's own command line, on the Hub's machi
 | Case | The code |
 |---|---|
 | The Hub keeps the code's digest: it was given before | Stays spent |
-| The code makes the signature of an ended pairing request, or of more than one pairing request. More than one happens only when another party read the code | Is spent, and the Hub refuses every pending pairing request it matched |
+| The code makes the signature of an ended pairing request, or of more than one pairing request, under this Node identity or any other. More than one happens only when another party read the code | Is spent, and the Hub refuses every pending pairing request it matched |
 | The code makes no signature the Hub holds for that identity: a wrong code, a wrong Node identity, or a pairing request that never reached this Hub | Is not recorded |
 | The one pairing request it matches names a paired Node, and `--replace` was not given | Is not spent, so the operator can give it again with `--replace` |
 

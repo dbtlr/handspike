@@ -367,6 +367,71 @@ test('a code that makes the signature of two pairing requests is spent, and refu
   expect(nodeCredentials(database).node(nodeA)).toBeUndefined();
 });
 
+// What another party that read a code can post: a pairing request of its own, under any identity,
+// signed with that code.
+function rivalAsks(code: PairingCode, node: NodeIdentity): PairingRequest {
+  const signed = {
+    agentCredentialSha256: credentialHash(newCredential('agent')),
+    anchorSha256,
+    cliCredentialSha256: credentialHash(newCredential('cli')),
+    node,
+  };
+  return {
+    agent_credential_sha256: signed.agentCredentialSha256,
+    cli_credential_sha256: signed.cliCredentialSha256,
+    node,
+    signature: pairingSignature(code, signed),
+  };
+}
+
+test('a code whose pairing request was refused approves nothing under another identity, and is spent', () => {
+  const requests = pairingRequests(database);
+  const asked = agentAsks(nodeA);
+  requests.post(asked.request, t(0));
+  requests.refuse(requests.pending(t(0))[0]?.number ?? 0, t(1000));
+  const rival = rivalAsks(asked.code, nodeB);
+  requests.post(rival, t(2000));
+
+  expect(approve(asked.code, t(3000), { node: nodeB })).toEqual({ outcome: 'several' });
+  expect(nodeCredentials(database).node(nodeB)).toBeUndefined();
+  expect(requests.read(rival.signature, t(3000))).toEqual({ state: 'refused' });
+  expect(approve(asked.code, t(4000), { node: nodeB })).toEqual({ outcome: 'spent' });
+});
+
+test('a code whose pairing request expired approves nothing under another identity', () => {
+  const requests = pairingRequests(database);
+  const asked = agentAsks(nodeA);
+  requests.post(asked.request, t(0));
+  const after = pairingRequestLifetimeMs + 1000;
+  const rival = rivalAsks(asked.code, nodeB);
+  requests.post(rival, t(after));
+
+  expect(approve(asked.code, t(after + 1000), { node: nodeB })).toEqual({ outcome: 'several' });
+  expect(nodeCredentials(database).node(nodeB)).toBeUndefined();
+});
+
+test('a code that makes pending pairing requests under two identities approves neither, and refuses both', () => {
+  const requests = pairingRequests(database);
+  const asked = agentAsks(nodeA);
+  requests.post(asked.request, t(0));
+  const rival = rivalAsks(asked.code, nodeB);
+  requests.post(rival, t(1000));
+
+  expect(approve(asked.code, t(2000), { node: nodeB })).toEqual({ outcome: 'several' });
+  expect(requests.read(asked.request.signature, t(2000))).toEqual({ state: 'refused' });
+  expect(requests.read(rival.signature, t(2000))).toEqual({ state: 'refused' });
+  expect(approve(asked.code, t(3000))).toEqual({ outcome: 'spent' });
+});
+
+test('a code given with the wrong Node identity matches nothing there, and still approves its own', () => {
+  const requests = pairingRequests(database);
+  const asked = agentAsks(nodeA);
+  requests.post(asked.request, t(0));
+
+  expect(approve(asked.code, t(1000), { node: nodeB })).toEqual({ outcome: 'no-match' });
+  expect(approve(asked.code, t(2000))).toMatchObject({ outcome: 'approved' });
+});
+
 test('a pairing request that names a paired Node needs --replace, and the code is not spent', () => {
   const credentials = nodeCredentials(database);
   const old = pairForTest(database, nodeA, t(0));

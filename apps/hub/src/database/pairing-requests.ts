@@ -66,8 +66,9 @@ export type Approval = {
  * - `approved`: the pairing is made; `replaced` when it ended a working pairing.
  * - `spent`: the Hub keeps the code's digest, because it was given before. It stays spent.
  * - `ended`: the code makes the signature of a pairing request that ended. It is now spent.
- * - `several`: the code makes the signature of more than one pairing request, which happens only
- *   when another party read it. It is now spent, and every pending one it matched is refused.
+ * - `several`: the code makes the signature of more than one pairing request, under this identity
+ *   or any other, which happens only when another party read it. It is now spent, and every
+ *   pending one it matched is refused.
  * - `no-match`: the code makes no signature the Hub holds for that identity. It is not recorded.
  * - `paired`: the one it matches names a paired Node and `replace` was not given. It is not spent.
  */
@@ -168,9 +169,7 @@ export function pairingRequests(database: Database): PairingRequests {
   const findBySignature = database.query<RequestRow, [string]>(
     'SELECT * FROM pairing_request WHERE signature = ?',
   );
-  const findOfNode = database.query<RequestRow, [string]>(
-    'SELECT * FROM pairing_request WHERE node = ? ORDER BY number',
-  );
+  const findAll = database.query<RequestRow, []>('SELECT * FROM pairing_request ORDER BY number');
   const countPending = database.query<{ all: number; one: number }, [string, string]>(
     `SELECT COUNT(*) AS "all", COALESCE(SUM(node = ?2), 0) AS one
      FROM pairing_request WHERE state = 'pending' AND expires_at > ?1`,
@@ -257,7 +256,9 @@ export function pairingRequests(database: Database): PairingRequests {
     if (isSpent.get(digest) !== null) {
       return { outcome: 'spent' };
     }
-    const matches = findOfNode.all(node).filter((row) =>
+    // Every pairing request the Hub holds, under any Node identity: a party that read the code can
+    // post one of its own under another identity, and the code must not approve it.
+    const matches = findAll.all().filter((row) =>
       sameSignature(
         pairingSignature(code, {
           agentCredentialSha256: credentialHashSchema.parse(row.agent_credential_sha256),
@@ -268,7 +269,9 @@ export function pairingRequests(database: Database): PairingRequests {
         row.signature,
       ),
     );
-    if (matches.length === 0) {
+    const [only] = matches;
+    // Nothing matched, or the one match names another identity: a wrong code or a wrong identity.
+    if (only === undefined || (matches.length === 1 && only.node !== node)) {
       return { outcome: 'no-match' };
     }
     const pendingMatches = matches.filter((row) => isPending(row, now));
