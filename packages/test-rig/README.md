@@ -133,7 +133,9 @@ Run the test from `apps/hub`. Point `HANDSPIKE_RIG_STATE` at the state directory
 )
 ```
 
-For the update suite, replace the filename with `src/update/update.rig.test.ts`. After the last test, run `bun run rig:down` from the repository root and close the session with `tmux kill-session -t handspike-rig`.
+For the update suite, replace the filename with `src/update/update.rig.test.ts`, and for adoption with `src/adoption/adopt.rig.test.ts`. After the last test, run `bun run rig:down` from the repository root and close the session with `tmux kill-session -t handspike-rig`.
+
+Each suite serves its own Hub on the Mac, at the Mac's address on the rig network. The Hub calls an Agent only over the Agent connection, so `node apply`, `node update`, and `node inventory --refresh` hand their work to that serving Hub. The Agent listens only on the test machine's loopback address. A test asks the Agent's health on the test machine itself, through `tart exec`, which logs no account in and so starts no session.
 
 ### Test Homebrew on disposable Macs
 

@@ -10,7 +10,6 @@ import {
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
-import { healthPath } from '@handspike/api/paths.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
@@ -27,6 +26,7 @@ import {
   loginOf,
   closeRigNode,
   openRigShell,
+  rigAgentAnswers,
   rigAgentService,
   rigBuilds,
   rigGateway,
@@ -325,11 +325,13 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       [2, 'succeeded'],
     ]);
     expect(result).toMatchObject({ state: 'current', version: nextVersion });
-    // The reinstall left the Agent at the next version, serving again at its declared address.
+    // The reinstall left the Agent at the next version, serving health again on the machine's
+    // loopback address, the only address its listener takes (ADR-0054).
     expect(sha256(await onMachine('~/.local/bin/handspike-agent'))).toBe(
       sha256(await Bun.file(await newer.build(target, 'agent')).bytes()),
     );
-    const health = await fetch(`http://${rig.address}:7421${healthPath}`);
-    expect(health.ok).toBe(true);
+    expect(
+      await until('the Agent answers its health call', () => rigAgentAnswers(rig), Boolean, 60_000),
+    ).toBe(true);
   });
 });

@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
-import { healthPath } from '@handspike/api/paths.js';
 import { issueServingCertificate } from '@handspike/service/hub-identity.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js';
@@ -20,6 +19,7 @@ import {
   loginOf,
   onRigMachine,
   openRigShell,
+  rigAgentAnswers,
   rigBuilds,
   rigCleanupScript,
   rigGateway,
@@ -53,6 +53,9 @@ afterAll(() => {
 });
 
 const now = () => new Date().toISOString();
+
+/** The port the declarations name, which the Agent takes on the machine's loopback address. */
+const agentPort = 7421;
 
 /**
  * A Hub serving in this process, over a database of its own, at the rig's gateway: only TLS, with
@@ -101,7 +104,7 @@ async function declarationOf(
   return {
     account: rig.user,
     address: rig.address,
-    agentPort: 7421,
+    agentPort,
     bootstrap: loginOf(rig),
     hostKeys: hostKeys ?? rig.hostKeys,
     hubOrigin,
@@ -140,16 +143,9 @@ async function asAccount(rig: RigMachine, scratch: string, script: string) {
   return onRigMachine(rig, { builds, copy: 'login', folder: scratch }, 'login', script);
 }
 
-/** Whether the Agent answers its health call at the declared address. */
+/** Whether the Agent answers its health call on the machine's loopback address. */
 async function agentAnswers(rig: RigMachine): Promise<boolean> {
-  try {
-    const health = await fetch(`http://${rig.address}:7421${healthPath}`, {
-      signal: AbortSignal.timeout(3000),
-    });
-    return health.status === 200;
-  } catch {
-    return false;
-  }
+  return rigAgentAnswers(rig, agentPort);
 }
 
 /** Waits up to `ms` for `condition`, looking every half second. */
@@ -417,7 +413,7 @@ launchctl bootstrap user/$(id -u) "$job"`,
         await declarationOf(rig, hub.origin, true),
       );
       expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
-      // The Agent kept running: it still answers at the declared address.
+      // The Agent kept running: it still answers on the machine's loopback address.
       expect(await agentAnswers(rig)).toBe(true);
     });
 

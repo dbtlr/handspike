@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+import { healthPath } from '@handspike/api/paths.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
@@ -331,6 +332,30 @@ export async function onRigMachine(
   } finally {
     await shell.close();
   }
+}
+
+/**
+ * Whether the Agent answers its health call on the machine's own loopback address at `port`. The
+ * Agent's listener takes only a loopback address (ADR-0054), so nothing off the machine reaches it:
+ * the call is made on the machine, through `tart exec`, its console, which logs no account in, so
+ * it never starts a session, nor the Agent with it. Bash's `/dev/tcp` sends the request, since both
+ * rig machines ship bash and neither is sure to ship an HTTP client.
+ */
+export async function rigAgentAnswers(rig: RigMachine, port = 7421): Promise<boolean> {
+  const request = `GET ${healthPath} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n`;
+  const asked = Bun.spawn(
+    [
+      'tart',
+      'exec',
+      rig.name,
+      '/bin/bash',
+      '-c',
+      `exec 3<>/dev/tcp/127.0.0.1/${String(port)} || exit 1; printf '${request}' >&3; head -n 1 <&3`,
+    ],
+    { stderr: 'ignore', stdin: 'ignore', stdout: 'pipe', timeout: 30_000 },
+  );
+  const [code, stdout] = await Promise.all([asked.exited, new Response(asked.stdout).text()]);
+  return code === 0 && /^HTTP\/1\.[01] 200 /u.test(stdout);
 }
 
 /**
