@@ -14,10 +14,11 @@ const setupSchema = z.object({
   version: z.string(),
 });
 
-async function refusedSocket(
+export async function refusedSocket(
   peer: ReturnType<typeof verifiedHub>,
   credential: string,
   version: string,
+  expected: 'certificate' | 'caller',
 ) {
   const socket = openAgentSocket(peer, credential, version);
   const refused = Promise.withResolvers<boolean>();
@@ -25,7 +26,17 @@ async function refusedSocket(
     refused.resolve(false);
     socket.terminate();
   });
-  socket.addEventListener('close', () => refused.resolve(true));
+  // Bun reports both refusals and network failures as close 1006. Only the
+  // error event distinguishes them. A refused upgrade has no HTTP status field.
+  socket.addEventListener('error', (event) => {
+    const error: unknown = event.error;
+    refused.resolve(
+      expected === 'certificate'
+        ? error instanceof Error && 'code' in error && error.code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
+        : event.message.endsWith('Expected 101 status code: 401'),
+    );
+  });
+  socket.addEventListener('close', () => refused.resolve(false));
   return refused.promise;
 }
 
@@ -64,8 +75,8 @@ async function run() {
     Promise.resolve(refusedPlaintext()),
     refusedState(unexpected, cli, 'unreachable'),
     refusedState(peer, agent, 'unauthenticated'),
-    refusedSocket(unexpected, agent, version),
-    refusedSocket(peer, cli, version),
+    refusedSocket(unexpected, agent, version, 'certificate'),
+    refusedSocket(peer, cli, version, 'caller'),
   ]);
   if (!checks.every(Boolean)) {
     throw new Error('refusal failed');
@@ -95,8 +106,10 @@ async function run() {
 }
 
 // Keep the input and any exception details off the test runner's output.
-try {
-  await run();
-} catch {
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await run();
+  } catch {
+    process.exitCode = 1;
+  }
 }

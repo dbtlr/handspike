@@ -10,6 +10,7 @@ import { connectAgent, openAgentSocket } from '@handspike/service/agent-connecti
 import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
+import { refusedSocket } from './proof-guest.js';
 import { disposableIdentity, proofNode, serveProof } from './proof-hub.js';
 
 const hostname = '127.0.0.1';
@@ -168,4 +169,15 @@ test('neither client follows a redirect, even to the same Hub', async () => {
   socket.addEventListener('close', () => ended.resolve());
   await ended.promise;
   expect(paths).toEqual([statePath, connectionPath]);
+});
+
+test('the guest distinguishes an unavailable Hub from either expected WebSocket refusal', async () => {
+  const { agent, cli, hub, origin, peer } = fixture();
+  const other = verifiedHub(origin, disposableIdentity(hostname).cert);
+  expect(await refusedSocket(other, agent, version, 'certificate')).toBe(true);
+  expect(await refusedSocket(peer, cli, version, 'caller')).toBe(true);
+  expect(await refusedSocket(peer, cli, version, 'certificate')).toBe(false);
+  await hub.stop();
+  expect(await refusedSocket(other, agent, version, 'certificate')).toBe(false);
+  expect(await refusedSocket(peer, cli, version, 'caller')).toBe(false);
 });
