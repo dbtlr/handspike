@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { credentialHash } from '@handspike/api/credential.js';
 import { newRunIdentity } from '@handspike/api/identity.js';
 import type { RunIdentity } from '@handspike/api/identity.js';
-import { writePairingBundle } from '@handspike/api/pairing.js';
+import { writePairingBundle } from '@handspike/api/pairing-bundle.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';

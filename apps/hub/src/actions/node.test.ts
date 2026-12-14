@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { credentialHash } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
-import { pairingBundleSchema } from '@handspike/api/pairing.js';
+import { pairingBundleSchema } from '@handspike/api/pairing-bundle.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';

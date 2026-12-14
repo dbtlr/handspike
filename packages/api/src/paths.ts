@@ -63,5 +63,21 @@ export const hubRunRoute = `${runsPath}/:run`;
 /** The path of the Hub's run read for `run`, which `hubRunRoute` serves. */
 export const hubRunPath = (run: string): string => `${runsPath}/${encodeURIComponent(run)}`;
 
-/** The rig's secure Agent WebSocket upgrade (ADR-0051). */
+/** The Agent connection's secure WebSocket upgrade (ADR-0051), behind the version check and the Agent's credential. */
 export const connectionPath = `${apiPrefix}/connection`;
+
+// The pairing exchange (ADR-0053), served by the Hub behind the version check and outside the
+// credential check: an Agent that asks to be paired has no credential the Hub knows.
+
+/** The Hub's trust anchor: its certificate, which an Agent takes before it can verify the Hub. */
+export const pairingAnchorPath = `${apiPrefix}/pairing/anchor`;
+
+/** Where an Agent posts a pairing request. */
+export const pairingRequestsPath = `${apiPrefix}/pairing/requests`;
+
+/** The Hub's route of the read of one pairing request, by its signature. */
+export const pairingRequestRoute = `${pairingRequestsPath}/:signature`;
+
+/** The path of the read of the pairing request `signature`, which `pairingRequestRoute` serves. */
+export const pairingRequestPath = (signature: string): string =>
+  `${pairingRequestsPath}/${encodeURIComponent(signature)}`;

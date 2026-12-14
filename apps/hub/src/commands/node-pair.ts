@@ -1,6 +1,6 @@
 import { hubOriginOf, hubUrlSchema } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
-import type { PairingBundleJson } from '@handspike/api/pairing.js';
+import type { PairingBundleJson } from '@handspike/api/pairing-bundle.js';
 import { Command } from '@loomcli/core';
 import type { StandardSchemaV1 } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';

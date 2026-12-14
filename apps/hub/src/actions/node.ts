@@ -1,5 +1,5 @@
 import { hubOriginOf } from '@handspike/api/credential.js';
-import { writePairingBundle } from '@handspike/api/pairing.js';
+import { writePairingBundle } from '@handspike/api/pairing-bundle.js';
 import type { ActionHandler } from '@loomcli/core';
 
 import type { nodePairCommand } from '../commands/node-pair.js';

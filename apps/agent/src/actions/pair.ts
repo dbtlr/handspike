@@ -1,4 +1,4 @@
-import { readPairingBundle } from '@handspike/api/pairing.js';
+import { readPairingBundle } from '@handspike/api/pairing-bundle.js';
 import { defaultCliCredentialPath } from '@handspike/service/cli-credential.js';
 import { removeFileDurably } from '@handspike/service/durable.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';

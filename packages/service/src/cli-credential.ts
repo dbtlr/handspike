@@ -7,15 +7,21 @@ import { z } from 'zod';
 
 import { NoStateFolderError, usable } from './state-folder.js';
 
-// The CLI's credential file of ADR-0042 and ADR-0046: `credential.json` in `.local/state/handspike`
-// under the managed account's home. The Agent's `pair` command writes it, mode 0600, from the pairing bundle, and the CLI
-// reads it to send requests to the Hub. Every version reads it, so its form changes only by adding
-// fields, and a reader ignores a field it does not know.
+// The CLI's credential file of ADR-0053 and ADR-0046: `credential.json` in `.local/state/handspike`
+// under the managed account's home. The Agent's `pair` command writes it, mode 0600, once the Hub
+// approved its pairing request, and the CLI reads it to send requests to the Hub. Every version
+// reads it, so its form changes only by adding fields, and a reader ignores a field it does not
+// know.
 
 /** The file's content. */
 export const cliCredentialFileSchema = z.object({
   /** The CLI credential, which the CLI presents to the Hub, and to no other origin. */
   credential: credentialSchema('cli'),
+  /**
+   * The certificate of the Hub's trust anchor, as PEM, which the Agent took at pairing. The CLI
+   * accepts only a Hub certificate that this anchor's key signed.
+   */
+  hub_anchor: z.string().min(1),
   /** The Hub's origin, the only place the CLI sends its credential. */
   hub_origin: hubOriginSchema,
   /** The Node the credential belongs to. */
@@ -42,7 +48,8 @@ export function defaultCliCredentialPath(
 
 /**
  * Reads the file at `path`, or `undefined` when it is missing, cannot be read, is not JSON, or holds
- * no valid credential, Hub origin, or Node: each means the CLI is not paired.
+ * no valid credential, trust anchor, HTTPS Hub origin, or Node: each means the CLI is not paired. A
+ * file written before the Hub served TLS holds no anchor, so its Node must be paired again.
  */
 export function readCliCredentialFile(path: string): CliCredentialFile | undefined {
   let value: unknown;
