@@ -1,4 +1,5 @@
-// Where the Hub's and the Agent's APIs are served. `v1` is the generation of the API, not
+// Where the Hub's and the Agent's APIs are served. The Agent's listener serves only health; every
+// call the Hub makes to an Agent travels over the Agent connection (ADR-0054). `v1` is the generation of the API, not
 // handspike's version: compatibility between versions follows the `Handspike-Version` header and
 // the API's grow-only rule (ADR-0040). A breaking redesign of the whole API would be served under
 // `/api/v2` beside this one, which keeps serving.
@@ -10,14 +11,8 @@ export const apiPrefix = '/api/v1';
 export const healthPath = `${apiPrefix}/health`;
 
 /**
- * The Agent's update call (ADR-0040, ADR-0041). Its path, request, and answer never change in
- * shape, since a Hub at any version calls an Agent at any version through it.
- */
-export const updatePath = `${apiPrefix}/update`;
-
-/**
- * The status call (ADR-0053), served by the Hub and by each Agent behind the version check and the
- * credential check. It answers who the receiver is, and for the Hub who the caller is.
+ * The Hub's status call (ADR-0053), behind the version check and the credential check. It answers
+ * the Hub's version and who the caller is.
  */
 export const statusPath = `${apiPrefix}/status`;
 
@@ -27,20 +22,11 @@ export const statusPath = `${apiPrefix}/status`;
  */
 export const reportPath = `${apiPrefix}/report`;
 
-/** The Agent publishes inventory here. The Hub requests a refresh here on the Agent (ADR-0049). */
+/** Where the Agent publishes its inventory to the Hub (ADR-0049). */
 export const inventoryPath = `${apiPrefix}/inventory`;
 
-/**
- * The Agent's run call (ADR-0044): the Hub pushes a run here, once. Behind the version check and the
- * Hub's credential.
- */
+/** The prefix of the Hub's run read, `hubRunRoute`. */
 export const runsPath = `${apiPrefix}/runs`;
-
-/**
- * The Agent's withdrawal (ADR-0044): the Hub settles a push that got no answer here. Behind the same
- * checks as the run call.
- */
-export const withdrawPath = `${apiPrefix}/runs/withdraw`;
 
 // The CLI's requests to the Hub (ADR-0046), served by the Hub behind the version check and a CLI's
 // credential. Each acts on the Node the credential belongs to; none names a Node.
@@ -54,16 +40,16 @@ export const applyPath = `${apiPrefix}/apply`;
 /** The Hub's state request: what the Hub holds about the caller's Node, as a summary. */
 export const statePath = `${apiPrefix}/state`;
 
-/**
- * The Hub's route of the run read, `GET /api/v1/runs/<run>`: one run of the caller's Node. It sits
- * under the same prefix as the Agent's run call, `runsPath`, but on the Hub's server, not an Agent's.
- */
+/** The Hub's route of the run read, `GET /api/v1/runs/<run>`: one run of the caller's Node. */
 export const hubRunRoute = `${runsPath}/:run`;
 
 /** The path of the Hub's run read for `run`, which `hubRunRoute` serves. */
 export const hubRunPath = (run: string): string => `${runsPath}/${encodeURIComponent(run)}`;
 
-/** The Agent connection's secure WebSocket upgrade (ADR-0051), behind the version check and the Agent's credential. */
+/**
+ * The Agent connection's secure WebSocket upgrade (ADR-0051, ADR-0054), served to an Agent at any
+ * version, behind the Agent's credential.
+ */
 export const connectionPath = `${apiPrefix}/connection`;
 
 /**

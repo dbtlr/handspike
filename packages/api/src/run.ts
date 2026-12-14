@@ -13,9 +13,9 @@ export {
 } from './run-entry.js';
 export type { EndedStatus, OperationPayload, RunPayload } from './run-entry.js';
 
-// The run call and the withdrawal of ADR-0044, which the Hub calls on the Agent at `runsPath` and
-// `withdrawPath`, behind the version check and the Hub's credential. A request refuses a field it
-// does not know, at every level (ADR-0040); an answer ignores one, so both grow only by adding.
+// The run call and the withdrawal of ADR-0044, the calls `run` and `withdraw` the Hub makes on the
+// Agent connection (ADR-0054). A request refuses a field it does not know, at every level
+// (ADR-0040); an answer ignores one, so both grow only by adding.
 
 /** The most operations one run holds. */
 export const maxRunOperations = 512;

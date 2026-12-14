@@ -24,7 +24,7 @@ import type { Updater } from './updater.js';
 
 // The update call of the Agent connection (ADR-0054) end to end: its body is the manifest alone,
 // and the Agent downloads each binary it would stage from a stand-in Hub over real TLS, which plays
-// the Hub's build download. The checks, the staging, and the answers are the multipart path's.
+// the Hub's build download. `updater.test.ts` proves the checks, the staging and the answers.
 
 const instance = newInstanceIdentity();
 const platform = process.platform;
