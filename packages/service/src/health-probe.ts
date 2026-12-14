@@ -31,7 +31,8 @@ export type ProbeTls = {
 // which the certificate need not name. The anchor's checks are `verifiedHub`'s own.
 function anchoredTls(tls: ProbeTls, port: string) {
   const name = tls.name.includes(':') ? `[${tls.name}]` : tls.name;
-  const verified = verifiedHub(`https://${name}:${port}`, tls.anchor).tls;
+  // `URL` writes the origin as `verifiedHub` takes it, without the port when it is 443.
+  const verified = verifiedHub(new URL(`https://${name}:${port}`).origin, tls.anchor).tls;
   const check = verified.checkServerIdentity;
   return {
     ...verified,

@@ -253,3 +253,17 @@ test('with an anchor the probe never asks over plain HTTP', async () => {
     await server.stop(true);
   }
 });
+
+test('a Hub that listens on port 443 is asked there, though its origin names no port', async () => {
+  const anchor = await makeTrustAnchor(runOpenssl);
+  const [row] = await probeHealth({
+    listen: '127.0.0.1:443',
+    program: 'hub',
+    signal: new AbortController().signal,
+    tls: { anchor: anchor.certificate, name: '127.0.0.1' },
+  });
+  // Nothing of this Hub answers there, so the probe says why the connection failed. Before, it
+  // refused its own origin, `https://127.0.0.1:443`, and never asked.
+  expect(row?.value).toMatch(/^no answer: /u);
+  expect(row?.value).not.toContain('HTTPS origin');
+});
