@@ -182,13 +182,13 @@ The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-co
 )
 ```
 
-The rig copies a compiled test program over its verified SSH setup connection. It passes disposable credentials and the certificate of the Hub's trust anchor on standard input. The guest opens no Agent port and runs no scheduled check-in. It uses the real CLI client to read fixture state, checks refusal of plaintext, a different Hub identity and exchanged caller credentials, then opens the Agent connection. A TCP relay on the Mac forwards encrypted bytes to the proof Hub. It drops the connection once. The test then stops the Hub listener and recreates it and the connection registry with a new serving certificate of the same anchor, as a restarted Hub issues one. The guest holds only the anchor. Each time, a fresh probe must complete.
+The rig copies a compiled test program over its verified SSH setup connection. It passes disposable credentials and the certificate of the Hub's trust anchor on standard input. The guest opens no Agent port and runs no scheduled check-in. It uses the real CLI client to read fixture state, checks refusal of plaintext, a different Hub identity and exchanged caller credentials, then opens the Agent connection. A TCP relay on the Mac forwards encrypted bytes to the proof Hub. It drops the connection once. The test then stops the Hub listener and recreates it and the connection registry with a new serving certificate of the same anchor, as a restarted Hub issues one. The proof Hub reads its trust anchor from the encrypted store of a real Hub database at each start. Last, the test moves the Hub's clock to within 30 days of the certificate's end, and the Hub replaces its own listener. The guest holds only the anchor. Each time, a fresh probe must complete.
 
 One local run on Apple silicon with Bun 1.4.5 gave the following measurements. They describe this rig only.
 
-| Guest | First probe | After link loss | After Hub restart | Idle TLS bytes | Guest CPU time | Guest resident memory |
-|---|---:|---:|---:|---:|---:|---:|
-| Debian 13 | 0.37 ms | 1,020 ms | 1,023 ms | 104 | 61.1 ms | 47.2 MiB |
-| macOS 15 | 0.45 ms | 1,024 ms | 1,017 ms | 104 | 74.2 ms | 15.0 MiB |
+| Guest | First probe | After link loss | After Hub restart | After certificate renewal | Idle TLS bytes | Guest CPU time | Guest resident memory |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Debian 13 | 0.42 ms | 1,015 ms | 1,023 ms | 1,055 ms | 104 | 67.6 ms | 47.6 MiB |
+| macOS 15 | 0.37 ms | 1,026 ms | 1,029 ms | 1,076 ms | 104 | 73.5 ms | 14.7 MiB |
 
 The first probe starts on an open connection. Recovery times run from interruption to reply, including retry delay and up to one polling interval (10 ms) to observe reconnection. The 32-second idle sample spans two heartbeats. Bytes count both directions on the same socket, excluding TCP headers and SSH. CPU time and resident memory cover the whole guest test process, including the runtime. These samples do not measure a production Agent or prove recovery of a run.
