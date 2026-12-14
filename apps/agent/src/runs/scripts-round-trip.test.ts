@@ -5,6 +5,7 @@ import { withSudo } from '@handspike/engine/executor/sudo.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { behindStore } from '@handspike/hub/src/database/behind.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
+import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 
@@ -46,7 +47,8 @@ async function fixture(scripts: string, authorize?: RunQueueOptions['authorize']
     'layers/base/variables.yaml': 'tool: {version: "2.1"}',
     'layers/tag-dev/scripts.yaml': scripts,
   });
-  const trip = await startRoundTrip(makeScratchDirectory('agent-scripts'), {
+  const scratch = makeScratchDirectory('agent-scripts');
+  const trip = await startRoundTrip(scratch, {
     authorize,
     drift: true,
     fleet,
@@ -93,6 +95,7 @@ async function fixture(scripts: string, authorize?: RunQueueOptions['authorize']
     plan,
     runs,
     schedule,
+    scratch,
     settled,
     trip,
   };
@@ -528,3 +531,122 @@ gone:
     );
   },
 );
+
+// The one-run sudo password between the real CLI client, Hub, and Agent (HSPK-68): it reaches the
+// Agent's validation, and nothing the Hub or the Agent keeps: the Hub's database, the database's
+// log, a `VACUUM INTO` copy of it, the Agent's state folder, its home and the run's backups, the
+// reports, the stored checks and drift, and the answers of plan, apply, the run read, and state.
+// Each value is a phrase of plain words, which no redaction by shape removes.
+
+/**
+ * The files under `scratch` that hold `value`, having read both databases, and the logs of those
+ * open: a database the Agent closed has folded its log back in.
+ */
+function filesHolding(
+  scratch: string,
+  database: Parameters<typeof backUpDatabase>[0],
+  value: string,
+) {
+  backUpDatabase(database, join(scratch, `hub-backup-${String(Date.now())}.db`));
+  const scan = scanFolder(scratch, value);
+  expect(scan.scanned).toEqual(
+    expect.arrayContaining(['hub.db', 'hub.db-wal', 'agent/log/agent.db', 'agent/kept/kept.db']),
+  );
+  expect(scan.scanned.some((name) => name.startsWith('hub-backup-'))).toBe(true);
+  return scan.holding;
+}
+
+test('an authorized apply refused, then accepted, keeps both passwords out of every file, backup, and answer', async () => {
+  const refused = 'cobalt orchard sings twice';
+  const accepted = 'juniper lattice folds slowly';
+  const received: string[] = [];
+  const { agent, cli, hub, runs, scratch } = await fixture(
+    `tool:
+  check: 'test -f "$HOME/marker" || { "$SUDO_ASKPASS" || :; exit 1; }'
+  apply: 'touch "$HOME/marker"'
+`,
+    async (base, password, signal) => {
+      received.push(password);
+      return password === accepted
+        ? { executor: withSudo(base, password, signal) }
+        : { reason: 'sudo-password-refused' };
+    },
+  );
+  const answers: unknown[] = [];
+  const authorized = async (sudoPassword: string) => {
+    const planned = await cli.plan({ sudo: true });
+    if (planned.outcome !== 'planned') {
+      throw new Error('no plan');
+    }
+    const result = await cli.apply(planned.digest, { sudoPassword });
+    answers.push(planned, result);
+    if (result.outcome !== 'pushed') {
+      throw new Error(result.outcome);
+    }
+    await until(() => hub.record(result.run).endedAt !== undefined, 'the authorized run ends');
+    await agent.queue.idle();
+    await agent.loop.idle();
+    answers.push(await cli.run(result.run));
+    return hub.record(result.run).operations;
+  };
+  expect(await authorized(refused)).toMatchObject([
+    { reason: 'sudo-password-refused', status: 'skipped' },
+  ]);
+  expect(await authorized(accepted)).toMatchObject([{ status: 'completed' }]);
+  expect(received).toEqual([refused, accepted]);
+  expect(existsSync(join(agent.home, 'marker'))).toBe(true);
+  answers.push(await cli.state());
+  for (const password of [refused, accepted]) {
+    expect(
+      textsHolding([JSON.stringify([answers, agent.sent, agent.kept?.all(), runs()])], password),
+    ).toEqual([]);
+    expect(filesHolding(scratch, hub.database, password)).toEqual([]);
+  }
+}, 15000);
+
+test('an Agent stopped while it validates the password, which starts again and replays its log, leaves it nowhere and is never handed it again', async () => {
+  const password = 'russet harbor counts sheep';
+  const received: string[] = [];
+  const validating = Promise.withResolvers<void>();
+  const { cli, hub, runs, scratch, trip } = await fixture(
+    `tool:
+  check: 'test -f "$HOME/marker" || { "$SUDO_ASKPASS" || :; exit 1; }'
+  apply: 'touch "$HOME/marker"'
+`,
+    async (_base, given, signal) => {
+      received.push(given);
+      validating.resolve();
+      const aborted = Promise.withResolvers<void>();
+      signal.addEventListener('abort', () => aborted.resolve(), { once: true });
+      await aborted.promise;
+      return { reason: 'sudo-validation-failed' };
+    },
+  );
+  const planned = await cli.plan({ sudo: true });
+  if (planned.outcome !== 'planned') {
+    throw new Error('no plan');
+  }
+  const pushed = await cli.apply(planned.digest, { sudoPassword: password });
+  if (pushed.outcome !== 'pushed') {
+    throw new Error(pushed.outcome);
+  }
+  await validating.promise;
+  await trip.stopAgent();
+  expect(filesHolding(scratch, hub.database, password)).toEqual([]);
+
+  // The Agent starts again, ends the run it held, and reports its log; the Hub's finisher then
+  // handles the Node's work again, which needs sudo, so nothing is pushed with a password.
+  const restarted = await trip.restartAgent();
+  await until(() => hub.record(pushed.run).endedAt !== undefined, 'the Hub hears the run end');
+  await restarted.queue.idle();
+  await restarted.loop.idle();
+  expect(received).toEqual([password]);
+  const answers = [planned, pushed, await cli.run(pushed.run), await cli.state()];
+  expect(
+    textsHolding(
+      [JSON.stringify([answers, restarted.sent, restarted.kept?.all(), runs()])],
+      password,
+    ),
+  ).toEqual([]);
+  expect(filesHolding(scratch, hub.database, password)).toEqual([]);
+}, 15000);
