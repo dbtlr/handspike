@@ -2,7 +2,8 @@
 type: adr
 title: "ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, and the Hub pairs and revokes a Node"
 description: "Each call between the Hub and an Agent, and each request from a CLI to the Hub, carries a bearer credential of a named kind, which the receiver checks by its SHA-256 hash after the version check. The Hub pairs a Node by making its three credentials and handing the Node its part in one bundle, and revokes a Node by ending them, without touching SSH trust, and leaves a revoked Node out of its work. Every refusal is one fixed 401 answer. The Agent's status call confirms that it accepts the Hub's credential."
-status: accepted
+status: superseded
+superseded_by: ADR-0053
 created: 2026-12-01
 modified: 2026-12-14
 ---
@@ -99,3 +100,4 @@ Revocation never touches SSH trust ([ADR-0010](0010-the-hub-pairs-an-agent-over-
 - 2026-12-11: This record's protection of credentials rests on the tailnet, which stays required for every Node. [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) lets a Node be made without joining a tailnet, so how traffic is protected off one is decided before a Node off a tailnet relies on the Hub.
 - 2026-12-13: [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) exercises the bearer checks over TLS on the disposable rig. The network requirement for shipped commands remains in force.
 - 2026-12-14: The Hub credential moved into the encrypted store of [ADR-0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md), through the interface this record set, so the database, and each backup made from then on, no longer holds it in plain form. A backup from before holds Hub credentials that stop working once each Node is paired again. A Hub whose database was restored from before a pairing or a revocation now stops until the operator confirms the restore, where this record left the operator to remember to revoke again. That rule still applies to a database copied before the store existed that is opened where no store key file and no trust file is.
+- 2026-12-14: Superseded by [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md), which replaces this record's pairing: an operator approves a pairing request the Agent sends, the Agent makes its own credential and the CLI's, and the pairing bundle and `node pair` are removed. ADR-0053 carries this record's other rules forward: the three credentials, their checks, the 401 answer, revocation and the status call.

@@ -16,7 +16,7 @@ export const healthPath = `${apiPrefix}/health`;
 export const updatePath = `${apiPrefix}/update`;
 
 /**
- * The status call (ADR-0042), served by the Hub and by each Agent behind the version check and the
+ * The status call (ADR-0053), served by the Hub and by each Agent behind the version check and the
  * credential check. It answers who the receiver is, and for the Hub who the caller is.
  */
 export const statusPath = `${apiPrefix}/status`;

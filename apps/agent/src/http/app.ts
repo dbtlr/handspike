@@ -64,7 +64,7 @@ export type AgentAppSettings = {
 };
 
 /**
- * The Agent's check of a Hub credential (ADR-0042): accepted only when its SHA-256 equals the hash
+ * The Agent's check of a Hub credential (ADR-0053): accepted only when its SHA-256 equals the hash
  * the pairing holds, compared in constant time. An unpaired Agent accepts none.
  */
 export function hubCredentialCheck(pairing: AppPairing | undefined): Authenticate<AgentCaller> {
@@ -98,7 +98,7 @@ export function hubCredentialCheck(pairing: AppPairing | undefined): Authenticat
  *   answers the Agent's version, its Node, and its instance; any other path answers 404
  *   `not_found` until it serves something.
  *
- * The credential check (ADR-0042) accepts only the Hub credential whose hash the pairing holds, and
+ * The credential check (ADR-0053) accepts only the Hub credential whose hash the pairing holds, and
  * answers every refusal with the same 401, so an unpaired Agent refuses every call but health.
  *
  * The run call, at `runsPath`, and the withdrawal, at `withdrawPath`, sit behind the same checks as

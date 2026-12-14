@@ -2,7 +2,7 @@
 type: adr
 title: "ADR-0053 - An operator pairs an Agent by approving its pairing request, and each program presents a bearer credential"
 description: "An Agent that is given the Hub's address sends a pairing request that holds only the hashes of credentials it made. The pairing request grants nothing. The Agent shows a one-time pairing code, and an operator gives it to the Hub's approve command, which pairs only the pairing request that code made. The code also proves the approval to the Agent. The Hub serves only TLS under its trust anchor, which the Agent takes at pairing. The bearer credentials, their checks, revocation and the status call stay as ADR-0042 set them."
-status: proposed
+status: accepted
 created: 2026-12-14
 modified: 2026-12-14
 ---
@@ -204,3 +204,7 @@ Who makes each credential is new. Under ADR-0042 the Hub made all three.
 - Until the Hub's calls move onto the Agent connection, a Node whose Agent has no address the Hub can call receives no run, no status call and no update call. No update step can succeed for it ([ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md)), so its operator keeps its Agent inside the Hub's window. A Node that has an address still relies on a protected network for those calls.
 - A Hub that stops without closing its Agent connections leaves them recorded as open until it starts again.
 - A rebuilt machine is paired again with `--replace`. Every Node is paired again after the store is reset, with no `--replace`.
+
+## Changelog
+
+- 2026-12-14: The exchange landed with this record: the pairing code, the signature and the proof in `packages/api/src/pairing.ts`, the Hub's pairing requests and approval in `apps/hub/src/database/pairing-requests.ts`, and the Agent's `pair` in `apps/agent/src/actions/pair.ts`. The record is accepted.

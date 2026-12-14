@@ -163,7 +163,7 @@ export async function callAgent(
       },
       method: request.method,
       // A redirect is no answer: following it would send the Hub credential's request to an origin
-      // other than the Agent's (ADR-0042).
+      // other than the Agent's (ADR-0053).
       redirect: 'manual',
       signal: timeout,
     });

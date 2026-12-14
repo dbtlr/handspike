@@ -56,7 +56,7 @@ The one persistent encrypted connection a paired Agent opens to the Hub and keep
 _Avoid_: Session, tunnel, socket
 
 **Ready**:
-The state of a Node whose Agent connection is open and answered the Hub's probe.
+The state of a Node that has reported under its pairing, and whose Agent connection is open and answered the Hub's probe.
 _Avoid_: Online, healthy, connected
 
 **Pairing**:
@@ -103,7 +103,7 @@ The state of a Hub that finds, when it opens its database, that the database dis
 _Avoid_: Lockdown, quarantine
 
 **Trust anchor**:
-The certificate by which a caller knows the Hub, which an Agent takes at pairing and the pairing code proves. Its key signs the certificates the Hub serves, and a caller accepts no other.
+The certificate by which a caller knows the Hub, which an Agent takes at pairing for itself and its Node's CLI, and the pairing code proves. Its key signs the certificates the Hub serves, and a caller accepts no other.
 _Avoid_: Root certificate, pinned certificate
 
 **Tag**:

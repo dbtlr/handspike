@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { Program } from './version.js';
 
-// The bearer credentials of ADR-0042. Each call between the Hub and an Agent, and each request from
+// The bearer credentials of ADR-0053. Each call between the Hub and an Agent, and each request from
 // a CLI to the Hub, carries one in the `Authorization` header, and the receiver checks it after the
 // `Handspike-Version` header, by its SHA-256 hash. The header's form, the three prefixes, the length,
 // and the 401 answer are a contract with every version, as the version check is.
@@ -57,7 +57,7 @@ export type CredentialHash = z.infer<typeof credentialHashSchema>;
 
 /**
  * The hash a receiver keeps and looks a credential up by. A 256-bit random token needs no salt or
- * slow hash: nothing about it can be guessed, and its SHA-256 reveals nothing (ADR-0042).
+ * slow hash: nothing about it can be guessed, and its SHA-256 reveals nothing (ADR-0053).
  */
 export function credentialHash(credential: string): CredentialHash {
   return credentialHashSchema.parse(

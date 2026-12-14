@@ -62,17 +62,22 @@ printf 'set editing-mode vi\n' >"$base/files/.inputrc"
 
 ## Pair once and apply
 
-Start the Hub first so it creates its database. Wait until the Hub is
-listening before pairing. Pipe the bundle directly to the stopped Agent's
-`pair` command. Pairing again would replace the credentials.
+Start the Hub first so it creates its database and its trust anchor. It
+serves HTTPS at `https://127.0.0.1:7420`, with a certificate for the listen
+host. Wait until the Hub is listening before pairing. Pair the stopped Agent
+as [Pair a Node with the Hub](pairing.md#pair-without-waiting) describes:
+send the pairing request, approve the code it prints, and run `pair` again to
+finish. Pairing again would need `--replace`.
 
 ```sh
 handspike-hub serve --fleet "$PWD/checkout" >hub.log 2>&1 &
 ```
 
 ```sh
-handspike-hub node pair node-a --hub-url http://127.0.0.1:7420 \
-  --agent-url http://127.0.0.1:7421 | handspike-agent pair
+code=$(handspike-agent pair --hub https://127.0.0.1:7420 --node node-a --no-wait |
+  sed -n 's/.*"code": *"\([^"]*\)".*/\1/p')
+handspike-hub node approve node-a --code "$code" --agent-url http://127.0.0.1:7421
+handspike-agent pair --hub https://127.0.0.1:7420 --node node-a
 handspike-agent serve --check-in-interval 10 >agent.log 2>&1 &
 ```
 

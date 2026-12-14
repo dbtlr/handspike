@@ -4,7 +4,7 @@ title: "ADR-0049 - Inspect before adoption and refresh inventory after pairing"
 description: "The Hub inspects a machine over SSH without installing anything. A paired Agent keeps the Hub's inventory current. A missing observation holds only the work that requires it."
 status: proposed
 created: 2026-12-13
-modified: 2026-12-13
+modified: 2026-12-14
 ---
 
 # ADR-0049 - Inspect before adoption and refresh inventory after pairing
@@ -42,3 +42,7 @@ An unknown or missing answer holds that step and its dependents in the plan. A k
 ## Consequences
 
 Inspection gives recipes facts to plan from. Setup, package policy and one-off SSH sessions remain separate. The report describes the account and environment at collection time. An installer must still verify its prerequisites when it runs.
+
+## Changelog
+
+- 2026-12-14: `node inspect` takes the bootstrap password on standard input, and refuses a declaration that holds `bootstrap.password` ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)).

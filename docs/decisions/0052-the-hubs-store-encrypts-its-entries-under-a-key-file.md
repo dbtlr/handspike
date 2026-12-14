@@ -136,3 +136,4 @@ A backup made before the migration still holds the Hub credentials of that time.
 ## Changelog
 
 - 2026-12-14: The store landed with this record, in `apps/hub/src/store`, so it is accepted. The Hub credentials are its only entries on a shipped Hub. The rig's proof alone makes the trust anchor.
+- 2026-12-14: The shipped `serve` serves TLS ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)), so it makes the trust anchor at its first start and keeps it in the store. An approval raises the trust count as pairing did. After `store reset`, each Node is paired again with no `--replace`.

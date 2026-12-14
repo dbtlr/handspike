@@ -79,7 +79,7 @@ export async function sendReport({
       },
       method: 'POST',
       // A redirect is no answer: following it would send the report, the Node's captured state,
-      // to an origin other than the Hub of the pairing (ADR-0042).
+      // to an origin other than the Hub of the pairing (ADR-0053).
       redirect: 'manual',
       signal: AbortSignal.any([signal, timeout]),
     });

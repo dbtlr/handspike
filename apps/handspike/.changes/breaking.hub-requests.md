@@ -21,7 +21,7 @@ handspike apply --digest <digest> --yes
 
 **Steps.**
 
-1. Pair the Node from the Hub, with `handspike-hub node adopt`, or by piping the bundle of `handspike-hub node pair` into the Agent's `pair` on the Node, so the CLI holds its credential file. On the piped route, stop the Agent before `pair` and start it again afterward: a running Agent keeps the hash of the Hub's credential it read when it started.
+1. Pair the Node, with `handspike-hub node adopt`, or by running the Agent's `pair` on the Node and giving the pairing code it shows to `handspike-hub node approve` on the Hub, so the CLI holds its credential file. On the second route, stop the Agent before `pair` and start it again afterward: the Agent takes the pairing when it next starts.
 2. Remove `--host` and `--only` from each script. Check with `plan` first that every change the Hub plans for the Node is one you want, since `apply` can make all eligible changes.
 3. Grant `apply` to each Node whose CLI applies, in a matching scope's `grants.yaml` or under `grants` in the Node's file under `fleet/hosts`.
 4. Run `plan` and `apply` on the Node itself; to plan or apply another Node, run `handspike-hub node plan` or `node apply` on the Hub's machine.

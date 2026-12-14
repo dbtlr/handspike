@@ -7,7 +7,7 @@ import { semanticVersionSchema } from './version.js';
 // an Agent at any version through it, so the request and the answer never change in shape: no
 // field is ever added to the request, removed, or retyped, and a new need is met by a new path
 // beside this one. The caller's credential travels in a header, outside this shape, so
-// ADR-0042 can add a form of credential without touching the call.
+// ADR-0053 can add a form of credential without touching the call.
 //
 // The request is `POST` with a `multipart/form-data` body:
 //
@@ -223,7 +223,7 @@ export const updateAnswerStatuses = [200, 202, 422] as const;
  * The answer to the update call, read only from a response whose status is in
  * `updateAnswerStatuses`. A reader ignores a field it does not know, so these schemas strip unknown
  * keys. Two refusals come outside this shape and fail step 1 at once, as ADR-0040 says: the 426
- * answer of ADR-0040 to the `Handspike-Version` header, and the 401 answer of ADR-0042 to the
+ * answer of ADR-0040 to the `Handspike-Version` header, and the 401 answer of ADR-0053 to the
  * credential. Anything else, such as a lost connection, a timeout, a 5xx, the 404 of an Agent built
  * before the call existed, or a body that does not parse as this shape, is no answer: the Hub may
  * call again within the step's bound with the same attempt (ADR-0041).
