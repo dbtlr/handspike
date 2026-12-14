@@ -8,6 +8,8 @@ modified: 2026-12-13
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 
+> [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) changes the transport on the disposable rig only. The shipped commands still follow this record, including its network requirements.
+
 ## Context
 
 Both predecessors delivered configuration by push from a controlling machine. A Node that was offline when a change was pushed did not receive it until someone pushed again by hand. One predecessor grew a second controlling machine so that work could continue when the first was unreachable, and the two then had to be reconciled before every delivery.

@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0050 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0051 extend the design and bind the same way as 0001 to 0016.
 
 [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the other records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction rules [ADR-0048](0048-whole-file-capture-keeps-hashes-and-metadata.md) carries forward for other records. Where code was built for a superseded record, it behaves as the record says until it is removed.
 
@@ -71,13 +71,14 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0048](0048-whole-file-capture-keeps-hashes-and-metadata.md) | Whole-file capture keeps hashes and metadata | accepted |
 | [0049](0049-machine-inspection-and-node-inventory.md) | Inspect before adoption and refresh inventory after pairing | proposed |
 | [0050](0050-authorize-sudo-for-one-apply-run.md) | An operator authorizes sudo for one apply run | proposed |
+| [0051](0051-the-agent-opens-an-encrypted-connection.md) | The Agent opens an encrypted connection to the Hub | proposed |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0050) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0051) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 

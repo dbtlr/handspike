@@ -4,10 +4,12 @@ title: "ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, a
 description: "Each call between the Hub and an Agent, and each request from a CLI to the Hub, carries a bearer credential of a named kind, which the receiver checks by its SHA-256 hash after the version check. The Hub pairs a Node by making its three credentials and handing the Node its part in one bundle, and revokes a Node by ending them, without touching SSH trust, and leaves a revoked Node out of its work. Every refusal is one fixed 401 answer. The Agent's status call confirms that it accepts the Hub's credential."
 status: accepted
 created: 2026-12-01
-modified: 2026-12-11
+modified: 2026-12-13
 ---
 
 # ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, and the Hub pairs and revokes a Node
+
+> [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) changes the transport on the disposable rig only. The shipped commands still follow this record, including its network requirements.
 
 ## Context
 

@@ -9,6 +9,8 @@ modified: 2026-12-13
 
 # ADR-0050 - An operator authorizes sudo for one apply run
 
+> [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) changes the transport on the disposable rig only. The shipped commands still follow this record, including its network requirements.
+
 ## Context
 
 A tool can do most of its work as the managed account and ask for sudo for one command. Starting the tool as root can change which files it reads, where it installs things and who owns them. Another recipe may need root for the entire step. Even on the same Node, a later check may need only read access.
