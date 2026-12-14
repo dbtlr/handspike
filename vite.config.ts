@@ -143,6 +143,7 @@ export default defineConfig({
           'apps/hub/src/actions/node-inspect.ts',
           'apps/hub/src/actions/node-inspect.test.ts',
           'apps/hub/src/actions/node-inventory.test.ts',
+          'apps/hub/src/actions/node-update.test.ts',
           'apps/hub/src/actions/serve.test.ts',
           'apps/hub/src/actions/node.test.ts',
           'apps/hub/src/fleet-answer.test.ts',
