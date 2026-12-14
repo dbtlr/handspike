@@ -224,7 +224,11 @@ test('without a Hub credential the Hub sends no hello, and the connection never 
   // The real Agent answers nothing before a hello: a probe is not answered.
   const real = fixture.agent(echo);
   await expect.poll(() => fixture.links.connected(nodeA)).toBe(true);
-  await expect(fixture.links.probe(nodeA)).rejects.toThrow();
+  await expect(fixture.links.probe(nodeA)).rejects.toThrow('Agent to pair again');
+  // The Hub sent nothing, so the Agent did not take a probe for a wrong hello and close.
+  await Bun.sleep(50);
+  expect(fixture.links.connected(nodeA)).toBe(true);
+  expect(fixture.links.refusedHello(nodeA)).toBe(false);
   expect(fixture.links.openForCalls(nodeA)).toBe(false);
   expect(real.opened).toEqual([]);
   expect(fixture.opened).toEqual([]);

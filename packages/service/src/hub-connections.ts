@@ -63,6 +63,8 @@ type Link = {
   heard: boolean;
   /** What the runtime still held to send at the last check. */
   buffered: number;
+  /** The Hub sent its `hello` on this connection. Without one, the Agent answers nothing. */
+  greeted: boolean;
   /** Open for calls: the Agent answered the probe after the `hello`. */
   open: boolean;
   /** The opening probe, while it is outstanding. */
@@ -216,6 +218,7 @@ export function hubConnections({
         buffered: 0,
         calls: new Map(),
         connection,
+        greeted: false,
         heard: false,
         heartbeat: setInterval(() => check(socket), checkEvery),
         open: false,
@@ -229,6 +232,7 @@ export function hubConnections({
         return;
       }
       socket.send(writeHello({ program: 'hub', version }, credential));
+      link.greeted = true;
       link.opening = probeAtOpening(socket, link);
     },
     pong(socket) {
@@ -258,6 +262,10 @@ export function hubConnections({
     const link = links.get(node);
     if (!link) {
       return Promise.reject(new Error('Agent offline'));
+    }
+    // A probe before the `hello` is a frame the Agent takes for a wrong first frame, and closes on.
+    if (!link.greeted) {
+      return Promise.reject(new Error('Agent to pair again'));
     }
     if (link.pending) {
       return Promise.reject(new Error('Agent busy'));
