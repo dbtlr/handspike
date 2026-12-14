@@ -44,12 +44,14 @@ The database records the identity of its key. A Hub that opens a database that r
 
 The key file is not in the database, so no copy of the database holds it. The store protects a copied database and every backup of it. It does not protect against someone who reads the files of the Hub's account, who has the key file too.
 
-Every command that opens the database checks the key file first, and stops with a message that gives the ways out:
+Every command that opens a database that records a key checks the key file first, and stops with a message that gives the ways out. Only `store restore-key` and `store reset`, the ways out, run:
 
 | Found | Ways out |
 |---|---|
-| A database that records a key, and no key file | Restore the recovery key, or reset the store |
-| A key file with another key's identity | Move that file away, then restore the recovery key or reset the store |
+| No key file | Restore the recovery key, or reset the store |
+| A key file whose identity is not the one the database records | Move that file away, then restore the recovery key or reset the store |
+
+A database that records no key is not checked against a key file. Beside a key file it is in the restore hold below.
 
 `handspike-hub store reset --yes` deletes every entry and makes a new key. It refuses while a key file is in place. It leaves the hashes of the Agent and CLI credentials, so each paired Node is then in the state the migration below leaves one in, and must be paired again. A Hub that serves TLS makes a new trust anchor when it next starts, which every caller must be given in a new verified setup.
 
@@ -57,13 +59,13 @@ Every change to the key file is made while holding the database's write lock, an
 
 ### The recovery key
 
-The recovery key is a copy of the store key file that the fleet's owner keeps off the Hub. `handspike-hub store export-key <file>` writes it, with mode 0600, and refuses a file that exists. `handspike-hub store restore-key <file>` puts a recovery key in place as the store key file, and refuses when a store key file exists or when the recovery key is not the key the database records. No command prints the key, takes it as an argument or writes it to a log.
+The recovery key is a copy of the store key file that the fleet's owner keeps off the Hub. `handspike-hub store export-key <file>` writes it, with mode 0600, and refuses a file that exists. It writes only the key the database records, so it refuses for a database that records none. `handspike-hub store restore-key <file>` puts a recovery key in place as the store key file, and refuses when a store key file exists or when the recovery key is not the key the database records. No command prints the key, takes it as an argument or writes it to a log.
 
 A Hub is rebuilt from a copy of its database and the recovery key. Without the recovery key the store is reset. A rebuilt Hub has no trust file, so it is in the restore hold below.
 
 ### Rotation
 
-`handspike-hub store rotate-key` makes a new key and encrypts every entry again under it in one transaction, so the entries never use two keys. It writes the new key beside the old one first, as `<database>.store-key.next`, and replaces the old file after the transaction commits. A Hub that finds both files keeps the one whose identity the database records and deletes the other, so a rotation that stopped part way ends either done or not started.
+`handspike-hub store rotate-key` makes a new key and encrypts every entry again under it in one transaction, so the entries never use two keys. It runs only on a store that opens: it refuses in the restore hold, and when the key file is missing or is not the database's. It writes the new key beside the old one first, as `<database>.store-key.next`, and replaces the old file after the transaction commits. A Hub that finds both files keeps the one whose identity the database records and deletes the other, so a rotation that stopped part way ends either done or not started.
 
 A running Hub does the same when the database records an identity other than the key it holds, so rotation needs no restart. An earlier recovery key opens nothing after a rotation. Rotation replaces the store key only: it leaves the trust file as it is, and replacing a Node's credentials is pairing it again.
 
@@ -83,16 +85,15 @@ When the Hub opens its database it compares the two. The Hub is in the **restore
 
 The Hub compares them again while it holds the database's write lock before it calls a difference a hold, so a pairing that another Hub process is part way through is never taken for a restore.
 
-In the hold every command that opens the database refuses, and names the hold and the command that ends it. `serve` does not start, so the Hub accepts no credential and starts no work. The `store` commands still run.
+In the hold every command that opens the database refuses, and names the hold and the command that ends it. `serve` does not start, so the Hub accepts no credential and starts no work. Of the `store` commands, `confirm-restore`, `export-key`, `restore-key` and `reset` still run.
 
-`handspike-hub store confirm-restore` ends the hold. It lists every Node the database holds as paired, with when it was paired, and every Node it holds as revoked. It then gives the database and the trust file a new lineage, so no database copied before the confirmation matches the trust file again, whatever its count. When the database records no key, it records the identity of the key file's. The operator revokes each Node that was revoked after the database was copied, pairs again each Node paired after it, and starts the Hub.
+`handspike-hub store confirm-restore` ends the hold. It lists every Node the database holds as paired, with when it was paired, and every Node it holds as revoked. It then gives the database and the trust file a new lineage, and the trust file the database's count, so the two agree and no database copied before the confirmation matches the trust file again, whatever its count. When the database records no key, it records the identity of the key file's, making a key first when no key file is there, and its count starts at zero. On a Hub that is not held it changes nothing, and says so. The operator revokes each Node that was revoked after the database was copied, pairs again each Node paired after it, and starts the Hub.
 
 A write to the trust file that the database's transaction then fails to follow also leaves the two different. The hold that follows is the safe outcome, and `confirm-restore` ends it.
 
-A Hub that is running compares the two again only at its next pairing or revocation, which refuses in the hold. A database is restored while the Hub is stopped.
+The hold has three limits:
 
-The hold has two limits:
-
+- A Hub that is running compares the two again only at its next pairing or revocation, which refuses in the hold. Until then it serves as it did. A database is restored while the Hub is stopped.
 - A database copied before the store existed, opened where no key file and no trust file is, looks like a Hub taking the store for the first time, and is not held. The operator revokes again every Node revoked after that copy, as [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) had the operator do after every restore.
 - The count shows a restore. It is not a defense against someone who can write the database, who can also change the count.
 
@@ -116,8 +117,8 @@ A backup made before the migration still holds the Hub credentials of that time.
 - A backup of the database is an ordinary SQLite file that holds secrets only as ciphertext. The rest of the database must hold no secret value, and tests scan the database, its log and a backup for a synthetic value to check it.
 - Losing the store key file and every recovery key costs a reset: every Node is paired again and every caller gets a new verified setup.
 - A rebuilt Hub cannot know which pairings and revocations came after its database was copied. A Hub rebuilt from a database that records a key is held until the operator confirms the restore, and the operator revokes again what was revoked since.
-- An earlier consequence of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) had the operator remember to revoke again after any restore. The hold now stops the Hub until the operator has seen which Nodes the restored database trusts, except for a database copied before the store existed.
-- The Hub writes the trust file at every pairing and revocation, so the database's folder must stay writable by the Hub's account. It writes the key file only when it makes or rotates the key.
+- An earlier consequence of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) had the operator remember to revoke again after any restore. The hold now stops the Hub until the operator has seen which Nodes the restored database trusts, except for a database copied before the store existed that is opened where no key file and no trust file is.
+- The Hub writes the trust file at every pairing and revocation, so the database's folder must stay writable by the Hub's account. It writes the key file only when it makes, rotates or restores the key.
 
 ## Considered options
 

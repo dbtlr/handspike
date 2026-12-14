@@ -86,7 +86,7 @@ _Avoid_: Backup key, escrow key
 A number that each pairing and each revocation raises, kept in both the Hub's database and a file beside it. A confirmed restore starts it in a new lineage, so a database copied before the confirmation never matches again.
 
 **Restore hold**:
-The state of a Hub whose database and trust file disagree on the trust count. The Hub accepts no credential and starts no work until an operator confirms the restore.
+The state of a Hub that finds, when it opens its database, that the database does not match the trust file or the store key file beside it. The Hub accepts no credential and starts no work until an operator confirms the restore.
 _Avoid_: Lockdown, quarantine
 
 **Trust anchor**:
