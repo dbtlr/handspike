@@ -59,7 +59,7 @@ The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust a
 
 5. Start the Agent again, with `handspike-agent service start` for an installed service.
 
-6. On the Hub's machine, run `handspike-hub node list` until the Node shows `ready`. The Node is ready once its Agent connection is open for calls.
+6. On the Hub's machine, run `handspike-hub node list` until the Node shows `ready`. The Node is ready once its Agent has reported under the pairing and its Agent connection is open for calls.
 
 ## Pair without waiting
 
