@@ -691,6 +691,24 @@ test('a bad listen address fails before the state folder is touched', async () =
   expect(existsSync(state)).toBe(false);
 });
 
+test.each([
+  '0.0.0.0:7421',
+  '192.0.2.10:7421',
+  '[::]:7421',
+  '[2001:db8::1]:7421',
+  'node-a.example.com:7421',
+])(
+  'serve refuses the listen address %s, which is not a loopback address, before the state folder is touched',
+  async (listen) => {
+    const mock = serveProcess({ argv: ['serve', '--listen', listen, '--state', state] });
+    expect(await agent.run({ process: mock })).toBe(64);
+    expect(mock.stderr.text).toContain(JSON.stringify(listen));
+    expect(mock.stderr.text).toContain('serves only health, on the loopback address');
+    expect(mock.stderr.text).toContain('127.0.0.1:7421');
+    expect(existsSync(state)).toBe(false);
+  },
+);
+
 test('serve resolves a relative state folder against the working folder', async () => {
   const { mock, running } = await startServe({
     argv: ['serve', '--listen', '127.0.0.1:0', '--state', 'relative'],

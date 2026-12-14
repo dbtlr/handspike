@@ -8,6 +8,7 @@ import { agentApp } from './http/app.js';
 import { mockHost } from './launch-daemon/mock-host.js';
 import type { Script } from './launch-daemon/mock-host.js';
 import { daemonPlist } from './launch-daemon/plist.js';
+import { ListenNotLoopbackError } from './serve-rules.js';
 import {
   agentService,
   ensureLingering,
@@ -131,10 +132,23 @@ const ensure = async (script: Script) => {
 };
 
 describe('parseUnitListen', () => {
-  test('gives the host and a port from 1 to 65535', () => {
+  test('gives a loopback host and a port from 1 to 65535', () => {
     expect(parseUnitListen('127.0.0.1:7421')).toEqual({ hostname: '127.0.0.1', port: 7421 });
+    expect(parseUnitListen('127.0.0.2:7421')).toEqual({ hostname: '127.0.0.2', port: 7421 });
     expect(parseUnitListen('[::1]:1')).toEqual({ hostname: '::1', port: 1 });
-    expect(parseUnitListen('0.0.0.0:65535')).toEqual({ hostname: '0.0.0.0', port: 65_535 });
+    expect(parseUnitListen('localhost:65535')).toEqual({ hostname: 'localhost', port: 65_535 });
+  });
+
+  test('refuses an address that is not a loopback address', () => {
+    for (const value of [
+      '0.0.0.0:7421',
+      '192.0.2.10:7421',
+      '[::]:7421',
+      '[2001:db8::1]:7421',
+      'node-a.example.com:7421',
+    ]) {
+      expect(() => parseUnitListen(value), value).toThrow(ListenNotLoopbackError);
+    }
   });
 
   test('refuses port 0, which no one could find', () => {
@@ -285,11 +299,11 @@ describe('serviceEnvironment', () => {
     ]);
     const { host } = await installer(
       'linux',
-      { HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7600', HANDSPIKE_AGENT_STATE: 'data/agent' },
+      { HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7600', HANDSPIKE_AGENT_STATE: 'data/agent' },
       unit,
     );
     expect(serviceEnvironment(host)).toEqual({
-      HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7600',
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7600',
       HANDSPIKE_AGENT_STATE: '/work/data/agent',
     });
   });
@@ -349,6 +363,22 @@ describe('serviceEnvironment', () => {
     expect(() => serviceEnvironment(pinned.host)).toThrow(UnitListenPortError);
     const bad = await installer('linux', { HANDSPIKE_AGENT_LISTEN: 'nowhere' });
     expect(() => serviceEnvironment(bad.host)).toThrow(InvalidListenError);
+  });
+
+  test('refuses an address that is not a loopback address, from the installer or from the installed unit', async () => {
+    const given = await installer('linux', { HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7421' });
+    expect(() => serviceEnvironment(given.host)).toThrow(ListenNotLoopbackError);
+    const pinned = await installer(
+      'linux',
+      {},
+      systemdUnit([
+        'Environment="HANDSPIKE_AGENT_LISTEN=192.0.2.10:7421"',
+        'Environment="HANDSPIKE_AGENT_STATE=/srv/old"',
+      ]),
+    );
+    expect(() => serviceEnvironment(pinned.host)).toThrow(ListenNotLoopbackError);
+    const loopback = await installer('linux', { HANDSPIKE_AGENT_LISTEN: '[::1]:7421' });
+    expect(serviceEnvironment(loopback.host).HANDSPIKE_AGENT_LISTEN).toBe('[::1]:7421');
   });
 
   test('is what the Agent tells Loom, with serve as the unit’s command and the log beside the state', () => {

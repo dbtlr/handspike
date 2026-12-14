@@ -11,7 +11,6 @@ import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { inspectLocally } from '@handspike/engine/inventory/probe.js';
 import { connectAgent } from '@handspike/service/agent-connection.js';
-import { parseListen } from '@handspike/service/listen.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
@@ -36,6 +35,7 @@ import {
   LoginSessionBesideDaemonError,
   NoUserIdsError,
   loginSessionUnit,
+  parseAgentListen,
   RunsAsRootError,
   unitMarkerVariable,
 } from '../serve-rules.js';
@@ -77,8 +77,8 @@ import type { Updater } from '../update/updater.js';
  *    environment setting `HANDSPIKE_AGENT_UNIT=login-session`, and the LaunchDaemon's file,
  *    `daemonPath(serviceLabel)`, exists. That file is root's and readable by every account, outside
  *    the account's home.
- * 3. Parses `--listen` with `parseListen` of `@handspike/service/listen.js`, so a
- *    bad address fails before anything is touched.
+ * 3. Parses `--listen` with `parseAgentListen` of `../serve-rules.ts`, so an address that is not
+ *    host:port, or is not a loopback address, fails before anything is touched (ADR-0054).
  * 4. Resolves the state folder: `--state` against the run's working folder, else
  *    `defaultAgentStateFolder(host.env)` of `../service.js`.
  * 5. Makes and checks it with `prepareStateFolder`: refused when another account could replace it
@@ -164,7 +164,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   if (host.env[unitMarkerVariable] === loginSessionUnit && (await daemonInstalled())) {
     throw new LoginSessionBesideDaemonError();
   }
-  const { hostname, port } = parseListen(options.listen);
+  const { hostname, port } = parseAgentListen(options.listen);
   const folder = stateFolderFrom(host, options.state, 'default');
   const platform = statePlatform(host.platform);
   const { lock, paths } = await takeStateFolder({

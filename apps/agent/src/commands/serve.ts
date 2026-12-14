@@ -16,7 +16,8 @@ export const serveCommand = new Command('serve', {
 })
   .option('listen', {
     default: defaultListen,
-    description: 'The address to listen on, as host:port.',
+    description:
+      'The address to listen on, as host:port. It must be a loopback address, such as 127.0.0.1:7421 or [::1]:7421: the listener serves only health, to this Node.',
     env: 'HANDSPIKE_AGENT_LISTEN',
     type: 'string',
   })

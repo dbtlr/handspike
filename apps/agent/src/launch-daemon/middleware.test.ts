@@ -609,12 +609,12 @@ describe('on Linux', () => {
     const layout = await scratchLayout();
     const home = makeScratchDirectory('home');
     const facts = { home, layout, platform: 'linux', uid: 1000 } as const;
-    const env = { HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7500', HANDSPIKE_AGENT_STATE: 'agent-state' };
+    const env = { HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7500', HANDSPIKE_AGENT_STATE: 'agent-state' };
     const first = await runAgent({ ...facts, argv: ['service', 'install'], env });
     expect(first.code).toBe(0);
     const unit = join(home, '.config', 'systemd', 'user', `${label}.service`);
     const pinned = {
-      HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7500',
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7500',
       HANDSPIKE_AGENT_STATE: '/loom-test/agent-state',
     };
     expect(installedUnitVariables(await readFile(unit, 'utf8'), 'systemd')).toEqual(pinned);
