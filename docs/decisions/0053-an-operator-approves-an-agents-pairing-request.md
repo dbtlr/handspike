@@ -1,0 +1,164 @@
+---
+type: adr
+title: "ADR-0053 - An operator pairs an Agent by approving its pairing request, and each program presents a bearer credential"
+description: "An Agent that is given the Hub's address sends a pairing request that holds only the hashes of credentials it made. The request grants nothing. An operator gives the pairing code the Agent shows to the Hub's approve command, which pairs only the request that code names. The Hub serves only TLS under its trust anchor, which the Agent takes at pairing and the code proves. The bearer credentials, their checks, revocation and the status call stay as ADR-0042 set them."
+status: proposed
+created: 2026-12-14
+modified: 2026-12-14
+---
+
+# ADR-0053 - An operator pairs an Agent by approving its pairing request, and each program presents a bearer credential
+
+## Context
+
+[ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) had the Hub make a Node's three credentials and hand the Node its part in a pairing bundle. The credentials worked from the moment the Hub made them, before any Agent held them, and pairing a Node again replaced its credentials at once. The bundle named the Hub only by its origin, and the credentials then travelled over plain HTTP, which only a protected network kept private.
+
+Three things changed. An operator now installs the Agent and gives it the Hub's address, so the Hub needs no SSH login to pair a Node. Handspike encrypts every network itself, so a caller must know the Hub by more than an address ([ADR-0051](0051-the-agent-opens-an-encrypted-connection.md)). And trust is never granted because something asked for it: an operator approves one specific Agent.
+
+An address locates a service and does not prove which service answers. Whatever the operator carries between the machine and the Hub must prove each to the other.
+
+This record supersedes ADR-0042. It replaces that record's pairing and carries its other rules forward, which the last section restates.
+
+## Decision
+
+### The Agent asks, and the request grants nothing
+
+An operator runs `handspike-agent pair --hub <origin> --node <identity>` as the managed account, while the Agent is stopped. The origin is HTTPS. The command refuses any other scheme.
+
+1. **The Agent takes the anchor.** It reads the certificate of the Hub's trust anchor from `GET /api/v1/pairing/anchor`. It cannot verify the Hub's certificate on this one call, because it holds nothing yet to verify it against. The call carries the Agent's version and nothing else. From then on the Agent accepts only a serving certificate that this anchor's key signed and that names the origin, as ADR-0051 has every caller do.
+2. **The Agent makes its own credentials.** It makes the Agent credential and the CLI credential and writes them, with the origin, the Node identity and the anchor, to a pairing request file of mode 0600 in its state folder. It writes the file before it sends anything, so the Hub never holds a request whose credentials the Agent lost.
+3. **The Agent sends a pairing request.** It posts the Node identity and the SHA-256 hashes of the two credentials to `POST /api/v1/pairing/requests`. No credential leaves the machine.
+4. **The Agent shows the pairing code and waits.** It asks `GET /api/v1/pairing/request`, presenting its Agent credential, until the request is approved or refused or the Hub no longer holds it. With `--no-wait` it shows the code and exits. Running `pair` again with the same origin and Node identity takes up the request in the file, whether the earlier command was interrupted or told not to wait.
+
+The three pairing paths are behind the version check of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md), so an Agent outside the Hub's window is answered 426 before it asks. The first two are outside the credential check, since the Agent has no credential the Hub knows.
+
+A pending request is not a pairing. The Hub keeps it apart from the credentials it accepts, so the Agent credential of a pending request is refused on every path but the one that reads the request. The request changes nothing the Hub holds for the Node it names. A Node that is already paired keeps reporting, keeps its Agent connection and keeps its CLI.
+
+The Hub holds a request for 15 minutes from when it arrives, by the Hub's clock. It holds at most 4 requests for one Node identity and 64 in all, and answers 429 past either limit. Posting a request the Hub already holds answers as the first post did, with the time that is left.
+
+### The pairing code
+
+The pairing code is the first 80 bits of the SHA-256 of the canonical JSON of this object, written in Crockford's base 32 as four groups of four characters, such as `K7QM-D2XP-0A9R-TNCH`:
+
+| Field | Value |
+|---|---|
+| `agent_credential_sha256` | The hash of the Agent credential, as the request carries it |
+| `anchor_sha256` | The SHA-256 of the anchor certificate's DER form, in lowercase hexadecimal |
+| `cli_credential_sha256` | The hash of the CLI credential, as the request carries it |
+| `node` | The Node identity the request names |
+| `purpose` | `handspike-pairing-1` |
+
+The Agent computes the code from the anchor it took and the credentials it made. The Hub computes the code of each request it holds from its own anchor and what the request carried. The two agree only when the Agent took this Hub's anchor and the Hub holds this Agent's request. A party between them that shows the Agent another anchor, or shows the Hub other hashes, makes the codes differ.
+
+The code is not a credential. It grants nothing to whoever reads it, so it may appear in a terminal, an argument or a transcript. Reading a code is case-insensitive, ignores hyphens and spaces, and takes `I` and `L` as `1` and `O` as `0`.
+
+### An operator approves one request on the Hub
+
+Pending requests are managed from the Hub's own command line, on the Hub's machine, as pairing and revocation were ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)).
+
+- `handspike-hub node requests` lists the requests the Hub holds: a number, the Node identity, when the request arrived, when it expires, and whether it names a new Node, a revoked Node or a Node that is paired. It never shows a code. The operator must bring the code from the machine where the Agent runs.
+- `handspike-hub node approve <node> --code <code>` approves the pending request for that Node identity whose code is the one given. It refuses when no pending request matches, which covers a wrong code, an expired request, a refused request and a code given a second time.
+- `handspike-hub node refuse <number>` refuses a request. The Hub keeps it as refused until it expires, so the Agent learns that it was refused.
+
+Approval makes the pairing, in one transaction on the Hub's database. The Hub records the Node, keeps the two hashes the request carried as the Node's Agent and CLI credentials, makes the Hub credential and puts it in the store, raises the trust count ([ADR-0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md)), and refuses every other pending request for that Node identity. Only then does the Hub accept the Agent's and the CLI's credentials.
+
+The Agent's next read of its request is answered as approved, with the hash of the Hub credential. The Agent writes its credential store and the CLI's credential file, each with the anchor added, removes what it kept from an earlier pairing, and removes the pairing request file. It writes the store before it removes the file, so an interruption between the two is repaired by running `pair` again. The read keeps answering as approved for as long as the pairing stands, so an Agent that was interrupted before it read the approval takes it later.
+
+**A request that names a paired Node is a replacement, and needs its own word.** `node approve` refuses it and says that the Node is paired. `node approve --replace` with the code approves it: in the same transaction the Hub ends the Node's earlier three credentials, and it closes the Node's Agent connection as revocation does. A request for a revoked Node, or for a Node whose pairing the Hub already ended, needs no `--replace`, since no pairing is in force to replace. A replacement that is never approved leaves the Agent's credential store untouched, so an Agent that starts again runs under its earlier pairing.
+
+Until the Hub's calls move onto the Agent connection, `node approve` takes the address of the Agent's listener as `--agent-url`, as `node pair` did. The Hub calls an Agent only at that address. A Node approved without one receives no call from the Hub, so its Hub credential never travels.
+
+### The Hub serves only TLS, under its trust anchor
+
+`handspike-hub serve` makes the Hub's trust anchor the first time it starts, keeps it in the store, and serves only TLS with a serving certificate the anchor's key signed, as ADR-0051 describes. `serve` is told the names and addresses callers reach the Hub at, and issues the certificate for them. It serves no plain HTTP.
+
+The Agent keeps the anchor in its credential store and the CLI keeps it in its credential file. Each verifies the Hub by it on every call, before it presents its credential. A credential store or a credential file that holds no anchor, or names an origin that is not HTTPS, is not a pairing: the Agent runs as unpaired and the CLI says the Node must be paired again. Neither falls back to a public root, to plain HTTP or to another origin.
+
+**The anchor is replaced only by resetting the store.** `handspike-hub store reset --yes` removes it, and the Hub makes another when it next serves. Every Agent and CLI then refuses the Hub, whose certificates the anchor they hold did not sign, until its Node is paired again with `--replace`. Nothing learns a new anchor by reconnecting.
+
+**The Hub ends every pairing made by a bundle.** Those credentials travelled without the Hub's encryption and their holders have no anchor. The migration that adds pairing requests removes the Agent and CLI hashes and the Hub credential of every Node. It keeps each Node's recorded state and history. `node list` shows each such Node as needing to be paired again.
+
+### The Agent connection, and what the Hub knows about a Node
+
+A paired Agent opens the Agent connection of ADR-0051 to its Hub and answers the Hub's probe. In this record the Agent connection carries only the probe. The Hub still pushes a run, and makes the status call and the update call, by calling the Agent's listener, over plain HTTP that only a protected network keeps private. Moving those calls onto the Agent connection is decided with that work.
+
+The Hub checks an Agent connection's credential again at each 15-second check and before it sends a probe. It closes an Agent connection whose credential it no longer accepts. So revocation and replacement refuse a Node's credentials at once, and close its Agent connection by the next check.
+
+`node list` tells these apart for each Node:
+
+| State | What the Hub holds |
+|---|---|
+| Paired | An approved pairing, and no report under it yet |
+| Reported | A report that presented this pairing's Agent credential |
+| Ready | An open Agent connection that answered the probe the Hub sent when it opened |
+| To pair again | A Node whose pairing the Hub ended |
+| Revoked | A Node an operator revoked |
+
+A delayed first report, such as that of an Agent that starts at its account's next login, leaves the Node paired. It is not a reason to pair again.
+
+The serving Hub records in its database when an Agent connection opens and when it closes, and records every Agent connection as closed when it starts. `node list` reads that record.
+
+### Adoption runs the same exchange over SSH
+
+Adoption ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)) pairs through this exchange and through no other. Over the SSH connection whose host keys it pinned, the Hub runs the Agent's `pair --no-wait` on the machine as the managed account, reads the pairing code it prints, approves that request itself, and runs `pair` again to finish. The pinned SSH connection is the trusted path an operator otherwise provides. Adopting a Node that is paired approves with replacement, as adopting it again did before.
+
+The bootstrap password reaches `node adopt` and `node inspect` on standard input. The declaration file no longer has a `bootstrap.password` field, and a file that holds one is refused with a message that names the field. So the password is never in a file ([ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md)).
+
+`handspike-hub node pair` and the pairing bundle are removed. The Agent's `pair` no longer reads a bundle.
+
+### What ADR-0042 set that stays
+
+These rules are ADR-0042's, unchanged except where a sentence says so.
+
+**Three credentials, each of one kind.** A credential is a bearer token: a prefix naming its kind, followed by 32 random bytes written in base64url without padding, 43 characters. Each belongs to one Node.
+
+| Kind | Prefix | Made by | Presented by | To | Checked on |
+|---|---|---|---|---|---|
+| Agent | `hs_agent_` | The Agent | The Agent | The Hub | The Hub |
+| Hub | `hs_hub_` | The Hub | The Hub | That Node's Agent | The Agent |
+| CLI | `hs_cli_` | The Agent | The CLI on the Node, as the managed account | The Hub | The Hub |
+
+Who makes each credential is new. Under ADR-0042 the Hub made all three.
+
+**Every call and request presents its credential in the `Authorization` header** as `Bearer <credential>`. The receiver checks the `Handspike-Version` header first, answering 426, and then the credential. Health is outside both checks. The paths that take the anchor and post a pairing request are outside the credential check. Every other path under `/api/v1`, the update call included, requires a credential.
+
+**The receiver checks a credential by its hash.** The side that checks a credential keeps its SHA-256 hash and never the credential. The Hub looks a presented credential up by its hash, which finds the Node and the kind. The Agent compares the hash of a presented credential with the one it keeps in constant time. The Hub accepts a credential only when its kind matches the program the `Handspike-Version` header names. The Agent accepts only the Hub credential of its own Node, from `hub`. Once accepted, the call or request carries the Node it came from, and the Hub checks a request against that Node's grants ([ADR-0015](0015-grants-set-what-a-node-may-ask.md)).
+
+**Every refusal is the same answer.** A missing, malformed, unknown, revoked, or wrong-kind credential is answered HTTP 401 with the header `WWW-Authenticate: Bearer` and the body `{"code":"unauthenticated"}`. The answer does not say which check failed. An Agent that reads its pairing request with a credential the Hub does not hold gets this answer too, and takes it to mean the Hub no longer holds the request. There is no limit on failed credentials: a 256-bit token cannot be guessed, and a cap on failures would let any peer shut the fleet out.
+
+**A credential is never written where it can leak.** No credential appears in a log, an error message, a command's arguments, or the answer to any call or request. A message about a malformed credential or file names the field, never its value.
+
+**The Hub keeps its own credential for each Agent** in its store ([ADR-0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md)), and reads it through one interface.
+
+**A credential goes only to the Hub it was paired with.** The Agent and the CLI send their credential only to the origin the Agent paired at, and only to a Hub that the anchor verifies. Moving the Hub to another origin means pairing every Node again.
+
+**The Hub revokes a Node on the Hub alone.** Revoking a Node ends its three credentials: the Hub deletes the hashes of its Agent and CLI credentials and deletes the Hub credential for that Agent. The Agent keeps the hash it holds, which the Hub can no longer present. Revocation keeps the Node's recorded state and history, and refuses the Node's credentials at once, without a restart. It never touches SSH trust ([ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md)). It leaves pending requests as they are, since each still needs an approval of its own.
+
+**A revoked Node is left out of the Hub's work** until it is paired again. The Hub starts no step that brings it to the Hub's version and plans and pushes no run to it.
+
+**The status call.** The Hub and the Agent each serve `GET /api/v1/status` behind the version check and the credential check. The Agent's answer names `program` `agent`, its `version`, its `node`, and its `instance` identity. The Hub's names `program` `hub`, its `version`, and the `caller`: the Node and the kind of the credential that was accepted. A 200 answer is a JSON object that grows only by adding fields. A 200 from the Agent's status call that names the Hub's version confirms that the Agent accepts the Hub's credential, as [ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md) requires.
+
+**Credential forms only add.** The `Authorization` header with a `Bearer` credential of these prefixes and this length, and the 401 answer, are a contract with every past and future version. A later version may add a form of credential beside this one. On the update call an Agent keeps accepting every form an earlier version accepted there. The Agent's credential store and the CLI's credential file change only by adding fields, and a reader ignores a field it does not know. The anchor is such a field. The pairing request, its answers and the pairing request file follow the same rule.
+
+## Considered options
+
+- **The operator carries the anchor's fingerprint to the Agent first, and approves by a code afterward.** The Agent then sends nothing to a Hub it has not verified. It costs a second transfer in the other direction, and the one code already proves the anchor: an Agent that took another anchor shows a code the Hub does not hold.
+- **An invitation the Hub prints and the operator pastes into the Agent.** It carries the anchor and a one-time token. The token is a secret to handle, and possession of an invitation must still not be enough, so the approval step stays.
+- **A short code with a commitment exchange, as device pairing uses.** Six digits are easier to read aloud. The exchange needs two more round trips and a limit on attempts, where 80 bits need neither: nobody can search for a second request with the same code within the request's life.
+- **Showing the code on the Hub for the operator to compare by eye.** An operator can approve without looking at the Agent at all. Giving the code to the command makes the comparison the act of approval.
+- **The Hub makes the credentials and sends them once the request is approved.** Secrets then cross the network and wait on the Hub. The Hub needs only the hashes of the Agent's and the CLI's credentials, and the Agent needs only the hash of the Hub's.
+- **Revoke before pairing again.** One rule fewer. The Node is out of the Hub's work between the two steps, and stays out when the new request then fails.
+- **A command that replaces the anchor alone, or a rollover that hands callers a new anchor.** After a replaced anchor every Node pairs again, which replaces its credentials too, so a second command saves nothing a reset does not. A rollover is machinery in the trust path that helps only a planned replacement.
+- **Keeping the bundle for adoption.** Adoption would work unchanged. Two ways to pair would then need the same care, and one would still make credentials that work before an Agent holds them.
+
+## Consequences
+
+- No credential crosses the network during pairing, and the Hub's database never holds a secret for a pending request.
+- Whoever can reach the Hub can post pairing requests. They grant nothing, they expire, and the limits bound what the Hub keeps. Someone who fills the limit for a Node identity delays that Node's pairing until an operator refuses the requests or they expire.
+- The operator must read the code where the Agent runs. An operator who approves a code they did not read there has verified nothing.
+- An Agent's credentials exist on its machine before the Hub accepts them, so a request that is never approved leaves two unused credentials in a file of mode 0600 until `pair` runs again.
+- Every Node paired by a bundle is paired again.
+- A Hub's serving names are settings of `serve`. A Hub reached at a name its certificate does not carry is refused by every caller.
+- Until the Hub's calls move onto the Agent connection, a Node whose Agent has no address the Hub can call receives no run, and a Node that has one still relies on a protected network for those calls.
+- A Hub that stops without closing its Agent connections leaves them recorded as open until it starts again.
+- A rebuilt machine is paired again with `--replace`, and so is every Node after the store is reset.

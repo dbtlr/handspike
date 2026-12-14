@@ -16,7 +16,7 @@ The one controlling Node of a fleet, and the service it runs. It holds the Fleet
 _Avoid_: Center, controller, master, server
 
 **Node**:
-A machine whose Agent, installed and paired by the Hub, has reported to it. Handspike manages it through that Agent. The Hub's machine is also a Node. Write the JavaScript runtime as Node.js, so that Node means only a managed machine.
+A machine whose Agent is paired to the Hub and has reported to it. Handspike manages it through that Agent. The Hub's machine is also a Node. Write the JavaScript runtime as Node.js, so that Node means only a managed machine.
 _Avoid_: System, host, machine, box
 
 **Satellite**:
@@ -52,11 +52,24 @@ The stable name by which the Hub addresses a Node.
 _Avoid_: Hostname, address
 
 **Agent connection**:
-The persistent encrypted connection an Agent opens to the Hub in the [rig proof](decisions/0051-the-agent-opens-an-encrypted-connection.md). The Hub can send a probe over it without waiting for a check-in.
+The one persistent encrypted connection a paired Agent opens to the Hub and keeps open. The Hub can reach the Agent over it without waiting for a check-in.
+_Avoid_: Session, tunnel, socket
+
+**Ready**:
+The state of a Node whose Agent connection is open and answered the Hub's probe.
+_Avoid_: Online, healthy, connected
 
 **Pairing**:
-The exchange that gives an Agent, the Hub, and the Node's CLI their credentials for each other.
+The exchange in which an operator approves an Agent's pairing request, after which the Agent, the Hub, and the Node's CLI hold their credentials for each other.
 _Avoid_: Enrollment, registration
+
+**Pairing request**:
+An Agent's ask to be paired as a named Node. It grants nothing until an operator approves it on the Hub.
+_Avoid_: Invitation, enrollment request, join request
+
+**Pairing code**:
+The short text an Agent shows for its pairing request, which only that request and the Hub's trust anchor produce. An operator gives it to the Hub to approve that request. It is not a credential.
+_Avoid_: Token, PIN, password
 
 **Adoption**:
 The Hub making a machine a Node over SSH, as one run it carries out itself: first contact against the machine's declared host keys, inspection as the login account, placing the Agent in the account the declaration names, and pairing it, with the Hub's own access first when the declaration opts into the server pattern. It ends when the Agent has reported under the pairing the Hub holds.
@@ -83,14 +96,14 @@ A copy of the store key that the fleet's owner keeps off the Hub, to rebuild the
 _Avoid_: Backup key, escrow key
 
 **Trust count**:
-A number that each pairing and each revocation raises, kept in both the Hub's database and a file beside it. A confirmed restore starts it in a new lineage, so a database copied before the confirmation never matches again.
+A number that each approved pairing and each revocation raises, kept in both the Hub's database and a file beside it. A confirmed restore starts it in a new lineage, so a database copied before the confirmation never matches again.
 
 **Restore hold**:
 The state of a Hub that finds, when it opens its database, that the database disagrees with the trust file beside it, or records no store key while a store key file or a trust file is beside it. The Hub accepts no credential and starts no work until an operator confirms the restore.
 _Avoid_: Lockdown, quarantine
 
 **Trust anchor**:
-The certificate a caller is given before it first contacts the Hub. Its key signs the certificates the Hub serves, and a caller accepts no other.
+The certificate by which a caller knows the Hub, which an Agent takes at pairing and the pairing code proves. Its key signs the certificates the Hub serves, and a caller accepts no other.
 _Avoid_: Root certificate, pinned certificate
 
 **Tag**:
