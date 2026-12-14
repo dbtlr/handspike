@@ -66,6 +66,18 @@ export const hubRunPath = (run: string): string => `${runsPath}/${encodeURICompo
 /** The Agent connection's secure WebSocket upgrade (ADR-0051), behind the version check and the Agent's credential. */
 export const connectionPath = `${apiPrefix}/connection`;
 
+/**
+ * The Hub's route of the build download (ADR-0054), `GET /api/v1/builds/<target>/<program>`: the
+ * bytes of the Hub's own version's build of `program`, `agent` or `cli`, for the build target
+ * `target`, which an Agent downloads for an update call. Served to an Agent at any version, and
+ * never changes in shape.
+ */
+export const buildsRoute = `${apiPrefix}/builds/:target/:program`;
+
+/** The path of the build download of `program` for `target`, which `buildsRoute` serves. */
+export const buildPath = (target: string, program: string): string =>
+  `${apiPrefix}/builds/${encodeURIComponent(target)}/${encodeURIComponent(program)}`;
+
 // The pairing exchange (ADR-0053), served by the Hub behind the version check and outside the
 // credential check: an Agent that asks to be paired has no credential the Hub knows.
 
