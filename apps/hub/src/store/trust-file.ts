@@ -4,8 +4,8 @@ import { writeFileDurably } from '@handspike/service/durable.js';
 import { z } from 'zod';
 
 // The trust file (ADR-0052): the Hub's second record of its trust count, beside the database and
-// never in it, so a database restored from a copy disagrees with it. It holds nothing secret. It is
-// JSON that grows only by adding fields.
+// never in it, so a database restored from a copy disagrees with it. It holds nothing secret. A
+// reader ignores a field it does not know, and a write replaces the file whole, keeping none.
 
 const format = 1;
 

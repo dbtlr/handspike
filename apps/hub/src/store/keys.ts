@@ -42,6 +42,19 @@ export class RecoveryKeyExistsError extends FatalError {
   }
 }
 
+/** `store export-key` could not write the recovery key where it was told to. */
+export class RecoveryKeyUnwrittenError extends FatalError {
+  static override readonly code = 'recovery-key-unwritten';
+  static override readonly exitCode = EX_CANTCREAT;
+
+  constructor(path: string, why: string) {
+    super(
+      `The recovery key could not be written to ${escapeControlCharacters(path)} (${why}). Check that its folder exists and that the Hub's account can write there. A volume formatted as FAT or exFAT cannot take the file directly: export to a folder on the Hub's own disk, then copy the file to that volume and delete the first copy.`,
+    );
+    this.name = 'RecoveryKeyUnwrittenError';
+  }
+}
+
 /** A command that puts a key in place found a store key file already there. */
 export class StoreKeyInPlaceError extends FatalError {
   static override readonly code = 'store-key-in-place';
@@ -128,8 +141,14 @@ export function exportKey(database: Database, to: string): void {
       writeKeyFile(whole, key, flushPlatform, key.rest);
       linkSync(whole, to);
     } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
+      const code = error instanceof Error && 'code' in error ? String(error.code) : '';
+      if (code === 'EEXIST') {
         throw new RecoveryKeyExistsError(to);
+      }
+      // The volume has no hard links (ENOTSUP on exFAT, EPERM on vfat), cannot be written, or the
+      // folder is not there. None is a defect of the Hub: say what to do instead.
+      if (code !== '') {
+        throw new RecoveryKeyUnwrittenError(to, code);
       }
       throw error;
     } finally {
@@ -150,7 +169,7 @@ export function restoreKey(database: Database, from: string): void {
     if (readKeyFile(storeKeyPath(path)) !== undefined) {
       throw new StoreKeyInPlaceError(path, 'restore-key');
     }
-    const recovery = readKeyFile(from);
+    const recovery = readKeyFile(from, 'recovery-key');
     if (recovery === undefined) {
       throw new NoRecoveryKeyError(from);
     }

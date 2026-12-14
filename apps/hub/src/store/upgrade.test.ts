@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -15,7 +15,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { migrations } from '../database/migrations.js';
 import { pairingSummaries } from '../database/node-list.js';
-import { openDatabase } from '../database/open.js';
+import { openDatabase, PlainCredentialsRemainError } from '../database/open.js';
 
 // A Hub that kept its Hub credentials in plain form, taking the store (ADR-0052).
 
@@ -143,5 +143,105 @@ test('node list and serve each name the Nodes that must be paired again', async 
   } finally {
     serve.signals.raise('SIGTERM');
     await running;
+  }
+});
+
+// A Hub that paired many Nodes and revoked most of them: its table of Hub credentials shrank, and
+// SQLite left the pages it freed as they were, with credentials of Nodes that are still paired.
+function shrunkenDatabase(): { path: string; credentials: string[] } {
+  const big = join(makeScratchDirectory('hub-upgrade-shrunken'), 'hub.db');
+  const before = new Database(big, { create: true, strict: true });
+  before.run('PRAGMA journal_mode = WAL');
+  migrate(before, migrations.slice(0, 14));
+  const credentials: string[] = [];
+  for (let index = 0; index < 300; index += 1) {
+    before.run('INSERT INTO node (identity, paired_at, revoked_at) VALUES (?, ?, NULL)', [
+      `node-${String(index)}`,
+      at,
+    ]);
+  }
+  for (let index = 0; index < 300; index += 1) {
+    const credential = newCredential('hub');
+    credentials.push(credential);
+    before.run('INSERT INTO hub_credential (node, credential, issued_at) VALUES (?, ?, ?)', [
+      `node-${String(index)}`,
+      credential,
+      at,
+    ]);
+  }
+  before.run('PRAGMA wal_checkpoint(PASSIVE)');
+  for (let index = 0; index < 280; index += 1) {
+    before.run('DELETE FROM hub_credential WHERE node = ?', [`node-${String(index)}`]);
+  }
+  before.close();
+  return { credentials, path: big };
+}
+
+// How many of `credentials` each file beside the database holds, leaving out the backup the
+// upgrade makes, which holds them by design until each Node is paired again.
+function plainCredentials(
+  database: string,
+  credentials: readonly string[],
+): Record<string, number> {
+  const found: Record<string, number> = {};
+  for (const name of readdirSync(dirname(database))) {
+    if (!name.endsWith('.pre-15')) {
+      const bytes = readFileSync(join(dirname(database), name));
+      const held = credentials.filter((credential) => bytes.includes(credential)).length;
+      if (held > 0) {
+        found[name] = held;
+      }
+    }
+  }
+  return found;
+}
+
+test('the upgrade leaves no plain Hub credential in pages the database had already freed', () => {
+  const { credentials, path: big } = shrunkenDatabase();
+  expect(plainCredentials(big, credentials)).not.toEqual({});
+  const database = openDatabase(big);
+  try {
+    expect(plainCredentials(big, credentials)).toEqual({});
+  } finally {
+    database.close();
+  }
+  expect(plainCredentials(big, credentials)).toEqual({});
+});
+
+test('an upgrade that another reader stops from finishing refuses, and the next open finishes it', () => {
+  const { credentials, path: big } = shrunkenDatabase();
+  // Another program that reads the database and keeps its snapshot through the upgrade.
+  const reader = new Database(big, { strict: true });
+  reader.run('BEGIN');
+  reader.query('SELECT count(*) FROM node').get();
+  let message = '';
+  try {
+    openDatabase(big);
+  } catch (error) {
+    expect(error).toBeInstanceOf(PlainCredentialsRemainError);
+    message = String(error);
+  } finally {
+    reader.run('ROLLBACK');
+    reader.close();
+  }
+  expect(message).toContain('another process has the database open');
+  for (const credential of credentials) {
+    expect(message).not.toContain(credential);
+  }
+  const database = openDatabase(big);
+  try {
+    expect(plainCredentials(big, credentials)).toEqual({});
+  } finally {
+    database.close();
+  }
+}, 40000);
+
+test('a database that owes no rebuild is not rebuilt again', () => {
+  openDatabase(path).close();
+  const database = openDatabase(path);
+  try {
+    expect(database.query('SELECT count(*) AS owed FROM owed_rebuild').get()).toEqual({ owed: 0 });
+  } finally {
+    database.close();
   }
 });

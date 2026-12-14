@@ -19,8 +19,9 @@ const checkEvery = 60 * 60 * 1000;
  * Issues a serving certificate, opens a listener with it, and keeps the listener on a certificate
  * that is not due for renewal, checking every hour. `listen` opens a listener for a certificate,
  * on `port` when given, so a replacement takes the port of the listener it replaces. A renewal
- * that fails keeps the listener in place, warns, and is tried again at the next check. Throws when
- * the first certificate cannot be issued.
+ * whose certificate cannot be issued keeps the listener in place, warns, and is tried again at the
+ * next check. The old listener closes before the new one opens, so a new listener that cannot open
+ * leaves none until the next check opens one. Throws when the first certificate cannot be issued.
  */
 export async function serveFreshCertificate({
   issue,

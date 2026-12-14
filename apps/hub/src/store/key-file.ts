@@ -26,17 +26,22 @@ export type ReadKeyFile = StoreKey & {
   readonly rest: Readonly<Record<string, unknown>>;
 };
 
+/** Which key file a read is of: the Hub's own, beside its database, or an operator's copy. */
+export type KeyFileKind = 'store-key' | 'recovery-key';
+
 /**
- * A store key file is there and cannot be read as one. The message names the file and why, and
+ * A store key file, or a recovery key, is there and cannot be read as one. The message names the file and why, and
  * never any of its text, which may be the key.
  */
 export class StoreKeyUnreadableError extends FatalError {
   static override readonly code = 'store-key-unreadable';
   static override readonly exitCode = EX_CONFIG;
 
-  constructor(path: string, why: string) {
+  constructor(path: string, why: string, kind: KeyFileKind = 'store-key') {
     super(
-      `The store key file ${escapeControlCharacters(path)} cannot be read: ${why}. Move it away and restore the recovery key with store restore-key.`,
+      kind === 'store-key'
+        ? `The store key file ${escapeControlCharacters(path)} cannot be read: ${why}. Move it away and restore the recovery key with handspike-hub store restore-key.`
+        : `The recovery key ${escapeControlCharacters(path)} cannot be read: ${why}. Name the recovery key that handspike-hub store export-key wrote after the last rotation.`,
     );
     this.name = 'StoreKeyUnreadableError';
   }
@@ -49,16 +54,23 @@ const errorCode = (error: unknown): unknown =>
 export const storeKeyPath = (databasePath: string): string => `${databasePath}.store-key`;
 
 /**
- * The key in the file at `path`, or `undefined` when no file is there. The file's mode is set to
- * 0600 first, and a file whose mode cannot be set is refused, since it holds a key others could
- * read. Throws `StoreKeyUnreadableError` for a file that is not a key file of this format.
+ * The key in the file at `path`, or `undefined` when no file is there. The Hub's own key file has
+ * its mode set to 0600 first, and is refused when its mode cannot be set, since it holds a key
+ * others could read. A recovery key is the operator's file, on a volume of the operator's choice,
+ * which may be read-only: it is read as it is, and its mode is left alone. Throws
+ * `StoreKeyUnreadableError` for a file that is not a key file of this format.
  */
-export function readKeyFile(path: string): ReadKeyFile | undefined {
+export function readKeyFile(
+  path: string,
+  kind: KeyFileKind = 'store-key',
+): ReadKeyFile | undefined {
   let text: string;
-  let modeSet = false;
+  let modeSet = kind === 'recovery-key';
   try {
-    chmodSync(path, 0o600);
-    modeSet = true;
+    if (kind === 'store-key') {
+      chmodSync(path, 0o600);
+      modeSet = true;
+    }
     text = readFileSync(path, 'utf8');
   } catch (error) {
     if (errorCode(error) === 'ENOENT') {
@@ -69,6 +81,7 @@ export function readKeyFile(path: string): ReadKeyFile | undefined {
       modeSet
         ? `reading it failed (${String(errorCode(error))})`
         : 'its mode cannot be set to 0600',
+      kind,
     );
   }
   let parsed: unknown;
@@ -76,19 +89,20 @@ export function readKeyFile(path: string): ReadKeyFile | undefined {
     parsed = JSON.parse(text);
   } catch {
     // The parser's message quotes the text, which may hold the key.
-    throw new StoreKeyUnreadableError(path, 'it is not JSON');
+    throw new StoreKeyUnreadableError(path, 'it is not JSON', kind);
   }
   const read = keyFileSchema.safeParse(parsed);
   if (!read.success) {
     throw new StoreKeyUnreadableError(
       path,
       'it is not a store key file of the format this version reads',
+      kind,
     );
   }
   const { format: _format, key, key_id: id, ...rest } = read.data;
   const bytes = Buffer.from(key, 'base64url');
   if (bytes.length !== keyBytes) {
-    throw new StoreKeyUnreadableError(path, 'its key is not 32 bytes');
+    throw new StoreKeyUnreadableError(path, 'its key is not 32 bytes', kind);
   }
   return { id, key: bytes, rest };
 }

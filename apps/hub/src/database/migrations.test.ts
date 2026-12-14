@@ -50,6 +50,7 @@ test('a fresh database migrates to the latest version', () => {
     { name: 'node_state' },
     { name: 'node_target' },
     { name: 'node_update' },
+    { name: 'owed_rebuild' },
     { name: 'run' },
     { name: 'run_operation' },
     { name: 'ssh_route' },

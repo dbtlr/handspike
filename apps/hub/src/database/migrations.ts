@@ -615,7 +615,13 @@ export const migrations: readonly Migration[] = [
     // use, and the trust count in its lineage, which the trust file beside the database also holds.
     //
     // The table of plain Hub credentials goes, and none of them moves into the store: a Node
-    // paired before this migration is paired again. `open.ts` overwrites what this deletes.
+    // paired before this migration is paired again.
+    //
+    // Dropping the table does not clear the pages it freed while it shrank, which still hold
+    // credentials, and the log still holds the pages this migration replaces. So the migration
+    // leaves a row in `owed_rebuild` when the Hub ever paired a Node, and `open.ts` rebuilds the
+    // file and empties the log before any command works on the database, and deletes the row only
+    // once both are done. A database that never paired a Node has nothing to remove.
     sql: `
       CREATE TABLE store_entry (
         name TEXT PRIMARY KEY,
@@ -632,6 +638,9 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
 
       DROP TABLE hub_credential;
+
+      CREATE TABLE owed_rebuild (id INTEGER PRIMARY KEY CHECK (id = 1)) STRICT;
+      INSERT INTO owed_rebuild (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM node);
     `,
   },
 ];

@@ -1,4 +1,13 @@
-import { copyFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -149,6 +158,40 @@ test('restore-key refuses while a key file is in place, and refuses a key that i
   const missing = await run('store', 'restore-key', 'no-such-file');
   expect(missing.code).not.toBe(0);
   expect(missing.err).toContain('No recovery key at');
+});
+
+test('restore-key reads the recovery key as it is, and leaves the mode of the file it is given alone', async () => {
+  seed();
+  expect((await run('store', 'export-key', 'recovery.key')).code).toBe(0);
+  // The owner's copy, as a read-only volume or another account's folder would hold it.
+  const kept = join(folder, 'kept.key');
+  copyFileSync(join(folder, 'recovery.key'), kept);
+  chmodSync(kept, 0o444);
+  writeFileSync(join(folder, 'notes.txt'), 'not a key', { mode: 0o644 });
+  rmSync(storeKeyPath(path));
+
+  const wrong = await run('store', 'restore-key', 'notes.txt');
+  expect(wrong.code).not.toBe(0);
+  expect(wrong.err).toContain('The recovery key');
+  expect(wrong.err).toContain('store export-key');
+  expect(wrong.err).not.toContain('not a key');
+  expect(statSync(join(folder, 'notes.txt')).mode & 0o777).toBe(0o644);
+
+  const restored = await run('store', 'restore-key', 'kept.key');
+  expect(restored.code, restored.err).toBe(0);
+  expect(statSync(kept).mode & 0o777).toBe(0o444);
+  expect(statSync(storeKeyPath(path)).mode & 0o777).toBe(0o600);
+});
+
+test('export-key to a place it cannot write refuses with a sentence, and leaves no partial file', async () => {
+  seed();
+  const refused = await run('store', 'export-key', 'no-such-folder/recovery.key');
+  expect(refused.code).not.toBe(0);
+  expect(refused.err).toContain('could not be written');
+  expect(refused.err).toContain('ENOENT');
+  expect(refused.err).not.toContain('UNHANDLED');
+  expect(refused.out + refused.err).not.toContain(keyText());
+  expect(readdirSync(folder).filter((name) => name.includes('partial'))).toEqual([]);
 });
 
 test('rotate-key encrypts every entry under a new key, and an earlier recovery key opens nothing', async () => {

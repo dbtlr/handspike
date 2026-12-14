@@ -20,7 +20,7 @@ A copy of the database is useless without the store key. Export the key once the
 handspike-hub store export-key recovery.key
 ```
 
-The command writes `recovery.key` with mode 0600 and refuses a file that exists. It never prints the key. Move the file off the Hub and keep it where the fleet's owner can reach it when the Hub is gone. Whoever holds the file and a copy of the database can call every Agent.
+The command writes `recovery.key` with mode 0600 and refuses a file that exists. It never prints the key. Export to a folder on the Hub's own disk: a removable volume formatted as FAT or exFAT cannot take the file directly, so copy it there afterward and delete the first copy. Move the file off the Hub and keep it where the fleet's owner can reach it when the Hub is gone. Whoever holds the file and a copy of the database can call every Agent.
 
 ## Back up the database
 
@@ -28,11 +28,13 @@ Copy `hub.db` while the Hub is stopped, or take a copy from a running Hub with S
 
 Leave `hub.db.store-key` and `hub.db.trust` out of the backup. The recovery key is the copy of the first. The second must not travel with the database, because the Hub compares them to find a restore.
 
+A copy of the database opens only with the store key of the time it was made. Note which recovery key goes with each copy.
+
 ## Restore a database on the same Hub
 
 1. Stop the Hub.
 2. Replace `hub.db` with the copy. Remove `hub.db-wal` and `hub.db-shm` when they are there.
-3. Start the Hub. It refuses to start and names the restore hold, because the copy is from before a pairing or a revocation.
+3. Start the Hub. It refuses to start and names the restore hold, because the copy is from before a pairing or a revocation. When it names the store key file instead, the copy is from before a rotation: move `hub.db.store-key` away, and put the recovery key of that time in place with `store restore-key`.
 4. Confirm the restore:
 
    ```sh
@@ -87,7 +89,7 @@ handspike-hub store rotate-key
 handspike-hub store export-key recovery-2.key
 ```
 
-A running Hub needs no restart. Every recovery key exported before the rotation opens nothing afterward, so destroy the old ones once the new one is stored.
+A running Hub needs no restart. A recovery key exported before the rotation no longer opens the Hub's database. It still opens every copy of the database made before the rotation, and the new key does not. So take a new copy of the database after the rotation, then destroy each earlier copy together with its recovery key. Destroying only the old key leaves copies nothing can open. Keeping an old copy keeps the key that may have leaked.
 
 Rotation changes the store key only. A Hub credential that may have leaked is replaced by pairing its Node again.
 
@@ -95,7 +97,7 @@ Rotation changes the store key only. A Hub credential that may have leaked is re
 
 A Hub from before the store kept each Hub credential in its database in plain form. The first start of a version with the store deletes them all and moves none into the store.
 
-1. Start the Hub. It warns of each Node it holds no Hub credential for.
+1. Stop every program that reads the database, then start the Hub. It removes the plain Hub credentials from the database file and its log, and warns of each Node it holds no Hub credential for. When it cannot finish because another program has the database open, it refuses and says so: stop that program and start the Hub again.
 2. Pair each of those Nodes again with `node pair` or `node adopt`. Until then the Node's Agent still reports and its CLI is still accepted, and the Hub pushes it no run.
 3. Export a recovery key.
 4. Delete the backup the upgrade made, `hub.db.pre-15`, and any earlier `hub.db.pre-<n>`, once every Node is paired again. Those files hold the old Hub credentials in plain form. A Node's old credential stops working when the Node is paired again.

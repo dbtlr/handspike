@@ -67,7 +67,7 @@ A Hub is rebuilt from a copy of its database and the recovery key. Without the r
 
 `handspike-hub store rotate-key` makes a new key and encrypts every entry again under it in one transaction, so the entries never use two keys. It runs only on a store that opens: it refuses in the restore hold, and when the key file is missing or is not the database's. It writes the new key beside the old one first, as `<database>.store-key.next`, and replaces the old file after the transaction commits. A Hub that finds both files keeps the one whose identity the database records and deletes the other, so a rotation that stopped part way ends either done or not started.
 
-A running Hub does the same when the database records an identity other than the key it holds, so rotation needs no restart. An earlier recovery key opens nothing after a rotation. Rotation replaces the store key only: it leaves the trust file as it is, and replacing a Node's credentials is pairing it again.
+A running Hub does the same when the database records an identity other than the key it holds, so rotation needs no restart. An earlier recovery key no longer opens the Hub's database after a rotation. It still opens a copy of the database made before the rotation, and nothing else does. Rotation replaces the store key only: it leaves the trust file as it is, and replacing a Node's credentials is pairing it again.
 
 ### The trust count and the restore hold
 
@@ -100,7 +100,7 @@ The hold has four limits:
 
 ### Moving a Hub that kept Hub credentials in plain form
 
-The migration that adds the store deletes the table of plain Hub credentials. It moves none of them into the store. The Hub overwrites what it deletes, in the database file and its log, so the file holds no Hub credential afterward.
+The migration that adds the store deletes the table of plain Hub credentials. It moves none of them into the store. Dropping the table is not enough: pages the table freed while it shrank still hold credentials, and so does the log. So the Hub then rebuilds the database file and empties its log, and the file holds no Hub credential afterward. No command works on the database until that is done. When another process has the database open and stops it, the command refuses and the next one finishes it.
 
 A Node paired before the migration keeps its Agent and CLI credentials, and the Hub holds no Hub credential for it. The Hub pushes it no run until it is paired again. `node list` shows such a Node as needing to be paired again, and `serve` warns of each when it starts.
 
@@ -116,6 +116,7 @@ A backup made before the migration still holds the Hub credentials of that time.
 ## Consequences
 
 - A backup of the database is an ordinary SQLite file that holds secrets only as ciphertext. The rest of the database must hold no secret value, and tests scan the database, its log and a backup for a synthetic value to check it.
+- A copy of the database opens only with the key its entries were encrypted under. An owner who keeps a copy made before a rotation keeps the recovery key of that time with it, or loses that copy's entries.
 - Losing the store key file and every recovery key costs a reset: every Node is paired again and every caller gets a new verified setup.
 - A rebuilt Hub cannot know which pairings and revocations came after its database was copied. A Hub rebuilt from a database that records a key is held until the operator confirms the restore, and the operator revokes again what was revoked since.
 - An earlier consequence of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) had the operator remember to revoke again after any restore. The hold now stops the Hub until the operator has seen which Nodes the restored database trusts, except for a database copied before the store existed that is opened where no key file and no trust file is.
