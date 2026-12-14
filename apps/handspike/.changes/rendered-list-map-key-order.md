@@ -1,0 +1,1 @@
+- Fix lists in JSON and TOML files rendered from YAML that kept two copies of an entry when scopes wrote the same map with its keys in a different order.

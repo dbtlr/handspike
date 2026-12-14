@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { stableJson } from '../settings/values.js';
 
 export type Scoped<T> = { scope: string; value: T };
 export type ValuePath = (string | number)[];
@@ -131,7 +132,7 @@ function composeList(
           .get(entry.remove)
           ?.some((part) => part.value && isTag(part.scope) && part.scope !== scope);
       if (!opposed) {
-        members.delete(JSON.stringify(entry.remove));
+        members.delete(stableJson(entry.remove));
       }
       continue;
     }
@@ -141,7 +142,8 @@ function composeList(
       !named && typeof value === 'object'
         ? composeValue([{ scope, value }], [...path, index], [], resolve)
         : value;
-    const key = JSON.stringify(named && isNamed(value) ? value.name : member);
+    // Sorted keys make two maps that differ only in key order one member.
+    const key = stableJson(named && isNamed(value) ? value.name : member);
     const values = members.get(key) ?? [];
     values.push({ scope, value: member });
     members.set(key, values);

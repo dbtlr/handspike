@@ -92,6 +92,48 @@ test('lists inside unnamed entries compose before the outer list takes their uni
   ).toEqual({ groups: [{ tools: ['find'] }] });
 });
 
+test('unnamed maps that differ only in key order are one entry', () => {
+  expect(
+    mergeValue(
+      [{ source: 'shared', target: 'local' }],
+      [
+        { target: 'local', source: 'shared' },
+        { target: 'local', source: 'other' },
+      ],
+    ),
+  ).toEqual([
+    { source: 'shared', target: 'local' },
+    { source: 'other', target: 'local' },
+  ]);
+  expect(
+    mergeValue(
+      [{ match: { host: 'a', port: 1 } }],
+      [{ match: { port: 1, host: 'a' } }, { match: { port: 2, host: 'a' } }],
+    ),
+  ).toEqual([{ match: { host: 'a', port: 1 } }, { match: { host: 'a', port: 2 } }]);
+  expect(
+    mergeValue(undefined, [
+      { a: 1, b: 2 },
+      { b: 2, a: 1 },
+    ]),
+  ).toEqual([{ a: 1, b: 2 }]);
+});
+
+test('tags that write one unnamed map in a different key order agree on one entry', async () => {
+  const dir = repo({
+    'layers/tag-a/files/tool.json.yaml': 'rules: [{source: shared, target: local}]',
+    'layers/tag-b/files/tool.json.yaml': 'rules: [{target: local, source: shared}]',
+  });
+  const composed = await compose(dir, { ...host, tags: ['a', 'b'] });
+  expect(composed.data['files/tool.json']).toEqual({
+    rules: [{ source: 'shared', target: 'local' }],
+  });
+  expect(composed.origins).toContainEqual({
+    path: ['files/tool.json', 'rules', 0],
+    scopes: ['tag-a', 'tag-b'],
+  });
+});
+
 test('compose merges YAML across layers and lets a later file replace an earlier one', async () => {
   const dir = repo({
     'layers/base/files/.config/tool/settings.json.yaml': 'theme: dark\nmode: fast\n',

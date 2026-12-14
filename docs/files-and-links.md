@@ -123,7 +123,8 @@ supply a map with the same `name` add two entries, and a removal reaches strings
 
 A map without a name and a nested list are also whole entries. Handspike first settles
 the lists inside such an entry, where a repeated value appears once and a removal applies.
-The outer list then keeps equal entries once. A narrower scope cannot change part of a
+The outer list then keeps equal entries once. Two maps are equal when they hold the same
+keys and values, in any key order. A narrower scope cannot change part of a
 whole entry. It adds another entry.
 
 A list inside a named entry follows the rules of this section across scopes.
