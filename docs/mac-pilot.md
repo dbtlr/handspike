@@ -73,10 +73,15 @@ finish. Pairing again would need `--replace`.
 handspike-hub serve --fleet "$PWD/checkout" >hub.log 2>&1 &
 ```
 
+The Agent opens its Agent connection to the Hub, so the Hub needs no route to
+the Mac. Keep the Hub serving: `handspike-hub node apply`, `node update` and
+`node inventory --refresh` need it, and `node apply` plans from the checkout
+that `serve --fleet` names.
+
 ```sh
 code=$(handspike-agent pair --hub https://127.0.0.1:7420 --node node-a --no-wait |
   sed -n 's/.*"code": *"\([^"]*\)".*/\1/p')
-handspike-hub node approve node-a --code "$code" --agent-url http://127.0.0.1:7421
+handspike-hub node approve node-a --code "$code"
 handspike-agent pair --hub https://127.0.0.1:7420 --node node-a
 handspike-agent serve --check-in-interval 10 >agent.log 2>&1 &
 ```

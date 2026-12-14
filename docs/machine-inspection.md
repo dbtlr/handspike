@@ -40,8 +40,8 @@ handspike-hub node inventory node-a --refresh
 
 The first command reads the latest inventory the Hub has for this pairing,
 even offline. The second asks the Agent to inspect again and waits for the Hub
-service to record the result. It requires a running Hub and a reachable paired
-Agent with an address. A failed refresh exits unsuccessfully. Omit `--refresh`
+service to record the result. It requires a serving Hub and a Node whose Agent
+connection is open for calls. A failed refresh exits unsuccessfully. Omit `--refresh`
 to see the previous result. Neither command starts an apply.
 
 The Agent also publishes at startup and at check-ins. The answer wraps
