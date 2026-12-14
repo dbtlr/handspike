@@ -22,8 +22,11 @@ import {
 import { entryDigest } from '@handspike/api/report.js';
 import { applyAnswerSchema } from '@handspike/api/requests.js';
 import { versionHeader } from '@handspike/api/version.js';
+import { connectAgent } from '@handspike/service/agent-connection.js';
+import type { AgentHandlers } from '@handspike/service/agent-connection.js';
 import { makeTrustAnchor } from '@handspike/service/hub-identity.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
+import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
@@ -75,6 +78,26 @@ const hubFetch = (databasePath: string, url: string, init: RequestInit = {}) =>
 beforeEach(() => {
   home = makeScratchDirectory('hub-serve');
 });
+
+// The Node's Agent on a real Agent connection to the Hub serving `databasePath` at `port`, verified
+// by the Hub's anchor, answering each call as `serve` does. `opened` resolves once its connection is
+// open for calls.
+function agentOn(
+  databasePath: string,
+  port: string | number | undefined,
+  pairing: Pick<TestPairing, 'agentCredential' | 'hubCredentialSha256'>,
+  serve: AgentHandlers['serve'],
+) {
+  const opened = Promise.withResolvers<void>();
+  const peer = verifiedHub(`https://127.0.0.1:${String(port)}`, anchorOf(databasePath));
+  const client = connectAgent(peer, pairing.agentCredential, Package.version, {
+    hubCredentialHash: pairing.hubCredentialSha256,
+    onOpenForCalls: () => opened.resolve(),
+    serve,
+  });
+  onTestFinished(client.stop);
+  return { opened: opened.promise, stop: client.stop };
+}
 
 // The first startup on a busy CI worker can outlast the default polling window.
 async function waitForListening(mock: ReturnType<typeof mockProcess>) {
@@ -526,67 +549,58 @@ test('serve with --fleet pushes to a Node that is behind when its report arrives
   const { sent } = reporter.report({ version: Package.version });
   elsewhere.close();
   const pushed: string[] = [];
-  const agent = Bun.serve({
-    fetch: async (request) => {
-      const body = (await request.json()) as { run: string };
-      pushed.push(body.run);
-      return Response.json(
-        {
-          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
-          outcome: 'accepted',
-          run: body.run,
-        },
-        { status: 202 },
-      );
-    },
-    hostname: '127.0.0.1',
-    port: 0,
-  });
+  // The Agent accepts each run call over its connection.
+  const accepting: AgentHandlers['serve'] = async ({ body, name }) => {
+    const { run } = body as { run: string };
+    if (name === 'run') {
+      pushed.push(run);
+    }
+    return {
+      body: {
+        entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+        outcome: 'accepted',
+        run,
+      },
+      status: 202,
+    };
+  };
+  const operator = openDatabase(database);
+  let pairing: TestPairing;
   try {
-    const operator = openDatabase(database);
-    let agentCredential = '';
-    try {
-      agentCredential = pairForTest(
-        operator,
-        nodeA,
-        new Date().toISOString(),
-        `http://127.0.0.1:${agent.port}`,
-      ).agentCredential;
-      behindStore(operator).mark(
-        nodeA,
-        'unreached',
-        'The Agent did not answer.',
-        undefined,
-        '2020-01-01T00:00:00.000Z',
-      );
-    } finally {
-      operator.close();
-    }
-    const mock = serveMock({
-      argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
-      env: {},
-    });
-    const running = hub.run({ process: mock });
-    try {
-      await waitForListening(mock);
-      const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-      const response = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/report`, {
-        body: JSON.stringify(sent),
-        headers: {
-          Authorization: authorizationHeader(agentCredential),
-          'Content-Type': 'application/json',
-          [versionHeader]: `agent/${Package.version}`,
-        },
-        method: 'POST',
-      });
-      expect(response.status).toBe(200);
-      await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
-    } finally {
-      mock.signals.raise('SIGTERM');
-      await running;
-    }
+    pairing = pairForTest(operator, nodeA, new Date().toISOString());
+    behindStore(operator).mark(
+      nodeA,
+      'unreached',
+      'The Agent did not answer.',
+      undefined,
+      '2020-01-01T00:00:00.000Z',
+    );
   } finally {
-    await agent.stop(true);
+    operator.close();
+  }
+  const mock = serveMock({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  try {
+    await waitForListening(mock);
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+    await agentOn(database, port, pairing, accepting).opened;
+    const response = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/report`, {
+      body: JSON.stringify(sent),
+      headers: {
+        Authorization: authorizationHeader(pairing.agentCredential),
+        'Content-Type': 'application/json',
+        [versionHeader]: `agent/${Package.version}`,
+      },
+      method: 'POST',
+    });
+    expect(response.status).toBe(200);
+    await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
+  } finally {
+    mock.signals.raise('SIGTERM');
+    await running;
   }
 });
 
@@ -601,79 +615,69 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
   const pushed: string[] = [];
   // Made once the database is open; the Agent answers no push before then.
   let reporter: ReturnType<typeof nodeReporter> | undefined;
-  const agent = Bun.serve({
-    fetch: async (request) => {
-      const body = (await request.json()) as { run: string };
-      pushed.push(body.run);
-      await gate.promise;
-      return Response.json(
-        {
-          entry: { digest: 'c'.repeat(64), log: reporter?.log, sequence: 1000 },
-          outcome: 'accepted',
-          run: body.run,
-        },
-        { status: 202 },
-      );
-    },
-    hostname: '127.0.0.1',
-    port: 0,
-  });
-  try {
-    const operator = openDatabase(database);
-    let cliCredential = '';
-    try {
-      cliCredential = pairForTest(
-        operator,
-        nodeA,
-        new Date().toISOString(),
-        `http://127.0.0.1:${agent.port}`,
-      ).cliCredential;
-      reporter = nodeReporter(operator, nodeA, () => new Date().toISOString());
-      reporter.report({ version: Package.version });
-    } finally {
-      operator.close();
+  const accepting: AgentHandlers['serve'] = async ({ body, name }) => {
+    const { run } = body as { run: string };
+    if (name === 'run') {
+      pushed.push(run);
     }
-    const mock = serveMock({
-      argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
-      env: {},
+    await gate.promise;
+    return {
+      body: {
+        entry: { digest: 'c'.repeat(64), log: reporter?.log, sequence: 1000 },
+        outcome: 'accepted',
+        run,
+      },
+      status: 202,
+    };
+  };
+  const operator = openDatabase(database);
+  let pairing: TestPairing;
+  try {
+    pairing = pairForTest(operator, nodeA, new Date().toISOString());
+    reporter = nodeReporter(operator, nodeA, () => new Date().toISOString());
+    reporter.report({ version: Package.version });
+  } finally {
+    operator.close();
+  }
+  const mock = serveMock({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  try {
+    await waitForListening(mock);
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
+    await agentOn(database, port, pairing, accepting).opened;
+    const applying = hubFetch(database, `https://127.0.0.1:${port}${applyPath}`, {
+      body: '{}',
+      headers: {
+        Authorization: authorizationHeader(pairing.cliCredential),
+        'Content-Type': 'application/json',
+        [versionHeader]: `cli/${Package.version}`,
+      },
+      method: 'POST',
     });
-    const running = hub.run({ process: mock });
+    await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
+
+    mock.signals.raise('SIGTERM');
+    await Bun.sleep(20);
+    gate.resolve();
+
+    const response = await applying;
+    expect(response.status).toBe(200);
+    const answer = applyAnswerSchema.parse(await response.json());
+    expect(answer).toMatchObject({ node: 'node-a', outcome: 'pushed', run: pushed[0] });
+    expect(await running).toBe(143);
+    const after = openDatabase(database);
     try {
-      await waitForListening(mock);
-      const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-      const applying = hubFetch(database, `https://127.0.0.1:${port}${applyPath}`, {
-        body: '{}',
-        headers: {
-          Authorization: authorizationHeader(cliCredential),
-          'Content-Type': 'application/json',
-          [versionHeader]: `cli/${Package.version}`,
-        },
-        method: 'POST',
-      });
-      await expect.poll(() => pushed.length, { timeout: 5000 }).toBe(1);
-
-      mock.signals.raise('SIGTERM');
-      await Bun.sleep(20);
-      gate.resolve();
-
-      const response = await applying;
-      expect(response.status).toBe(200);
-      const answer = applyAnswerSchema.parse(await response.json());
-      expect(answer).toMatchObject({ node: 'node-a', outcome: 'pushed', run: pushed[0] });
-      expect(await running).toBe(143);
-      const after = openDatabase(database);
-      try {
-        expect(runStore(after).get(runIdentitySchema.parse(pushed[0]))?.outcome).toBe('accepted');
-      } finally {
-        after.close();
-      }
+      expect(runStore(after).get(runIdentitySchema.parse(pushed[0]))?.outcome).toBe('accepted');
     } finally {
-      gate.resolve();
-      mock.signals.raise('SIGTERM');
-      await running;
+      after.close();
     }
   } finally {
-    await agent.stop(true);
+    gate.resolve();
+    mock.signals.raise('SIGTERM');
+    await running;
   }
 });
 

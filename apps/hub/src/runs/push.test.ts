@@ -5,27 +5,25 @@ import {
   nodeIdentitySchema,
   runIdentitySchema,
 } from '@handspike/api/identity.js';
-import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
-import { runsPath, withdrawPath } from '@handspike/api/paths.js';
+import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { reportSchema } from '@handspike/api/report.js';
 import { maxRunOperations, runPushSchema, runWithdrawSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
-import { versionHeader } from '@handspike/api/version.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import type { Server } from 'bun';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
-import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
 import { runStore } from '../database/runs.js';
 import { runPusher } from './push.js';
 import type { RunPusherSettings } from './push.js';
+import { scriptedCalls } from './scripted-calls.js';
+import type { SentCall } from './scripted-calls.js';
 
-// Pushing a run and withdrawing one that got no answer (ADR-0044), from a real database to a real
-// server on the loopback standing in for the Node's Agent.
+// Pushing a run and withdrawing one that got no answer (ADR-0044, ADR-0054), from a real database
+// over scripted Agent connections standing in for the Node's.
 
 const hubVersion = '0.4.0';
 const nodeA = nodeIdentitySchema.parse('node-a');
@@ -55,39 +53,39 @@ const operations: RunOperation[] = [
   },
 ];
 
-type Call = { path: string; body: unknown; headers: Headers };
+type Name = 'run' | 'withdraw' | 'status';
 type Reply = { status: number; body: unknown };
-// An answer, one built from the request's body, or none: the Agent holds the call past the timeout.
+// An answer, one built from the call's body, or none: the wait ends with no answer.
 type Answer = Reply | ((body: unknown) => Reply) | 'hang';
 
 let database: Database;
-let server: Server<undefined> | undefined;
-let calls: Call[] = [];
-// What the stand-in Agent answers to each path, in turn; the last answer repeats.
-let answers: Record<string, Answer[]> = {};
+// What the scripted Agent answers to each call, in turn; the last answer repeats.
+let answers: Partial<Record<Name, Answer[]>> = {};
+// Whether the Node has a connection open for calls, and the version it names.
+let open = true;
+let connectionVersion: string | undefined = hubVersion;
 
-const answerTo = (path: string): Answer => {
-  const queue = answers[path] ?? [];
+const answerTo = (name: Name): Answer => {
+  const queue = answers[name] ?? [];
   return (queue.length > 1 ? queue.shift() : queue[0]) ?? { body: {}, status: 404 };
 };
 
-function startAgent(): string {
-  server = Bun.serve({
-    fetch: async (request) => {
-      const path = new URL(request.url).pathname;
-      calls.push({ body: await request.json(), headers: request.headers, path });
-      const answer = answerTo(path);
+let calls = scriptedCalls({ answer: () => ({ kind: 'not-reached', reason: '' }), version: '' });
+
+function connections() {
+  return scriptedCalls({
+    agentVersion: () => (open ? connectionVersion : undefined),
+    answer: ({ body, name }: SentCall) => {
+      const answer = answerTo(name as Name);
       if (answer === 'hang') {
-        await Bun.sleep(1000);
-        return new Response('late', { status: 500 });
+        return { kind: 'no-answer', reason: 'The Agent did not answer within 1000 ms.' };
       }
-      const reply = typeof answer === 'function' ? answer(calls.at(-1)?.body) : answer;
-      return Response.json(reply.body, { status: reply.status });
+      const reply = typeof answer === 'function' ? answer(body) : answer;
+      return { body: reply.body, kind: 'answer', status: reply.status };
     },
-    hostname: '127.0.0.1',
-    port: 0,
+    open: () => open,
+    version: hubVersion,
   });
-  return `http://127.0.0.1:${server.port}`;
 }
 
 // The Agent's report under `log`, naming `version`, which the Hub records.
@@ -106,28 +104,26 @@ function reportFrom(log: LogIdentity, version = hubVersion): void {
   );
 }
 
-let origin = '';
-
 beforeEach(() => {
   database = openDatabase(`${makeScratchDirectory('hub-push')}/hub.db`);
-  calls = [];
   answers = {};
-  origin = startAgent();
-  pairForTest(database, nodeA, t(0), origin);
+  open = true;
+  connectionVersion = hubVersion;
+  calls = connections();
+  pairForTest(database, nodeA, t(0));
   reportFrom(logOne);
 });
 
-afterEach(async () => {
-  await server?.stop(true);
+afterEach(() => {
   database.close();
 });
 
 const pusher = (settings: Partial<RunPusherSettings> = {}) =>
   runPusher({
+    calls,
     database,
     now: () => t(1000),
     sleep: async () => {},
-    // Long enough that an answering stand-in is never taken for a hanging one on a loaded machine.
     timeoutMs: 1000,
     version: hubVersion,
     withdrawDelayMs: 0,
@@ -135,8 +131,9 @@ const pusher = (settings: Partial<RunPusherSettings> = {}) =>
   });
 
 const runs = () => runStore(database);
-const pushes = () => calls.filter((call) => call.path === runsPath);
-const withdrawals = () => calls.filter((call) => call.path === withdrawPath);
+const sent = () => calls.sent;
+const pushes = () => sent().filter((call) => call.name === 'run');
+const withdrawals = () => sent().filter((call) => call.name === 'withdraw');
 const place = { digest: 'c'.repeat(64), log: logOne, sequence: 3 };
 
 // The Agent's acceptance of the run it was sent, at `place`.
@@ -152,19 +149,18 @@ function lastPushedRun(): string {
   return runPushSchema.parse(pushes().at(-1)?.body).run;
 }
 
-test('a push names the Node’s current log, carries the run with the Hub credential, and records it accepted', async () => {
-  answers[runsPath] = [accept(202)];
+test('a push is the run call on the Node’s connection, names the Node’s current log, and is recorded accepted', async () => {
+  answers.run = [accept(202)];
 
   const result = await pusher().pushRun(nodeA, operations);
   expect(result).toMatchObject({ kind: 'pushed', outcome: 'accepted' });
   expect(pushes()).toHaveLength(1);
   const [call] = pushes();
-  expect(call?.headers.get('Authorization')).toBe(`Bearer ${hubCredentials(database).get(nodeA)}`);
-  expect(call?.headers.get(versionHeader)).toBe(`hub/${hubVersion}`);
-  const sent = runPushSchema.parse(call?.body);
-  expect(sent).toMatchObject({ log: logOne, operations });
-  expect(result.kind === 'pushed' ? result.run : undefined).toBe(sent.run);
-  expect(runs().get(sent.run)).toMatchObject({
+  expect(call).toMatchObject({ closeOnNoAnswer: true, node: nodeA, timeoutMs: 1000 });
+  const pushed = runPushSchema.parse(call?.body);
+  expect(pushed).toMatchObject({ log: logOne, operations });
+  expect(result.kind === 'pushed' ? result.run : undefined).toBe(pushed.run);
+  expect(runs().get(pushed.run)).toMatchObject({
     accepted: place,
     log: logOne,
     outcome: 'accepted',
@@ -179,7 +175,7 @@ test.each([
 ])(
   'a push refused with %s is recorded refused, each operation skipped naming it',
   async (code, status) => {
-    answers[runsPath] = [{ body: { code }, status }];
+    answers.run = [{ body: { code }, status }];
     const result = await pusher().pushRun(nodeA, operations);
     expect(result).toMatchObject({ kind: 'pushed', outcome: 'refused' });
     const run = runs().get(runIdentitySchema.parse(lastPushedRun()));
@@ -191,34 +187,39 @@ test.each([
   },
 );
 
-test('a push that could make no connection is refused, naming why, and never withdrawn', async () => {
-  await server?.stop(true);
+test('a push to a Node with no connection open for calls is refused, naming why, and never withdrawn', async () => {
+  open = false;
   const result = await pusher().pushRun(nodeA, operations);
   expect(result).toMatchObject({ kind: 'pushed', outcome: 'refused' });
+  expect(sent()).toEqual([]);
   const [run] = runs().list(nodeA);
-  expect(run?.refusal).toContain('no connection');
+  expect(run?.refusal).toContain('not open for calls');
   expect(run?.operations.map((each) => each.status)).toEqual(['skipped', 'skipped']);
   expect(run?.operations[0]?.detail).toContain('never reached the Agent');
 });
 
 test('a push with no answer is withdrawn at once, and a withdrawn answer makes the run withdrawn', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [{ body: {}, status: 500 }];
+  answers.run = ['hang'];
+  answers.withdraw = [{ body: {}, status: 500 }];
   const result = await pusher({ withdrawAttempts: 3 }).pushRun(nodeA, operations);
   expect(result).toMatchObject({ kind: 'pushed', outcome: 'unanswered' });
   expect(withdrawals()).toHaveLength(3);
 
   // The next push withdraws first, before anything else.
   const run = runIdentitySchema.parse(lastPushedRun());
-  answers[withdrawPath] = [
+  answers.withdraw = [
     {
       body: { entry: { ...place, sequence: 4 }, outcome: 'withdrawn', run },
       status: 200,
     },
   ];
-  answers[runsPath] = [{ body: { code: 'too_many_runs' }, status: 503 }];
+  answers.run = [{ body: { code: 'too_many_runs' }, status: 503 }];
   await pusher().pushRun(nodeA, operations);
-  expect(calls.map((call) => call.path).slice(-2)).toEqual([withdrawPath, runsPath]);
+  expect(
+    sent()
+      .map((call) => call.name)
+      .slice(-2),
+  ).toEqual(['withdraw', 'run']);
   expect(runWithdrawSchema.parse(withdrawals().at(-1)?.body)).toEqual({ log: logOne, run });
   expect(runs().get(run)).toMatchObject({ outcome: 'withdrawn' });
   expect(
@@ -229,8 +230,8 @@ test('a push with no answer is withdrawn at once, and a withdrawn answer makes t
 });
 
 test('a withdrawal within the bound that finds the run accepted records it accepted', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [{ body: 'busy', status: 502 }, accept(200)];
+  answers.run = ['hang'];
+  answers.withdraw = [{ body: 'busy', status: 502 }, accept(200)];
   const result = await pusher({ withdrawAttempts: 3 }).pushRun(nodeA, operations);
   expect(result).toMatchObject({ kind: 'pushed', outcome: 'accepted' });
   expect(withdrawals()).toHaveLength(2);
@@ -238,8 +239,8 @@ test('a withdrawal within the bound that finds the run accepted records it accep
 });
 
 test('a run the first withdrawal settles waits for no backoff', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [accept(200)];
+  answers.run = ['hang'];
+  answers.withdraw = [accept(200)];
   const waits: number[] = [];
   const sleep = async (ms: number) => {
     waits.push(ms);
@@ -250,8 +251,8 @@ test('a run the first withdrawal settles waits for no backoff', async () => {
 });
 
 test('a withdrawal answered log_changed makes the unanswered run withdrawn', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [{ body: { code: 'log_changed' }, status: 409 }];
+  answers.run = ['hang'];
+  answers.withdraw = [{ body: { code: 'log_changed' }, status: 409 }];
   expect(await pusher().pushRun(nodeA, operations)).toMatchObject({ outcome: 'withdrawn' });
   // The Agent answered from its new log without searching the old one, so the detail says only
   // what is known, never that the Agent never accepted the run.
@@ -264,8 +265,8 @@ test('a withdrawal answered log_changed makes the unanswered run withdrawn', asy
 });
 
 test('a run settled while the Hub waits between withdrawals gets no further withdrawal', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [{ body: {}, status: 500 }];
+  answers.run = ['hang'];
+  answers.withdraw = [{ body: {}, status: 500 }];
   // A report delivers the run's acceptance while the Hub waits to withdraw it again.
   const sleep = async () => {
     const run = runIdentitySchema.parse(lastPushedRun());
@@ -277,12 +278,12 @@ test('a run settled while the Hub waits between withdrawals gets no further with
 });
 
 test('the withdrawal names the log the Hub holds as current, which may follow the push’s', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [{ body: {}, status: 500 }];
+  answers.run = ['hang'];
+  answers.withdraw = [{ body: {}, status: 500 }];
   await pusher({ withdrawAttempts: 1 }).pushRun(nodeA, operations);
   reportFrom(logTwo);
   const run = runIdentitySchema.parse(lastPushedRun());
-  answers[withdrawPath] = [
+  answers.withdraw = [
     {
       body: { entry: { ...place, log: logTwo, sequence: 3 }, outcome: 'withdrawn', run },
       status: 200,
@@ -298,8 +299,8 @@ test('the withdrawal names the log the Hub holds as current, which may follow th
 });
 
 test('while a withdrawal stays unanswered the Hub pushes nothing, and never pushes a run twice', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [{ body: {}, status: 500 }];
+  answers.run = ['hang'];
+  answers.withdraw = [{ body: {}, status: 500 }];
   await pusher({ withdrawAttempts: 2 }).pushRun(nodeA, operations);
   const [first] = runs().list(nodeA);
   const result = await pusher().pushRun(nodeA, operations);
@@ -321,26 +322,26 @@ test('a run left pending by a Hub that stopped mid-push is withdrawn before the 
     kind: 'not-pushed',
     reason: { kind: 'unanswered-run', run: left },
   });
-  expect(calls).toEqual([]);
+  expect(sent()).toEqual([]);
 
   store.holdPendingAsUnanswered(nodeA, t(1));
-  answers[withdrawPath] = [
+  answers.withdraw = [
     { body: { entry: { ...place, sequence: 9 }, outcome: 'withdrawn', run: left }, status: 200 },
   ];
-  answers[runsPath] = [{ body: { code: 'too_many_runs' }, status: 503 }];
+  answers.run = [{ body: { code: 'too_many_runs' }, status: 503 }];
   expect(await pusher().pushRun(nodeA, operations)).toMatchObject({ kind: 'pushed' });
-  expect(calls.map((call) => call.path)).toEqual([withdrawPath, runsPath]);
+  expect(sent().map((call) => call.name)).toEqual(['withdraw', 'run']);
   expect(store.get(left)?.outcome).toBe('withdrawn');
 });
 
 test('a Node revoked while the Hub withdraws a run gets no push after the withdrawal', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [{ body: {}, status: 500 }];
+  answers.run = ['hang'];
+  answers.withdraw = [{ body: {}, status: 500 }];
   await pusher({ withdrawAttempts: 1 }).pushRun(nodeA, operations);
   const [first] = runs().list(nodeA);
-  calls = [];
+  const before = sent().length;
 
-  answers[withdrawPath] = [
+  answers.withdraw = [
     (body) => {
       nodeCredentials(database).revoke(nodeA, t(5));
       return {
@@ -349,12 +350,16 @@ test('a Node revoked while the Hub withdraws a run gets no push after the withdr
       };
     },
   ];
-  answers[runsPath] = [accept(202)];
+  answers.run = [accept(202)];
   expect(await pusher().pushRun(nodeA, operations)).toEqual({
     kind: 'not-pushed',
     reason: { kind: 'not-paired' },
   });
-  expect(calls.map((call) => call.path)).toEqual([withdrawPath]);
+  expect(
+    sent()
+      .slice(before)
+      .map((call) => call.name),
+  ).toEqual(['withdraw']);
   expect(
     runs()
       .list(nodeA)
@@ -363,8 +368,8 @@ test('a Node revoked while the Hub withdraws a run gets no push after the withdr
 });
 
 test('a Node revoked between two withdrawal attempts gets no further withdrawal', async () => {
-  answers[runsPath] = ['hang'];
-  answers[withdrawPath] = [
+  answers.run = ['hang'];
+  answers.withdraw = [
     () => {
       nodeCredentials(database).revoke(nodeA, t(5));
       return { body: {}, status: 500 };
@@ -382,7 +387,7 @@ test('the Hub pushes nothing to a Node it never paired', async () => {
     kind: 'not-pushed',
     reason: { kind: 'not-paired' },
   });
-  expect(calls).toEqual([]);
+  expect(sent()).toEqual([]);
 });
 
 test.each([
@@ -394,11 +399,11 @@ test.each([
     { kind: 'not-paired' },
   ],
   [
-    'a Node with no Agent address',
+    'a Node whose Agent connection names another version, though its last report names the Hub’s',
     () => {
-      pairForTest(database, nodeA, t(5));
+      connectionVersion = '0.3.9';
     },
-    { kind: 'no-agent-address' },
+    { agentVersion: '0.3.9', kind: 'not-at-hub-version' },
   ],
   [
     'a Node whose last report names another version',
@@ -410,18 +415,18 @@ test.each([
 ])('the Hub pushes nothing and records nothing to %s', async (_what, arrange, reason) => {
   arrange();
   expect(await pusher().pushRun(nodeA, operations)).toEqual({ kind: 'not-pushed', reason });
-  expect(calls).toEqual([]);
+  expect(sent()).toEqual([]);
   expect(runs().list(nodeA)).toEqual([]);
 });
 
 test('a Node that never reported is not at the Hub’s version', async () => {
   const nodeB = nodeIdentitySchema.parse('node-b');
-  pairForTest(database, nodeB, t(0), origin);
+  pairForTest(database, nodeB, t(0));
   expect(await pusher().pushRun(nodeB, operations)).toEqual({
     kind: 'not-pushed',
     reason: { agentVersion: undefined, kind: 'not-at-hub-version' },
   });
-  expect(calls).toEqual([]);
+  expect(sent()).toEqual([]);
 });
 
 test.each([
@@ -437,12 +442,12 @@ test.each([
 ])('a run of %s is malformed, and nothing is recorded or pushed', async (_what, given) => {
   const result = await pusher().pushRun(nodeA, given as RunOperation[]);
   expect(result).toMatchObject({ kind: 'not-pushed', reason: { kind: 'malformed' } });
-  expect(calls).toEqual([]);
+  expect(sent()).toEqual([]);
   expect(runs().list(nodeA)).toEqual([]);
 });
 
 test('onRecording runs once the push is ready, before the run is recorded, with the run it will record', async () => {
-  answers[runsPath] = [{ body: { code: 'too_many_runs' }, status: 503 }];
+  answers.run = [{ body: { code: 'too_many_runs' }, status: 503 }];
   const seen: { run: RunIdentity; recorded: boolean }[] = [];
   const result = await pusher().pushRun(nodeA, operations, {
     onRecording: (run) => seen.push({ recorded: runs().get(run) !== undefined, run }),
@@ -468,4 +473,51 @@ test('onRecording is not called when nothing is pushed', async () => {
   });
   expect(result.kind).toBe('not-pushed');
   expect(seen).toEqual([]);
+});
+
+const agentStatus = (node: NodeIdentity, sudo: boolean, version = hubVersion): Reply => ({
+  body: { instance: '1c4e8d63-7b4f-4d2f-8e66-3a1a7b2c9d5e', node, program: 'agent', sudo, version },
+  status: 200,
+});
+
+test('a push carrying a sudo password asks the status call first, and pushes once the Agent confirms sudo', async () => {
+  answers.status = [agentStatus(nodeA, true)];
+  answers.run = [accept(202)];
+  const result = await pusher().pushRun(nodeA, operations, { sudoPassword: 'synthetic-sudo' });
+  expect(result).toMatchObject({ kind: 'pushed', outcome: 'accepted' });
+  expect(sent().map(({ closeOnNoAnswer, name }) => ({ closeOnNoAnswer, name }))).toEqual([
+    { closeOnNoAnswer: false, name: 'status' },
+    { closeOnNoAnswer: true, name: 'run' },
+  ]);
+  expect(sent()[0]?.body).toBeUndefined();
+  expect(runPushSchema.parse(pushes()[0]?.body).sudoPassword).toBe('synthetic-sudo');
+});
+
+test.each([
+  ['an Agent without sudo', () => agentStatus(nodeA, false)],
+  ['an Agent paired as another Node', () => agentStatus(nodeIdentitySchema.parse('node-b'), true)],
+  ['an Agent at another version', () => agentStatus(nodeA, true, '0.3.9')],
+  ['a refusal', () => ({ body: { code: 'not_found' }, status: 404 })],
+  [
+    'an Agent whose pairing was replaced during the status call',
+    () => {
+      pairForTest(database, nodeA, t(5));
+      return agentStatus(nodeA, true);
+    },
+  ],
+])('a push carrying a sudo password to %s pushes and records nothing', async (_what, status) => {
+  answers.status = [() => status()];
+  answers.run = [accept(202)];
+  const result = await pusher().pushRun(nodeA, operations, { sudoPassword: 'synthetic-sudo' });
+  expect(result).toMatchObject({ kind: 'not-pushed', reason: { kind: 'malformed' } });
+  expect(pushes()).toEqual([]);
+  expect(runs().list(nodeA)).toEqual([]);
+});
+
+test('a push carrying a sudo password to a Node with no connection open for calls pushes and records nothing', async () => {
+  open = false;
+  const result = await pusher().pushRun(nodeA, operations, { sudoPassword: 'synthetic-sudo' });
+  expect(result).toMatchObject({ kind: 'not-pushed', reason: { kind: 'malformed' } });
+  expect(sent()).toEqual([]);
+  expect(runs().list(nodeA)).toEqual([]);
 });

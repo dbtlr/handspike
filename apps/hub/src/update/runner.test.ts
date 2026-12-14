@@ -27,6 +27,7 @@ import { reportRecorder } from '../database/reports.js';
 import { updateStore } from '../database/updates.js';
 import type { Fetch } from '../runs/agent-client.js';
 import { runPusher } from '../runs/push.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
 import { hubBuilds } from './builds.js';
 import { updateRunner } from './runner.js';
 import type { Reinstall, UpdateRunnerSettings } from './runner.js';
@@ -474,7 +475,16 @@ test("the behind detail never says an Agent at the Hub's version is not at it", 
 test('no run is pushed while a step is under way, and the refusal says where the steps stand', async () => {
   report({ agent: oldVersion, cli: oldVersion });
   replyTo = (call) => (call.path === statusPath ? statusOk : accepted(call, ['agent', 'cli']));
-  const pusher = runPusher({ database, fetch, now: () => at(clock), version: hubVersion });
+  const agentCalls = scriptedCalls({
+    answer: () => ({ kind: 'no-answer', reason: '' }),
+    version: hubVersion,
+  });
+  const pusher = runPusher({
+    calls: agentCalls,
+    database,
+    now: () => at(clock),
+    version: hubVersion,
+  });
   let refusal: unknown;
   let attempt: AttemptIdentity | undefined;
   duringWait = () => {
@@ -502,4 +512,5 @@ test('no run is pushed while a step is under way, and the refusal says where the
     },
   });
   expect(calls.filter((call) => call.path !== updatePath && call.path !== statusPath)).toEqual([]);
+  expect(agentCalls.sent).toEqual([]);
 });

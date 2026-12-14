@@ -1,19 +1,17 @@
 import type { Database } from 'bun:sqlite';
 
-import { authorizationHeader, authorizationHeaderName } from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
-import { inventoryRefreshTimeoutMs, inventorySequenceHeader } from '@handspike/api/inventory.js';
-import { inventoryPath } from '@handspike/api/paths.js';
-import { formatParty, versionHeader } from '@handspike/api/version.js';
+import { inventoryRefreshTimeoutMs } from '@handspike/api/inventory.js';
+import type { AgentCalls } from '@handspike/service/hub-connections.js';
 import { z } from 'zod';
 
-import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { readInventory, storedInventorySchema } from '../database/inventory.js';
 
-// The inventory refresh (ADR-0049), as the serving Hub makes it for `node inventory --refresh`: it
-// asks the Node's Agent to inspect now, and answers once the Agent has, with the inventory the
-// Hub recorded for the Node's current pairing after the ask.
+// The inventory refresh (ADR-0049, ADR-0054), as the serving Hub makes it for `node inventory
+// --refresh`: the `inventory` call over the Node's Agent connection asks the Agent to inspect now,
+// and the refresh answers once the Agent has, with the inventory the Hub recorded for the Node's
+// current pairing after the ask.
 
 /** How a refresh ended: the inventory recorded for it, or why there is none, in one sentence. */
 export const inventoryRefreshAnswerSchema = z.discriminatedUnion('outcome', [
@@ -28,57 +26,54 @@ const unavailable = (detail: string): InventoryRefreshAnswer => ({
   outcome: 'unavailable',
 });
 
+// The sequence the Agent named for the inspection it published, or `undefined` for none.
+const sequenceOf = (body: unknown): number | undefined => {
+  const sequence =
+    typeof body === 'object' && body !== null && 'sequence' in body ? body.sequence : undefined;
+  return typeof sequence === 'number' && Number.isSafeInteger(sequence) ? sequence : undefined;
+};
+
 /**
- * The refresh over the Hub's database, by a Hub at `version`. It reads the Agent's address and the
- * Hub credential together, then ends that read before the call, since the Hub records the
- * publication while the call waits. It answers `refreshed` only with a publication recorded for
- * the same pairing, newer than the one held before the call and at least as new as the sequence
- * the Agent named.
+ * The refresh over the Hub's database and its Agent connections `calls`. It reads the Hub
+ * credential and the inventory held, then ends that read before the call, since the Hub records the
+ * publication while the call waits for at most `timeoutMs`, 105 seconds unless a test shortens it.
+ * The call is answered 200 with the `sequence` the Agent published, or 503 when it could not
+ * inspect. It answers `refreshed` only with a publication recorded for the same pairing, newer
+ * than the one held before the call and at least as new as the sequence the Agent named.
  */
 export function inventoryRefresher(
   database: Database,
-  version: string,
+  calls: Pick<AgentCalls, 'call'>,
+  timeoutMs = inventoryRefreshTimeoutMs,
 ): (node: NodeIdentity) => Promise<InventoryRefreshAnswer> {
   const credentials = hubCredentials(database);
   return async (node) => {
-    const { credential, origin, previous } = database
+    const { credential, previous } = database
       .transaction(() => ({
         credential: credentials.get(node),
-        origin: nodeCredentials(database).node(node)?.agentOrigin,
         previous: readInventory(database, node)?.sequence ?? 0,
       }))
       .deferred();
     if (!credential) {
       return unavailable(`Pair ${node} before requesting an inventory.`);
     }
-    if (!origin) {
+
+    const got = await calls.call(node, 'inventory', undefined, { timeoutMs });
+    if (got.kind === 'not-reached') {
       return unavailable(
-        `The Hub has no address for the Agent of ${node}. Pair it with --agent-url to request a refresh.`,
+        `The Hub could not reach the Agent of ${node}: it has no Agent connection open for calls. Check that the Agent is running and try again.`,
+      );
+    }
+    if (got.kind === 'no-answer') {
+      return unavailable(`The Agent of ${node} did not answer. Check the Agent and try again.`);
+    }
+    if (got.status !== 200) {
+      return unavailable(
+        `The Agent of ${node} could not refresh its inventory (status ${got.status}). Check the Agent and Hub services.`,
       );
     }
 
-    let response: Response;
-    try {
-      response = await fetch(new URL(inventoryPath, origin), {
-        headers: {
-          [authorizationHeaderName]: authorizationHeader(credential),
-          [versionHeader]: formatParty({ program: 'hub', version }),
-        },
-        method: 'POST',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(inventoryRefreshTimeoutMs),
-      });
-    } catch {
-      return unavailable(`The Agent of ${node} did not answer. Check its address and try again.`);
-    }
-    void response.body?.cancel();
-    if (response.status !== 204) {
-      return unavailable(
-        `The Agent of ${node} could not refresh its inventory (HTTP ${response.status}). Check the Agent and Hub services.`,
-      );
-    }
-
-    const sequence = Number(response.headers.get(inventorySequenceHeader));
+    const sequence = sequenceOf(got.body);
     const current = database
       .transaction(() =>
         credentials.get(node) === credential ? readInventory(database, node) : undefined,
@@ -87,7 +82,7 @@ export function inventoryRefresher(
     if (
       !current ||
       current.failedAt !== undefined ||
-      !Number.isSafeInteger(sequence) ||
+      sequence === undefined ||
       sequence <= previous ||
       current.sequence < sequence
     ) {

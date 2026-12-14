@@ -3,7 +3,6 @@ import { chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import { isRepo } from '@handspike/engine/fleet/repo.js';
-import { hubConnections } from '@handspike/service/hub-connections.js';
 import type { ConnectionData } from '@handspike/service/hub-connections.js';
 import { isServingName, issueServingCertificate } from '@handspike/service/hub-identity.js';
 import { serveFreshCertificate } from '@handspike/service/hub-listener.js';
@@ -18,7 +17,6 @@ import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
 import type { serveCommand } from '../commands/serve.js';
 import { agentConnections } from '../database/agent-connections.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
-import { hubCredentials } from '../database/hub-credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { nodesToPairAgain } from '../database/node-list.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
@@ -31,6 +29,7 @@ import { localApp } from '../local/app.js';
 import { claimServeFolder, listenLocally } from '../local/listener.js';
 import type { LocalListener } from '../local/listener.js';
 import { requestHandlers } from '../requests/requests.js';
+import { agentLinks } from '../runs/links.js';
 import { runPusher } from '../runs/push.js';
 import { hubTrustAnchor, opensslThrough } from '../store/trust-anchor.js';
 import { hubUpdateRunner } from '../update/hub-runner.js';
@@ -198,7 +197,10 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * time it serves and keeps it in the store, and serves a certificate the anchor signed for the
  * names of `--name`, or the listen host, renewing it before it runs short (ADR-0051). It serves the
  * pairing exchange and the Agent connection, records each connection as it opens, answers its
- * first probe and closes, and records every connection as closed when it starts and stops. A relative `--database` or `--fleet` is read from the run's working
+ * first probe and closes, and records every connection as closed when it starts and stops. Every
+ * call it makes to an Agent, the run call, the withdrawal, the status call and the inventory
+ * refresh, travels over that Agent's connection (ADR-0054); only the update call still goes to the
+ * Agent's listener. A relative `--database` or `--fleet` is read from the run's working
  * folder. With `--fleet`, the Hub names each Node its capture scope and check-in interval from that checkout of the Fleet
  * configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
@@ -253,7 +255,13 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     // A Node whose push lock is held has a live pusher, which records its own answer.
     const pushLocks = pushLockFolder(databasePath);
     holdStalePending(database, pushLocks, now());
-    const pusher = runPusher({ database, now, version: Package.version });
+    // A Hub that stopped without closing its Agent connections left them recorded as open.
+    const connections = agentConnections(database);
+    connections.closeAll(now());
+    // Every call the Hub makes to an Agent travels over that Agent's connection (ADR-0054), so the
+    // connections come before everything that calls one.
+    const links = agentLinks({ database, now, version: Package.version });
+    const pusher = runPusher({ calls: links, database, now, version: Package.version });
     // With the Fleet configuration, the Hub finishes the apply of a Node that is behind at the
     // Node's next report (ADR-0031).
     const finisher =
@@ -305,26 +313,6 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const openssl = opensslThrough(host);
     const anchor = await hubTrustAnchor(database, openssl);
     const credentials = nodeCredentials(database);
-    const hubCredentialStore = hubCredentials(database);
-    // A Hub that stopped without closing its Agent connections left them recorded as open.
-    const connections = agentConnections(database);
-    connections.closeAll(now());
-    const links = hubConnections({
-      // A connection stays open only while the Hub accepts the Agent credential it presented, so
-      // revocation and replacement close it by the next check (ADR-0053).
-      accepts: (data) => {
-        const caller = credentials.callerFor(data.credentialHash);
-        return caller?.kind === 'agent' && caller.node === data.node;
-      },
-      // The Hub credential it presents in each connection's hello, read as the connection opens.
-      hubCredential: (node) => hubCredentialStore.get(node),
-      record: {
-        closed: (connection) => connections.closed(connection, now()),
-        opened: (connection, node) => connections.opened(connection, node, now()),
-        ready: (connection) => connections.ready(connection, now()),
-      },
-      version: Package.version,
-    });
     const app = hubApp({
       authenticate: authenticateWith(credentials),
       readiness: () => databaseReadiness(database),
@@ -356,7 +344,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const local: LocalListener = listenLocally(
       claimed.socket,
       localApp({
-        inventory: inventoryRefresher(database, Package.version),
+        inventory: inventoryRefresher(database, links),
         requests: requests.operator,
         update: operatorUpdate(database, runner, Package.version),
         version: Package.version,

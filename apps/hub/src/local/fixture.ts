@@ -1,3 +1,4 @@
+import type { AgentCalls } from '@handspike/service/hub-connections.js';
 import { onTestFinished } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
@@ -7,6 +8,7 @@ import { inventoryRefresher } from '../inventory/refresh.js';
 import { requestHandlers } from '../requests/requests.js';
 import type { ServedRequests } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
 import { operatorUpdate } from '../update/operator.js';
 import type { UpdateRunner } from '../update/runner.js';
 import { localApp } from './app.js';
@@ -27,20 +29,30 @@ const now = (): string => new Date().toISOString();
 
 /**
  * Serves the local socket of the database at `databasePath`, which must exist, as `serve` would
- * with the Fleet configuration `checkout`, and with `runner` for `node update`; one that brings no
- * Node when none is given. `version` stands for the Hub's own.
+ * with the Fleet configuration `checkout`, with `runner` for `node update`, one that brings no Node
+ * when none is given, and with `calls` for the Agent connections, through which every push,
+ * withdrawal, status call and inventory refresh goes; with none given, no Node has a connection
+ * open for calls. `version` stands for the Hub's own.
  */
 export function serveLocallyForTest(
   databasePath: string,
   settings: {
     readonly checkout?: string;
     readonly runner?: Pick<UpdateRunner, 'bring'>;
+    readonly calls?: AgentCalls;
     readonly version?: string;
   } = {},
 ): LocalHubForTest {
   const version = settings.version ?? Package.version;
   const database = openDatabase(databasePath);
   const claimed = claimServeFolder(databasePath);
+  const calls =
+    settings.calls ??
+    scriptedCalls({
+      answer: () => ({ kind: 'not-reached', reason: 'No Node has an Agent connection.' }),
+      open: () => false,
+      version,
+    });
   const warnings: string[] = [];
   const warn = (message: string) => {
     warnings.push(message);
@@ -50,7 +62,7 @@ export function serveLocallyForTest(
     database,
     now,
     pushLocks: pushLockFolder(databasePath),
-    pusher: runPusher({ database, now, version }),
+    pusher: runPusher({ calls, database, now, version }),
     warn,
   });
   const runner = settings.runner ?? {
@@ -59,7 +71,7 @@ export function serveLocallyForTest(
   const listener = listenLocally(
     claimed.socket,
     localApp({
-      inventory: inventoryRefresher(database, version),
+      inventory: inventoryRefresher(database, calls),
       requests: requests.operator,
       update: operatorUpdate(database, runner, version),
       version,

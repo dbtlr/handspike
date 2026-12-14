@@ -3,12 +3,10 @@ import { join } from 'node:path';
 
 import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { RunIdentity } from '@handspike/api/identity.js';
-import { withdrawPath } from '@handspike/api/paths.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import type { Server } from 'bun';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { behindStore } from '../database/behind.js';
@@ -17,20 +15,20 @@ import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { runPusher } from '../runs/push.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
 import { applyFinisher } from './finisher.js';
 import { at, nodeACheckout, nodeReporter } from './fixture.js';
 import { planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
 // The report path of the apply (ADR-0031): what the Hub does after it records a report from a
-// Node that is behind, against a real database and a fake Agent on the loopback.
+// Node that is behind, against a real database and scripted Agent connections.
 
 const version = '0.4.0';
 const nodeA = nodeIdentitySchema.parse('node-a');
 
 let database: Database;
 let locks = '';
-let server: Server<undefined> | undefined;
 let pushes = 0;
 let withdrawals = 0;
 // What the fake Agent answers a push with; a withdrawal waits for `gate`, then answers `withdrawal`.
@@ -55,48 +53,52 @@ beforeEach(() => {
   withdrawArrived = Promise.withResolvers<void>();
   warnings = [];
   clock = at(10);
-  server = Bun.serve({
-    fetch: async (request) => {
-      const body = (await request.json()) as { run: string };
-      if (new URL(request.url).pathname === withdrawPath) {
-        withdrawals += 1;
-        withdrawArrived.resolve();
-        await gate;
-        return Response.json(
-          {
-            entry: { digest: 'e'.repeat(64), log: reporter.log, sequence: 900 },
-            outcome: withdrawal,
-            run: body.run,
-          },
-          { status: 200 },
-        );
-      }
-      pushes += 1;
-      if (pushAnswer === 'refuse') {
-        return Response.json({ code: 'too_many_runs' }, { status: 503 });
-      }
-      return Response.json(
-        {
-          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
-          outcome: 'accepted',
-          run: body.run,
-        },
-        { status: 202 },
-      );
-    },
-    hostname: '127.0.0.1',
-    port: 0,
-  });
-  pairForTest(database, nodeA, at(0), `http://127.0.0.1:${server.port}`);
+  pairForTest(database, nodeA, at(0));
   reporter = nodeReporter(database, nodeA);
   // The Node's first report, so the Hub holds its log and its Agent's version.
   reporter.report({ version });
 });
 
-afterEach(async () => {
-  await server?.stop(true);
+afterEach(() => {
   database.close();
 });
+
+// The scripted Agent connections: a withdrawal waits for `gate`, then answers `withdrawal`; a push
+// is accepted or refused as `pushAnswer` says.
+const connections = () =>
+  scriptedCalls({
+    answer: async ({ body, name }) => {
+      const { run } = body as { run: string };
+      if (name === 'withdraw') {
+        withdrawals += 1;
+        withdrawArrived.resolve();
+        await gate;
+        return {
+          body: {
+            entry: { digest: 'e'.repeat(64), log: reporter.log, sequence: 900 },
+            outcome: withdrawal,
+            run,
+          },
+          kind: 'answer',
+          status: 200,
+        };
+      }
+      pushes += 1;
+      if (pushAnswer === 'refuse') {
+        return { body: { code: 'too_many_runs' }, kind: 'answer', status: 503 };
+      }
+      return {
+        body: {
+          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          outcome: 'accepted',
+          run,
+        },
+        kind: 'answer',
+        status: 202,
+      };
+    },
+    version,
+  });
 
 const finisher = (
   checkout: string,
@@ -108,7 +110,13 @@ const finisher = (
     database,
     now: () => clock,
     pushLocks: locks,
-    pusher: runPusher({ database, now: () => clock, sleep: async () => {}, version }),
+    pusher: runPusher({
+      calls: connections(),
+      database,
+      now: () => clock,
+      sleep: async () => {},
+      version,
+    }),
     version,
     warn: (message) => warnings.push(message),
     ...(formulas === undefined ? {} : { formulas }),
@@ -552,7 +560,7 @@ test('a failure inside the finisher is a warning, and stop waits for work in fli
     database,
     now: () => 'not an instant',
     pushLocks: locks,
-    pusher: runPusher({ database, now: () => clock, version }),
+    pusher: runPusher({ calls: connections(), database, now: () => clock, version }),
     version,
     warn: (message) => warnings.push(message),
   });

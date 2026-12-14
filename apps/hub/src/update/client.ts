@@ -1,3 +1,4 @@
+import type { Unanswered } from '@handspike/api/connection.js';
 import type { InstanceIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import { statusPath, updatePath } from '@handspike/api/paths.js';
 import { agentStatusSchema } from '@handspike/api/status.js';
@@ -12,7 +13,7 @@ import type { BinaryName, UpdateManifest } from '@handspike/api/update.js';
 import { versionUnsupportedSchema } from '@handspike/api/version.js';
 
 import { callAgent } from '../runs/agent-client.js';
-import type { AgentCallTarget, Unanswered } from '../runs/agent-client.js';
+import type { AgentCallTarget } from '../runs/agent-client.js';
 
 // The Hub's side of the Agent's update call (ADR-0041) and of the status call that confirms the
 // Agent accepts the Hub's credential (ADR-0053). The update call's body is streamed: the manifest

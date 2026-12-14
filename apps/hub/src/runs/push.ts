@@ -2,10 +2,9 @@ import type { Database } from 'bun:sqlite';
 
 import { logIdentitySchema, newRunIdentity } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
-import { statusPath } from '@handspike/api/paths.js';
 import { maxRunBytes, runPushSchema } from '@handspike/api/run.js';
 import type { RunOperation, RunPush } from '@handspike/api/run.js';
-import { agentStatusSchema } from '@handspike/api/status.js';
+import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
@@ -14,23 +13,29 @@ import type { RunOutcome } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
 import { describeUpdate } from '../update/describe.js';
-import { callAgent, agentCallTimeoutMs, pushToAgent, withdrawFromAgent } from './agent-client.js';
-import type { AgentCallTarget, Fetch } from './agent-client.js';
+import {
+  agentCallTimeoutMs,
+  pushToAgent,
+  statusOfAgent,
+  withdrawFromAgent,
+} from './agent-client.js';
+import type { ConnectionTarget } from './agent-client.js';
 
-// Pushing a run to a Node's Agent and settling a push that got no answer (ADR-0044). The Hub
-// records the run with every operation pending before it calls, then the outcome of the call. It
-// never sends the same push twice: a push that may have reached the Agent and got no answer is
-// withdrawn, a few times at once, then again before the next push to that Node, until an answer
-// settles it.
+// Pushing a run to a Node's Agent over its Agent connection and settling a push that got no answer
+// (ADR-0044, ADR-0054). The Hub records the run with every operation pending before it calls, then
+// the outcome of the call. A push to a Node with no connection open for calls never reached the
+// Agent, and is recorded refused. The Hub never sends the same push twice: a push that may have
+// reached the Agent and got no answer is withdrawn, a few times at once, then again before the
+// next push to that Node, until an answer settles it.
 
 /** Why the Hub pushed nothing: it recorded nothing and called nothing. */
 export type PushRefusal =
   | { readonly kind: 'not-paired' }
-  | { readonly kind: 'no-agent-address' }
   /**
-   * The Node's last report names another Agent version than the Hub's, or there is none, or a step
-   * that brings the Node to the Hub's version is under way (ADR-0040). `update` says where the
-   * steps stand, when they say anything.
+   * The Node's last report names another Agent version than the Hub's, or there is none, or its
+   * Agent connection names another version, or a step that brings the Node to the Hub's version is
+   * under way (ADR-0040, ADR-0054). `agentVersion` is the connection's version when it differs,
+   * else the report's. `update` says where the steps stand, when they say anything.
    */
   | {
       readonly kind: 'not-at-hub-version';
@@ -56,11 +61,16 @@ export type PushResult =
 
 export type RunPusherSettings = {
   readonly database: Database;
-  /** The Hub's own version: it pushes only to an Agent whose last report names it. */
+  /**
+   * The Hub's own version: it pushes only to an Agent whose last report, and Agent connection when
+   * it has one, name it.
+   */
   readonly version: string;
   /** The Hub's time, an instant in `toISOString` form. */
   readonly now: () => string;
-  readonly fetch?: Fetch;
+  /** The Hub's Agent connections, which every call to an Agent travels over. */
+  readonly calls: AgentCalls;
+  /** The wait for each call's answer: `agentCallTimeoutMs` unless a test shortens it. */
   readonly timeoutMs?: number;
   /** How many times a push that got no answer is withdrawn at once, before the next push. */
   readonly withdrawAttempts?: number;
@@ -88,9 +98,11 @@ export type PushOptions = {
 export type RunPusher = {
   /**
    * Pushes `operations` to `node` as a new run, once. First it withdraws every run of the Node
-   * whose push is unanswered. It pushes only to a paired Node with an Agent address, whose last
-   * report names the Hub's version, with no step under way that brings it there, and which has no
-   * run whose push awaits an answer; otherwise it gives the reason and records nothing.
+   * whose push is unanswered. It pushes only to a paired Node whose last report, and Agent
+   * connection when it has one, name the Hub's version, with no step under way that brings it
+   * there, and which has no run whose push awaits an answer; otherwise it gives the reason and
+   * records nothing. A push that carries a sudo password goes only to an Agent whose status call
+   * confirms sudo, its Node, and the Hub's version, and whose pairing did not change meanwhile.
    */
   pushRun: (
     node: NodeIdentity,
@@ -101,6 +113,10 @@ export type RunPusher = {
   withdrawUnanswered: (node: NodeIdentity) => Promise<void>;
 };
 
+// `text` with every occurrence of `secret` cut out, when there is one.
+const withoutSecret = (text: string, secret: string | undefined): string =>
+  secret === undefined || secret === '' ? text : text.replaceAll(secret, '…');
+
 /** How many times a push that got no answer is withdrawn at once. */
 export const defaultWithdrawAttempts = 3;
 
@@ -108,8 +124,8 @@ export const defaultWithdrawAttempts = 3;
 export const defaultWithdrawDelayMs = 1000;
 
 export function runPusher({
+  calls,
   database,
-  fetch = globalThis.fetch,
   now,
   sleep = Bun.sleep,
   timeoutMs = agentCallTimeoutMs,
@@ -126,17 +142,19 @@ export function runPusher({
     'SELECT log FROM node_log WHERE node = ? ORDER BY heard DESC LIMIT 1',
   );
 
-  // Where to reach the Node's Agent, or why the Hub cannot.
-  function targetFor(node: NodeIdentity): AgentCallTarget | PushRefusal {
+  // The Node's Agent to call over its connection, with the Hub credential of the pairing it is
+  // called under, which says whether the pairing changed between two reads; or `not-paired` for a
+  // Node not paired, revoked, or to pair again. The credential goes into no call: the connection
+  // presented it in its `hello`.
+  function targetFor(
+    node: NodeIdentity,
+  ): { readonly target: ConnectionTarget; readonly pairing: string } | PushRefusal {
     const paired = nodes.node(node);
     const credential = credentials.get(node);
     if (paired === undefined || paired.revokedAt !== undefined || credential === undefined) {
       return { kind: 'not-paired' };
     }
-    if (paired.agentOrigin === undefined) {
-      return { kind: 'no-agent-address' };
-    }
-    return { agentOrigin: paired.agentOrigin, credential, fetch, timeoutMs, version };
+    return { pairing: credential, target: { calls, node, timeoutMs } };
   }
 
   const logOf = (node: NodeIdentity): LogIdentity | undefined => {
@@ -146,7 +164,7 @@ export function runPusher({
 
   // Withdraws `run` once and records the answer; the run stays unanswered when none came.
   async function withdrawOnce(
-    target: AgentCallTarget,
+    target: ConnectionTarget,
     node: NodeIdentity,
     run: RunIdentity,
     log: LogIdentity,
@@ -172,18 +190,19 @@ export function runPusher({
     }
   }
 
-  // Withdraws each run that awaits an answer once. The Node's address and credential are read
-  // afresh for each call, so a Node revoked or paired again meanwhile gets no call with the old ones.
+  // Withdraws each run that awaits an answer once. The pairing is read afresh for each call, so a
+  // Node revoked meanwhile gets no call; the connection itself closes once the Hub no longer accepts
+  // the credential it was opened with, so a Node paired again gets no call on the old one.
   async function withdrawAll(node: NodeIdentity): Promise<void> {
     for (const { outcome, run } of runs.awaiting(node)) {
-      const target = targetFor(node);
+      const reachable = targetFor(node);
       const log = logOf(node) ?? runs.get(run)?.log;
-      if ('kind' in target) {
+      if ('kind' in reachable) {
         return;
       }
       if (outcome === 'unanswered' && log !== undefined) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- the Agent serves one call at a time.
-        await withdrawOnce(target, node, run, log);
+        await withdrawOnce(reachable.target, node, run, log);
       }
     }
   }
@@ -206,34 +225,38 @@ export function runPusher({
         return;
       }
       // Read afresh for each attempt, as `withdrawAll` does.
-      const target = targetFor(node);
-      if ('kind' in target) {
+      const reachable = targetFor(node);
+      if ('kind' in reachable) {
         return;
       }
       const log = logOf(node) ?? runs.get(run)?.log;
       if (log !== undefined) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each withdrawal follows the last.
-        await withdrawOnce(target, node, run, log);
+        await withdrawOnce(reachable.target, node, run, log);
       }
     }
   }
 
-  // Checks the push before anything is recorded: the Node is reachable and at the Hub's version,
-  // no step that brings it there is under way, nothing awaits an answer, and the run fits the call.
-  // The update runner records a step as under way under the same push lock the caller holds.
+  // Checks the push before anything is recorded: the Node's last report and its Agent connection,
+  // when it has one, name the Hub's version, no step that brings it there is under way, nothing
+  // awaits an answer, and the run fits the call. A Node with no connection open for calls passes:
+  // its push never reaches the Agent, and is recorded refused. The update runner records a step as
+  // under way under the same push lock the caller holds.
   function readyPush(
     node: NodeIdentity,
     operations: readonly RunOperation[],
     sudoPassword?: string,
   ): { push: RunPush } | PushRefusal {
     const reported = reports.get(node)?.versions.agent;
+    const connected = calls.agentVersion(node);
     const log = logOf(node);
     const update = updates.get(node);
     const underWay = update?.state === 'step-1' || update?.state === 'step-2';
-    if (reported !== version || log === undefined || underWay) {
+    const connectedElsewhere = connected !== undefined && connected !== version;
+    if (reported !== version || connectedElsewhere || log === undefined || underWay) {
       const described = describeUpdate(update, version);
       return {
-        agentVersion: reported,
+        agentVersion: connectedElsewhere ? connected : reported,
         kind: 'not-at-hub-version',
         ...(described === undefined ? {} : { update: described }),
       };
@@ -264,28 +287,24 @@ export function runPusher({
         return { kind: 'not-pushed', reason: reachable };
       }
       await withdrawAll(node);
-      // Read again: the Node may have been revoked, or its address or credential changed, while
-      // the Hub waited on the withdrawals.
-      const target = targetFor(node);
-      if ('kind' in target) {
-        return { kind: 'not-pushed', reason: target };
+      // Read again: the Node may have been revoked or paired again while the Hub waited on the
+      // withdrawals.
+      const current = targetFor(node);
+      if ('kind' in current) {
+        return { kind: 'not-pushed', reason: current };
       }
+      const { target } = current;
       if (options.sudoPassword !== undefined) {
-        const reply = await callAgent(target, statusPath, { method: 'GET' });
-        const status =
-          reply.kind === 'answer' && reply.status === 200
-            ? agentStatusSchema.safeParse(reply.body).data
-            : undefined;
-        const current = targetFor(node);
-        if ('kind' in current) {
-          return { kind: 'not-pushed', reason: current };
+        const status = await statusOfAgent(target);
+        const after = targetFor(node);
+        if ('kind' in after) {
+          return { kind: 'not-pushed', reason: after };
         }
         if (
-          !status?.sudo ||
+          status?.sudo !== true ||
           status.node !== node ||
           status.version !== version ||
-          current.credential !== target.credential ||
-          current.agentOrigin !== target.agentOrigin
+          after.pairing !== current.pairing
         ) {
           return {
             kind: 'not-pushed',
@@ -330,10 +349,13 @@ export function runPusher({
           break;
         }
         case 'not-reached': {
+          // The reason is recorded, so it never carries the push's sudo password, whatever the
+          // connection said (ADR-0050).
+          const reason = withoutSecret(outcome.reason, push.sudoPassword).replace(/\.$/u, '');
           runs.recordRefused(
             push.run,
-            outcome.reason,
-            `The push never reached the Agent, so none of the run was carried out: ${outcome.reason}.`,
+            reason,
+            `The push never reached the Agent, so none of the run was carried out: ${reason}.`,
             now(),
           );
           break;

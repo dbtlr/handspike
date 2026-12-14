@@ -7,8 +7,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { EX_CONFIG, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
 import { key, mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
-import type { Server } from 'bun';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
@@ -18,13 +17,13 @@ import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { serveLocallyForTest } from '../local/fixture.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
 
 // `handspike-hub node apply`: the Hub's database, the serving Hub's local socket over it with the
-// Fleet configuration checkout the test names, and a fake Agent on the loopback that accepts a push
+// Fleet configuration checkout the test names, and a scripted Agent connection that accepts a push
 // and then, as its reports would, ends the run with the status the test names.
 
 let database = '';
-let server: Server<undefined> | undefined;
 let finish: 'completed' | 'failed' | 'skipped' | 'lost' | 'refused' | 'nothing' = 'completed';
 let pushes = 0;
 // The sudo password each push carried, or undefined for none.
@@ -36,45 +35,11 @@ beforeEach(() => {
   pushes = 0;
   passwords = [];
   database = join(makeScratchDirectory('hub-node-apply'), 'hub.db');
-  server = Bun.serve({
-    fetch: async (request) => {
-      if (request.method === 'GET') {
-        // The status of a current Agent that can take a sudo password.
-        return Response.json({
-          instance: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
-          node: 'node-a',
-          program: 'agent',
-          sudo: true,
-          version: Package.version,
-        });
-      }
-      const body = (await request.json()) as { run: string; sudoPassword?: string };
-      passwords.push(body.sudoPassword);
-      pushes += 1;
-      if (finish !== 'nothing') {
-        setTimeout(() => endRun(body.run), 30);
-      }
-      return Response.json(
-        {
-          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
-          outcome: 'accepted',
-          run: body.run,
-        },
-        { status: 202 },
-      );
-    },
-    hostname: '127.0.0.1',
-    port: 0,
-  });
   const opened = openDatabase(database);
-  pairForTest(opened, nodeA, at(0), `http://127.0.0.1:${server.port}`);
+  pairForTest(opened, nodeA, at(0));
   reporter = nodeReporter(opened, nodeA);
   reporter.report({ version: Package.version });
   opened.close();
-});
-
-afterEach(async () => {
-  await server?.stop(true);
 });
 
 let reporter: ReturnType<typeof nodeReporter>;
@@ -128,7 +93,45 @@ const run = async (argv: string[], fields: Partial<MockFields> = {}) => {
 };
 
 // Serves the database's local socket with `checkout`, as `serve --fleet` would.
-const serving = (checkout: string) => serveLocallyForTest(database, { checkout });
+const serving = (checkout: string) =>
+  serveLocallyForTest(database, { calls: agentCalls(), checkout });
+
+// The Node's Agent connection: the status of a current Agent that can take a sudo password, and
+// each push accepted, then ended as `finish` says.
+const agentCalls = () =>
+  scriptedCalls({
+    answer: ({ body, name }) => {
+      if (name === 'status') {
+        return {
+          body: {
+            instance: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
+            node: 'node-a',
+            program: 'agent',
+            sudo: true,
+            version: Package.version,
+          },
+          kind: 'answer',
+          status: 200,
+        };
+      }
+      const push = body as { run: string; sudoPassword?: string };
+      passwords.push(push.sudoPassword);
+      pushes += 1;
+      if (finish !== 'nothing') {
+        setTimeout(() => endRun(push.run), 30);
+      }
+      return {
+        body: {
+          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          outcome: 'accepted',
+          run: push.run,
+        },
+        kind: 'answer',
+        status: 202,
+      };
+    },
+    version: Package.version,
+  });
 
 const apply = async (checkout: string, ...more: string[]) => {
   serving(checkout);
@@ -288,7 +291,11 @@ test('with the serving Hub stopped and its socket left, it fails as when none se
 });
 
 test('a serving Hub of another version refuses it, and it says to restart the Hub’s service', async () => {
-  serveLocallyForTest(database, { checkout: nodeACheckout({ '.zshrc': 'a\n' }), version: '0.0.1' });
+  serveLocallyForTest(database, {
+    calls: agentCalls(),
+    checkout: nodeACheckout({ '.zshrc': 'a\n' }),
+    version: '0.0.1',
+  });
   const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
   expect(code).toBe(EX_UNAVAILABLE);
   expect(mock.stderr.text).toContain("restart the Hub's service");

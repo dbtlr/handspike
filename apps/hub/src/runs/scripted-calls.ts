@@ -23,8 +23,9 @@ export type ScriptedCalls = AgentCalls & {
 /**
  * Agent connections whose every call comes back with what `answer` gives. Each Node has a
  * connection open for calls that names `version`, unless `open`, `agentVersion` or `refusedHello`
- * says otherwise for it. A call to a Node whose connection is not open for calls is not reached,
- * and `answer` is not asked.
+ * says otherwise for it; a Node `open` gives no connection names no version unless `agentVersion`
+ * says one. A call to a Node whose connection is not open for calls is not reached, and `answer`
+ * is not asked.
  */
 export function scriptedCalls(script: {
   /** The Hub's own version, which each Node's connection names unless `agentVersion` says not. */
@@ -37,7 +38,12 @@ export function scriptedCalls(script: {
   const sent: SentCall[] = [];
   const open = (node: NodeIdentity): boolean => script.open?.(node) ?? true;
   return {
-    agentVersion: (node) => (script.agentVersion ?? (() => script.version))(node),
+    agentVersion: (node) => {
+      if (script.agentVersion !== undefined) {
+        return script.agentVersion(node);
+      }
+      return open(node) ? script.version : undefined;
+    },
     call: async (node, name, body, options) => {
       if (!open(node)) {
         return {

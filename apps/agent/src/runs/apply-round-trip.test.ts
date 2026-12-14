@@ -14,8 +14,8 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 import type { RoundTrip } from './round-trip-fixture.js';
 
-// The Hub's apply to a Node (ADR-0031) between the real Hub and the real Agent, over HTTP on the
-// loopback: the Hub plans from what the Agent captured, pushes the plan, and finishes the apply at
+// The Hub's apply to a Node (ADR-0031) between the real Hub and the real Agent, over the Agent
+// connection and HTTPS on the loopback: the Hub plans from what the Agent captured, pushes the plan, and finishes the apply at
 // the Agent's reports. The Agent captures with the real providers in a scratch home.
 
 let scratch = '';
@@ -103,6 +103,8 @@ test('a failed operation is pushed again at a later report, and not by the repor
     // refuses a file it did not plan over, fails, and the Agent reports it so.
     writeFileSync(target, 'one text\n');
     await trip.agent.loop.checkInLogged();
+    // The plan is made once the Hub holds what that check-in captured.
+    await trip.agent.loop.idle();
     const plan = await planned(trip, checkout);
     expect(plan.run).toHaveLength(1);
     writeFileSync(target, 'another text\n');
