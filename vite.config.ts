@@ -204,6 +204,13 @@ export default defineConfig({
         rules: { 'node/no-sync': 'off' },
       },
       {
+        // The serving Hub's local socket sits in a folder only the Hub's account can enter, beside
+        // the database, with a lock file and a socket file, which it makes, takes, and removes with
+        // the platform's fs and path modules, before and after it serves.
+        files: ['apps/hub/src/local/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         // The Hub's update steps read and hash the binaries of its builds folder, stream them to the
         // Agent, and make the folder its update locks live in, with the platform's fs and path
         // modules, and the tests write the builds they carry.

@@ -26,10 +26,15 @@ import { pairingRequests } from '../database/pairing-requests.js';
 import { reportRecorder } from '../database/reports.js';
 import { fleetAnswerSource } from '../fleet-answer.js';
 import { hubApp } from '../http/app.js';
+import { inventoryRefresher } from '../inventory/refresh.js';
+import { localApp } from '../local/app.js';
+import { claimServeFolder, listenLocally } from '../local/listener.js';
+import type { LocalListener } from '../local/listener.js';
 import { requestHandlers } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
 import { hubTrustAnchor, opensslThrough } from '../store/trust-anchor.js';
 import { hubUpdateRunner } from '../update/hub-runner.js';
+import { operatorUpdate } from '../update/operator.js';
 import { updateScheduler } from '../update/schedule.js';
 
 // The Hub's time, an instant in `toISOString` form.
@@ -185,7 +190,9 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Opens the database, which migrates it, holds as unanswered each pending run, one whose push has no recorded
+ * Opens the database, which migrates it, and takes the lock of the `serve` folder beside it, so a
+ * second Hub on the same database fails naming the lock before it writes or listens (ADR-0054). It
+ * holds as unanswered each pending run, one whose push has no recorded
  * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. It serves only TLS (ADR-0053): it makes the Hub's trust anchor the first
  * time it serves and keeps it in the store, and serves a certificate the anchor signed for the
@@ -201,10 +208,14 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * CLI to its own version through the steps of ADR-0040, with the builds of `--builds` and the
  * bounds of `--update-call-bound` and `--reinstall-bound`: for a Node whose recorded report shows
  * either program at another version, and, for every Node not known to be at its version, at start
- * and on an interval. Stopping takes no new connection and
+ * and on an interval. It serves the work of `node apply`, `node update`, and `node inventory
+ * --refresh` on a Unix socket in the `serve` folder (ADR-0054): the operator's plan and apply, the
+ * steps of ADR-0040 as the operator's ask on the same update runner, and the inventory refresh.
+ * Stopping takes no new connection, on either listener, and
  * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, letting open
  * connections finish meanwhile and for 50 ms more, then closes the rest and the database, so a
- * request that never finishes arriving cannot hold the Hub past its shutdown budget.
+ * request that never finishes arriving cannot hold the Hub past its shutdown budget. It removes the
+ * socket's file and releases the lock last.
  */
 export const serveHub: ActionHandler<typeof serveCommand> = async ({
   host,
@@ -217,6 +228,15 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   const databasePath = databasePathFrom(host, options.database);
   const checkout = await fleetCheckoutFrom(host, options.fleet);
   const database = openDatabase(databasePath);
+  // One Hub serves a database (ADR-0054): the lock is taken before the Hub writes to the database or
+  // listens anywhere, and held until the database is closed.
+  let claimed;
+  try {
+    claimed = claimServeFolder(databasePath);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
   try {
     if (options.database === undefined) {
       // The default folder is the Hub's own, but when it is the folder of the service's log,
@@ -252,18 +272,19 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
           });
     // The Hub brings each Node's Agent and CLI to its own version on its own (ADR-0040): upgrading
     // the Hub is the operator's command.
+    const runner = hubUpdateRunner({
+      builds: options.builds,
+      database,
+      databasePath,
+      host,
+      now,
+      reinstallBound: options['reinstall-bound'],
+      updateCallBound: options['update-call-bound'],
+      version: Package.version,
+    });
     const updates = updateScheduler({
       database,
-      runner: hubUpdateRunner({
-        builds: options.builds,
-        database,
-        databasePath,
-        host,
-        now,
-        reinstallBound: options['reinstall-bound'],
-        updateCallBound: options['update-call-bound'],
-        version: Package.version,
-      }),
+      runner,
       version: Package.version,
       warn: (message) => {
         void out.warn(message);
@@ -331,29 +352,53 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       },
       version: Package.version,
     });
+    // A Hub command hands the serving Hub its work over the local socket (ADR-0054).
+    const local: LocalListener = listenLocally(
+      claimed.socket,
+      localApp({
+        inventory: inventoryRefresher(database, Package.version),
+        requests: requests.operator,
+        update: operatorUpdate(database, runner, Package.version),
+        version: Package.version,
+        warn: (message) => {
+          void out.warn(message);
+        },
+      }).fetch,
+    );
     // The listener in place; a renewal of the serving certificate replaces it on the same port.
     let server: Bun.Server<ConnectionData> | undefined;
-    const listening = await serveFreshCertificate({
-      issue: () =>
-        issueServingCertificate({ anchor, names, run: openssl, workFolder: dirname(databasePath) }),
-      listen: (tls, replaced) => {
-        const opened = Bun.serve<ConnectionData>({
-          fetch: (request, listener) =>
-            app.fetch(request, {
-              upgrade: (raw: Request, data: ConnectionData) => listener.upgrade(raw, { data }),
-            }),
-          hostname,
-          port: replaced ?? port,
-          tls,
-          websocket: links.websocket,
-        });
-        server = opened;
-        return { port: opened.port ?? 0, stop: async () => opened.stop(true) };
-      },
-      warn: (message) => {
-        void out.warn(message);
-      },
-    });
+    let listening;
+    try {
+      listening = await serveFreshCertificate({
+        issue: () =>
+          issueServingCertificate({
+            anchor,
+            names,
+            run: openssl,
+            workFolder: dirname(databasePath),
+          }),
+        listen: (tls, replaced) => {
+          const opened = Bun.serve<ConnectionData>({
+            fetch: (request, listener) =>
+              app.fetch(request, {
+                upgrade: (raw: Request, data: ConnectionData) => listener.upgrade(raw, { data }),
+              }),
+            hostname,
+            port: replaced ?? port,
+            tls,
+            websocket: links.websocket,
+          });
+          server = opened;
+          return { port: opened.port ?? 0, stop: async () => opened.stop(true) };
+        },
+        warn: (message) => {
+          void out.warn(message);
+        },
+      });
+    } catch (error) {
+      await local.close();
+      throw error;
+    }
     updates.start();
     try {
       const fleet = checkout === undefined ? '' : `, Fleet configuration ${checkout}`;
@@ -366,13 +411,14 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // bound gets its answer. The applies and the finisher's work in flight still write to the
       // database; each `stop` waits for its own only so long. A short wait lets the last answers
       // finish sending before every connection left is closed.
-      const graceful = server?.stop(false);
+      const graceful = Promise.all([server?.stop(false), local.drain()]);
       await Promise.all([requests.stop(), finisher?.stop(), updates.stop()]);
       await Promise.race([graceful, Bun.sleep(50)]);
-      await listening.stop();
+      await Promise.all([listening.stop(), local.close()]);
       connections.closeAll(now());
     }
   } finally {
     database.close();
+    claimed.release();
   }
 };

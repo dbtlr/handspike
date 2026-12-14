@@ -26,6 +26,15 @@ export type StoredInventory = {
   readonly lastKnown: LastKnown;
 };
 
+/** A stored inventory as JSON carries it, such as from the serving Hub to `node inventory`. */
+export const storedInventorySchema = z.object({
+  failedAt: z.string().optional(),
+  inventory: inventorySchema,
+  lastKnown: historySchema,
+  receivedAt: z.string(),
+  sequence: z.number(),
+});
+
 type Row = {
   inventory: string | null;
   failed_at: string | null;
