@@ -24,7 +24,7 @@ The Hub's TLS identity is a trust anchor: a certificate authority of its own tha
 
 The rig stands in for verified setup. It supplies the intended HTTPS origin and the anchor's certificate to each caller independently of that connection. The private keys stay on the Hub. Each caller accepts only a serving certificate that the anchor's key signed and that names the intended origin, and checks both before presenting its own credential. A public root or the address alone cannot establish trust. Require TLS from the first byte on every network. Refuse plaintext, redirects and an unexpected peer. Do not learn a replacement identity by reconnecting.
 
-The same trust anchor survives a Hub restart and a new serving certificate, so neither disturbs a caller. A changed anchor requires fresh verified setup, and nothing replaces an anchor yet. The proof has no lasting pairing. Operator approval of a specific pending Agent, revocation of live sessions and replacing the anchor belong with pairing before ordinary use. Only synthetic credentials are used here. Keep them out of arguments, diagnostics, results and history.
+The same trust anchor survives a Hub restart and a new serving certificate, so neither needs a new verified setup. Both close the Agent's connection, which it opens again. A changed anchor requires fresh verified setup. Nothing replaces an anchor yet but a reset of the store, which makes a new one. The proof has no lasting pairing. Operator approval of a specific pending Agent, revocation of live sessions and replacing the anchor belong with pairing before ordinary use. Only synthetic credentials are used here. Keep them out of arguments, diagnostics, results and history.
 
 ### Two callers
 

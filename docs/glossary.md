@@ -83,10 +83,10 @@ A copy of the store key that the fleet's owner keeps off the Hub, to rebuild the
 _Avoid_: Backup key, escrow key
 
 **Trust count**:
-The number of pairings and revocations a Hub has made, kept in both its database and its store key file.
+A number that each pairing and each revocation raises, kept in both the Hub's database and a file beside it. A confirmed restore starts it in a new lineage, so a database copied before the confirmation never matches again.
 
 **Restore hold**:
-The state of a Hub whose database and store key file disagree on the trust count. The Hub accepts no credential and starts no work until an operator confirms the restore.
+The state of a Hub whose database and trust file disagree on the trust count. The Hub accepts no credential and starts no work until an operator confirms the restore.
 _Avoid_: Lockdown, quarantine
 
 **Trust anchor**:
