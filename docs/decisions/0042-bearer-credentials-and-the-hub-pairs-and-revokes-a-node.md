@@ -9,8 +9,6 @@ modified: 2026-12-13
 
 # ADR-0042 - The Hub, the Agent, and the CLI present bearer credentials, and the Hub pairs and revokes a Node
 
-> [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) changes the transport on the disposable rig only. The shipped commands still follow this record, including its network requirements.
-
 ## Context
 
 [ADR-0010](0010-the-hub-pairs-an-agent-over-ssh.md) has the Hub make three credentials when it pairs a Node: the Agent's, to report to the Hub; the Hub's, to call that Agent; and the CLI's, for the managed account to send requests to the Hub. The side that checks a credential keeps only what it needs to check it, and the Hub can revoke a Node. It leaves open what a credential is, how a receiver checks it, how it reaches the Node, and what a refusal looks like.
@@ -99,3 +97,4 @@ Revocation never touches SSH trust ([ADR-0010](0010-the-hub-pairs-an-agent-over-
 - 2026-12-08: The managed account's state folder for the CLI's credential file is `.local/state/handspike` under its home folder, whatever `XDG_STATE_HOME` says, because pairing over SSH does not see the variable an operator sets in their shell's startup files ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
 - 2026-12-09: The Hub confirms that the Agent accepts its credential by a 200 from the Agent's status call before an update step succeeds (`apps/hub/src/update/runner.ts`), the last part of the record to land, so it is accepted. The status answer must also name the Node the Hub paired and the Hub's version.
 - 2026-12-11: This record's protection of credentials rests on the tailnet, which stays required for every Node. [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) lets a Node be made without joining a tailnet, so how traffic is protected off one is decided before a Node off a tailnet relies on the Hub.
+- 2026-12-13: [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) exercises the bearer checks over TLS on the disposable rig. The network requirement for shipped commands remains in force.
