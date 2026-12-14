@@ -24,6 +24,14 @@ const absent: RunOpenssl = async () => ({ ok: false, stderr: '', stdout: '' });
 const echoing: RunOpenssl = async (_args, input) => ({ ok: false, stderr: input, stdout: input });
 
 const day = 24 * 60 * 60 * 1000;
+
+// The 20-byte key identifier that follows `label` in a certificate as openssl prints it.
+const identifier = (text: string, label: string): string | undefined =>
+  new RegExp(`${label}:\\s*(?:keyid:)?([0-9A-F:]{59})`, 'u').exec(text)?.[1];
+
+// A certificate as openssl prints it, for the extensions node:crypto does not expose.
+const describe = async (certificate: string): Promise<string> =>
+  (await runOpenssl(['x509', '-noout', '-text'], certificate)).stdout;
 let workFolder = '';
 
 beforeEach(() => {
@@ -57,6 +65,13 @@ test('a serving certificate is signed by the anchor for the names it is given', 
     'IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1, DNS:hub.example.com',
   );
   expect(certificate.keyUsage).toEqual(['1.3.6.1.5.5.7.3.1']);
+  // The certificate names its anchor by the anchor's key identifier, under every openssl build.
+  const anchorText = await describe(anchor.certificate);
+  const servingText = await describe(serving.cert);
+  expect(identifier(anchorText, 'Subject Key Identifier')).toBeDefined();
+  expect(identifier(servingText, 'Authority Key Identifier')).toBe(
+    identifier(anchorText, 'Subject Key Identifier'),
+  );
   expect(serving.key).toContain('PRIVATE KEY');
   expect(serving.key).not.toBe(anchor.key);
   const life = serving.expiresAt.getTime() - Date.now();

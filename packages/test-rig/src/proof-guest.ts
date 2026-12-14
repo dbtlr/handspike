@@ -28,13 +28,15 @@ export async function refusedSocket(
   });
   // Bun reports both refusals and network failures as close 1006. Only the
   // error event distinguishes them. A refused upgrade has no HTTP status field.
-  // Every Hub's trust anchor has the same subject, so a certificate of another
-  // anchor is found by name and fails at its signature.
+  // A serving certificate names its anchor by key identifier, so a certificate of
+  // another anchor finds no issuer among the one anchor the caller holds.
   socket.addEventListener('error', (event) => {
     const error: unknown = event.error;
     refused.resolve(
       expected === 'certificate'
-        ? error instanceof Error && 'code' in error && error.code === 'CERT_SIGNATURE_FAILURE'
+        ? error instanceof Error &&
+            'code' in error &&
+            error.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'
         : event.message.endsWith('Expected 101 status code: 401'),
     );
   });

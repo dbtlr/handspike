@@ -100,6 +100,10 @@ export async function makeTrustAnchor(run: RunOpenssl): Promise<TrustAnchor> {
       'basicConstraints=critical,CA:TRUE,pathlen:0',
       '-addext',
       'keyUsage=critical,keyCertSign',
+      // Named here, because some builds of openssl add the key identifiers by themselves and
+      // others do not, and a caller's refusal of another anchor's certificate differs with them.
+      '-addext',
+      'subjectKeyIdentifier=hash',
     ],
     key,
   );
@@ -173,6 +177,11 @@ export async function issueServingCertificate({
         'basicConstraints=critical,CA:FALSE',
         'keyUsage=critical,digitalSignature',
         'extendedKeyUsage=serverAuth',
+        'subjectKeyIdentifier=hash',
+        // The anchor's key identifier, so a certificate names the one anchor that signed it. Every
+        // anchor has the same subject, and without this a caller would try another Hub's anchor
+        // by name and fail only at the signature.
+        'authorityKeyIdentifier=keyid:always',
         `subjectAltName=${altName}`,
         '',
       ].join('\n'),
