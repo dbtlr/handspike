@@ -8,7 +8,7 @@ import type { HubKey } from '../adoption/hub-key.js';
 import { pushLockFolder } from '../apply/push-lock.js';
 import { sshConnect } from '../ssh/connect.js';
 import type { SshHost } from '../ssh/transport.js';
-import { buildsFolderFrom, hubBuilds } from './builds.js';
+import type { Builds } from './builds.js';
 import { sshReinstall } from './reinstall.js';
 import { updateRunner } from './runner.js';
 import type { UpdateRunner } from './runner.js';
@@ -21,8 +21,8 @@ export type HubUpdateRunnerSettings = {
   readonly host: SshHost;
   readonly database: Database;
   readonly databasePath: string;
-  /** The `--builds` value, or undefined for the folder beside the database. */
-  readonly builds: string | undefined;
+  /** The Hub's builds at its own version. */
+  readonly builds: Builds;
   /** The bounds of step 1 and step 2, in seconds. */
   readonly updateCallBound: number;
   readonly reinstallBound: number;
@@ -35,8 +35,7 @@ export const updateLockFolder = (databasePath: string): string =>
   join(dirname(pushLockFolder(databasePath)), 'update');
 
 export function hubUpdateRunner(settings: HubUpdateRunnerSettings): UpdateRunner {
-  const { database, databasePath, host, now, version } = settings;
-  const builds = hubBuilds(buildsFolderFrom(host, settings.builds, databasePath), version);
+  const { builds, database, databasePath, host, now, version } = settings;
   const sshFolder = join(dirname(databasePath), 'ssh');
   let key: Promise<HubKey> | undefined;
   return updateRunner({

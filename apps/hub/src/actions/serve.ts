@@ -32,6 +32,7 @@ import { requestHandlers } from '../requests/requests.js';
 import { agentLinks } from '../runs/links.js';
 import { runPusher } from '../runs/push.js';
 import { hubTrustAnchor, opensslThrough } from '../store/trust-anchor.js';
+import { buildsFolderFrom, hubBuilds } from '../update/builds.js';
 import { hubUpdateRunner } from '../update/hub-runner.js';
 import { operatorUpdate } from '../update/operator.js';
 import { updateScheduler } from '../update/schedule.js';
@@ -280,8 +281,10 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
           });
     // The Hub brings each Node's Agent and CLI to its own version on its own (ADR-0040): upgrading
     // the Hub is the operator's command.
+    // The Hub's builds at its own version, which adoption, the steps and the build download read.
+    const builds = hubBuilds(buildsFolderFrom(host, options.builds, databasePath), Package.version);
     const runner = hubUpdateRunner({
-      builds: options.builds,
+      builds,
       database,
       databasePath,
       host,
@@ -315,6 +318,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const credentials = nodeCredentials(database);
     const app = hubApp({
       authenticate: authenticateWith(credentials),
+      builds,
       readiness: () => databaseReadiness(database),
       recordInventory: inventoryRecorder(database, now),
       recordReport: reportRecorder(database, now),
