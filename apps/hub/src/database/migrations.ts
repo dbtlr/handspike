@@ -643,6 +643,81 @@ export const migrations: readonly Migration[] = [
       INSERT INTO owed_rebuild (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM node);
     `,
   },
+  {
+    name: 'Pairing requests, spent codes, and Agent connections',
+    number: 16,
+    // The pairing exchange of ADR-0053.
+    //
+    // `pairing_request` holds each pairing request the Hub holds, under its signature. `number` is
+    // the small number an operator names it by in `node refuse`, never given twice, so a number an
+    // operator read names the same pairing request until it is dropped. It holds the Node identity
+    // and the two hashes the pairing request carried, never a credential or a code. A pairing
+    // request is `pending` until `expires_at`, and expired after it without a write; `refused` and
+    // `approved` set `ended_at`. An approved one holds the hash of the Hub credential its approval
+    // made and the proof, neither a secret.
+    //
+    // `spent_code` holds the digest of each code `node approve` was given that made the signature
+    // of a pairing request the Hub held, so a code works once. The Hub stores no code.
+    //
+    // `agent_connection` records each Agent connection the serving Hub opened: when it opened, when
+    // it answered the probe the Hub sent at its opening, and when it closed. `opened` counts
+    // connections in the order the Hub opened them, so a Node's latest is found whatever the clock
+    // did.
+    //
+    // Every pairing made by a pairing bundle ends: its credentials travelled without the Hub's
+    // encryption and their holders have no anchor. The hashes of every Agent and CLI credential and
+    // every Hub credential go, and each Node's row, state and history stay, so `node list` shows it
+    // as one to pair again. The trust count is not raised: this ends pairings, it makes none. The
+    // hashes are no secret and the Hub credentials were held only as ciphertext, and the database
+    // overwrites what it deletes, so no rebuild is owed.
+    sql: `
+      CREATE TABLE pairing_request (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        signature TEXT NOT NULL UNIQUE
+          CHECK (length(signature) = 64 AND signature NOT GLOB '*[^0-9a-f]*'),
+        node TEXT NOT NULL CHECK (length(node) >= 1),
+        agent_credential_sha256 TEXT NOT NULL CHECK (
+          length(agent_credential_sha256) = 64 AND agent_credential_sha256 NOT GLOB '*[^0-9a-f]*'
+        ),
+        cli_credential_sha256 TEXT NOT NULL CHECK (
+          length(cli_credential_sha256) = 64 AND cli_credential_sha256 NOT GLOB '*[^0-9a-f]*'
+        ),
+        ${instant('arrived_at')},
+        ${instant('expires_at')},
+        state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'refused')),
+        ${optionalInstant('ended_at')},
+        hub_credential_sha256 TEXT CHECK (
+          hub_credential_sha256 IS NULL
+          OR (length(hub_credential_sha256) = 64 AND hub_credential_sha256 NOT GLOB '*[^0-9a-f]*')
+        ),
+        proof TEXT CHECK (proof IS NULL OR (length(proof) = 64 AND proof NOT GLOB '*[^0-9a-f]*')),
+        CHECK ((ended_at IS NULL) = (state = 'pending')),
+        CHECK ((hub_credential_sha256 IS NOT NULL) = (state = 'approved')),
+        CHECK ((proof IS NOT NULL) = (state = 'approved'))
+      ) STRICT;
+
+      CREATE INDEX pairing_request_of_node ON pairing_request (node, state);
+
+      CREATE TABLE spent_code (
+        digest TEXT PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+        ${instant('spent_at')}
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE agent_connection (
+        connection TEXT PRIMARY KEY CHECK (length(connection) = 36),
+        node TEXT NOT NULL CHECK (length(node) >= 1),
+        opened INTEGER NOT NULL UNIQUE CHECK (opened >= 1),
+        ${instant('opened_at')},
+        ${optionalInstant('ready_at')},
+        ${optionalInstant('closed_at')}
+      ) STRICT;
+
+      CREATE INDEX agent_connection_of_node ON agent_connection (node, opened);
+
+      DELETE FROM credential;
+      DELETE FROM store_entry WHERE name GLOB 'hub-credential/*';
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

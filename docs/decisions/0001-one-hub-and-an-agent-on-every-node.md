@@ -4,7 +4,7 @@ title: "ADR-0001 - A fleet has one Hub and an Agent on every Node"
 description: "Each fleet has exactly one Hub service. Every Node has a stable identity and runs an Agent service. The Hub pushes work to the Agent's API, and the Agent reports to the Hub's API and checks in on a schedule."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-13
+modified: 2026-12-14
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 
@@ -74,3 +74,4 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 - 2026-12-09: The Agent also receives its Node's check-in interval, from [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
 - 2026-12-11: A fleet writes no formulas, so no fleet formula bundle is pushed and the Hub keeps no cache of outside sources; the capture scope is what the Node's declarations name, with no workspace root, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
 - 2026-12-13: The capture scope includes the inventory checks named by script steps. The Agent publishes inventory separately and the Hub can ask it to refresh. See [ADR-0049](0049-machine-inspection-and-node-inventory.md).
+- 2026-12-14: An Agent an operator installed is paired with no SSH from the Hub: the operator runs the Agent's `pair` with the Hub's HTTPS origin and approves its pairing request on the Hub ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)). The Agent and the CLI reach the Hub only over TLS, verified by its trust anchor. The Hub still calls the Agent's listener, over plain HTTP, to push runs.

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { instanceIdentitySchema, nodeIdentitySchema } from './identity.js';
 
-// The status call of ADR-0042, served at `statusPath` by the Hub and by each Agent behind the
+// The status call of ADR-0053, served at `statusPath` by the Hub and by each Agent behind the
 // version check and the credential check. It answers who the receiver is, and for the Hub who the
 // caller is. It is not the operation statuses an Agent reports. A 200 answer grows only by adding
 // fields, and a reader ignores a field it does not know, so these schemas strip unknown keys.

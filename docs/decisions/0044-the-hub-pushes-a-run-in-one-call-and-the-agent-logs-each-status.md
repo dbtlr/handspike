@@ -4,7 +4,7 @@ title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each sta
 description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each operation recorded as working before it starts."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-13
+modified: 2026-12-14
 ---
 
 # ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log
@@ -181,3 +181,4 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 - 2026-12-02: Added the section on a run the Hub carries out itself, for adoption ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). Such a run is recorded apart from pushed runs, and a run that mixes the Hub's operations with an Agent's is still left to later records.
 - 2026-12-11: It stays proposed: no barrier the Hub verifies holds a pushed run, and no run mixes the Hub's operations with an Agent's. A fleet writes no formulas, so no run is pinned to a bundle; declared actions rest on ADR-0047.
 - 2026-12-13: The push can carry authorization that never enters the state-shift log. The outcome survives replay. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
+- 2026-12-14: Adoption no longer hands the Agent a pairing bundle. It runs the Agent's `pair --no-wait`, approves the pairing request with the pairing code it reads over the pinned SSH connection, and runs `pair` again to finish, so no credential crosses that connection ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)). A Node an operator pairs keeps the address `node approve --agent-url` gave, or none.

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { nodeCredentials } from '../database/credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { stateMoved } from './apply.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
@@ -25,7 +26,7 @@ let database: Database;
 
 beforeEach(() => {
   database = openDatabase(join(makeScratchDirectory('hub-plan'), 'hub.db'));
-  nodeCredentials(database).pair(nodeA, at(0));
+  pairForTest(database, nodeA, at(0));
 });
 
 afterEach(() => {
@@ -465,7 +466,7 @@ test('one Fleet variable edit changes both readers’ next plans and leaves anot
   const nodes = [nodeA, nodeB, nodeC];
   for (const node of nodes) {
     if (node !== nodeA) {
-      nodeCredentials(database).pair(node, at(0));
+      pairForTest(database, node, at(0));
     }
     nodeReporter(database, node).report({
       observed: {

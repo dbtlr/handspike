@@ -12,7 +12,9 @@ import { localExecutor } from '@handspike/engine/executor/local.js';
 import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { inspectLocally } from '@handspike/engine/inventory/probe.js';
+import { connectAgent } from '@handspike/service/agent-connection.js';
 import { parseListen } from '@handspike/service/listen.js';
+import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
 
@@ -87,7 +89,8 @@ import type { Updater } from '../update/updater.js';
  * 7. Removes leftover temporary files with `removeLeftovers`.
  * 8. Reads the credential store, so an unreadable store stops the start before the log is opened or
  *    anything is moved aside. The pairing it holds, or none, decides which Hub credential the
- *    Agent accepts until it stops: pairing again takes effect at the next start (ADR-0042).
+ *    Agent accepts until it stops: pairing again takes effect at the next start (ADR-0053). A store
+ *    without the Hub's trust anchor or with a plain HTTP origin holds no pairing.
  * 9. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
  *    says whether an attempt completed now. The versions it compares come from
  *    `readInstalledVersions`: the Agent's own binary and the file named `handspike` beside it are
@@ -95,7 +98,10 @@ import type { Updater } from '../update/updater.js';
  * 10. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
  *     and start a new one with a new log identity.
  * 11. Picks a new instance identity for this process.
- * 11a. When paired, opens the desired state the Agent keeps for drift with `openKeptStore`
+ * 11a. When paired, verifies the Hub by the pairing's trust anchor with `verifiedHub`, through
+ *     which every call to the Hub goes, never the global `fetch`, and opens the Agent connection
+ *     of ADR-0051 with `connectAgent`, which answers the Hub's probe until the Agent stops. An
+ *     unpaired Agent opens none. Then opens the desired state the Agent keeps for drift with `openKeptStore`
  *     (`../state/kept.ts`), which may move a store it cannot read aside, with a warning, and start
  *     it empty.
  * 12. When paired, ends the runs the log holds as accepted and not ended, with `settleRunsAtStart`
@@ -122,7 +128,7 @@ import type { Updater } from '../update/updater.js';
  *     path that reads a body bounds its own. It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
- * 14. On abort, stops the check-in loop and the run queue and waits for what they run, the
+ * 14. On abort, closes the Agent connection, stops the check-in loop and the run queue and waits for what they run, the
  *     operation that is working included, which finishes and is logged (ADR-0044), and for a CLI
  *     the update call is putting in place alone, then stops the
  *     server, closing every open connection at once, then closes the log, which a conflict may have
@@ -168,6 +174,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   let runs: RunQueue | undefined;
   let kept: KeptStore | undefined;
   let update: Updater | undefined;
+  let connection: { readonly stop: () => void } | undefined;
   // Resolved when an update call staged the Agent's own binary, so the Agent stops to restart.
   const restart = Promise.withResolvers<'restart'>();
   const openLog = (): LocalLog | undefined => checkIns?.log() ?? log;
@@ -177,6 +184,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   // Stops the loop and the queue and waits for what they run, and for a CLI being put in place.
   const stopWork = async (): Promise<void> => {
     halt.abort();
+    connection?.stop();
     await checkIns?.idle();
     await inventory?.idle();
     await runs?.idle();
@@ -191,6 +199,10 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
     log = opened;
     const instance = newInstanceIdentity();
     if (pairing !== undefined) {
+      // The Hub of the pairing, verified by its anchor on every call (ADR-0053).
+      const hub = verifiedHub(pairing.hubOrigin, pairing.hubAnchor);
+      // The Agent connection (ADR-0051), open while the Agent serves.
+      connection = connectAgent(hub, pairing.agentCredential, Package.version);
       const endAtStart = settleRunsAtStart(opened, now);
       const warn = (message: string): void => {
         void out.warn(message);
@@ -229,7 +241,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         return read;
       };
       inventory = inventoryPublisher({
-        ...hubOf(pairing),
+        ...hubOf(pairing, hub),
         inspect: async (stop) =>
           inspectLocally(localExecutor(host, stop), scope.current()?.needsFacts ?? []),
         path: paths.inventorySequence,
@@ -278,7 +290,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
         random: Math.random,
-        send: async (report, stop) => sendReport({ ...hubOf(pairing), report, signal: stop }),
+        send: async (report, stop) => sendReport({ ...hubOf(pairing, hub), report, signal: stop }),
         signal: running,
         timers: realTimers,
         warn,
@@ -433,11 +445,13 @@ export function withCli(facts: ReturnType<typeof reportFacts>, cli: string | und
   return { ...facts, versions: cli === undefined ? versions : { ...versions, cli } };
 }
 
-// Where and as whom the Agent reports: the pairing's Hub origin and Agent credential.
-function hubOf(pairing: Pairing) {
+// Where and as whom the Agent reports: the pairing's Hub origin and Agent credential, through a
+// `fetch` that accepts only a Hub the pairing's anchor verifies (ADR-0051, ADR-0053), never the
+// global one.
+function hubOf(pairing: Pairing, hub: ReturnType<typeof verifiedHub>) {
   return {
     credential: pairing.agentCredential,
-    fetch: async (url: string, init: RequestInit) => fetch(url, init),
+    fetch: hub.fetch,
     hubOrigin: pairing.hubOrigin,
     version: Package.version,
   };

@@ -11,6 +11,7 @@ import { test, expect, onTestFinished } from 'vite-plus/test';
 import { nodeCredentials } from '../database/credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { at, writeCheckout, nodeReporter } from './fixture.js';
 import { planNode, planView } from './plan.js';
 
@@ -35,7 +36,7 @@ function mac() {
   const database = openDatabase(join(makeScratchDirectory('packages-'), 'hub.db'));
   onTestFinished(() => database.close());
   const credentials = nodeCredentials(database);
-  credentials.pair(node, at(0));
+  pairForTest(database, node, at(0));
   const agent = credentials.pairingHashes(node)!.agentCredentialSha256;
   const reporter = nodeReporter(database, node);
   const checkout = writeCheckout({

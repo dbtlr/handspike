@@ -12,6 +12,7 @@ import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
@@ -81,7 +82,7 @@ beforeEach(() => {
     hostname: '127.0.0.1',
     port: 0,
   });
-  nodeCredentials(database).pair(nodeA, at(0), `http://127.0.0.1:${server.port}`);
+  pairForTest(database, nodeA, at(0), `http://127.0.0.1:${server.port}`);
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version: hubVersion });
 });

@@ -12,7 +12,10 @@ import { formatParty, versionHeader } from '@handspike/api/version.js';
 // The credential goes only in the `Authorization` header, to the Hub origin of the pairing, and
 // never into a reason this module gives. A redirect is never followed.
 
-/** The `fetch` the client sends through; tests pass their own. */
+/**
+ * The `fetch` the client sends through: `serve` passes the one of `verifiedHub`, which accepts only
+ * the Hub its pairing's trust anchor verifies (ADR-0053); tests pass their own.
+ */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 /** What one report got back. Anything but a recorded answer or a conflict is no answer. */
@@ -76,7 +79,7 @@ export async function sendReport({
       },
       method: 'POST',
       // A redirect is no answer: following it would send the report, the Node's captured state,
-      // to an origin other than the Hub of the pairing (ADR-0042).
+      // to an origin other than the Hub of the pairing (ADR-0053).
       redirect: 'manual',
       signal: AbortSignal.any([signal, timeout]),
     });

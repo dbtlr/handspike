@@ -4,7 +4,7 @@ title: "ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has th
 description: "Making a machine a Node is placing an Agent in the account its declaration names and pairing it. A server pattern, which a declaration opts into, adds the Hub's own account and access, verifies it, and locks the machine down in attended operations. The Agent is never given unrestricted root: it has declared, limited sudo rules, and an operator authorizes anything beyond them."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-13
+modified: 2026-12-14
 ---
 # ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works
 
@@ -78,3 +78,4 @@ The privilege an operation needs is discovered or declared ([ADR-0032](0032-oper
   - **Reinstall.** The reinstall of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)'s step 2 logs in as the account adoption recorded, and uses the executor copy and the service of that arrangement.
 - 2026-12-13: Adoption inspects as the login account before the first remote change and includes the result or diagnostic failure in its answer. A diagnostic failure alone leaves adoption free to continue. Connection and adoption checks still apply. See [ADR-0049](0049-machine-inspection-and-node-inventory.md).
 - 2026-12-13: One-run authorization leaves adoption, SSH access and the account running the Agent unchanged. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
+- 2026-12-14: Adoption's pairing step runs the exchange of [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md) over the pinned SSH connection: the Hub runs the Agent's `pair --no-wait`, approves the pairing request with the code it reads, with replacement when the Node is paired, and runs `pair` again to finish. The bootstrap password reaches `node adopt` and `node inspect` on standard input, and a declaration that holds `bootstrap.password` is refused. The declaration's `hub_url` is the Hub's HTTPS origin, one of the names `serve` issues its certificate for. The Agent and the CLI reach the Hub only over TLS, verified by its trust anchor; the Hub still calls the Agent's listener at the declared address over plain HTTP.

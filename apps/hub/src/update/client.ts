@@ -15,7 +15,7 @@ import { callAgent } from '../runs/agent-client.js';
 import type { AgentCallTarget, Unanswered } from '../runs/agent-client.js';
 
 // The Hub's side of the Agent's update call (ADR-0041) and of the status call that confirms the
-// Agent accepts the Hub's credential (ADR-0042). The update call's body is streamed: the manifest
+// Agent accepts the Hub's credential (ADR-0053). The update call's body is streamed: the manifest
 // part, then each binary the manifest lists, read from the builds folder as the call is sent, so
 // the Hub never holds a binary whole.
 
@@ -35,7 +35,7 @@ export type UpdateCallOutcome =
     }
   /** The Agent refused the Hub's `Handspike-Version` header, with HTTP 426 (ADR-0040). */
   | { readonly kind: 'version-refused'; readonly detail: string }
-  /** The Agent refused the Hub's credential, with HTTP 401 (ADR-0042). */
+  /** The Agent refused the Hub's credential, with HTTP 401 (ADR-0053). */
   | { readonly kind: 'credential-refused' }
   | Unanswered;
 
@@ -153,7 +153,7 @@ export async function callUpdate(
 
 /** How the status call ended. */
 export type StatusOutcome =
-  /** A 200 naming the Node: the Agent accepts the Hub's credential (ADR-0042). */
+  /** A 200 naming the Node: the Agent accepts the Hub's credential (ADR-0053). */
   | { readonly kind: 'confirmed'; readonly instance: InstanceIdentity; readonly version: string }
   /** Any other answer, such as a 401 for the credential or a 426 for the version. */
   | { readonly kind: 'refused'; readonly reason: string }

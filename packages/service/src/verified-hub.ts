@@ -3,6 +3,29 @@ import { checkServerIdentity } from 'node:tls';
 
 import { hubOriginSchema } from '@handspike/api/credential.js';
 import type { Fetch } from '@handspike/api/hub-client.js';
+import { sha256OfDer } from '@handspike/api/pairing.js';
+
+/**
+ * The trust anchor `text` holds, as PEM written the one way `node:crypto` writes it, or
+ * `undefined` when `text` is not the certificate of a certificate authority, which no caller may
+ * take as an anchor (ADR-0051).
+ */
+export function trustAnchorOf(text: string): string | undefined {
+  try {
+    const certificate = new X509Certificate(text);
+    return certificate.ca ? certificate.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The SHA-256 of the DER form of the anchor certificate `anchor`, as a pairing request's signature
+ * covers it (ADR-0053).
+ */
+export function anchorSha256(anchor: string): string {
+  return sha256OfDer(new X509Certificate(anchor).raw);
+}
 
 /**
  * A caller's view of the Hub it was set up to trust (ADR-0051): the intended HTTPS `origin`, and

@@ -38,8 +38,10 @@ import type { logChanges } from '../report/capture.js';
 import { interruptedDetail, stoppedAtStartDetail } from '../runs/at-start.js';
 import { NoUserIdsError, RunsAsRootError } from '../serve-rules.js';
 import { serviceLabel } from '../service.js';
+import { otherAnchor, serveStandInHub } from '../stand-in-hub.js';
 import { readCheckInInterval, writeCheckInInterval } from '../state/check-in-interval.js';
-import { writeCredentials } from '../state/credentials.js';
+import { readCredentials, writeCredentials } from '../state/credentials.js';
+import type { CredentialStore } from '../state/credentials.js';
 import { agentStatePaths, lockStateFolder, prepareStateFolder } from '../state/folder.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { openLocalLog } from '../state/log.js';
@@ -82,10 +84,13 @@ const uid = process.getuid?.() ?? 0;
 let scratch = '';
 let state = '';
 
-// A stand-in for the Hub's report route: it keeps each report it is sent, with its headers, and
-// answers that it holds the last entry sent, unless a test sets `answer`.
+// A stand-in for the Hub's report route, over TLS under a trust anchor: it keeps each report it is
+// sent, with its headers, and answers that it holds the last entry sent, unless a test sets
+// `answer`. It accepts the Agent connection, and counts it.
 type FakeHub = {
   origin: string;
+  anchor: string;
+  connections: { opened: number; closed: number };
   inventories: Publication[];
   received: { report: Report; authorization: string | null; version: string | null }[];
   answer: ((report: Report) => Response) | undefined;
@@ -93,16 +98,19 @@ type FakeHub = {
 };
 let hub: FakeHub;
 
-function startFakeHub(): FakeHub {
+async function startFakeHub(): Promise<FakeHub> {
   const fake: FakeHub = {
+    anchor: '',
     answer: undefined,
+    connections: { closed: 0, opened: 0 },
     inventories: [],
     origin: '',
     received: [],
     stop: async () => {},
   };
-  const server = Bun.serve({
-    fetch: async (request) => {
+  const served = await serveStandInHub({
+    acceptConnections: true,
+    handle: async (request) => {
       if (new URL(request.url).pathname === inventoryPath) {
         fake.inventories.push(publicationSchema.parse(await request.json()));
         return new Response(null, { status: fake.inventories.length === 1 ? 503 : 204 });
@@ -126,18 +134,18 @@ function startFakeHub(): FakeHub {
         outcome: 'recorded',
       });
     },
-    hostname: '127.0.0.1',
-    port: 0,
   });
-  fake.origin = `http://127.0.0.1:${server.port}`;
-  fake.stop = async () => server.stop(true);
+  fake.origin = served.origin;
+  fake.anchor = served.anchor;
+  fake.connections = served.connections;
+  fake.stop = served.stop;
   return fake;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   scratch = makeScratchDirectory('agent-serve');
   state = join(scratch, 'state');
-  hub = startFakeHub();
+  hub = await startFakeHub();
 });
 
 // Every Agent `startServe` started, which teardown stops, so a failed assertion leaves none running.
@@ -164,6 +172,7 @@ function pairWithFakeHub(hubCredential = newCredential('hub')): string {
     agentStatePaths(state).credentials,
     {
       agent_credential: agentCredential,
+      hub_anchor: hub.anchor,
       hub_credential_sha256: credentialHash(hubCredential),
       hub_origin: hub.origin,
       node: 'node-a',
@@ -230,6 +239,7 @@ test('a paired serve accepts the Hub credential on status, and names no credenti
     agentStatePaths(state).credentials,
     {
       agent_credential: agentCredential,
+      hub_anchor: hub.anchor,
       hub_credential_sha256: credentialHash(hubCredential),
       hub_origin: hub.origin,
       node: 'node-a',
@@ -321,6 +331,70 @@ test('a paired serve checks in with its Hub at once: an empty report, then what 
   expect(await running).toBe(143);
   expect(readdirSync(agentStatePaths(state).logFolder)).toEqual(['agent.db']);
 });
+
+test('a paired serve holds the Agent connection open while it serves, and closes it when it stops', async () => {
+  pairWithFakeHub();
+  const { mock, running } = await startServe();
+  await expect.poll(() => hub.connections.opened).toBe(1);
+  expect(hub.connections.closed).toBe(0);
+  mock.signals.raise('SIGTERM');
+  expect(await running).toBe(143);
+  await expect.poll(() => hub.connections.closed).toBe(1);
+});
+
+test('a paired serve sends nothing to a Hub its anchor does not verify', async () => {
+  const stranger = await serveStandInHub({
+    acceptConnections: true,
+    anchor: await otherAnchor(),
+    handle: () => new Response(null, { status: 500 }),
+  });
+  try {
+    pairWithFakeHub();
+    // The store keeps the fake Hub's anchor, but names the stranger's origin.
+    const paths = agentStatePaths(state);
+    writeCredentials(
+      paths.credentials,
+      { ...readCredentials(paths.credentials), hub_origin: stranger.origin },
+      process.platform,
+    );
+    const { mock, running } = await startServe();
+    await expect.poll(() => mock.stderr.text).toMatch(/could not reach the Hub/u);
+    mock.signals.raise('SIGTERM');
+    await running;
+    expect(stranger.connections.opened).toBe(0);
+  } finally {
+    await stranger.stop();
+  }
+});
+
+test.each([
+  [
+    'holds no trust anchor, as a pairing bundle wrote it',
+    ({ hub_anchor: _anchor, ...store }: CredentialStore) => store,
+  ],
+  [
+    'names a plain HTTP Hub origin',
+    (store: CredentialStore) => ({ ...store, hub_origin: 'http://127.0.0.1:1' }),
+  ],
+])(
+  'a serve whose credential store %s is not paired: it never checks in and opens no Agent connection',
+  async (_why, change) => {
+    pairWithFakeHub();
+    const paths = agentStatePaths(state);
+    writeCredentials(
+      paths.credentials,
+      change(readCredentials(paths.credentials)),
+      process.platform,
+    );
+    const { mock, running } = await startServe();
+    expect(mock.stderr.text).toContain('not paired');
+    await Bun.sleep(200);
+    mock.signals.raise('SIGTERM');
+    await running;
+    expect(hub.received).toEqual([]);
+    expect(hub.connections.opened).toBe(0);
+  },
+);
 
 test('serve exits with an error when it cannot move its log aside for a conflict, and the next start serves', async () => {
   pairWithFakeHub();

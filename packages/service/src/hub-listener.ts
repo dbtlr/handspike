@@ -20,8 +20,10 @@ const checkEvery = 60 * 60 * 1000;
  * that is not due for renewal, checking every hour. `listen` opens a listener for a certificate,
  * on `port` when given, so a replacement takes the port of the listener it replaces. A renewal
  * whose certificate cannot be issued keeps the listener in place, warns, and is tried again at the
- * next check. The old listener closes before the new one opens, so a new listener that cannot open
- * leaves none until the next check opens one. Throws when the first certificate cannot be issued.
+ * next check. The old listener closes before the new one opens, so when the new one cannot open,
+ * the Hub opens a listener with the certificate it had, warns, and tries again at the next check.
+ * A stop during a renewal waits for it and leaves no listener open. Throws when the first
+ * certificate cannot be issued.
  */
 export async function serveFreshCertificate({
   issue,
@@ -49,6 +51,20 @@ export async function serveFreshCertificate({
   let renewing: Promise<boolean> | undefined;
   let stopped = false;
 
+  // Opens a listener for `next` in place of the one that was just closed. When it cannot open,
+  // the Hub would be left serving nothing until the next check, so the certificate it had is put
+  // back at once. Throws only when that fails as well.
+  function reopen(next: ServingCertificate): boolean {
+    try {
+      listener = listen(next, port);
+      serving = next;
+      return true;
+    } catch (error) {
+      listener = listen(serving, port);
+      throw error;
+    }
+  }
+
   async function renew(): Promise<boolean> {
     try {
       const next = await issue();
@@ -56,9 +72,8 @@ export async function serveFreshCertificate({
         return false;
       }
       await listener.stop();
-      listener = listen(next, port);
-      serving = next;
-      return true;
+      // A stop that arrived while the old listener closed must not be answered with a new one.
+      return stopped ? false : reopen(next);
     } catch (error) {
       warn(
         `The Hub could not replace its serving certificate, which expires at ${serving.expiresAt.toISOString()}: ${error instanceof Error ? error.message : String(error)}`,
@@ -90,6 +105,8 @@ export async function serveFreshCertificate({
     stop: async () => {
       stopped = true;
       clearInterval(timer);
+      // A renewal in flight ends first, so the listener closed here is the last one opened.
+      await renewing;
       await listener.stop();
     },
   };

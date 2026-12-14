@@ -20,6 +20,7 @@ import { writeCheckout } from '../apply/fixture.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { readKeyFile, storeKeyPath } from '../store/key-file.js';
 import { nextKeyPath } from '../store/state.js';
 import { hubStore } from '../store/store.js';
@@ -59,8 +60,8 @@ function seed(): { hubCredential: string } {
   const database = openDatabase(path);
   try {
     const credentials = nodeCredentials(database);
-    credentials.pair(nodeA, at(0));
-    credentials.pair(nodeB, at(1));
+    pairForTest(database, nodeA, at(0));
+    pairForTest(database, nodeB, at(1));
     credentials.revoke(nodeB, at(2));
     hubStore(database).put('tls-anchor', synthetic);
     return { hubCredential: hubCredentials(database).get(nodeA) ?? '' };
@@ -288,7 +289,7 @@ test('reset asks for --yes, refuses while a key file is in place, and then leave
   // The trust file still matches, so this Hub is not held; a rebuilt one would be.
   const listed = await run('node', 'list', '--fleet', anyCheckout());
   expect(listed.code).toBe(0);
-  expect(listed.err).toContain('node-a: not declared, paired with no Hub credential');
+  expect(listed.err).toContain('node-a: not declared, to pair again');
   const database = openDatabase(path);
   try {
     expect(hubCredentials(database).get(nodeA)).toBeUndefined();

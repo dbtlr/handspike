@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { nodeCredentials } from './credentials.js';
 import { inventoryRecorder, readInventory } from './inventory.js';
 import { openDatabase } from './open.js';
+import { pairForTest } from './pairing-fixture.js';
 
 const node = nodeIdentitySchema.parse('node-a');
 const first = '2026-12-13T12:00:00.000Z';
@@ -40,7 +41,7 @@ afterEach(() => {
 });
 
 test('a later inspection wins even when both clocks move backwards, retaining the last dated answer to an inconclusive check', () => {
-  const agent = credentialHash(nodeCredentials(database).pair(node, first).agentCredential);
+  const agent = credentialHash(pairForTest(database, node, first).agentCredential);
   let now = first;
   const record = inventoryRecorder(database, () => now);
   record(agent, { inventory, sequence: 1 });
@@ -64,9 +65,9 @@ test('a later inspection wins even when both clocks move backwards, retaining th
 test('pairing again clears the old inventory and refuses a late upload even in the same millisecond', () => {
   const credentials = nodeCredentials(database);
   const record = inventoryRecorder(database, () => first);
-  const old = credentialHash(credentials.pair(node, first).agentCredential);
+  const old = credentialHash(pairForTest(database, node, first).agentCredential);
   record(old, { inventory, sequence: 15 });
-  const current = credentialHash(credentials.pair(node, first).agentCredential);
+  const current = credentialHash(pairForTest(database, node, first).agentCredential);
   expect(readInventory(database, node)).toBeUndefined();
   expect(record(old, { inventory, sequence: 16 })).toEqual({ outcome: 'unpaired' });
   expect(record(current, { inventory, sequence: 1 })).toEqual({ outcome: 'recorded' });
@@ -76,7 +77,7 @@ test('pairing again clears the old inventory and refuses a late upload even in t
 });
 
 test('a failed inspection advances the sequence but leaves the last inventory dated and marked until recovery', () => {
-  const agent = credentialHash(nodeCredentials(database).pair(node, first).agentCredential);
+  const agent = credentialHash(pairForTest(database, node, first).agentCredential);
   let now = earlier;
   const record = inventoryRecorder(database, () => now);
   record(agent, { inventory: null, sequence: 2 });

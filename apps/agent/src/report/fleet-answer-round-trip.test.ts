@@ -16,6 +16,7 @@ import type { Host } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
+import { pairOnHub } from '../runs/round-trip-fixture.js';
 import { holdCaptureScope, readCaptureScope } from '../state/capture-scope.js';
 import { holdCheckInInterval, readCheckInInterval } from '../state/check-in-interval.js';
 import { prepareStateFolder } from '../state/folder.js';
@@ -74,7 +75,7 @@ async function start(
   hubSays: { scope: boolean } = { scope: true },
 ): Promise<Scenario> {
   const database = openDatabase(join(scratch, 'hub.db'));
-  const { agentCredential } = nodeCredentials(database).pair(node, new Date().toISOString());
+  const { agentCredential } = pairOnHub(database, node, new Date().toISOString());
   const source = fleetAnswerSource({ checkout, warn: () => {} });
   const app = hubApp({
     authenticate: authenticateWith(nodeCredentials(database)),

@@ -9,14 +9,18 @@ import { runsPath } from '@handspike/api/paths.js';
 // so it serves a real Hub (AGENTS.md). Nothing the CLI runs imports them.
 import { at, nodeReporter, writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
-import type { IssuedCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
+import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
+import type { TestPairing } from '@handspike/hub/src/database/pairing-fixture.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
 import type { ServedRequests } from '@handspike/hub/src/requests/requests.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
+import { issueServingCertificate, makeTrustAnchor } from '@handspike/service/hub-identity.js';
+import type { ServingCertificate, TrustAnchor } from '@handspike/service/hub-identity.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
 import { key, mockProcess } from '@loomcli/testing';
@@ -39,7 +43,10 @@ let folder = '';
 let home = '';
 let checkout = '';
 let database: Database;
-let credentials: IssuedCredentials;
+let credentials: TestPairing;
+// The Hub's trust anchor and the serving certificate it signed, made once for the file.
+let anchor: TrustAnchor | undefined;
+let serving: ServingCertificate | undefined;
 let reporter: ReturnType<typeof nodeReporter>;
 let hub: Server<undefined>;
 let agent: Server<undefined>;
@@ -156,11 +163,19 @@ const serve = (forCheckout: string | undefined): Server<undefined> => {
     },
     hostname: '127.0.0.1',
     port: 0,
+    tls: { cert: serving?.cert ?? '', key: serving?.key ?? '' },
   });
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   folder = makeScratchDirectory('cli-requests');
+  anchor ??= await makeTrustAnchor(runOpenssl);
+  serving ??= await issueServingCertificate({
+    anchor,
+    names: ['127.0.0.1'],
+    run: runOpenssl,
+    workFolder: folder,
+  });
   home = join(folder, 'home');
   checkout = writeCheckout({});
   writeFleet([]);
@@ -206,7 +221,7 @@ beforeEach(() => {
     port: 0,
   });
   database = openDatabase(join(folder, 'hub.db'));
-  credentials = nodeCredentials(database).pair(nodeA, at(0), `http://127.0.0.1:${agent.port}`);
+  credentials = pairForTest(database, nodeA, at(0), `http://127.0.0.1:${agent.port}`);
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version: Package.version });
   hub = serve(checkout);
@@ -219,15 +234,18 @@ afterEach(async () => {
   database.close();
 });
 
-// Writes the CLI's credential file, as the Agent's `pair` does, naming `server` as the Hub.
-function pair(server: Server<undefined>): void {
+// Writes the CLI's credential file, as the Agent's `pair` does, naming `server` as the Hub and
+// holding the anchor that signed its certificate, or the fields `change` gives.
+function pair(server: Server<undefined>, change: Record<string, unknown> = {}): void {
   mkdirSync(join(home, '.local/state/handspike'), { recursive: true });
   writeFileSync(
     join(home, '.local/state/handspike/credential.json'),
     JSON.stringify({
       credential: credentials.cliCredential,
-      hub_origin: `http://127.0.0.1:${server.port}`,
+      hub_anchor: anchor?.certificate,
+      hub_origin: `https://127.0.0.1:${server.port}`,
       node: 'node-a',
+      ...change,
     }),
   );
 }
@@ -441,11 +459,32 @@ test('invoked by name, apply without yes answers the plan and pushes nothing, an
   expect(pushes).toHaveLength(1);
 });
 
-test('a CLI with no credential file is not paired, and says the Hub pairs this Node', async () => {
+test('a CLI with no credential file is not paired, and says how to pair this Node again', async () => {
   const { code, mock } = await cli(['plan'], { env: { HOME: join(folder, 'elsewhere') } });
   expect(code).toBe(EX_CONFIG);
   expect(mock.stderr.text).toContain('not paired');
-  expect(mock.stderr.text).toContain('The Hub pairs this Node with handspike-hub node adopt');
+  expect(mock.stderr.text).toContain('handspike-agent pair');
+  expect(mock.stderr.text).toContain('handspike-hub node approve');
+});
+
+test.each([
+  ['holds no trust anchor, as a pairing bundle wrote it', { hub_anchor: undefined }],
+  ['names a plain http Hub origin', { hub_origin: 'http://127.0.0.1:1' }],
+])('a credential file that %s is not paired, and nothing is sent', async (_why, change) => {
+  pair(hub, change);
+  const { code, mock } = await cli(['plan']);
+  expect(code).toBe(EX_CONFIG);
+  expect(mock.stderr.text).toContain('Pair this Node again');
+  expect(mock.stderr.text).toContain('handspike-agent pair');
+  expect(mock.stderr.text).not.toContain(credentials.cliCredential);
+});
+
+test('a Hub whose certificate the anchor in the credential file did not sign is refused', async () => {
+  pair(hub, { hub_anchor: (await makeTrustAnchor(runOpenssl)).certificate });
+  const { code, mock } = await cli(['state']);
+  expect(code).toBe(EX_UNAVAILABLE);
+  expect(mock.stderr.text).toContain('not verified by the trust anchor');
+  expect(mock.stderr.text).not.toContain(credentials.cliCredential);
 });
 
 test('a Hub without a Fleet configuration answers that it makes no plan, and still answers state', async () => {

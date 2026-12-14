@@ -4,8 +4,8 @@ import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 
-import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { nodeStateStore } from '../database/stores.js';
 import { at, nodeReporter, writeCheckout } from './fixture.js';
 import { sourceOutcomes } from './observations.js';
@@ -15,7 +15,7 @@ test('a failed script observation blocks planning until recovery, while older re
   const database = openDatabase(join(makeScratchDirectory('script-observations'), 'hub.db'));
   onTestFinished(() => database.close());
   const node = nodeIdentitySchema.parse('node-a');
-  nodeCredentials(database).pair(node, at(0));
+  pairForTest(database, node, at(0));
   const reporter = nodeReporter(database, node);
   const checkout = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',

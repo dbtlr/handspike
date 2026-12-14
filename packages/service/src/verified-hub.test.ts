@@ -1,10 +1,13 @@
+import { X509Certificate } from 'node:crypto';
+
+import { sha256OfDer } from '@handspike/api/pairing.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 
 import { issueServingCertificate, makeTrustAnchor } from './hub-identity.js';
 import type { RunOpenssl, TrustAnchor } from './hub-identity.js';
-import { verifiedHub } from './verified-hub.js';
+import { anchorSha256, trustAnchorOf, verifiedHub } from './verified-hub.js';
 
 // A caller that was given the Hub's trust anchor, against real TLS listeners on the loopback.
 
@@ -71,4 +74,21 @@ test('only an HTTPS origin can be verified, and only that origin is called', asy
   );
   const peer = verifiedHub(hub.origin, anchor.certificate);
   await expect(peer.fetch('https://127.0.0.1:1/', {})).rejects.toThrow(/origin/u);
+});
+
+test('only the certificate of a certificate authority is a trust anchor', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const hub = await listen(anchor, ['127.0.0.1']);
+  expect(trustAnchorOf(anchor.certificate)).toBe(
+    new X509Certificate(anchor.certificate).toString(),
+  );
+  expect(trustAnchorOf(hub.cert)).toBeUndefined();
+  expect(trustAnchorOf('not a certificate')).toBeUndefined();
+});
+
+test("an anchor's SHA-256 is that of its DER form, whatever its PEM's line endings", async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const der = new X509Certificate(anchor.certificate).raw;
+  expect(anchorSha256(anchor.certificate)).toBe(sha256OfDer(der));
+  expect(anchorSha256(anchor.certificate.replaceAll('\n', '\r\n'))).toBe(sha256OfDer(der));
 });

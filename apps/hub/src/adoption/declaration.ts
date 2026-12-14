@@ -1,6 +1,7 @@
 import { hubOriginOf, hubUrlSchema } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
+import { sudoPasswordSchema } from '@handspike/api/sudo.js';
 import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
 import { z } from 'zod';
 
@@ -8,11 +9,12 @@ import { z } from 'zod';
 // Adoption (ADR-0033) places and pairs the Agent by default in the one account the
 // declaration names, logging in as that account; `"pattern": "server"` opts into the server
 // pattern, which adds the Hub's own account, its sudo rule, and root's work (ADR-0047).
-// The file stands in for the Fleet configuration's declaration of a machine and the secret store's
-// bootstrap credential until that work lands, so it holds the bootstrap password
-// in plain text. Keys are snake_case, as in the pairing bundle, and an unknown key is refused at
-// every level. The address and the accounts are checked again where the SSH executor takes them
-// (ADR-0045), so a declaration the schema accepts can still be refused there.
+// The file stands in for the Fleet configuration's declaration of a machine until that work lands.
+// It names the bootstrap account and never holds its password, which `node adopt` and
+// `node inspect` read from their standard input (ADR-0053), so the password is never in a file
+// (ADR-0045). Keys are snake_case, and an unknown key is refused at every level. The address and
+// the accounts are checked again where the SSH executor takes them (ADR-0045), so a declaration
+// the schema accepts can still be refused there.
 
 /** The port `ssh` reaches a machine at when the declaration names none. */
 export const defaultSshPort = 22;
@@ -41,21 +43,16 @@ const declarationFields = z.strictObject({
   /** The port the Agent listens at, on the declared address. */
   agent_port: port.default(defaultAgentPort),
   /**
-   * The account the bootstrap credential opens, and its password, which under the server pattern
-   * is also its sudo password. Without the pattern it is the managed account itself.
+   * The account the bootstrap credential opens. Without the server pattern it is the managed
+   * account itself. Its password comes on the command's standard input.
    */
-  bootstrap: z.strictObject({
-    account: z.string().min(1),
-    password: z
-      .string()
-      .min(
-        8,
-        'must be at least 8 characters, since it is removed by value from every record the Hub keeps',
-      ),
-  }),
+  bootstrap: z.strictObject({ account: z.string().min(1) }),
   /** The machine's host keys, each `<type> <base64>` as in a known_hosts line. */
   host_keys: z.array(z.string().min(1)).min(1),
-  /** The origin at which the Agent and the Node's CLI reach the Hub, such as `http://hub.example.com:7420`. */
+  /**
+   * The HTTPS origin at which the Agent and the Node's CLI reach the Hub, such as
+   * `https://hub.example.com:7420`, one of the names the Hub's `serve` issues its certificate for.
+   */
   hub_url: hubUrlSchema,
   /** Additional checks for the inspection before adoption. */
   needs_facts: needsFactsSchema.optional(),
@@ -80,18 +77,35 @@ const sshFields = declarationFields.pick({
   port: true,
 });
 
-// Checks travel as arguments. Refuse a declaration that repeats the secret in one of them.
-function publicChecks(json: z.output<typeof sshFields>): boolean {
-  return !json.needs_facts?.some((fact) => fact.includes(json.bootstrap.password));
+export const declarationSchema = declarationFields;
+export type DeclarationJson = z.input<typeof declarationSchema>;
+const inspectionSchema = sshFields;
+
+/** The bootstrap password's least length, since it is removed by value from every record. */
+export const bootstrapPasswordMinimum = 8;
+
+/**
+ * The issue a declaration that still holds the bootstrap password is refused with. It names the
+ * field, never its value.
+ */
+const passwordFieldIssue =
+  'bootstrap.password: the declaration no longer holds the bootstrap password; remove it from the file and give it to the command on standard input';
+
+// Whether the declaration's JSON still holds a `bootstrap.password`, which ADR-0053 moved out.
+function holdsPassword(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || !('bootstrap' in value)) {
+    return false;
+  }
+  const { bootstrap } = value;
+  return typeof bootstrap === 'object' && bootstrap !== null && 'password' in bootstrap;
 }
 
-const checkIssue = {
-  message: 'an inspection check contains the bootstrap password',
-  path: ['needs_facts'],
-};
-export const declarationSchema = declarationFields.refine(publicChecks, checkIssue);
-export type DeclarationJson = z.input<typeof declarationSchema>;
-const inspectionSchema = sshFields.refine(publicChecks, checkIssue);
+// Checks travel as arguments. Refuse a declaration that repeats the secret in one of them.
+function checksHoldPassword(checks: readonly string[] | undefined, password: string): boolean {
+  return checks?.some((fact) => fact.includes(password)) ?? false;
+}
+
+const checkIssue = 'needs_facts: an inspection check contains the bootstrap password';
 
 export type InspectionDeclaration = {
   readonly address: string;
@@ -101,23 +115,39 @@ export type InspectionDeclaration = {
   readonly needsFacts?: readonly string[];
 };
 
-function inspectionOf(json: z.output<typeof inspectionSchema>): InspectionDeclaration {
+function inspectionOf(
+  json: z.output<typeof inspectionSchema>,
+  password: string,
+): InspectionDeclaration {
   return {
     address: json.address,
-    bootstrap: json.bootstrap,
+    bootstrap: { account: json.bootstrap.account, password },
     hostKeys: json.host_keys,
     ...(json.needs_facts === undefined ? {} : { needsFacts: json.needs_facts }),
     port: json.port,
   };
 }
 
-/** Inspect with just the SSH settings, or use an adoption declaration unchanged. */
-export function readInspectionDeclaration(value: unknown): DeclarationRead<InspectionDeclaration> {
+/**
+ * Inspect with just the SSH settings, or use an adoption declaration unchanged, with the bootstrap
+ * `password` the command read from its standard input.
+ */
+export function readInspectionDeclaration(
+  value: unknown,
+  password: string,
+): DeclarationRead<InspectionDeclaration> {
+  if (holdsPassword(value)) {
+    return { issues: [passwordFieldIssue], ok: false };
+  }
   const full = typeof value === 'object' && value !== null && 'node' in value;
   const parsed = (full ? declarationSchema : inspectionSchema).safeParse(value);
-  return parsed.success
-    ? { declaration: inspectionOf(parsed.data), ok: true }
-    : { issues: declarationIssues(parsed.error), ok: false };
+  if (!parsed.success) {
+    return { issues: declarationIssues(parsed.error), ok: false };
+  }
+  if (checksHoldPassword(parsed.data.needs_facts, password)) {
+    return { issues: [checkIssue], ok: false };
+  }
+  return { declaration: inspectionOf(parsed.data, password), ok: true };
 }
 
 // An unknown key can itself be a secret. Only show the enclosing, known field.
@@ -149,13 +179,22 @@ export type Declaration = InspectionDeclaration & {
   readonly serverPattern: boolean;
 };
 
-/** Reads a declaration from its JSON value, or returns the schema's issues. */
-export function readDeclaration(value: unknown): DeclarationRead<Declaration> {
+/**
+ * Reads a declaration from its JSON value, with the bootstrap `password` the command read from its
+ * standard input, or returns the issues.
+ */
+export function readDeclaration(value: unknown, password: string): DeclarationRead<Declaration> {
+  if (holdsPassword(value)) {
+    return { issues: [passwordFieldIssue], ok: false };
+  }
   const parsed = declarationSchema.safeParse(value);
   if (!parsed.success) {
     return { issues: declarationIssues(parsed.error), ok: false };
   }
   const json = parsed.data;
+  if (checksHoldPassword(json.needs_facts, password)) {
+    return { issues: [checkIssue], ok: false };
+  }
   const hubOrigin = hubOriginOf(json.hub_url);
   if (hubOrigin === undefined) {
     return { issues: ['hub_url: not an origin'], ok: false };
@@ -181,7 +220,7 @@ export function readDeclaration(value: unknown): DeclarationRead<Declaration> {
   }
   return {
     declaration: {
-      ...inspectionOf(json),
+      ...inspectionOf(json, password),
       account: json.account,
       agentPort: json.agent_port,
       hubOrigin,
@@ -191,4 +230,30 @@ export function readDeclaration(value: unknown): DeclarationRead<Declaration> {
     },
     ok: true,
   };
+}
+
+/** What the bootstrap password on standard input reads as: the password, or why it is refused. */
+export type PasswordRead = { ok: true; password: string } | { ok: false; issue: string };
+
+/**
+ * Reads the bootstrap password from the text of the command's standard input: its one line, with
+ * one line ending removed. A password that is empty, shorter than `bootstrapPasswordMinimum`, longer
+ * than 255 bytes, or followed by another line is refused. The issue never quotes the text.
+ */
+export function bootstrapPasswordFrom(text: string): PasswordRead {
+  const password = text.replace(/\r?\n$/u, '');
+  if (!sudoPasswordSchema.safeParse(password).success) {
+    return {
+      issue:
+        'standard input must hold the bootstrap password as one line of at most 255 bytes, and nothing else',
+      ok: false,
+    };
+  }
+  if (password.length < bootstrapPasswordMinimum) {
+    return {
+      issue: `the bootstrap password must be at least ${String(bootstrapPasswordMinimum)} characters, since it is removed by value from every record the Hub keeps`,
+      ok: false,
+    };
+  }
+  return { ok: true, password };
 }

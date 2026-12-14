@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
 import type { Authenticate } from '@handspike/api/credential-middleware.js';
-import { credentialHash, credentialHashSchema, newCredential } from '@handspike/api/credential.js';
+import { credentialHash, credentialHashSchema } from '@handspike/api/credential.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
@@ -11,44 +11,22 @@ import { EX_DATAERR, FatalError } from '@loomcli/core';
 import { hubStore } from '../store/store.js';
 import { hubCredentials } from './hub-credentials.js';
 
-// The Hub's record of the Nodes it has paired and their credentials (ADR-0042). Pairing makes a
-// Node's three credentials in one transaction; revoking ends them; and a presented Agent or CLI
-// credential is found by its hash. The Hub keeps the hashes of the Agent and CLI credentials, never
-// the credentials, and its own credential for each Agent through `./hub-credentials.ts`. Each
-// pairing and each revocation raises the trust count in its own transaction (ADR-0052), so a
-// database restored from before one is found out.
+// The Hub's record of the Nodes it has paired and their credentials (ADR-0053, which carries these
+// rules of ADR-0042 forward). A pairing records a Node's three credentials in one transaction;
+// revoking ends them; and a presented Agent or CLI credential is found by its hash. The Hub keeps
+// the hashes of the Agent and CLI credentials, never the credentials, and its own credential for
+// each Agent through `./hub-credentials.ts`. Each pairing and each revocation raises the trust
+// count in its own transaction (ADR-0052), so a database restored from before one is found out.
+//
+// A Node is paired only by approving its pairing request (`./pairing-requests.ts`), which records
+// the hashes the Agent sent through `pairingWriter`; adoption approves one too. Tests that need a
+// paired Node make one with `./pairing-fixture.ts`.
 
 /** Who presented an accepted credential: the Node it belongs to, and its kind. */
 export type HubCaller = {
   readonly node: NodeIdentity;
   readonly kind: 'agent' | 'cli';
 };
-
-/**
- * What pairing hands the Node, through the pairing bundle: its Agent and CLI credentials, and the
- * hash of the Hub's credential for its Agent. The Hub credential itself never leaves the Hub.
- */
-export type IssuedCredentials = {
-  readonly agentCredential: string;
-  readonly cliCredential: string;
-  readonly hubCredentialSha256: CredentialHash;
-};
-
-/** A whole set of a Node's three credentials, the Hub's own included, before any is recorded. */
-export type CredentialSet = {
-  readonly agentCredential: string;
-  readonly cliCredential: string;
-  readonly hubCredential: string;
-};
-
-/** Makes a new set of credentials for a Node, recording nothing. */
-export function newCredentialSet(): CredentialSet {
-  return {
-    agentCredential: newCredential('agent'),
-    cliCredential: newCredential('cli'),
-    hubCredential: newCredential('hub'),
-  };
-}
 
 /** A Node the Hub has paired, revoked or not. */
 export type PairedNode = {
@@ -64,26 +42,6 @@ export type PairedNode = {
 export type RevokeOutcome = 'revoked' | 'already-revoked';
 
 export type NodeCredentials = {
-  /**
-   * Pairs `node` at `now`, in one transaction: records it, or pairs again one already paired or
-   * revoked, and replaces all three of its credentials, so the earlier ones stop working at once.
-   * It records `agentOrigin` as the origin of the Node's Agent, replacing any it held; without one,
-   * the Node has no Agent address and the Hub pushes it no run (ADR-0044).
-   */
-  pair: (node: NodeIdentity, now: string, agentOrigin?: string) => IssuedCredentials;
-  /**
-   * Pairs `node` at `now` with a set `newCredentialSet` made, as `pair` does with a set of its
-   * own: so a set can be handed to a Node first and recorded only once the Node holds it. Throws,
-   * changing nothing, when the Node's pairing is no longer the one `planned` saw, so a `node
-   * revoke` or `node pair` made while the set was handed over is never undone.
-   */
-  record: (
-    node: NodeIdentity,
-    set: CredentialSet,
-    now: string,
-    planned: PlannedPairing,
-    agentOrigin?: string,
-  ) => void;
   /**
    * Revokes `node` at `now`: deletes its Agent and CLI credential hashes and its Hub credential,
    * and records when, keeping the Node's state and history. A Node already revoked is
@@ -108,17 +66,6 @@ export type PairingHashes = {
   readonly hubCredentialSha256: CredentialHash;
 };
 
-/**
- * The pairing a caller planned a new set against: the hashes `pairingHashes` gave, and when the
- * Node was last paired and revoked, each `undefined` for a Node never paired. Any pairing or
- * revocation since changes one of them, unless both land in the millisecond of the earlier ones.
- */
-export type PlannedPairing = {
-  readonly hashes: PairingHashes | undefined;
-  readonly pairedAt: string | undefined;
-  readonly revokedAt: string | undefined;
-};
-
 /** Revoking a Node the Hub has never paired. */
 export class UnknownNodeError extends FatalError {
   static override readonly code = 'unknown-node';
@@ -137,20 +84,54 @@ type NodeRow = {
   agent_origin: string | null;
 };
 
-export function nodeCredentials(database: Database): NodeCredentials {
+/** The hashes of the Agent's and the CLI's credentials of one pairing, as the Hub keeps them. */
+export type AgentAndCliHashes = {
+  readonly agentCredentialSha256: CredentialHash;
+  readonly cliCredentialSha256: CredentialHash;
+};
+
+/**
+ * Writes a pairing of `node` at `now` inside the caller's transaction: records the Node, or pairs
+ * again one already paired or revoked, replaces the hashes of its Agent and CLI credentials with
+ * `hashes` and its Hub credential with `hubCredential`, records `agentOrigin` (or none), and raises
+ * the trust count. The Node's earlier credentials stop working at once.
+ */
+export type WritePairing = (
+  node: NodeIdentity,
+  hashes: AgentAndCliHashes,
+  hubCredential: string,
+  now: string,
+  agentOrigin: string | undefined,
+) => void;
+
+export function pairingWriter(database: Database): WritePairing {
   const hub = hubCredentials(database);
   const store = hubStore(database);
-  const findNode = database.query<NodeRow, [string]>('SELECT * FROM node WHERE identity = ?');
   const recordNode = database.query(
     `INSERT INTO node (identity, paired_at, revoked_at, agent_origin) VALUES (?, ?, NULL, ?)
      ON CONFLICT (identity) DO UPDATE
        SET paired_at = excluded.paired_at, revoked_at = NULL, agent_origin = excluded.agent_origin`,
   );
-  const markRevoked = database.query('UPDATE node SET revoked_at = ? WHERE identity = ?');
   const deleteHashes = database.query('DELETE FROM credential WHERE node = ?');
   const insertHash = database.query(
     'INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)',
   );
+  return (node, hashes, hubCredential, now, agentOrigin) => {
+    recordNode.run(node, now, agentOrigin ?? null);
+    deleteHashes.run(node);
+    insertHash.run(hashes.agentCredentialSha256, node, 'agent', now);
+    insertHash.run(hashes.cliCredentialSha256, node, 'cli', now);
+    hub.put(node, hubCredential);
+    store.raiseTrustCount();
+  };
+}
+
+export function nodeCredentials(database: Database): NodeCredentials {
+  const hub = hubCredentials(database);
+  const store = hubStore(database);
+  const findNode = database.query<NodeRow, [string]>('SELECT * FROM node WHERE identity = ?');
+  const markRevoked = database.query('UPDATE node SET revoked_at = ? WHERE identity = ?');
+  const deleteHashes = database.query('DELETE FROM credential WHERE node = ?');
   const findCaller = database.query<{ node: string; kind: string }, [string]>(
     'SELECT node, kind FROM credential WHERE hash = ?',
   );
@@ -171,36 +152,6 @@ export function nodeCredentials(database: Database): NodeCredentials {
   };
   // Both hashes from one snapshot, so a pairing between the two reads is never mixed with the last.
   const pairingHashes = database.transaction(readHashes);
-
-  // Records a set; with `planned`, only while the Node's pairing is still the one it names.
-  const record = database.transaction(
-    (
-      node: NodeIdentity,
-      set: CredentialSet,
-      now: string,
-      planned: PlannedPairing | undefined,
-      agentOrigin: string | null,
-    ): void => {
-      const hashes = readHashes(node);
-      if (
-        planned !== undefined &&
-        ((findNode.get(node)?.revoked_at ?? undefined) !== planned.revokedAt ||
-          findNode.get(node)?.paired_at !== planned.pairedAt ||
-          hashes?.agentCredentialSha256 !== planned.hashes?.agentCredentialSha256 ||
-          hashes?.hubCredentialSha256 !== planned.hashes?.hubCredentialSha256)
-      ) {
-        throw new Error(
-          `The pairing of ${node} changed while this run paired it: it was revoked or paired again since. The Hub keeps that change.`,
-        );
-      }
-      recordNode.run(node, now, agentOrigin);
-      deleteHashes.run(node);
-      insertHash.run(credentialHash(set.agentCredential), node, 'agent', now);
-      insertHash.run(credentialHash(set.cliCredential), node, 'cli', now);
-      hub.put(node, set.hubCredential);
-      store.raiseTrustCount();
-    },
-  );
 
   const revoke = database.transaction((node: NodeIdentity, now: string): RevokeOutcome => {
     const row = findNode.get(node);
@@ -236,21 +187,7 @@ export function nodeCredentials(database: Database): NodeCredentials {
             revokedAt: row.revoked_at ?? undefined,
           };
     },
-    pair: (node, now, agentOrigin) => {
-      assertInstant('now', now);
-      const set = newCredentialSet();
-      record.immediate(node, set, now, undefined, agentOrigin ?? null);
-      return {
-        agentCredential: set.agentCredential,
-        cliCredential: set.cliCredential,
-        hubCredentialSha256: credentialHash(set.hubCredential),
-      };
-    },
     pairingHashes: (node) => pairingHashes.deferred(node),
-    record: (node, set, now, planned, agentOrigin) => {
-      assertInstant('now', now);
-      record.immediate(node, set, now, planned, agentOrigin ?? null);
-    },
     revoke: (node, now) => {
       assertInstant('now', now);
       return revoke.immediate(node, now);

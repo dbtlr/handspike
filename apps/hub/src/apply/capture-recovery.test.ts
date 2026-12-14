@@ -7,8 +7,8 @@ import { sha256 } from '@handspike/engine/capture/files.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 
-import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { nodeStateStore, stateShiftLog } from '../database/stores.js';
 import { at, nodeACheckout, nodeReporter } from './fixture.js';
 import { planNode } from './plan.js';
@@ -24,7 +24,7 @@ test('a failed files capture blocks the plan until a report supplies fresh file 
   const database = openDatabase(join(makeScratchDirectory('hub-capture-recovery'), 'hub.db'));
   onTestFinished(() => database.close());
   const node = nodeIdentitySchema.parse('node-a');
-  nodeCredentials(database).pair(node, at(0));
+  pairForTest(database, node, at(0));
   const reporter = nodeReporter(database, node);
   const checkout = nodeACheckout({ '.profile': 'export A=1\n' });
   const plan = () => planNode({ checkout, database, now: () => at(5) }, node, 'operator');

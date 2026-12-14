@@ -207,6 +207,7 @@ test('a restart removes leftover temporary files beside durable state', () => {
     'capture-scope.json.tmp-4d2c',
     'check-in-interval.json.tmp-77aa',
     'inventory-sequence.json.tmp-12ab',
+    'pairing-request.json.tmp-5e6f',
     'other.tmp-1',
   ]) {
     writeFileSync(join(paths.folder, name), '{}');
@@ -219,5 +220,6 @@ test('a restart removes leftover temporary files beside durable state', () => {
   expect(existsSync(join(paths.folder, 'capture-scope.json.tmp-4d2c'))).toBe(false);
   expect(existsSync(join(paths.folder, 'check-in-interval.json.tmp-77aa'))).toBe(false);
   expect(existsSync(join(paths.folder, 'inventory-sequence.json.tmp-12ab'))).toBe(false);
+  expect(existsSync(join(paths.folder, 'pairing-request.json.tmp-5e6f'))).toBe(false);
   expect(paths.checkInInterval).toBe(join(paths.folder, 'check-in-interval.json'));
 });

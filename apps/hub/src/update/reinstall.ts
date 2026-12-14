@@ -79,7 +79,7 @@ export function sshReinstall(context: ReinstallContext): Reinstall {
     }
     const paired = nodeCredentials(context.database).node(node);
     if (paired?.revokedAt !== undefined) {
-      // ADR-0042: the Hub starts no step that brings a revoked Node to its version.
+      // ADR-0053: the Hub starts no step that brings a revoked Node to its version.
       return failed(`${node} was revoked: the Hub reinstalls it only once it is paired again.`);
     }
     const agentOrigin = paired?.agentOrigin;

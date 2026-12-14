@@ -9,7 +9,6 @@ import {
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { reportSchema } from '@handspike/api/report.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
-import { nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { updateStore } from '@handspike/hub/src/database/updates.js';
@@ -20,6 +19,7 @@ import type { Server } from 'bun';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { agentApp } from '../http/app.js';
+import { pairOnHub } from '../runs/round-trip-fixture.js';
 import { agentStatePaths } from '../state/folder.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { readUpdateRecord, settleAtStart } from '../state/update-record.js';
@@ -79,13 +79,8 @@ async function roundTrip() {
   let handle: (request: Request) => Response | Promise<Response> = notStarted;
   server = Bun.serve({ fetch: async (request) => handle(request), hostname: '127.0.0.1', port: 0 });
   const origin = `http://127.0.0.1:${String(server.port)}`;
-  const issued = nodeCredentials(database).pair(node, now(), origin);
-  const pairing = {
-    agentCredential: issued.agentCredential,
-    hubCredentialSha256: issued.hubCredentialSha256,
-    hubOrigin: 'http://127.0.0.1:7420',
-    node,
-  };
+  const issued = pairOnHub(database, node, now(), origin);
+  const pairing = { hubCredentialSha256: issued.hubCredentialSha256, node };
   const record = reportRecorder(database, now);
   const seen = { restarts: 0, starts: 0 };
 

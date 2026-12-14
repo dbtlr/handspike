@@ -27,13 +27,14 @@ test('each migration number equals its position', () => {
 
 test('a fresh database migrates to the latest version', () => {
   expect(migrate(database, migrations)).toEqual([
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
   ]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
     .all();
   expect(tables).toEqual([
+    { name: 'agent_connection' },
     { name: 'answered_place' },
     { name: 'credential' },
     { name: 'gap' },
@@ -51,8 +52,11 @@ test('a fresh database migrates to the latest version', () => {
     { name: 'node_target' },
     { name: 'node_update' },
     { name: 'owed_rebuild' },
+    { name: 'pairing_request' },
     { name: 'run' },
     { name: 'run_operation' },
+    { name: 'spent_code' },
+    { name: 'sqlite_sequence' },
     { name: 'ssh_route' },
     { name: 'state_shift' },
     { name: 'store_entry' },
@@ -82,7 +86,7 @@ function databaseWithRowsAtMigration2(): void {
 
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
-  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
   ).toEqual([
@@ -127,7 +131,7 @@ test('migration 4 keeps every paired Node, with no Agent address', () => {
   database.run(`INSERT INTO node (identity, paired_at, revoked_at) VALUES ('node-a', ?, NULL)`, [
     t(0),
   ]);
-  expect(migrate(database, migrations)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  expect(migrate(database, migrations)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
   expect(database.query('SELECT identity, agent_origin FROM node').all()).toEqual([
     { agent_origin: null, identity: 'node-a' },
   ]);
@@ -155,7 +159,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
     `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
-  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
   ]);
@@ -211,4 +215,76 @@ test('after migration 10, a drifted thing refuses a reason the Hub does not plan
     );
   expect(() => insert("'other'")).toThrow('CHECK');
   expect(() => insert("'formula-version-lost'")).not.toThrow();
+});
+
+const hash = (digit: string): string => digit.repeat(64);
+
+// A database at migration 15 holding a pairing a bundle made for node-a: the hashes of its Agent
+// and CLI credentials, its Hub credential as a store entry, another store entry, a report, and a
+// trust count.
+function databaseWithABundlePairingAtMigration15(): void {
+  migrate(database, migrations.slice(0, 15));
+  database.run(
+    `INSERT INTO node (identity, paired_at, revoked_at, agent_origin) VALUES ('node-a', ?, NULL, NULL)`,
+    [t(0)],
+  );
+  database.run(
+    `INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, 'node-a', 'agent', ?)`,
+    [hash('a'), t(0)],
+  );
+  database.run(
+    `INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, 'node-a', 'cli', ?)`,
+    [hash('b'), t(0)],
+  );
+  const entry = database.query(
+    'INSERT INTO store_entry (name, key_id, nonce, sealed) VALUES (?, ?, ?, ?)',
+  );
+  entry.run('hub-credential/node-a', 'k', new Uint8Array(12), new Uint8Array(16));
+  entry.run('tls-anchor', 'k', new Uint8Array(12), new Uint8Array(16));
+  database.run(
+    `INSERT INTO store_state (id, key_id, lineage, trust_count) VALUES (1, 'k', 'l', 7)`,
+  );
+  database.run(
+    `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
+     VALUES ('node-a', ?, 'i', '0.1.0', 900, '[]', '[]')`,
+    [t(1)],
+  );
+}
+
+test('migration 16 ends every pairing a bundle made, keeping each Node, its history, and the trust count', () => {
+  databaseWithABundlePairingAtMigration15();
+  expect(migrate(database, migrations)).toEqual([16]);
+  expect(database.query('SELECT * FROM credential').all()).toEqual([]);
+  expect(database.query('SELECT name FROM store_entry ORDER BY name').all()).toEqual([
+    { name: 'tls-anchor' },
+  ]);
+  expect(database.query('SELECT identity FROM node').all()).toEqual([{ identity: 'node-a' }]);
+  expect(database.query('SELECT node FROM node_report').all()).toEqual([{ node: 'node-a' }]);
+  expect(database.query('SELECT trust_count FROM store_state').all()).toEqual([{ trust_count: 7 }]);
+});
+
+test('after migration 16, an approved pairing request holds its hash and proof, and a pending one neither', () => {
+  migrate(database, migrations);
+  const insert = (state: string, ended: string | null, approved: string | null) =>
+    database.run(
+      `INSERT INTO pairing_request (signature, node, agent_credential_sha256, cli_credential_sha256,
+         arrived_at, expires_at, state, ended_at, hub_credential_sha256, proof)
+       VALUES (?, 'node-a', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'c'.repeat(63) + state.length.toString(16),
+        'a'.repeat(64),
+        'b'.repeat(64),
+        t(0),
+        t(1),
+        state,
+        ended,
+        approved,
+        approved,
+      ],
+    );
+  expect(() => insert('pending', null, 'd'.repeat(64))).toThrow('CHECK');
+  expect(() => insert('approved', t(1), null)).toThrow('CHECK');
+  expect(() => insert('refused', null, null)).toThrow('CHECK');
+  expect(() => insert('approved', t(1), 'd'.repeat(64))).not.toThrow();
+  expect(() => insert('pending', null, null)).not.toThrow();
 });

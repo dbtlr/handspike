@@ -101,7 +101,7 @@ export const resetHubStore: ActionHandler<typeof resetCommand> = async ({ host, 
     database.close();
   }
   await out.info(
-    'Deleted every entry of the store and made a new store key. Pair every Node again with node pair or node adopt, and export a recovery key with handspike-hub store export-key.',
+    "Deleted every entry of the store and made a new store key. Pair every Node again, by running the Agent's pair on it and approving it with node approve, or with node adopt, and export a recovery key with handspike-hub store export-key.",
   );
 };
 

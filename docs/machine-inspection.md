@@ -1,18 +1,22 @@
 # Inspect a machine and read its inventory
 
-Use the [throwaway rig](../packages/test-rig/README.md) for now. The temporary
-SSH declaration contains a plaintext bootstrap password. Keep it private and
-outside version control.
+Use the [throwaway rig](../packages/test-rig/README.md) for now. The bootstrap
+password reaches the Hub on standard input and is in no file. The command
+refuses a declaration that holds `bootstrap.password`.
 
 ## Before adoption
 
 Run the following on the Hub with an adoption declaration or a smaller JSON file
-containing only `address`, `host_keys`, `bootstrap` (an account and password),
-and optionally `port` and `needs_facts`.
+containing only `address`, `host_keys`, `bootstrap` (its `account`), and
+optionally `port` and `needs_facts`. Pipe the bootstrap password to the command
+as one line, from a source that keeps it out of the shell's history, such as a
+password manager's command line. The command refuses a terminal as its input.
 
 ```sh
-handspike-hub node inspect --declaration machine.json
+read-password | handspike-hub node inspect --declaration machine.json
 ```
+
+`read-password` stands for the command that prints the password.
 
 This returns JSON on stdout. The Hub checks and pins the declared host keys
 beside its database. Use `--database` to select the same location as
@@ -20,7 +24,9 @@ beside its database. Use `--database` to select the same location as
 install anything, pair the machine, or save the result as a Node's inventory.
 
 You can go straight to `node adopt`. It inspects automatically as the SSH login
-account before the first remote change. Its JSON answer includes `inspection`,
+account before the first remote change, and reads the bootstrap password from
+standard input the same way. When it pairs the Agent, it approves the Agent's
+pairing request itself ([Pair a Node with the Hub](pairing.md)). Its JSON answer includes `inspection`,
 either the inventory or an object with an `error` message. A diagnostic failure
 alone lets adoption continue. A refused SSH login or a machine that cannot run
 the Agent still stops adoption.

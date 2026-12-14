@@ -6,8 +6,8 @@ import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { at, nodeReporter } from './fixture.js';
 import { holdStalePending, pushLockFolder, takePushLock } from './push-lock.js';
@@ -28,7 +28,7 @@ afterEach(() => {
 
 // A pending run for `node`, which the Hub heard a log from first.
 function pending(node: typeof nodeA) {
-  nodeCredentials(database).pair(node, at(0));
+  pairForTest(database, node, at(0));
   const reporter = nodeReporter(database, node);
   reporter.report();
   const run = newRunIdentity();

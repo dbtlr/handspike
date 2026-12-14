@@ -12,10 +12,10 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
-import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 
 const node = nodeIdentitySchema.parse('node-a');
 const now = '2026-12-13T13:00:00.000Z';
@@ -53,7 +53,7 @@ async function run(...flags: string[]) {
 }
 
 test('node inventory names an empty record, reads a dated offline inventory and refuses to refresh without an address', async () => {
-  const agent = credentialHash(nodeCredentials(database).pair(node, now).agentCredential);
+  const agent = credentialHash(pairForTest(database, node, now).agentCredential);
   expect(await run()).toMatchObject({ code: 69, stderr: expect.stringContaining('no inventory') });
   inventoryRecorder(database, () => now)(agent, { inventory, sequence: 1 });
   expect(await run('--refresh')).toMatchObject({
@@ -88,9 +88,7 @@ test('refresh returns only a publication recorded for this pairing after the req
     hostname: '127.0.0.1',
     port: 0,
   });
-  const agent = credentialHash(
-    nodeCredentials(database).pair(node, now, server.url.origin).agentCredential,
-  );
+  const agent = credentialHash(pairForTest(database, node, now, server.url.origin).agentCredential);
   const record = inventoryRecorder(database, () => now);
   record(agent, { inventory, sequence: 1 });
   try {
@@ -115,7 +113,7 @@ test('refresh returns only a publication recorded for this pairing after the req
 });
 
 test('an offline read reports when the first inspection failed and clears that notice on success', async () => {
-  const agent = credentialHash(nodeCredentials(database).pair(node, now).agentCredential);
+  const agent = credentialHash(pairForTest(database, node, now).agentCredential);
   const publish = inventoryRecorder(database, () => now);
   publish(agent, { inventory: null, sequence: 1 });
   const failed = await run();

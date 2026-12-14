@@ -3,30 +3,25 @@ import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { credentialHash } from '@handspike/api/credential.js';
 import { newRunIdentity } from '@handspike/api/identity.js';
-import type { RunIdentity } from '@handspike/api/identity.js';
-import { writePairingBundle } from '@handspike/api/pairing.js';
+import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { readPairingCode } from '@handspike/api/pairing.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
-import { readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
-import type { AgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
+import { askToPair, readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
+import type { AgentStore, PairingInputs } from '@handspike/engine/formulas/adoption/pairing.js';
 import { desktopSession } from '@handspike/engine/formulas/adoption/service.js';
 import { mustRun } from '@handspike/engine/formulas/adoption/shared.js';
 import { agentStateUnderHome } from '@handspike/service/state-folder.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
-import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
-import type {
-  CredentialSet,
-  NodeCredentials,
-  PairingHashes,
-  PlannedPairing,
-} from '../database/credentials.js';
+import { nodeCredentials } from '../database/credentials.js';
+import type { NodeCredentials, PairingHashes } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
+import { pairingRequests } from '../database/pairing-requests.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
 import type { InspectionResult, SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
@@ -38,6 +33,7 @@ import {
   sameKeys,
 } from '../ssh/known-hosts.js';
 import { canonicalIdentity } from '../ssh/options.js';
+import { anchorSha256, storedTrustAnchor } from '../store/trust-anchor.js';
 import type { Builds } from '../update/builds.js';
 import { carryOutHubRun } from './carry-out.js';
 import type { HubRunStep } from './carry-out.js';
@@ -51,7 +47,9 @@ import type { HubKey } from './hub-key.js';
 // it with a new login by that key, and places and pairs the Agent through that login, with no root
 // and no other account (ADR-0047). Under the server pattern it sets up its own account and sudo
 // rule first, and root does the root work. Each operation is a formula through the executor of the
-// account it names; the run is recorded before any connection opens.
+// account it names; the run is recorded before any connection opens. The Agent pairs through the
+// exchange of ADR-0053 and no other: over the pinned SSH connection the Hub runs its `pair`, reads
+// the pairing code, and approves that pairing request itself.
 
 /** Where the Agent's binary goes in the account it manages, where its update call replaces it. */
 export const agentBinaryPath = '~/.local/bin/handspike-agent';
@@ -102,8 +100,9 @@ type Logins = {
 
 /**
  * Carries out the adoption run for the declared machine and resolves with its record. Refuses,
- * with `AdoptionRefusedError` and before anything is recorded, a Node the Hub reaches by another
- * SSH route or logs in to as another account, and a machine whose route is another Node's. The caller holds the Node's and the
+ * with `AdoptionRefusedError` and before anything is recorded, a Hub that has never served and so
+ * holds no trust anchor, a Node the Hub reaches by another SSH route or logs in to as another
+ * account, and a machine whose route is another Node's. The caller holds the Node's and the
  * machine's locks and has ended any stopped run of the Node.
  */
 export async function adopt(
@@ -111,6 +110,12 @@ export async function adopt(
   declaration: Declaration,
   run: RunIdentity = newRunIdentity(),
 ): Promise<AdoptionRecord> {
+  if (storedTrustAnchor(context.database) === undefined) {
+    // An Agent pairs only with a Hub that serves TLS under its anchor (ADR-0053).
+    throw new AdoptionRefusedError(
+      `The Hub has never served, so it holds no trust anchor and no Agent can pair with it. Start handspike-hub serve so that it serves at ${declaration.hubOrigin}, then adopt again.`,
+    );
+  }
   const address = machineAddress(declaration);
   const routes = sshRoutes(context.database);
   const route = { account: hubLoginAccount(declaration), address, port: declaration.port };
@@ -153,7 +158,7 @@ export async function adopt(
     }
   });
   const activation = { startsAtNextLogin: false };
-  const steps = adoptionSteps(context, declaration, address, logins, secrets, activation);
+  const steps = adoptionSteps(context, declaration, address, logins, activation);
   try {
     const record = await carryOutHubRun(
       {
@@ -368,7 +373,6 @@ function adoptionSteps(
   declaration: Declaration,
   address: string,
   logins: Logins,
-  secrets: string[],
   activation: { startsAtNextLogin: boolean },
 ): HubRunStep[] {
   const managed = { account: declaration.account };
@@ -473,16 +477,12 @@ function adoptionSteps(
   const plan = async (): Promise<PairingPlan> => {
     planned ??= (async () => {
       const executor = await logins.executor('hub', managed);
-      const made = pairingPlan(
+      return pairingPlan(
         nodeCredentials(context.database),
         declaration,
         agentOrigin,
         await readAgentStore(executor, agentPaths(executor).state),
       );
-      if (made.kind === 'repair') {
-        secrets.push(made.set.agentCredential, made.set.cliCredential, made.set.hubCredential);
-      }
-      return made;
     })();
     return planned;
   };
@@ -493,27 +493,15 @@ function adoptionSteps(
       executor: serviceExecutor,
       inputs: async () => ({
         account: declaration.account,
-        stopped: (await plan()).kind === 'repair',
+        stopped: (await plan()).kind === 'pair',
         system: declaration.system,
         ...(declaration.system === 'macos' ? { unit } : {}),
       }),
       meta: stopped,
     },
     {
-      // A new set is recorded only once the Agent holds it, which the formula's verify saw, so a
-      // pairing that fails leaves the Hub's credentials as they were.
-      completed: async () => {
-        const held = await plan();
-        if (held.kind === 'repair') {
-          nodeCredentials(context.database).record(
-            declaration.node,
-            held.set,
-            context.now(),
-            held.planned,
-            agentOrigin,
-          );
-        }
-      },
+      // Pairing again sends the Agent's pairing request and approves it before the formula runs,
+      // which then finishes it on the machine, so its inputs are the hashes the approval recorded.
       executor: async () => logins.executor('hub', managed),
       inputs: async (executor) => {
         const held = await plan();
@@ -522,24 +510,20 @@ function adoptionSteps(
           // that reads differently by the probe never passes on a pairing the plan did not check.
           throw new Error(`agent.pairing does not know this shape: ${held.reason}`);
         }
-        const pairingInputs = {
+        const asked = {
           ...agentPaths(executor),
-          agentCredentialSha256: held.hashes.agentCredentialSha256,
-          hubCredentialSha256: held.hashes.hubCredentialSha256,
           hubOrigin: declaration.hubOrigin,
           node: declaration.node,
         };
-        if (held.kind !== 'repair') {
-          return pairingInputs;
-        }
-        const bundle = writePairingBundle({
-          agentCredential: held.set.agentCredential,
-          cliCredential: held.set.cliCredential,
-          hubCredentialSha256: held.hashes.hubCredentialSha256,
-          hubOrigin: declaration.hubOrigin,
-          node: declaration.node,
-        });
-        return { ...pairingInputs, bundle: JSON.stringify(bundle) };
+        const hashes =
+          held.kind === 'current'
+            ? held.hashes
+            : await pairThroughExchange(context, executor, asked, agentOrigin);
+        return {
+          ...asked,
+          agentCredentialSha256: hashes.agentCredentialSha256,
+          hubCredentialSha256: hashes.hubCredentialSha256,
+        } satisfies PairingInputs;
       },
       meta: pairing,
     },
@@ -726,19 +710,13 @@ export function agentPaths(executor: Executor): { agent: string; state: string }
 /**
  * What pairing does in one run: nothing new when the Agent holds the pairing the Hub holds
  * (`current`), or when its store is a shape handspike cannot read (`unknown`, so `agent.pairing`
- * fails on it and nothing is issued); otherwise pair it again with a new set (`repair`), recorded
- * only while the Hub still holds the pairing it `planned` against. `hashes` are what
- * `agent.pairing` checks the store against.
+ * fails on it and no pairing request is made); otherwise pair it through the exchange (`pair`).
+ * `hashes` are what `agent.pairing` checks the store against.
  */
 type PairingPlan =
   | { readonly kind: 'current'; readonly hashes: PairingHashes }
   | { readonly kind: 'unknown'; readonly reason: string }
-  | {
-      readonly kind: 'repair';
-      readonly hashes: PairingHashes;
-      readonly set: CredentialSet;
-      readonly planned: PlannedPairing;
-    };
+  | { readonly kind: 'pair' };
 
 /** Decides the run's pairing from the Agent's store and what the Hub holds for the Node. */
 function pairingPlan(
@@ -763,14 +741,80 @@ function pairingPlan(
   ) {
     return { hashes: held, kind: 'current' };
   }
-  const set = newCredentialSet();
-  return {
-    hashes: {
-      agentCredentialSha256: credentialHash(set.agentCredential),
-      hubCredentialSha256: credentialHash(set.hubCredential),
-    },
-    kind: 'repair',
-    planned: { hashes: held, pairedAt: paired?.pairedAt, revokedAt: paired?.revokedAt },
-    set,
-  };
+  return { kind: 'pair' };
+}
+
+/**
+ * Pairs the Agent through ADR-0053's exchange over the pinned SSH connection, and resolves with
+ * the hashes the Hub then holds for the Node. It runs the Agent's `pair --no-wait` as the managed
+ * account. A pending pairing request is approved here, with replacement, the Agent's listener as its
+ * address, and the Hub's own anchor; its pairing code is held only in this call, until the
+ * approval, and no message names it. An Agent that answers paired finished a pairing request the Hub
+ * approved before, in an adoption that stopped part way, so nothing is approved; when that approval
+ * recorded another Agent origin than `agentOrigin`, the Agent is asked once more, which makes a new
+ * pairing request that is approved with `agentOrigin`. Throws naming why when `pair` fails, the
+ * approval ends as anything but approved, or the Hub still holds another Agent origin.
+ */
+async function pairThroughExchange(
+  context: AdoptionContext,
+  executor: Executor,
+  asked: Pick<PairingInputs, 'agent' | 'state' | 'hubOrigin'> & { readonly node: NodeIdentity },
+  agentOrigin: string,
+): Promise<PairingHashes> {
+  const held = () => nodeCredentials(context.database).node(asked.node)?.agentOrigin;
+  let hashes = await askAndApprove(context, executor, asked, agentOrigin);
+  if (held() !== agentOrigin) {
+    hashes = await askAndApprove(context, executor, asked, agentOrigin);
+  }
+  const recorded = held();
+  if (recorded !== agentOrigin) {
+    throw new Error(
+      `The Hub holds ${recorded ?? 'no Agent origin'} for the Agent of ${asked.node}, not ${agentOrigin}, after pairing it twice.`,
+    );
+  }
+  return hashes;
+}
+
+/** One ask of the Agent's `pair --no-wait`, with the approval of a pending pairing request. */
+async function askAndApprove(
+  context: AdoptionContext,
+  executor: Executor,
+  asked: Pick<PairingInputs, 'agent' | 'state' | 'hubOrigin'> & { readonly node: NodeIdentity },
+  agentOrigin: string,
+): Promise<PairingHashes> {
+  const answer = await askToPair(executor, asked);
+  if (answer.kind === 'failed') {
+    throw new Error(answer.detail);
+  }
+  if (answer.kind === 'pending') {
+    const code = readPairingCode(answer.code);
+    const anchor = storedTrustAnchor(context.database);
+    if (code === undefined || anchor === undefined) {
+      throw new Error(
+        code === undefined
+          ? `The Agent's pair answered with a pairing code that is not one, so the Hub approved nothing.`
+          : 'The Hub holds no trust anchor, so it approved nothing.',
+      );
+    }
+    const approved = pairingRequests(context.database).approve({
+      agentOrigin,
+      anchorSha256: anchorSha256(anchor.certificate),
+      code,
+      node: asked.node,
+      now: context.now(),
+      replace: true,
+    });
+    if (approved.outcome !== 'approved') {
+      throw new Error(
+        `The Hub did not approve the pairing request of ${asked.node}: the approval ended as ${approved.outcome}.`,
+      );
+    }
+  }
+  const hashes = nodeCredentials(context.database).pairingHashes(asked.node);
+  if (hashes === undefined) {
+    throw new Error(
+      `The Agent's pair answered ${answer.kind}, but the Hub holds no pairing for ${asked.node}: it was revoked or never approved. Adopt the machine again.`,
+    );
+  }
+  return hashes;
 }

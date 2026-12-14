@@ -6,8 +6,8 @@ import { planDigestSchema } from '@handspike/api/requests.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
-import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { planDigest } from './digest.js';
 import { at, nodeACheckout, nodeReporter } from './fixture.js';
 import { planNode } from './plan.js';
@@ -18,7 +18,7 @@ let database: Database;
 
 beforeEach(() => {
   database = openDatabase(join(makeScratchDirectory('hub-digest'), 'hub.db'));
-  nodeCredentials(database).pair(nodeA, at(0));
+  pairForTest(database, nodeA, at(0));
 });
 
 afterEach(() => {

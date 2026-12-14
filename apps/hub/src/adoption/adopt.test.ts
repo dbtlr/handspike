@@ -1,24 +1,37 @@
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { credentialHash } from '@handspike/api/credential.js';
+import { credentialHash, newCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import {
+  approvalProof,
+  newPairingCode,
+  pairingSignature,
+  sameSignature,
+} from '@handspike/api/pairing.js';
+import type { PairingCode } from '@handspike/api/pairing.js';
 import type { RunResult } from '@handspike/engine/executor/executor.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
+import { hubCredentials } from '../database/hub-credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
+import { pairingRequests } from '../database/pairing-requests.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshAccount, SshConnect } from '../ssh/connection.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
 import { storeKeyPath } from '../store/key-file.js';
+import { hubStore, trustAnchorEntry } from '../store/store.js';
+import { anchorSha256, hubTrustAnchor } from '../store/trust-anchor.js';
 import { trustFilePath } from '../store/trust-file.js';
 import { hubBuilds } from '../update/builds.js';
 import { adopt, AdoptionRefusedError } from './adopt.js';
@@ -29,22 +42,49 @@ import { adoptionFormulas } from './formulas.js';
 // Adoption through a fake SSH connection whose executors act on a scratch folder, with the access
 // and install formulas made to hold at once, so what is tested is how the Hub pairs the Agent, and
 // how it records the machine's route: the real `agent.stopped` and `agent.pairing` run against a
-// scripted Agent, and `agent.service` only starts it.
+// scripted Agent, whose `pair` sends its pairing request to the Hub's own store and finishes it as
+// the Agent's does (ADR-0053), and `agent.service` only starts it.
 
 const nodeA = nodeIdentitySchema.parse('node-a');
 const nodeB = nodeIdentitySchema.parse('node-b');
 const agentOrigin = 'http://192.0.2.10:7421';
+const hubOrigin = 'https://hub.example.com:7420';
 
 const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
 
+/** A program's JSON result, as the Agent's `pair` writes it. */
+const answer = (value: unknown): RunResult => ok(JSON.stringify(value));
+
+/** The pairing request file the scripted Agent keeps between runs of its `pair`, as the Agent does. */
+type AgentRequest = {
+  code: PairingCode;
+  agentCredential: string;
+  cliCredential: string;
+  signature: string;
+};
+
 /**
- * What the machine's Agent does: whether it runs, whether `pair` fails, and what happened; whether
- * the account has a desktop session; and how the Hub logged in and which accounts it acted as.
+ * What the machine's Agent does: whether it runs, whether `pair` fails, its pairing request and
+ * every secret it made, and what happened; whether the account has a desktop session; and how the
+ * Hub logged in and which accounts it acted as.
  */
 type World = {
   inspections: { login: string; checks: readonly string[]; priorExecutors: number }[];
   running: boolean;
-  pairFails: boolean;
+  /** `pair` fails at once on its next calls while this is above 0, which counts down. */
+  pairFails: number;
+  /** `pair` signs its next pairing request under another anchor than the Hub's. */
+  otherAnchor: boolean;
+  /**
+   * The next `pair` that finishes an approved pairing request stops after it writes the credential
+   * store, before the CLI's credential file and the removal of the pairing request file.
+   */
+  stopsAfterStore: boolean;
+  request: AgentRequest | undefined;
+  /** Every pairing code and credential the Agent made. */
+  secrets: string[];
+  /** The calls of `pair` that sent a pairing request. */
+  sent: number;
   events: string[];
   opened: number;
   closed: number;
@@ -71,7 +111,7 @@ const declaration = (node = nodeA): Declaration => ({
   agentPort: 7421,
   bootstrap: { account: 'admin', password: 'bootstrap-password' },
   hostKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineKey'],
-  hubOrigin: 'http://hub.example.com:7420',
+  hubOrigin,
   node,
   port: 22,
   serverPattern: true,
@@ -94,9 +134,10 @@ function actingAccount(as: SshAccount, login: string): string {
   return as === 'login' ? login : 'root';
 }
 
-function harness(options: { connect?: SshConnect } = {}) {
+async function harness(options: { connect?: SshConnect } = {}) {
   const scratch = makeScratchDirectory('adopt-');
   const database = openDatabase(join(scratch, 'hub.db'));
+  const anchor = await hubTrustAnchor(database, runOpenssl);
   const home = join(scratch, 'home');
   const state = join(home, '.local/state/handspike-agent/state');
   const world: World = {
@@ -106,31 +147,135 @@ function harness(options: { connect?: SshConnect } = {}) {
     inspections: [],
     logins: [],
     opened: 0,
-    pairFails: false,
+    otherAnchor: false,
+    pairFails: 0,
+    request: undefined,
     running: true,
+    secrets: [],
+    sent: 0,
     session: true,
+    stopsAfterStore: false,
     target: 'linux-x64',
+  };
+  let clock = 0;
+  const now = () => new Date(Date.UTC(2026, 11, 2, 12) + clock++ * 1000).toISOString();
+  const requests = pairingRequests(database);
+  const requestFile = join(state, 'pairing-request.json');
+  const cliCredentialFile = join(home, '.local/state/handspike/credential.json');
+
+  // The Agent's `pair --no-wait`: takes up its pairing request on the Hub, finishing an approved
+  // one, or sends a new one and answers pending with its code.
+  const pair = (args: readonly string[]): RunResult => {
+    const option = (name: string) => args[args.indexOf(name) + 1] ?? '';
+    const node = nodeIdentitySchema.parse(option('--node'));
+    const kept = world.request;
+    if (kept !== undefined) {
+      const read = requests.read(kept.signature, now());
+      if (read?.state === 'approved') {
+        if (
+          !sameSignature(
+            read.proof,
+            approvalProof(kept.code, {
+              hubCredentialSha256: read.hub_credential_sha256,
+              signature: kept.signature,
+            }),
+          )
+        ) {
+          return {
+            code: 76,
+            stderr: 'The proof is not the one the pairing code makes.',
+            stdout: '',
+          };
+        }
+        mkdirSync(option('--state'), { recursive: true });
+        writeFileSync(
+          join(option('--state'), 'credentials.json'),
+          JSON.stringify({
+            agent_credential: kept.agentCredential,
+            hub_anchor: anchor.certificate,
+            hub_credential_sha256: read.hub_credential_sha256,
+            hub_origin: option('--hub'),
+            node,
+          }),
+        );
+        if (world.stopsAfterStore) {
+          world.stopsAfterStore = false;
+          return { code: 77, stderr: 'The CLI credential file could not be written.', stdout: '' };
+        }
+        mkdirSync(join(cliCredentialFile, '..'), { recursive: true });
+        writeFileSync(cliCredentialFile, JSON.stringify({ credential: kept.cliCredential }));
+        rmSync(requestFile, { force: true });
+        world.request = undefined;
+        world.events.push('pair');
+        return answer({ hub_origin: option('--hub'), node, state: 'paired' });
+      }
+      if (read?.state === 'pending') {
+        return answer({
+          code: kept.code,
+          expires_at: read.expires_at,
+          hub_origin: option('--hub'),
+          node,
+          state: 'pending',
+        });
+      }
+      world.request = undefined;
+      rmSync(requestFile, { force: true });
+      if (read === undefined) {
+        return { code: 75, stderr: 'The Hub holds no such pairing request.', stdout: '' };
+      }
+    }
+    const code = newPairingCode();
+    const agentCredential = newCredential('agent');
+    const cliCredential = newCredential('cli');
+    world.secrets.push(code, agentCredential, cliCredential);
+    const hashes = {
+      agentCredentialSha256: credentialHash(agentCredential),
+      cliCredentialSha256: credentialHash(cliCredential),
+    };
+    const signature = pairingSignature(code, {
+      ...hashes,
+      anchorSha256: world.otherAnchor ? 'f'.repeat(64) : anchorSha256(anchor.certificate),
+      node,
+    });
+    world.request = { agentCredential, cliCredential, code, signature };
+    mkdirSync(state, { recursive: true });
+    writeFileSync(requestFile, '{}');
+    const posted = requests.post(
+      {
+        agent_credential_sha256: hashes.agentCredentialSha256,
+        cli_credential_sha256: hashes.cliCredentialSha256,
+        node,
+        signature,
+      },
+      now(),
+    );
+    if (posted.kind !== 'held' || posted.answer.state !== 'pending') {
+      return { code: 75, stderr: 'The Hub would not hold the pairing request.', stdout: '' };
+    }
+    world.sent += 1;
+    world.events.push('request');
+    return answer({
+      code,
+      expires_at: posted.answer.expires_at,
+      hub_origin: option('--hub'),
+      node,
+      state: 'pending',
+    });
   };
   mkdirSync(join(scratch, 'builds', '0.0.0'), { recursive: true });
   writeFileSync(join(scratch, 'builds', '0.0.0', 'handspike-agent-linux-x64'), 'agent build');
   writeFileSync(join(scratch, 'builds', '0.0.0', 'handspike-agent-darwin-arm64'), 'agent build');
 
   const managed = scriptedExecutor(home, {
-    [join(home, '.local/bin/handspike-agent')]: (args, run) => {
+    [join(home, '.local/bin/handspike-agent')]: (args) => {
       if (world.running) {
         return { code: 75, stderr: 'The Agent is running; stop it, then pair it.', stdout: '' };
       }
-      if (world.pairFails) {
-        return { code: 1, stderr: 'could not write the store', stdout: '' };
+      if (world.pairFails > 0) {
+        world.pairFails -= 1;
+        return { code: 69, stderr: 'The Hub could not be reached or verified.', stdout: '' };
       }
-      const { cli_credential: _cli, ...stored } = JSON.parse(run?.input ?? '{}') as Record<
-        string,
-        string
-      >;
-      mkdirSync(args[2] ?? '', { recursive: true });
-      writeFileSync(join(args[2] ?? '', 'credentials.json'), JSON.stringify(stored));
-      world.events.push('pair');
-      return ok();
+      return pair(args);
     },
     id: () => ok('1001\n'),
     launchctl: (args) => {
@@ -209,7 +354,6 @@ function harness(options: { connect?: SshConnect } = {}) {
     });
   }
 
-  let clock = 0;
   const context: AdoptionContext = {
     builds: hubBuilds(join(scratch, 'builds'), '0.0.0'),
     connect: options.connect ?? connect,
@@ -221,7 +365,7 @@ function harness(options: { connect?: SshConnect } = {}) {
       publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample handspike-hub',
     },
     knownHostsFile: join(scratch, 'known_hosts'),
-    now: () => new Date(Date.UTC(2026, 11, 2, 12) + clock++ * 1000).toISOString(),
+    now,
     version: '0.0.0',
   };
   const credentials = nodeCredentials(database);
@@ -230,12 +374,20 @@ function harness(options: { connect?: SshConnect } = {}) {
     mkdirSync(state, { recursive: true });
     writeFileSync(join(state, 'credentials.json'), text);
   };
+  // Every pairing request the Hub holds, of any state.
+  const requestCount = () =>
+    database.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM pairing_request').get()
+      ?.count ?? 0;
   return {
     accountOnly,
+    cliCredentialFile,
     context,
     credentials,
     database,
     declaration,
+    now,
+    requestCount,
+    requestFile,
     scratch,
     storeOnMachine,
     world,
@@ -246,9 +398,18 @@ function harness(options: { connect?: SshConnect } = {}) {
 const statusOf = (record: Awaited<ReturnType<typeof adopt>>, formula: string) =>
   record.operations.find((each) => each.formula === formula);
 
-test('a credential store it cannot read fails agent.pairing, and the Hub’s credentials stay', async () => {
-  const h = harness();
-  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+test('a Hub that has never served is refused before any run is recorded, saying to serve first', async () => {
+  const h = await harness();
+  hubStore(h.database).remove(trustAnchorEntry);
+  await expect(adopt(h.context, h.declaration())).rejects.toThrow(AdoptionRefusedError);
+  await expect(adopt(h.context, h.declaration())).rejects.toThrow(/handspike-hub serve/u);
+  expect(hubRunStore(h.database).list(nodeA)).toEqual([]);
+  expect(h.world.opened).toBe(0);
+});
+
+test('a credential store it cannot read fails agent.pairing, makes no pairing request, and the Hub’s credentials stay', async () => {
+  const h = await harness();
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
   const held = h.credentials.pairingHashes(nodeA);
   h.writeStore('not json');
   const record = await adopt(h.context, h.declaration());
@@ -257,13 +418,14 @@ test('a credential store it cannot read fails agent.pairing, and the Hub’s cre
     status: 'failed',
   });
   expect(h.world.events).toEqual([]);
+  expect(h.requestCount()).toBe(0);
   expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
   expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toBeDefined();
 });
 
 test('a store unreadable when the run planned fails agent.pairing even if it reads before the probe', async () => {
-  const h = harness();
-  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const h = await harness();
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
   h.writeStore('not json');
   // The run plans while it builds agent.stopped's inputs; the store is mended before the probe.
   const stopped = h.context.formulas.get('agent.stopped') as Formula;
@@ -274,7 +436,7 @@ test('a store unreadable when the run planned fails agent.pairing even if it rea
         JSON.stringify({
           agent_credential: old.agentCredential,
           hub_credential_sha256: old.hubCredentialSha256,
-          hub_origin: 'http://hub.example.com:7420',
+          hub_origin: hubOrigin,
           node: 'node-a',
         }),
       );
@@ -290,15 +452,144 @@ test('a store unreadable when the run planned fails agent.pairing even if it rea
   expect(h.world.events).toEqual([]);
 });
 
-test('a revoke between the plan and the record leaves the Node revoked and fails agent.pairing', async () => {
-  const h = harness();
-  h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
-  // `node revoke` while the run pairs the Agent, after the run planned the new set.
+test('a pair that fails before it sends a pairing request approves nothing, and the old credentials stay accepted', async () => {
+  const h = await harness();
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const held = h.credentials.pairingHashes(nodeA);
+  h.world.pairFails = 1;
+  const record = await adopt(h.context, h.declaration());
+  expect(statusOf(record, 'agent.pairing')).toMatchObject({
+    detail: expect.stringContaining('could not be reached'),
+    status: 'failed',
+  });
+  expect(h.requestCount()).toBe(0);
+  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toEqual({
+    kind: 'agent',
+    node: 'node-a',
+  });
+  expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
+});
+
+test('pairing again stops the Agent, approves its pairing request with replacement, finishes it, and the service starts it; a converged run makes no pairing request', async () => {
+  const h = await harness();
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const first = await adopt(h.context, h.declaration());
+  expect(first.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(h.world.events).toEqual(['stop', 'request', 'pair', 'start']);
+  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toBeUndefined();
+  expect(hubCredentials(h.database).get(nodeA)).not.toBe(old.hubCredential);
+  const held = h.credentials.pairingHashes(nodeA);
+  expect(await h.storeOnMachine()).toMatchObject({ hubOrigin, kind: 'paired', ...held });
+  const [, cliCredential] = h.world.secrets.slice(1);
+  expect(h.credentials.callerFor(credentialHash(cliCredential ?? ''))).toEqual({
+    kind: 'cli',
+    node: 'node-a',
+  });
+  const paired = h.credentials.node(nodeA);
+  expect(paired?.agentOrigin).toBe(agentOrigin);
+  const requests = h.requestCount();
+
+  const again = await adopt(h.context, h.declaration());
+  expect(again.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(statusOf(again, 'agent.stopped')?.detail).toBe('already holds');
+  expect(statusOf(again, 'agent.pairing')?.detail).toBe('already holds');
+  expect(h.world.events).toEqual(['stop', 'request', 'pair', 'start']);
+  expect(h.world.sent).toBe(1);
+  expect(h.requestCount()).toBe(requests);
+  expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
+  expect(h.credentials.node(nodeA)).toEqual(paired);
+});
+
+test('an adoption that stopped after the approval is finished by the next, which approves nothing', async () => {
+  const h = await harness();
+  // The first `pair` sends the pairing request, which the Hub approves; the second, which would
+  // finish it, fails, as a connection that drops would.
+  const pairing = h.context.formulas.get('agent.pairing') as Formula;
+  const dropping: Formula = {
+    ...pairing,
+    apply: async () => ({ detail: 'the connection closed', ok: false }),
+  };
+  const stopped = await adopt(
+    { ...h.context, formulas: new Map([...h.context.formulas, ['agent.pairing', dropping]]) },
+    h.declaration(),
+  );
+  expect(statusOf(stopped, 'agent.pairing')?.status).toBe('failed');
+  const approved = h.credentials.pairingHashes(nodeA);
+  expect(approved).toBeDefined();
+  expect(await h.storeOnMachine()).toEqual({ kind: 'unfinished' });
+
+  const finished = await adopt(h.context, h.declaration());
+  expect(finished.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(h.world.sent).toBe(1);
+  expect(h.credentials.pairingHashes(nodeA)).toEqual(approved);
+  expect(await h.storeOnMachine()).toMatchObject({ kind: 'paired', ...approved });
+});
+
+test('a pair stopped between the credential store and the CLI’s credential file is finished by the next adoption', async () => {
+  const h = await harness();
+  h.world.stopsAfterStore = true;
+  const stopped = await adopt(h.context, h.declaration());
+  expect(statusOf(stopped, 'agent.pairing')?.status).toBe('failed');
+  expect(await h.storeOnMachine()).toEqual({ kind: 'unfinished' });
+  expect(existsSync(h.cliCredentialFile)).toBe(false);
+  expect(existsSync(h.requestFile)).toBe(true);
+
+  const finished = await adopt(h.context, h.declaration());
+  expect(finished.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(h.world.events).toEqual(['stop', 'request', 'pair', 'start']);
+  expect(h.world.sent).toBe(1);
+  expect(existsSync(h.cliCredentialFile)).toBe(true);
+  expect(existsSync(h.requestFile)).toBe(false);
+});
+
+test('an approved pairing request recorded with another Agent origin is paired again with the declared one', async () => {
+  const h = await harness();
+  // An earlier adoption declared another Agent port, and stopped after the Hub approved.
+  const pairing = h.context.formulas.get('agent.pairing') as Formula;
+  const dropping: Formula = {
+    ...pairing,
+    apply: async () => ({ detail: 'the connection closed', ok: false }),
+  };
+  await adopt(
+    { ...h.context, formulas: new Map([...h.context.formulas, ['agent.pairing', dropping]]) },
+    { ...h.declaration(), agentPort: 7422 },
+  );
+  expect(h.credentials.node(nodeA)?.agentOrigin).toBe('http://192.0.2.10:7422');
+
+  const record = await adopt(h.context, h.declaration());
+  expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
+  expect(h.credentials.node(nodeA)?.agentOrigin).toBe(agentOrigin);
+  expect(h.world.sent).toBe(2);
+  expect(await h.storeOnMachine()).toMatchObject({
+    kind: 'paired',
+    ...h.credentials.pairingHashes(nodeA),
+  });
+});
+
+test('an approval that does not end approved fails agent.pairing, naming how it ended', async () => {
+  const h = await harness();
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  // The Agent took another anchor than this Hub's, so the code makes no signature the Hub holds.
+  h.world.otherAnchor = true;
+  const record = await adopt(h.context, h.declaration());
+  expect(statusOf(record, 'agent.pairing')).toMatchObject({
+    detail: expect.stringContaining('ended as no-match'),
+    status: 'failed',
+  });
+  expect(statusOf(record, 'agent.service')?.status).toBe('skipped');
+  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toBeDefined();
+  expect(textsHolding([JSON.stringify(record)], h.world.secrets[0] ?? '')).toEqual([]);
+});
+
+test('a revoke after the approval stands, and agent.pairing fails', async () => {
+  const h = await harness();
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  // `node revoke` while the run pairs the Agent, after the Hub approved its pairing request.
   const pairing = h.context.formulas.get('agent.pairing') as Formula;
   const revoking: Formula = {
     ...pairing,
     probe: async (ctx, inputs) => {
-      h.credentials.revoke(nodeA, '2026-12-01T12:30:00.000Z');
+      h.credentials.revoke(nodeA, '2026-12-02T12:30:00.000Z');
       return pairing.probe(ctx, inputs);
     },
   };
@@ -307,51 +598,38 @@ test('a revoke between the plan and the record leaves the Node revoked and fails
     formulas: new Map([...h.context.formulas, ['agent.pairing', revoking]]),
   };
   const record = await adopt(context, h.declaration());
-  expect(statusOf(record, 'agent.pairing')).toMatchObject({
-    detail: expect.stringContaining('changed while this run paired it'),
-    status: 'failed',
-  });
-  expect(h.credentials.node(nodeA)?.revokedAt).toBe('2026-12-01T12:30:00.000Z');
+  expect(statusOf(record, 'agent.pairing')?.status).toBe('failed');
+  expect(h.credentials.node(nodeA)?.revokedAt).toBe('2026-12-02T12:30:00.000Z');
   expect(h.credentials.pairingHashes(nodeA)).toBeUndefined();
 });
 
-test('a pair that fails leaves the old credentials accepted', async () => {
-  const h = harness();
-  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
-  const held = h.credentials.pairingHashes(nodeA);
-  h.world.pairFails = true;
-  const record = await adopt(h.context, h.declaration());
-  expect(statusOf(record, 'agent.pairing')?.status).toBe('failed');
-  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toEqual({
-    kind: 'agent',
-    node: 'node-a',
-  });
-  expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
-});
-
-test('pairing again stops the Agent, pairs it, and the service starts it; a converged run changes nothing', async () => {
-  const h = harness();
-  const old = h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
-  const first = await adopt(h.context, h.declaration());
-  expect(first.operations.every((each) => each.status === 'completed')).toBe(true);
-  expect(h.world.events).toEqual(['stop', 'pair', 'start']);
-  expect(h.credentials.callerFor(credentialHash(old.agentCredential))).toBeUndefined();
-  const held = h.credentials.pairingHashes(nodeA);
-  expect(await h.storeOnMachine()).toMatchObject({ kind: 'paired', ...held });
-  const paired = h.credentials.node(nodeA);
-
-  const again = await adopt(h.context, h.declaration());
-  expect(again.operations.every((each) => each.status === 'completed')).toBe(true);
-  expect(statusOf(again, 'agent.stopped')?.detail).toBe('already holds');
-  expect(statusOf(again, 'agent.pairing')?.detail).toBe('already holds');
-  expect(h.world.events).toEqual(['stop', 'pair', 'start']);
-  expect(h.credentials.pairingHashes(nodeA)).toEqual(held);
-  expect(h.credentials.node(nodeA)).toEqual(paired);
+test('no pairing code and no credential comes to rest in what the Hub keeps or in the run it reports', async () => {
+  const h = await harness();
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const completed = await adopt(h.context, h.declaration());
+  expect(completed.operations.every((each) => each.status === 'completed')).toBe(true);
+  // A second adoption whose approval fails, so a pending pairing request and its code are left.
+  h.writeStore('{}');
+  h.world.otherAnchor = true;
+  const failed = await adopt(h.context, h.declaration());
+  expect(statusOf(failed, 'agent.pairing')?.status).toBe('failed');
+  const hubCredential = hubCredentials(h.database).get(nodeA) ?? '';
+  const secrets = [...h.world.secrets, hubCredential];
+  expect(secrets).toHaveLength(7);
+  mkdirSync(join(h.scratch, 'backup'), { recursive: true });
+  backUpDatabase(h.database, join(h.scratch, 'backup', 'hub.db'));
+  for (const secret of secrets) {
+    expect(textsHolding([JSON.stringify([completed, failed])], secret)).toEqual([]);
+    // The machine's home is the Agent's: its credential store holds its credential, rightly.
+    const scan = scanFolder(h.scratch, secret);
+    expect(scan.scanned).toEqual(expect.arrayContaining(['hub.db', 'hub.db-wal', 'backup/hub.db']));
+    expect(scan.holding.filter((name) => !name.startsWith('home/'))).toEqual([]);
+  }
 });
 
 test('a re-pair whose binary cannot be placed leaves the running Agent running', async () => {
-  const h = harness();
-  h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const h = await harness();
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
   const binary = h.context.formulas.get('handspike.binary');
   expect(binary).toBeDefined();
   const failing: Formula = {
@@ -372,7 +650,7 @@ test('a re-pair whose binary cannot be placed leaves the running Agent running',
 });
 
 test('an adoption records the account the Agent runs as only once agent.service completes', async () => {
-  const h = harness();
+  const h = await harness();
   await adopt(h.context, h.declaration());
   expect(sshRoutes(h.database).get(nodeA)?.managedAccount).toBe('user');
   const binary = h.context.formulas.get('handspike.binary');
@@ -395,8 +673,8 @@ test('an adoption records the account the Agent runs as only once agent.service 
 });
 
 test('a re-pair on Linux whose account cannot linger leaves the running Agent running', async () => {
-  const h = harness();
-  h.credentials.pair(nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const h = await harness();
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
   const lingering = h.context.formulas.get('agent.lingering');
   expect(lingering).toBeDefined();
   const failing: Formula = {
@@ -417,7 +695,7 @@ test('a re-pair on Linux whose account cannot linger leaves the running Agent ru
 });
 
 test('the route is recorded once the machine’s keys are pinned, even when the connection then fails', async () => {
-  const pinned = harness({
+  const pinned = await harness({
     connect: async (machine, _login, options) => {
       await appendFile(
         options.knownHostsFile,
@@ -429,7 +707,7 @@ test('the route is recorded once the machine’s keys are pinned, even when the 
   await adopt(pinned.context, pinned.declaration());
   expect(sshRoutes(pinned.database).get(nodeA)).toMatchObject({ address: '192.0.2.10', port: 22 });
 
-  const refused = harness({
+  const refused = await harness({
     connect: async () => {
       throw new Error('The host key does not match.');
     },
@@ -438,7 +716,7 @@ test('the route is recorded once the machine’s keys are pinned, even when the 
   expect(sshRoutes(refused.database).get(nodeA)).toBeUndefined();
 
   // A pin of other keys, left without a route, is not this declaration's: it claims no route.
-  const otherKeys = harness({
+  const otherKeys = await harness({
     connect: async (machine, _login, options) => {
       await appendFile(
         options.knownHostsFile,
@@ -454,7 +732,7 @@ test('the route is recorded once the machine’s keys are pinned, even when the 
 });
 
 test('a route that cannot be recorded fails the run, and the connection it opened is closed', async () => {
-  const h = harness();
+  const h = await harness();
   h.database.run(
     "CREATE TRIGGER refuse_route BEFORE INSERT ON ssh_route BEGIN SELECT RAISE(ABORT, 'no route'); END",
   );
@@ -465,7 +743,7 @@ test('a route that cannot be recorded fails the run, and the connection it opene
 });
 
 test('a machine another Node is reached at is refused before any run is recorded', async () => {
-  const h = harness();
+  const h = await harness();
   sshRoutes(h.database).record(
     nodeA,
     { account: 'handspike', address: '192.0.2.10', port: 22 },
@@ -476,7 +754,7 @@ test('a machine another Node is reached at is refused before any run is recorded
 });
 
 test('one machine by another name, its keys already pinned for another Node, is refused', async () => {
-  const h = harness();
+  const h = await harness();
   await adopt(h.context, h.declaration());
   expect(sshRoutes(h.database).get(nodeA)).toBeDefined();
   const alias = { ...h.declaration(nodeB), address: 'node-a.example.com' };
@@ -485,7 +763,7 @@ test('one machine by another name, its keys already pinned for another Node, is 
 });
 
 test('by default the Hub logs in as the one account, authorizes its key there, and places and pairs the Agent, never as root', async () => {
-  const h = harness();
+  const h = await harness();
   h.world.running = false;
   const record = await adopt(h.context, h.accountOnly());
   expect(record.operations.map((each) => [each.operation, each.status, each.account])).toEqual([
@@ -509,7 +787,7 @@ test('by default the Hub logs in as the one account, authorizes its key there, a
 });
 
 test('the server pattern keeps its split arrangement: the Hub logs in as its own account, and root does the root work', async () => {
-  const h = harness();
+  const h = await harness();
   const record = await adopt(h.context, h.declaration());
   expect(record.operations.map((each) => each.operation)).toEqual([
     'access.account:handspike',
@@ -532,14 +810,14 @@ test('the server pattern keeps its split arrangement: the Hub logs in as its own
 });
 
 test('a Node adopted as one account is refused under the server pattern, since its route is another account', async () => {
-  const h = harness();
+  const h = await harness();
   h.world.running = false;
   await adopt(h.context, h.accountOnly());
   await expect(adopt(h.context, h.declaration())).rejects.toThrow(AdoptionRefusedError);
 });
 
 test('on macOS with no desktop session, the run completes with the Agent paired, to start at the next login', async () => {
-  const h = harness();
+  const h = await harness();
   h.world.running = false;
   h.world.session = false;
   h.world.target = 'darwin-arm64';
@@ -561,12 +839,12 @@ test('on macOS with no desktop session, the run completes with the Agent paired,
   const record = await adopt(context, h.accountOnly(nodeA, 'macos'));
   expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
   expect(record.startsAtNextLogin).toBe(true);
-  expect(h.world.events).toEqual(['pair']);
+  expect(h.world.events).toEqual(['request', 'pair']);
   expect(h.credentials.pairingHashes(nodeA)).toBeDefined();
 });
 
 test('on macOS with a desktop session, the run does not wait for a next login', async () => {
-  const h = harness();
+  const h = await harness();
   h.world.running = false;
   h.world.target = 'darwin-arm64';
   const service = h.context.formulas.get('agent.service') as Formula;
@@ -590,14 +868,14 @@ test('on macOS with a desktop session, the run does not wait for a next login', 
 });
 
 test('the bootstrap login inspects once before any executor and a failed inspection still permits adoption', async () => {
-  const h = harness();
+  const h = await harness();
   const record = await adopt(h.context, { ...h.declaration(), needsFacts: ['program:editor'] });
   expect(h.world.inspections).toEqual([
     { checks: ['program:editor'], login: 'admin', priorExecutors: 0 },
   ]);
   expect(record.inspection).toEqual({ error: 'Inspection timed out.' });
   expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
-  expect(h.world.events).toEqual(['stop', 'pair', 'start']);
+  expect(h.world.events).toEqual(['stop', 'request', 'pair', 'start']);
 });
 
 // The bootstrap password must stay out of every record and backup the Hub keeps, and out of the
@@ -625,7 +903,7 @@ function offering(connect: SshConnect): { connect: SshConnect; offered: string[]
  * backups. It must have read the database and its log for the answer to mean anything.
  */
 function filesHoldingPassword(
-  h: ReturnType<typeof harness>,
+  h: Awaited<ReturnType<typeof harness>>,
   password: string,
   database = h.database,
 ): readonly string[] {
@@ -644,7 +922,7 @@ test.each([
 ])(
   'a completed adoption %s keeps the bootstrap password out of every record, backup, and file',
   async (_kind, oneAccount) => {
-    const h = harness();
+    const h = await harness();
     const password = oneAccount
       ? 'orchard pebble whistles softly'
       : 'harbor violet counts backward';
@@ -661,7 +939,7 @@ test.each([
 );
 
 test('a refused bootstrap login, and an operation that echoes the password, keep it out of the records', async () => {
-  const h = harness();
+  const h = await harness();
   const password = 'saddle crimson ferry ninety';
   const declared = { ...h.declaration(), bootstrap: { account: 'admin', password } };
   const refusing = offering(async () => {
@@ -696,7 +974,7 @@ test('a refused bootstrap login, and an operation that echoes the password, keep
 });
 
 test('an adoption the Hub stops part way, whose connection then drops, and the adoption that replays it keep the password out', async () => {
-  const h = harness();
+  const h = await harness();
   h.world.running = false;
   const password = 'meadow anchor folds twice';
   const declared = { ...h.accountOnly(), bootstrap: { account: 'user', password } };

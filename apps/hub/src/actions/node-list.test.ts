@@ -1,3 +1,4 @@
+import { credentialHash, newCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
@@ -5,11 +6,25 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
+import { agentConnections } from '../database/agent-connections.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
+import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
+import { pairingRequests } from '../database/pairing-requests.js';
 
 let database = '';
+
+const identity = (name: string) => nodeIdentitySchema.parse(name);
+
+// A row of an identity the Hub holds nothing under, which each test changes where it differs.
+const unpaired = {
+  behind: false,
+  lastReportAt: null,
+  pendingRequest: false,
+  state: 'unpaired',
+} as const;
 
 beforeEach(() => {
   database = `${makeScratchDirectory('hub-node-list')}/hub.db`;
@@ -30,16 +45,15 @@ test('node list shows each declared or paired identity once, including machines 
     'fleet/hosts/node-c.yaml': 'name: node-c\nos: darwin\n',
   });
   const opened = openDatabase(database);
-  const credentials = nodeCredentials(opened);
-  credentials.pair(nodeIdentitySchema.parse('node-c'), at(0));
-  credentials.pair(nodeIdentitySchema.parse('node-b'), at(1));
+  pairForTest(opened, nodeIdentitySchema.parse('node-c'), at(0));
+  pairForTest(opened, nodeIdentitySchema.parse('node-b'), at(1));
   opened.close();
 
   const { lines, nodes } = await list(checkout);
   expect(nodes).toEqual([
-    { behind: false, declared: true, lastReportAt: null, node: 'node-a', pairing: 'unpaired' },
-    { behind: false, declared: false, lastReportAt: null, node: 'node-b', pairing: 'paired' },
-    { behind: false, declared: true, lastReportAt: null, node: 'node-c', pairing: 'paired' },
+    { ...unpaired, declared: true, node: 'node-a' },
+    { ...unpaired, declared: false, node: 'node-b', state: 'paired' },
+    { ...unpaired, declared: true, node: 'node-c', state: 'paired' },
   ]);
   expect(lines).toContain('node-a: declared, unpaired; no report; not behind');
   expect(lines).toContain('node-b: not declared, paired; no report; not behind');
@@ -58,7 +72,7 @@ test('node list shows the last report the Hub heard and the behind mark without 
   try {
     const opened = openDatabase(database);
     const node = nodeIdentitySchema.parse('node-a');
-    nodeCredentials(opened).pair(node, at(0), agent.url.origin);
+    pairForTest(opened, node, at(0), agent.url.origin);
     let now = at(1);
     const reporter = nodeReporter(opened, node, () => now);
     reporter.report();
@@ -70,9 +84,16 @@ test('node list shows the last report the Hub heard and the behind mark without 
     const { lines, nodes } = await list(nodeACheckout());
     expect(calls).toBe(0);
     expect(nodes).toEqual([
-      { behind: true, declared: true, lastReportAt: at(2), node: 'node-a', pairing: 'paired' },
+      {
+        ...unpaired,
+        behind: true,
+        declared: true,
+        lastReportAt: at(2),
+        node: 'node-a',
+        state: 'reported',
+      },
     ]);
-    expect(lines).toContain(`node-a: declared, paired; last report at ${at(2)}; behind.`);
+    expect(lines).toContain(`node-a: declared, reported; last report at ${at(2)}; behind.`);
   } finally {
     await agent.stop(true);
   }
@@ -82,15 +103,15 @@ test('node list distinguishes revocation from never pairing and keeps the last r
   const opened = openDatabase(database);
   const node = nodeIdentitySchema.parse('node-b');
   const credentials = nodeCredentials(opened);
-  credentials.pair(node, at(0));
+  pairForTest(opened, node, at(0));
   nodeReporter(opened, node, () => at(1)).report();
   credentials.revoke(node, at(2));
   opened.close();
 
   const { lines, nodes } = await list(nodeACheckout());
   expect(nodes).toEqual([
-    { behind: false, declared: true, lastReportAt: null, node: 'node-a', pairing: 'unpaired' },
-    { behind: false, declared: false, lastReportAt: at(1), node: 'node-b', pairing: 'revoked' },
+    { ...unpaired, declared: true, node: 'node-a' },
+    { ...unpaired, declared: false, lastReportAt: at(1), node: 'node-b', state: 'revoked' },
   ]);
   expect(lines).toContain(`node-b: not declared, revoked; last report at ${at(1)}; not behind.`);
 });
@@ -115,4 +136,63 @@ test('node list requires the Fleet checkout rather than silently omitting declar
   expect(mock.stderr.text).toContain(
     'Give --fleet (or HANDSPIKE_HUB_FLEET) the folder that holds fleet/hosts.',
   );
+});
+
+test('node list tells pending, paired, reported, ready, to pair again, and revoked apart, and marks a pending pairing request', async () => {
+  const opened = openDatabase(database);
+  const credentials = nodeCredentials(opened);
+  const now = new Date().toISOString();
+  for (const name of ['node-b', 'node-c', 'node-d', 'node-e', 'node-f']) {
+    pairForTest(opened, identity(name), at(0));
+  }
+  nodeReporter(opened, identity('node-c'), () => at(1)).report();
+  // A Node is ready only once it has also reported under its pairing.
+  nodeReporter(opened, identity('node-d'), () => at(1)).report();
+  const connections = agentConnections(opened);
+  connections.opened('00000000-0000-4000-8000-000000000001', identity('node-d'), at(1));
+  connections.ready('00000000-0000-4000-8000-000000000001', at(1));
+  hubCredentials(opened).remove(identity('node-e'));
+  credentials.revoke(identity('node-f'), at(2));
+  const requests = pairingRequests(opened);
+  for (const name of ['node-a', 'node-b']) {
+    requests.post(
+      {
+        agent_credential_sha256: credentialHash(newCredential('agent')),
+        cli_credential_sha256: credentialHash(newCredential('cli')),
+        node: identity(name),
+        signature: credentialHash(newCredential('cli')),
+      },
+      now,
+    );
+  }
+  opened.close();
+
+  const { lines, nodes } = await list(writeCheckout({ 'fleet/hosts/.keep': '' }));
+  expect(
+    (nodes as { node: string; state: string; pendingRequest: boolean }[]).map(
+      ({ node: name, pendingRequest, state }) => ({ name, pendingRequest, state }),
+    ),
+  ).toEqual([
+    { name: 'node-a', pendingRequest: true, state: 'pending' },
+    { name: 'node-b', pendingRequest: true, state: 'paired' },
+    { name: 'node-c', pendingRequest: false, state: 'reported' },
+    { name: 'node-d', pendingRequest: false, state: 'ready' },
+    { name: 'node-e', pendingRequest: false, state: 'pair-again' },
+    { name: 'node-f', pendingRequest: false, state: 'revoked' },
+  ]);
+  expect(lines).toContain('node-a: not declared, pending, a pairing request is pending; no report');
+  expect(lines).toContain('node-e: not declared, to pair again; no report');
+});
+
+test('a report heard before the Node was paired again leaves it paired, not reported', async () => {
+  const opened = openDatabase(database);
+  const node = nodeIdentitySchema.parse('node-a');
+  pairForTest(opened, node, at(0));
+  nodeReporter(opened, node, () => at(1)).report();
+  pairForTest(opened, node, at(2));
+  opened.close();
+  const { nodes } = await list(nodeACheckout());
+  expect(nodes).toEqual([
+    { ...unpaired, declared: true, lastReportAt: at(1), node: 'node-a', state: 'paired' },
+  ]);
 });

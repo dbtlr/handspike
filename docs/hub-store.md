@@ -1,6 +1,6 @@
 # Keep and recover the Hub's store
 
-The Hub keeps each secret it holds as an encrypted entry in its database. Today those are the Hub credential of every Node. [ADR-0052](decisions/0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md) sets the rules this page follows.
+The Hub keeps each secret it holds as an encrypted entry in its database. Today those are the Hub credential of every Node and the Hub's trust anchor, which `serve` makes at its first start. [ADR-0052](decisions/0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md) sets the rules this page follows.
 
 Three files sit together in the Hub's state folder:
 
@@ -48,7 +48,7 @@ A copy of the database opens only with the store key of the time it was made. No
    handspike-hub node revoke node-a
    ```
 
-6. Pair again each Node that was paired after the copy was made. The restored database holds that Node's earlier credentials, or none.
+6. Pair again each Node that was paired after the copy was made, as [Pair a Node with the Hub](pairing.md#replace-a-pairing) describes. The restored database holds that Node's earlier credentials, or none.
 7. Start the Hub.
 
 The Hub is not held when the copy holds the same trust count as the trust file. That copy was made after the last pairing or revocation, so it trusts the same Nodes.
@@ -66,7 +66,7 @@ The Hub is not held when the copy holds the same trust count as the trust file. 
 3. Confirm the restore, then revoke and pair as in the section above. A rebuilt Hub has no trust file, so it is always held.
 4. Start the Hub.
 
-A Hub at a new address must also pair every Node again, because each Node sends its credentials only to the address it was paired with.
+A Hub at a new address must also pair every Node again, because each Node sends its credentials only to the origin it was paired with. Give `serve` the new name with `--name`.
 
 ## Recover without a recovery key
 
@@ -76,7 +76,7 @@ When the store key file and every recovery key are lost, no entry can be opened.
 handspike-hub store reset --yes
 ```
 
-The command deletes every entry and makes a new key. It refuses while a store key file is in place. Afterward each Node's Agent and CLI are still accepted, and the Hub pushes no run to a Node until it is paired again. `node list` shows each such Node. Export a recovery key when the reset is done.
+The command deletes every entry and makes a new key. It refuses while a store key file is in place. The trust anchor goes with the entries, and the Hub makes a new one when it next serves. Every Agent and CLI then refuses the Hub, because the anchor it holds did not sign the Hub's new certificates. `node list` shows each Node as `to pair again`. Pair each Node again, with no `--replace`, as [Pair a Node with the Hub](pairing.md#pair-again-after-a-store-reset) describes. Export a recovery key when the reset is done.
 
 On a rebuilt machine, confirm the restore after the reset.
 
@@ -91,16 +91,16 @@ handspike-hub store export-key recovery-2.key
 
 A running Hub needs no restart. A recovery key exported before the rotation no longer opens the Hub's database. It still opens every copy of the database made before the rotation, and the new key does not. So take a new copy of the database after the rotation, then destroy each earlier copy together with its recovery key. Destroying only the old key leaves copies nothing can open. Keeping an old copy keeps the key that may have leaked.
 
-Rotation changes the store key only. A Hub credential that may have leaked is replaced by pairing its Node again.
+Rotation changes the store key only. A Hub credential that may have leaked is replaced by [pairing its Node again with `--replace`](pairing.md#replace-a-pairing).
 
-## Upgrade a Hub that kept Hub credentials in plain form
+## Upgrade a Hub whose Nodes were paired by a bundle
 
-A Hub from before the store kept each Hub credential in its database in plain form. The first start of a version with the store deletes them all and moves none into the store.
+A Hub from before the store kept each Hub credential in its database in plain form. A Hub from before pairing requests paired each Node with a pairing bundle, whose credentials travelled without the Hub's encryption. The first start of the current version ends every such pairing: it deletes the hashes of every Agent and CLI credential and every Hub credential, and keeps each Node's recorded state and history.
 
-1. Stop every program that reads the database, then start the Hub. It removes the plain Hub credentials from the database file and its log, and warns of each Node it holds no Hub credential for. When it cannot finish because another program has the database open, it refuses and says so: stop that program and start the Hub again.
-2. Pair each of those Nodes again with `node pair` or `node adopt`. Until then the Node's Agent still reports and its CLI is still accepted, and the Hub pushes it no run.
+1. Stop every program that reads the database, then start the Hub. It removes the old credentials from the database file and its log, and warns of each Node it holds no Hub credential for. When it cannot finish because another program has the database open, it refuses and says so: stop that program and start the Hub again.
+2. Pair each of those Nodes again, with no `--replace`, as [Pair a Node with the Hub](pairing.md) describes, or with `node adopt`. Until then the Hub refuses the Node's Agent and CLI, and pushes it no run. `node list` shows each such Node as `to pair again`.
 3. Export a recovery key.
-4. Delete the backup the upgrade made, `hub.db.pre-15`, and any earlier `hub.db.pre-<n>`, once every Node is paired again. Those files hold the old Hub credentials in plain form. A Node's old credential stops working when the Node is paired again.
+4. Delete the backups the upgrade made, every `hub.db.pre-<n>`, once every Node is paired again. Those files hold the old credentials, some in plain form.
 
 ## What each refusal means
 

@@ -19,8 +19,9 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
-import type { IssuedCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
+import type { TestPairing } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { hubApp } from '../http/app.js';
 import { runPusher } from '../runs/push.js';
@@ -37,8 +38,8 @@ const now = () => at(10);
 
 let database: Database;
 let folder = '';
-let credentials: IssuedCredentials;
-let others: IssuedCredentials;
+let credentials: TestPairing;
+let others: TestPairing;
 let pushes = 0;
 // Holds the stand-in Agent's answer to each push until it resolves, when set.
 let agentAnswers: Promise<void> | undefined;
@@ -57,8 +58,8 @@ let pushAnswer: ((body: string) => Promise<Response>) | undefined;
 beforeEach(() => {
   folder = makeScratchDirectory('hub-requests');
   database = openDatabase(join(folder, 'hub.db'));
-  credentials = nodeCredentials(database).pair(nodeA, at(0), 'http://node-a.example.com:7421');
-  others = nodeCredentials(database).pair(nodeB, at(0), 'http://node-b.example.com:7421');
+  credentials = pairForTest(database, nodeA, at(0), 'http://node-a.example.com:7421');
+  others = pairForTest(database, nodeB, at(0), 'http://node-b.example.com:7421');
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version });
   pushes = 0;
@@ -228,8 +229,7 @@ test('apply without the apply grant is refused 403, and nothing is pushed or rec
 
 test('a Node the checkout does not declare holds no grant', async () => {
   const response = await send(appFor(nodeACheckout()), 'POST', applyPath, {
-    credential: nodeCredentials(database).pair(nodeIdentitySchema.parse('node-c'), at(0))
-      .cliCredential,
+    credential: pairForTest(database, nodeIdentitySchema.parse('node-c'), at(0)).cliCredential,
   });
   expect(response.status).toBe(403);
 });
@@ -237,8 +237,7 @@ test('a Node the checkout does not declare holds no grant', async () => {
 test('a plan for a Node the checkout does not declare names no other Node', async () => {
   const text = await (
     await send(appFor(checkoutWith([])), 'POST', planPath, {
-      credential: nodeCredentials(database).pair(nodeIdentitySchema.parse('node-c'), at(0))
-        .cliCredential,
+      credential: pairForTest(database, nodeIdentitySchema.parse('node-c'), at(0)).cliCredential,
     })
   ).text();
   expect(planAnswerSchema.parse(JSON.parse(text))).toMatchObject({

@@ -22,6 +22,7 @@ import { pushLockFolder, takePushLock } from '../apply/push-lock.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
 import { updateStore } from '../database/updates.js';
 import type { Fetch } from '../runs/agent-client.js';
@@ -154,7 +155,7 @@ beforeEach(() => {
   const folder = makeScratchDirectory('hub-update-runner-');
   databasePath = join(folder, 'hub.db');
   database = openDatabase(databasePath);
-  nodeCredentials(database).pair(nodeA, at(0), 'http://127.0.0.1:7421');
+  pairForTest(database, nodeA, at(0), 'http://127.0.0.1:7421');
   buildsFolder = join(folder, 'builds');
   mkdirSync(join(buildsFolder, hubVersion), { recursive: true });
   writeFileSync(join(buildsFolder, hubVersion, 'handspike-agent-linux-x64'), 'agent build');

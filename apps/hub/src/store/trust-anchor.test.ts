@@ -2,6 +2,7 @@ import { X509Certificate } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { sha256OfDer } from '@handspike/api/pairing.js';
 import { issueServingCertificate } from '@handspike/service/hub-identity.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
@@ -13,7 +14,7 @@ import { hub } from '../application.js';
 import { openDatabase } from '../database/open.js';
 import { storeKeyPath } from './key-file.js';
 import { resetStore } from './keys.js';
-import { hubTrustAnchor } from './trust-anchor.js';
+import { anchorSha256, hubTrustAnchor, storedTrustAnchor } from './trust-anchor.js';
 
 // The Hub's trust anchor, kept in its store (ADR-0051, ADR-0052), with the real openssl.
 
@@ -98,8 +99,17 @@ test('a reset of the store removes the anchor, and the Hub then makes a new one'
   expect(second.key).not.toBe(first.key);
 });
 
-test('the shipped serve makes no trust anchor and puts nothing in the store', async () => {
-  const mock = mockProcess({ argv: ['serve', '--listen', '127.0.0.1:0', '--database', path] });
+test('serve makes the trust anchor the first time it starts, which a read then finds', async () => {
+  const before = openDatabase(path);
+  try {
+    expect(storedTrustAnchor(before)).toBeUndefined();
+  } finally {
+    before.close();
+  }
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', path],
+    programs: { openssl: async (call) => runOpenssl(call.args, call.input) },
+  });
   const running = hub.run({ process: mock });
   try {
     await expect.poll(() => mock.stderr.text, { timeout: 4000 }).toContain('Listening on');
@@ -109,10 +119,17 @@ test('the shipped serve makes no trust anchor and puts nothing in the store', as
   }
   const database = openDatabase(path);
   try {
-    expect(database.query('SELECT count(*) AS entries FROM store_entry').get()).toEqual({
-      entries: 0,
-    });
+    const stored = storedTrustAnchor(database);
+    expect(stored).toBeDefined();
+    expect(await hubTrustAnchor(database, runOpenssl)).toEqual(stored);
   } finally {
     database.close();
   }
+});
+
+test('the anchor hash is the SHA-256 of the certificate in DER form', async () => {
+  const anchor = await anchorOf();
+  expect(anchorSha256(anchor.certificate)).toBe(
+    sha256OfDer(new X509Certificate(anchor.certificate).raw),
+  );
 });

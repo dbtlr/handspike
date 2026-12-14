@@ -14,8 +14,9 @@ import {
 } from '@loomcli/core';
 import type { Provider } from '@loomcli/core';
 
-// The CLI's way to the Hub (ADR-0014, ADR-0046): its credential file names the Hub's origin, the
-// Node, and the CLI credential, and every request goes to that origin alone. A request the Hub
+// The CLI's way to the Hub (ADR-0014, ADR-0046, ADR-0053): its credential file names the Hub's
+// origin and trust anchor, the Node, and the CLI credential, and every request goes to that origin
+// alone, over TLS the anchor verifies. A request the Hub
 // refuses, or that gets no answer the CLI can read, fails as one of the classes here, and no message
 // names the credential.
 
@@ -38,14 +39,17 @@ export const hubSession: Provider<'hub', HubSession> = provider('hub', {
   load: () => import('./open-session.js'),
 });
 
-/** The CLI has no credential file it can read, so it is not paired. */
+/**
+ * The CLI has no credential file it can read, or one without the Hub's trust anchor or with a plain
+ * HTTP origin, as a pairing bundle wrote it, so it is not paired (ADR-0053).
+ */
 export class NotPairedError extends FatalError {
   static override readonly code = 'not-paired';
   static override readonly exitCode = EX_CONFIG;
 
   constructor(path: string) {
     super(
-      `This Node's CLI is not paired: ${escapeControlCharacters(path)} is missing or holds no valid credential. The Hub pairs this Node with handspike-hub node adopt, or by piping the bundle of handspike-hub node pair into the Agent's pair on this Node.`,
+      `This Node's CLI is not paired: ${escapeControlCharacters(path)} is missing, or holds no valid credential, Hub trust anchor, or https Hub origin. Pair this Node again: run handspike-agent pair --hub <origin> --node <node> on this Node while its Agent is stopped, then give the pairing code it shows to handspike-hub node approve <node> --code <code> on the Hub.`,
     );
     this.name = 'NotPairedError';
   }
@@ -124,7 +128,7 @@ export function requestFailure(error: HubRequestError): FatalError {
   switch (problem.kind) {
     case 'unreachable': {
       return new HubUnreachableError(
-        `${hub} could not be reached. Check that it is serving and that this machine can reach it.`,
+        `${hub} could not be reached, or not verified by the trust anchor this Node was paired with. Check that it is serving and that this machine can reach it. When the Hub's store was reset, pair this Node again.`,
       );
     }
     case 'unexpected': {
@@ -139,7 +143,7 @@ export function requestFailure(error: HubRequestError): FatalError {
     }
     case 'unauthenticated': {
       return new HubRefusedError(
-        `${hub} does not accept this Node's CLI credential: the Hub revoked it, or paired this Node again. The Hub pairs this Node with handspike-hub node adopt, or by piping the bundle of handspike-hub node pair into the Agent's pair on this Node.`,
+        `${hub} does not accept this Node's CLI credential: the Hub revoked it, or paired this Node again. Pair this Node again with handspike-agent pair on this Node and handspike-hub node approve on the Hub.`,
       );
     }
     case 'version-unsupported': {

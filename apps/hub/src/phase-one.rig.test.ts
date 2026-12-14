@@ -34,6 +34,7 @@ import { openExistingDatabase } from './database/open.js';
 import { runStore } from './database/runs.js';
 import { gapLog, lastReports, stateShiftLog } from './database/stores.js';
 import { updateStore } from './database/updates.js';
+import { probeHub } from './service.js';
 import { ElevationRefusedError } from './ssh/errors.js';
 import {
   loginOf,
@@ -156,14 +157,17 @@ function hubProcess({
   log: string;
 }) {
   const port = freePort(gateway);
-  const origin = `http://${gateway}:${String(port)}`;
+  const listen = `${gateway}:${String(port)}`;
+  const origin = `https://${listen}`;
   let child: ReturnType<typeof Bun.spawn> | undefined;
+  // The Hub serves only TLS (ADR-0053): it is healthy once `service status`'s probe, which verifies
+  // it by the trust anchor its store holds, finds it ok.
   const healthy = async (): Promise<boolean> => {
-    try {
-      return (await fetch(`${origin}${healthPath}`)).ok;
-    } catch {
-      return false;
-    }
+    const [row] = await probeHub({
+      host: { cwd: home, env: { HANDSPIKE_HUB_DATABASE: database, HANDSPIKE_HUB_LISTEN: listen } },
+      signal: AbortSignal.timeout(5000),
+    });
+    return row?.value.startsWith('ok,') ?? false;
   };
   return {
     log,
@@ -172,16 +176,7 @@ function hubProcess({
       const out = openSync(log, 'a');
       try {
         child = Bun.spawn(
-          [
-            binary,
-            'serve',
-            '--listen',
-            `${gateway}:${String(port)}`,
-            '--fleet',
-            fleet,
-            '--builds',
-            buildsFolder,
-          ],
+          [binary, 'serve', '--listen', listen, '--fleet', fleet, '--builds', buildsFolder],
           {
             env: { ...hubEnv(home), HANDSPIKE_HUB_DATABASE: database },
             stderr: out,
@@ -464,21 +459,19 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       file,
       JSON.stringify({
         address: rig.address,
-        bootstrap: loginOf(rig),
+        bootstrap: { account: rig.user },
         host_keys: rig.hostKeys,
         needs_facts: ['program:sh', 'writable:~'],
         port: rig.port,
       }),
       { mode: 0o600 },
     );
-    const result = await hubCommand(hubBinary, home, [
-      'node',
-      'inspect',
-      '--declaration',
-      file,
-      '--database',
-      database,
-    ]);
+    const result = await hubCommand(
+      hubBinary,
+      home,
+      ['node', 'inspect', '--declaration', file, '--database', database],
+      `${loginOf(rig).password}\n`,
+    );
     expect(result.code, result.stderr).toBe(0);
     const report = parsed(inventorySchema, result);
     expect(report.account).toBe(rig.user);
@@ -506,7 +499,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     const json = {
       account: rig.user,
       address: rig.address,
-      bootstrap: loginOf(rig),
+      bootstrap: { account: rig.user },
       host_keys: rig.hostKeys,
       hub_url: theHub().origin,
       needs_facts: ['program:sh'],
@@ -516,16 +509,21 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       ...(rigServerPattern(rig) ? { pattern: 'server' as const } : {}),
     } satisfies DeclarationJson;
     writeFileSync(declaration, JSON.stringify(json), { mode: 0o600 });
-    const ran = await hubCommand(hubBinary, home, [
-      'node',
-      'adopt',
-      '--declaration',
-      declaration,
-      '--database',
-      database,
-      '--builds',
-      builds.folder(),
-    ]);
+    const ran = await hubCommand(
+      hubBinary,
+      home,
+      [
+        'node',
+        'adopt',
+        '--declaration',
+        declaration,
+        '--database',
+        database,
+        '--builds',
+        builds.folder(),
+      ],
+      `${loginOf(rig).password}\n`,
+    );
     expect(ran.code, `${ran.stderr}\n${readFileSync(theHub().log, 'utf8')}`).toBe(0);
     const result = parsed(adoptionResultSchema, ran);
     expect(result.inspection.account).toBe(rig.user);

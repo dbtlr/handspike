@@ -74,7 +74,7 @@ test('a URL that starts with whitespace, as git keeps a remote added with one, s
 test.each(['agent', 'hub', 'cli'])(
   'a handspike %s credential is redacted wherever it appears',
   (kind) => {
-    // A credential's shape (ADR-0042): its prefix, then 43 base64url characters.
+    // A credential's shape (ADR-0053): its prefix, then 43 base64url characters.
     const credential = `hs_${kind}_abcdefghijABCDEFGHIJ0123456789-_abcdefghijk`;
     expect(redactString(`alias hub='curl -H "Authorization: Bearer ${credential}"'`)).toBe(
       `alias hub='curl -H "Authorization: Bearer <redacted ${fingerprint(credential)}>"'`,

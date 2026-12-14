@@ -35,12 +35,18 @@ export type Readiness = () => string | undefined;
 /** The caller an accepted credential names: the Agent accepts only its Hub. */
 export type AgentCaller = { readonly kind: 'hub' };
 
+/** What the Agent's own API needs of its pairing: the Node, and the hash of the Hub credential. */
+export type AppPairing = Pick<Pairing, 'node' | 'hubCredentialSha256'>;
+
 export type AgentAppSettings = {
   /** The Agent's own handspike version. */
   readonly version: string;
   readonly readiness: Readiness;
-  /** The pairing the credential store held at start, or `undefined` when the Agent is unpaired. */
-  readonly pairing: Pairing | undefined;
+  /**
+   * What the app needs of the pairing the credential store held at start, or `undefined` when the
+   * Agent is unpaired.
+   */
+  readonly pairing: AppPairing | undefined;
   /** This process's instance identity, which the status call answers. */
   readonly instance: InstanceIdentity;
   /** Publish a fresh inventory and answer with its sequence (ADR-0049). */
@@ -58,10 +64,10 @@ export type AgentAppSettings = {
 };
 
 /**
- * The Agent's check of a Hub credential (ADR-0042): accepted only when its SHA-256 equals the hash
+ * The Agent's check of a Hub credential (ADR-0053): accepted only when its SHA-256 equals the hash
  * the pairing holds, compared in constant time. An unpaired Agent accepts none.
  */
-export function hubCredentialCheck(pairing: Pairing | undefined): Authenticate<AgentCaller> {
+export function hubCredentialCheck(pairing: AppPairing | undefined): Authenticate<AgentCaller> {
   // `credentialCheck` already refuses a kind other than the sender's, and the Agent's policies admit
   // only the Hub, so `kind === 'hub'` holds here; it stays as a second guard on the one credential
   // that can call an Agent.
@@ -92,7 +98,7 @@ export function hubCredentialCheck(pairing: Pairing | undefined): Authenticate<A
  *   answers the Agent's version, its Node, and its instance; any other path answers 404
  *   `not_found` until it serves something.
  *
- * The credential check (ADR-0042) accepts only the Hub credential whose hash the pairing holds, and
+ * The credential check (ADR-0053) accepts only the Hub credential whose hash the pairing holds, and
  * answers every refusal with the same 401, so an unpaired Agent refuses every call but health.
  *
  * The run call, at `runsPath`, and the withdrawal, at `withdrawPath`, sit behind the same checks as

@@ -16,6 +16,7 @@ import { adoptionFormulas } from '../adoption/formulas.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
 import type { SshAccount, SshConnect } from '../ssh/connection.js';
@@ -134,7 +135,8 @@ function harness(
     probe: async () => ({ found: { running: world.running }, known: true }),
   });
 
-  nodeCredentials(database).pair(
+  pairForTest(
+    database,
     nodeA,
     '2026-12-09T12:00:00.000Z',
     options.origin ?? 'http://192.0.2.10:7421',

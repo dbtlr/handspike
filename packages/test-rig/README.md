@@ -164,7 +164,25 @@ HANDSPIKE_RIG=1 bun --bun vp test --run src/rig.integration.test.ts
 
 CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.
 
+### Prove pairing on the guests
+
+The pairing test, `src/pairing.rig.test.ts`, proves the pairing of [ADR-0053](../../docs/decisions/0053-an-operator-approves-an-agents-pairing-request.md) with the shipped programs on each test machine. It needs a running rig, and runs one test for each test machine. Run the file alone: with `HANDSPIKE_RIG=1`, the rig's own integration test in this package starts and removes a rig of its own.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/pairing.rig.test.ts
+)
+```
+
+The test runs the Hub's `serve` and its own commands on the Mac from the checkout, with a scratch database. The Hub listens on the Mac's loopback, and its serving certificate names the Mac's address on the rig network, where a relay on the Mac carries the guest's connections to it and can cut them. The test compiles the Agent and the CLI for the test machine with `loom build --release`, and copies them over the rig's own SSH login into `~/handspike-pairing`, which it empties first and removes last. Every command there runs as the rig's account with its own `HOME` and state folder in that folder, so it leaves the account's own Agent and CLI files alone. The Hub's code makes no SSH connection, and the Agent listens only on the test machine's loopback.
+
+On each test machine the test pairs `node-a` with `pair --no-wait`, `node approve`, and `pair`, starts the Agent's `serve`, waits for `node list` to show it ready, and reads `state` with the test machine's CLI. It then checks that the Agent connection opens again after the relay cuts it; that an unsolicited pairing request for the paired Node, made from another state folder, leaves it ready while a wrong code and the right code without `--replace` approve nothing and `node refuse` ends it; that a code given a second time approves nothing; that a `pair` stopped while it waits finishes after the approval with no new code; that the Hub and then the Agent stop and start again with no new pairing; and that `node revoke` refuses the CLI at once and closes the Agent connection by the Hub's next 15-second check. An expired pairing request needs the Hub's clock moved, which only the in-process round trip, `apps/agent/src/actions/pair-round-trip.test.ts`, can do.
+
 ### Prove the encrypted Agent connection
+
+The pairing test above proves the Agent connection and the CLI's verified requests with the shipped programs, including recovery after a cut link and a Hub restart. The connection proof below runs a proof program and a proof Hub instead, and stays for what only it covers on the test machines: a Hub that replaces its listener to renew its serving certificate, and the idle cost of a connection, which it measures.
 
 The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-connection.md) needs both disposable machines. This test and the local TLS tests use `openssl` from `PATH`, either macOS LibreSSL or OpenSSL 3 or later. Handspike uses it to make a fresh trust anchor for the Hub, and each serving certificate the anchor signs, with their keys in memory. The proof leaves a guest executable on each disposable machine. Start from the repository root with no other rig in use.
 

@@ -7,6 +7,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import {
+  isServingName,
   issueServingCertificate,
   makeTrustAnchor,
   needsRenewal,
@@ -155,4 +156,15 @@ test('a serving certificate needs renewal once less than 30 days are left', () =
   expect(needsRenewal(serving, new Date('2027-03-01T00:00:00.000Z'))).toBe(false);
   expect(needsRenewal(serving, new Date('2027-03-01T00:00:00.001Z'))).toBe(true);
   expect(needsRenewal(serving, new Date('2027-04-01T00:00:00.000Z'))).toBe(true);
+});
+
+test.each([
+  ['hub.example.com', true],
+  ['127.0.0.1', true],
+  ['::1', true],
+  ['Hub.example.com', false],
+  ['hub.example.com\nDNS:other', false],
+  ['', false],
+])('a serving certificate can name %j: %s', (name, named) => {
+  expect(isServingName(name)).toBe(named);
 });

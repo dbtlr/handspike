@@ -26,7 +26,7 @@ import { describeUpdate, notAtVersionDetail } from './describe.js';
 // runner works one Node at a time, under the Node's update lock, which `node update` in another
 // process takes as well. A step succeeds only when, inside its bound, the Node's last report names
 // the step's attempt and both programs at the Hub's version, and then the Agent's status call
-// answers 200, which confirms the Agent accepts the Hub's credential (ADR-0042). The Hub learns of
+// answers 200, which confirms the Agent accepts the Hub's credential (ADR-0053). The Hub learns of
 // reports through its database, which the service writes, so the runner reads the database until
 // the bound passes.
 
@@ -83,7 +83,7 @@ export type UpdateRunnerSettings = {
 
 /** Why the runner started no step. */
 export type SkipReason =
-  /** The Node is not paired, or was revoked: pairing brings it to the version (ADR-0042). */
+  /** The Node is not paired, or was revoked: no step starts until it is paired (ADR-0053). */
   | 'not-paired'
   | 'no-agent-address'
   /** The last report names both programs at the Hub's version. */
@@ -467,8 +467,8 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       return { kind: 'current', step: 1 };
     }
     updates.endStep(node, one.outcome, one.detail, undefined, now());
-    // A Node revoked while step 1 ran gets no step 2 (ADR-0042): pairing it again brings it to the
-    // version. Its record stays at step 1, which the next bring after pairing starts over.
+    // A Node revoked while step 1 ran gets no step 2 (ADR-0053): the Hub starts no step until it is
+    // paired again. Its record stays at step 1, which the next bring after pairing starts over.
     if (credentials.node(node)?.revokedAt !== undefined) {
       return { kind: 'skipped', reason: 'not-paired' };
     }

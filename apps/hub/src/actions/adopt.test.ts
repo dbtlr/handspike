@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { processHandle } from '@loomcli/core';
 import { mockProcess } from '@loomcli/testing';
@@ -16,7 +17,9 @@ import { hub } from '../application.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { writeStandIns } from '../ssh/stand-ins.js';
+import { hubTrustAnchor } from '../store/trust-anchor.js';
 import { adoptionState, reportUnderPairing } from './adopt.js';
 
 // How `node adopt` tells that the Agent reports: a report the Hub heard under the pairing it holds.
@@ -36,7 +39,7 @@ test('only a report heard since the current pairing counts', async () => {
   const database = openDatabase(join(makeScratchDirectory('adopt-action-'), 'hub.db'));
   expect(await reportUnderPairing(database, nodeA, 0)).toBeUndefined();
   heard(database, '2026-12-02T12:00:00.000Z');
-  nodeCredentials(database).pair(nodeA, '2026-12-02T12:00:01.000Z');
+  pairForTest(database, nodeA, '2026-12-02T12:00:01.000Z');
   expect(await reportUnderPairing(database, nodeA, 0)).toBeUndefined();
   heard(database, '2026-12-02T12:00:02.000Z');
   expect(await reportUnderPairing(database, nodeA, 0)).toBe('2026-12-02T12:00:02.000Z');
@@ -48,7 +51,7 @@ test('only a report heard since the current pairing counts', async () => {
 test('a declaration that is not valid JSON is refused without quoting its text', async () => {
   const file = join(makeScratchDirectory('adopt-declaration-'), 'node-a.json');
   await writeFile(file, '{"bootstrap": {"password": "s3cret-passw0rd" ');
-  const refused = readDeclarationFile(file, readDeclaration);
+  const refused = readDeclarationFile(file, (value) => readDeclaration(value, 'a password'));
   await expect(refused).rejects.toThrow('is not valid JSON');
   await expect(refused).rejects.not.toThrow('s3cret');
 });
@@ -64,11 +67,10 @@ test('a machine’s lock file is one per address and port, short for any address
 
 test('a pairing replaced while it waits ends the wait without a report', async () => {
   const database = openDatabase(join(makeScratchDirectory('adopt-action-'), 'hub.db'));
-  const credentials = nodeCredentials(database);
-  credentials.pair(nodeA, '2026-12-02T12:00:01.000Z');
+  pairForTest(database, nodeA, '2026-12-02T12:00:01.000Z');
   setTimeout(() => {
     heard(database, '2026-12-02T12:00:02.000Z');
-    credentials.pair(nodeA, '2026-12-02T12:00:03.000Z');
+    pairForTest(database, nodeA, '2026-12-02T12:00:03.000Z');
   }, 50);
   expect(await reportUnderPairing(database, nodeA, 2_000)).toBeUndefined();
   database.close();
@@ -76,11 +78,10 @@ test('a pairing replaced while it waits ends the wait without a report', async (
 
 test('a pairing replaced at the same instant while it waits ends the wait without a report', async () => {
   const database = openDatabase(join(makeScratchDirectory('adopt-action-'), 'hub.db'));
-  const credentials = nodeCredentials(database);
-  credentials.pair(nodeA, '2026-12-02T12:00:01.000Z');
+  pairForTest(database, nodeA, '2026-12-02T12:00:01.000Z');
   setTimeout(() => {
     heard(database, '2026-12-02T12:00:02.000Z');
-    credentials.pair(nodeA, '2026-12-02T12:00:01.000Z');
+    pairForTest(database, nodeA, '2026-12-02T12:00:01.000Z');
   }, 50);
   expect(await reportUnderPairing(database, nodeA, 2_000)).toBeUndefined();
   database.close();
@@ -113,7 +114,7 @@ function completedRun(startsAtNextLogin: boolean, status = 'completed'): Adoptio
 
 test('an Agent that starts at the next login is paired, awaiting its first report, at once and not a Node yet; its first report then makes it one', async () => {
   const database = openDatabase(join(makeScratchDirectory('adopt-awaiting-'), 'hub.db'));
-  nodeCredentials(database).pair(nodeA, '2026-12-02T12:00:01.000Z');
+  pairForTest(database, nodeA, '2026-12-02T12:00:01.000Z');
   const started = Date.now();
   expect(await adoptionState(database, completedRun(true), 60_000)).toEqual({
     kind: 'awaiting-first-report',
@@ -130,7 +131,7 @@ test('an Agent that starts at the next login is paired, awaiting its first repor
 
 test('an operation that failed is a failure, not a deferred start, and a started Agent that never reports is one too', async () => {
   const database = openDatabase(join(makeScratchDirectory('adopt-failed-'), 'hub.db'));
-  nodeCredentials(database).pair(nodeA, '2026-12-02T12:00:01.000Z');
+  pairForTest(database, nodeA, '2026-12-02T12:00:01.000Z');
   expect(await adoptionState(database, completedRun(true, 'failed'), 0)).toEqual({
     detail: 'launchctl refused',
     kind: 'failed',
@@ -151,6 +152,7 @@ const offered = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfferedKeyOfTheStandInMach
 async function adoptThroughStandIns(
   password: string,
   machine: { password: string; reply?: { code: number; stdout: string } },
+  declared: Record<string, unknown> = {},
 ) {
   const cwd = makeScratchDirectory('adopt-command-');
   const answers = join(cwd, 'answers');
@@ -161,15 +163,19 @@ async function adoptThroughStandIns(
     JSON.stringify({
       account: 'user',
       address: 'node-a.example.com',
-      bootstrap: { account: 'user', password },
+      bootstrap: { account: 'user' },
       host_keys: [offered],
-      hub_url: 'http://hub.example.com:7420',
+      hub_url: 'https://hub.example.com:7420',
       node: 'node-a',
       system: 'linux',
+      ...declared,
     }),
   );
   const state = join(cwd, 'state');
-  openDatabase(join(state, 'hub.db')).close();
+  const served = openDatabase(join(state, 'hub.db'));
+  // A Hub that has served holds its trust anchor, which adoption needs before it starts.
+  await hubTrustAnchor(served, runOpenssl);
+  served.close();
   const mock = mockProcess({
     argv: [
       'node',
@@ -183,6 +189,7 @@ async function adoptThroughStandIns(
     ],
     cwd,
     env: { PATH: `${ssh.bin}:/usr/bin:/bin` },
+    stdin: `${password}\n`,
   });
   const code = await hub.run({
     process: { ...mock, spawn: (...args) => processHandle().spawn(...args) },
@@ -191,9 +198,7 @@ async function adoptThroughStandIns(
   try {
     backUpDatabase(database, join(state, 'backup.db'));
     const scan = scanFolder(state, password);
-    expect(scan.scanned).toEqual(
-      expect.arrayContaining(['backup.db', 'hub.db', 'hub.db-wal', 'ssh/id_ed25519']),
-    );
+    expect(scan.scanned).toEqual(expect.arrayContaining(['backup.db', 'hub.db', 'hub.db-wal']));
     return {
       answers: await readFile(answers, 'utf8'),
       code,
@@ -201,6 +206,8 @@ async function adoptThroughStandIns(
       printed: textsHolding([mock.stdout.text, mock.stderr.text], password),
       records: textsHolding([JSON.stringify(ssh.records())], password),
       runs: hubRunStore(database).list(nodeA),
+      scanned: scan.scanned,
+      stderr: mock.stderr.text,
       stdout: mock.stdout.text,
     };
   } finally {
@@ -216,6 +223,7 @@ test('a bootstrap password the machine refuses stays out of what node adopt prin
   expect(result.runs).toHaveLength(1);
   expect(result.runs[0]?.operations[0]).toMatchObject({ status: 'failed' });
   expect(result.stdout).toContain('Permission denied');
+  expect(result.scanned).toContain('ssh/id_ed25519');
   expect(result.printed).toEqual([]);
   expect(result.records).toEqual([]);
   expect(result.holding).toEqual([]);
@@ -234,7 +242,24 @@ test('a bootstrap password the machine writes back stays out of what node adopt 
   expect(result.runs[0]?.operations[0]).toMatchObject({ status: 'failed' });
   // Every session the machine opens answers the echo, so the Hub read it where it read the target.
   expect(result.stdout).toContain('could not read the build target');
+  expect(result.scanned).toContain('ssh/id_ed25519');
   expect(result.printed).toEqual([]);
   expect(result.records).toEqual([]);
+  expect(result.holding).toEqual([]);
+});
+
+test('node adopt refuses a declaration that holds the bootstrap password, naming the field, before any login', async () => {
+  const password = 'cobalt willow turns twice';
+  const result = await adoptThroughStandIns(
+    password,
+    { password },
+    { bootstrap: { account: 'user', password } },
+  );
+  expect(result.code).not.toBe(0);
+  expect(result.runs).toEqual([]);
+  expect(result.answers).toBe('');
+  expect(result.stderr).toContain('bootstrap.password');
+  expect(result.stderr).toContain('standard input');
+  expect(result.printed).toEqual([]);
   expect(result.holding).toEqual([]);
 });

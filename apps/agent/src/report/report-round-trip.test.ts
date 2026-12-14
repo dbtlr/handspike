@@ -14,6 +14,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { Host } from '@loomcli/core';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
+import { pairOnHub } from '../runs/round-trip-fixture.js';
 import { prepareStateFolder } from '../state/folder.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
@@ -78,7 +79,7 @@ type LiveHub = {
 
 function liveHub(name: string, clock: () => Date): LiveHub {
   const database = openDatabase(join(scratch, `${name}.db`));
-  const { agentCredential } = nodeCredentials(database).pair(node, clock().toISOString());
+  const { agentCredential } = pairOnHub(database, node, clock().toISOString());
   const app = hubApp({
     authenticate: authenticateWith(nodeCredentials(database)),
     readiness: () => undefined,

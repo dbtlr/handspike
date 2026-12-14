@@ -8,8 +8,8 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { at, nodeReporter } from '../apply/fixture.js';
 import { behindStore } from './behind.js';
 import type { BehindStore } from './behind.js';
-import { nodeCredentials } from './credentials.js';
 import { openDatabase } from './open.js';
+import { pairForTest } from './pairing-fixture.js';
 import { runStore } from './runs.js';
 
 const nodeA = nodeIdentitySchema.parse('node-a');
@@ -22,7 +22,7 @@ beforeEach(() => {
   database = openDatabase(join(makeScratchDirectory('hub-behind'), 'hub.db'));
   behind = behindStore(database);
   for (const node of [nodeA, nodeB]) {
-    nodeCredentials(database).pair(node, at(0));
+    pairForTest(database, node, at(0));
   }
   const reporter = nodeReporter(database, nodeA);
   reporter.report();

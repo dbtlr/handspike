@@ -8,6 +8,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import type { UpdateCause } from '../database/updates.js';
 import type { UpdateRunner } from './runner.js';
 import { updateScheduler } from './schedule.js';
@@ -79,9 +80,9 @@ test('a report showing either program at another version starts the steps once a
 test('a sweep asks for every paired Node with an Agent address, and stop stops the runner', async () => {
   const h = harness();
   const credentials = nodeCredentials(h.database);
-  credentials.pair(nodeA, at, 'http://192.0.2.10:7421');
-  credentials.pair(nodeB, at);
-  credentials.pair(nodeC, at, 'http://192.0.2.12:7421');
+  pairForTest(h.database, nodeA, at, 'http://192.0.2.10:7421');
+  pairForTest(h.database, nodeB, at);
+  pairForTest(h.database, nodeC, at, 'http://192.0.2.12:7421');
   credentials.revoke(nodeC, at);
   const swept = h.scheduler.sweep();
   expect(h.asked).toEqual([[nodeA, 'schedule']]);

@@ -4,7 +4,7 @@ title: "ADR-0045 - The Hub's SSH executor runs the local executor on the far mac
 description: "Over SSH, the Hub carries out every executor method by running the Agent's own executor code on the far machine. It runs it from the Hub's own build, checked byte for byte before it starts: root's copy under the server pattern, which it may run as any account, or the login account's own private copy on a Node that is one account, which it runs only as that account. OpenSSH is the transport, configured only by the Hub. The host keys pinned at first contact are the only ones it trusts, and the bootstrap password is never written to a file or put in a command's arguments or environment."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-13
+modified: 2026-12-14
 ---
 # ADR-0045 - The Hub's SSH executor runs the local executor on the far machine
 
@@ -63,3 +63,4 @@ An executor acts as one account. The Hub logs in as the account the machine's de
 - 2026-12-12: Built for a Node that is one account: the Hub runs the login account's own private copy of its build, checked before every start and never run elevated, while the server pattern keeps root's copy. Each session's umask is widened by 0022, since a login shell's umask, such as Debian's 0002, made folders the Agent refuses to keep its state in.
 - 2026-12-13: The fixed inspection program may run before the executor is installed, without elevation. See [ADR-0049](0049-machine-inspection-and-node-inventory.md).
 - 2026-12-13: Apply authorization is separate from bootstrap access and preserves both executor arrangements. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
+- 2026-12-14: The bootstrap password reaches `node adopt` and `node inspect` on standard input, and is in no file: a declaration that holds `bootstrap.password` is refused ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)). The askpass program reads the password from a named pipe of mode 0600 in the connection's private folder, which holds nothing at rest. One part of this record is still unbuilt: no command can give a private key file as the bootstrap credential, though the SSH transport accepts one.

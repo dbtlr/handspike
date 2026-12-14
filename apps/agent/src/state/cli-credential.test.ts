@@ -8,6 +8,7 @@ import { temporarySuffix } from '@handspike/service/durable.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
+import { testAnchor } from '../stand-in-hub.js';
 import { writeCliCredentialFile } from './cli-credential.js';
 import { UnsafeStateFolderError } from './folder.js';
 
@@ -29,7 +30,8 @@ const writing = {
 
 const file = {
   credential: credentialSchema('cli').parse(newCredential('cli')),
-  hub_origin: 'http://hub.example.com:7420',
+  hub_anchor: (await testAnchor()).certificate,
+  hub_origin: 'https://hub.example.com:7420',
   node: nodeIdentitySchema.parse('node-a'),
 };
 

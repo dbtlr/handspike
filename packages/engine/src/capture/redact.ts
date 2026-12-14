@@ -17,7 +17,7 @@ const secretValue = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, // Slack
   /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key ids
   /\bops_[A-Za-z0-9_-]{20,}/g, // 1Password service account tokens
-  // handspike credentials (ADR-0042), with no word boundary on either side: one can follow the `n`
+  // handspike credentials (ADR-0053), with no word boundary on either side: one can follow the `n`
   // of an escaped line break or the `20` of `%20`, or run into a suffix such as `-old`, and redacting
   // text that only looks like one costs nothing.
   /hs_(?:agent|hub|cli)_[A-Za-z0-9_-]{43}/g,

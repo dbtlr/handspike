@@ -9,24 +9,22 @@ import { versionHeader, versionUnsupportedSchema } from '@handspike/api/version.
 import { describe, expect, test } from 'vite-plus/test';
 
 import type { RunQueue } from '../runs/queue.js';
-import type { Pairing } from '../state/credentials.js';
 import type { Updater } from '../update/updater.js';
 import { agentApp } from './app.js';
-import type { Readiness } from './app.js';
+import type { AppPairing, Readiness } from './app.js';
 
 const ready: Readiness = () => undefined;
 
 // The Hub credential this Agent holds the hash of, and its pairing.
 const hubCredential = newCredential('hub');
-const pairing: Pairing = {
-  agentCredential: newCredential('agent'),
+const agentCredential = newCredential('agent');
+const pairing: AppPairing = {
   hubCredentialSha256: credentialHash(hubCredential),
-  hubOrigin: 'http://hub.example.com:7420',
   node: nodeIdentitySchema.parse('node-a'),
 };
 const instance = newInstanceIdentity();
 
-const appWith = (readiness: Readiness, paired: Pairing | undefined) =>
+const appWith = (readiness: Readiness, paired: AppPairing | undefined) =>
   agentApp({ instance, pairing: paired, readiness, version: '0.5.2' });
 
 const app = (readiness: Readiness = ready) => appWith(readiness, pairing);
@@ -42,7 +40,7 @@ const askWith = ({
   readonly authorization: string | undefined;
   readonly header: string | undefined;
   readonly method: string;
-  readonly paired: Pairing | undefined;
+  readonly paired: AppPairing | undefined;
   readonly path: string;
 }) =>
   appWith(ready, paired).request(path, {
@@ -167,7 +165,7 @@ test.each([
   ['malformed', 'Bearer hs_hub_short'],
   ['of another scheme', `Basic ${hubCredential}`],
   ['another Hub credential', authorizationHeader(newCredential('hub'))],
-  ['the Agent’s own credential', authorizationHeader(pairing.agentCredential)],
+  ['the Agent’s own credential', authorizationHeader(agentCredential)],
   ['a CLI credential', authorizationHeader(newCredential('cli'))],
 ])(
   'a credential that is %s gets the fixed 401 on status and on update',
@@ -280,7 +278,7 @@ describe('the update call', () => {
 
   test.each([
     ['another Hub credential', authorizationHeader(newCredential('hub'))],
-    ['an Agent credential', authorizationHeader(pairing.agentCredential)],
+    ['an Agent credential', authorizationHeader(agentCredential)],
     ['malformed', 'Bearer hs_hub_short'],
   ])(
     'step 2: a credential that is %s gets the fixed 401 before the body is read',

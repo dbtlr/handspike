@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 // The health endpoint, served by the Hub and by the Agent. A supervisor, the test rig, and
 // an operator with curl call it, and none of them sends the `Handspike-Version` header, so it sits
-// outside the version check and the credential check (ADR-0042). It reveals the program and
+// outside the version check and the credential check (ADR-0053). It reveals the program and
 // its version and nothing more: the 426 answer of ADR-0040 already reveals both.
 
 /** The programs that run as a service and answer health. */
