@@ -127,7 +127,7 @@ The Hub checks an Agent connection's credential again at each 15-second check an
 | Pending | No pairing and no history, and at least one pending pairing request |
 | Paired | An approved pairing whose Agent has not reported under it. The machine is a Node only from that report |
 | Reported | A report that presented this pairing's Agent credential |
-| Ready | An open Agent connection that answered the probe the Hub sent when it opened |
+| Ready | A report under this pairing, and an open Agent connection that answered the probe the Hub sent when it opened |
 | To pair again | A Node whose Hub credential the Hub no longer holds, after a store reset or a migration |
 | Revoked | A Node an operator revoked |
 

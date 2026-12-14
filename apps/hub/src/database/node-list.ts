@@ -190,8 +190,10 @@ function stateOf(row: StateRow, ready: boolean): NodeState {
   if (row.hashes !== 2 || row.has_hub_credential !== 1) {
     return 'pair-again';
   }
-  if (ready) {
-    return 'ready';
+  // A machine is a Node only from its first report under this pairing (ADR-0053), so a connection
+  // that is ready before that report leaves the pairing in the paired state.
+  if (row.heard_at === null || row.heard_at < row.paired_at) {
+    return 'paired';
   }
-  return row.heard_at !== null && row.heard_at >= row.paired_at ? 'reported' : 'paired';
+  return ready ? 'ready' : 'reported';
 }

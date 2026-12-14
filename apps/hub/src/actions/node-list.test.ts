@@ -8,9 +8,10 @@ import { hub } from '../application.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { agentConnections } from '../database/agent-connections.js';
 import { behindStore } from '../database/behind.js';
-import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { pairingRequests } from '../database/pairing-requests.js';
 
 let database = '';
@@ -44,9 +45,8 @@ test('node list shows each declared or paired identity once, including machines 
     'fleet/hosts/node-c.yaml': 'name: node-c\nos: darwin\n',
   });
   const opened = openDatabase(database);
-  const credentials = nodeCredentials(opened);
-  credentials.record(nodeIdentitySchema.parse('node-c'), newCredentialSet(), at(0), undefined);
-  credentials.record(nodeIdentitySchema.parse('node-b'), newCredentialSet(), at(1), undefined);
+  pairForTest(opened, nodeIdentitySchema.parse('node-c'), at(0));
+  pairForTest(opened, nodeIdentitySchema.parse('node-b'), at(1));
   opened.close();
 
   const { lines, nodes } = await list(checkout);
@@ -72,7 +72,7 @@ test('node list shows the last report the Hub heard and the behind mark without 
   try {
     const opened = openDatabase(database);
     const node = nodeIdentitySchema.parse('node-a');
-    nodeCredentials(opened).record(node, newCredentialSet(), at(0), undefined, agent.url.origin);
+    pairForTest(opened, node, at(0), agent.url.origin);
     let now = at(1);
     const reporter = nodeReporter(opened, node, () => now);
     reporter.report();
@@ -103,7 +103,7 @@ test('node list distinguishes revocation from never pairing and keeps the last r
   const opened = openDatabase(database);
   const node = nodeIdentitySchema.parse('node-b');
   const credentials = nodeCredentials(opened);
-  credentials.record(node, newCredentialSet(), at(0), undefined);
+  pairForTest(opened, node, at(0));
   nodeReporter(opened, node, () => at(1)).report();
   credentials.revoke(node, at(2));
   opened.close();
@@ -143,9 +143,11 @@ test('node list tells pending, paired, reported, ready, to pair again, and revok
   const credentials = nodeCredentials(opened);
   const now = new Date().toISOString();
   for (const name of ['node-b', 'node-c', 'node-d', 'node-e', 'node-f']) {
-    credentials.record(identity(name), newCredentialSet(), at(0), undefined);
+    pairForTest(opened, identity(name), at(0));
   }
   nodeReporter(opened, identity('node-c'), () => at(1)).report();
+  // A Node is ready only once it has also reported under its pairing.
+  nodeReporter(opened, identity('node-d'), () => at(1)).report();
   const connections = agentConnections(opened);
   connections.opened('00000000-0000-4000-8000-000000000001', identity('node-d'), at(1));
   connections.ready('00000000-0000-4000-8000-000000000001', at(1));
@@ -185,10 +187,9 @@ test('node list tells pending, paired, reported, ready, to pair again, and revok
 test('a report heard before the Node was paired again leaves it paired, not reported', async () => {
   const opened = openDatabase(database);
   const node = nodeIdentitySchema.parse('node-a');
-  const credentials = nodeCredentials(opened);
-  credentials.record(node, newCredentialSet(), at(0), undefined);
+  pairForTest(opened, node, at(0));
   nodeReporter(opened, node, () => at(1)).report();
-  credentials.record(node, newCredentialSet(), at(2), undefined);
+  pairForTest(opened, node, at(2));
   opened.close();
   const { nodes } = await list(nodeACheckout());
   expect(nodes).toEqual([
