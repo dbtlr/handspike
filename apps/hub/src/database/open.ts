@@ -5,10 +5,12 @@ import { dirname } from 'node:path';
 import { migrate, userVersion } from '@handspike/service/migrations.js';
 import { EX_NOINPUT, FatalError, escapeControlCharacters } from '@loomcli/core';
 
+import { checkStore } from '../store/state.js';
+import { holdKey } from '../store/store.js';
 import { latestMigration, migrations } from './migrations.js';
 
-// Opening the Hub's database: the folder, the connection's settings, the backup, and the
-// migrations, in that order.
+// Opening the Hub's database: the folder, the connection's settings, the backup, the
+// migrations, and the check of the store's files, in that order.
 
 /** How long, in milliseconds, a statement waits for another connection's lock. */
 const busyTimeout = 5000;
@@ -52,10 +54,18 @@ function isGone(path: string): boolean {
  * missing file throws `NoHubDatabaseError` and nothing is made, even when the file goes between a
  * check and the open. Throws `DatabaseNewerError` when a later Hub has
  * migrated it past what this one knows.
+ *
+ * It then checks the store's files against the database (ADR-0052), making them for a database
+ * that has none, and throws `StoreKeyMissingError`, `StoreKeyMismatchError`, or `RestoreHoldError`
+ * when they disagree, so no command works on a database that may have been restored. Only the
+ * `store` commands, which repair those files, pass `store: 'unchecked'`.
  */
 export function openDatabase(
   path: string,
-  { create = true }: { readonly create?: boolean } = {},
+  {
+    create = true,
+    store = 'checked',
+  }: { readonly create?: boolean; readonly store?: 'checked' | 'unchecked' } = {},
 ): Database {
   // The database holds what every Node reported, so only the Hub's own account may read it.
   // SQLite gives the log files it creates the database file's mode, but reuses ones a crash left
@@ -104,8 +114,18 @@ export function openDatabase(
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
     // SQLite checks a `REFERENCES` clause only on a connection that turns the check on.
     database.run('PRAGMA foreign_keys = ON');
+    // A deleted row or a dropped table is overwritten with zeros, not left in a freed page, so
+    // what the Hub deletes is gone from the file. Some builds of SQLite leave this off.
+    database.run('PRAGMA secure_delete = ON');
     useWriteAheadLog(database);
-    migrate(database, migrations);
+    if (migrate(database, migrations).length > 0) {
+      // The log still holds the pages the migrations replaced, such as the plain Hub credentials
+      // the store's migration deleted. Writing it back and emptying it leaves them in no file.
+      database.run('PRAGMA wal_checkpoint(TRUNCATE)');
+    }
+    if (store === 'checked') {
+      holdKey(database, checkStore(database));
+    }
     return database;
   } catch (error) {
     database.close();

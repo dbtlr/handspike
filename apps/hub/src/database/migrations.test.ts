@@ -26,7 +26,9 @@ test('each migration number equals its position', () => {
 });
 
 test('a fresh database migrates to the latest version', () => {
-  expect(migrate(database, migrations)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  expect(migrate(database, migrations)).toEqual([
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  ]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
@@ -35,7 +37,6 @@ test('a fresh database migrates to the latest version', () => {
     { name: 'answered_place' },
     { name: 'credential' },
     { name: 'gap' },
-    { name: 'hub_credential' },
     { name: 'hub_run' },
     { name: 'hub_run_operation' },
     { name: 'node' },
@@ -53,6 +54,8 @@ test('a fresh database migrates to the latest version', () => {
     { name: 'run_operation' },
     { name: 'ssh_route' },
     { name: 'state_shift' },
+    { name: 'store_entry' },
+    { name: 'store_state' },
     { name: 'update_attempt' },
   ]);
 });
@@ -78,7 +81,7 @@ function databaseWithRowsAtMigration2(): void {
 
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
-  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
   ).toEqual([
@@ -123,7 +126,7 @@ test('migration 4 keeps every paired Node, with no Agent address', () => {
   database.run(`INSERT INTO node (identity, paired_at, revoked_at) VALUES ('node-a', ?, NULL)`, [
     t(0),
   ]);
-  expect(migrate(database, migrations)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  expect(migrate(database, migrations)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
   expect(database.query('SELECT identity, agent_origin FROM node').all()).toEqual([
     { agent_origin: null, identity: 'node-a' },
   ]);
@@ -151,7 +154,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
     `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
-  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
   ]);

@@ -606,6 +606,34 @@ export const migrations: readonly Migration[] = [
         CHECK (needs_sudo IN (0, 1));
     `,
   },
+  {
+    name: 'The encrypted store',
+    number: 15,
+    // The Hub's store (ADR-0052). `store_entry` holds each entry's value only as ciphertext, with
+    // the nonce it was sealed with and the identity of the key that sealed it. `store_state` is one
+    // row, absent until the Hub makes or adopts a store key: the identity of the key the entries
+    // use, and the trust count in its lineage, which the trust file beside the database also holds.
+    //
+    // The table of plain Hub credentials goes, and none of them moves into the store: a Node
+    // paired before this migration is paired again. `open.ts` overwrites what this deletes.
+    sql: `
+      CREATE TABLE store_entry (
+        name TEXT PRIMARY KEY,
+        key_id TEXT NOT NULL,
+        nonce BLOB NOT NULL CHECK (length(nonce) = 12),
+        sealed BLOB NOT NULL CHECK (length(sealed) >= 16)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE store_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        key_id TEXT NOT NULL,
+        lineage TEXT NOT NULL,
+        trust_count INTEGER NOT NULL CHECK (trust_count >= 0)
+      ) STRICT;
+
+      DROP TABLE hub_credential;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

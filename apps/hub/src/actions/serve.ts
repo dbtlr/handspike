@@ -14,6 +14,7 @@ import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
 import type { serveCommand } from '../commands/serve.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
+import { nodesToPairAgain } from '../database/node-list.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { reportRecorder } from '../database/reports.js';
 import { fleetAnswerSource } from '../fleet-answer.js';
@@ -46,6 +47,16 @@ export function databasePathFrom(
   given: string | undefined,
 ): string {
   return given === undefined ? defaultDatabasePath(host.env) : resolve(host.cwd, given);
+}
+
+/**
+ * What `serve` warns at start for the Nodes it holds no Hub credential for (ADR-0052): each was
+ * paired before the store existed, or the store was reset since.
+ */
+export function pairAgainWarning(nodes: readonly string[]): string {
+  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(nodes);
+  const [it, each] = nodes.length === 1 ? ['it', 'it'] : ['them', 'each'];
+  return `The Hub holds no Hub credential for ${names}: paired before the Hub kept its credentials in the store, or before the store was reset. The Hub pushes ${it} no run until ${each} is paired again with node pair or node adopt.`;
 }
 
 /** `--fleet` names a folder that does not hold `fleet/hosts`, so it is not a Fleet configuration checkout. */
@@ -149,6 +160,10 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // `service install` creates it first under the umask, so the Hub closes it to other accounts
       // here. With XDG_STATE_HOME set, the log's folder under the home stays as the install made it.
       await chmod(dirname(databasePath), 0o700);
+    }
+    const unpushable = nodesToPairAgain(database);
+    if (unpushable.length > 0) {
+      await out.warn(pairAgainWarning(unpushable));
     }
     // A run recorded before a push that never recorded its outcome may have reached the Agent, so
     // the Hub holds it as unanswered and withdraws it before it next pushes to that Node (ADR-0044).

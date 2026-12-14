@@ -239,6 +239,13 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
+        // The store flushes its key file and trust file as the machine the Hub runs on needs, which
+        // on darwin is a call into libSystem. A host a test stands in must never choose that, so
+        // this one module reads the platform from the process.
+        files: ['apps/hub/src/store/platform.ts'],
+        rules: { '@loomcli/host-bypass': 'off' },
+      },
+      {
         // The Agent's state, service, and LaunchDaemon code moves and writes its state files and
         // unit files, and its serve action resolves paths, with the platform's fs and path modules.
         files: [
