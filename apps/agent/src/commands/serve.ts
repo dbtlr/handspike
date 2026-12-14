@@ -12,7 +12,8 @@ const secondsSchema = z
   .refine(Number.isSafeInteger, 'Give a whole number of seconds from 1.');
 
 export const serveCommand = new Command('serve', {
-  description: 'Run the Agent service on this Node: its HTTP API and its local state-shift log.',
+  description:
+    'Run the Agent service on this Node: its connection to the Hub, which carries every call of the Hub, its health listener on the loopback address, and its local state-shift log.',
 })
   .option('listen', {
     default: defaultListen,

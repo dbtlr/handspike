@@ -9,11 +9,10 @@ import type { z } from 'zod';
 import type { RunAnswer, RunQueue } from '../runs/queue.js';
 import type { Updater } from '../update/updater.js';
 
-// The calls the Hub makes to a paired Agent over the Agent connection (ADR-0054). Each is served as
-// the Agent's listener served the same call, through the same code: the run call and the
-// withdrawal through `runCallAnswer`, the status through `agentStatus`. The answers that differ are
-// those ADR-0054 sets: the inventory refresh names its sequence in the body, and the update call's
-// body is the manifest alone, whose binaries the Agent downloads.
+// The calls the Hub makes to a paired Agent over the Agent connection (ADR-0054), the only way the
+// Hub reaches an Agent: the run call and the withdrawal through `runCallAnswer`, the status through
+// `agentStatus`, the inventory refresh, whose answer names its sequence in the body, and the update
+// call, whose body is the manifest alone and whose binaries the Agent downloads.
 
 /** What the calls need of a paired Agent. */
 export type CallSettings = {
@@ -75,7 +74,7 @@ export function runCallAnswer<Request, Body>(
   return answer(read.value);
 }
 
-// The text of a call's body as JSON, as the listener read it from a request, or `undefined` when
+// The text of a call's body as JSON, as a request would carry it, or `undefined` when
 // it cannot be written, as for a value nested past the stack's depth. A call with no body is
 // `null`, which no schema of a call that has one accepts.
 function textOf(body: unknown): string | undefined {
@@ -86,8 +85,7 @@ function textOf(body: unknown): string | undefined {
   }
 }
 
-// The answer to a run call or a withdrawal whose body came in a frame, read as the listener reads
-// a request's text.
+// The answer to a run call or a withdrawal whose body came in a frame, read from its JSON text.
 function runCall<Request, Body>(
   body: unknown,
   schema: z.ZodType<Request>,
@@ -114,7 +112,7 @@ function runCall<Request, Body>(
  *
  * Never rejects: a call whose work throws is answered 500 with no body, so no thrown message, which
  * could hold a value sent, leaves the Agent. The sudo password of a push stays in memory, in the
- * frame and the run queue, as it does for the listener's route.
+ * frame and the run queue.
  */
 export function agentCalls(settings: CallSettings): AgentHandlers['serve'] {
   const { instance, node, runs, version } = settings;

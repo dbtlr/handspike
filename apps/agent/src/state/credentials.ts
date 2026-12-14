@@ -79,7 +79,7 @@ export function writeCredentials(
 /**
  * The pairing the store holds, or `undefined` when it is not paired: a pairing key that is absent
  * or not valid reads as unpaired, an anchor and an HTTPS origin included (ADR-0053), and the Agent
- * then refuses every call but health, never checks in, and opens no Agent connection.
+ * then never checks in and opens no Agent connection, so no call of the Hub reaches it.
  */
 export function pairingOf(store: CredentialStore): Pairing | undefined {
   const parsed = storedPairingSchema.safeParse(store);

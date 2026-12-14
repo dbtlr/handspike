@@ -257,7 +257,7 @@ test('serve says the address, the state folder, the instance, and the log identi
   await running;
 });
 
-test('a paired serve answers the status call over its connection and on its listener, and names no credential in its line', async () => {
+test('a paired serve answers the status call over its connection, not on its listener, and names no credential in its line', async () => {
   hub.answer = () => Response.json({ code: 'unauthenticated' }, { status: 401 });
   const hubCredential = newCredential('hub');
   const agentCredential = pairWithFakeHub(hubCredential);
