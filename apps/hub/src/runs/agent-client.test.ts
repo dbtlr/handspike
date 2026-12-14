@@ -1,24 +1,18 @@
 import type { Exchange } from '@handspike/api/connection.js';
-import { newCredential } from '@handspike/api/credential.js';
 import {
   newInstanceIdentity,
   newLogIdentity,
   newRunIdentity,
   nodeIdentitySchema,
 } from '@handspike/api/identity.js';
-import { updatePath } from '@handspike/api/paths.js';
 import type { RunPush } from '@handspike/api/run.js';
-import { versionHeader } from '@handspike/api/version.js';
-import type { Server, TCPSocketListener } from 'bun';
-import { afterEach, describe, expect, test } from 'vite-plus/test';
+import { expect, test } from 'vite-plus/test';
 
-import { callAgent, pushToAgent, statusOfAgent, withdrawFromAgent } from './agent-client.js';
-import type { AgentCallTarget } from './agent-client.js';
+import { pushToAgent, statusOfAgent, withdrawFromAgent } from './agent-client.js';
 import { scriptedCalls } from './scripted-calls.js';
 
 // The Hub's side of the run call, the withdrawal and the status call, which travel over the Agent
-// connection (ADR-0044, ADR-0054), against scripted connections; and `callAgent`, which the update
-// call still sends to the Agent's listener, against a real server on the loopback.
+// connection (ADR-0044, ADR-0054), against scripted connections.
 
 const version = '0.4.0';
 const nodeA = nodeIdentitySchema.parse('node-a');
@@ -173,150 +167,4 @@ test.each([
   ['no connection', { kind: 'not-reached', reason: 'none' } as const],
 ])('a status call answered with %s gives no status', async (_what, exchange) => {
   expect(await statusOfAgent(answering(exchange).target)).toBeUndefined();
-});
-
-// `callAgent` carries the update call to the Agent's listener until that call moves to the Agent
-// connection too.
-describe('callAgent', () => {
-  const credential = newCredential('hub');
-  let servers: Server<undefined>[] = [];
-  let listeners: TCPSocketListener[] = [];
-
-  afterEach(async () => {
-    await Promise.all(servers.map((server) => server.stop(true)));
-    for (const listener of listeners) {
-      listener.stop(true);
-    }
-    servers = [];
-    listeners = [];
-  });
-
-  type Seen = { method: string; path: string; headers: Headers; body: string };
-
-  // A stand-in Agent answering every request with `reply`, recording what it was sent.
-  function agent(reply: (request: Request) => Response | Promise<Response>) {
-    const seen: Seen[] = [];
-    const server = Bun.serve({
-      fetch: async (request) => {
-        seen.push({
-          body: await request.text(),
-          headers: request.headers,
-          method: request.method,
-          path: new URL(request.url).pathname,
-        });
-        return reply(request);
-      },
-      hostname: '127.0.0.1',
-      port: 0,
-    });
-    servers.push(server);
-    const target: AgentCallTarget = {
-      agentOrigin: `http://127.0.0.1:${server.port}`,
-      credential,
-      fetch,
-      timeoutMs: 2000,
-      version,
-    };
-    return { seen, target };
-  }
-
-  const replying = (status: number, body: unknown) =>
-    agent(() => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }));
-
-  const post = { body: '{}', contentType: 'application/json', method: 'POST' } as const;
-
-  test('a call carries the Hub credential, the version header and the body, and reads the answer', async () => {
-    const { seen, target } = replying(202, { outcome: 'accepted' });
-    expect(await callAgent(target, updatePath, post)).toEqual({
-      body: { outcome: 'accepted' },
-      kind: 'answer',
-      status: 202,
-    });
-    expect(seen).toHaveLength(1);
-    const [call] = seen;
-    expect(call?.method).toBe('POST');
-    expect(call?.path).toBe(updatePath);
-    expect(call?.headers.get('Authorization')).toBe(`Bearer ${credential}`);
-    expect(call?.headers.get(versionHeader)).toBe(`hub/${version}`);
-    expect(call?.headers.get('Content-Type')).toBe('application/json');
-    expect(call?.body).toBe('{}');
-  });
-
-  test('an answer that is not JSON is no answer', async () => {
-    expect(await callAgent(replying(202, 'accepted').target, updatePath, post)).toMatchObject({
-      kind: 'no-answer',
-      status: 202,
-    });
-  });
-
-  test('a redirect is no answer, and is not followed', async () => {
-    const elsewhere = replying(202, {});
-    const { target } = agent(
-      () =>
-        new Response(null, {
-          headers: { Location: `${elsewhere.target.agentOrigin}${updatePath}` },
-          status: 307,
-        }),
-    );
-    expect(await callAgent(target, updatePath, post)).toMatchObject({ kind: 'no-answer' });
-    expect(elsewhere.seen).toEqual([]);
-  });
-
-  test('an answer larger than the bound is no answer, and is not read whole', async () => {
-    const { target } = agent(() =>
-      Response.json({ padding: 'x'.repeat(1024 * 1024) }, { status: 503 }),
-    );
-    const outcome = await callAgent(target, updatePath, post);
-    // Refused for its size, not for a timeout or a body that is not JSON.
-    expect(outcome).toMatchObject({ kind: 'no-answer' });
-    expect(outcome).toHaveProperty('reason', expect.stringContaining('larger than 65536 bytes'));
-  });
-
-  test('a call to an Agent that takes no connection never reached it, and names no credential', async () => {
-    const { target } = replying(202, {});
-    await servers[0]?.stop(true);
-    const outcome = await callAgent(target, updatePath, post);
-    expect(outcome).toMatchObject({ kind: 'not-reached' });
-    expect(JSON.stringify(outcome)).not.toContain(credential);
-  });
-
-  test('a call the Agent does not answer in time got no answer', async () => {
-    const { seen, target } = agent(async () => {
-      await Bun.sleep(2000);
-      return Response.json({}, { status: 202 });
-    });
-    expect(await callAgent({ ...target, timeoutMs: 100 }, updatePath, post)).toEqual({
-      kind: 'no-answer',
-      reason: 'the Agent did not answer within 0.1 s',
-    });
-    expect(seen).toHaveLength(1);
-  });
-
-  test('a call whose connection breaks after the request is sent got no answer', async () => {
-    // A listener that takes the connection and drops it as soon as the request arrives.
-    let dropped = 0;
-    const listener = Bun.listen({
-      hostname: '127.0.0.1',
-      port: 0,
-      socket: {
-        data: (socket) => {
-          dropped += 1;
-          socket.terminate();
-        },
-      },
-    });
-    listeners.push(listener);
-    const target: AgentCallTarget = {
-      agentOrigin: `http://127.0.0.1:${listener.port}`,
-      credential,
-      fetch,
-      timeoutMs: 1000,
-      version,
-    };
-    const outcome = await callAgent(target, updatePath, post);
-    expect(outcome).toMatchObject({ kind: 'no-answer' });
-    // The request arrived and the connection broke; the call did not merely run out of time.
-    expect(dropped).toBeGreaterThan(0);
-    expect(outcome).not.toMatchObject({ reason: expect.stringContaining('did not answer within') });
-  });
 });
