@@ -19,6 +19,9 @@ export function disposableIdentity(address: string) {
       'ec',
       '-pkeyopt',
       'ec_paramgen_curve:P-256',
+      // Bun needs a named curve. LibreSSL otherwise encodes explicit parameters.
+      '-pkeyopt',
+      'ec_param_enc:named_curve',
       '-nodes',
       '-days',
       '1',
@@ -27,16 +30,17 @@ export function disposableIdentity(address: string) {
       '-addext',
       `subjectAltName=IP:${address}`,
       '-keyout',
-      '-',
-      '-out',
-      '-',
+      // macOS LibreSSL treats '-' as a filename. OpenSSL on Linux writes it to the pipe.
+      process.platform === 'darwin' ? '/dev/stdout' : '-',
     ],
     { stderr: 'pipe', stdout: 'pipe' },
   );
   const pem = result.stdout.toString();
   const split = pem.indexOf('-----BEGIN CERTIFICATE-----');
   if (!result.success || split <= 0) {
-    throw new Error('Cannot create the disposable Hub identity. Use OpenSSL 3 or later.');
+    throw new Error(
+      'Cannot create the disposable Hub identity. Check that openssl supports req -addext.',
+    );
   }
   return { cert: pem.slice(split), key: pem.slice(0, split) };
 }

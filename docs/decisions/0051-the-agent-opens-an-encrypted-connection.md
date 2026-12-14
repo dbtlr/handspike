@@ -20,9 +20,9 @@ The Agent opens one persistent secure WebSocket to the Hub. The Hub decides when
 
 ### Trust before contact
 
-Handspike generates a disposable Hub TLS identity. The rig stands in for verified setup. It supplies the intended HTTPS origin and the Hub's public trust anchor to each client independently of that connection. The private key stays on the Hub. Each client checks the certificate against the supplied trust anchor and the intended name before presenting its own credential. A public root or the address alone cannot establish trust. Require TLS from the first byte on every network. Refuse plaintext, redirects and an unexpected peer. Do not learn a replacement identity by reconnecting.
+Handspike generates a disposable Hub TLS identity. The rig stands in for verified setup. It supplies the intended HTTPS origin and the Hub's public trust anchor to each caller independently of that connection. The private key stays on the Hub. Each caller checks the certificate against the supplied trust anchor and the intended name before presenting its own credential. A public root or the address alone cannot establish trust. Require TLS from the first byte on every network. Refuse plaintext, redirects and an unexpected peer. Do not learn a replacement identity by reconnecting.
 
-The same trust anchor must survive a Hub restart. A changed anchor requires fresh verified setup. The proof has no renewal or permanent enrollment. Operator approval of a specific pending Agent, protected storage, revocation of live sessions and key renewal belong with pairing before ordinary use. Only synthetic credentials are used here. Keep them out of arguments, diagnostics, results and history.
+The same trust anchor must survive a Hub restart. A changed anchor requires fresh verified setup. The proof has no key renewal and no lasting pairing. Operator approval of a specific pending Agent, protected storage, revocation of live sessions and key renewal belong with pairing before ordinary use. Only synthetic credentials are used here. Keep them out of arguments, diagnostics, results and history.
 
 ### Two callers
 

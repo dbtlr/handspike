@@ -166,16 +166,20 @@ CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.
 
 ### Prove the encrypted Agent connection
 
-The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-connection.md) needs both disposable machines. Put OpenSSL 3 or later on `PATH` for this test and the local TLS tests. Handspike uses it to generate a fresh Hub certificate and key in memory. The proof leaves a guest executable on each disposable machine. Start from the repository root with no other rig in use.
+The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-connection.md) needs both disposable machines. This test and the local TLS tests use `openssl` from `PATH`, either macOS LibreSSL or OpenSSL 3 or later. Handspike uses it to generate a fresh Hub certificate and key in memory. The proof leaves a guest executable on each disposable machine. Start from the repository root with no other rig in use.
 
 ```sh
-bun run rig:up
 (
-  cd packages/test-rig || exit 1
-  HANDSPIKE_CONNECTION_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
-    bun run test src/connection.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+  bun run rig:up || exit $?
+  result=0
+  (
+    cd packages/test-rig || exit 1
+    HANDSPIKE_CONNECTION_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+      bun run test src/connection.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+  ) || result=$?
+  bun run rig:down || exit $?
+  exit "$result"
 )
-bun run rig:down
 ```
 
 The rig copies a compiled test program over its verified SSH setup connection. It passes disposable credentials and the expected certificate on standard input. The guest opens no Agent port and runs no scheduled check-in. It uses the real CLI client to read fixture state, checks refusal of plaintext, a different Hub identity and exchanged caller credentials, then opens the Agent connection. A TCP relay on the Mac forwards encrypted bytes to the proof Hub. It drops the connection once. The test then stops and recreates the Hub listener and connection registry with the same identity. Each time, a fresh probe must complete.
