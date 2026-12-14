@@ -220,7 +220,7 @@ An Agent's check-in with the Hub, on its schedule or when it comes back, after w
 _Avoid_: Sync, poll
 
 **Status call**:
-The call the Hub and each Agent serve that answers who the receiver is, and for the Hub who the caller is. A 200 answer from an Agent's status call confirms that it accepts the Hub's credential. It is not an operation status.
+The call that answers who the receiver is. The Hub serves one to the Agent and the CLI, which also answers who the caller is. An Agent answers one over its Agent connection, and its 200 answer confirms that it accepts the Hub's credential. It is not an operation status.
 _Avoid_: Health, ping, whoami
 
 **Update call**:

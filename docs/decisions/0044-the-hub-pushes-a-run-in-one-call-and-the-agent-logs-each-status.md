@@ -91,16 +91,16 @@ These are [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)'
 
 **The Hub pushes only where a run can be carried out.** It pushes a run to a Node only when three things hold:
 
-- the Node is paired ([ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md));
-- its last report names the Hub's version ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md));
+- the Node is paired ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md));
+- its last report and its Agent connection both name the Hub's version ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md));
 - the Hub holds no run for it as unanswered.
 
-The Hub pushes over the Node's Agent connection, and only while that connection is ready ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). It keeps no address for an Agent.
+The Hub pushes over the Node's Agent connection, and only while that connection is open for calls ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). It keeps no address for an Agent.
 
 **The Hub keeps a record of each run.** Before it pushes a run, the Hub records it with every operation pending. It then records the call's outcome, for a run that still has none; an acceptance the Hub learned from a report first stands:
 
 - **accepted**, at the entry the answer named;
-- **refused**, when the Agent answered with a refusal, or the push never reached it because the Hub held no ready Agent connection for the Node, or the socket refused the frame. Each operation is then skipped, naming why.
+- **refused**, when the Agent answered with a refusal, or the push never reached it because the Hub held no Agent connection open for calls for the Node, or the frame could not be sent. Each operation is then skipped, naming why.
 - **unanswered**, when the push may have reached the Agent and got no answer. A run the Hub recorded and holds no outcome for, such as after the Hub restarted mid-push, is unanswered too.
 
 The Hub withdraws an unanswered run. It tries again within a bound it sets, and then whenever it next reaches the Agent, before it pushes anything else, until the run is no longer unanswered. For a run it still holds as unanswered, it records the answer: accepted at the entry named, or **withdrawn**, with each operation skipped, naming the withdrawal. An answer of `log_changed` also makes the run withdrawn. A withdrawn run never ran: no operation starts until the Hub holds its `working` entry, which follows the run's acceptance in the same log, and a Hub that holds an acceptance holds the run as accepted, not unanswered. An answer for a run the Hub no longer holds as unanswered changes no run; the Hub keeps only the place it names, for the check below.
@@ -148,7 +148,7 @@ This record settles runs that the Agent carries out with its built-in formulas, 
 - Operations the Hub carries out itself over SSH sit in the same run as operations an Agent carries out.
 - The Hub redacts all detail again, against the secret values it holds, before recording it ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
 
-Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secrets named by declarations in a run it pushes. The one-run password of [ADR-0050](0050-authorize-sudo-for-one-apply-run.md) travels separately from those inputs. The executor must exclude it from detail before recording or reporting anything, even if a program echoes it. Adoption, a run the Hub carries out itself, hands the Agent its pairing bundle through the Agent's `pair` command on its standard input, as [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md) sets for pairing. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records a pushed run's detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas.
+Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secrets named by declarations in a run it pushes. The one-run password of [ADR-0050](0050-authorize-sudo-for-one-apply-run.md) travels separately from those inputs. The executor must exclude it from detail before recording or reporting anything, even if a program echoes it. Adoption, a run the Hub carries out itself, pairs the Agent through the exchange of [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md), so no credential crosses its SSH connection. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records a pushed run's detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas.
 
 ## Considered options
 
@@ -182,4 +182,4 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 - 2026-12-11: It stays proposed: no barrier the Hub verifies holds a pushed run, and no run mixes the Hub's operations with an Agent's. A fleet writes no formulas, so no run is pinned to a bundle; declared actions rest on ADR-0047.
 - 2026-12-13: The push can carry authorization that never enters the state-shift log. The outcome survives replay. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-14: Adoption no longer hands the Agent a pairing bundle. It runs the Agent's `pair --no-wait`, approves the pairing request with the pairing code it reads over the pinned SSH connection, and runs `pair` again to finish, so no credential crosses that connection ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)). A Node an operator pairs keeps the address `node approve --agent-url` gave, or none.
-- 2026-12-14: The run call and the withdrawal travel over the Agent connection, with the answers this record sets, and the Hub keeps no address for an Agent ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). A push never reached the Agent when the Hub held no ready connection for the Node.
+- 2026-12-14: The run call and the withdrawal travel over the Agent connection, with the answers this record sets, and the Hub keeps no address for an Agent ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). A push never reached the Agent when the Hub held no connection open for calls for the Node. A Node whose Agent connection names another version than the Hub's gets no run.

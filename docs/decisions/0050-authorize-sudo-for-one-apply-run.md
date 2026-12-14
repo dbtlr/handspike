@@ -9,7 +9,7 @@ modified: 2026-12-14
 
 # ADR-0050 - An operator authorizes sudo for one apply run
 
-> [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) changes the transport on the disposable rig only. The shipped commands still follow this record, including its network requirements.
+> [ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md) changes the transport: the password reaches the Agent only over the Agent connection, under the trust anchor of [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md).
 
 ## Context
 

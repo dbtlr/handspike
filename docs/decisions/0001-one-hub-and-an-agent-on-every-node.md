@@ -8,7 +8,7 @@ modified: 2026-12-14
 ---
 # ADR-0001 - A fleet has one Hub and an Agent on every Node
 
-> [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md) changes the transport on the disposable rig only. The shipped commands still follow this record, including its network requirements.
+> [ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md) changes the transport: the Hub calls an Agent only over the connection that Agent opened, under the trust anchor of [ADR-0051](0051-the-agent-opens-an-encrypted-connection.md). A Node needs a route out to the Hub and no route in.
 
 ## Context
 
@@ -34,7 +34,7 @@ An item an Agent observes is recorded whether or not the configuration declares 
 
 Every Node has a stable identity by which the Hub can address it whenever it is online. A tailnet is the first source of that identity. Other sources, such as a recorded address or domain for a cloud machine, can be added later.
 
-No connection between the Hub and an Agent is held open. The Hub pushes to a Node that is online. A Node the Hub cannot reach is recorded as behind and is planned for when it next checks in.
+Each paired Agent holds one connection open to the Hub, the Agent connection ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). The Hub pushes to a Node over it. A Node the Hub cannot reach is recorded as behind and is planned for when it next checks in.
 
 Agents reach the Hub only through its API. An Agent has no SSH access to the Hub.
 
@@ -57,8 +57,8 @@ Operators do not run the Hub or the Agent directly. They ask the Hub through the
 
 - The fleet is eventually consistent: an offline Node converges when it returns.
 - The Hub is an always-on service that other Nodes depend on to change. A Node keeps running unchanged while the Hub is down.
-- Every Agent serves an API the Hub can reach at the Node's identity, and refuses any call that does not carry the Hub's credential.
-- Every Node needs an identity the Hub can address. A Node that checks in but cannot be reached at its identity is planned for and stays behind, because the Hub delivers a run only by calling the Agent's API.
+- Every Agent serves the Hub's calls over the connection it opened to the Hub, and only after the Hub has presented its credential there.
+- Every Node needs an identity the Hub can address. A Node that checks in while its Agent connection is closed is planned for and stays behind, because the Hub delivers a run only over that connection.
 - Unattended delivery removes the per-apply review both predecessors relied on. [ADR-0002](0002-handspike-acts-only-on-upstream-configuration.md) moves that review to a plan before release.
 
 ## Changelog
