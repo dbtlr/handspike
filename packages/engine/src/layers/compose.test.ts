@@ -119,6 +119,15 @@ test('unnamed maps that differ only in key order are one entry', () => {
   ).toEqual([{ a: 1, b: 2 }]);
 });
 
+test('a list keeps nan, each infinity and null as separate entries, as TOML can spell each one', () => {
+  expect(
+    mergeValue(
+      [Number.NaN, Number.POSITIVE_INFINITY, null],
+      [Number.NEGATIVE_INFINITY, Number.NaN, 1],
+    ),
+  ).toEqual([Number.NaN, Number.POSITIVE_INFINITY, null, Number.NEGATIVE_INFINITY, 1]);
+});
+
 test('tags that write one unnamed map in a different key order agree on one entry', async () => {
   const dir = repo({
     'layers/tag-a/files/tool.json.yaml': 'rules: [{source: shared, target: local}]',

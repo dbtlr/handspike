@@ -1,1 +1,2 @@
 - Fix lists in JSON and TOML files rendered from YAML that kept two copies of an entry when scopes wrote the same map with its keys in a different order.
+- Fix lists in TOML files rendered from YAML that kept only one of `nan`, `inf` and `-inf` when a list held more than one of them.
