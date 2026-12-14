@@ -12,9 +12,7 @@ import {
   updatePath,
   withdrawPath,
 } from '@handspike/api/paths.js';
-import { readBody } from '@handspike/api/read-body.js';
 import { maxRunBytes, runPushSchema, runWithdrawSchema } from '@handspike/api/run.js';
-import type { AgentStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { agentPolicy, agentUpdatePolicy } from '@handspike/api/version.js';
 import { Hono } from 'hono';
@@ -22,6 +20,7 @@ import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { z } from 'zod';
 
+import { agentStatus, runCallAnswer } from '../connection/calls.js';
 import type { RunAnswer, RunQueue } from '../runs/queue.js';
 import type { Pairing } from '../state/credentials.js';
 import type { Updater } from '../update/updater.js';
@@ -138,13 +137,9 @@ export function agentApp({
   // An unpaired Agent refuses every call at the credential check, so only a paired one serves it.
   if (pairing !== undefined) {
     app.get(statusPath, (context) =>
-      context.json({
-        instance,
-        ...(runs ? { sudo: true } : {}),
-        node: pairing.node,
-        program: 'agent',
-        version,
-      } satisfies AgentStatus),
+      context.json(
+        agentStatus({ instance, node: pairing.node, servesRuns: runs !== undefined, version }),
+      ),
     );
   }
   if (refreshInventory !== undefined) {
@@ -174,7 +169,7 @@ export function agentApp({
 }
 
 // The handlers of the run call or the withdrawal: the body limit, then reading the body by
-// `schema` and answering what `answer` gives.
+// `schema` and answering what `answer` gives, as the Agent connection's call does.
 function runCall<Request, Body>(
   schema: z.ZodType<Request>,
   what: string,
@@ -186,11 +181,7 @@ function runCall<Request, Body>(
       onError: (context) => context.json({ code: 'too_large' } as const, 413),
     }),
     async (context: Context) => {
-      const read = readBody(await context.req.text(), schema, what, 'the Agent');
-      if (read.kind === 'malformed') {
-        return context.json({ code: 'malformed', detail: read.detail } as const, 400);
-      }
-      const { body, status } = answer(read.value);
+      const { body, status } = runCallAnswer(await context.req.text(), schema, what, answer);
       return context.json(body, status);
     },
   ] as const;
