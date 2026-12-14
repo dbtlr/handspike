@@ -4,8 +4,6 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
-import { inventoryRefreshTimeoutMs } from '@handspike/api/inventory.js';
-import { inventoryPath } from '@handspike/api/paths.js';
 import { nodeFactsSchema } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
@@ -130,9 +128,11 @@ import type { Updater } from '../update/updater.js';
  *     `connectAgent`, which serves the Hub's calls with `agentCalls` of `../connection/calls.ts`
  *     (ADR-0054) until the Agent stops, and has the loop report promptly, without capturing, each
  *     time a connection is open for calls (ADR-0043). An unpaired Agent opens none.
- * 13. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
- *     the update call bounds its body by its manifest (`@handspike/api/update.js`) and every other
- *     path that reads a body bounds its own. It says on one line the address, the state folder, the
+ * 13. Serves `agentApp` with `Bun.serve`: health, and the update call and the status call its steps
+ *     ask until they move to the Agent connection, the Hub's other calls coming only over that
+ *     connection (ADR-0054). Its
+ *     `maxRequestBodySize` is `Number.MAX_SAFE_INTEGER`, since the update call bounds its body by
+ *     its manifest (`@handspike/api/update.js`). It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
  * 14. On abort, closes the Agent connection, which gives up the calls it is serving, stops the
@@ -352,19 +352,11 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       instance,
       pairing,
       readiness: () => (checkIns?.log() ?? opened).readiness(),
-      refreshInventory: inventory?.refresh,
-      runs,
       update,
       version: Package.version,
     });
     const server = Bun.serve({
-      fetch: (request, serving) => {
-        // A new inspection may wait on one already running, beyond Bun's default idle timeout.
-        if (new URL(request.url).pathname === inventoryPath) {
-          serving.timeout(request, inventoryRefreshTimeoutMs / 1000);
-        }
-        return app.fetch(request);
-      },
+      fetch: app.fetch,
       hostname,
       maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       port,

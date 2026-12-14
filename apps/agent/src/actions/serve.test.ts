@@ -19,14 +19,14 @@ import {
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { newInstanceIdentity, newRunIdentity } from '@handspike/api/identity.js';
-import { publicationSchema, inventorySequenceHeader } from '@handspike/api/inventory.js';
+import { publicationSchema } from '@handspike/api/inventory.js';
 import type { Publication } from '@handspike/api/inventory.js';
 import {
   apiPrefix,
   healthPath,
   inventoryPath,
   reportPath,
-  runsPath,
+  statusPath,
   updatePath,
 } from '@handspike/api/paths.js';
 import { reportSchema } from '@handspike/api/report.js';
@@ -226,7 +226,7 @@ async function startServe(fields: Partial<MockFields> = {}) {
 const logIdentityOf = (text: string): string | undefined =>
   /log (?<identity>[0-9a-f-]{36})/u.exec(text)?.groups?.identity;
 
-test('serve answers health as the Agent and refuses another path without the version header', async () => {
+test('serve answers health as the Agent, and 404 on every other path of its listener', async () => {
   const { mock, port, running } = await startServe();
   const health = await fetch(`http://127.0.0.1:${port}${healthPath}`);
   expect(health.status).toBe(200);
@@ -234,7 +234,7 @@ test('serve answers health as the Agent and refuses another path without the ver
     program: 'agent',
     status: 'ok',
   });
-  expect((await fetch(`http://127.0.0.1:${port}${apiPrefix}/other`)).status).toBe(426);
+  expect((await fetch(`http://127.0.0.1:${port}${apiPrefix}/other`)).status).toBe(404);
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
 });
@@ -250,22 +250,11 @@ test('serve says the address, the state folder, the instance, and the log identi
   await running;
 });
 
-test('a paired serve accepts the Hub credential on status, and names no credential in its line', async () => {
+test('a paired serve answers the status call over its connection and on its listener, and names no credential in its line', async () => {
   hub.answer = () => Response.json({ code: 'unauthenticated' }, { status: 401 });
   const hubCredential = newCredential('hub');
-  const agentCredential = newCredential('agent');
-  prepareStateFolder(state, uid, process.platform, () => {});
-  writeCredentials(
-    agentStatePaths(state).credentials,
-    {
-      agent_credential: agentCredential,
-      hub_anchor: hub.anchor,
-      hub_credential_sha256: credentialHash(hubCredential),
-      hub_origin: hub.origin,
-      node: 'node-a',
-    },
-    process.platform,
-  );
+  const agentCredential = pairWithFakeHub(hubCredential);
+  const end = hubEnd(hubCredential);
   const { mock, port, running } = await startServe();
   // The Hub refuses the report, and the warning names no credential either.
   await expect
@@ -276,17 +265,23 @@ test('a paired serve accepts the Hub credential on status, and names no credenti
   for (const secret of [hubCredential, agentCredential, 'hs_']) {
     expect(mock.stderr.text).not.toContain(secret);
   }
-  const status = (credential: string) =>
-    fetch(`http://127.0.0.1:${port}/api/v1/status`, {
+  await expect.poll(end.opened).toBe(true);
+  await end.probe();
+  const status = await end.call('status');
+  expect(status.status).toBe(200);
+  expect(agentStatusSchema.parse(status.body)).toMatchObject({ node: 'node-a' });
+  // The update call's steps still ask the listener's status call, until they move to the connection.
+  const listened = (credential: string) =>
+    fetch(`http://127.0.0.1:${port}${statusPath}`, {
       headers: {
         Authorization: authorizationHeader(credential),
         [versionHeader]: `hub/${Package.version}`,
       },
     });
-  const accepted = await status(hubCredential);
+  const accepted = await listened(hubCredential);
   expect(accepted.status).toBe(200);
   expect(agentStatusSchema.parse(await accepted.json())).toMatchObject({ node: 'node-a' });
-  expect((await status(newCredential('hub'))).status).toBe(401);
+  expect((await listened(newCredential('hub'))).status).toBe(401);
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
 });
@@ -964,38 +959,34 @@ function sentStory(): string[] {
 const folded = (lines: readonly string[]): string[] =>
   lines.filter((line, index) => line !== 'observed' || lines[index - 1] !== 'observed');
 
-test('a paired serve accepts a pushed run, logs each status, captures, and ends it', async () => {
+test('a paired serve accepts a run call on its connection, logs each status, captures, and ends it', async () => {
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
-  const { mock, port, running } = await startServe();
+  const end = hubEnd(hubCredential);
+  const { mock, running } = await startServe();
   // The check-in at start has reported, so the Hub knows the log a push names.
   await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  await expect.poll(end.opened).toBe(true);
+  await end.probe();
   const log = hub.received[0]?.report.log.identity;
   const run = newRunIdentity();
-  const response = await fetch(`http://127.0.0.1:${port}${runsPath}`, {
-    body: JSON.stringify({
-      log,
-      operations: [
-        {
-          attended: false,
-          barrier: false,
-          formula: 'no.such-formula',
-          formulaVersion: 1,
-          id: 'no.such-formula:x',
-          inputs: {},
-          requires: [],
-        },
-      ],
-      run,
-    }),
-    headers: {
-      Authorization: authorizationHeader(hubCredential),
-      [versionHeader]: `hub/${Package.version}`,
-    },
-    method: 'POST',
+  const response = await end.call('run', {
+    log,
+    operations: [
+      {
+        attended: false,
+        barrier: false,
+        formula: 'no.such-formula',
+        formulaVersion: 1,
+        id: 'no.such-formula:x',
+        inputs: {},
+        requires: [],
+      },
+    ],
+    run,
   });
   expect(response.status).toBe(202);
-  expect(await response.json()).toMatchObject({ entry: { log }, outcome: 'accepted', run });
+  expect(response.body).toMatchObject({ entry: { log }, outcome: 'accepted', run });
   await expect.poll(() => sentStory().at(-1), { timeout: 30_000 }).toBe('run ended');
   // The capture before the end logs only what changed since the one at start, which may be nothing.
   expect(folded(sentStory()).filter((line) => line !== 'observed')).toEqual([
@@ -1357,6 +1348,7 @@ test('a CLI-alone placement completes on the version its own read gives, though 
 test('an update call that stages the Agent answers at once, lets the working operation finish, puts both binaries in place, and exits for a restart', async () => {
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
+  const end = hubEnd(hubCredential);
   const layout = nodeLayout();
   // The executor creates a private askpass directory before starting Bash.
   mkdirSync(join(scratch, 'home'));
@@ -1379,30 +1371,25 @@ test('an update call that stages the Agent answers at once, lets the working ope
     },
   });
   await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(2);
+  await expect.poll(end.opened).toBe(true);
+  await end.probe();
   armed = true;
   const log = hub.received[0]?.report.log.identity;
   const run = newRunIdentity();
-  const pushed = await fetch(`http://127.0.0.1:${port}${runsPath}`, {
-    body: JSON.stringify({
-      log,
-      operations: [
-        {
-          attended: false,
-          barrier: false,
-          formula: 'files.file',
-          formulaVersion: 3,
-          id: 'files.file:~/.profile',
-          inputs: { content: 'true\n', path: '~/.profile', replaces: null, syntax: 'bash' },
-          requires: [],
-        },
-      ],
-      run,
-    }),
-    headers: {
-      Authorization: authorizationHeader(hubCredential),
-      [versionHeader]: `hub/${Package.version}`,
-    },
-    method: 'POST',
+  const pushed = await end.call('run', {
+    log,
+    operations: [
+      {
+        attended: false,
+        barrier: false,
+        formula: 'files.file',
+        formulaVersion: 3,
+        id: 'files.file:~/.profile',
+        inputs: { content: 'true\n', path: '~/.profile', replaces: null, syntax: 'bash' },
+        requires: [],
+      },
+    ],
+    run,
   });
   expect(pushed.status).toBe(202);
   await expect.poll(() => probing, { timeout: 10_000 }).toBe(true);
@@ -1458,7 +1445,7 @@ test('an update call that stages the Agent answers at once, lets the working ope
   }
 }, 60_000);
 
-test('a refused startup inventory leaves reports working, a new scope and a requested refresh each publish a new inspection', async () => {
+test('a refused startup inventory leaves reports working, a new scope and an inventory call each publish a new inspection', async () => {
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
   hub.answer = (report) => recorded(report, { files: [], needsFacts: ['program:example'] });
@@ -1484,7 +1471,8 @@ test('a refused startup inventory leaves reports working, a new scope and a requ
     'end',
     '',
   ].join('\0');
-  const { mock, port } = await startServe({
+  const end = hubEnd(hubCredential);
+  const { mock } = await startServe({
     programs: { '/bin/sh': () => ({ code: 0, stdout }) },
   });
   await expect.poll(() => hub.inventories.length).toBe(2);
@@ -1493,14 +1481,8 @@ test('a refused startup inventory leaves reports working, a new scope and a requ
   expect(hub.inventories[1]?.inventory?.facts['program:example']).toEqual({ status: 'yes' });
   expect(hub.received.length).toBeGreaterThanOrEqual(2);
   expect(JSON.stringify(hub.received)).not.toContain('/bin/example');
-  const response = await fetch(`http://127.0.0.1:${port}${inventoryPath}`, {
-    headers: {
-      Authorization: authorizationHeader(hubCredential),
-      [versionHeader]: `hub/${Package.version}`,
-    },
-    method: 'POST',
-  });
-  expect(response.status).toBe(204);
-  expect(response.headers.get(inventorySequenceHeader)).toBe('3');
+  await expect.poll(end.opened).toBe(true);
+  await end.probe();
+  expect(await end.call('inventory')).toEqual({ body: { sequence: 3 }, status: 200 });
   expect(hub.inventories.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
 });
