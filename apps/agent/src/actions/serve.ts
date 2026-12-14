@@ -123,16 +123,12 @@ import type { Updater } from '../update/updater.js';
  *     Then it starts the Updater of `../update/updater.ts`, which answers the update call
  *     (ADR-0041) from the versions of step 9, with the CLI's as last read, asks the CLI again
  *     through the same `readCliVersion` after it puts the CLI alone in place, and downloads the
- *     binaries of an update call that came on the Agent connection from the paired Hub with
- *     `hubDownload` (ADR-0054). Last, it opens the Agent connection of ADR-0051 with
+ *     binaries the call stages from the paired Hub with `hubDownload` (ADR-0054). Last, it opens the Agent connection of ADR-0051 with
  *     `connectAgent`, which serves the Hub's calls with `agentCalls` of `../connection/calls.ts`
  *     (ADR-0054) until the Agent stops, and has the loop report promptly, without capturing, each
  *     time a connection is open for calls (ADR-0043). An unpaired Agent opens none.
- * 13. Serves `agentApp` with `Bun.serve`: health, and the update call and the status call its steps
- *     ask until they move to the Agent connection, the Hub's other calls coming only over that
- *     connection (ADR-0054). Its
- *     `maxRequestBodySize` is `Number.MAX_SAFE_INTEGER`, since the update call bounds its body by
- *     its manifest (`@handspike/api/update.js`). It says on one line the address, the state folder, the
+ * 13. Serves `agentApp` with `Bun.serve`: health and nothing else, every call of the Hub coming
+ *     over the Agent connection (ADR-0054). It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
  * 14. On abort, closes the Agent connection, which gives up the calls it is serving, stops the
@@ -148,7 +144,8 @@ import type { Updater } from '../update/updater.js';
  *     again: step 10 opens or recovers the log, and step 12 ends the runs left unended. A log
  *     that failed as corrupt is moved aside at step 10, and its runs are not ended there; the Hub
  *     records them as lost (ADR-0044). Every unit the Agent installs restarts it when it exits.
- * 16. When an update call stages the Agent's own binary, stops on purpose as in step 14, the
+ * 16. When an update call stages the Agent's own binary, stops on purpose as in step 14 once the
+ *     call's answer has gone out on the Agent connection, the
  *     operation that is working finishing first, then puts the staged set in place with
  *     `placeForRestart`, the CLI before the Agent, each file renamed into place, and exits with
  *     status 0. Every unit the Agent installs restarts it on any exit: the systemd user unit with
@@ -328,7 +325,12 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         // Through the same CLI version every check-in reads again and every report names.
         refreshCliVersion: async () => readCli(),
         reportNow: () => loop.reportNow(),
-        restart: () => restart.resolve('restart'),
+        // The Updater asks for the restart as it answers the call. The answer goes out on the Agent
+        // connection in the same turn, and stopping terminates that connection, so the restart
+        // waits for the next turn: the Hub gets its answer before the Agent stops (ADR-0041).
+        restart: () => {
+          setTimeout(() => restart.resolve('restart'), 0);
+        },
         target: buildTargetOf(host),
         versions: () => ({ ...installed, cli }),
         warn,
@@ -349,28 +351,17 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       });
     }
     const app = agentApp({
-      instance,
-      pairing,
       readiness: () => (checkIns?.log() ?? opened).readiness(),
-      update,
       version: Package.version,
     });
-    const server = Bun.serve({
-      fetch: app.fetch,
-      hostname,
-      maxRequestBodySize: Number.MAX_SAFE_INTEGER,
-      port,
-    });
+    const server = Bun.serve({ fetch: app.fetch, hostname, port });
     try {
       const { identity } = opened;
       const moved =
         identity.createdAt === now && identity.origin.kind !== 'first-start'
           ? `, the old log moved to ${join(paths.movedAside, identity.origin.movedAside)}`
           : '';
-      const paired =
-        pairing === undefined
-          ? 'not paired, so it refuses every call but health'
-          : `Node ${pairing.node}`;
+      const paired = pairing === undefined ? 'not paired' : `Node ${pairing.node}`;
       await out.info(
         `Listening on ${server.hostname}:${server.port}, state folder ${paths.folder}, ${paired}, instance ${instance}, log ${identity.identity}${moved}.`,
       );

@@ -23,11 +23,11 @@ import { publicationSchema } from '@handspike/api/inventory.js';
 import type { Publication } from '@handspike/api/inventory.js';
 import {
   apiPrefix,
+  buildPath,
   healthPath,
   inventoryPath,
   reportPath,
   statusPath,
-  updatePath,
 } from '@handspike/api/paths.js';
 import { reportSchema } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
@@ -104,6 +104,8 @@ type FakeHub = {
   anchor: string;
   connections: { opened: number; closed: number };
   inventories: Publication[];
+  /** The bytes the build download serves, by path (ADR-0054). */
+  builds: Map<string, string>;
   received: { report: Report; authorization: string | null; version: string | null }[];
   answer: ((report: Report) => Response) | undefined;
   /** How the test plays the Hub's end of the Agent connection; without it the Hub sends nothing. */
@@ -116,6 +118,7 @@ async function startFakeHub(): Promise<FakeHub> {
   const fake: FakeHub = {
     anchor: '',
     answer: undefined,
+    builds: new Map(),
     connections: { closed: 0, opened: 0 },
     inventories: [],
     origin: '',
@@ -126,6 +129,10 @@ async function startFakeHub(): Promise<FakeHub> {
   const served = await serveStandInHub({
     acceptConnections: true,
     handle: async (request) => {
+      const build = fake.builds.get(new URL(request.url).pathname);
+      if (build !== undefined) {
+        return new Response(build);
+      }
       if (new URL(request.url).pathname === inventoryPath) {
         fake.inventories.push(publicationSchema.parse(await request.json()));
         return new Response(null, { status: fake.inventories.length === 1 ? 503 : 204 });
@@ -270,18 +277,8 @@ test('a paired serve answers the status call over its connection and on its list
   const status = await end.call('status');
   expect(status.status).toBe(200);
   expect(agentStatusSchema.parse(status.body)).toMatchObject({ node: 'node-a' });
-  // The update call's steps still ask the listener's status call, until they move to the connection.
-  const listened = (credential: string) =>
-    fetch(`http://127.0.0.1:${port}${statusPath}`, {
-      headers: {
-        Authorization: authorizationHeader(credential),
-        [versionHeader]: `hub/${Package.version}`,
-      },
-    });
-  const accepted = await listened(hubCredential);
-  expect(accepted.status).toBe(200);
-  expect(agentStatusSchema.parse(await accepted.json())).toMatchObject({ node: 'node-a' });
-  expect((await listened(newCredential('hub'))).status).toBe(401);
+  // The listener serves health alone, paired or not: the status call comes over the connection.
+  expect((await fetch(`http://127.0.0.1:${port}${statusPath}`)).status).toBe(404);
   mock.signals.raise('SIGTERM');
   expect(await running).toBe(143);
 });
@@ -905,17 +902,6 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | 'timed ou
   return Promise.race([promise, timeout()]);
 }
 
-test('serve takes a body larger than Bun’s default limit, which the update call bounds itself', async () => {
-  const { mock, port, running } = await startServe();
-  const { firstLine } = await rawConnection(
-    port,
-    `POST ${updatePath} HTTP/1.1\r\nHost: agent\r\nContent-Length: 200000000\r\n\r\n`,
-  );
-  expect(await firstLine).toBe('HTTP/1.1 426 Upgrade Required');
-  mock.signals.raise('SIGTERM');
-  await running;
-});
-
 test('stopping closes a connection with a request still arriving, rather than wait for it', async () => {
   const { mock, port, running } = await startServe();
   const { closed } = await rawConnection(port, `GET ${healthPath} HTTP/1.1\r\nHost: agent\r\n`);
@@ -1119,34 +1105,22 @@ test('report facts leave the Node out, with one warning, when the runtime names 
   expect(named.node).toEqual({ home: '/', platform: 'linux' });
 });
 
-// The update call's body: the manifest for `version`, then each binary given, by name.
-function updateBody(
+// The manifest of an update call to `version` for `linux-x64`, naming each binary given by its
+// bytes, which the fake Hub then serves at its build download (ADR-0054).
+function updateManifest(
   attempt: string,
   version: string,
   binaries: Partial<Record<'agent' | 'cli', string>>,
-): { body: string; contentType: string } {
-  const boundary = 'serveUpdateBoundary';
-  const listed = Object.fromEntries(
-    Object.entries(binaries).map(([name, bytes]) => [
-      name,
-      {
-        sha256: new Bun.CryptoHasher('sha256').update(bytes).digest('hex'),
-        size: Buffer.byteLength(bytes),
-      },
-    ]),
-  );
-  const manifest = JSON.stringify({ attempt, binaries: listed, target: 'linux-x64', version });
-  const parts = [
-    `Content-Disposition: form-data; name="manifest"\r\n\r\n${manifest}`,
-    ...Object.entries(binaries).map(
-      ([name, bytes]) =>
-        `Content-Disposition: form-data; name="${name}"; filename="${name}"\r\n\r\n${bytes}`,
-    ),
-  ];
-  return {
-    body: `${parts.map((part) => `--${boundary}\r\n${part}\r\n`).join('')}--${boundary}--\r\n`,
-    contentType: `multipart/form-data; boundary=${boundary}`,
-  };
+) {
+  const listed: Record<string, { sha256: string; size: number }> = {};
+  for (const [name, bytes] of Object.entries(binaries)) {
+    hub.builds.set(buildPath('linux-x64', name), bytes);
+    listed[name] = {
+      sha256: new Bun.CryptoHasher('sha256').update(bytes).digest('hex'),
+      size: Buffer.byteLength(bytes),
+    };
+  }
+  return { attempt, binaries: listed, target: 'linux-x64', version };
 }
 
 // A binary's `--version` script: the bytes placed there are the version it states, and the bytes
@@ -1157,9 +1131,9 @@ const states = (path: string, name: string, old: string) => () => {
 };
 
 // A Node whose Agent binary and CLI sit in the scratch folder, built for `linux-x64`. Before the
-// update call replaces its bytes, the Agent binary states `Package.version` and the CLI
+// update call replaces its bytes, the Agent binary states `agentVersion` and the CLI
 // `cliVersion`; a placed binary's bytes are the version it states.
-function nodeLayout(cliVersion = Package.version) {
+function nodeLayout(cliVersion = Package.version, agentVersion = Package.version) {
   const bin = join(scratch, 'bin');
   mkdirSync(bin, { recursive: true });
   const own = join(bin, 'handspike-agent');
@@ -1173,7 +1147,7 @@ function nodeLayout(cliVersion = Package.version) {
       program: [own],
       programs: {
         [cli]: states(cli, 'handspike', cliVersion),
-        [own]: states(own, 'handspike-agent', Package.version),
+        [own]: states(own, 'handspike-agent', agentVersion),
       },
       release: {
         build: 'distributed',
@@ -1189,38 +1163,28 @@ function nodeLayout(cliVersion = Package.version) {
   };
 }
 
-const callUpdate = async (
-  port: number,
-  hubCredential: string,
-  version: string,
-  { body, contentType }: { body: string; contentType: string },
-) =>
-  fetch(`http://127.0.0.1:${port}${updatePath}`, {
-    body,
-    headers: {
-      Authorization: authorizationHeader(hubCredential),
-      'Content-Type': contentType,
-      [versionHeader]: `hub/${version}`,
-    },
-    method: 'POST',
-  });
+// Waits until the Agent connection `end` plays the Hub on is open and the Agent took its hello.
+async function untilReady(end: ReturnType<typeof hubEnd>): Promise<void> {
+  await expect.poll(end.opened).toBe(true);
+  await end.probe();
+}
 
 test('an update call that stages the CLI alone puts it in place, reports its version and the attempt, and does not restart', async () => {
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
+  const end = hubEnd(hubCredential);
   const layout = nodeLayout('0.0.1-old');
-  const { mock, port, running } = await startServe(layout.fields);
+  const { mock, running } = await startServe(layout.fields);
   await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
   expect(hub.received[0]?.report.versions.cli).toBe('0.0.1-old');
+  await untilReady(end);
   const attempt = crypto.randomUUID();
-  const response = await callUpdate(
-    port,
-    hubCredential,
-    Package.version,
-    updateBody(attempt, Package.version, { cli: Package.version }),
+  const response = await end.call(
+    'update',
+    updateManifest(attempt, Package.version, { cli: Package.version }),
   );
   expect(response.status).toBe(202);
-  expect(await response.json()).toMatchObject({ attempt, outcome: 'accepted', staged: ['cli'] });
+  expect(response.body).toMatchObject({ attempt, outcome: 'accepted', staged: ['cli'] });
   // A prompt report names the attempt completed and the CLI at its new version.
   await expect
     .poll(() =>
@@ -1240,13 +1204,14 @@ test('an update call that stages the CLI alone puts it in place, reports its ver
 test('a check-in that asked the old CLI before a CLI-alone placement does not overwrite the new version', async () => {
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
+  const end = hubEnd(hubCredential);
   const layout = nodeLayout('0.0.1-old');
   // The CLI's second `--version` is the first check-in's capture: it reads the bytes it was
   // started with, then waits until the test lets it answer.
   const gate = Promise.withResolvers<void>();
   let calls = 0;
   let held = false;
-  const { mock, port, running } = await startServe({
+  const { mock, running } = await startServe({
     ...layout.fields,
     programs: {
       ...layout.fields.programs,
@@ -1262,12 +1227,11 @@ test('a check-in that asked the old CLI before a CLI-alone placement does not ov
     },
   });
   await expect.poll(() => held).toBe(true);
+  await untilReady(end);
   const attempt = crypto.randomUUID();
-  const response = await callUpdate(
-    port,
-    hubCredential,
-    Package.version,
-    updateBody(attempt, Package.version, { cli: Package.version }),
+  const response = await end.call(
+    'update',
+    updateManifest(attempt, Package.version, { cli: Package.version }),
   );
   expect(response.status).toBe(202);
   await expect
@@ -1292,6 +1256,7 @@ test('a check-in that asked the old CLI before a CLI-alone placement does not ov
 test('a CLI-alone placement completes on the version its own read gives, though a check-in asked the CLI after it began', async () => {
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
+  const end = hubEnd(hubCredential);
   const layout = nodeLayout('0.0.1-old');
   const update = agentStatePaths(state).update;
   // The placement's read waits until a check-in's read has started, then answers first; the
@@ -1299,7 +1264,7 @@ test('a CLI-alone placement completes on the version its own read gives, though 
   const checkInAsked = Promise.withResolvers<void>();
   let placementAsked = false;
   let placementAnswered = false;
-  const { mock, port, running } = await startServe({
+  const { mock, running } = await startServe({
     ...layout.fields,
     argv: ['serve', '--listen', '127.0.0.1:0', '--state', state, '--check-in-interval', '1'],
     programs: {
@@ -1322,12 +1287,11 @@ test('a CLI-alone placement completes on the version its own read gives, though 
     },
   });
   await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
+  await untilReady(end);
   const attempt = crypto.randomUUID();
-  const response = await callUpdate(
-    port,
-    hubCredential,
-    Package.version,
-    updateBody(attempt, Package.version, { cli: Package.version }),
+  const response = await end.call(
+    'update',
+    updateManifest(attempt, Package.version, { cli: Package.version }),
   );
   expect(response.status).toBe(202);
   await expect.poll(() => readUpdateRecord(update).expected, { timeout: 10_000 }).toBeUndefined();
@@ -1349,7 +1313,7 @@ test('an update call that stages the Agent answers at once, lets the working ope
   const hubCredential = newCredential('hub');
   pairWithFakeHub(hubCredential);
   const end = hubEnd(hubCredential);
-  const layout = nodeLayout();
+  const layout = nodeLayout('0.0.1-old', '0.0.1-old');
   // The executor creates a private askpass directory before starting Bash.
   mkdirSync(join(scratch, 'home'));
   // Once armed, the operation's syntax check asks `bash -n`, which answers only when the test
@@ -1357,7 +1321,7 @@ test('an update call that stages the Agent answers at once, lets the working ope
   const gate = Promise.withResolvers<void>();
   let armed = false;
   let probing = false;
-  const { mock, port, running } = await startServe({
+  const { mock, running } = await startServe({
     ...layout.fields,
     programs: {
       ...layout.fields.programs,
@@ -1396,14 +1360,12 @@ test('an update call that stages the Agent answers at once, lets the working ope
   expect(sentStory()).toContain('operation files.file:~/.profile working');
 
   const attempt = crypto.randomUUID();
-  const response = await callUpdate(
-    port,
-    hubCredential,
-    '9.9.9',
-    updateBody(attempt, '9.9.9', { agent: '9.9.9', cli: '9.9.9' }),
+  const response = await end.call(
+    'update',
+    updateManifest(attempt, Package.version, { agent: Package.version, cli: Package.version }),
   );
   expect(response.status).toBe(202);
-  expect(await response.json()).toMatchObject({
+  expect(response.body).toMatchObject({
     attempt,
     outcome: 'accepted',
     staged: ['agent', 'cli'],
@@ -1419,13 +1381,13 @@ test('an update call that stages the Agent answers at once, lets the working ope
   expect(await running).toBe(0);
   expect(mock.stderr.text).toContain('start again');
   expect([readFileSync(layout.own, 'utf8'), readFileSync(layout.cli, 'utf8')]).toEqual([
-    '9.9.9',
-    '9.9.9',
+    Package.version,
+    Package.version,
   ]);
   const paths = agentStatePaths(state);
   expect(readUpdateRecord(paths.update)).toEqual({
     completed: [],
-    expected: { attempt, version: '9.9.9' },
+    expected: { attempt, version: Package.version },
   });
   // The operation that was working finished and was logged before the Agent exited.
   const reopened = openLocalLog({

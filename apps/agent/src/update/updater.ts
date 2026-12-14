@@ -15,11 +15,11 @@ import {
   readUpdateRecord,
 } from '../state/update-record.js';
 import type { InstalledVersions } from '../state/update-record.js';
+import { agentAt, cliAt, refuse } from './call-checks.js';
+import type { CallGate, CallReading, Refusal } from './call-checks.js';
 import { checkConnectionCall, downloadSet } from './connection-call.js';
 import type { BinaryDownload } from './download.js';
 import { placeFile } from './place.js';
-import { agentAt, cliAt, readUpdateCall, refuse } from './read-call.js';
-import type { CallGate, CallReading, Refusal } from './read-call.js';
 
 // The Agent's side of the update call (ADR-0040, ADR-0041): it checks each call, stages what
 // differs, and answers at once; then it puts the staged set in place.
@@ -35,11 +35,9 @@ import type { CallGate, CallReading, Refusal } from './read-call.js';
 // - `placing`: the Agent is putting a set in place, the CLI alone or before it restarts. A call is
 //   refused `update_under_way` (step 5).
 //
-// The update call comes two ways, which share every check from the manifest on, the staging, and
-// the answers: `call`, the multipart body of the listener's `POST /api/v1/update`, and
-// `connectionCall`, the manifest alone on the Agent connection, whose binaries the Agent downloads
-// from the Hub (ADR-0054). One connection call downloads at a time: another that reaches step 5
-// meanwhile is refused `update_under_way`, as is a multipart call.
+// The update call comes over the Agent connection (ADR-0054) to `connectionCall`: its body is the
+// manifest alone, and the Agent downloads each binary it would stage from the Hub. One call
+// downloads at a time: another that reaches step 5 meanwhile is refused `update_under_way`.
 //
 // A call that stages the CLI alone, from `idle`, puts it in place at once, without a restart and
 // without stopping any run: it then asks the CLI beside the Agent for its version, completes the
@@ -52,7 +50,7 @@ import type { CallGate, CallReading, Refusal } from './read-call.js';
 // in `staged/` removed. A failure before the record is written leaves the earlier set and its
 // attempt as they were, and refuses the call `staging_failed`.
 
-/** The answer to an update call with its HTTP status (ADR-0041). */
+/** The answer to an update call with its status (ADR-0041). */
 export type UpdateCallAnswer = { readonly status: 200 | 202 | 422; readonly body: UpdateAnswer };
 
 export type UpdaterOptions = {
@@ -87,8 +85,6 @@ export type UpdaterOptions = {
 };
 
 export type Updater = {
-  /** Answers an update call whose `Handspike-Version` header named `senderVersion`. */
-  readonly call: (request: Request, senderVersion: string) => Promise<UpdateCallAnswer>;
   /**
    * Answers an update call of the Agent connection (ADR-0054), whose `body` is the manifest alone,
    * from a Hub whose `hello` named `senderVersion`. Downloads each binary it would stage, and
@@ -226,13 +222,13 @@ export function startUpdater(options: UpdaterOptions): Updater {
     versions: options.versions,
   });
 
-  // Answers what reading or downloading a call found: refused, current, or staged and accepted.
+  // Answers what checking and downloading a call found: refused, current, or staged and accepted.
   const settle = async (reading: CallReading): Promise<UpdateCallAnswer> => {
     if (reading.kind === 'refused') {
       return refused(reading);
     }
     const { attempt, version } = reading.manifest;
-    // The phase may have moved on while the body was read or the binaries downloaded.
+    // The phase may have moved on while the binaries downloaded.
     if (phase === 'placing') {
       if (reading.kind === 'staged') {
         rmSync(reading.folder, { force: true, recursive: true });
@@ -273,13 +269,6 @@ export function startUpdater(options: UpdaterOptions): Updater {
   let downloading = false;
 
   return {
-    call: async (request, senderVersion) =>
-      settle(
-        await readUpdateCall(
-          request,
-          gateFor(senderVersion, () => phase === 'placing'),
-        ),
-      ),
     connectionCall: async (body, senderVersion, signal) => {
       const checked = checkConnectionCall(
         body,

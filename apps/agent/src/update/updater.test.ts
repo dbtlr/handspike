@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { newAttemptIdentity, newInstanceIdentity } from '@handspike/api/identity.js';
 import type { AttemptIdentity } from '@handspike/api/identity.js';
 import { updateAnswerSchema } from '@handspike/api/update.js';
+import type { BinaryName } from '@handspike/api/update.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, describe, expect, test } from 'vite-plus/test';
 
@@ -12,10 +13,11 @@ import { agentStatePaths } from '../state/folder.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { expectAttempt, readUpdateRecord, settleAtStart } from '../state/update-record.js';
 import type { InstalledVersions } from '../state/update-record.js';
+import { refuse } from './call-checks.js';
+import type { BinaryDownload } from './download.js';
 import { startUpdater } from './updater.js';
 import type { Updater, UpdaterOptions } from './updater.js';
 
-const boundary = 'updateBoundary42';
 const instance = newInstanceIdentity();
 const platform = process.platform;
 
@@ -45,6 +47,8 @@ type Seen = {
   warnings: string[];
   cliAsked: number;
   versions: InstalledVersions;
+  /** The binaries the Updater downloaded, in order. */
+  downloaded: BinaryName[];
 };
 
 function updater(
@@ -53,6 +57,7 @@ function updater(
 ): { updater: Updater; seen: Seen } {
   const seen: Seen = {
     cliAsked: 0,
+    downloaded: [],
     reports: 0,
     restarts: 0,
     versions: { cli: '0.5.0', installedAgent: '0.5.0', running: '0.5.0', ...installed },
@@ -61,6 +66,7 @@ function updater(
   return {
     seen,
     updater: startUpdater({
+      download: served(seen),
       instance,
       ownBinary: agentPath,
       paths,
@@ -92,6 +98,34 @@ const sha256 = (bytes: string | Uint8Array): string =>
 const agentBytes = 'new agent bytes';
 const cliBytes = 'new cli bytes';
 
+// The bytes the Hub serves for each program, which a test may replace.
+let builds: Record<BinaryName, string> = { agent: agentBytes, cli: cliBytes };
+beforeEach(() => {
+  builds = { agent: agentBytes, cli: cliBytes };
+});
+
+// A download from a Hub serving `builds`, in this process, as `BinaryDownload` says: it writes the
+// bytes to `file`, and refuses a download that ends short `download_failed`, and one longer than
+// its size or of another hash `hash_mismatch`. `download.test.ts` and `connection-call.test.ts`
+// prove the real download over TLS.
+const served =
+  (seen: Seen): BinaryDownload =>
+  async ({ declared, file, program }) => {
+    seen.downloaded.push(program);
+    const bytes = builds[program];
+    try {
+      writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });
+    } catch {
+      return refuse('staging_failed', `The Agent could not write the ${program} binary.`);
+    }
+    if (Buffer.byteLength(bytes) < declared.size) {
+      return refuse('download_failed', `The ${program} binary ended short.`);
+    }
+    return Buffer.byteLength(bytes) === declared.size && sha256(bytes) === declared.sha256
+      ? undefined
+      : refuse('hash_mismatch', `The ${program} binary does not match its size or SHA-256.`);
+  };
+
 const binary = (bytes: string) => ({ sha256: sha256(bytes), size: Buffer.byteLength(bytes) });
 
 type Manifest = Record<string, unknown>;
@@ -104,34 +138,9 @@ const manifestFor = (attempt: AttemptIdentity, fields: Manifest = {}): Manifest 
   ...fields,
 });
 
-// A part of the body: its disposition's name, whether it has a filename, and its content.
-type Part = { readonly name: string; readonly filename?: string; readonly content: string };
-
-const manifestPart = (manifest: Manifest | string): Part => ({
-  content: typeof manifest === 'string' ? manifest : JSON.stringify(manifest),
-  name: 'manifest',
-});
-
-const agentPart: Part = { content: agentBytes, filename: 'handspike-agent', name: 'agent' };
-const cliPart: Part = { content: cliBytes, filename: 'handspike', name: 'cli' };
-
-const bodyOf = (parts: readonly Part[]): string =>
-  `${parts
-    .map(
-      ({ content, filename, name }) =>
-        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"${filename === undefined ? '' : `; filename="${filename}"`}\r\n\r\n${content}\r\n`,
-    )
-    .join('')}--${boundary}--\r\n`;
-
-const requestOf = (body: string, contentType = `multipart/form-data; boundary=${boundary}`) =>
-  new Request('http://127.0.0.1/api/v1/update', {
-    body,
-    headers: { 'content-type': contentType },
-    method: 'POST',
-  });
-
-async function call(target: Updater, parts: readonly Part[], sender = '0.6.0') {
-  const answer = await target.call(requestOf(bodyOf(parts)), sender);
+// Makes the update call with `body` as a Hub whose hello named `sender`.
+async function call(target: Updater, body: unknown, sender = '0.6.0') {
+  const answer = await target.connectionCall(body, sender, new AbortController().signal);
   // Every answer is in the frozen shape the Hub reads.
   updateAnswerSchema.parse(answer.body);
   return answer;
@@ -157,65 +166,29 @@ function expectNothingChanged(): void {
 
 describe('step 3: the manifest', () => {
   test.each([
-    ['a body that is not multipart', requestOf('{}', 'application/json')],
-    ['a multipart body with no boundary', requestOf('x', 'multipart/form-data')],
-    ['a request with no body', new Request('http://127.0.0.1/', { method: 'POST' })],
-  ])('%s is malformed', async (_name, request) => {
-    const { updater: target } = updater();
-    await expectRefused(await target.call(request, '0.6.0'), 'malformed');
-    expectNothingChanged();
-  });
-
-  test.each([
-    ['a body with no part', []],
-    [
-      'a first part that is not the manifest',
-      [agentPart, manifestPart(manifestFor(newAttemptIdentity()))],
-    ],
-    ['a manifest that is not JSON', [manifestPart('{not json')]],
-    [
-      'a manifest with an unknown field',
-      [manifestPart(manifestFor(newAttemptIdentity(), { extra: 1 }))],
-    ],
+    ['no body', undefined],
+    ['a body that is not an object', 'manifest'],
+    ['a manifest with an unknown field', manifestFor(newAttemptIdentity(), { extra: 1 })],
     [
       'a manifest declaring a binary over 4 GiB',
-      [
-        manifestPart(
-          manifestFor(newAttemptIdentity(), {
-            binaries: { agent: { sha256: sha256(''), size: 4 * 1024 ** 3 + 1 } },
-          }),
-        ),
-      ],
+      manifestFor(newAttemptIdentity(), {
+        binaries: { agent: { sha256: sha256(''), size: 4 * 1024 ** 3 + 1 } },
+      }),
     ],
-    ['a manifest past 64 KiB', [manifestPart(`{"pad":"${'x'.repeat(64 * 1024)}"}`)]],
-  ])('%s is malformed', async (_name, parts) => {
-    const { updater: target } = updater();
-    await expectRefused(await call(target, parts), 'malformed');
+  ])('%s is malformed', async (_name, body) => {
+    const { seen, updater: target } = updater();
+    await expectRefused(await call(target, body), 'malformed');
     expectNothingChanged();
-  });
-
-  test('framing past 64 KiB is malformed', async () => {
-    const { updater: target } = updater();
-    const long = `--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\nX-Pad: ${'p'.repeat(70 * 1024)}\r\n\r\n{}\r\n--${boundary}--`;
-    await expectRefused(await target.call(requestOf(long), '0.6.0'), 'malformed');
-  });
-
-  test('a manifest sent as a file part, with any content type, is read', async () => {
-    const { updater: target } = updater();
-    const attempt = newAttemptIdentity();
-    const answer = await call(target, [
-      { ...manifestPart(manifestFor(attempt)), filename: 'manifest.json' },
-      agentPart,
-      cliPart,
-    ]);
-    expect(answer.status).toBe(202);
+    expect(seen.downloaded).toEqual([]);
   });
 });
 
-test('step 4: a manifest whose version is not the header’s is version_mismatch', async () => {
+test('step 4: a manifest whose version is not the one the hello named is version_mismatch', async () => {
   const { updater: target } = updater();
-  const parts = [manifestPart(manifestFor(newAttemptIdentity())), agentPart, cliPart];
-  await expectRefused(await call(target, parts, '0.7.0'), 'version_mismatch');
+  await expectRefused(
+    await call(target, manifestFor(newAttemptIdentity()), '0.7.0'),
+    'version_mismatch',
+  );
   expectNothingChanged();
 });
 
@@ -226,15 +199,15 @@ describe('step 5: update_under_way', () => {
       { cli: '0.5.0', installedAgent: '0.6.0', running: '0.6.0' },
       { refreshCliVersion: async () => asked.promise },
     );
-    const first = await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity(), { binaries: { cli: binary(cliBytes) } })),
-      cliPart,
-    ]);
+    const first = await call(
+      target,
+      manifestFor(newAttemptIdentity(), { binaries: { cli: binary(cliBytes) } }),
+    );
     expect(first.status).toBe(202);
-    const second = await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity(), { binaries: { cli: binary(cliBytes) } })),
-      cliPart,
-    ]);
+    const second = await call(
+      target,
+      manifestFor(newAttemptIdentity(), { binaries: { cli: binary(cliBytes) } }),
+    );
     await expectRefused(second, 'update_under_way');
     asked.resolve('0.6.0');
     await target.idle();
@@ -242,15 +215,9 @@ describe('step 5: update_under_way', () => {
 
   test('a call once the Agent puts its set in place to restart is update_under_way', async () => {
     const { updater: target } = updater();
-    const attempt = newAttemptIdentity();
-    expect(
-      (await call(target, [manifestPart(manifestFor(attempt)), agentPart, cliPart])).status,
-    ).toBe(202);
+    expect((await call(target, manifestFor(newAttemptIdentity()))).status).toBe(202);
     const placing = target.placeForRestart();
-    await expectRefused(
-      await call(target, [manifestPart(manifestFor(newAttemptIdentity())), agentPart, cliPart]),
-      'update_under_way',
-    );
+    await expectRefused(await call(target, manifestFor(newAttemptIdentity())), 'update_under_way');
     await placing;
   });
 
@@ -258,8 +225,8 @@ describe('step 5: update_under_way', () => {
     const { updater: target } = updater();
     const first = newAttemptIdentity();
     const second = newAttemptIdentity();
-    await call(target, [manifestPart(manifestFor(first)), agentPart, cliPart]);
-    const answer = await call(target, [manifestPart(manifestFor(second)), agentPart, cliPart]);
+    await call(target, manifestFor(first));
+    const answer = await call(target, manifestFor(second));
     expect(answer.status).toBe(202);
     // The later call supersedes the earlier set and its attempt.
     expect(readUpdateRecord(paths.update).expected?.attempt).toBe(second);
@@ -270,15 +237,11 @@ describe('step 5: update_under_way', () => {
 describe('step 6: a set staged for another version', () => {
   test('is discarded with its attempt by a call for another version, even one refused later', async () => {
     const { updater: target } = updater();
-    await call(target, [manifestPart(manifestFor(newAttemptIdentity())), agentPart, cliPart]);
+    await call(target, manifestFor(newAttemptIdentity()));
     expect(readdirSync(paths.staged)).toHaveLength(1);
     const later = await call(
       target,
-      [
-        manifestPart(
-          manifestFor(newAttemptIdentity(), { target: 'darwin-arm64', version: '0.7.0' }),
-        ),
-      ],
+      manifestFor(newAttemptIdentity(), { target: 'darwin-arm64', version: '0.7.0' }),
       '0.7.0',
     );
     await expectRefused(later, 'wrong_platform');
@@ -289,10 +252,11 @@ describe('step 6: a set staged for another version', () => {
   test('a refused call for the same version leaves the staged set and its attempt valid', async () => {
     const { updater: target } = updater();
     const attempt = newAttemptIdentity();
-    await call(target, [manifestPart(manifestFor(attempt)), agentPart, cliPart]);
-    const refused = await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity(), { target: 'darwin-arm64' })),
-    ]);
+    await call(target, manifestFor(attempt));
+    const refused = await call(
+      target,
+      manifestFor(newAttemptIdentity(), { target: 'darwin-arm64' }),
+    );
     await expectRefused(refused, 'wrong_platform');
     expect(readdirSync(paths.staged)).toHaveLength(1);
     expect(readUpdateRecord(paths.update).expected).toEqual({ attempt, version: '0.6.0' });
@@ -302,19 +266,17 @@ describe('step 6: a set staged for another version', () => {
 describe('step 7: current', () => {
   const atVersion = { cli: '0.6.0', installedAgent: '0.6.0', running: '0.6.0' };
 
-  test('a call to an Agent already at the version answers current and changes nothing', async () => {
+  test('a call to an Agent already at the version answers current, downloads nothing, and changes nothing', async () => {
     const { seen, updater: target } = updater(atVersion);
     const attempt = newAttemptIdentity();
     // Whatever its target and binaries: neither is checked.
-    const answer = await call(target, [
-      manifestPart(
-        manifestFor(attempt, {
-          binaries: { agent: { sha256: 'f'.repeat(64), size: agentBytes.length } },
-          target: 'nowhere-x64',
-        }),
-      ),
-      agentPart,
-    ]);
+    const answer = await call(
+      target,
+      manifestFor(attempt, {
+        binaries: { agent: { sha256: 'f'.repeat(64), size: agentBytes.length } },
+        target: 'nowhere-x64',
+      }),
+    );
     expect(answer).toEqual({
       body: { attempt, instance, outcome: 'current', version: '0.6.0' },
       status: 200,
@@ -322,6 +284,7 @@ describe('step 7: current', () => {
     expect(readUpdateRecord(paths.update)).toEqual({ completed: [attempt] });
     expect(seen.reports).toBe(1);
     expect(seen.restarts).toBe(0);
+    expect(seen.downloaded).toEqual([]);
     expectNothingChanged();
   });
 
@@ -332,46 +295,29 @@ describe('step 7: current', () => {
       running: '0.6.0',
     });
     // The installed Agent binary is behind, so a set is staged.
-    await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity(), { binaries: { agent: binary(agentBytes) } })),
-      agentPart,
-    ]);
+    await call(
+      target,
+      manifestFor(newAttemptIdentity(), { binaries: { agent: binary(agentBytes) } }),
+    );
     expect(readdirSync(paths.staged)).toHaveLength(1);
     const { updater: other } = updater(atVersion);
     // A fresh Updater over the same folder answers for a Node that is now at the version.
     const attempt = newAttemptIdentity();
-    expect((await call(other, [manifestPart(manifestFor(attempt, { binaries: {} }))])).status).toBe(
-      200,
-    );
+    expect((await call(other, manifestFor(attempt, { binaries: {} }))).status).toBe(200);
     expect(readdirSync(paths.staged)).toEqual([]);
     expect(readUpdateRecord(paths.update).expected).toBeUndefined();
-  });
-
-  test.each([
-    ['a binary part longer than its declared size', [{ ...agentPart, content: `${agentBytes}!` }]],
-    ['a part the manifest does not list', [agentPart, cliPart, { ...cliPart, name: 'other' }]],
-  ])('under current, %s is still malformed', async (_name, binaries) => {
-    const { seen, updater: target } = updater(atVersion);
-    const answer = await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity(), { binaries: { agent: binary(agentBytes) } })),
-      ...binaries,
-    ]);
-    await expectRefused(answer, 'malformed');
-    expect(readUpdateRecord(paths.update)).toEqual({ completed: [] });
-    expect(seen.reports).toBe(0);
   });
 });
 
 describe('step 8: wrong_platform', () => {
-  test('a target that is not the Agent’s own is wrong_platform', async () => {
-    const { updater: target } = updater();
-    const parts = [
-      manifestPart(manifestFor(newAttemptIdentity(), { target: 'darwin-arm64' })),
-      agentPart,
-      cliPart,
-    ];
-    await expectRefused(await call(target, parts), 'wrong_platform');
+  test('a target that is not the Agent’s own is wrong_platform, downloading nothing', async () => {
+    const { seen, updater: target } = updater();
+    await expectRefused(
+      await call(target, manifestFor(newAttemptIdentity(), { target: 'darwin-arm64' })),
+      'wrong_platform',
+    );
     expectNothingChanged();
+    expect(seen.downloaded).toEqual([]);
   });
 
   test.each([
@@ -381,87 +327,49 @@ describe('step 8: wrong_platform', () => {
     'an Agent %s refuses every call that would stage as wrong_platform',
     async (_name, options) => {
       const { updater: target } = updater({}, options);
-      const parts = [manifestPart(manifestFor(newAttemptIdentity())), agentPart, cliPart];
-      await expectRefused(await call(target, parts), 'wrong_platform');
+      await expectRefused(await call(target, manifestFor(newAttemptIdentity())), 'wrong_platform');
       expectNothingChanged();
     },
   );
 });
 
 describe('step 9: the binaries', () => {
-  const manifest = () => manifestPart(manifestFor(newAttemptIdentity()));
-
   test.each([
-    ['a part with another name', [manifest(), agentPart, cliPart, { ...cliPart, name: 'other' }]],
-    ['a repeated part', [manifest(), agentPart, cliPart, cliPart]],
-    ['a repeated manifest', [manifest(), manifest(), agentPart, cliPart]],
-    [
-      'a binary part without a filename',
-      [manifest(), agentPart, { content: cliBytes, name: 'cli' }],
-    ],
-    ['a listed binary with no part', [manifest(), agentPart]],
-    [
-      'a binary part the manifest does not list',
-      [
-        manifestPart(
-          manifestFor(newAttemptIdentity(), { binaries: { agent: binary(agentBytes) } }),
-        ),
-        agentPart,
-        cliPart,
-      ],
-    ],
-  ])('%s is malformed', async (_name, parts) => {
+    ['a binary whose SHA-256 differs', 'new cli bytez', 'hash_mismatch'],
+    ['a binary longer than its size', `${cliBytes}!`, 'hash_mismatch'],
+    ['a binary shorter than its size', 'new', 'download_failed'],
+  ])('%s is %s, and leaves nothing in place', async (_name, bytes, reason) => {
+    builds = { ...builds, cli: bytes };
     const { updater: target } = updater();
-    await expectRefused(await call(target, parts), 'malformed');
+    await expectRefused(await call(target, manifestFor(newAttemptIdentity())), reason);
     expectNothingChanged();
   });
 
-  test('a body cut short is malformed', async () => {
-    const { updater: target } = updater();
-    const whole = bodyOf([manifest(), agentPart, cliPart]);
-    await expectRefused(await target.call(requestOf(whole.slice(0, -30)), '0.6.0'), 'malformed');
-    expectNothingChanged();
+  test('a listed binary whose program is at the version is neither downloaded nor checked', async () => {
+    const { seen, updater: target } = updater({ cli: '0.6.0' });
+    const answer = await call(
+      target,
+      manifestFor(newAttemptIdentity(), {
+        binaries: { agent: binary(agentBytes), cli: { sha256: 'f'.repeat(64), size: 3 } },
+      }),
+    );
+    expect(answer.body).toMatchObject({ outcome: 'accepted', staged: ['agent'] });
+    expect(seen.downloaded).toEqual(['agent']);
   });
 
   test.each([
-    [
-      'a binary whose SHA-256 differs',
-      [manifest(), agentPart, { ...cliPart, content: 'new cli bytez' }],
-    ],
-    [
-      'a binary part longer than its size',
-      [manifest(), agentPart, { ...cliPart, content: `${cliBytes}!` }],
-    ],
-    [
-      'a binary part shorter than its size',
-      [manifest(), agentPart, { ...cliPart, content: 'new' }],
-    ],
-  ])('%s is hash_mismatch, and leaves nothing in place', async (_name, parts) => {
-    const { updater: target } = updater();
-    await expectRefused(await call(target, parts), 'hash_mismatch');
-    expectNothingChanged();
-  });
-
-  test('a listed binary whose program is at the version is still checked: hash_mismatch', async () => {
-    const { updater: target } = updater({ cli: '0.6.0' });
-    const parts = [manifest(), agentPart, { ...cliPart, content: 'new cli bytez' }];
-    await expectRefused(await call(target, parts), 'hash_mismatch');
-    expectNothingChanged();
-  });
-
-  test.each([
-    ['the CLI', { agent: binary(agentBytes) }, [agentPart]],
-    ['the Agent', { cli: binary(cliBytes) }, [cliPart]],
+    ['the CLI', { agent: binary(agentBytes) }],
+    ['the Agent', { cli: binary(cliBytes) }],
   ])(
-    'a manifest that omits %s when it is not at the version is not_at_version',
-    async (_name, binaries, parts) => {
-      const { updater: target } = updater();
-      const answer = await call(target, [
-        manifestPart(manifestFor(newAttemptIdentity(), { binaries })),
-        ...parts,
-      ]);
-      await expectRefused(answer, 'not_at_version');
+    'a manifest that omits %s when it is not at the version is not_at_version, downloading nothing',
+    async (_name, binaries) => {
+      const { seen, updater: target } = updater();
+      await expectRefused(
+        await call(target, manifestFor(newAttemptIdentity(), { binaries })),
+        'not_at_version',
+      );
       expectNothingChanged();
+      expect(seen.downloaded).toEqual([]);
     },
   );
 
@@ -469,7 +377,7 @@ describe('step 9: the binaries', () => {
     const { updater: target } = updater();
     chmodSync(paths.incoming, 0o500);
     try {
-      await expectRefused(await call(target, [manifest(), agentPart, cliPart]), 'staging_failed');
+      await expectRefused(await call(target, manifestFor(newAttemptIdentity())), 'staging_failed');
     } finally {
       chmodSync(paths.incoming, 0o700);
     }
@@ -481,7 +389,7 @@ describe('an accepted call', () => {
   test('stages what differs, records its attempt, answers at once, and asks for a restart for the Agent', async () => {
     const { seen, updater: target } = updater();
     const attempt = newAttemptIdentity();
-    const answer = await call(target, [manifestPart(manifestFor(attempt)), agentPart, cliPart]);
+    const answer = await call(target, manifestFor(attempt));
     expect(answer).toEqual({
       body: { attempt, instance, outcome: 'accepted', staged: ['agent', 'cli'], version: '0.6.0' },
       status: 202,
@@ -507,7 +415,7 @@ describe('an accepted call', () => {
   test('the next start completes the attempt once both programs state its version', async () => {
     const { updater: target } = updater();
     const attempt = newAttemptIdentity();
-    await call(target, [manifestPart(manifestFor(attempt)), agentPart, cliPart]);
+    await call(target, manifestFor(attempt));
     await target.placeForRestart();
     const settled = settleAtStart(
       paths,
@@ -520,8 +428,8 @@ describe('an accepted call', () => {
 
   test('a crash between staging and the swap leaves the old binaries working, and the next start cleans up', async () => {
     const { updater: target } = updater();
-    await call(target, [manifestPart(manifestFor(newAttemptIdentity())), agentPart, cliPart]);
-    // A call being read at the crash leaves its own binaries in incoming/ too.
+    await call(target, manifestFor(newAttemptIdentity()));
+    // A call downloading at the crash leaves its own binaries in incoming/ too.
     mkdirSync(join(paths.incoming, 'a-call'));
     writeFileSync(join(paths.incoming, 'a-call', 'agent'), 'half');
     const settled = settleAtStart(
@@ -534,65 +442,38 @@ describe('an accepted call', () => {
     expectNothingChanged();
   });
 
-  test('a listed binary whose program is at the version is checked and not staged', async () => {
-    const { seen, updater: target } = updater({ installedAgent: '0.6.0', running: '0.6.0' });
-    const answer = await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity())),
-      agentPart,
-      cliPart,
-    ]);
-    expect(answer.body).toMatchObject({ outcome: 'accepted', staged: ['cli'] });
-    await target.idle();
-    expect(seen.restarts).toBe(0);
-    expect(installedBytes()).toEqual(['old agent', cliBytes]);
-  });
-
   test('the Agent counts as behind when its installed binary is, though the running one is at the version', async () => {
     const { seen, updater: target } = updater({
       cli: '0.6.0',
       installedAgent: '0.5.0',
       running: '0.6.0',
     });
-    const answer = await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity(), { binaries: { agent: binary(agentBytes) } })),
-      agentPart,
-    ]);
+    const answer = await call(
+      target,
+      manifestFor(newAttemptIdentity(), { binaries: { agent: binary(agentBytes) } }),
+    );
     expect(answer.body).toMatchObject({ outcome: 'accepted', staged: ['agent'] });
     expect(seen.restarts).toBe(1);
   });
 
-  test('binary parts may come in either order', async () => {
-    const { updater: target } = updater();
-    const answer = await call(target, [
-      manifestPart(manifestFor(newAttemptIdentity())),
-      cliPart,
-      agentPart,
-    ]);
-    expect(answer.body).toMatchObject({ outcome: 'accepted', staged: ['agent', 'cli'] });
-  });
-
-  test('a large binary streams to disk and is staged whole', async () => {
-    const { updater: target } = updater();
+  test('a large binary is staged whole', async () => {
     const big = 'b'.repeat(3 * 1024 * 1024 + 17);
+    builds = { ...builds, agent: big };
+    const { updater: target } = updater();
     const attempt = newAttemptIdentity();
-    const answer = await call(target, [
-      manifestPart(
-        manifestFor(attempt, { binaries: { agent: binary(big), cli: binary(cliBytes) } }),
-      ),
-      { ...agentPart, content: big },
-      cliPart,
-    ]);
+    const answer = await call(
+      target,
+      manifestFor(attempt, { binaries: { agent: binary(big), cli: binary(cliBytes) } }),
+    );
     expect(answer.status).toBe(202);
     await target.placeForRestart();
     expect(readFileSync(agentPath, 'utf8')).toBe(big);
   });
 });
 
-// A call carrying the CLI alone.
-const cliOnly = (attempt: AttemptIdentity) => [
-  manifestPart(manifestFor(attempt, { binaries: { cli: binary(cliBytes) } })),
-  cliPart,
-];
+// A call staging the CLI alone.
+const cliOnly = (attempt: AttemptIdentity) =>
+  manifestFor(attempt, { binaries: { cli: binary(cliBytes) } });
 
 describe('a call that stages the CLI alone', () => {
   const agentAtVersion = { installedAgent: '0.6.0', running: '0.6.0' };
@@ -642,7 +523,7 @@ test('an attempt recorded earlier by expect-attempt for another version is disca
   expectAttempt(paths.update, { attempt: newAttemptIdentity(), version: '0.9.0' }, platform);
   const { updater: target } = updater();
   await expectRefused(
-    await call(target, [manifestPart(manifestFor(newAttemptIdentity(), { target: 'other' }))]),
+    await call(target, manifestFor(newAttemptIdentity(), { target: 'other' })),
     'wrong_platform',
   );
   expect(readUpdateRecord(paths.update).expected).toBeUndefined();

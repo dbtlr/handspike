@@ -8,8 +8,8 @@ import { buildPath } from '@handspike/api/paths.js';
 import type { BinaryName, UpdateBinary } from '@handspike/api/update.js';
 import { formatParty, versionHeader } from '@handspike/api/version.js';
 
-import { refuse, stagingFailed, writeWhole } from './read-call.js';
-import type { Refusal } from './read-call.js';
+import { refuse, stagingFailed, writeWhole } from './call-checks.js';
+import type { Refusal } from './call-checks.js';
 
 // The build download of ADR-0054: for an update call that came over the Agent connection, the Agent
 // fetches each binary it would stage from the Hub it paired with, `GET buildPath(target, program)`,

@@ -1,71 +1,20 @@
-import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
+import { authorizationHeader, newCredential } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
-import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
-import { inventoryPath, runsPath, statusPath, withdrawPath } from '@handspike/api/paths.js';
-import { agentStatusSchema } from '@handspike/api/status.js';
-import { versionHeader, versionUnsupportedSchema } from '@handspike/api/version.js';
-import { describe, expect, test } from 'vite-plus/test';
+import { apiPrefix, healthPath } from '@handspike/api/paths.js';
+import { versionHeader } from '@handspike/api/version.js';
+import { expect, test } from 'vite-plus/test';
 
-import type { Updater } from '../update/updater.js';
 import { agentApp } from './app.js';
-import type { AppPairing, Readiness } from './app.js';
+import type { Readiness } from './app.js';
+
+// The Agent's listener serves health and nothing else (ADR-0054).
 
 const ready: Readiness = () => undefined;
 
-// The Hub credential this Agent holds the hash of, and its pairing.
-const hubCredential = newCredential('hub');
-const agentCredential = newCredential('agent');
-const pairing: AppPairing = {
-  hubCredentialSha256: credentialHash(hubCredential),
-  node: nodeIdentitySchema.parse('node-a'),
-};
-const instance = newInstanceIdentity();
-
-const appWith = (readiness: Readiness, paired: AppPairing | undefined) =>
-  agentApp({ instance, pairing: paired, readiness, version: '0.5.2' });
-
-const app = (readiness: Readiness = ready) => appWith(readiness, pairing);
-
-// Calls the Agent as `header` presenting `authorization`, which is none when undefined.
-const askWith = ({
-  authorization,
-  header,
-  method,
-  paired,
-  path,
-}: {
-  readonly authorization: string | undefined;
-  readonly header: string | undefined;
-  readonly method: string;
-  readonly paired: AppPairing | undefined;
-  readonly path: string;
-}) =>
-  appWith(ready, paired).request(path, {
-    headers: {
-      ...(header === undefined ? {} : { [versionHeader]: header }),
-      ...(authorization === undefined ? {} : { Authorization: authorization }),
-    },
-    method,
-  });
-
-// Calls the paired Agent presenting the Hub credential it holds the hash of.
-const ask = (path: string, header?: string, method = 'GET') =>
-  askWith({
-    authorization: authorizationHeader(hubCredential),
-    header,
-    method,
-    paired: pairing,
-    path,
-  });
-
-async function expectRefused(response: Response): Promise<void> {
-  expect(response.status).toBe(401);
-  expect(response.headers.get('www-authenticate')).toBe('Bearer');
-  expect(await response.text()).toBe('{"code":"unauthenticated"}');
-}
+const app = (readiness: Readiness = ready) => agentApp({ readiness, version: '0.5.2' });
 
 test('health answers 200 as the Agent when it is ready, without the version header', async () => {
-  const response = await app().request('/api/v1/health');
+  const response = await app().request(healthPath);
   expect(response.status).toBe(200);
   expect(healthAnswerSchema.parse(await response.json())).toEqual({
     program: 'agent',
@@ -75,9 +24,7 @@ test('health answers 200 as the Agent when it is ready, without the version head
 });
 
 test('health answers 503 with the cause when the log is not ready', async () => {
-  const response = await app(() => 'The state-shift log is at migration 0.').request(
-    '/api/v1/health',
-  );
+  const response = await app(() => 'The state-shift log is at migration 0.').request(healthPath);
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({
     cause: 'The state-shift log is at migration 0.',
@@ -90,216 +37,43 @@ test('health answers 503 with the cause when the log is not ready', async () => 
 test('health reads readiness on every request', async () => {
   let cause: string | undefined = 'down.';
   const each = app(() => cause);
-  expect((await each.request('/api/v1/health')).status).toBe(503);
+  expect((await each.request(healthPath)).status).toBe(503);
   cause = undefined;
-  expect((await each.request('/api/v1/health')).status).toBe(200);
+  expect((await each.request(healthPath)).status).toBe(200);
 });
 
-test.each(['hub/0.5.2', 'hub/0.1.0', 'hub/9.0.0', 'hub/0.6.0-rc.1'])(
-  'the update path takes %s, and answers 404 when the Agent serves no update call',
-  async (header) => {
-    const response = await ask('/api/v1/update', header, 'POST');
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ code: 'not_found' });
-  },
-);
+// What a caller of a path the listener once served might send: a Hub's header and credential, a
+// header of another program, or nothing.
+const callers = [
+  {},
+  { Authorization: authorizationHeader(newCredential('hub')), [versionHeader]: 'hub/0.5.2' },
+  { Authorization: authorizationHeader(newCredential('hub')), [versionHeader]: 'hub/0.1.0' },
+  { [versionHeader]: 'cli/0.5.2' },
+];
 
-test.each([undefined, 'hub/0.6', 'cli/0.5.2', 'agent/0.5.2'])(
-  'the update path still refuses the header %s',
-  async (header) => {
-    const response = await ask('/api/v1/update', header, 'POST');
-    expect(response.status).toBe(426);
-    expect(versionUnsupportedSchema.parse(await response.json()).accepted).toEqual({
-      from: '*',
-      to: '*',
-    });
+test.each([
+  ['GET', `${apiPrefix}/status`],
+  ['POST', `${apiPrefix}/update`],
+  ['POST', `${apiPrefix}/runs`],
+  ['POST', `${apiPrefix}/runs/withdraw`],
+  ['POST', `${apiPrefix}/inventory`],
+  ['GET', `${apiPrefix}/anything`],
+  ['POST', healthPath],
+])(
+  'a %s of %s answers 404 not_found, with no version check and no credential check',
+  async (method, path) => {
+    const answers = await Promise.all(
+      callers.map(async (headers) => app().request(path, { headers, method })),
+    );
+    for (const response of answers) {
+      expect(response.status).toBe(404);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each body after its status.
+      expect(await response.json()).toEqual({ code: 'not_found' });
+    }
   },
 );
 
 test('a path outside the API prefix is a plain 404', async () => {
   const response = await app().request('/elsewhere');
   expect(response.status).toBe(404);
-});
-
-test('status answers the Hub credential whose hash the Agent holds with its Node and instance, and no sudo', async () => {
-  const response = await ask(statusPath, 'hub/0.5.2');
-  expect(response.status).toBe(200);
-  expect(agentStatusSchema.parse(await response.json())).toEqual({
-    instance,
-    node: 'node-a',
-    program: 'agent',
-    version: '0.5.2',
-  });
-});
-
-test.each(['hub/0.5.1', 'hub/0.6.0', 'hub/0.5.2-rc.1', undefined, 'cli/0.5.2'])(
-  'status refuses the header %s with 426',
-  async (header) => {
-    const response = await ask(statusPath, header);
-    expect(response.status).toBe(426);
-    if (header?.startsWith('hub/') === true) {
-      expect(versionUnsupportedSchema.parse(await response.json()).remedy).toContain(
-        'through the update call',
-      );
-    }
-  },
-);
-
-// The Hub's run call, withdrawal and inventory refresh travel over the Agent connection
-// (ADR-0054): the listener serves none of them, and answers every other path 404 whoever asks,
-// whatever header or credential they present.
-test.each([
-  ['POST', runsPath],
-  ['POST', withdrawPath],
-  ['POST', inventoryPath],
-  ['GET', '/api/v1/anything'],
-])('%s %s answers 404, paired or not, whatever the caller presents', async (method, path) => {
-  const callers = [
-    { authorization: authorizationHeader(hubCredential), header: 'hub/0.5.2' },
-    { authorization: authorizationHeader(newCredential('hub')), header: 'hub/0.6.0' },
-    { authorization: undefined, header: undefined },
-  ];
-  const answers = await Promise.all(
-    [pairing, undefined].flatMap((paired) =>
-      callers.map(async (caller) => askWith({ ...caller, method, paired, path })),
-    ),
-  );
-  for (const response of answers) {
-    expect(response.status).toBe(404);
-    // oxlint-disable-next-line eslint/no-await-in-loop -- each body is read in turn.
-    expect(await response.json()).toEqual({ code: 'not_found' });
-  }
-});
-
-test.each([
-  ['missing', undefined],
-  ['malformed', 'Bearer hs_hub_short'],
-  ['of another scheme', `Basic ${hubCredential}`],
-  ['another Hub credential', authorizationHeader(newCredential('hub'))],
-  ['the Agent’s own credential', authorizationHeader(agentCredential)],
-  ['a CLI credential', authorizationHeader(newCredential('cli'))],
-])(
-  'a credential that is %s gets the fixed 401 on status and on update',
-  async (_why, authorization) => {
-    const calls = [
-      [statusPath, 'hub/0.5.2', 'GET'],
-      ['/api/v1/update', 'hub/0.1.0', 'POST'],
-    ] as const;
-    await Promise.all(
-      calls.map(async ([path, header, method]) =>
-        expectRefused(await askWith({ authorization, header, method, paired: pairing, path })),
-      ),
-    );
-  },
-);
-
-test('an unpaired Agent refuses the status call and the update call, and answers health', async () => {
-  const calls = [
-    [statusPath, 'hub/0.5.2', 'GET'],
-    ['/api/v1/update', 'hub/0.9.0', 'POST'],
-  ] as const;
-  await Promise.all(
-    calls.map(async ([path, header, method]) =>
-      expectRefused(
-        await askWith({
-          authorization: authorizationHeader(hubCredential),
-          header,
-          method,
-          paired: undefined,
-          path,
-        }),
-      ),
-    ),
-  );
-  expect((await appWith(ready, undefined).request('/api/v1/health')).status).toBe(200);
-});
-
-test('the version check answers 426 before the credential is looked at', async () => {
-  const without = { authorization: undefined, paired: pairing } as const;
-  expect(
-    (await askWith({ ...without, header: undefined, method: 'GET', path: statusPath })).status,
-  ).toBe(426);
-  expect(
-    (await askWith({ ...without, header: 'cli/0.5.2', method: 'POST', path: '/api/v1/update' }))
-      .status,
-  ).toBe(426);
-});
-
-// An update call stand-in that keeps the sender version and body of each call and answers refused.
-function stubUpdate() {
-  const calls: { sender: string; body: string }[] = [];
-  const update: Pick<Updater, 'call'> = {
-    call: async (request, sender) => {
-      calls.push({ body: await request.text(), sender });
-      return {
-        body: { detail: 'Scripted.', instance, outcome: 'refused', reason: 'malformed' },
-        status: 422,
-      };
-    },
-  };
-  return { calls, update };
-}
-
-const askUpdate = (
-  update: Pick<Updater, 'call'>,
-  {
-    authorization = authorizationHeader(hubCredential),
-    header = 'hub/0.5.2',
-    method = 'POST',
-  } = {},
-) =>
-  agentApp({ instance, pairing, readiness: ready, update, version: '0.5.2' }).request(
-    '/api/v1/update',
-    {
-      body: method === 'GET' ? null : 'the body',
-      headers: {
-        Authorization: authorization,
-        'Content-Type': 'multipart/form-data; boundary=b',
-        [versionHeader]: header,
-      },
-      method,
-    },
-  );
-
-describe('the update call', () => {
-  test.each(['hub/0.5.2', 'hub/0.1.0', 'hub/9.0.0'])(
-    'takes the Hub credential from a Hub at %s, and answers what the call answers',
-    async (header) => {
-      const { calls, update } = stubUpdate();
-      const response = await askUpdate(update, { header });
-      expect(response.status).toBe(422);
-      expect(await response.json()).toEqual({
-        detail: 'Scripted.',
-        instance,
-        outcome: 'refused',
-        reason: 'malformed',
-      });
-      expect(calls).toEqual([{ body: 'the body', sender: header.slice('hub/'.length) }]);
-    },
-  );
-
-  test('step 1: a refused Handspike-Version header is answered 426 before the body is read', async () => {
-    const { calls, update } = stubUpdate();
-    expect((await askUpdate(update, { header: 'cli/0.5.2' })).status).toBe(426);
-    expect(calls).toEqual([]);
-  });
-
-  test.each([
-    ['another Hub credential', authorizationHeader(newCredential('hub'))],
-    ['an Agent credential', authorizationHeader(agentCredential)],
-    ['malformed', 'Bearer hs_hub_short'],
-  ])(
-    'step 2: a credential that is %s gets the fixed 401 before the body is read',
-    async (_why, authorization) => {
-      const { calls, update } = stubUpdate();
-      await expectRefused(await askUpdate(update, { authorization, header: 'hub/0.1.0' }));
-      expect(calls).toEqual([]);
-    },
-  );
-
-  test('another method on the update path answers 404', async () => {
-    const { calls, update } = stubUpdate();
-    expect((await askUpdate(update, { method: 'GET' })).status).toBe(404);
-    expect(calls).toEqual([]);
-  });
 });
