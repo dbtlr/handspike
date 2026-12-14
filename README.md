@@ -18,14 +18,20 @@ Handspike calls each managed machine a **Node**. You can manage a single Node
 or share a [Fleet configuration](docs/fleet-configuration.md) across many.
 
 Put your shared shell settings in `layers/base/files/.zshrc`. Saving the file
-alone changes nothing on the laptops. To plan a change for a Node, the **Hub**
-compares its configuration with the Node’s latest report.
+alone changes nothing on the laptops. The **Hub** compares each Node’s
+configuration with its latest report.
+
+To answer your request, an assistant with shell access to the Hub can run
+`handspike-hub node plan <node> --fleet <checkout>` once per laptop.
+Each plan uses the same Fleet checkout.
 
 - On the first laptop, the file matches. There’s nothing to write.
 - On the second, the plan calls for one write. When you apply the plan, the
   **Agent** running on that laptop writes `~/.zshrc` and reports the result.
-- If the Hub can’t reach the third laptop during an apply, it marks that Node
-  as behind. When the laptop checks in, the Hub plans again from its latest report.
+- For the sleeping laptop, run `handspike-hub node apply node-c --fleet <checkout>`
+  on the Hub. If the Hub can’t reach `node-c`, it marks that Node as behind.
+  When the laptop checks back in, a Hub running with `serve --fleet <checkout>`
+  makes a fresh plan from the new report.
 
 ## What did the assistant change?
 
