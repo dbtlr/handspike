@@ -155,9 +155,9 @@ async function counted() {
         port: 7420,
         stop: async () => {
           if (releaseStop === undefined && holdStops) {
-            await new Promise<void>((resolve) => {
-              releaseStop = resolve;
-            });
+            const held = Promise.withResolvers<void>();
+            releaseStop = held.resolve;
+            await held.promise;
           }
           open.delete(id);
         },
@@ -194,7 +194,7 @@ test('a stop that arrives while a renewal closes the old listener leaves no list
   holdNextStop();
   const renewing = kept.renewIfDue();
   // Let the renewal issue its certificate and start closing the old listener, which is held.
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await Bun.sleep(10);
   const stopping = kept.stop();
   releaseStop();
   await Promise.all([renewing, stopping]);

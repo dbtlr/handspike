@@ -361,12 +361,16 @@ for (const kind of ['linux', 'macos'] as const) {
       expect(JSON.parse(state.stdout)).toMatchObject({ node: 'node-a' });
 
       // A link the network drops is opened again, and ready again.
+      // The Hub records the new connection only once the Agent has dialed again, so wait for that
+      // record before reading whether it is ready: until then the last record is the cut one.
       const before = connections().length;
       relay.cut();
       await expect
+        .poll(() => connections().length, { interval: 200, timeout: 60_000 })
+        .toBeGreaterThan(before);
+      await expect
         .poll(() => connections().at(-1), { interval: 200, timeout: 30_000 })
         .toEqual({ closed: 0, ready: 1 });
-      expect(connections().length).toBeGreaterThan(before);
 
       // An unsolicited pairing request for the paired Node, from another state folder: a wrong code
       // approves nothing, the right one is refused without --replace, and an operator refuses it.
@@ -393,7 +397,7 @@ for (const kind of ['linux', 'macos'] as const) {
 
       // A pair stopped while it waits is taken up again: after the approval, pair finishes with no
       // new pairing request.
-      const waiting = guest.leave(`exec ${pairArgs(sideB)}`);
+      const waiting = guest.leave(`exec env ${pairArgs(sideB)}`);
       await expect
         .poll(() => waiting.output(), { timeout: 30_000 })
         .toContain('Pairing code for node-b');
