@@ -169,7 +169,7 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /**
    * The inputs with every secret value in them replaced, for a formula whose inputs name a secret
    * as data rather than as a key, such as a git key `github.token` with its value. Absent,
-   * `runOperations` redacts the inputs by key, as capture does (ADR-0028).
+   * `runOperations` redacts the inputs by key name and value shape (ADR-0048).
    */
   redact?(inputs: Inputs): Inputs;
   probe(ctx: FormulaContext, inputs: Inputs): Promise<Probed<Found>>;
@@ -211,9 +211,9 @@ export type Formula<Inputs = unknown, Found = unknown> = {
  * The Agent keeps the recorded form, the latest for each thing, and on each scheduled check-in
  * probes for it and checks it.
  *
- * The recorded form holds every secret value, and every credential capture redacts, only as its
- * fingerprint (ADR-0028), and holds no large content, such as a whole file, only its hash. A
- * recorded form that capture's redaction, or the formula's own `redact` where it keeps its inputs
+ * The recorded form holds every secret value, and every value redaction would change, only as
+ * its fingerprint (ADR-0048), and holds no large content, such as a whole file, only its hash. A
+ * recorded form that redaction, or the formula's own `redact` where it keeps its inputs
  * as they are, would still change is not kept. It holds what was reached, never
  * what the Node follows: for a thing that tracks its latest release, it names the release that was
  * installed, so a newer release is not drift.
@@ -238,7 +238,7 @@ export type Drift<Inputs, Found, Recorded> = {
   /**
    * Reads the current state of the thing a recorded form names. What it found holds every secret
    * value as its fingerprint, in the recorded form's terms, so `holds` compares fingerprints and
-   * what was found can be shown in a drift detail without a secret: capture's redaction by key
+   * what was found can be shown in a drift detail without a secret: redaction by key
    * misses a secret held as data, such as the value of a git key `github.token`.
    */
   probe(ctx: FormulaContext, recorded: Recorded): Promise<Probed<Found>>;
@@ -250,7 +250,7 @@ export type Drift<Inputs, Found, Recorded> = {
  * Builds an operation for a formula. It parses the inputs first, so the operation carries them as
  * `runOperations` will read them and its id comes from their canonical form. Throws, because the
  * planner that built them is wrong, on inputs the schema rejects, on a schema whose second parse
- * changes them, and on a subject that capture's redaction would change, since an id is recorded
+ * changes them, and on a subject that redaction would change, since an id is recorded
  * unredacted.
  */
 export function operation<Inputs, Found>(
@@ -287,6 +287,6 @@ export type OperationResult = {
   /** The formula's one-line description of it. Redacted. */
   operation: string;
   status: 'completed' | 'failed' | 'skipped';
-  /** What ran and what the probe found, or why it failed or was skipped. Redacted (ADR-0028). */
+  /** What ran and what the probe found, or why it failed or was skipped. Redacted (ADR-0048). */
   detail: string;
 };
