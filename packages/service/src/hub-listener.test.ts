@@ -126,3 +126,93 @@ test('stopping ends the listener', async () => {
   await kept.stop();
   await expect(reach()).rejects.toThrow();
 });
+
+// The order of a renewal and a stop, on listeners that only count, so a test can hold one open.
+async function counted() {
+  const open = new Set<number>();
+  const certificates: string[] = [];
+  let opened = 0;
+  let failNextListen = false;
+  let releaseStop: (() => void) | undefined;
+  const clock = { now: new Date() };
+  const warnings: string[] = [];
+  const kept = await serveFreshCertificate({
+    issue: async () => ({
+      cert: `certificate ${certificates.length + 1}`,
+      expiresAt: new Date(clock.now.getTime() + servingDays * day),
+      key: 'key',
+    }),
+    listen: (tls) => {
+      if (failNextListen) {
+        failNextListen = false;
+        throw new Error('the port is taken');
+      }
+      opened += 1;
+      const id = opened;
+      open.add(id);
+      certificates.push(tls.cert);
+      return {
+        port: 7420,
+        stop: async () => {
+          if (releaseStop === undefined && holdStops) {
+            await new Promise<void>((resolve) => {
+              releaseStop = resolve;
+            });
+          }
+          open.delete(id);
+        },
+      };
+    },
+    now: () => clock.now,
+    warn: (message) => warnings.push(message),
+  });
+  let holdStops = false;
+  return {
+    certificates,
+    due: () => {
+      clock.now = new Date(clock.now.getTime() + (servingDays - renewalDays + 1) * day);
+    },
+    failNextListen: () => {
+      failNextListen = true;
+    },
+    holdNextStop: () => {
+      holdStops = true;
+    },
+    kept,
+    open,
+    releaseStop: () => {
+      holdStops = false;
+      releaseStop?.();
+    },
+    warnings,
+  };
+}
+
+test('a stop that arrives while a renewal closes the old listener leaves no listener open', async () => {
+  const { due, holdNextStop, kept, open, releaseStop } = await counted();
+  due();
+  holdNextStop();
+  const renewing = kept.renewIfDue();
+  // Let the renewal issue its certificate and start closing the old listener, which is held.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stopping = kept.stop();
+  releaseStop();
+  await Promise.all([renewing, stopping]);
+  expect(open.size).toBe(0);
+});
+
+test('a new listener that cannot open leaves the Hub serving the certificate it had, and warns', async () => {
+  const { certificates, due, failNextListen, kept, open, warnings } = await counted();
+  due();
+  failNextListen();
+  await expect(kept.renewIfDue()).resolves.toBe(false);
+  expect(open.size).toBe(1);
+  expect(certificates.at(-1)).toBe(certificates[0]);
+  expect(warnings).toHaveLength(1);
+  // The next check tries again, and replaces the listener.
+  await expect(kept.renewIfDue()).resolves.toBe(true);
+  expect(open.size).toBe(1);
+  expect(certificates.at(-1)).not.toBe(certificates[0]);
+  await kept.stop();
+  expect(open.size).toBe(0);
+});
