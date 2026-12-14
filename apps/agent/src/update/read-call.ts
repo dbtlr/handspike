@@ -18,6 +18,8 @@ import { boundaryOf, MultipartFramingError, MultipartReader } from './multipart.
 
 // Reads the update call's body as it arrives and checks it in ADR-0041's fixed order, steps 3 to 9.
 // Steps 1 and 2, the `Handspike-Version` header and the credential, are the route's middleware.
+// Steps 4 to 8 and the manifest's schema are shared with the update call of the Agent connection
+// (`./connection-call.ts`), which downloads the binaries instead of reading them from a body.
 // The state the checks read and the one change a call makes before it is accepted (step 6) come
 // through `CallGate`, so this module writes only the call's own folder in `incoming/`.
 
@@ -57,7 +59,8 @@ export type CallGate = {
   readonly incoming: string;
 };
 
-const refuse = (reason: UpdateRefusalReason, detail: string): Refusal => ({
+/** A refusal for `reason`, with `detail`, one sentence that names no value sent. */
+export const refuse = (reason: UpdateRefusalReason, detail: string): Refusal => ({
   detail,
   kind: 'refused',
   reason,
@@ -116,6 +119,57 @@ async function readCall(
     return manifest;
   }
   const { value } = manifest;
+  const checked = checkManifest(value, gate);
+  if (checked.kind === 'refused') {
+    return checked;
+  }
+  // Step 7: the binary parts are still read to the end, within their bounds, and discarded
+  // unchecked.
+  if (checked.kind === 'current') {
+    const read = await readBinaries(reader, value, { kind: 'discard' });
+    return read ?? checked;
+  }
+  // Step 9: a binary omitted whose program is not at the version is `not_at_version` once the body
+  // checks out; until then nothing is written, so nothing can fail to stage first.
+  const { missing } = checked;
+  const staged = missing === undefined ? checked.staged : [];
+  let folder: string | undefined;
+  if (staged.length > 0) {
+    const made = await makeCallFolder(gate.incoming, staged[0]!);
+    if (made.kind === 'refused') {
+      return made;
+    }
+    folder = made.folder;
+    call.folder = folder;
+  }
+  const read = await readBinaries(reader, value, { folder, kind: 'check', staged });
+  if (read !== undefined) {
+    return read;
+  }
+  if (missing !== undefined) {
+    return notAtVersion(missing, value.version);
+  }
+  return { folder: folder!, kind: 'staged', manifest: value, staged };
+}
+
+/** What steps 4 to 8 found of a manifest: a refusal, `current`, or the binaries to stage. */
+export type ManifestCheck =
+  | Refusal
+  | { readonly kind: 'current'; readonly manifest: UpdateManifest }
+  | {
+      readonly kind: 'differs';
+      /** The binaries whose program is not at the version, in `binaryNames` order. */
+      readonly staged: readonly BinaryName[];
+      /** The first of them the manifest omits, which makes the call `not_at_version`. */
+      readonly missing: BinaryName | undefined;
+    };
+
+/**
+ * Checks a manifest that parsed, in ADR-0041's order, steps 4 to 8: `version_mismatch`,
+ * `update_under_way`, then the one change a call makes before it is accepted (step 6), `current`,
+ * and `wrong_platform`. Says which binaries would be staged; the caller checks them (step 9).
+ */
+export function checkManifest(value: UpdateManifest, gate: CallGate): ManifestCheck {
   // Step 4.
   if (value.version !== gate.senderVersion) {
     return refuse(
@@ -132,16 +186,14 @@ async function readCall(
   }
   // Step 6: the only change a call makes before it is accepted.
   gate.discardOtherVersion(value.version);
-  // Step 7: a Node at the version is `current`, whatever its target and binaries. The binary parts
-  // are still read to the end, within their bounds, and discarded unchecked.
+  // Step 7: a Node at the version is `current`, whatever its target and binaries.
   const versions = gate.versions();
   const differs: Record<BinaryName, boolean> = {
     agent: !agentAt(versions, value.version),
     cli: !cliAt(versions, value.version),
   };
   if (!differs.agent && !differs.cli) {
-    const read = await readBinaries(reader, value, { kind: 'discard' });
-    return read ?? { kind: 'current', manifest: value };
+    return { kind: 'current', manifest: value };
   }
   // Step 8.
   if (gate.target === undefined) {
@@ -153,32 +205,37 @@ async function readCall(
       `The binaries are built for ${value.target}, and this Agent for ${gate.target}.`,
     );
   }
-  // Step 9: a binary omitted whose program is not at the version is `not_at_version` once the body
-  // checks out; until then nothing is written, so nothing can fail to stage first.
-  const missing = binaryNames.filter((name) => differs[name] && value.binaries[name] === undefined);
-  const staged = missing.length === 0 ? binaryNames.filter((name) => differs[name]) : [];
-  let folder: string | undefined;
-  if (staged.length > 0) {
-    folder = join(gate.incoming, randomUUID());
-    try {
-      await mkdir(folder, { mode: 0o700 });
-    } catch (error) {
-      return stagingFailed(staged[0]!, error);
-    }
-    call.folder = folder;
+  const staged = binaryNames.filter((name) => differs[name]);
+  return {
+    kind: 'differs',
+    missing: staged.find((name) => value.binaries[name] === undefined),
+    staged,
+  };
+}
+
+/** The refusal of a manifest that omits `omitted`, whose program is not at `version`. */
+export function notAtVersion(omitted: BinaryName, version: string): Refusal {
+  return refuse(
+    'not_at_version',
+    `The manifest omits the ${omitted} binary, and ${programName[omitted]} is not at version ${version}.`,
+  );
+}
+
+/**
+ * Makes a new folder of `incoming` for one call's binaries, or refuses `staging_failed`, naming
+ * `first`, the first binary the call would write.
+ */
+export async function makeCallFolder(
+  incoming: string,
+  first: BinaryName,
+): Promise<Refusal | { readonly kind: 'folder'; readonly folder: string }> {
+  const folder = join(incoming, randomUUID());
+  try {
+    await mkdir(folder, { mode: 0o700 });
+  } catch (error) {
+    return stagingFailed(first, error);
   }
-  const read = await readBinaries(reader, value, { folder, kind: 'check', staged });
-  if (read !== undefined) {
-    return read;
-  }
-  const [omitted] = missing;
-  if (omitted !== undefined) {
-    return refuse(
-      'not_at_version',
-      `The manifest omits the ${omitted} binary, and ${programName[omitted]} is not at version ${value.version}.`,
-    );
-  }
-  return { folder: folder!, kind: 'staged', manifest: value, staged };
+  return { folder, kind: 'folder' };
 }
 
 // Reads the first part as the manifest, within `manifestPartLimit`.
@@ -202,6 +259,16 @@ async function readManifest(
   } catch {
     return refuse('malformed', 'The manifest is not JSON in UTF-8.');
   }
+  return parseManifest(json);
+}
+
+/**
+ * Reads `json` as the manifest (step 3), or refuses it `malformed` with a sentence naming the field
+ * at fault and no value.
+ */
+export function parseManifest(
+  json: unknown,
+): Refusal | { readonly kind: 'manifest'; readonly value: UpdateManifest } {
   const parsed = updateManifestSchema.safeParse(json);
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
@@ -322,8 +389,8 @@ async function readBinary(
   }
 }
 
-// Writes all of `chunk` to `file`.
-async function writeWhole(file: FileHandle, chunk: Uint8Array): Promise<void> {
+/** Writes all of `chunk` to `file`, continuing a short write where it stopped. */
+export async function writeWhole(file: FileHandle, chunk: Uint8Array): Promise<void> {
   let written = 0;
   while (written < chunk.length) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- a short write continues where it stopped.
@@ -332,7 +399,8 @@ async function writeWhole(file: FileHandle, chunk: Uint8Array): Promise<void> {
   }
 }
 
-function stagingFailed(name: BinaryName, error: unknown): Refusal {
+/** The refusal of a binary the Agent could not write where it stages it. */
+export function stagingFailed(name: BinaryName, error: unknown): Refusal {
   return refuse(
     'staging_failed',
     `The Agent could not write the ${name} binary to stage it (${errorCodeText(error)}).`,

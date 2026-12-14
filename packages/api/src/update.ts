@@ -149,6 +149,10 @@ export type UpdateManifest = z.infer<typeof updateManifestSchema>;
  * - `not_at_version`: the manifest omits a binary whose program is not at `version`. The Hub makes
  *   one more call within the same step, carrying every binary.
  * - `staging_failed`: the Agent could not write a binary where it stages it, such as on a full disk.
+ * - `download_failed`: on the update call of the Agent connection (ADR-0054), the download of a
+ *   binary the Agent would stage failed, answered anything but 200, ended short, or brought no
+ *   bytes for 60 seconds. The Hub calls again within the step's bound; the refusal does not fail
+ *   the step.
  */
 export const updateRefusalReasons = [
   'malformed',
@@ -158,6 +162,7 @@ export const updateRefusalReasons = [
   'hash_mismatch',
   'not_at_version',
   'staging_failed',
+  'download_failed',
 ] as const;
 
 export type UpdateRefusalReason = (typeof updateRefusalReasons)[number];
