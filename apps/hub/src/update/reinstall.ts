@@ -18,6 +18,7 @@ import {
 import type { InstalledService } from '@handspike/engine/formulas/adoption/service.js';
 import { mustRun } from '@handspike/engine/formulas/adoption/shared.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
+import { isLoopbackHost, parseListen } from '@handspike/service/listen.js';
 
 import {
   agentBinaryPath,
@@ -51,7 +52,8 @@ import type { Reinstall, ReinstallResult } from './runner.js';
 // service stops, so a failed copy never stops a working Agent. It keeps its own image until it stops.
 // The service keeps the listen address it has: the reinstall reads it from the installed service
 // file on the machine, as `service status` reads it, and names the Agent's default listen address
-// when it can read none (ADR-0054).
+// when it can read none. An address that is not loopback, which the Agent refuses, becomes the
+// loopback address at the same port (ADR-0054).
 
 /** The Agent's own default listen address, which the reinstall names when it reads none. */
 export const defaultAgentListen = `127.0.0.1:${String(defaultAgentPort)}`;
@@ -183,17 +185,29 @@ async function reinstallOver(
 
 const failed = (detail: string): ReinstallResult => ({ detail, kind: 'failed' });
 
-// A listen address the service accepts: `<host>:<port>`, with a port from 1 to 65535.
-const isListen = (value: string): boolean => {
-  const port = /^\S+:([1-9]\d{0,4})$/u.exec(value)?.[1];
-  return port !== undefined && Number(port) <= 65_535;
-};
+// The listen address the reinstall installs for one an installed unit names: the same one when the
+// Agent accepts it, a loopback `<host>:<port>` with a port from 1 to 65535; the loopback address at
+// the same port for another host, which a unit installed before the Agent took only a loopback
+// address names and the Agent now refuses (ADR-0054); else `defaultAgentListen`.
+function reinstalledListen(value: string): string {
+  let address: { hostname: string; port: number };
+  try {
+    address = parseListen(value);
+  } catch {
+    return defaultAgentListen;
+  }
+  if (address.port === 0) {
+    return defaultAgentListen;
+  }
+  return isLoopbackHost(address.hostname) ? value : `127.0.0.1:${String(address.port)}`;
+}
 
 /**
  * The listen address the Agent's installed service names on the machine, read through `on` from
  * its service file as `agent.service` reads it: the systemd user unit on Linux, the LaunchDaemon or
- * the login-session agent on macOS. `defaultAgentListen` when the file is missing, cannot be read,
- * or names no address the service accepts.
+ * the login-session agent on macOS. The loopback address at its port when it names another host,
+ * and `defaultAgentListen` when the file is missing, cannot be read, or names no address the
+ * service accepts.
  */
 export async function installedListen(
   on: Executor,
@@ -220,7 +234,7 @@ export async function installedListen(
     service = undefined;
   }
   const listen = service?.variables.HANDSPIKE_AGENT_LISTEN;
-  return listen !== undefined && isListen(listen) ? listen : defaultAgentListen;
+  return listen === undefined ? defaultAgentListen : reinstalledListen(listen);
 }
 
 // Carries out the reinstall as a run the Hub carries out itself, and says how it ended.

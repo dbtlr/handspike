@@ -213,7 +213,7 @@ test('a macOS reinstall without a desktop session leaves the Agent offline until
     join(folder, `${label}.plist`),
     JSON.stringify({
       EnvironmentVariables: {
-        HANDSPIKE_AGENT_LISTEN: '192.0.2.10:7421',
+        HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
         HANDSPIKE_AGENT_STATE: h.state,
       },
       ProgramArguments: [join(h.home, '.local/bin/handspike-agent'), 'serve'],
@@ -237,9 +237,15 @@ test('under the server pattern the reinstall logs in as the Hub’s account and 
 });
 
 test.each([
-  ['192.0.2.10:7421', '192.0.2.10:7421'],
   ['127.0.0.1:7500', '127.0.0.1:7500'],
+  ['127.0.0.2:7500', '127.0.0.2:7500'],
   ['[::1]:7421', '[::1]:7421'],
+  ['localhost:7500', 'localhost:7500'],
+  // A unit installed before the Agent took only a loopback address, which it now refuses.
+  ['192.0.2.10:7500', '127.0.0.1:7500'],
+  ['0.0.0.0:7421', '127.0.0.1:7421'],
+  ['[::]:7500', '127.0.0.1:7500'],
+  ['node-a.example.com:7500', '127.0.0.1:7500'],
   ['no-port', '127.0.0.1:7421'],
   [undefined, '127.0.0.1:7421'],
 ])(
