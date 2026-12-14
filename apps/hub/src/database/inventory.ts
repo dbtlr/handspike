@@ -20,7 +20,7 @@ export type StoredInventory = {
   readonly sequence: number;
   readonly inventory: Inventory;
   /** When set the latest inspection failed and all the retained observations are historical. */
-  readonly failedAt?: string;
+  readonly failedAt?: string | undefined;
   readonly receivedAt: string;
   /** Only for reference. Plans read the current facts in inventory. */
   readonly lastKnown: LastKnown;
