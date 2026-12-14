@@ -1,30 +1,87 @@
-# Handspike
+# ![Handspike — One request, a plan for each machine](docs/handspike.svg)
 
-Handspike manages the configuration of a single machine and of a distributed fleet. It is three programs:
+Ask an AI assistant to update your shell settings across three laptops. One
+already has the change. Another has an older `~/.zshrc`. The third is asleep.
+What should the assistant do on each one?
 
-- The **Hub** is a service on one Node. It holds the Fleet configuration, the recorded state of every Node, and the secrets.
-- An **Agent** is a service on each Node that acts there on the Hub's behalf.
-- The **CLI** sends an operator's requests to the Hub and does no work itself.
+**Handspike plans configuration changes for each machine and records what happened.**
+You and your AI assistant can inspect the same plan before a change and read
+the same record afterward.
 
-A change is planned before it becomes the upstream configuration. The Hub pushes it to each Node that is online as a run of operations, and the Node's Agent reports each one as it goes. A Node that is offline is recorded as behind and gets the change when it next checks in.
+> [!WARNING]
+> **Early development.** Use Handspike only on disposable virtual machines in
+> the [test rig](packages/test-rig/README.md).
 
-`docs/decisions/` records the design and `docs/glossary.md` defines its terms.
+## One file, three laptops
 
-## Status
+Handspike calls each managed machine a **Node**. You can manage a single Node
+or share a [Fleet configuration](docs/fleet-configuration.md) across many.
 
-Use the [test rig](packages/test-rig/README.md) for development. Handspike is not ready for real Nodes. The Hub can [inspect a machine](docs/machine-inspection.md) before adoption and keep its inventory current afterward. The [Fleet configuration guide](docs/fleet-configuration.md) explains how to declare changes, plan them and apply them through the Hub.
+Put your shared shell settings in `layers/base/files/.zshrc`. Saving the file
+alone changes nothing on the laptops. The **Hub** compares each Node’s
+configuration with its latest report.
+
+To answer your request, an assistant with shell access to the Hub can run
+`handspike-hub node plan <node> --fleet <checkout>` once per laptop.
+Each plan uses the same Fleet checkout.
+
+- On the first laptop, the file matches. There’s nothing to write.
+- On the second, the plan calls for one write. When you apply the plan, the
+  **Agent** running on that laptop writes `~/.zshrc` and reports the result.
+- For the sleeping laptop, run `handspike-hub node apply node-c --fleet <checkout>`
+  on the Hub. If the Hub can’t reach `node-c`, it marks that Node as behind.
+  When the laptop checks back in, a Hub running with `serve --fleet <checkout>`
+  makes a fresh plan from the new report.
+
+## What did the assistant change?
+
+The CLI can act only on the Node named by its credential.
+An AI assistant can use `plan`, `apply` and `state` through the Model Context
+Protocol (MCP). Given the same configuration and reported state, the Hub
+plans the same steps.
+
+On the second laptop, `handspike plan` prints the plan as JSON to standard
+output and shows you the proposed write in the terminal.
+
+```text
+Operations to send (1):
+  write ~/.zshrc
+```
+
+In the terminal, `handspike apply` shows the plan and asks before sending
+the write. The Node needs the [apply grant](docs/fleet-configuration.md#grant-apply).
+To apply only a plan you reviewed earlier, pass its digest with `--digest`.
+If the plan has changed, the Hub sends nothing.
+
+Each run leaves a record. Use the run ID from `handspike apply` with
+`handspike state --run <id>` to see which operations completed, failed or
+were skipped. If someone later edits `~/.zshrc` by hand, the Agent can
+report the difference as **drift**. The next person or assistant can check
+`handspike state` and the run record to see that the write succeeded and
+the file changed afterward.
+
+## Try it on a disposable Mac
+
+Follow the [Mac walkthrough](docs/mac-pilot.md) to install Homebrew packages
+and dotfiles on a test Node. Change the configuration and plan again to see
+which operations the second run needs.
+
+To adapt the example, see how to [inspect a machine](docs/machine-inspection.md),
+[manage files and links](docs/files-and-links.md) and [choose packages](docs/packages.md).
 
 ## Development
 
-Install [mise](https://mise.jdx.dev) and activate it in your shell, so that the pinned Bun and Node.js are on your `PATH`. Then:
+Install [mise](https://mise.jdx.dev) and activate it in your shell. From the
+repository root, install the pinned versions of Bun and Node.js, install
+dependencies and run the checks.
 
 ```sh
-mise install     # the pinned Bun and Node.js
-bun install      # dependencies and the git hooks
-bun run verify   # format check, lint, type check, and tests
+mise install
+bun install
+bun run verify
 ```
 
-To build the command-line tool and run it:
+Build the CLI and check its help.
 
 ```sh
 cd apps/handspike
@@ -32,4 +89,6 @@ bun run build
 ./dist/handspike --help
 ```
 
-`AGENTS.md` lists the other commands, the repository layout, and the rules for changes.
+[AGENTS.md](AGENTS.md) lists the other commands and explains the repository
+layout. The [glossary](docs/glossary.md) defines Handspike’s terms and the
+[decision records](docs/decisions/README.md) explain the design.
