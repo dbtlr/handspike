@@ -62,3 +62,6 @@ export const hubRunRoute = `${runsPath}/:run`;
 
 /** The path of the Hub's run read for `run`, which `hubRunRoute` serves. */
 export const hubRunPath = (run: string): string => `${runsPath}/${encodeURIComponent(run)}`;
+
+/** The rig's secure Agent WebSocket upgrade (ADR-0051). */
+export const connectionPath = `${apiPrefix}/connection`;
