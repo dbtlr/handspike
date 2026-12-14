@@ -407,3 +407,15 @@ export function hubConnections({
     whenOpenForCalls,
   };
 }
+
+/** The Hub's Agent connections, as `hubConnections` gives them. */
+export type HubConnections = ReturnType<typeof hubConnections>;
+
+/**
+ * What the Hub's work needs of its Agent connections to call an Agent: the call itself, and what
+ * the Hub knows of a Node's connection before it sends one. A test gives its own.
+ */
+export type AgentCalls = Pick<
+  HubConnections,
+  'agentVersion' | 'call' | 'openForCalls' | 'refusedHello' | 'whenOpenForCalls'
+>;
