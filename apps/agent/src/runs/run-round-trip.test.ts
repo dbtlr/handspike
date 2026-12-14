@@ -11,10 +11,10 @@ import type { LocalLog } from '../state/log.js';
 import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 import type { LiveHub } from './round-trip-fixture.js';
 
-// Runs of operations between the real Hub and the real Agent, over HTTP on the loopback
-// (ADR-0044): the Hub's `pushRun` calls the Agent's run call, the Agent works the run with the
-// built-in formulas through the local executor in a scratch home, logs each status, and its
-// check-in loop reports them to the Hub, which folds them into its record of the run.
+// Runs of operations between the real Hub and the real Agent, on the loopback (ADR-0044,
+// ADR-0054): the Hub's `pushRun` sends the run call over the Agent connection, the Agent works the
+// run with the built-in formulas through the local executor in a scratch home, logs each status,
+// and its check-in loop reports them to the Hub, which folds them into its record of the run.
 
 let scratch = '';
 
