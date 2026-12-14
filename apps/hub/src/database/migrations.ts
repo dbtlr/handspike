@@ -718,6 +718,16 @@ export const migrations: readonly Migration[] = [
       DELETE FROM store_entry WHERE name GLOB 'hub-credential/*';
     `,
   },
+  {
+    name: 'No Agent address',
+    number: 17,
+    // The Hub calls an Agent only over the Agent connection (ADR-0054), so it keeps no address for
+    // one: `node` loses `agent_origin`, which migration 4 added, with the CHECK on it. Nothing else
+    // existed for it. Every row and every other column stays.
+    sql: `
+      ALTER TABLE node DROP COLUMN agent_origin;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

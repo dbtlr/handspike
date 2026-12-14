@@ -66,7 +66,6 @@ const approve = (
   { node = nodeA, replace = false }: { node?: NodeIdentity; replace?: boolean } = {},
 ) =>
   pairingRequests(database).approve({
-    agentOrigin: undefined,
     anchorSha256,
     code,
     node,
@@ -238,7 +237,6 @@ test('approval pairs the Node with the hashes its Agent sent and answers the rea
   const before = readState(database)?.count ?? 0;
   expect(
     requests.approve({
-      agentOrigin: 'http://node-a.example.com:7421',
       anchorSha256,
       code: asked.code,
       node: nodeA,
@@ -257,7 +255,6 @@ test('approval pairs the Node with the hashes its Agent sent and answers the rea
     node: 'node-a',
   });
   expect(credentials.node(nodeA)).toMatchObject({
-    agentOrigin: 'http://node-a.example.com:7421',
     pairedAt: t(minute),
   });
   expect(readState(database)?.count).toBe(before + 1);

@@ -1,4 +1,3 @@
-import { agentUrlSchema } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { Command } from '@loomcli/core';
 
@@ -24,12 +23,6 @@ export const nodeApproveCommand = new Command('approve', {
     description:
       'Replace the pairing of a Node that is paired, ending its earlier credentials and closing its Agent connection.',
     type: 'boolean',
-  })
-  .option('agent-url', {
-    description:
-      "The origin at which the Hub reaches the Node's Agent to push runs, such as http://node-a.example.com:7421. Without it, the Hub calls the Agent never and pushes it no run.",
-    type: 'string',
-    validate: agentUrlSchema,
   })
   .options(databaseOption)
   .action(approveNode);

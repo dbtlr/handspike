@@ -1,11 +1,14 @@
 import { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { migrate, userVersion } from '@handspike/service/migrations.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { nodeCredentials } from './credentials.js';
 import { migrations } from './migrations.js';
+import { openDatabase } from './open.js';
 
 let directory = '';
 let database: Database;
@@ -27,7 +30,7 @@ test('each migration number equals its position', () => {
 
 test('a fresh database migrates to the latest version', () => {
   expect(migrate(database, migrations)).toEqual([
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
   ]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
@@ -86,7 +89,9 @@ function databaseWithRowsAtMigration2(): void {
 
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
-  expect(migrate(database, migrations)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  expect(migrate(database, migrations)).toEqual([
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+  ]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
   ).toEqual([
@@ -131,7 +136,7 @@ test('migration 4 keeps every paired Node, with no Agent address', () => {
   database.run(`INSERT INTO node (identity, paired_at, revoked_at) VALUES ('node-a', ?, NULL)`, [
     t(0),
   ]);
-  expect(migrate(database, migrations)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  expect(migrate(database, migrations.slice(0, 4))).toEqual([4]);
   expect(database.query('SELECT identity, agent_origin FROM node').all()).toEqual([
     { agent_origin: null, identity: 'node-a' },
   ]);
@@ -159,7 +164,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
     `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
-  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
   ]);
@@ -253,7 +258,7 @@ function databaseWithABundlePairingAtMigration15(): void {
 
 test('migration 16 ends every pairing a bundle made, keeping each Node, its history, and the trust count', () => {
   databaseWithABundlePairingAtMigration15();
-  expect(migrate(database, migrations)).toEqual([16]);
+  expect(migrate(database, migrations)).toEqual([16, 17]);
   expect(database.query('SELECT * FROM credential').all()).toEqual([]);
   expect(database.query('SELECT name FROM store_entry ORDER BY name').all()).toEqual([
     { name: 'tls-anchor' },
@@ -261,6 +266,70 @@ test('migration 16 ends every pairing a bundle made, keeping each Node, its hist
   expect(database.query('SELECT identity FROM node').all()).toEqual([{ identity: 'node-a' }]);
   expect(database.query('SELECT node FROM node_report').all()).toEqual([{ node: 'node-a' }]);
   expect(database.query('SELECT trust_count FROM store_state').all()).toEqual([{ trust_count: 7 }]);
+});
+
+// A database at migration 16 holding a Node paired with an Agent address, a revoked Node, a Node
+// to pair again, and a pending pairing request.
+function databaseWithNodesAtMigration16(): void {
+  migrate(database, migrations.slice(0, 16));
+  const node = database.query(
+    'INSERT INTO node (identity, paired_at, revoked_at, agent_origin) VALUES (?, ?, ?, ?)',
+  );
+  node.run('node-a', t(0), null, 'http://node-a.example.com:7421');
+  node.run('node-b', t(1), t(2), null);
+  node.run('node-c', t(3), null, 'https://node-c.example.com');
+  const credential = database.query(
+    'INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)',
+  );
+  credential.run(hash('a'), 'node-a', 'agent', t(0));
+  credential.run(hash('b'), 'node-a', 'cli', t(0));
+  database.run(
+    `INSERT INTO pairing_request (signature, node, agent_credential_sha256, cli_credential_sha256,
+       arrived_at, expires_at, state)
+     VALUES (?, 'node-d', ?, ?, ?, ?, 'pending')`,
+    [hash('c'), hash('d'), hash('e'), t(4), t(5)],
+  );
+}
+
+test('migration 17 drops the Agent address of every Node, keeping every row and every other column', () => {
+  databaseWithNodesAtMigration16();
+  expect(migrate(database, migrations)).toEqual([17]);
+  expect(
+    database
+      .query<{ name: string }, []>("SELECT name FROM pragma_table_info('node')")
+      .all()
+      .map((column) => column.name),
+  ).toEqual(['identity', 'paired_at', 'revoked_at']);
+  expect(database.query('SELECT * FROM node ORDER BY identity').all()).toEqual([
+    { identity: 'node-a', paired_at: t(0), revoked_at: null },
+    { identity: 'node-b', paired_at: t(1), revoked_at: t(2) },
+    { identity: 'node-c', paired_at: t(3), revoked_at: null },
+  ]);
+  expect(database.query('SELECT hash, node, kind FROM credential ORDER BY hash').all()).toEqual([
+    { hash: hash('a'), kind: 'agent', node: 'node-a' },
+    { hash: hash('b'), kind: 'cli', node: 'node-a' },
+  ]);
+  expect(database.query('SELECT number, node, state FROM pairing_request').all()).toEqual([
+    { node: 'node-d', number: 1, state: 'pending' },
+  ]);
+  expect(database.query('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(database.query('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+});
+
+test('the Hub opens a database that held Agent addresses, and reads each Node', () => {
+  databaseWithNodesAtMigration16();
+  database.close();
+  const opened = openDatabase(join(directory, 'hub.db'));
+  try {
+    expect(userVersion(opened)).toBe(17);
+    expect(nodeCredentials(opened).node(nodeIdentitySchema.parse('node-a'))).toMatchObject({
+      pairedAt: t(0),
+      revokedAt: undefined,
+    });
+  } finally {
+    opened.close();
+  }
+  database = new Database(':memory:');
 });
 
 test('after migration 16, an approved pairing request holds its hash and proof, and a pending one neither', () => {

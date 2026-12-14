@@ -54,8 +54,6 @@ export type Approval = {
   readonly code: PairingCode;
   /** Whether the operator gave `--replace`, which a Node the Hub holds as paired needs. */
   readonly replace: boolean;
-  /** The origin of the Agent's listener, which the Hub calls, or `undefined` for none. */
-  readonly agentOrigin: string | undefined;
   /** The SHA-256 of the DER form of the Hub's own trust anchor certificate. */
   readonly anchorSha256: string;
   readonly now: string;
@@ -297,7 +295,6 @@ export function pairingRequests(database: Database): PairingRequests {
       },
       hubCredential,
       now,
-      approval.agentOrigin,
     );
     const hubCredentialSha256 = credentialHash(hubCredential);
     const signature: PairingSignature = request.signature;

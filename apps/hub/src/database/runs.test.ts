@@ -114,8 +114,8 @@ beforeEach(() => {
   database = openDatabase(join(directory, 'hub.db'));
   runs = runStore(database);
   hubTime = t(0);
-  pairForTest(database, nodeA, t(0), 'http://node-a.example.com:7421');
-  pairForTest(database, nodeB, t(0), 'http://node-b.example.com:7421');
+  pairForTest(database, nodeA, t(0));
+  pairForTest(database, nodeB, t(0));
   agent = new AgentLog(logOne);
   // The Hub hears each Node's log before it pushes it anything.
   agent.send(0);

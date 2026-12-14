@@ -385,7 +385,7 @@ test('serve holds a run whose push recorded no outcome as unanswered', async () 
   const run = newRunIdentity();
   const at = new Date().toISOString();
   try {
-    pairForTest(before, nodeA, at, 'http://node-a.example.com:7421');
+    pairForTest(before, nodeA, at);
     before.run(
       `INSERT INTO node_log (node, log, created_at, origin, heard_at, heard)
        VALUES ('node-a', ?, ?, '{"kind":"first-start"}', ?, 1)`,

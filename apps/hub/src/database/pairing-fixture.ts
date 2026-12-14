@@ -22,14 +22,9 @@ export type TestPairing = {
 /**
  * Pairs `node` in `database` at `now`, in one transaction: the hashes of a new Agent and CLI
  * credential, a new Hub credential in the store, and the trust count raised. It pairs again a Node
- * already paired or revoked, and records `agentOrigin` as its Agent's address, or none.
+ * already paired or revoked.
  */
-export function pairForTest(
-  database: Database,
-  node: NodeIdentity,
-  now: string,
-  agentOrigin?: string,
-): TestPairing {
+export function pairForTest(database: Database, node: NodeIdentity, now: string): TestPairing {
   assertInstant('now', now);
   const agentCredential = newCredential('agent');
   const cliCredential = newCredential('cli');
@@ -45,7 +40,6 @@ export function pairForTest(
         },
         hubCredential,
         now,
-        agentOrigin,
       );
     })
     .immediate();

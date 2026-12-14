@@ -1,4 +1,3 @@
-import { agentOriginOf } from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { readPairingCode } from '@handspike/api/pairing.js';
 import { EX_DATAERR, EX_USAGE, FatalError } from '@loomcli/core';
@@ -76,8 +75,6 @@ export const approveNode: ActionHandler<typeof nodeApproveCommand> = async ({
   if (code === undefined) {
     throw new NotAPairingCodeError();
   }
-  const agentUrl = options['agent-url'];
-  const agentOrigin = agentUrl === undefined ? undefined : agentOriginOf(agentUrl);
   const database = openExistingDatabase(databasePathFrom(host, options.database));
   let outcome: ApprovalOutcome;
   try {
@@ -87,7 +84,6 @@ export const approveNode: ActionHandler<typeof nodeApproveCommand> = async ({
       anchor === undefined
         ? { outcome: 'no-match' }
         : pairingRequests(database).approve({
-            agentOrigin,
             anchorSha256: anchorSha256(anchor.certificate),
             code,
             node: args.node,
@@ -103,12 +99,8 @@ export const approveNode: ActionHandler<typeof nodeApproveCommand> = async ({
   const replaced = outcome.replaced
     ? ' Its earlier credentials no longer work, and its Agent connection closes by the next check.'
     : '';
-  const reach =
-    agentOrigin === undefined
-      ? 'The Hub has no address for its Agent, so it calls it never and pushes it no run.'
-      : `The Hub reaches its Agent at ${agentOrigin}.`;
   await out.info(
-    `Approved the pairing request of ${args.node}: the Hub accepts its Agent and CLI.${replaced} ${reach} The Agent's pair finishes the pairing when it next reads its pairing request.`,
+    `Approved the pairing request of ${args.node}: the Hub accepts its Agent and CLI.${replaced} The Agent's pair finishes the pairing when it next reads its pairing request.`,
   );
 };
 

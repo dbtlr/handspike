@@ -47,7 +47,6 @@ import { adoptionFormulas } from './formulas.js';
 
 const nodeA = nodeIdentitySchema.parse('node-a');
 const nodeB = nodeIdentitySchema.parse('node-b');
-const agentOrigin = 'http://192.0.2.10:7421';
 const hubOrigin = 'https://hub.example.com:7420';
 
 const ok = (stdout = ''): RunResult => ({ code: 0, stderr: '', stdout });
@@ -92,6 +91,8 @@ type World = {
   logins: { account: string; credential: 'password' | 'key'; copy: string }[];
   target: 'linux-x64' | 'darwin-arm64';
   actedAs: string[];
+  /** The listen address of each probe of `agent.service`, as the run gave it. */
+  listens: string[];
 };
 
 /** A formula that holds without touching the machine, as the access and install ones do here. */
@@ -145,6 +146,7 @@ async function harness(options: { connect?: SshConnect } = {}) {
     closed: 0,
     events: [],
     inspections: [],
+    listens: [],
     logins: [],
     opened: 0,
     otherAnchor: false,
@@ -350,7 +352,10 @@ async function harness(options: { connect?: SshConnect } = {}) {
       },
       check: (_inputs, found) =>
         typeof found === 'object' && found !== null && 'running' in found && found.running === true,
-      probe: async () => ({ found: { running: world.running }, known: true }),
+      probe: async (_ctx, inputs) => {
+        world.listens.push((inputs as { listen: string }).listen);
+        return { found: { running: world.running }, known: true };
+      },
     });
   }
 
@@ -409,7 +414,7 @@ test('a Hub that has never served is refused before any run is recorded, saying 
 
 test('a credential store it cannot read fails agent.pairing, makes no pairing request, and the Hub’s credentials stay', async () => {
   const h = await harness();
-  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   const held = h.credentials.pairingHashes(nodeA);
   h.writeStore('not json');
   const record = await adopt(h.context, h.declaration());
@@ -425,7 +430,7 @@ test('a credential store it cannot read fails agent.pairing, makes no pairing re
 
 test('a store unreadable when the run planned fails agent.pairing even if it reads before the probe', async () => {
   const h = await harness();
-  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   h.writeStore('not json');
   // The run plans while it builds agent.stopped's inputs; the store is mended before the probe.
   const stopped = h.context.formulas.get('agent.stopped') as Formula;
@@ -454,7 +459,7 @@ test('a store unreadable when the run planned fails agent.pairing even if it rea
 
 test('a pair that fails before it sends a pairing request approves nothing, and the old credentials stay accepted', async () => {
   const h = await harness();
-  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   const held = h.credentials.pairingHashes(nodeA);
   h.world.pairFails = 1;
   const record = await adopt(h.context, h.declaration());
@@ -472,7 +477,7 @@ test('a pair that fails before it sends a pairing request approves nothing, and 
 
 test('pairing again stops the Agent, approves its pairing request with replacement, finishes it, and the service starts it; a converged run makes no pairing request', async () => {
   const h = await harness();
-  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   const first = await adopt(h.context, h.declaration());
   expect(first.operations.every((each) => each.status === 'completed')).toBe(true);
   expect(h.world.events).toEqual(['stop', 'request', 'pair', 'start']);
@@ -486,7 +491,6 @@ test('pairing again stops the Agent, approves its pairing request with replaceme
     node: 'node-a',
   });
   const paired = h.credentials.node(nodeA);
-  expect(paired?.agentOrigin).toBe(agentOrigin);
   const requests = h.requestCount();
 
   const again = await adopt(h.context, h.declaration());
@@ -542,33 +546,26 @@ test('a pair stopped between the credential store and the CLI’s credential fil
   expect(existsSync(h.requestFile)).toBe(false);
 });
 
-test('an approved pairing request recorded with another Agent origin is paired again with the declared one', async () => {
+test('the Agent’s service listens on the loopback address at the declared port, and the Hub records no address for it', async () => {
   const h = await harness();
-  // An earlier adoption declared another Agent port, and stopped after the Hub approved.
-  const pairing = h.context.formulas.get('agent.pairing') as Formula;
-  const dropping: Formula = {
-    ...pairing,
-    apply: async () => ({ detail: 'the connection closed', ok: false }),
-  };
-  await adopt(
-    { ...h.context, formulas: new Map([...h.context.formulas, ['agent.pairing', dropping]]) },
-    { ...h.declaration(), agentPort: 7422 },
-  );
-  expect(h.credentials.node(nodeA)?.agentOrigin).toBe('http://192.0.2.10:7422');
-
-  const record = await adopt(h.context, h.declaration());
+  const record = await adopt(h.context, { ...h.declaration(), agentPort: 7422 });
   expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
-  expect(h.credentials.node(nodeA)?.agentOrigin).toBe(agentOrigin);
-  expect(h.world.sent).toBe(2);
-  expect(await h.storeOnMachine()).toMatchObject({
-    kind: 'paired',
-    ...h.credentials.pairingHashes(nodeA),
+  expect(new Set(h.world.listens)).toEqual(new Set(['127.0.0.1:7422']));
+  expect(h.credentials.node(nodeA)).toEqual({
+    node: 'node-a',
+    pairedAt: expect.any(String),
+    revokedAt: undefined,
   });
+  for (const address of ['192.0.2.10:7422', '127.0.0.1:7422']) {
+    expect(
+      scanFolder(h.scratch, address).holding.filter((name) => name.startsWith('hub.db')),
+    ).toEqual([]);
+  }
 });
 
 test('an approval that does not end approved fails agent.pairing, naming how it ended', async () => {
   const h = await harness();
-  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  const old = pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   // The Agent took another anchor than this Hub's, so the code makes no signature the Hub holds.
   h.world.otherAnchor = true;
   const record = await adopt(h.context, h.declaration());
@@ -583,7 +580,7 @@ test('an approval that does not end approved fails agent.pairing, naming how it 
 
 test('a revoke after the approval stands, and agent.pairing fails', async () => {
   const h = await harness();
-  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   // `node revoke` while the run pairs the Agent, after the Hub approved its pairing request.
   const pairing = h.context.formulas.get('agent.pairing') as Formula;
   const revoking: Formula = {
@@ -605,7 +602,7 @@ test('a revoke after the approval stands, and agent.pairing fails', async () => 
 
 test('no pairing code and no credential comes to rest in what the Hub keeps or in the run it reports', async () => {
   const h = await harness();
-  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   const completed = await adopt(h.context, h.declaration());
   expect(completed.operations.every((each) => each.status === 'completed')).toBe(true);
   // A second adoption whose approval fails, so a pending pairing request and its code are left.
@@ -629,7 +626,7 @@ test('no pairing code and no credential comes to rest in what the Hub keeps or i
 
 test('a re-pair whose binary cannot be placed leaves the running Agent running', async () => {
   const h = await harness();
-  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   const binary = h.context.formulas.get('handspike.binary');
   expect(binary).toBeDefined();
   const failing: Formula = {
@@ -674,7 +671,7 @@ test('an adoption records the account the Agent runs as only once agent.service 
 
 test('a re-pair on Linux whose account cannot linger leaves the running Agent running', async () => {
   const h = await harness();
-  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z', agentOrigin);
+  pairForTest(h.database, nodeA, '2026-12-01T12:00:00.000Z');
   const lingering = h.context.formulas.get('agent.lingering');
   expect(lingering).toBeDefined();
   const failing: Formula = {

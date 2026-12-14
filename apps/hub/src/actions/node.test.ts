@@ -214,37 +214,17 @@ test('node approve of a paired Node needs --replace, which then replaces its pai
   });
 });
 
-// The Agent origin the Hub recorded for node-a.
-const agentOrigin = () => withDatabase((store) => store.node(nodeA)?.agentOrigin);
-
-test('node approve records the Agent URL as its origin', async () => {
+test('node approve says the pairing is made, and names no address for the Agent', async () => {
   const asked = agentAsks();
-  const { code, mock } = await run([
-    'node',
-    'approve',
-    'node-a',
-    '--code',
-    asked.code,
-    '--agent-url',
-    'http://Node-A.example.com:7421/',
-  ]);
+  const { code, mock } = await run(['node', 'approve', 'node-a', '--code', asked.code]);
   expect(code).toBe(0);
-  expect(agentOrigin()).toBe('http://node-a.example.com:7421');
-  expect(mock.stderr.text).toContain('http://node-a.example.com:7421');
+  expect(mock.stderr.text).toContain(
+    "Approved the pairing request of node-a: the Hub accepts its Agent and CLI. The Agent's pair finishes the pairing when it next reads its pairing request.",
+  );
+  expect(mock.stderr.text).not.toMatch(/https?:\/\/|address/);
 });
 
-test('node approve without an Agent URL records none', async () => {
-  const asked = agentAsks();
-  const { mock } = await run(['node', 'approve', 'node-a', '--code', asked.code]);
-  expect(agentOrigin()).toBeUndefined();
-  expect(mock.stderr.text).toContain('pushes it no run');
-});
-
-test.each([
-  ['a path', 'http://node-a.example.com:7421/api'],
-  ['a user', 'http://user@node-a.example.com:7421'],
-  ['another scheme', 'ftp://node-a.example.com'],
-])('node approve refuses an Agent URL with %s, and pairs nothing', async (_what, url) => {
+test('node approve refuses --agent-url as an unknown option, and pairs nothing', async () => {
   const asked = agentAsks();
   const { code, mock } = await run([
     'node',
@@ -253,10 +233,10 @@ test.each([
     '--code',
     asked.code,
     '--agent-url',
-    url,
+    'http://node-a.example.com:7421',
   ]);
   expect(code).toBe(2);
-  expect(mock.stderr.text).toContain('Agent URL as its scheme, host, and port only');
+  expect(mock.stderr.text).toContain('--agent-url');
   expectNoCode(mock, asked.code);
   withDatabase((store) => {
     expect(store.node(nodeA)).toBeUndefined();
