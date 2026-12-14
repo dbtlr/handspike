@@ -6,9 +6,11 @@ import { maxHeldRuns } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { redactString } from '@handspike/engine/capture/redact.js';
 import { createLocalExecutor } from '@handspike/engine/executor/local.js';
+import { withSudo } from '@handspike/engine/executor/sudo.js';
 import type { Kept } from '@handspike/engine/formula/drift.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
+import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
@@ -1020,4 +1022,145 @@ test('a refused password skips the entire accepted run and a duplicate starts no
   const entries = JSON.stringify(running.log().runEntries(run));
   expect(entries).toContain('sudo-password-refused');
   expect(entries).not.toContain('secret');
+});
+
+// The one-run sudo password in the Agent (HSPK-68): it reaches the validation and the elevated
+// programs, and nothing the Agent keeps in its state folder, its log database and the log's own
+// files, nor anything it reports to the Hub, when a program writes it back and when the Agent
+// stops while it holds the password and replays its log after it starts again. Each value is a
+// phrase of plain words, which no redaction by shape removes.
+
+// A formula whose apply runs one program through its executor and gives what the program wrote,
+// as its detail, or the message of what it threw: the most a formula could show of its output.
+const echoFormula: Formula<{ name: string }, boolean> = {
+  apply: async (context, { name }) => {
+    try {
+      const result = await context.executor.run('/usr/bin/true', [name]);
+      return { detail: `${result?.stdout ?? ''} ${result?.stderr ?? ''}`, ok: false };
+    } catch (error) {
+      return { detail: error instanceof Error ? error.message : String(error), ok: false };
+    }
+  },
+  check: () => false,
+  describe: ({ name }) => `echo ${name}`,
+  inputs: z.strictObject({ name: z.string() }),
+  name: 'test.echo',
+  privilege: 'user',
+  probe: async () => ({ found: false, known: true }),
+  subject: ({ name }) => name,
+  version: 1,
+};
+
+const echo = (name: string): RunOperation => ({
+  ...step(name),
+  formula: 'test.echo',
+  id: `test.echo:${name}`,
+});
+
+/** The files of the state folder that hold `value`, having read the log database and its log. */
+function stateHolding(value: string): readonly string[] {
+  const scan = scanFolder(paths.folder, value);
+  expect(scan.scanned).toEqual(expect.arrayContaining(['log/agent.db', 'log/agent.db-wal']));
+  return scan.holding;
+}
+
+test('elevated programs that write the sudo password back leave it in nothing the Agent keeps or reports', async () => {
+  const password = 'velvet compass hums low';
+  const received: string[] = [];
+  const inputs: string[] = [];
+  // The program the authorized executor starts writes its input, which begins with the password,
+  // back on both streams, or throws it, as a broken supervisor could.
+  const echoing = createLocalExecutor(paths.folder, async (_program, args, options) => {
+    inputs.push(options?.input ?? '');
+    if (args.includes('throws')) {
+      throw new Error(`supervisor died reading ${options?.input ?? ''}`);
+    }
+    return { code: 1, stderr: `sudo: ${options?.input ?? ''}`, stdout: options?.input ?? '' };
+  });
+  const {
+    queue: runs,
+    loop: running,
+    hub,
+    warnings,
+  } = start({
+    authorize: async (_base, given, signal) => {
+      received.push(given);
+      return { executor: withSudo(echoing, given, signal) };
+    },
+    formulas: [echoFormula],
+  });
+  const run = newRunIdentity();
+  runs.push({
+    log: currentLog(running),
+    operations: [echo('writes'), echo('throws')],
+    run,
+    sudoPassword: password,
+  });
+  await runs.idle();
+  await running.idle();
+  expect(received).toEqual([password]);
+  expect(inputs).toHaveLength(2);
+  expect(inputs.every((input) => input.startsWith(`${password}\n`))).toBe(true);
+  expect(story(running.log(), run)).toEqual([
+    'run accepted',
+    'test.echo:writes working',
+    'test.echo:writes failed',
+    'test.echo:throws working',
+    'test.echo:throws failed',
+    'run ended',
+  ]);
+  const sent = JSON.stringify([...hub.held.values()]);
+  expect(sent).toContain('sudo: ');
+  expect(sent).toContain('could not run the authorized program');
+  expect(textsHolding([sent, ...warnings], password)).toEqual([]);
+  expect(stateHolding(password)).toEqual([]);
+});
+
+test('an Agent that stops while it validates the sudo password, then starts and replays its log, keeps it nowhere', async () => {
+  const password = 'amber trellis leans west';
+  const received: string[] = [];
+  const validating = Promise.withResolvers<void>();
+  const first = start({
+    // Validation waits until the run's access ends, as a stalled sudo would.
+    authorize: async (_base, given, signal) => {
+      received.push(given);
+      validating.resolve();
+      const aborted = Promise.withResolvers<void>();
+      signal.addEventListener('abort', () => aborted.resolve(), { once: true });
+      await aborted.promise;
+      return { reason: 'sudo-validation-failed' } as const;
+    },
+  });
+  const run = newRunIdentity();
+  first.queue.push({
+    log: currentLog(first.loop),
+    operations: [step('a')],
+    run,
+    sudoPassword: password,
+  });
+  await validating.promise;
+  controller.abort();
+  await first.queue.idle();
+  await first.loop.idle();
+  expect(received).toEqual([password]);
+  expect(first.steps.applied).toEqual([]);
+  expect(stateHolding(password)).toEqual([]);
+  first.loop.log().close();
+
+  // The Agent starts again on its state folder, ends the run it held, and reports its whole log
+  // to a Hub that holds none of it, as after the Hub lost its copy.
+  controller = new AbortController();
+  const log = openLocalLog({ now: '2026-12-01T01:00:00.000Z', paths, platform });
+  const endAtStart = settleRunsAtStart(log, '2026-12-01T01:00:00.000Z');
+  expect(endAtStart).toEqual([run]);
+  const second = start({ endAtStart: [...endAtStart], log });
+  await second.queue.idle();
+  await second.loop.idle();
+  expect(ended(second.loop.log(), run)).toBeDefined();
+  const replayed = [...second.hub.held.values()].flat();
+  expect(replayed.some((entry) => JSON.stringify(entry).includes(run))).toBe(true);
+  expect(textsHolding([JSON.stringify([...first.hub.held.values(), replayed])], password)).toEqual(
+    [],
+  );
+  expect(stateHolding(password)).toEqual([]);
 });

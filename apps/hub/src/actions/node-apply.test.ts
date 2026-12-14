@@ -1,6 +1,7 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { EX_TEMPFAIL } from '@loomcli/core';
 import { key, mockProcess } from '@loomcli/testing';
@@ -21,17 +22,31 @@ import { runStore } from '../database/runs.js';
 
 let database = '';
 let server: Server<undefined> | undefined;
-let finish: 'completed' | 'failed' | 'skipped' | 'lost' | 'nothing' = 'completed';
+let finish: 'completed' | 'failed' | 'skipped' | 'lost' | 'refused' | 'nothing' = 'completed';
 let pushes = 0;
+// The sudo password each push carried, or undefined for none.
+let passwords: (string | undefined)[] = [];
 const nodeA = nodeIdentitySchema.parse('node-a');
 
 beforeEach(() => {
   finish = 'completed';
   pushes = 0;
+  passwords = [];
   database = join(makeScratchDirectory('hub-node-apply'), 'hub.db');
   server = Bun.serve({
     fetch: async (request) => {
-      const body = (await request.json()) as { run: string };
+      if (request.method === 'GET') {
+        // The status of a current Agent that can take a sudo password.
+        return Response.json({
+          instance: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
+          node: 'node-a',
+          program: 'agent',
+          sudo: true,
+          version: Package.version,
+        });
+      }
+      const body = (await request.json()) as { run: string; sudoPassword?: string };
+      passwords.push(body.sudoPassword);
       pushes += 1;
       if (finish !== 'nothing') {
         setTimeout(() => endRun(body.run), 30);
@@ -82,6 +97,15 @@ function endRun(run: string): void {
       opened
         .query("UPDATE run SET outcome = 'lost', settled_at = ?, ended_at = ? WHERE identity = ?")
         .run(when, when, run);
+      return;
+    }
+    if (finish === 'refused') {
+      opened
+        .query(
+          "UPDATE run_operation SET status = 'skipped', reason = 'sudo-password-refused', detail = 'sudo password refused', status_at = ? WHERE run = ? AND status = 'pending'",
+        )
+        .run(when, run);
+      opened.query('UPDATE run SET ended_at = ? WHERE identity = ?').run(when, run);
       return;
     }
     opened
@@ -337,5 +361,40 @@ use:
     expect(mock.stderr.text).not.toContain('--sudo-stdin');
     expect(behind()?.needsSudo).toBeFalsy();
     expect(pushes).toBe(0);
+  },
+);
+
+// The one-run sudo password through `node apply --sudo-stdin` (HSPK-68): it reaches the Agent's
+// push, and nothing the command prints nor any file the Hub keeps, its database, the database's
+// log, and a `VACUUM INTO` copy of it, whether sudo accepts it or refuses it. Each value is a
+// phrase of plain words, which no redaction by shape removes.
+test.each([
+  ['accepts', 'completed', 0, 'silver canal rests early'],
+  ['refuses', 'refused', 81, 'tangled willow reads aloud'],
+] as const)(
+  'when sudo %s the password, node apply prints it nowhere and keeps it in no file',
+  async (_kind, ending, exitCode, password) => {
+    finish = ending;
+    const checkout = nodeACheckout({ '.zshrc': 'one' });
+    const { code, mock } = await run(
+      ['node', 'apply', 'node-a', '--fleet', checkout, '--yes', '--sudo-stdin'],
+      { stdin: `${password}\n` },
+    );
+    expect(code, mock.stderr.text).toBe(exitCode);
+    expect(passwords).toEqual([password]);
+    if (ending === 'refused') {
+      expect(mock.stderr.text).toContain('sudo password refused');
+    }
+    const opened = openDatabase(database);
+    try {
+      backUpDatabase(opened, join(dirname(database), 'backup.db'));
+      expect(runStore(opened).list(nodeA)).toHaveLength(1);
+    } finally {
+      opened.close();
+    }
+    const scan = scanFolder(dirname(database), password);
+    expect(scan.scanned).toEqual(expect.arrayContaining(['backup.db', 'hub.db']));
+    expect(scan.holding).toEqual([]);
+    expect(textsHolding([mock.stdout.text, mock.stderr.text], password)).toEqual([]);
   },
 );

@@ -23,6 +23,11 @@ export type StandInSettings = {
   home?: string;
   /** The login account's umask, which each session starts with, such as 0o002; the test's own when omitted. */
   umask?: number;
+  /**
+   * A file each password the askpass program answered is added to, a line each, so a test can tell
+   * which password the Hub offered; none is kept when omitted.
+   */
+  answers?: string;
 };
 
 /** One recorded run of a stand-in. */
@@ -39,7 +44,7 @@ export type StandIns = {
 };
 
 const sshSource = String.raw`
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const settings = JSON.parse(readFileSync(process.env.STAND_IN_SETTINGS ?? SETTINGS_PATH, 'utf8'));
@@ -132,6 +137,9 @@ if (options.get('preferredauthentications') === 'publickey') {
   record('askpass', [process.env.SSH_ASKPASS, prompt], { ...process.env });
   const asked = Bun.spawn([process.env.SSH_ASKPASS, prompt], { stdout: 'pipe', stderr: 'inherit' });
   const answer = await new Response(asked.stdout).text();
+  if (settings.answers) {
+    appendFileSync(settings.answers, answer);
+  }
   if (answer !== settings.password + '\n') {
     process.stderr.write('Permission denied, please try again.\nuser@' + destination + ': Permission denied (publickey,password).\n');
     process.exit(255);

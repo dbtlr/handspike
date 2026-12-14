@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -8,6 +8,7 @@ import type { RunResult } from '@handspike/engine/executor/executor.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { readAgentStore } from '@handspike/engine/formulas/adoption/pairing.js';
+import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
@@ -17,6 +18,8 @@ import { openDatabase } from '../database/open.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshAccount, SshConnect } from '../ssh/connection.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
+import { storeKeyPath } from '../store/key-file.js';
+import { trustFilePath } from '../store/trust-file.js';
 import { hubBuilds } from '../update/builds.js';
 import { adopt, AdoptionRefusedError } from './adopt.js';
 import type { AdoptionContext } from './adopt.js';
@@ -233,6 +236,7 @@ function harness(options: { connect?: SshConnect } = {}) {
     credentials,
     database,
     declaration,
+    scratch,
     storeOnMachine,
     world,
     writeStore,
@@ -594,4 +598,162 @@ test('the bootstrap login inspects once before any executor and a failed inspect
   expect(record.inspection).toEqual({ error: 'Inspection timed out.' });
   expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
   expect(h.world.events).toEqual(['stop', 'pair', 'start']);
+});
+
+// The bootstrap password must stay out of every record and backup the Hub keeps, and out of the
+// machine's files, whatever becomes of the run (HSPK-68). Each value is a phrase of plain words,
+// which no redaction by shape removes, so only its removal by value can keep it out.
+
+/** Records each password the connections are handed, so a test can tell it travelled. */
+function offering(connect: SshConnect): { connect: SshConnect; offered: string[] } {
+  const offered: string[] = [];
+  return {
+    connect: async (machine, login, options) => {
+      if ('password' in login) {
+        offered.push(login.password);
+      }
+      return connect(machine, login, options);
+    },
+    offered,
+  };
+}
+
+/**
+ * The files of the scratch folder that hold `password`, after a `VACUUM INTO` copy of the open
+ * database is made in it, as a migration backup is. The scan covers the database, its log, the
+ * copy, the known-hosts file, and the machine's home, with the Agent's state and the run's
+ * backups. It must have read the database and its log for the answer to mean anything.
+ */
+function filesHoldingPassword(
+  h: ReturnType<typeof harness>,
+  password: string,
+  database = h.database,
+): readonly string[] {
+  mkdirSync(join(h.scratch, 'backup'), { recursive: true });
+  const copy = join(h.scratch, 'backup', `hub-${String(Date.now())}-${Math.random()}.db`);
+  backUpDatabase(database, copy);
+  const scan = scanFolder(h.scratch, password);
+  expect(scan.scanned).toEqual(expect.arrayContaining(['hub.db', 'hub.db-wal']));
+  expect(scan.scanned.some((name) => name.startsWith('backup/'))).toBe(true);
+  return scan.holding;
+}
+
+test.each([
+  ['under the server pattern', false],
+  ['as one account', true],
+])(
+  'a completed adoption %s keeps the bootstrap password out of every record, backup, and file',
+  async (_kind, oneAccount) => {
+    const h = harness();
+    const password = oneAccount
+      ? 'orchard pebble whistles softly'
+      : 'harbor violet counts backward';
+    const offer = offering(h.context.connect);
+    const base = oneAccount ? h.accountOnly() : h.declaration();
+    const declared = { ...base, bootstrap: { ...base.bootstrap, password } };
+    const record = await adopt({ ...h.context, connect: offer.connect }, declared);
+    expect(record.operations.every((each) => each.status === 'completed')).toBe(true);
+    expect(offer.offered).toEqual([password]);
+    expect(await h.storeOnMachine()).toMatchObject({ kind: 'paired' });
+    expect(textsHolding([JSON.stringify(record)], password)).toEqual([]);
+    expect(filesHoldingPassword(h, password)).toEqual([]);
+  },
+);
+
+test('a refused bootstrap login, and an operation that echoes the password, keep it out of the records', async () => {
+  const h = harness();
+  const password = 'saddle crimson ferry ninety';
+  const declared = { ...h.declaration(), bootstrap: { account: 'admin', password } };
+  const refusing = offering(async () => {
+    throw new Error(`Permission denied for admin with ${password}, please try again.`);
+  });
+  const refused = await adopt({ ...h.context, connect: refusing.connect }, declared);
+  expect(refusing.offered).toEqual([password]);
+  expect(refused.operations[0]).toMatchObject({ status: 'failed' });
+
+  // A login that succeeds, then a program that writes the password back in its failure.
+  const echoing = offering(h.context.connect);
+  const account = h.context.formulas.get('access.account') as Formula;
+  const formulas = new Map([
+    ...h.context.formulas,
+    [
+      'access.account',
+      {
+        ...account,
+        apply: async () => ({ detail: `useradd: unexpected input "${password}"`, ok: false }),
+        check: () => false,
+      } as Formula,
+    ],
+  ]);
+  const echoed = await adopt({ ...h.context, connect: echoing.connect, formulas }, declared);
+  expect(echoing.offered).toEqual([password]);
+  expect(echoed.operations[0]).toMatchObject({
+    detail: expect.stringContaining('useradd: unexpected input'),
+    status: 'failed',
+  });
+  expect(textsHolding([JSON.stringify([refused, echoed])], password)).toEqual([]);
+  expect(filesHoldingPassword(h, password)).toEqual([]);
+});
+
+test('an adoption the Hub stops part way, whose connection then drops, and the adoption that replays it keep the password out', async () => {
+  const h = harness();
+  h.world.running = false;
+  const password = 'meadow anchor folds twice';
+  const declared = { ...h.accountOnly(), bootstrap: { account: 'user', password } };
+  const offer = offering(h.context.connect);
+  const service = h.context.formulas.get('agent.service') as Formula;
+  const reached = Promise.withResolvers<void>();
+  const drop = Promise.withResolvers<void>();
+  const stalling = new Map([
+    ...h.context.formulas,
+    [
+      'agent.service',
+      {
+        ...service,
+        apply: async () => {
+          reached.resolve();
+          await drop.promise;
+          throw new Error(`the connection closed while sending ${password}`);
+        },
+      } as Formula,
+    ],
+  ]);
+  const first = adopt({ ...h.context, connect: offer.connect, formulas: stalling }, declared);
+  await reached.promise;
+  // What a Hub that stops here leaves at rest: the run recorded and not ended.
+  const stopped = join(h.scratch, 'stopped.db');
+  backUpDatabase(h.database, stopped);
+  // With the files beside it, as they stood then: the store's key and the trust file.
+  const database = join(h.scratch, 'hub.db');
+  copyFileSync(storeKeyPath(database), storeKeyPath(stopped));
+  copyFileSync(trustFilePath(database), trustFilePath(stopped));
+  expect(filesHoldingPassword(h, password)).toEqual([]);
+
+  drop.resolve();
+  const dropped = await first;
+  expect(dropped.operations.at(-1)).toMatchObject({
+    detail: expect.stringContaining('the connection closed'),
+    status: 'failed',
+  });
+  expect(textsHolding([JSON.stringify(dropped)], password)).toEqual([]);
+  expect(filesHoldingPassword(h, password)).toEqual([]);
+
+  // The Hub starts again on what it left, ends the stopped run, and adopts the machine again.
+  const restarted = openDatabase(stopped);
+  try {
+    const ended = hubRunStore(restarted).endStopped(nodeA, '2026-12-02T13:00:00.000Z');
+    expect(ended).toEqual([dropped.run]);
+    const again = await adopt(
+      { ...h.context, connect: offer.connect, database: restarted },
+      declared,
+    );
+    expect(again.operations.every((each) => each.status === 'completed')).toBe(true);
+    expect(offer.offered).toEqual([password, password]);
+    expect(textsHolding([JSON.stringify(again)], password)).toEqual([]);
+    expect(filesHoldingPassword(h, password, restarted)).toEqual([]);
+    const scan = scanFolder(h.scratch, password);
+    expect(scan.scanned).toEqual(expect.arrayContaining(['stopped.db', 'stopped.db-wal']));
+  } finally {
+    restarted.close();
+  }
 });
