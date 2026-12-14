@@ -52,8 +52,12 @@ The stable name by which the Hub addresses a Node.
 _Avoid_: Hostname, address
 
 **Agent connection**:
-The one persistent encrypted connection a paired Agent opens to the Hub and keeps open. The Hub can reach the Agent over it without waiting for a check-in.
+The one persistent encrypted connection a paired Agent opens to the Hub and keeps open. It is the only path by which the Hub reaches the Agent.
 _Avoid_: Session, tunnel, socket
+
+**Call**:
+Something the Hub asks an Agent to do or to answer, sent over the Agent connection.
+_Avoid_: Request, command, message
 
 **Ready**:
 The state of a Node that has reported under its pairing, and whose Agent connection is open and answered the Hub's probe.

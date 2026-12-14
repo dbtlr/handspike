@@ -4,7 +4,7 @@ title: "ADR-0050 - An operator authorizes sudo for one apply run"
 description: "A recipe declares how a step runs. A program can also reveal a need for sudo. The Hub holds that work until an operator supplies authorization for one run, and keeps only the outcome."
 status: proposed
 created: 2026-12-13
-modified: 2026-12-13
+modified: 2026-12-14
 ---
 
 # ADR-0050 - An operator authorizes sudo for one apply run
@@ -38,7 +38,7 @@ Keep the check's account with the recorded check under [ADR-0032](0032-operation
 The operator supplies the password on standard input to one of these commands. How the operator obtains it is outside handspike.
 
 - `handspike apply --sudo-stdin --yes` acts only on the caller's Node and requires its current `apply` grant.
-- `handspike-hub node apply node-a --fleet <checkout> --sudo-stdin --yes` uses the Hub operator's existing access to the named Node.
+- `handspike-hub node apply node-a --sudo-stdin --yes` uses the Hub operator's existing access to the named Node. The command hands the apply to the serving Hub over its local socket ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
 
 Require `--yes` with `--sudo-stdin` so approval never competes with the password for standard input. Reject missing or invalid input without falling back to an ordinary apply. The password grants no new request, choice of Node or command. Ordinary apply keeps its confirmation rules.
 
@@ -52,7 +52,7 @@ MCP accepts no password or stdin option. Without approval it returns the ordinar
 
 The password travels only in the apply request to the Hub and the corresponding push to the Agent, or to the Hub's SSH executor for work already assigned there. Keep it separate from operation inputs. Bind it to that Node and run. The CLI sends it only to its configured Hub and the Hub only to the intended executor. Never forward it on a redirect.
 
-Keep the caller, pairing and version checks. Plain HTTP relies on the authenticated, encrypted network of [ADR-0042](0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md). A bearer credential alone provides no transport confidentiality. SSH retains its pinned keys and checked builds under [ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md). Elevation gives no new SSH route, login, adoption privilege or permission to run an account's private executor copy as root. The Agent service stays under the managed account. The access and barrier rules of [ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) still apply.
+Keep the caller, pairing and version checks. The password reaches the Hub over HTTPS and the Agent over the Agent connection, each under the Hub's trust anchor ([ADR-0051](0051-the-agent-opens-an-encrypted-connection.md), [ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)), or over the serving Hub's local socket from a Hub command. It never travels over plain HTTP. SSH retains its pinned keys and checked builds under [ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md). Elevation gives no new SSH route, login, adoption privilege or permission to run an account's private executor copy as root. The Agent service stays under the managed account. The access and barrier rules of [ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md) still apply.
 
 Establish support before sending a password or relying on an elevation choice. If a participant cannot honor it, refuse or hold the affected work visibly. Never retry with unknown fields stripped, reinterpret a root step as a user step, or send the password to an older receiver that may ignore it. Preserve the version window and exact formula checks of [ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md). A Node whose work never needs elevation can run without sudo installed or any authorization for sudo.
 
@@ -78,3 +78,7 @@ While this work is owed, the Node stays behind for **needs sudo**. Reports can s
 ## Consequences
 
 An operator authorizes the selected run, including programs whose need for sudo first appears during that run. The operator must trust the recipe and the programs it invokes. A newly discovered need may follow partial changes. The next authorized apply probes again before changing anything. Handspike can remember why work waits without keeping the means to perform it unattended.
+
+## Changelog
+
+- 2026-12-14: The password travels to the Agent in the run call on the Agent connection, and from a Hub command over the serving Hub's local socket. `node apply` takes no `--fleet` ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
