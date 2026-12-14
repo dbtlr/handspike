@@ -16,6 +16,10 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { serveLocallyForTest } from '../local/fixture.js';
+
+// `handspike-hub node inventory`: without --refresh it reads the database; with it, the Hub serving
+// the database asks the Agent, a fake one on the loopback, and answers once the Agent has.
 
 const node = nodeIdentitySchema.parse('node-a');
 const now = '2026-12-13T13:00:00.000Z';
@@ -54,6 +58,7 @@ async function run(...flags: string[]) {
 
 test('node inventory names an empty record, reads a dated offline inventory and refuses to refresh without an address', async () => {
   const agent = credentialHash(pairForTest(database, node, now).agentCredential);
+  serveLocallyForTest(path);
   expect(await run()).toMatchObject({ code: 69, stderr: expect.stringContaining('no inventory') });
   inventoryRecorder(database, () => now)(agent, { inventory, sequence: 1 });
   expect(await run('--refresh')).toMatchObject({
@@ -90,6 +95,7 @@ test('refresh returns only a publication recorded for this pairing after the req
   });
   const agent = credentialHash(pairForTest(database, node, now, server.url.origin).agentCredential);
   const record = inventoryRecorder(database, () => now);
+  const served = serveLocallyForTest(path);
   record(agent, { inventory, sequence: 1 });
   try {
     expect((await run()).code).toBe(0);
@@ -108,8 +114,44 @@ test('refresh returns only a publication recorded for this pairing after the req
   } finally {
     await server.stop(true);
   }
-  expect(await run('--refresh')).toMatchObject({ code: 69, stdout: '' });
+  expect(await run('--refresh')).toMatchObject({
+    code: 69,
+    stderr: expect.stringContaining('did not answer'),
+    stdout: '',
+  });
   expect(JSON.parse((await run()).stdout)).toMatchObject({ inventory, sequence: 2 });
+  // Without a serving Hub, a refresh fails saying to start serve, and a read still answers.
+  await served.stop();
+  expect(await run('--refresh')).toMatchObject({
+    code: 69,
+    stderr: expect.stringContaining('handspike-hub serve'),
+    stdout: '',
+  });
+  expect(JSON.parse((await run()).stdout)).toMatchObject({ inventory, sequence: 2 });
+});
+
+test('a serving Hub of another version refuses a refresh, saying to restart the Hub’s service', async () => {
+  const calls: string[] = [];
+  const server = Bun.serve({
+    fetch: (request) => {
+      calls.push(request.url);
+      return new Response(null, { status: 503 });
+    },
+    hostname: '127.0.0.1',
+    port: 0,
+  });
+  try {
+    pairForTest(database, node, now, server.url.origin);
+    serveLocallyForTest(path, { version: '0.0.1' });
+    expect(await run('--refresh')).toMatchObject({
+      code: 69,
+      stderr: expect.stringContaining("restart the Hub's service"),
+      stdout: '',
+    });
+    expect(calls).toEqual([]);
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test('an offline read reports when the first inspection failed and clears that notice on success', async () => {

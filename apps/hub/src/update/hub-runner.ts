@@ -13,8 +13,9 @@ import { sshReinstall } from './reinstall.js';
 import { updateRunner } from './runner.js';
 import type { UpdateRunner } from './runner.js';
 
-// The update runner as the Hub's commands run it: over the Hub's database, its builds folder, its
-// SSH material beside the database, and its locks, with the reinstall of step 2 over SSH.
+// The update runner as the serving Hub runs it, for its schedule and for `node update` (ADR-0054):
+// over the Hub's database, its builds folder, its SSH material beside the database, and its locks,
+// with the reinstall of step 2 over SSH.
 
 export type HubUpdateRunnerSettings = {
   readonly host: SshHost;

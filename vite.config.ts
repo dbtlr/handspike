@@ -143,6 +143,7 @@ export default defineConfig({
           'apps/hub/src/actions/node-inspect.ts',
           'apps/hub/src/actions/node-inspect.test.ts',
           'apps/hub/src/actions/node-inventory.test.ts',
+          'apps/hub/src/actions/node-update.test.ts',
           'apps/hub/src/actions/serve.test.ts',
           'apps/hub/src/actions/node.test.ts',
           'apps/hub/src/fleet-answer.test.ts',
@@ -202,6 +203,13 @@ export default defineConfig({
           'apps/hub/src/adoption/*.test.ts',
         ],
         rules: { 'node/no-sync': 'off' },
+      },
+      {
+        // The serving Hub's local socket sits in a folder only the Hub's account can enter, beside
+        // the database, with a lock file and a socket file, which it makes, takes, and removes with
+        // the platform's fs and path modules, before and after it serves.
+        files: ['apps/hub/src/local/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
         // The Hub's update steps read and hash the binaries of its builds folder, stream them to the

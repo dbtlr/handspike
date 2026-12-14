@@ -1,9 +1,10 @@
+import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { EX_TEMPFAIL } from '@loomcli/core';
+import { EX_CONFIG, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
 import { key, mockProcess } from '@loomcli/testing';
 import type { MockFields } from '@loomcli/testing';
 import type { Server } from 'bun';
@@ -16,9 +17,11 @@ import { behindStore } from '../database/behind.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
+import { serveLocallyForTest } from '../local/fixture.js';
 
-// `handspike-hub node apply`: the Hub's database and a fake Agent on the loopback that accepts a
-// push and then, as its reports would, ends the run with the status the test names.
+// `handspike-hub node apply`: the Hub's database, the serving Hub's local socket over it with the
+// Fleet configuration checkout the test names, and a fake Agent on the loopback that accepts a push
+// and then, as its reports would, ends the run with the status the test names.
 
 let database = '';
 let server: Server<undefined> | undefined;
@@ -124,8 +127,13 @@ const run = async (argv: string[], fields: Partial<MockFields> = {}) => {
   return { code: await hub.run({ process: mock }), mock };
 };
 
-const apply = (checkout: string, ...more: string[]) =>
-  run(['node', 'apply', 'node-a', '--fleet', checkout, ...more]);
+// Serves the database's local socket with `checkout`, as `serve --fleet` would.
+const serving = (checkout: string) => serveLocallyForTest(database, { checkout });
+
+const apply = async (checkout: string, ...more: string[]) => {
+  serving(checkout);
+  return run(['node', 'apply', 'node-a', ...more]);
+};
 
 const behind = () => {
   const opened = openDatabase(database);
@@ -205,10 +213,10 @@ test('a plan with nothing to do says so, pushes nothing, and clears the behind r
 });
 
 test('a declined confirmation pushes nothing and leaves the Node as it was', async () => {
-  const { code, mock } = await run(
-    ['node', 'apply', 'node-a', '--fleet', nodeACheckout({ '.zshrc': 'a\n' })],
-    { terminal: { columns: 80, keys: [`n${key.enter}`], rows: 24 } },
-  );
+  serving(nodeACheckout({ '.zshrc': 'a\n' }));
+  const { code, mock } = await run(['node', 'apply', 'node-a'], {
+    terminal: { columns: 80, keys: [`n${key.enter}`], rows: 24 },
+  });
   expect(code).toBe(0);
   expect(mock.stderr.text).toContain('Nothing was pushed.');
   expect(pushes).toBe(0);
@@ -223,14 +231,8 @@ test('off a terminal without --yes it names --yes and pushes nothing', async () 
 });
 
 test('a plan refusal prints its message and fails', async () => {
-  const { code, mock } = await run([
-    'node',
-    'apply',
-    'node-b',
-    '--fleet',
-    nodeACheckout(),
-    '--yes',
-  ]);
+  serving(nodeACheckout());
+  const { code, mock } = await run(['node', 'apply', 'node-b', '--yes']);
   expect(code).not.toBe(0);
   expect(mock.stderr.text).toContain('node-b');
 });
@@ -245,16 +247,87 @@ test('a push refusal prints why, says the Node is behind, and fails', async () =
   expect(behind()?.reason).toBe('not-at-hub-version');
 });
 
-test('without --fleet it fails naming the option', async () => {
-  const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
-  expect(code).not.toBe(0);
+test('node apply takes no --fleet: the serving Hub plans from its own checkout', async () => {
+  serving(nodeACheckout({ '.zshrc': 'a\n' }));
+  const { code, mock } = await run([
+    'node',
+    'apply',
+    'node-a',
+    '--fleet',
+    nodeACheckout(),
+    '--yes',
+  ]);
+  // Loom refuses an option the command does not declare as a usage error.
+  expect(code).toBe(2);
   expect(mock.stderr.text).toContain('--fleet');
+  expect(pushes).toBe(0);
+});
+
+test('a serving Hub with no Fleet configuration fails, saying to start serve with --fleet', async () => {
+  serveLocallyForTest(database);
+  const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
+  expect(code).toBe(EX_CONFIG);
+  expect(mock.stderr.text).toContain('--fleet');
+  expect(pushes).toBe(0);
+});
+
+test('with no Hub serving the database it fails, saying to start serve, and pushes nothing', async () => {
+  const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
+  expect(code).toBe(EX_UNAVAILABLE);
+  expect(mock.stderr.text).toContain('handspike-hub serve');
+  expect(pushes).toBe(0);
+});
+
+test('with the serving Hub stopped and its socket left, it fails as when none serves', async () => {
+  const served = serving(nodeACheckout({ '.zshrc': 'a\n' }));
+  await served.stop();
+  writeFileSync(join(dirname(database), 'serve', 'hub.sock'), '');
+  const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
+  expect(code).toBe(EX_UNAVAILABLE);
+  expect(mock.stderr.text).toContain('handspike-hub serve');
+});
+
+test('a serving Hub of another version refuses it, and it says to restart the Hub’s service', async () => {
+  serveLocallyForTest(database, { checkout: nodeACheckout({ '.zshrc': 'a\n' }), version: '0.0.1' });
+  const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
+  expect(code).toBe(EX_UNAVAILABLE);
+  expect(mock.stderr.text).toContain("restart the Hub's service");
+  expect(pushes).toBe(0);
+});
+
+test('node apply shows the digest the CLI’s plan request gives for the Node', async () => {
+  const served = serving(nodeACheckout({ '.zshrc': 'a\n' }));
+  const cli = await served.requests.plan(nodeA, '');
+  const { digest } = (await cli.json()) as { digest: string };
+  const { code, mock } = await run([
+    'node',
+    'apply',
+    'node-a',
+    '--digest',
+    '0'.repeat(64),
+    '--yes',
+  ]);
+  expect(code).toBe(EX_TEMPFAIL);
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({ digest, outcome: 'plan-changed' });
+  expect(pushes).toBe(0);
+});
+
+test('node apply skips the grant check and nothing else: a Node the CLI may not apply is applied', async () => {
+  const checkout = nodeACheckout({ '.zshrc': 'export A=1\n' });
+  const served = serving(checkout);
+  const plan = (await (await served.requests.plan(nodeA, '')).json()) as { digest: string };
+  const refused = await served.requests.apply(nodeA, JSON.stringify({ digest: plan.digest }));
+  expect(refused.status).toBe(403);
+  const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
+  expect(code, mock.stderr.text).toBe(0);
+  expect(pushes).toBe(1);
 });
 
 test('an abort while following stops the follower and leaves the run going', async () => {
   finish = 'nothing';
+  serving(nodeACheckout({ '.zshrc': 'a\n' }));
   const mock = mockProcess({
-    argv: ['node', 'apply', 'node-a', '--fleet', nodeACheckout({ '.zshrc': 'a\n' }), '--yes'],
+    argv: ['node', 'apply', 'node-a', '--yes'],
     env: { HANDSPIKE_HUB_DATABASE: database },
   });
   setTimeout(() => mock.signals.raise('SIGTERM'), 700);
@@ -298,25 +371,33 @@ test('a sudo hold names the command for the same Node and keeps it behind for su
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
     'layers/base/scripts.yaml': "one: {check: 'true', apply: 'true', elevation: root}",
   });
-  const args = ['node-a', '--fleet', checkout, '--database', database];
-  const preview = await run(['node', 'plan', ...args], { env: {} });
-  const { code, mock } = await run(['node', 'apply', ...args, '--yes'], { env: {} });
+  serving(checkout);
+  const preview = await run(
+    ['node', 'plan', 'node-a', '--fleet', checkout, '--database', database],
+    {
+      env: {},
+    },
+  );
+  const { code, mock } = await run(['node', 'apply', 'node-a', '--database', database, '--yes'], {
+    env: {},
+  });
   expect(code).toBe(80);
+  const next = `handspike-hub node apply node-a --database '${database}' --sudo-stdin --yes`;
   for (const response of [preview.mock, mock]) {
-    expect(response.stderr.text).toContain(`--database '${database}'`);
+    expect(response.stderr.text).toContain(next);
   }
-  expect(mock.stderr.text).toContain('handspike-hub node apply node-a --fleet');
-  expect(mock.stderr.text).toContain('--sudo-stdin --yes');
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({ next, reason: 'needs-sudo' });
   expect(behind()?.needsSudo).toBe(true);
   expect(pushes).toBe(0);
 });
 
 test('an ordinary digest cannot authorize a push even with --yes', async () => {
   const checkout = nodeACheckout({ '.zshrc': 'one' });
+  serving(checkout);
   const ordinary = await run(['node', 'plan', 'node-a', '--fleet', checkout]);
   const { digest } = JSON.parse(ordinary.mock.stdout.text);
   const result = await run(
-    ['node', 'apply', 'node-a', '--fleet', checkout, '--yes', '--sudo-stdin', '--digest', digest],
+    ['node', 'apply', 'node-a', '--yes', '--sudo-stdin', '--digest', digest],
     { stdin: 'example\n' },
   );
   expect(result.code).not.toBe(0);
@@ -375,11 +456,10 @@ test.each([
   'when sudo %s the password, node apply prints it nowhere and keeps it in no file',
   async (_kind, ending, exitCode, password) => {
     finish = ending;
-    const checkout = nodeACheckout({ '.zshrc': 'one' });
-    const { code, mock } = await run(
-      ['node', 'apply', 'node-a', '--fleet', checkout, '--yes', '--sudo-stdin'],
-      { stdin: `${password}\n` },
-    );
+    const served = serving(nodeACheckout({ '.zshrc': 'one' }));
+    const { code, mock } = await run(['node', 'apply', 'node-a', '--yes', '--sudo-stdin'], {
+      stdin: `${password}\n`,
+    });
     expect(code, mock.stderr.text).toBe(exitCode);
     expect(passwords).toEqual([password]);
     if (ending === 'refused') {
@@ -393,8 +473,12 @@ test.each([
       opened.close();
     }
     const scan = scanFolder(dirname(database), password);
-    expect(scan.scanned).toEqual(expect.arrayContaining(['backup.db', 'hub.db']));
+    expect(scan.scanned).toEqual(
+      expect.arrayContaining(['backup.db', 'hub.db', join('serve', 'serve.lock')]),
+    );
     expect(scan.holding).toEqual([]);
-    expect(textsHolding([mock.stdout.text, mock.stderr.text], password)).toEqual([]);
+    expect(
+      textsHolding([mock.stdout.text, mock.stderr.text, ...served.warnings], password),
+    ).toEqual([]);
   },
 );

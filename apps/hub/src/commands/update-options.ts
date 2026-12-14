@@ -11,7 +11,7 @@ const secondsSchema = z
 
 /**
  * The bounds of the first two steps that bring a Node to the Hub's version (ADR-0040, ADR-0041), in
- * seconds, which every command that runs the steps takes.
+ * seconds, which `serve` takes: it runs the steps, `node update`'s included (ADR-0054).
  */
 export const updateBoundOptions = optionSet({
   'reinstall-bound': {

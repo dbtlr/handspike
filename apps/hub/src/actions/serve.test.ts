@@ -878,3 +878,75 @@ test('serve refuses the Agent connection to a CLI credential and to one it does 
   expect(await attempt(newCredential('agent'), 'agent')).toBe('refused');
   expect(connectionRows(database)).toEqual([]);
 });
+
+// A request to the local socket of the Hub serving `database`, naming `version` as the Hub's.
+const toSocket = (database: string, path: string, version = Package.version) =>
+  fetch(`http://localhost${path}`, {
+    headers: { [versionHeader]: `hub/${version}` },
+    method: 'POST',
+    unix: join(home, 'serve', 'hub.sock'),
+  });
+
+test('serve makes the serve folder beside its database its own alone, listens on its socket, and removes the socket when it stops', async () => {
+  const database = join(home, 'hub.db');
+  const folder = join(home, 'serve');
+  mkdirSync(folder, { mode: 0o755 });
+  const { stop } = await startServe(database);
+  expect(statSync(folder).mode & 0o777).toBe(0o700);
+  expect(statSync(join(folder, 'hub.sock')).isSocket()).toBe(true);
+  const answer = await toSocket(database, '/nowhere');
+  expect(answer.status).toBe(404);
+  expect(await stop()).toBe(143);
+  expect(existsSync(join(folder, 'hub.sock'))).toBe(false);
+});
+
+test('a second serve on the same database fails, naming the lock, and the first keeps serving', async () => {
+  const database = join(home, 'hub.db');
+  await startServe(database);
+  const second = serveMock({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
+    env: {},
+  });
+  expect(await hub.run({ process: second })).toBe(75);
+  expect(second.stderr.text).toContain(join(home, 'serve', 'serve.lock'));
+  expect(second.stderr.text).toContain('Another Hub serves this database');
+  expect((await toSocket(database, '/nowhere')).status).toBe(404);
+});
+
+test('serve replaces a socket file a Hub that died left behind', async () => {
+  const database = join(home, 'hub.db');
+  mkdirSync(join(home, 'serve'), { mode: 0o700 });
+  writeFileSync(join(home, 'serve', 'hub.sock'), '');
+  await startServe(database);
+  expect((await toSocket(database, '/nowhere')).status).toBe(404);
+});
+
+test('the socket refuses a command of another version, saying to restart the Hub’s service', async () => {
+  const database = join(home, 'hub.db');
+  await startServe(database);
+  const answer = await toSocket(database, '/nowhere', '0.0.1');
+  expect(answer.status).toBe(426);
+  const body = (await answer.json()) as { code: string; remedy: string };
+  expect(body.code).toBe('version_unsupported');
+  expect(body.remedy).toContain('restart');
+});
+
+test('serve does the work of node apply, node update, and node inventory --refresh handed to it on its socket', async () => {
+  const database = join(home, 'hub.db');
+  await startServe(database);
+  const command = async (...argv: string[]) => {
+    const mock = mockProcess({ argv: [...argv, '--database', database], env: {} });
+    return { code: await hub.run({ process: mock }), stderr: mock.stderr.text };
+  };
+  // Started without --fleet, the serving Hub makes no plan.
+  const applied = await command('node', 'apply', 'node-a', '--yes');
+  expect(applied.code).toBe(78);
+  expect(applied.stderr).toContain('--fleet');
+  // node-a is not paired: the update runner starts no step, and the refresh asks no Agent.
+  const updated = await command('node', 'update', 'node-a');
+  expect(updated.code).toBe(75);
+  expect(updated.stderr).toContain('node-a is not paired');
+  const refreshed = await command('node', 'inventory', 'node-a', '--refresh');
+  expect(refreshed.code).toBe(69);
+  expect(refreshed.stderr).toContain('Pair node-a before requesting an inventory.');
+});

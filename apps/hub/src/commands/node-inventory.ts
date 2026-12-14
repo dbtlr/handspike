@@ -16,7 +16,8 @@ export const nodeInventoryCommand = new Command('inventory', {
     validate: nodeIdentitySchema,
   })
   .option('refresh', {
-    description: 'Ask the Agent to inspect now and wait for the Hub service to record the result.',
+    description:
+      'Have the Hub serving the database (handspike-hub serve) ask the Agent to inspect now, and wait for it to record the result.',
     type: 'boolean',
   })
   .options(databaseOption)

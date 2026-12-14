@@ -158,11 +158,14 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
   };
 
-  /** Serves the compiled Hub `binary` over the database, with the builds folder `builds`. */
-  const startHub = async (binary: string, builds: string): Promise<void> => {
+  /**
+   * Serves the compiled Hub `binary` over the database, with the builds folder `builds` and `more`
+   * of serve's options.
+   */
+  const startHub = async (binary: string, builds: string, more: string[] = []): Promise<void> => {
     const out = openSync(log, 'a');
     try {
-      hub = Bun.spawn([binary, 'serve', '--listen', listen, '--builds', builds], {
+      hub = Bun.spawn([binary, 'serve', '--listen', listen, '--builds', builds, ...more], {
         env: hubEnv(home, database),
         stderr: out,
         stdin: 'ignore',
@@ -310,15 +313,11 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     const { as, script } = rigAgentService(rig, 'stop');
     const stopped = await (await theShell()).run(as, script);
     expect(stopped.code, stopped.stderr).toBe(0);
-    const ran = await hubCommand(await newer.build('darwin-arm64', 'hub'), hubEnv(home, database), [
-      'node',
-      'update',
-      node,
-      '--builds',
-      newer.folder(),
-      '--update-call-bound',
-      '20',
-    ]);
+    // The serving Hub runs the steps of node update, with the builds and the bounds it serves with.
+    await stopHub();
+    const newerHub = await newer.build('darwin-arm64', 'hub');
+    await startHub(newerHub, newer.folder(), ['--update-call-bound', '20']);
+    const ran = await hubCommand(newerHub, hubEnv(home, database), ['node', 'update', node]);
     expect(ran.code, `${ran.stderr}\n${readFileSync(log, 'utf8')}`).toBe(0);
     const result = nodeUpdateResultSchema.parse(JSON.parse(ran.stdout));
     expect(result.attempts.map((each) => [each.step, each.outcome])).toEqual([

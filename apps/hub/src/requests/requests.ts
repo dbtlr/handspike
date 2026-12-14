@@ -68,8 +68,16 @@ export type RequestHandlers = {
   readonly state: (node: NodeIdentity) => Response;
 };
 
+/**
+ * The plan and the apply as the Hub's own `node apply` asks them over the serving Hub's local socket,
+ * for the Node the command names: each as the CLI's request of that Node, without the grant check.
+ */
+export type OperatorRequests = Pick<RequestHandlers, 'plan' | 'apply'>;
+
 /** The requests, and the wait for the applies in flight that the Hub does before it stops. */
 export type ServedRequests = RequestHandlers & {
+  /** The operator's plan and apply, which skip the grant check and nothing else. */
+  readonly operator: OperatorRequests;
   /**
    * Waits for each apply in flight to end, for at most the finisher's stop bound, so a push that
    * ends in time records its outcome before the database closes. An apply that reaches the push
@@ -133,7 +141,9 @@ async function readGrants(
  * The CLI's requests over the Hub's database and its checkout of the Fleet configuration. Plan and
  * apply answer 503 `no_fleet_configuration` when the Hub has no checkout or cannot read it, which
  * it warns of before any grant check. Apply then answers 403 `not_granted` to a Node without
- * the `apply` grant, and 400 `malformed` to a body it cannot take. Apply plans again and
+ * the `apply` grant, and 400 `malformed` to a body it cannot take. The operator's apply is the same
+ * apply without the grant check, so `node apply` gets the plan, digest, refusals, push and sudo
+ * rules a CLI on that Node would get. Apply plans again and
  * pushes nothing when the request names a digest the new plan does not have, or when the
  * Node's state moves before the push; either answers the plan as it is now. The push is the
  * Hub's: it is never given a signal of the request, so a caller that goes away does not stop it.
@@ -170,7 +180,8 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       : planned;
   };
 
-  const apply = async (node: NodeIdentity, text: string): Promise<Response> => {
+  // `granted` is false for the operator's apply, which no grant limits.
+  const apply = async (node: NodeIdentity, text: string, granted: boolean): Promise<Response> => {
     if (stopped) {
       return stopping();
     }
@@ -178,7 +189,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     if (checkout === undefined || grants === undefined) {
       return noFleetConfiguration();
     }
-    if (!grants.includes('apply')) {
+    if (granted && !grants.includes('apply')) {
       return notGranted('apply');
     }
     const body = readBody(text === '' ? '{}' : text, applyRequestSchema, 'The request', 'the Hub');
@@ -278,40 +289,49 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     }
   };
 
+  // Each apply is in flight until it answers, so `stop` waits for it.
+  const tracked = async (work: Promise<Response>): Promise<Response> => {
+    inFlight.add(work);
+    try {
+      return await work;
+    } finally {
+      inFlight.delete(work);
+    }
+  };
+
+  const plan = async (node: NodeIdentity, text: string): Promise<Response> => {
+    const grants = await readGrants(node, checkout, settings.warn);
+    if (checkout === undefined || grants === undefined) {
+      return noFleetConfiguration();
+    }
+    const body = readBody(text === '' ? '{}' : text, planRequestSchema, 'The request', 'the Hub');
+    if (body.kind === 'malformed') {
+      return malformed(body.detail);
+    }
+    const planned = await planFor(node, checkout, body.value.sudo);
+    const behind = behindOf(node);
+    return Response.json(
+      planned.kind === 'refused'
+        ? ({ behind, node, outcome: 'refused', refusal: planned.refusal } satisfies PlanAnswer)
+        : ({
+            behind,
+            digest: planDigest(planned.plan),
+            node,
+            outcome: 'planned',
+            plan: planView(planned.plan),
+          } satisfies PlanAnswer),
+    );
+  };
+
   return {
-    apply: async (node, text) => {
-      const work = apply(node, text);
-      inFlight.add(work);
-      try {
-        return await work;
-      } finally {
-        inFlight.delete(work);
-      }
+    apply: async (node, text) => tracked(apply(node, text, true)),
+
+    operator: {
+      apply: async (node, text) => tracked(apply(node, text, false)),
+      plan,
     },
 
-    plan: async (node, text) => {
-      const grants = await readGrants(node, checkout, settings.warn);
-      if (checkout === undefined || grants === undefined) {
-        return noFleetConfiguration();
-      }
-      const body = readBody(text === '' ? '{}' : text, planRequestSchema, 'The request', 'the Hub');
-      if (body.kind === 'malformed') {
-        return malformed(body.detail);
-      }
-      const planned = await planFor(node, checkout, body.value.sudo);
-      const behind = behindOf(node);
-      return Response.json(
-        planned.kind === 'refused'
-          ? ({ behind, node, outcome: 'refused', refusal: planned.refusal } satisfies PlanAnswer)
-          : ({
-              behind,
-              digest: planDigest(planned.plan),
-              node,
-              outcome: 'planned',
-              plan: planView(planned.plan),
-            } satisfies PlanAnswer),
-      );
-    },
+    plan,
 
     run: (node, text) => {
       const run = runIdentitySchema.safeParse(text);
