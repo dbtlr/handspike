@@ -5,7 +5,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { openDatabase } from '../database/open.js';
-import { readKeyFile, storeKeyPath } from './key-file.js';
+import { storeKeyPath } from './key-file.js';
 import { hubStore } from './store.js';
 import { readTrustFile, trustFilePath } from './trust-file.js';
 
@@ -60,17 +60,33 @@ test('two processes that change trust at once leave the database and the trust f
   database.close();
 }, 20000);
 
-test('a reader that finds the key file ahead of the database waits for the rotation to commit', async () => {
-  const before = readKeyFile(storeKeyPath(path))?.id;
-  const rotation = other('rotate-slowly', 'rotation');
-  await expect.poll(() => existsSync(rotation.marker), { timeout: 10000 }).toBe(true);
-  // The key file already holds the new key, and the database still records the old one.
-  expect(readKeyFile(storeKeyPath(path))?.id).not.toBe(before);
-  const database = openDatabase(path);
+test('a Hub keeps reading its entries while another process rotates the key again and again', async () => {
+  const running = openDatabase(path);
   try {
-    expect(hubStore(database).get('tls-anchor')).toBe('a value both processes must still read');
+    const rotation = other('rotate-often', 'rotation');
+    await expect.poll(() => existsSync(rotation.marker), { timeout: 10000 }).toBe(true);
+    const state = { done: false };
+    const finished = (async () => {
+      const code = await rotation.exited;
+      state.done = true;
+      return code;
+    })();
+    let reads = 0;
+    while (!state.done) {
+      // A command beside the running Hub: a new open, which settles what a rotation left.
+      const command = openDatabase(path);
+      expect(hubStore(command).get('tls-anchor')).toBe('a value both processes must still read');
+      command.close();
+      // The running Hub itself, which holds whichever key it last read.
+      expect(hubStore(running).get('tls-anchor')).toBe('a value both processes must still read');
+      reads += 1;
+      // oxlint-disable-next-line no-await-in-loop -- yield so the other process's exit is seen.
+      await Bun.sleep(1);
+    }
+    expect(await finished).toBe(0);
+    expect(reads).toBeGreaterThan(0);
   } finally {
-    database.close();
+    running.close();
   }
-  expect(await rotation.exited).toBe(0);
-}, 20000);
+  expect(existsSync(`${storeKeyPath(path)}.next`)).toBe(false);
+}, 30000);

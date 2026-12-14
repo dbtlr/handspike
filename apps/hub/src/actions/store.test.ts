@@ -295,6 +295,34 @@ test('a rotation that stopped before its transaction committed is undone by the 
   }
 });
 
+test('a rotation that committed and stopped before the new key took its place is finished by the next open', async () => {
+  seed();
+  const old = readFileSync(storeKeyPath(path));
+  // A Hub that is running through the rotation, holding the old key.
+  const running = openDatabase(path);
+  try {
+    expect((await run('store', 'rotate-key')).code).toBe(0);
+    const rotated = readKeyFile(storeKeyPath(path))?.id;
+    // The files as they are between the commit and the rename: the old key in place, the new
+    // key beside it, and the database recording the new one.
+    copyFileSync(storeKeyPath(path), nextKeyPath(path));
+    writeFileSync(storeKeyPath(path), old);
+
+    expect(hubStore(running).get('tls-anchor')).toBe(synthetic);
+
+    const database = openDatabase(path);
+    try {
+      expect(existsSync(nextKeyPath(path))).toBe(false);
+      expect(readKeyFile(storeKeyPath(path))?.id).toBe(rotated);
+      expect(hubStore(database).get('tls-anchor')).toBe(synthetic);
+    } finally {
+      database.close();
+    }
+  } finally {
+    running.close();
+  }
+});
+
 test('no store command prints a stored value or the store key', async () => {
   seed();
   const outputs = [
