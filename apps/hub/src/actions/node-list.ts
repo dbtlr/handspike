@@ -6,7 +6,7 @@ import { pairingSummaries } from '../database/node-list.js';
 import { openExistingDatabase } from '../database/open.js';
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 
-/** One row of `node list`, in Node identity order. */
+/** One row of `node list`, in identity order. The Agent of a listed identity may never have reported. */
 export type ListedNode = {
   readonly node: string;
   readonly declared: boolean;
@@ -40,7 +40,9 @@ export const listNodes: ActionHandler<typeof nodeListCommand> = async ({ host, o
     });
     await out.results(listed);
     await out.info(
-      listed.length === 0 ? 'No Nodes declared or paired.' : listed.map(describeNode).join('\n'),
+      listed.length === 0
+        ? 'No identities declared or paired.'
+        : listed.map(describeNode).join('\n'),
     );
   } finally {
     database.close();

@@ -106,7 +106,7 @@ test('a recorded form its schema rejects is refused, without the value', () => {
   expect(JSON.stringify(kept)).not.toContain('example-stray-value');
 });
 
-test("a recorded form capture's redaction would change is refused, without the value", () => {
+test('a recorded form redaction would change is refused, without the value', () => {
   const { formula } = machine();
   const token = `ghp_${'a'.repeat(36)}`;
   const leaky = formula({ drift: drift({ record: (i) => ({ key: i.key, hash: i.value }) }) });

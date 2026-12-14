@@ -24,7 +24,7 @@ const list = async (checkout: string) => {
   return { lines: mock.stderr.text, nodes: JSON.parse(mock.stdout.text) };
 };
 
-test('node list shows each declared or paired Node once, including Nodes with no report', async () => {
+test('node list shows each declared or paired identity once, including machines whose Agent has not reported', async () => {
   const checkout = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
     'fleet/hosts/node-c.yaml': 'name: node-c\nos: darwin\n',
@@ -104,7 +104,7 @@ test('node list succeeds with an empty Fleet configuration and no pairings', asy
   });
   expect(await hub.run({ process: mock })).toBe(0);
   expect(JSON.parse(mock.stdout.text)).toEqual([]);
-  expect(mock.stderr.text).toContain('No Nodes declared or paired.');
+  expect(mock.stderr.text).toContain('No identities declared or paired.');
 });
 
 test('node list requires the Fleet checkout rather than silently omitting declarations', async () => {

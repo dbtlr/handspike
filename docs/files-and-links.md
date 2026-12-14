@@ -65,6 +65,11 @@ Scopes contribute entries to a list by union. A list of maps with a string `name
 every entry merges by name. For example, a narrower scope can change one field of a
 named entry and keep the fields it inherits.
 
+A value that scopes supply more than once appears once. Entries keep the order in which
+the scopes first supply them, from the Fleet scope to the Node, with tags in lexical
+order. A named entry stays where its name first appeared. An entry that a scope removes
+and a later scope adds again moves to the end.
+
 In a YAML list, write each leading `!` of a literal string twice. To remove an
 inherited string or a map entry by name, double each leading `!` in the string or
 name, then prefix it with one more `!`. Quote the result so YAML reads it as text.
@@ -86,6 +91,48 @@ includes: ["**", "!!**/dist"]
 The program receives `["**", "!**/dist"]`. A narrower scope that adds another pattern
 keeps the inherited exclusion. A scope that declares `includes: ["!!!**/dist"]`
 removes the exclusion and leaves `["**"]`. Plain files under `files/` need no escaping.
+
+Handspike reads the leading `!` marks before it substitutes
+[variables](fleet-configuration.md#share-values). A variable whose value starts with `!`
+supplies a literal string, and `"!${tool.pattern}"` removes the value of that variable.
+
+### What a removal reaches
+
+A removal reaches a string or a named entry. It leaves a number, a boolean, a map without
+a name and a nested list in place. A removal of an entry the list does not hold changes
+nothing.
+
+- **Strings.** A removal applies to the whole list of the scope that declares it, wherever
+  the removal sits in that list. Both `[x, "!x"]` and `["!x", x]` leave `x` out. A later
+  scope can add the string again.
+- **Named entries.** Within the list of one scope, order decides. The entry followed by
+  its removal removes it. The removal followed by the entry replaces the inherited entry.
+- **An entry added after a removal starts fresh.** It keeps no field that the entry had
+  before the removal.
+- **An empty list is a value.** A list that loses its last entry renders as `[]`.
+
+A scope that supplies another kind of value where it inherits a list, such as a string,
+replaces the list. A list in a later scope then starts fresh.
+
+### Lists that do not merge by name
+
+A list merges by name only when every entry in every scope is a named map or a removal.
+One other entry, such as a plain string or a map without a `name`, makes the whole list
+an ordinary union. In an ordinary union each map is one whole entry, so two scopes that
+supply a map with the same `name` add two entries, and a removal reaches strings only.
+
+A map without a name and a nested list are also whole entries. Handspike first settles
+the lists inside such an entry, where a repeated value appears once and a removal applies.
+The outer list then keeps equal entries once. A narrower scope cannot change part of a
+whole entry. It adds another entry.
+
+A list inside a named entry follows the rules of this section across scopes.
+
+### Tags that disagree about an entry
+
+Tags are peers. When one tag adds a string or a named entry and another tag removes it,
+composing fails. The error names the entry and both tags. To settle the entry, add it or
+remove it at the Node scope. A tag that removes an entry no other tag adds needs no choice.
 
 ## What the Agent records
 

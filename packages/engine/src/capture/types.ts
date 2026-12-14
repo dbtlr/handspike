@@ -45,7 +45,10 @@ export type CaptureContext = {
 };
 
 export type Observation =
-  /** The source read the host. `data` is redacted, home-relative, and stable across runs. */
+  /**
+   * The source read the host. `data` is home-relative and stable across runs. No source redacts
+   * it: a whole file is recorded as its hash and metadata, never as text (ADR-0048).
+   */
   | { status: 'captured'; summary: string; data: unknown }
   /** What the source reads is not on this host. */
   | { status: 'absent'; summary: string };

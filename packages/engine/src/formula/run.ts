@@ -60,8 +60,8 @@ export type RunContext = {
  *   Operations that become ready during the batch wait for the next pick.
  * - Backups: `backup` never overwrites what it saved earlier in the run (see `FormulaContext`).
  * - Memos are forgotten after every apply, whether it succeeded, failed, or threw.
- * - Redaction (ADR-0028, ADR-0031): the inputs and what the probe found are redacted as
- *   structure, as capture redacts by key, before anything is made from them: `describe` gets the
+ * - Redaction (ADR-0048, ADR-0031): the inputs and what the probe found are redacted as
+ *   structure, by key name and value shape, before anything is made from them: `describe` gets the
  *   redacted inputs, and findings become text only after. Every value in `secrets`, and every
  *   value structural redaction removed from the inputs, is then removed from each string of the
  *   structure and from every description and detail, which are also redacted as text. A value
@@ -400,7 +400,7 @@ function prepare(
 ): Prepared {
   // An id is recorded unredacted, so it is redacted as text too, whatever built it.
   const id = redactString(removeValues(op.id, secrets));
-  // Before the inputs parse, what capture's redaction removes from them as given is removed.
+  // Before the inputs parse, what structural redaction removes from them as given is removed.
   const given = redaction(
     id,
     textual([...secrets, ...removedBy(op.inputs, redactValue(op.inputs))]),

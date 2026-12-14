@@ -37,7 +37,7 @@ export type DriftReason = z.infer<typeof driftReasonSchema>;
 
 /** One thing that does not hold, as the Agent reports it. */
 export const driftedThingSchema = z.strictObject({
-  /** What was found, or why it could not be checked, redacted (ADR-0028) and cut to fit. */
+  /** What was found, or why it could not be checked, redacted (ADR-0048) and cut to fit. */
   detail: z.string().max(maxDriftDetailLength),
   formula: z.string().min(1),
   /** The version of the formula that reached the thing. */
