@@ -3,34 +3,72 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
+import { connect as tlsConnect } from 'node:tls';
 
-import { authorizationHeader } from '@handspike/api/credential.js';
+import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import {
   logIdentitySchema,
   newRunIdentity,
   nodeIdentitySchema,
   runIdentitySchema,
 } from '@handspike/api/identity.js';
-import { applyPath } from '@handspike/api/paths.js';
+import {
+  applyPath,
+  connectionPath,
+  pairingAnchorPath,
+  pairingRequestPath,
+  pairingRequestsPath,
+} from '@handspike/api/paths.js';
 import { entryDigest } from '@handspike/api/report.js';
 import { applyAnswerSchema } from '@handspike/api/requests.js';
 import { versionHeader } from '@handspike/api/version.js';
+import { makeTrustAnchor } from '@handspike/service/hub-identity.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
-import { beforeEach, expect, test } from 'vite-plus/test';
+import type { MockFields } from '@loomcli/testing';
+import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
 import { nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
+import { agentConnections } from '../database/agent-connections.js';
 import { behindStore } from '../database/behind.js';
-import { nodeCredentials } from '../database/credentials.js';
+import { newCredentialSet, nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
+import { hubStore, trustAnchorEntry } from '../store/store.js';
 import { defaultDatabasePath } from './serve.js';
 
 let home = '';
+
+// A run of the Hub whose openssl is the real one of this machine, which makes its trust anchor and
+// serving certificates.
+const serveMock = (fields: Partial<MockFields>) =>
+  mockProcess({
+    ...fields,
+    programs: { openssl: async (call) => runOpenssl(call.args, call.input) },
+  });
+
+// The certificate of the trust anchor the Hub at `databasePath` keeps in its store.
+function anchorOf(databasePath: string): string {
+  const opened = openDatabase(databasePath);
+  try {
+    const kept = hubStore(opened).get(trustAnchorEntry);
+    if (kept === undefined) {
+      throw new Error('The Hub keeps no trust anchor.');
+    }
+    return (JSON.parse(kept) as { certificate: string }).certificate;
+  } finally {
+    opened.close();
+  }
+}
+
+// Calls the Hub at `databasePath` over TLS, accepting only a certificate its own anchor signed.
+const hubFetch = (databasePath: string, url: string, init: RequestInit = {}) =>
+  fetch(url, { ...init, tls: { ca: anchorOf(databasePath) } });
 
 beforeEach(() => {
   home = makeScratchDirectory('hub-serve');
@@ -61,13 +99,13 @@ test('with neither variable usable, the default database fails naming both and -
 });
 
 test('serve with neither XDG_STATE_HOME nor HOME fails with the sentence naming both', async () => {
-  const mock = mockProcess({ argv: ['serve', '--listen', '127.0.0.1:0'], env: {} });
+  const mock = serveMock({ argv: ['serve', '--listen', '127.0.0.1:0'], env: {} });
   expect(await hub.run({ process: mock })).toBe(78);
   expect(mock.stderr.text).toContain('XDG_STATE_HOME and HOME');
 });
 
 test('serve puts the database under HOME, listens, and stops when told to', async () => {
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0'],
     env: { HOME: home },
   });
@@ -79,9 +117,9 @@ test('serve puts the database under HOME, listens, and stops when told to', asyn
     expect(existsSync(database)).toBe(true);
 
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-    const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
+    const health = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/health`);
     expect(health.status).toBe(200);
-    expect((await fetch(`http://127.0.0.1:${port}/api/v1/other`)).status).toBe(426);
+    expect((await hubFetch(database, `https://127.0.0.1:${port}/api/v1/other`)).status).toBe(426);
   } finally {
     mock.signals.raise('SIGTERM');
     code = await running;
@@ -92,7 +130,7 @@ test('serve puts the database under HOME, listens, and stops when told to', asyn
 test('serve makes its default folder its own alone, even when service install made it first', async () => {
   const folder = join(home, '.local', 'state', 'handspike-hub');
   mkdirSync(folder, { mode: 0o755, recursive: true });
-  const mock = mockProcess({ argv: ['serve', '--listen', '127.0.0.1:0'], env: { HOME: home } });
+  const mock = serveMock({ argv: ['serve', '--listen', '127.0.0.1:0'], env: { HOME: home } });
   const running = hub.run({ process: mock });
   await waitForListening(mock);
   expect(statSync(folder).mode & 0o777).toBe(0o700);
@@ -102,7 +140,7 @@ test('serve makes its default folder its own alone, even when service install ma
 
 test('serve takes the database and the address from the environment', async () => {
   const database = join(home, 'chosen.db');
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve'],
     env: { HANDSPIKE_HUB_DATABASE: database, HANDSPIKE_HUB_LISTEN: '127.0.0.1:0' },
   });
@@ -115,7 +153,7 @@ test('serve takes the database and the address from the environment', async () =
 
 // Runs serve from `home` as the working folder until it listens, then stops it.
 async function serveFromHome(argv: string[], env: Record<string, string>): Promise<string> {
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: [...argv, '--listen', '127.0.0.1:0'],
     cwd: home,
     env: { HOME: join(home, 'home'), ...env },
@@ -140,7 +178,7 @@ test('serve resolves a relative database against the working folder', async () =
 
 test('serve stops with a half-sent request open, and closes the database', async () => {
   const database = join(home, 'hub.db');
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
     env: {},
   });
@@ -168,7 +206,7 @@ test('serve stops with a half-sent request open, and closes the database', async
 
 test('serve accepts a paired credential, and refuses it once revoked, without a restart', async () => {
   const database = join(home, 'hub.db');
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
     env: {},
   });
@@ -183,7 +221,7 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
     try {
       const { cliCredential } = nodeCredentials(operator).pair(nodeA, new Date().toISOString());
       const status = () =>
-        fetch(`http://127.0.0.1:${port}/api/v1/status`, {
+        hubFetch(database, `https://127.0.0.1:${port}/api/v1/status`, {
           headers: {
             Authorization: authorizationHeader(cliCredential),
             [versionHeader]: `cli/${Package.version}`,
@@ -214,7 +252,7 @@ test('serve accepts a paired credential, and refuses it once revoked, without a 
 
 test('serve answers the CLI’s requests: without --fleet, plan says there is no Fleet configuration and state answers', async () => {
   const database = join(home, 'hub.db');
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
     env: {},
   });
@@ -233,14 +271,14 @@ test('serve answers the CLI’s requests: without --fleet, plan says there is no
       Authorization: authorizationHeader(cliCredential),
       [versionHeader]: `cli/${Package.version}`,
     };
-    const plan = await fetch(`http://127.0.0.1:${port}/api/v1/plan`, {
+    const plan = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/plan`, {
       body: '{}',
       headers,
       method: 'POST',
     });
     expect(plan.status).toBe(503);
     expect(await plan.json()).toEqual({ code: 'no_fleet_configuration' });
-    const state = await fetch(`http://127.0.0.1:${port}/api/v1/state`, { headers });
+    const state = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/state`, { headers });
     expect(state.status).toBe(200);
     expect(await state.json()).toMatchObject({ lastReport: null, node: 'node-a' });
     mock.signals.raise('SIGTERM');
@@ -256,7 +294,7 @@ test('serve answers the CLI’s requests: without --fleet, plan says there is no
 
 test('serve records an Agent’s report in its database', async () => {
   const database = join(home, 'hub.db');
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
     env: {},
   });
@@ -276,7 +314,7 @@ test('serve records an Agent’s report in its database', async () => {
         payload: { provider: 'git', status: 'absent' },
         sequence: 1,
       } as const;
-      const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
+      const response = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/report`, {
         body: JSON.stringify({
           completedAttempts: [],
           entries: [{ ...entry, digest: entryDigest(undefined, entry) }],
@@ -347,7 +385,7 @@ test('serve holds a run whose push recorded no outcome as unanswered', async () 
   } finally {
     before.close();
   }
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0', '--database', database],
     env: {},
   });
@@ -382,7 +420,7 @@ test('serve takes --fleet and HANDSPIKE_HUB_FLEET, a relative one from the worki
 
 test('serve fails at start for a --fleet folder with no fleet/hosts, and opens no database', async () => {
   mkdirSync(join(home, 'empty'));
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0', '--fleet', 'empty', '--database', 'hub.db'],
     cwd: home,
     env: { HOME: home },
@@ -398,7 +436,7 @@ test('serve fails at start for a --fleet folder with no fleet/hosts, and opens n
 test('serve fails at start for a --fleet folder whose fleet/hosts is a plain file', async () => {
   mkdirSync(join(home, 'plain', 'fleet'), { recursive: true });
   writeFileSync(join(home, 'plain', 'fleet', 'hosts'), 'not a folder\n');
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: ['serve', '--listen', '127.0.0.1:0', '--fleet', 'plain', '--database', 'hub.db'],
     cwd: home,
     env: { HOME: home },
@@ -417,7 +455,7 @@ test('serve with --fleet answers an Agent’s report with the capture scope its 
   mkdirSync(join(home, 'checkout', 'layers', 'base', 'files'), { recursive: true });
   writeFileSync(join(home, 'checkout', 'layers', 'base', 'files', '.zshrc'), 'export A=1\n');
   const database = join(home, 'hub.db');
-  const mock = mockProcess({
+  const mock = serveMock({
     argv: [
       'serve',
       '--listen',
@@ -443,7 +481,7 @@ test('serve with --fleet answers an Agent’s report with the capture scope its 
     } finally {
       operator.close();
     }
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
+    const response = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/report`, {
       body: JSON.stringify({
         completedAttempts: [],
         entries: [],
@@ -519,7 +557,7 @@ test('serve with --fleet pushes to a Node that is behind when its report arrives
     } finally {
       operator.close();
     }
-    const mock = mockProcess({
+    const mock = serveMock({
       argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
       env: {},
     });
@@ -527,7 +565,7 @@ test('serve with --fleet pushes to a Node that is behind when its report arrives
     try {
       await waitForListening(mock);
       const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-      const response = await fetch(`http://127.0.0.1:${port}/api/v1/report`, {
+      const response = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/report`, {
         body: JSON.stringify(sent),
         headers: {
           Authorization: authorizationHeader(agentCredential),
@@ -589,7 +627,7 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
     } finally {
       operator.close();
     }
-    const mock = mockProcess({
+    const mock = serveMock({
       argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, '--fleet', checkout],
       env: {},
     });
@@ -597,7 +635,7 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
     try {
       await waitForListening(mock);
       const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1];
-      const applying = fetch(`http://127.0.0.1:${port}${applyPath}`, {
+      const applying = hubFetch(database, `https://127.0.0.1:${port}${applyPath}`, {
         body: '{}',
         headers: {
           Authorization: authorizationHeader(cliCredential),
@@ -631,4 +669,211 @@ test('serve stopped while a CLI apply waits on the Agent still answers it when t
   } finally {
     await agent.stop(true);
   }
+});
+
+// Starts serve on `database` with `argv` after the listen address, and answers its port and a stop.
+async function startServe(database: string, argv: string[] = []) {
+  const mock = serveMock({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', database, ...argv],
+    env: {},
+  });
+  const running = hub.run({ process: mock });
+  let stopped = false;
+  const stop = async () => {
+    if (!stopped) {
+      stopped = true;
+      mock.signals.raise('SIGTERM');
+      return running;
+    }
+    return undefined;
+  };
+  onTestFinished(async () => {
+    await stop();
+  });
+  await waitForListening(mock);
+  const port = Number(/Listening on 127\.0\.0\.1:(\d+)/.exec(mock.stderr.text)?.[1]);
+  return { mock, port, stop };
+}
+
+test('serve on a wildcard address with no --name fails, saying to give --name, and opens no database', async () => {
+  const database = join(home, 'hub.db');
+  const mock = serveMock({
+    argv: ['serve', '--listen', '0.0.0.0:0', '--database', database],
+    env: {},
+  });
+  expect(await hub.run({ process: mock })).toBe(64);
+  expect(mock.stderr.text).toContain('--name');
+  expect(existsSync(database)).toBe(false);
+});
+
+test('serve refuses a --name that is not a DNS name in lower case or an IP address', async () => {
+  const mock = serveMock({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--name', 'Hub_A', '--database', join(home, 'x.db')],
+    env: {},
+  });
+  expect(await hub.run({ process: mock })).toBe(2);
+  expect(mock.stderr.text).toContain('DNS name in lower case');
+});
+
+// The names the certificate a listener on `port` presents carries, read from a real handshake.
+async function presentedNames(port: number): Promise<string> {
+  const seen = Promise.withResolvers<string>();
+  const socket = tlsConnect({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+    seen.resolve(socket.getPeerCertificate().subjectaltname ?? '');
+    socket.destroy();
+  });
+  socket.on('error', (error) => seen.reject(error));
+  return seen.promise;
+}
+
+test('serve serves only TLS, with a certificate its anchor signed for the names it is given', async () => {
+  const database = join(home, 'hub.db');
+  const { port } = await startServe(database, ['--name', 'hub.example.com', '--name', '127.0.0.1']);
+  expect(await presentedNames(port)).toBe('DNS:hub.example.com, IP Address:127.0.0.1');
+  const health = await hubFetch(database, `https://127.0.0.1:${port}/api/v1/health`);
+  expect(health.status).toBe(200);
+  await expect(fetch(`http://127.0.0.1:${port}/api/v1/health`)).rejects.toThrow();
+  // A caller that holds another anchor refuses the Hub.
+  const other = await makeTrustAnchor(runOpenssl);
+  await expect(
+    fetch(`https://127.0.0.1:${port}/api/v1/health`, { tls: { ca: other.certificate } }),
+  ).rejects.toThrow();
+});
+
+test('serve names the listen host in its certificate when no --name is given', async () => {
+  const { port } = await startServe(join(home, 'hub.db'));
+  expect(await presentedNames(port)).toBe('IP Address:127.0.0.1');
+});
+
+test('serve keeps its trust anchor across restarts', async () => {
+  const database = join(home, 'hub.db');
+  const first = await startServe(database);
+  const anchor = anchorOf(database);
+  await first.stop();
+  const second = await startServe(database);
+  expect(anchorOf(database)).toBe(anchor);
+  expect((await hubFetch(database, `https://127.0.0.1:${second.port}/api/v1/health`)).status).toBe(
+    200,
+  );
+});
+
+const agentHeaders = {
+  'Content-Type': 'application/json',
+  [versionHeader]: `agent/${Package.version}`,
+};
+
+test('serve takes a pairing request with no credential and answers its read', async () => {
+  const database = join(home, 'hub.db');
+  const { port } = await startServe(database);
+  const origin = `https://127.0.0.1:${port}`;
+  const anchor = await hubFetch(database, `${origin}${pairingAnchorPath}`, {
+    headers: agentHeaders,
+  });
+  expect(await anchor.json()).toEqual({ anchor: anchorOf(database) });
+  const request = {
+    agent_credential_sha256: credentialHash(newCredential('agent')),
+    cli_credential_sha256: credentialHash(newCredential('cli')),
+    node: 'node-a',
+    signature: 'e'.repeat(64),
+  };
+  const posted = await hubFetch(database, `${origin}${pairingRequestsPath}`, {
+    body: JSON.stringify(request),
+    headers: agentHeaders,
+    method: 'POST',
+  });
+  expect(posted.status).toBe(200);
+  expect(await posted.json()).toMatchObject({ state: 'pending' });
+  const read = await hubFetch(database, `${origin}${pairingRequestPath(request.signature)}`, {
+    headers: agentHeaders,
+  });
+  expect(await read.json()).toMatchObject({ state: 'pending' });
+});
+
+// The Hub's record of its Agent connections, read in a connection of the test's own.
+function connectionRows(database: string) {
+  const opened = openDatabase(database);
+  try {
+    return opened
+      .query<{ node: string; ready: number; closed: number }, []>(
+        `SELECT node, ready_at IS NOT NULL AS ready, closed_at IS NOT NULL AS closed
+         FROM agent_connection ORDER BY opened`,
+      )
+      .all();
+  } finally {
+    opened.close();
+  }
+}
+
+test('serve opens the Agent connection for an Agent credential, probes it, and records it ready, then closed', async () => {
+  const database = join(home, 'hub.db');
+  const before = openDatabase(database);
+  const nodeA = nodeIdentitySchema.parse('node-a');
+  const set = newCredentialSet();
+  try {
+    nodeCredentials(before).record(nodeA, set, new Date().toISOString(), undefined);
+    // A connection a Hub that stopped without closing it left recorded as open.
+    agentConnections(before).opened(crypto.randomUUID(), nodeA, new Date().toISOString());
+  } finally {
+    before.close();
+  }
+  const { port, stop } = await startServe(database);
+  expect(connectionRows(database)).toEqual([{ closed: 1, node: 'node-a', ready: 0 }]);
+
+  const socket = new WebSocket(`wss://127.0.0.1:${port}${connectionPath}`, {
+    headers: {
+      Authorization: authorizationHeader(set.agentCredential),
+      [versionHeader]: `agent/${Package.version}`,
+    },
+    tls: { ca: anchorOf(database) },
+  });
+  socket.addEventListener('message', (event) => {
+    const text = String(event.data);
+    if (text.startsWith('probe ')) {
+      socket.send(`reply ${text.slice(6)}`);
+    }
+  });
+  onTestFinished(() => socket.close());
+  await expect
+    .poll(() => connectionRows(database), { timeout: 4000 })
+    .toEqual([
+      { closed: 1, node: 'node-a', ready: 0 },
+      { closed: 0, node: 'node-a', ready: 1 },
+    ]);
+  expect(await stop()).toBe(143);
+  expect(connectionRows(database).map((row) => row.closed)).toEqual([1, 1]);
+});
+
+test('serve refuses the Agent connection to a CLI credential and to one it does not hold', async () => {
+  const database = join(home, 'hub.db');
+  const before = openDatabase(database);
+  const set = newCredentialSet();
+  try {
+    nodeCredentials(before).record(
+      nodeIdentitySchema.parse('node-a'),
+      set,
+      new Date().toISOString(),
+      undefined,
+    );
+  } finally {
+    before.close();
+  }
+  const { port } = await startServe(database);
+  const attempt = async (credential: string, program: string) => {
+    const socket = new WebSocket(`wss://127.0.0.1:${port}${connectionPath}`, {
+      headers: {
+        Authorization: authorizationHeader(credential),
+        [versionHeader]: `${program}/${Package.version}`,
+      },
+      tls: { ca: anchorOf(database) },
+    });
+    const outcome = Promise.withResolvers<string>();
+    socket.addEventListener('open', () => outcome.resolve('open'));
+    socket.addEventListener('error', () => outcome.resolve('refused'));
+    const answer = await outcome.promise;
+    socket.close();
+    return answer;
+  };
+  expect(await attempt(set.cliCredential, 'cli')).toBe('refused');
+  expect(await attempt(newCredential('agent'), 'agent')).toBe('refused');
+  expect(connectionRows(database)).toEqual([]);
 });

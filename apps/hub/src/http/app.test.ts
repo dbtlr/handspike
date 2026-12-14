@@ -5,6 +5,18 @@ import type { CredentialHash } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import {
+  noPairingRequestCode,
+  pairingAnchorAnswerSchema,
+  pairingRequestAnswerSchema,
+  pairingRequestsFullCode,
+} from '@handspike/api/pairing.js';
+import {
+  connectionPath,
+  pairingAnchorPath,
+  pairingRequestPath,
+  pairingRequestsPath,
+} from '@handspike/api/paths.js';
+import {
   entryDigest,
   maxEntriesPerReport,
   reportConflictSchema,
@@ -18,6 +30,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import type { HubCaller } from '../database/credentials.js';
 import { migrations } from '../database/migrations.js';
+import { pairingRequests } from '../database/pairing-requests.js';
 import { reportRecorder } from '../database/reports.js';
 import { stateShiftLog } from '../database/stores.js';
 import { hubApp as makeHubApp } from './app.js';
@@ -558,4 +571,135 @@ test('only an Agent can publish inventory, with its own credential and a bounded
   expect((await post(JSON.stringify({ inventory, node: 'node-b', sequence: 1 }))).status).toBe(400);
   expect((await post(JSON.stringify({ inventory, sequence: 0 }))).status).toBe(400);
   expect((await post(' '.repeat(16 * 1024 * 1024 + 1))).status).toBe(413);
+});
+
+// The pairing exchange (ADR-0053), over the pairing requests of the test's database.
+
+const anchorPem = '-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n';
+const pairingNow = '2026-12-14T12:00:00.000Z';
+
+const pairingApp = () =>
+  hubApp({
+    pairing: { anchor: anchorPem, now: () => pairingNow, requests: pairingRequests(database) },
+    readiness: ready,
+    version: '0.5.2',
+  });
+
+const agentHeaders = { 'Content-Type': 'application/json', [versionHeader]: 'agent/0.5.2' };
+
+const aPairingRequest = (node = 'node-a') => ({
+  agent_credential_sha256: credentialHash(newCredential('agent')),
+  cli_credential_sha256: credentialHash(newCredential('cli')),
+  node,
+  signature: credentialHash(newCredential('cli')),
+});
+
+const postPairingRequest = (app: ReturnType<typeof pairingApp>, body: string) =>
+  app.request(pairingRequestsPath, { body, headers: agentHeaders, method: 'POST' });
+
+test('the anchor is served to an Agent with no credential, behind the version check', async () => {
+  const app = pairingApp();
+  const response = await app.request(pairingAnchorPath, { headers: agentHeaders });
+  expect(response.status).toBe(200);
+  expect(pairingAnchorAnswerSchema.parse(await response.json())).toEqual({ anchor: anchorPem });
+  expect((await app.request(pairingAnchorPath)).status).toBe(426);
+});
+
+test('a posted pairing request is answered pending, and its read answers the same', async () => {
+  const app = pairingApp();
+  const request = aPairingRequest();
+  const posted = await postPairingRequest(app, JSON.stringify(request));
+  expect(posted.status).toBe(200);
+  const answer = pairingRequestAnswerSchema.parse(await posted.json());
+  expect(answer).toEqual({ expires_at: '2026-12-14T12:15:00.000Z', state: 'pending' });
+  const read = await app.request(pairingRequestPath(request.signature), { headers: agentHeaders });
+  expect(read.status).toBe(200);
+  expect(await read.json()).toEqual(answer);
+});
+
+test('the pairing paths are behind the version check', async () => {
+  const app = pairingApp();
+  const request = aPairingRequest();
+  const posted = await app.request(pairingRequestsPath, {
+    body: JSON.stringify(request),
+    method: 'POST',
+  });
+  expect(posted.status).toBe(426);
+  expect((await app.request(pairingRequestPath(request.signature))).status).toBe(426);
+});
+
+test('a read of a signature the Hub does not hold is answered 404', async () => {
+  const response = await pairingApp().request(pairingRequestPath('0'.repeat(64)), {
+    headers: agentHeaders,
+  });
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ code: noPairingRequestCode });
+});
+
+test('a post past the limit is answered 429, whether or not the Hub knows the Node', async () => {
+  const app = pairingApp();
+  for (let index = 0; index < 4; index += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- each post counts toward the next
+    expect((await postPairingRequest(app, JSON.stringify(aPairingRequest()))).status).toBe(200);
+  }
+  const response = await postPairingRequest(app, JSON.stringify(aPairingRequest()));
+  expect(response.status).toBe(429);
+  expect(await response.json()).toEqual({ code: pairingRequestsFullCode });
+});
+
+test.each([
+  ['not JSON', 'not json'],
+  ['missing a hash', JSON.stringify({ ...aPairingRequest(), cli_credential_sha256: undefined })],
+  ['naming a Node that is not a DNS label', JSON.stringify(aPairingRequest('Node_A'))],
+])('a pairing request %s is answered 400 malformed, naming no value', async (_why, body) => {
+  const response = await postPairingRequest(pairingApp(), body);
+  expect(response.status).toBe(400);
+  const answer = (await response.json()) as { code: string; detail: string };
+  expect(answer.code).toBe('malformed');
+  expect(answer.detail).not.toContain('Node_A');
+});
+
+test('a pairing request past a few KiB is refused 413', async () => {
+  const body = JSON.stringify({ ...aPairingRequest(), padding: 'x'.repeat(8192) });
+  expect((await postPairingRequest(pairingApp(), body)).status).toBe(413);
+});
+
+test('a Hub without the pairing exchange asks for a credential on its paths', async () => {
+  const response = await hubApp({ readiness: ready, version: '0.5.2' }).request(pairingAnchorPath, {
+    headers: agentHeaders,
+  });
+  await expectRefused(response);
+});
+
+test('the Agent connection upgrades an Agent with the Node and the hash of its credential', async () => {
+  const upgraded: unknown[] = [];
+  const response = await hubApp({ readiness: ready, version: '0.5.2' }).request(
+    connectionPath,
+    {
+      headers: { Authorization: authorizationHeader(agentCredential), ...agentHeaders },
+    },
+    {
+      upgrade: (_request: Request, data: unknown) => {
+        upgraded.push(data);
+        return true;
+      },
+    },
+  );
+  expect(response.status).toBe(200);
+  expect(upgraded).toEqual([{ credentialHash: credentialHash(agentCredential), node: 'node-a' }]);
+});
+
+const upgrade = () => true;
+
+test('the Agent connection does not exist for a CLI, and needs a credential', async () => {
+  const app = hubApp({ readiness: ready, version: '0.5.2' });
+  const asCli = await app.request(
+    connectionPath,
+    {
+      headers: { Authorization: authorizationHeader(cliCredential), [versionHeader]: 'cli/0.5.2' },
+    },
+    { upgrade },
+  );
+  expect(asCli.status).toBe(404);
+  await expectRefused(await app.request(connectionPath, { headers: agentHeaders }, { upgrade }));
 });

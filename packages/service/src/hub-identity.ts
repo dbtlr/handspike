@@ -113,6 +113,11 @@ export async function makeTrustAnchor(run: RunOpenssl): Promise<TrustAnchor> {
 const dnsName =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/u;
 
+/** Whether a serving certificate can name `name`: an IP address, or a DNS name in lower case. */
+export function isServingName(name: string): boolean {
+  return isIP(name) !== 0 || dnsName.test(name);
+}
+
 // The subjectAltName line for `names`. Each is an IP address or a DNS name in lower case, so no
 // name can add a line or a second extension to the file `openssl` reads.
 function subjectAltName(names: readonly string[]): string {
@@ -124,7 +129,7 @@ function subjectAltName(names: readonly string[]): string {
       if (isIP(name) !== 0) {
         return `IP:${name}`;
       }
-      if (dnsName.test(name)) {
+      if (isServingName(name)) {
         return `DNS:${name}`;
       }
       throw new TypeError(

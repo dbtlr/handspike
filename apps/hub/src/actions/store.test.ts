@@ -288,7 +288,7 @@ test('reset asks for --yes, refuses while a key file is in place, and then leave
   // The trust file still matches, so this Hub is not held; a rebuilt one would be.
   const listed = await run('node', 'list', '--fleet', anyCheckout());
   expect(listed.code).toBe(0);
-  expect(listed.err).toContain('node-a: not declared, paired with no Hub credential');
+  expect(listed.err).toContain('node-a: not declared, to pair again');
   const database = openDatabase(path);
   try {
     expect(hubCredentials(database).get(nodeA)).toBeUndefined();

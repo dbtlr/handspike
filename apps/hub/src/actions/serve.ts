@@ -3,24 +3,31 @@ import { chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import { isRepo } from '@handspike/engine/fleet/repo.js';
+import { hubConnections } from '@handspike/service/hub-connections.js';
+import type { ConnectionData } from '@handspike/service/hub-connections.js';
+import { isServingName, issueServingCertificate } from '@handspike/service/hub-identity.js';
+import { serveFreshCertificate } from '@handspike/service/hub-listener.js';
 import { parseListen } from '@handspike/service/listen.js';
 import { defaultStateFolder } from '@handspike/service/state-folder.js';
-import { EX_CONFIG, FatalError } from '@loomcli/core';
-import type { ActionHandler } from '@loomcli/core';
+import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
+import type { ActionHandler, StandardSchemaV1 } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
 import { applyFinisher } from '../apply/finisher.js';
 import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
 import type { serveCommand } from '../commands/serve.js';
+import { agentConnections } from '../database/agent-connections.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { nodesToPairAgain } from '../database/node-list.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
+import { pairingRequests } from '../database/pairing-requests.js';
 import { reportRecorder } from '../database/reports.js';
 import { fleetAnswerSource } from '../fleet-answer.js';
 import { hubApp } from '../http/app.js';
 import { requestHandlers } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
+import { hubTrustAnchor, opensslThrough } from '../store/trust-anchor.js';
 import { hubUpdateRunner } from '../update/hub-runner.js';
 import { updateScheduler } from '../update/schedule.js';
 
@@ -56,7 +63,57 @@ export function databasePathFrom(
 export function pairAgainWarning(nodes: readonly string[]): string {
   const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(nodes);
   const [it, each] = nodes.length === 1 ? ['it', 'it'] : ['them', 'each'];
-  return `The Hub holds no Hub credential for ${names}: paired before the Hub kept its credentials in the store, or before the store was reset. The Hub pushes ${it} no run until ${each} is paired again with node pair or node adopt.`;
+  return `The Hub holds no Hub credential for ${names}: paired by a pairing bundle or before the Hub kept its credentials in the store, or before the store was reset. The Hub pushes ${it} no run until ${each} is paired again with node approve or node adopt.`;
+}
+
+/** A `--name` value: a DNS name in lower case or an IP address, which a serving certificate names. */
+export const servingNameSchema: StandardSchemaV1<string, string> = {
+  '~standard': {
+    validate: (value) =>
+      typeof value === 'string' && isServingName(value)
+        ? { value }
+        : {
+            issues: [
+              {
+                message:
+                  'Give each name as a DNS name in lower case, such as hub.example.com, or an IP address, such as 192.0.2.10.',
+              },
+            ],
+          },
+    vendor: 'handspike',
+    version: 1,
+  },
+};
+
+/** `serve` listens on a wildcard address and was given no `--name` for its serving certificate. */
+export class ServingNameRequiredError extends FatalError {
+  static override readonly code = 'serving-name-required';
+  static override readonly exitCode = EX_USAGE;
+
+  constructor(hostname: string) {
+    super(
+      `The Hub listens on ${hostname}, every address of the machine, so it cannot tell which names its serving certificate must carry. Give --name (or HANDSPIKE_HUB_NAMES) each DNS name or IP address callers reach the Hub at.`,
+    );
+    this.name = 'ServingNameRequiredError';
+  }
+}
+
+const wildcardHosts = new Set(['0.0.0.0', '::', '0:0:0:0:0:0:0:0']);
+
+/**
+ * The names the Hub's serving certificate carries (ADR-0053): those `given`, else the listen host
+ * when it is a specific name or address, in lower case. Throws `ServingNameRequiredError` for a
+ * wildcard listen host with no name given.
+ */
+export function servingNames(given: readonly string[] | undefined, hostname: string): string[] {
+  if (given !== undefined && given.length > 0) {
+    return [...new Set(given)];
+  }
+  const host = hostname.toLowerCase();
+  if (wildcardHosts.has(host) || !isServingName(host)) {
+    throw new ServingNameRequiredError(hostname);
+  }
+  return [host];
 }
 
 /** `--fleet` names a folder that does not hold `fleet/hosts`, so it is not a Fleet configuration checkout. */
@@ -129,7 +186,11 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 /**
  * Opens the database, which migrates it, holds as unanswered each pending run, one whose push has no recorded
  * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
- * the run's signal aborts. A relative `--database` or `--fleet` is read from the run's working
+ * the run's signal aborts. It serves only TLS (ADR-0053): it makes the Hub's trust anchor the first
+ * time it serves and keeps it in the store, and serves a certificate the anchor signed for the
+ * names of `--name`, or the listen host, renewing it before it runs short (ADR-0051). It serves the
+ * pairing exchange and the Agent connection, records each connection as it opens, answers its
+ * first probe and closes, and records every connection as closed when it starts and stops. A relative `--database` or `--fleet` is read from the run's working
  * folder. With `--fleet`, the Hub names each Node its capture scope and check-in interval from that checkout of the Fleet
  * configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
@@ -151,6 +212,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   signal,
 }) => {
   const { hostname, port } = parseListen(options.listen);
+  const names = servingNames(options.name, hostname);
   const databasePath = databasePathFrom(host, options.database);
   const checkout = await fleetCheckoutFrom(host, options.fleet);
   const database = openDatabase(databasePath);
@@ -216,8 +278,32 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         void out.warn(message);
       },
     });
+    // The trust anchor, made the first time the Hub serves and kept in its store (ADR-0051), signs
+    // every serving certificate. Pairing requests are signed over its hash (ADR-0053).
+    const openssl = opensslThrough(host);
+    const anchor = await hubTrustAnchor(database, openssl);
+    const credentials = nodeCredentials(database);
+    // A Hub that stopped without closing its Agent connections left them recorded as open.
+    const connections = agentConnections(database);
+    connections.closeAll(now());
+    const links = hubConnections({
+      // A connection stays open only while the Hub accepts the Agent credential it presented, so
+      // revocation and replacement close it by the next check (ADR-0053).
+      accepts: (data) => {
+        if (typeof data === 'string') {
+          return false;
+        }
+        const caller = credentials.callerFor(data.credentialHash);
+        return caller?.kind === 'agent' && caller.node === data.node;
+      },
+      record: {
+        closed: (connection) => connections.closed(connection, now()),
+        opened: (connection, node) => connections.opened(connection, node, now()),
+        ready: (connection) => connections.ready(connection, now()),
+      },
+    });
     const app = hubApp({
-      authenticate: authenticateWith(nodeCredentials(database)),
+      authenticate: authenticateWith(credentials),
       readiness: () => databaseReadiness(database),
       recordInventory: inventoryRecorder(database, now),
       recordReport: reportRecorder(database, now),
@@ -236,14 +322,41 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
               },
             }),
           }),
+      pairing: {
+        anchor: anchor.certificate,
+        now,
+        requests: pairingRequests(database),
+      },
       version: Package.version,
     });
-    const server = Bun.serve({ fetch: app.fetch, hostname, port });
+    // The listener in place; a renewal of the serving certificate replaces it on the same port.
+    let server: Bun.Server<ConnectionData> | undefined;
+    const listening = await serveFreshCertificate({
+      issue: () =>
+        issueServingCertificate({ anchor, names, run: openssl, workFolder: dirname(databasePath) }),
+      listen: (tls, replaced) => {
+        const opened = Bun.serve<ConnectionData>({
+          fetch: (request, listener) =>
+            app.fetch(request, {
+              upgrade: (raw: Request, data: ConnectionData) => listener.upgrade(raw, { data }),
+            }),
+          hostname,
+          port: replaced ?? port,
+          tls,
+          websocket: links.websocket,
+        });
+        server = opened;
+        return { port: opened.port ?? 0, stop: async () => opened.stop(true) };
+      },
+      warn: (message) => {
+        void out.warn(message);
+      },
+    });
     updates.start();
     try {
       const fleet = checkout === undefined ? '' : `, Fleet configuration ${checkout}`;
       await out.info(
-        `Listening on ${server.hostname}:${server.port}, database ${databasePath}${fleet}.`,
+        `Listening on ${server?.hostname ?? hostname}:${listening.port} over TLS as ${names.join(', ')}, database ${databasePath}${fleet}.`,
       );
       await untilAborted(signal);
     } finally {
@@ -251,10 +364,11 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // bound gets its answer. The applies and the finisher's work in flight still write to the
       // database; each `stop` waits for its own only so long. A short wait lets the last answers
       // finish sending before every connection left is closed.
-      const graceful = server.stop(false);
+      const graceful = server?.stop(false);
       await Promise.all([requests.stop(), finisher?.stop(), updates.stop()]);
       await Promise.race([graceful, Bun.sleep(50)]);
-      await server.stop(true);
+      await listening.stop();
+      connections.closeAll(now());
     }
   } finally {
     database.close();

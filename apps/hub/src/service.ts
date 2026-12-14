@@ -18,6 +18,7 @@ const serviceOutput = '.local/state/handspike-hub/hub.log';
 /** The variables the unit passes to `serve`, each only when the installing host sets it. */
 const passedVariables = [
   'HANDSPIKE_HUB_LISTEN',
+  'HANDSPIKE_HUB_NAMES',
   'HANDSPIKE_HUB_DATABASE',
   'HANDSPIKE_HUB_FLEET',
   'XDG_STATE_HOME',

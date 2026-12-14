@@ -9,11 +9,21 @@ import {
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { inventorySequenceHeader, publicationSchema } from '@handspike/api/inventory.js';
 import {
+  noPairingRequestCode,
+  pairingRequestSchema,
+  pairingRequestsFullCode,
+} from '@handspike/api/pairing.js';
+import type { PairingAnchorAnswer } from '@handspike/api/pairing.js';
+import {
   apiPrefix,
   applyPath,
+  connectionPath,
   healthPath,
   hubRunRoute,
   inventoryPath,
+  pairingAnchorPath,
+  pairingRequestRoute,
+  pairingRequestsPath,
   planPath,
   reportPath,
   statePath,
@@ -27,12 +37,14 @@ import type { HubStatus } from '@handspike/api/status.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
 import { maxInventoryBytes } from '@handspike/engine/inventory/schema.js';
+import type { ConnectionData } from '@handspike/service/hub-connections.js';
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
 import type { HubCaller } from '../database/credentials.js';
 import type { RecordInventory } from '../database/inventory.js';
+import type { PairingRequests } from '../database/pairing-requests.js';
 import type { RecordReport } from '../database/reports.js';
 import type { FleetAnswer } from '../fleet-answer.js';
 import type { RequestHandlers } from '../requests/requests.js';
@@ -72,11 +84,31 @@ export type HubAppSettings = {
    * of them, and answers each path 404.
    */
   readonly requests?: RequestHandlers;
+  /**
+   * The pairing exchange (ADR-0053): the certificate of the Hub's trust anchor, as PEM, the pairing
+   * requests the Hub holds, and the Hub's clock. Absent, the Hub serves none of its paths.
+   */
+  readonly pairing?: {
+    readonly anchor: string;
+    readonly requests: Pick<PairingRequests, 'post' | 'read'>;
+    readonly now: () => string;
+  };
 };
 
-type HubEnvironment = { Variables: CredentialVariables<HubCaller> };
+/**
+ * What the listener passes the application with each request: how to upgrade it to the Agent
+ * connection with `data`, answering whether it did. Without it the Hub opens no Agent connection.
+ */
+export type HubBindings = {
+  readonly upgrade?: (request: Request, data: ConnectionData) => boolean;
+};
+
+type HubEnvironment = { Bindings: HubBindings; Variables: CredentialVariables<HubCaller> };
 
 const notFound = (context: Context) => context.json({ code: 'not_found' } as const, 404);
+
+/** The most bytes the Hub reads of a pairing request, which holds three hashes and a Node identity. */
+const maxPairingRequestBytes = 4096;
 
 // A route served to one kind of caller only: to the other kind it does not exist.
 const only =
@@ -93,10 +125,20 @@ const limited = (maxSize: number) =>
 
 /**
  * The Hub's HTTP application. Health answers first, outside both checks, since a supervisor and an
- * operator with curl send no `Handspike-Version` header and no credential. Every other path under
- * the API prefix sits behind the version check of ADR-0040 and then the credential check of
- * ADR-0042, so a refused version is answered 426 before the credential is looked at, and a refused
- * credential 401 before any route. The status call answers the Hub's version and the caller.
+ * operator with curl send no `Handspike-Version` header and no credential. The three pairing paths
+ * of ADR-0053 sit behind the version check of ADR-0040 and outside the credential check, since an
+ * Agent that asks to be paired presents no credential. Every other path under the API prefix sits
+ * behind the version check and then the credential check of ADR-0053, so a refused version is
+ * answered 426 before the credential is looked at, and a refused credential 401 before any route.
+ * The status call answers the Hub's version and the caller.
+ *
+ * A pairing request is read whole up to a few KiB, refused 413 past it, and a body the Hub cannot
+ * take is answered 400 `malformed`. A post past either limit on pending pairing requests is
+ * answered 429, and a read of a signature the Hub does not hold 404. No answer says whether the
+ * Hub knows a Node identity.
+ *
+ * The Agent connection's path upgrades an Agent's request only, with the Node and the hash of the
+ * credential it presented, so the connection's credential can be checked again.
  *
  * The CLI's requests, plan, apply, the run read, and state, are served to a CLI caller only, and
  * to an Agent caller they do not exist; each acts on the caller's own Node.
@@ -114,6 +156,7 @@ export function hubApp({
   fleetAnswerFor,
   reportRecorded,
   requests,
+  pairing,
   version,
 }: HubAppSettings): Hono<HubEnvironment> {
   const app = new Hono<HubEnvironment>();
@@ -125,7 +168,35 @@ export function hubApp({
       : context.json({ cause, program: 'hub', status: 'unavailable', version } as const, 503);
   });
 
-  app.use(`${apiPrefix}/*`, versionCheck(hubPolicy(version)), credentialCheck(authenticate));
+  const versions = versionCheck(hubPolicy(version));
+  if (pairing !== undefined) {
+    app.get(pairingAnchorPath, versions, (context) =>
+      context.json({ anchor: pairing.anchor } satisfies PairingAnchorAnswer),
+    );
+    app.post(pairingRequestsPath, versions, limited(maxPairingRequestBytes), async (context) => {
+      const read = readBody(
+        await context.req.text(),
+        pairingRequestSchema,
+        'The pairing request',
+        'the Hub',
+      );
+      if (read.kind === 'malformed') {
+        return context.json({ code: 'malformed', detail: read.detail } as const, 400);
+      }
+      const posted = pairing.requests.post(read.value, pairing.now());
+      return posted.kind === 'full'
+        ? context.json({ code: pairingRequestsFullCode }, 429)
+        : context.json(posted.answer);
+    });
+    app.get(pairingRequestRoute, versions, (context) => {
+      const answer = pairing.requests.read(context.req.param('signature'), pairing.now());
+      return answer === undefined
+        ? context.json({ code: noPairingRequestCode }, 404)
+        : context.json(answer);
+    });
+  }
+
+  app.use(`${apiPrefix}/*`, versions, credentialCheck(authenticate));
   app.get(statusPath, (context) => {
     const { kind, node } = context.get('caller');
     return context.json({ caller: { kind, node }, program: 'hub', version } satisfies HubStatus);
@@ -195,6 +266,18 @@ export function hubApp({
       }, 0);
     }
     return context.json({ ...answer, ...fromFleet }, reportAnswerStatuses.recorded);
+  });
+  app.get(connectionPath, only('agent'), (context) => {
+    const token = bearerToken(context.req.header(authorizationHeaderName));
+    const upgrade = context.env?.upgrade;
+    if (token === undefined || upgrade === undefined) {
+      return notFound(context);
+    }
+    const data = { credentialHash: credentialHash(token), node: context.get('caller').node };
+    // Bun sends the upgrade's own answer once it succeeds, and ignores this one.
+    return upgrade(context.req.raw, data)
+      ? new Response(null)
+      : context.json({ code: 'not_websocket' } as const, 400);
   });
   app.all(`${apiPrefix}/*`, notFound);
 
