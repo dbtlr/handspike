@@ -930,3 +930,23 @@ test('the socket refuses a command of another version, saying to restart the Hub
   expect(body.code).toBe('version_unsupported');
   expect(body.remedy).toContain('restart');
 });
+
+test('serve does the work of node apply, node update, and node inventory --refresh handed to it on its socket', async () => {
+  const database = join(home, 'hub.db');
+  await startServe(database);
+  const command = async (...argv: string[]) => {
+    const mock = mockProcess({ argv: [...argv, '--database', database], env: {} });
+    return { code: await hub.run({ process: mock }), stderr: mock.stderr.text };
+  };
+  // Started without --fleet, the serving Hub makes no plan.
+  const applied = await command('node', 'apply', 'node-a', '--yes');
+  expect(applied.code).toBe(78);
+  expect(applied.stderr).toContain('--fleet');
+  // node-a is not paired: the update runner starts no step, and the refresh asks no Agent.
+  const updated = await command('node', 'update', 'node-a');
+  expect(updated.code).toBe(75);
+  expect(updated.stderr).toContain('node-a is not paired');
+  const refreshed = await command('node', 'inventory', 'node-a', '--refresh');
+  expect(refreshed.code).toBe(69);
+  expect(refreshed.stderr).toContain('Pair node-a before requesting an inventory.');
+});
