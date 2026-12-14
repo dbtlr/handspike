@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
@@ -17,13 +17,21 @@ import { versionHeader } from '@handspike/api/version.js';
 // The Hub's own modules are imported here alone: this test proves the Agent and the Hub fit
 // together, so it serves a real Hub (AGENTS.md). Nothing the Agent runs imports them.
 import { hub } from '@handspike/hub/src/application.js';
+import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { hubCredentials } from '@handspike/hub/src/database/hub-credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
+import { reportRecorder } from '@handspike/hub/src/database/reports.js';
+import { hubApp } from '@handspike/hub/src/http/app.js';
+import { statusOfAgent } from '@handspike/hub/src/runs/agent-client.js';
+import { agentLinks } from '@handspike/hub/src/runs/links.js';
 import { storedTrustAnchor } from '@handspike/hub/src/store/trust-anchor.js';
 import {
   defaultCliCredentialPath,
   readCliCredentialFile,
 } from '@handspike/service/cli-credential.js';
+import { hubConnections } from '@handspike/service/hub-connections.js';
+import type { ConnectionData } from '@handspike/service/hub-connections.js';
+import { issueServingCertificate } from '@handspike/service/hub-identity.js';
 import { anchorSha256, verifiedHub } from '@handspike/service/verified-hub.js';
 import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
@@ -351,25 +359,81 @@ test('an Agent whose code an operator approves is paired: each side accepts the 
   expect(JSON.parse(finished.mock.stdout.text)).toMatchObject({ node: 'node-a', state: 'paired' });
   await expectAccepted(served.origin, pairedCredentials(side));
 
-  // The Agent takes the pairing at its next start, and then accepts the Hub's credential.
-  const serving = await startAgent(side);
-  const hubCredential = withDatabase((opened) => hubCredentials(opened).get(nodeA)) ?? '';
-  const status = await fetch(`http://127.0.0.1:${serving.port}${statusPath}`, {
-    headers: {
-      Authorization: authorizationHeader(hubCredential),
-      [versionHeader]: `hub/${Package.version}`,
-    },
-  });
-  expect(status.status).toBe(200);
-  expect(await status.json()).toMatchObject({ node: 'node-a', program: 'agent' });
-  const stranger = await fetch(`http://127.0.0.1:${serving.port}${statusPath}`, {
-    headers: {
-      Authorization: authorizationHeader(newCredential('hub')),
-      [versionHeader]: `hub/${Package.version}`,
-    },
-  });
-  expect(stranger.status).toBe(401);
+  // The Agent takes the pairing at its next start, and then accepts the Hub's credential: the
+  // Hub's status call over the Agent connection answers. The serving Hub makes that call only for
+  // its own work, so the test stops it and makes the call over the Hub's connections on its port.
+  await startAgent(side);
+  await served.stop();
+  const connections = await hubConnectionsOn(served.port);
+  try {
+    await expect.poll(() => connections.links.openForCalls(nodeA), { timeout: 20_000 }).toBe(true);
+    expect(await statusOfAgent({ calls: connections.links, node: nodeA })).toMatchObject({
+      node: 'node-a',
+      program: 'agent',
+      version: Package.version,
+    });
+  } finally {
+    await connections.stop();
+  }
+  // A Hub presenting another Hub credential is refused at its hello, and gets no answer.
+  const stranger = await hubConnectionsOn(served.port, newCredential('hub'));
+  try {
+    await expect.poll(() => stranger.links.refusedHello(nodeA), { timeout: 20_000 }).toBe(true);
+    expect(await statusOfAgent({ calls: stranger.links, node: nodeA })).toBeUndefined();
+  } finally {
+    await stranger.stop();
+  }
 });
+
+// The time as the Hub records it.
+const now = (): string => new Date().toISOString();
+
+/**
+ * Serves the Hub's Agent connections on `port`, over the Hub's own database and trust anchor, as
+ * `serve` builds them, so the test can make the calls the serving Hub makes. Each connection
+ * presents the Node's Hub credential in its hello, or `hubCredential` when given.
+ */
+async function hubConnectionsOn(port: number, hubCredential?: string) {
+  const opened = openDatabase(database);
+  const anchor = storedTrustAnchor(opened);
+  if (anchor === undefined) {
+    opened.close();
+    throw new Error('The Hub holds no trust anchor.');
+  }
+  const certificate = await issueServingCertificate({
+    anchor,
+    names: ['127.0.0.1'],
+    run: runOpenssl,
+    workFolder: mkdtempSync(join(scratch, 'certificate-')),
+  });
+  const links =
+    hubCredential === undefined
+      ? agentLinks({ database: opened, now, version: Package.version })
+      : hubConnections({ hubCredential: () => hubCredential, version: Package.version });
+  const app = hubApp({
+    authenticate: authenticateWith(nodeCredentials(opened)),
+    readiness: () => undefined,
+    recordReport: reportRecorder(opened, now),
+    version: Package.version,
+  });
+  const server = Bun.serve<ConnectionData>({
+    fetch: (request, listener) =>
+      app.fetch(request, {
+        upgrade: (raw: Request, data: ConnectionData) => listener.upgrade(raw, { data }),
+      }),
+    hostname: '127.0.0.1',
+    port,
+    tls: { cert: certificate.cert, key: certificate.key },
+    websocket: links.websocket,
+  });
+  return {
+    links,
+    stop: async () => {
+      await server.stop(true);
+      opened.close();
+    },
+  };
+}
 
 test('a wrong code approves nothing and leaves the pairing request pending', async () => {
   const served = await startHub();
