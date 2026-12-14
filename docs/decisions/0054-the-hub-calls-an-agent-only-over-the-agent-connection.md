@@ -2,7 +2,7 @@
 type: adr
 title: "ADR-0054 - The Hub calls an Agent only over the Agent connection"
 description: "Every call the Hub makes to an Agent travels as a frame on the connection that Agent opened, after the Hub presents its credential there. The Agent downloads the binaries an update call names. An Agent at any version may connect to be updated. The Agent's listener serves only health, on the loopback address, and a Hub command hands its work to the serving Hub over a local socket."
-status: proposed
+status: accepted
 created: 2026-12-14
 modified: 2026-12-14
 ---
@@ -134,7 +134,7 @@ One Hub serves a database. `serve` takes a lock in the `serve` folder before it 
 
 ### What this record replaces in earlier records
 
-The accepted records keep their text. Each names this record in its changelog, and these statements of theirs no longer hold once this record is accepted:
+The accepted records keep their text. Each names this record in its changelog, and these statements of theirs no longer hold:
 
 - **ADR-0041.**
   - The update call is no longer `POST /api/v1/update` with a `multipart/form-data` body, and no longer carries a binary. The parts of its body, their limits, and the refusals that name a part no longer arise.
@@ -174,3 +174,7 @@ The proposed records this one touches, ADR-0001, 0010, 0033, 0040, 0044, 0049 an
 - A run call of several megabytes can sit in the runtime's queue behind a slow link, and counts as sent. The Hub's wait, and the withdrawal after it, settle it.
 - A Node that goes offline while step 1 is under way is offline, not held, and is brought to the Hub's version when it returns.
 - An Agent built before this record has no call the Hub can reach it with. It is installed again.
+
+## Changelog
+
+- 2026-12-14: The code landed with this record, so it is accepted. The frames are in `packages/api/src/connection.ts` and the two ends of the Agent connection in `packages/service/src/hub-connections.ts` and `agent-connection.ts`. The Hub's calls are in `apps/hub/src/runs/agent-client.ts` and `apps/hub/src/update/client.ts`, its build download in `apps/hub/src/http/app.ts`, and its local socket in `apps/hub/src/local/`. The Agent serves the calls in `apps/agent/src/connection/calls.ts`, and downloads an update's binaries in `apps/agent/src/update/download.ts`.

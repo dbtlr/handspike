@@ -74,7 +74,7 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0051](0051-the-agent-opens-an-encrypted-connection.md) | The Agent opens an encrypted connection to the Hub | accepted |
 | [0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md) | The Hub's store encrypts its entries under a key file, and a restored database is held | accepted |
 | [0053](0053-an-operator-approves-an-agents-pairing-request.md) | An operator pairs an Agent by approving its pairing request, and each program presents a bearer credential | accepted |
-| [0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md) | The Hub calls an Agent only over the Agent connection | proposed |
+| [0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md) | The Hub calls an Agent only over the Agent connection | accepted |
 
 ## Founding and restated records
 
