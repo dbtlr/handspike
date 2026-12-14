@@ -157,16 +157,10 @@ export type NodePart = {
 
 /**
  * Pairs `node` on the Hub's `database` at `at` directly, as an approval of its pairing request
- * would (ADR-0053), with the Agent's listener at `agentOrigin` when given, which only the update
- * call still uses, and gives the Node's part.
+ * would (ADR-0053), and gives the Node's part. The Hub reaches the Agent only over its connection.
  */
-export function pairOnHub(
-  database: Database,
-  pairedNode: NodeIdentity,
-  at: string,
-  agentOrigin?: string,
-): NodePart {
-  const set = pairForTest(database, pairedNode, at, agentOrigin);
+export function pairOnHub(database: Database, pairedNode: NodeIdentity, at: string): NodePart {
+  const set = pairForTest(database, pairedNode, at);
   return {
     agentCredential: set.agentCredential,
     cliCredential: set.cliCredential,
