@@ -8,12 +8,15 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
+import { hubStore } from '../store/store.js';
 import { hubCredentials } from './hub-credentials.js';
 
 // The Hub's record of the Nodes it has paired and their credentials (ADR-0042). Pairing makes a
 // Node's three credentials in one transaction; revoking ends them; and a presented Agent or CLI
 // credential is found by its hash. The Hub keeps the hashes of the Agent and CLI credentials, never
-// the credentials, and its own credential for each Agent through `./hub-credentials.ts`.
+// the credentials, and its own credential for each Agent through `./hub-credentials.ts`. Each
+// pairing and each revocation raises the trust count in its own transaction (ADR-0052), so a
+// database restored from before one is found out.
 
 /** Who presented an accepted credential: the Node it belongs to, and its kind. */
 export type HubCaller = {
@@ -136,6 +139,7 @@ type NodeRow = {
 
 export function nodeCredentials(database: Database): NodeCredentials {
   const hub = hubCredentials(database);
+  const store = hubStore(database);
   const findNode = database.query<NodeRow, [string]>('SELECT * FROM node WHERE identity = ?');
   const recordNode = database.query(
     `INSERT INTO node (identity, paired_at, revoked_at, agent_origin) VALUES (?, ?, NULL, ?)
@@ -193,7 +197,8 @@ export function nodeCredentials(database: Database): NodeCredentials {
       deleteHashes.run(node);
       insertHash.run(credentialHash(set.agentCredential), node, 'agent', now);
       insertHash.run(credentialHash(set.cliCredential), node, 'cli', now);
-      hub.put(node, set.hubCredential, now);
+      hub.put(node, set.hubCredential);
+      store.raiseTrustCount();
     },
   );
 
@@ -208,6 +213,7 @@ export function nodeCredentials(database: Database): NodeCredentials {
     deleteHashes.run(node);
     hub.remove(node);
     markRevoked.run(now, node);
+    store.raiseTrustCount();
     return 'revoked';
   });
 

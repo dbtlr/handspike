@@ -3,6 +3,7 @@ import type { ActionHandler } from '@loomcli/core';
 
 import type { nodeListCommand } from '../commands/node-list.js';
 import { pairingSummaries } from '../database/node-list.js';
+import type { HeldPairing } from '../database/node-list.js';
 import { openExistingDatabase } from '../database/open.js';
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 
@@ -10,15 +11,22 @@ import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 export type ListedNode = {
   readonly node: string;
   readonly declared: boolean;
-  readonly pairing: 'paired' | 'unpaired' | 'revoked';
+  readonly pairing: HeldPairing | 'unpaired';
   readonly lastReportAt: string | null;
   readonly behind: boolean;
+};
+
+const pairingWords: Readonly<Record<ListedNode['pairing'], string>> = {
+  'pair-again': 'paired with no Hub credential and must be paired again',
+  paired: 'paired',
+  revoked: 'revoked',
+  unpaired: 'unpaired',
 };
 
 function describeNode(row: ListedNode): string {
   const declaration = row.declared ? 'declared' : 'not declared';
   const report = row.lastReportAt === null ? 'no report' : `last report at ${row.lastReportAt}`;
-  return `${row.node}: ${declaration}, ${row.pairing}; ${report}; ${row.behind ? 'behind' : 'not behind'}.`;
+  return `${row.node}: ${declaration}, ${pairingWords[row.pairing]}; ${report}; ${row.behind ? 'behind' : 'not behind'}.`;
 }
 
 export const listNodes: ActionHandler<typeof nodeListCommand> = async ({ host, options, out }) => {

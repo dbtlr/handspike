@@ -606,6 +606,43 @@ export const migrations: readonly Migration[] = [
         CHECK (needs_sudo IN (0, 1));
     `,
   },
+  {
+    name: 'The encrypted store',
+    number: 15,
+    // The Hub's store (ADR-0052). `store_entry` holds each entry's value only as ciphertext, with
+    // the nonce it was sealed with and the identity of the key that sealed it. `store_state` is one
+    // row, absent until the Hub makes or adopts a store key: the identity of the key the entries
+    // use, and the trust count in its lineage, which the trust file beside the database also holds.
+    //
+    // The table of plain Hub credentials goes, and none of them moves into the store: a Node
+    // paired before this migration is paired again.
+    //
+    // Dropping the table does not clear the pages it freed while it shrank, which still hold
+    // credentials, and the log still holds the pages this migration replaces. So the migration
+    // leaves a row in `owed_rebuild` when the Hub ever paired a Node, and `open.ts` rebuilds the
+    // file and empties the log before any command works on the database, and deletes the row only
+    // once both are done. A database that never paired a Node has nothing to remove.
+    sql: `
+      CREATE TABLE store_entry (
+        name TEXT PRIMARY KEY,
+        key_id TEXT NOT NULL,
+        nonce BLOB NOT NULL CHECK (length(nonce) = 12),
+        sealed BLOB NOT NULL CHECK (length(sealed) >= 16)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE store_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        key_id TEXT NOT NULL,
+        lineage TEXT NOT NULL,
+        trust_count INTEGER NOT NULL CHECK (trust_count >= 0)
+      ) STRICT;
+
+      DROP TABLE hub_credential;
+
+      CREATE TABLE owed_rebuild (id INTEGER PRIMARY KEY CHECK (id = 1)) STRICT;
+      INSERT INTO owed_rebuild (id) SELECT 1 WHERE EXISTS (SELECT 1 FROM node);
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

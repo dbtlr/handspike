@@ -4,12 +4,21 @@ import type { Socket } from 'node:net';
 import { join } from 'node:path';
 
 import { newCredential } from '@handspike/api/credential.js';
+import { openDatabase } from '@handspike/hub/src/database/open.js';
+import { hubTrustAnchor } from '@handspike/hub/src/store/trust-anchor.js';
+import {
+  issueServingCertificate,
+  renewalDays,
+  servingDays,
+} from '@handspike/service/hub-identity.js';
+import { serveFreshCertificate } from '@handspike/service/hub-listener.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { askpassEnv, sshArgs, status } from './index.js';
-import { disposableIdentity, proofNode, serveProof } from './proof-hub.js';
+import { proofIdentity, proofNode, serveProof } from './proof-hub.js';
 
 const sampleSchema = z.strictObject({
   cpuUs: z.number().nonnegative(),
@@ -92,12 +101,54 @@ for (const kind of ['linux', 'macos'] as const) {
         agent: newCredential('agent'),
         cli: newCredential('cli'),
         hostname: '127.0.0.1',
-        tls: disposableIdentity(address),
         version: '0.0.0',
       };
-      let hub = serveProof(settings);
-      onTestFinished(() => hub.stop());
-      const wire = await meter(address, hub.port);
+      // The Hub's identity as a Hub keeps it: the trust anchor in the encrypted store of a real
+      // Hub database, read again at every start, and a serving certificate issued from it.
+      const clock = { now: new Date() };
+      const certificates: string[] = [];
+      let hub: ReturnType<typeof serveProof> | undefined;
+      const theHub = () => {
+        if (hub === undefined) {
+          throw new Error('The proof Hub is not serving.');
+        }
+        return hub;
+      };
+      async function startHub(port?: number) {
+        const database = openDatabase(join(folder, 'hub.db'));
+        let anchor;
+        try {
+          anchor = await hubTrustAnchor(database, runOpenssl);
+        } finally {
+          database.close();
+        }
+        const kept = await serveFreshCertificate({
+          issue: async () => {
+            const serving = await issueServingCertificate({
+              anchor,
+              names: [address],
+              run: runOpenssl,
+              workFolder: folder,
+            });
+            certificates.push(serving.cert);
+            return serving;
+          },
+          listen: (tls, replaced) => {
+            const listening = serveProof({ ...settings, port: replaced ?? port ?? 0, tls });
+            hub = listening;
+            return { port: listening.port, stop: listening.stop };
+          },
+          now: () => clock.now,
+          warn: (message) => {
+            throw new Error(message);
+          },
+        });
+        return { anchor, kept };
+      }
+      let serving = await startHub();
+      onTestFinished(() => serving.kept.stop());
+      const { anchor } = serving;
+      const wire = await meter(address, theHub().port);
       const guest = Bun.spawn([...ssh, 'exec ./connection-proof'], {
         env,
         stderr: 'pipe',
@@ -110,14 +161,14 @@ for (const kind of ['linux', 'macos'] as const) {
           guest.kill();
         }
       });
-      const { agent, cli, tls, version } = settings;
+      const { agent, cli, version } = settings;
       await guest.stdin.write(
         `${JSON.stringify({
           agent,
-          cert: tls.cert,
+          anchor: anchor.certificate,
           cli,
           origin: wire.origin,
-          other: disposableIdentity(address).cert,
+          other: (await proofIdentity(address, folder)).anchor.certificate,
           version,
         })}\n`,
       );
@@ -125,24 +176,36 @@ for (const kind of ['linux', 'macos'] as const) {
 
       async function recover(start: number) {
         await expect
-          .poll(() => hub.connected(proofNode), { interval: 10, timeout: 10000 })
+          .poll(() => theHub().connected(proofNode), { interval: 10, timeout: 10000 })
           .toBe(true);
-        await hub.probe(proofNode);
+        await theHub().probe(proofNode);
         return Math.round(performance.now() - start);
       }
-      await expect.poll(() => hub.connected(proofNode), { timeout: 12000 }).toBe(true);
+      await expect.poll(() => theHub().connected(proofNode), { timeout: 12000 }).toBe(true);
       const start = performance.now();
-      await hub.probe(proofNode);
+      await theHub().probe(proofNode);
       const firstMs = Number((performance.now() - start).toFixed(2));
       const loss = performance.now();
       wire.disconnect();
-      await expect.poll(() => hub.connected(proofNode)).toBe(false);
+      await expect.poll(() => theHub().connected(proofNode)).toBe(false);
       const reconnectMs = await recover(loss);
+
+      // A restarted Hub reads the anchor it kept in its store and issues a new serving
+      // certificate from it. The guest holds only the anchor, and reconnects with no new setup.
       const restart = performance.now();
-      const port = hub.port;
-      await hub.stop();
-      hub = serveProof({ ...settings, port });
+      const { port } = theHub();
+      await serving.kept.stop();
+      serving = await startHub(port);
+      expect(serving.anchor).toEqual(anchor);
       const restartMs = await recover(restart);
+
+      // With less than 30 days left on its certificate, the running Hub issues another and
+      // replaces its listener on the same port. The guest reconnects again.
+      const renewal = performance.now();
+      clock.now = new Date(Date.now() + (servingDays - renewalDays + 1) * 24 * 60 * 60 * 1000);
+      expect(await serving.kept.renewIfDue()).toBe(true);
+      const renewalMs = await recover(renewal);
+      expect(new Set(certificates).size).toBe(3);
       expect(wire.sockets.size).toBe(1);
       const [link] = wire.sockets;
       if (!link) {
@@ -162,7 +225,7 @@ for (const kind of ['linux', 'macos'] as const) {
       expect((await new Response(guest.stderr).text()).length).toBe(0);
       expect(output.includes(cli) || output.includes(agent)).toBe(false);
       const sample = sampleSchema.parse(JSON.parse(output));
-      console.log({ firstMs, idleBytes, kind, reconnectMs, restartMs, ...sample });
+      console.log({ firstMs, idleBytes, kind, reconnectMs, renewalMs, restartMs, ...sample });
     },
     120000,
   );

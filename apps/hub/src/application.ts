@@ -7,6 +7,7 @@ import { version } from '@loomcli/plugins/version';
 import Package from '../package.json' with { type: 'json' };
 import { nodeCommand } from './commands/node.js';
 import { serveCommand } from './commands/serve.js';
+import { storeCommand } from './commands/store.js';
 import { hubService } from './service.js';
 
 export const hub = new Application('handspike-hub', {
@@ -15,4 +16,5 @@ export const hub = new Application('handspike-hub', {
   version: Package.version,
 })
   .command(serveCommand)
-  .command(nodeCommand);
+  .command(nodeCommand)
+  .command(storeCommand);

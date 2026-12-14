@@ -1,0 +1,158 @@
+import { X509Certificate } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { runOpenssl } from '@handspike/testing/openssl.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { beforeEach, expect, test } from 'vite-plus/test';
+
+import {
+  issueServingCertificate,
+  makeTrustAnchor,
+  needsRenewal,
+  OpensslError,
+  servingDays,
+} from './hub-identity.js';
+import type { RunOpenssl } from './hub-identity.js';
+
+// The Hub's trust anchor and serving certificates, made by the real openssl on this machine.
+
+const openssl: RunOpenssl = runOpenssl;
+
+// An openssl that cannot start, and one that prints back what it was given.
+const absent: RunOpenssl = async () => ({ ok: false, stderr: '', stdout: '' });
+const echoing: RunOpenssl = async (_args, input) => ({ ok: false, stderr: input, stdout: input });
+
+const day = 24 * 60 * 60 * 1000;
+
+// The 20-byte key identifier that follows `label` in a certificate as openssl prints it.
+const identifier = (text: string, label: string): string | undefined =>
+  new RegExp(`${label}:\\s*(?:keyid:)?([0-9A-F:]{59})`, 'u').exec(text)?.[1];
+
+// A certificate as openssl prints it, for the extensions node:crypto does not expose.
+const describe = async (certificate: string): Promise<string> =>
+  (await runOpenssl(['x509', '-noout', '-text'], certificate)).stdout;
+let workFolder = '';
+
+beforeEach(() => {
+  workFolder = makeScratchDirectory('hub-identity');
+});
+
+test('a trust anchor is a certificate authority that signs nothing below a serving certificate', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const certificate = new X509Certificate(anchor.certificate);
+  expect(certificate.ca).toBe(true);
+  expect(certificate.subject).toBe('CN=handspike-hub-anchor');
+  expect(certificate.verify(certificate.publicKey)).toBe(true);
+  // The DER of basicConstraints with CA true and a path length of 0.
+  expect(certificate.raw.includes(Buffer.from('30060101ff020100', 'hex'))).toBe(true);
+  expect(anchor.key).toContain('PRIVATE KEY');
+  expect(Date.parse(certificate.validTo) - Date.now()).toBeGreaterThan(19 * 365 * day);
+});
+
+test('a serving certificate is signed by the anchor for the names it is given', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const serving = await issueServingCertificate({
+    anchor,
+    names: ['127.0.0.1', '::1', 'hub.example.com'],
+    run: openssl,
+    workFolder,
+  });
+  const certificate = new X509Certificate(serving.cert);
+  expect(certificate.verify(new X509Certificate(anchor.certificate).publicKey)).toBe(true);
+  expect(certificate.ca).toBe(false);
+  expect(certificate.subjectAltName).toBe(
+    'IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1, DNS:hub.example.com',
+  );
+  expect(certificate.keyUsage).toEqual(['1.3.6.1.5.5.7.3.1']);
+  // The certificate names its anchor by the anchor's key identifier, under every openssl build.
+  const anchorText = await describe(anchor.certificate);
+  const servingText = await describe(serving.cert);
+  expect(identifier(anchorText, 'Subject Key Identifier')).toBeDefined();
+  expect(identifier(servingText, 'Authority Key Identifier')).toBe(
+    identifier(anchorText, 'Subject Key Identifier'),
+  );
+  expect(serving.key).toContain('PRIVATE KEY');
+  expect(serving.key).not.toBe(anchor.key);
+  const life = serving.expiresAt.getTime() - Date.now();
+  expect(life).toBeGreaterThan((servingDays - 1) * day);
+  expect(life).toBeLessThanOrEqual(servingDays * day);
+});
+
+test('each serving certificate has its own key and serial number', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const issue = () =>
+    issueServingCertificate({ anchor, names: ['127.0.0.1'], run: openssl, workFolder });
+  const [first, second] = [await issue(), await issue()];
+  expect(first.key).not.toBe(second.key);
+  expect(new X509Certificate(first.cert).serialNumber).not.toBe(
+    new X509Certificate(second.cert).serialNumber,
+  );
+});
+
+test('the anchor key reaches openssl on standard input, never in an argument or a file', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const seen: string[] = [];
+  const filesWhileRunning = new Set<string>();
+  const watching: RunOpenssl = async (args, input) => {
+    seen.push(...args);
+    for (const name of readdirSync(workFolder)) {
+      filesWhileRunning.add(name.replace(/^[0-9a-f]+\./u, ''));
+      expect(readFileSync(join(workFolder, name), 'utf8')).not.toContain('PRIVATE KEY');
+    }
+    return openssl(args, input);
+  };
+  await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: watching, workFolder });
+  expect(seen.join('\n')).not.toContain('PRIVATE KEY');
+  expect(seen.filter((arg) => arg === '/dev/stdin')).toHaveLength(2);
+  expect([...filesWhileRunning].toSorted()).toEqual(['anchor.pem', 'csr', 'ext']);
+});
+
+test('issuing leaves the work folder empty, also when openssl fails', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: openssl, workFolder });
+  expect(readdirSync(workFolder)).toEqual([]);
+  const failing: RunOpenssl = async (args, input) =>
+    args[0] === 'x509' ? { ok: false, stderr: 'no', stdout: '' } : openssl(args, input);
+  await expect(
+    issueServingCertificate({ anchor, names: ['127.0.0.1'], run: failing, workFolder }),
+  ).rejects.toThrow(OpensslError);
+  expect(readdirSync(workFolder)).toEqual([]);
+});
+
+test.each([
+  ['an empty list', []],
+  ['a name with a comma', ['hub.example.com,DNS:other.example.com']],
+  ['a name with a line break', ['hub.example.com\nbasicConstraints=CA:TRUE']],
+  ['a name with a scheme', ['https://hub.example.com']],
+  ['a name in upper case', ['Hub.Example.Com']],
+])('issuing for %s is refused before openssl runs', async (_, names) => {
+  const anchor = await makeTrustAnchor(openssl);
+  let ran = false;
+  const never: RunOpenssl = async () => {
+    ran = true;
+    return { ok: false, stderr: '', stdout: '' };
+  };
+  await expect(issueServingCertificate({ anchor, names, run: never, workFolder })).rejects.toThrow(
+    TypeError,
+  );
+  expect(ran).toBe(false);
+});
+
+test('an openssl that cannot start or fails is named, and the error holds no key', async () => {
+  const error = await makeTrustAnchor(absent).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(OpensslError);
+  expect(String(error)).toContain('openssl');
+  const leaked = await makeTrustAnchor(echoing).catch((caught: unknown) => caught);
+  expect(String(leaked)).not.toContain('PRIVATE KEY');
+  expect(String(leaked)).not.toMatch(/[A-Za-z0-9+/]{40}/u);
+});
+
+test('a serving certificate needs renewal once less than 30 days are left', () => {
+  const expiresAt = new Date('2027-03-31T00:00:00.000Z');
+  const serving = { cert: '', expiresAt, key: '' };
+  expect(needsRenewal(serving, new Date('2027-02-28T23:59:59.000Z'))).toBe(false);
+  expect(needsRenewal(serving, new Date('2027-03-01T00:00:00.000Z'))).toBe(false);
+  expect(needsRenewal(serving, new Date('2027-03-01T00:00:00.001Z'))).toBe(true);
+  expect(needsRenewal(serving, new Date('2027-04-01T00:00:00.000Z'))).toBe(true);
+});

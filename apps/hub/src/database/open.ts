@@ -3,12 +3,14 @@ import { chmodSync, closeSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { migrate, userVersion } from '@handspike/service/migrations.js';
-import { EX_NOINPUT, FatalError, escapeControlCharacters } from '@loomcli/core';
+import { EX_NOINPUT, EX_TEMPFAIL, FatalError, escapeControlCharacters } from '@loomcli/core';
 
+import { checkStore } from '../store/state.js';
+import { holdKey } from '../store/store.js';
 import { latestMigration, migrations } from './migrations.js';
 
-// Opening the Hub's database: the folder, the connection's settings, the backup, and the
-// migrations, in that order.
+// Opening the Hub's database: the folder, the connection's settings, the backup, the
+// migrations, the rebuild a migration left owed, and the check of the store's files, in that order.
 
 /** How long, in milliseconds, a statement waits for another connection's lock. */
 const busyTimeout = 5000;
@@ -52,10 +54,20 @@ function isGone(path: string): boolean {
  * missing file throws `NoHubDatabaseError` and nothing is made, even when the file goes between a
  * check and the open. Throws `DatabaseNewerError` when a later Hub has
  * migrated it past what this one knows.
+ *
+ * It then rebuilds the file when a migration left that owed, and throws
+ * `PlainCredentialsRemainError` when another process stops it. Last, it checks the store's files
+ * against the database (ADR-0052), making them for a database
+ * that has none, and throws `StoreKeyMissingError`, `StoreKeyMismatchError`, or `RestoreHoldError`
+ * when they disagree, so no command works on a database that may have been restored. Only the
+ * `store` commands, which repair those files, pass `store: 'unchecked'`.
  */
 export function openDatabase(
   path: string,
-  { create = true }: { readonly create?: boolean } = {},
+  {
+    create = true,
+    store = 'checked',
+  }: { readonly create?: boolean; readonly store?: 'checked' | 'unchecked' } = {},
 ): Database {
   // The database holds what every Node reported, so only the Hub's own account may read it.
   // SQLite gives the log files it creates the database file's mode, but reuses ones a crash left
@@ -104,13 +116,65 @@ export function openDatabase(
     database.run(`PRAGMA busy_timeout = ${busyTimeout}`);
     // SQLite checks a `REFERENCES` clause only on a connection that turns the check on.
     database.run('PRAGMA foreign_keys = ON');
+    // A deleted row or a dropped table is overwritten with zeros, not left in a freed page, so
+    // what the Hub deletes is gone from the file. Some builds of SQLite leave this off.
+    database.run('PRAGMA secure_delete = ON');
     useWriteAheadLog(database);
     migrate(database, migrations);
+    rebuildWhenOwed(database);
+    if (store === 'checked') {
+      holdKey(database, checkStore(database));
+    }
     return database;
   } catch (error) {
     database.close();
     throw error;
   }
+}
+
+/**
+ * The database still holds, in a freed page or in its log, Hub credentials that an earlier version
+ * kept in plain form, and the Hub could not remove them because another process has the database
+ * open. Nothing works on the database until a later open has removed them.
+ */
+export class PlainCredentialsRemainError extends FatalError {
+  static override readonly code = 'plain-credentials-remain';
+  static override readonly exitCode = EX_TEMPFAIL;
+
+  constructor(path: string) {
+    super(
+      `The Hub could not finish removing the plain Hub credentials an earlier version kept in ${escapeControlCharacters(path)}, because another process has the database open. Stop every other program that reads it, then run the command again.`,
+    );
+    this.name = 'PlainCredentialsRemainError';
+  }
+}
+
+// Rebuilds the database file and empties its log when a migration left that owed (ADR-0052). A
+// table that shrank before it was dropped left its old rows in pages the database had already
+// freed, which no later delete overwrites, and the log holds the pages the migration replaced.
+// `VACUUM` writes the file anew without the freed pages, and the checkpoint copies that into the
+// file and truncates the log. A reader in another process can stop the checkpoint, which reports
+// it and does not throw. The row that says the rebuild is owed is deleted only once both are
+// done, so an open that could not finish is finished by the next.
+function rebuildWhenOwed(database: Database): void {
+  if (database.query('SELECT 1 FROM owed_rebuild').get() === null) {
+    return;
+  }
+  try {
+    database.run('VACUUM');
+    const checkpoint = database
+      .query<{ busy: number }, []>('PRAGMA wal_checkpoint(TRUNCATE)')
+      .get();
+    if (checkpoint?.busy !== 0) {
+      throw new PlainCredentialsRemainError(database.filename);
+    }
+  } catch (error) {
+    if (error instanceof SQLiteError && error.code?.startsWith('SQLITE_BUSY') === true) {
+      throw new PlainCredentialsRemainError(database.filename);
+    }
+    throw error;
+  }
+  database.run('DELETE FROM owed_rebuild');
 }
 
 /**

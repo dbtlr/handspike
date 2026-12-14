@@ -1,12 +1,12 @@
 import { readPairingBundle } from '@handspike/api/pairing.js';
 import { defaultCliCredentialPath } from '@handspike/service/cli-credential.js';
+import { removeFileDurably } from '@handspike/service/durable.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
 import type { pairCommand } from '../commands/pair.js';
 import { writeCliCredentialFile } from '../state/cli-credential.js';
 import { readCredentials, withPairing, writeCredentials } from '../state/credentials.js';
-import { removeFileDurably } from '../state/durable.js';
 import { stateFolderFrom } from '../state/folder.js';
 import { runningAccount, statePlatform, takeStateFolder } from './serve.js';
 

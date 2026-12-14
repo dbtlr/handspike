@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0051 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0052 extend the design and bind the same way as 0001 to 0016.
 
 [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the other records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction rules [ADR-0048](0048-whole-file-capture-keeps-hashes-and-metadata.md) carries forward for other records. Where code was built for a superseded record, it behaves as the record says until it is removed.
 
@@ -72,13 +72,14 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0049](0049-machine-inspection-and-node-inventory.md) | Inspect before adoption and refresh inventory after pairing | proposed |
 | [0050](0050-authorize-sudo-for-one-apply-run.md) | An operator authorizes sudo for one apply run | proposed |
 | [0051](0051-the-agent-opens-an-encrypted-connection.md) | The Agent opens an encrypted connection to the Hub | proposed |
+| [0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md) | The Hub's store encrypts its entries under a key file, and a restored database is held | accepted |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0051) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0052) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 
@@ -126,7 +127,7 @@ The copied code still behaves as `hq` did in these places. Each record below is 
 | [0003](0003-observed-state-and-history-live-in-the-hubs-database.md) | The Agent's reports fill the Hub's database ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)), and the Hub plans a Node's changes from that state, from a plan an operator asks for or at a report from a Node that is behind. It makes no plan from a state that lacks a capture source's result, cannot be read, or holds a failed capture. No Hub request shows a Node's history: `state` shows only its last report, each capture source's outcome, whether it is behind, its latest runs, and its latest drift snapshot. |
 | [0005](0005-tags-are-the-only-grouping.md) | The Hub composes [Fleet, OS, tag and Node scopes](../fleet-configuration.md) when planning a Node. Validation before release and Satellite configuration are still pending. |
 | [0015](0015-grants-set-what-a-node-may-ask.md) | The Hub checks [scoped grants](../fleet-configuration.md#grant-apply) on each apply request. Only `apply` exists. Managing the Fleet configuration remains unavailable. |
-| [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | Nothing a layer declares can name a secret yet, and the Hub delivers none to a Node. |
+| [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | The store holds only the Hub credentials and the Hub's trust anchor ([0052](0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md)). Nothing a layer declares can name a secret yet, the Hub generates none and delivers none to a Node, and `doctor` reports none as missing. |
 | [0013](0013-handspike-holds-only-what-it-wrote-in-shared-files.md) | Every file from `files/` is owned whole, even one another program also writes. An entry the other program writes there is lost at the next apply. |
 | [0037](0037-a-pinned-version-moves-only-through-a-released-change.md) | No request pins a version or moves a pin, and nothing lists outdated pins. |
 | [0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md) | Every package is at version `0.0.0`. The Hub refuses a request without a valid `Handspike-Version` header, or from a caller outside its window, with 426, and answers health without the header. The Hub's update steps place the CLI at `~/.local/bin/handspike`, beside the Agent's binary: the update call with the Agent or alone, and the reinstall through `handspike.binary`; `node adopt` installs no CLI, and the Hub never plans the `handspike.binary` item for a Node. A formula bundle is not built yet. When an Agent no longer holds the formula version that reached a thing, it keeps a marker reported as unchecked with the reason `formula-version-lost`, and the Hub plans the thing again only in a plan an operator asks for, never in a finish a report starts; the Hub keeps no desired state for what it carries out over SSH. A kept store the Agent moves aside on its own, because it cannot read it or a newer version wrote it, leaves the Agent keeping nothing, which reaches the Hub as an empty drift snapshot, and the Hub does not plan those things again. |

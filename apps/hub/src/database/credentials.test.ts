@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite';
+import { copyFileSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash, parseCredential } from '@handspike/api/credential.js';
@@ -7,6 +8,8 @@ import { entryDigest, reportSchema } from '@handspike/api/report.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { confirmRestore, RestoreHoldError } from '../store/state.js';
+import { readTrustFile, trustFilePath } from '../store/trust-file.js';
 import { newCredentialSet, nodeCredentials, UnknownNodeError } from './credentials.js';
 import { hubCredentials } from './hub-credentials.js';
 import { openDatabase } from './open.js';
@@ -300,4 +303,77 @@ test('recording a set refuses, changing nothing, when the Node was revoked or pa
   const set = newCredentialSet();
   store.record(nodeA, set, t(70), current);
   expect(store.callerFor(credentialHash(set.agentCredential))?.node).toBe('node-a');
+});
+
+// The trust count and the restore hold (ADR-0052), through pairing and revocation.
+
+const trustCount = (): number | undefined => {
+  const file = readTrustFile(trustFilePath(join(directory, 'hub.db')));
+  return file.kind === 'read' ? file.count : undefined;
+};
+
+test('each pairing and each revocation raises the trust count, and a revocation that changes nothing does not', () => {
+  const store = nodeCredentials(database);
+  expect(trustCount()).toBe(0);
+  store.pair(nodeA, t(0));
+  expect(trustCount()).toBe(1);
+  store.pair(nodeA, t(1));
+  expect(trustCount()).toBe(2);
+  store.revoke(nodeA, t(2));
+  expect(trustCount()).toBe(3);
+  expect(store.revoke(nodeA, t(3))).toBe('already-revoked');
+  expect(trustCount()).toBe(3);
+});
+
+test('a pairing refused because the Node changed meanwhile raises no trust count', () => {
+  const store = nodeCredentials(database);
+  const planned = { hashes: undefined, pairedAt: undefined, revokedAt: undefined };
+  store.pair(nodeA, t(0));
+  expect(() => store.record(nodeA, newCredentialSet(), t(1), planned)).toThrow(/changed/u);
+  expect(trustCount()).toBe(1);
+  database.close();
+  database = openDatabase(join(directory, 'hub.db'));
+});
+
+test('the Hub credential is in the database, its log, and a backup only as ciphertext', () => {
+  nodeCredentials(database).pair(nodeA, t(0));
+  const hubCredential = hubCredentials(database).get(nodeA) ?? 'none';
+  expect(parseCredential(hubCredential)).toBe('hub');
+  database.run('VACUUM INTO ?', [join(directory, 'backup.db')]);
+  for (const name of readdirSync(directory)) {
+    expect(readFileSync(join(directory, name)).includes(hubCredential), name).toBe(false);
+  }
+});
+
+test('a database restored from before a revocation is held, and after the restore is confirmed the Node is revoked again', () => {
+  const path = join(directory, 'hub.db');
+  const issued = nodeCredentials(database).pair(nodeA, t(0));
+  const agentHash = credentialHash(issued.agentCredential);
+  database.run('VACUUM INTO ?', [join(directory, 'before-revocation.db')]);
+  nodeCredentials(database).revoke(nodeA, t(1));
+  expect(nodeCredentials(database).callerFor(agentHash)).toBeUndefined();
+
+  // The operator restores the copy while the Hub is stopped.
+  database.close();
+  for (const suffix of ['', '-wal', '-shm']) {
+    rmSync(`${path}${suffix}`, { force: true });
+  }
+  copyFileSync(join(directory, 'before-revocation.db'), path);
+
+  // Held: no command opens the database, so the revoked credential reaches no check.
+  expect(() => openDatabase(path)).toThrow(RestoreHoldError);
+
+  const unchecked = openDatabase(path, { create: false, store: 'unchecked' });
+  expect(confirmRestore(unchecked)).toEqual({ confirmed: true });
+  unchecked.close();
+
+  // The restored database trusts the Node again, which the confirmation lists. Revoking it again
+  // ends its credentials, and the Hub credential of the copy still opens under the same key.
+  database = openDatabase(path);
+  const restored = nodeCredentials(database);
+  expect(restored.callerFor(agentHash)).toEqual({ kind: 'agent', node: 'node-a' });
+  expect(hubCredentials(database).get(nodeA)).toBeDefined();
+  expect(restored.revoke(nodeA, t(2))).toBe('revoked');
+  expect(restored.callerFor(agentHash)).toBeUndefined();
+  expect(hubCredentials(database).get(nodeA)).toBeUndefined();
 });

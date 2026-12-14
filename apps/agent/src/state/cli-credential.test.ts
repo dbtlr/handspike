@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { credentialSchema, newCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { readCliCredentialFile } from '@handspike/service/cli-credential.js';
+import { temporarySuffix } from '@handspike/service/durable.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { writeCliCredentialFile } from './cli-credential.js';
-import { temporarySuffix } from './durable.js';
 import { UnsafeStateFolderError } from './folder.js';
 
 let scratch = '';

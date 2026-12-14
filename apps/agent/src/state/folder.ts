@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
+import { syncFolder, temporarySuffix } from '@handspike/service/durable.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { EX_NOPERM, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
@@ -22,7 +23,6 @@ import {
   serviceLabel,
 } from '../service.js';
 import type { UnitKind } from '../service.js';
-import { syncFolder, temporarySuffix } from './durable.js';
 import { errorCode, occupied } from './file-system.js';
 
 // The Agent's state folder and the files in it. It holds two kinds of state that age differently

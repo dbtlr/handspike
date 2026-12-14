@@ -6,9 +6,9 @@ import type { DriftOutcome } from '@handspike/api/drift.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { Kept, KeptThing } from '@handspike/engine/formula/drift.js';
 import { otherFileThing } from '@handspike/engine/formulas/files.js';
+import { syncFolder } from '@handspike/service/durable.js';
 import { assertInstant, migrate, userVersion } from '@handspike/service/migrations.js';
 
-import { syncFolder } from './durable.js';
 import { occupied } from './file-system.js';
 import type { AgentStatePaths } from './folder.js';
 import { latestKeptMigration, keptMigrations } from './kept-migrations.js';

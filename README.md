@@ -68,6 +68,8 @@ which operations the second run needs.
 
 To adapt the example, see how to [inspect a machine](docs/machine-inspection.md),
 [manage files and links](docs/files-and-links.md) and [choose packages](docs/packages.md).
+Before a Hub holds Nodes you care about, read how to
+[keep and recover its store](docs/hub-store.md).
 
 ## Development
 

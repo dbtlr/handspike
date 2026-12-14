@@ -2,7 +2,7 @@
   "name": "@handspike/service",
   "version": "0.0.0",
   "private": true,
-  "description": "What the Hub and the Agent share as services: the listen address, the state folder, the CLI's credential file, the health probe, and the database migration runner.",
+  "description": "What the Hub and the Agent share as services: the listen address, the state folder, the CLI's credential file, the health probe, the database migration runner, the durable file writer, and the Hub's trust anchor with the caller that verifies it.",
   "type": "module",
   "exports": {
     "./*.js": "./src/*.ts"

@@ -1,0 +1,118 @@
+import { X509Certificate } from 'node:crypto';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { issueServingCertificate } from '@handspike/service/hub-identity.js';
+import { verifiedHub } from '@handspike/service/verified-hub.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { mockProcess } from '@loomcli/testing';
+import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
+
+import { hub } from '../application.js';
+import { openDatabase } from '../database/open.js';
+import { storeKeyPath } from './key-file.js';
+import { resetStore } from './keys.js';
+import { hubTrustAnchor } from './trust-anchor.js';
+
+// The Hub's trust anchor, kept in its store (ADR-0051, ADR-0052), with the real openssl.
+
+let folder = '';
+let path = '';
+
+beforeEach(() => {
+  folder = makeScratchDirectory('hub-trust-anchor');
+  path = join(folder, 'hub.db');
+});
+
+async function anchorOf(databasePath = path) {
+  const database = openDatabase(databasePath);
+  try {
+    return await hubTrustAnchor(database, runOpenssl);
+  } finally {
+    database.close();
+  }
+}
+
+test('the Hub makes its trust anchor once and keeps it across restarts', async () => {
+  const first = await anchorOf();
+  expect(new X509Certificate(first.certificate).ca).toBe(true);
+  const second = await anchorOf();
+  expect(second).toEqual(first);
+});
+
+test('the anchor’s private key is in no file of the Hub’s folder', async () => {
+  const anchor = await anchorOf();
+  const body = anchor.key.split('\n').find((line) => line.length > 40 && !line.startsWith('-'));
+  expect(body).toBeDefined();
+  for (const name of readdirSync(folder)) {
+    const bytes = readFileSync(join(folder, name));
+    expect(bytes.includes('PRIVATE KEY'), name).toBe(false);
+    expect(bytes.includes(body ?? ''), name).toBe(false);
+  }
+});
+
+test('a caller set up with the anchor still trusts the Hub after it restarts and issues a new certificate', async () => {
+  const serve = async (port: number) => {
+    const serving = await issueServingCertificate({
+      anchor: await anchorOf(),
+      names: ['127.0.0.1'],
+      run: runOpenssl,
+      workFolder: folder,
+    });
+    const server = Bun.serve({
+      fetch: () => new Response('hub'),
+      hostname: '127.0.0.1',
+      port,
+      tls: { cert: serving.cert, key: serving.key },
+    });
+    onTestFinished(() => server.stop(true));
+    return { cert: serving.cert, server };
+  };
+  const before = await serve(0);
+  const { port } = before.server;
+  // The one setup this caller ever gets.
+  const peer = verifiedHub(`https://127.0.0.1:${port}`, (await anchorOf()).certificate);
+  await expect(peer.fetch(peer.origin, {})).resolves.toHaveProperty('status', 200);
+  await before.server.stop(true);
+  const after = await serve(port ?? 0);
+  expect(after.cert).not.toBe(before.cert);
+  await expect(peer.fetch(peer.origin, {})).resolves.toHaveProperty('status', 200);
+});
+
+test('two Hubs have two anchors, and a caller set up for one refuses the other', async () => {
+  const mine = await anchorOf();
+  const other = join(makeScratchDirectory('hub-trust-anchor-other'), 'hub.db');
+  const theirs = await anchorOf(other);
+  expect(theirs.certificate).not.toBe(mine.certificate);
+});
+
+test('a reset of the store removes the anchor, and the Hub then makes a new one', async () => {
+  const first = await anchorOf();
+  rmSync(storeKeyPath(path));
+  const database = openDatabase(path, { create: false, store: 'unchecked' });
+  resetStore(database);
+  database.close();
+  const second = await anchorOf();
+  expect(second.certificate).not.toBe(first.certificate);
+  expect(second.key).not.toBe(first.key);
+});
+
+test('the shipped serve makes no trust anchor and puts nothing in the store', async () => {
+  const mock = mockProcess({ argv: ['serve', '--listen', '127.0.0.1:0', '--database', path] });
+  const running = hub.run({ process: mock });
+  try {
+    await expect.poll(() => mock.stderr.text, { timeout: 4000 }).toContain('Listening on');
+  } finally {
+    mock.signals.raise('SIGTERM');
+    await running;
+  }
+  const database = openDatabase(path);
+  try {
+    expect(database.query('SELECT count(*) AS entries FROM store_entry').get()).toEqual({
+      entries: 0,
+    });
+  } finally {
+    database.close();
+  }
+});

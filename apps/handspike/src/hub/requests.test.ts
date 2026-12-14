@@ -16,6 +16,7 @@ import { hubApp } from '@handspike/hub/src/http/app.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
 import type { ServedRequests } from '@handspike/hub/src/requests/requests.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
+import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { EX_CONFIG, EX_NOPERM, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
 import { key, mockProcess } from '@loomcli/testing';
@@ -45,7 +46,7 @@ let agent: Server<undefined>;
 let received: string | undefined;
 let pushes: string[] = [];
 // What the stand-in Agent's reports say after it accepts a push: `none` leaves the run working.
-let reports: 'complete' | 'none' = 'complete';
+let reports: 'complete' | 'refused' | 'none' = 'complete';
 // Runs before the Hub serves the next apply request, as a change that lands between plan and apply.
 let beforeApply: (() => void | Promise<void>) | undefined;
 // How many of the next run reads the Hub fails with HTTP 500, as a Hub that fails for a while.
@@ -85,6 +86,30 @@ function playReports(run: string): void {
       ]),
     1300,
   );
+}
+
+// The stand-in Agent's report after it accepted `run` with a password sudo refused: every
+// operation is skipped, naming the refusal, and the run ends.
+function playRefusal(run: string): void {
+  const operations = runStore(database).get(run as never)?.operations ?? [];
+  setTimeout(() => {
+    reporter.report({
+      extra: [
+        ...operations.map((op) => ({
+          kind: 'operation' as const,
+          payload: {
+            detail: 'sudo password refused',
+            operation: op.id,
+            reason: 'sudo-password-refused',
+            run,
+            status: 'skipped',
+          },
+        })),
+        { kind: 'run' as const, payload: { event: 'ended', run } },
+      ],
+      version: Package.version,
+    });
+  }, 100);
 }
 
 const serve = (forCheckout: string | undefined): Server<undefined> => {
@@ -164,6 +189,9 @@ beforeEach(() => {
       pushes.push(run);
       if (reports === 'complete') {
         playReports(run);
+      }
+      if (reports === 'refused') {
+        playRefusal(run);
       }
       return Response.json(
         {
@@ -463,6 +491,40 @@ test('only an approved command line can supply one password, and only the push c
     mock.stdout.text + mock.stderr.text + JSON.stringify(runStore(database).list(nodeA)),
   ).not.toContain('fake-value');
 });
+
+// The one-run sudo password through the CLI (HSPK-68): it reaches the Agent's push, and nothing
+// the CLI prints nor any file the Hub keeps, its database, the database's log, and a `VACUUM INTO`
+// copy of it, whether sudo accepts the password or refuses it. Each value is a phrase of plain
+// words, which no redaction by shape removes.
+test.each([
+  ['accepts', 'complete', 0, 'hollow meadow tilts east'],
+  ['refuses', 'refused', 81, 'pebble lantern sleeps north'],
+] as const)(
+  'when sudo %s the password, apply --sudo-stdin prints it nowhere and the Hub keeps it in no file',
+  async (_kind, played, exitCode, password) => {
+    writeFleet(['apply']);
+    reports = played;
+    const { code, mock } = await cli(['apply', '--sudo-stdin', '--yes'], {
+      stdin: `${password}\n`,
+    });
+    expect(code, mock.stderr.text).toBe(exitCode);
+    expect(received).toBe(password);
+    if (played === 'refused') {
+      expect(mock.stderr.text).toContain('sudo password refused');
+    }
+    const state = await cli(['state']);
+    backUpDatabase(database, join(folder, 'backup.db'));
+    const scan = scanFolder(folder, password);
+    expect(scan.scanned).toEqual(expect.arrayContaining(['backup.db', 'hub.db', 'hub.db-wal']));
+    expect(scan.holding).toEqual([]);
+    expect(
+      textsHolding(
+        [mock.stdout.text, mock.stderr.text, state.mock.stdout.text, state.mock.stderr.text],
+        password,
+      ),
+    ).toEqual([]);
+  },
+);
 
 function reportRootStep() {
   reporter.report({

@@ -136,6 +136,8 @@ export default defineConfig({
         files: [
           'apps/hub/src/database/**',
           'apps/hub/src/actions/serve.ts',
+          'apps/hub/src/actions/store.ts',
+          'apps/hub/src/actions/store.test.ts',
           'apps/hub/src/actions/adopt.ts',
           'apps/hub/src/actions/adopt.test.ts',
           'apps/hub/src/actions/node-inspect.ts',
@@ -227,10 +229,24 @@ export default defineConfig({
         files: [
           'apps/hub/src/database/**',
           'apps/hub/src/actions/serve.test.ts',
+          'apps/hub/src/actions/store.test.ts',
           'apps/hub/src/actions/node.test.ts',
           'apps/hub/src/fleet-answer.test.ts',
         ],
         rules: { 'node/no-sync': 'off' },
+      },
+      {
+        // The Hub's store seals its entries and reads and writes its key file inside a database
+        // transaction, which is synchronous, with the platform's crypto, fs, and path modules.
+        files: ['apps/hub/src/store/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
+        // The store flushes its key file and trust file as the machine the Hub runs on needs, which
+        // on darwin is a call into libSystem. A host a test stands in must never choose that, so
+        // this one module reads the platform from the process.
+        files: ['apps/hub/src/store/platform.ts'],
+        rules: { '@loomcli/host-bypass': 'off' },
       },
       {
         // The Agent's state, service, and LaunchDaemon code moves and writes its state files and

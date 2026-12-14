@@ -4,16 +4,26 @@ import { checkServerIdentity } from 'node:tls';
 import { hubOriginSchema } from '@handspike/api/credential.js';
 import type { Fetch } from '@handspike/api/hub-client.js';
 
-/** The rig supplies a single trusted Hub certificate before either client connects (ADR-0051). */
-export function verifiedHub(origin: string, cert: string) {
+/**
+ * A caller's view of the Hub it was set up to trust (ADR-0051): the intended HTTPS `origin`, and
+ * the certificate of the Hub's trust anchor, `anchor`, both supplied before the caller connects.
+ * The caller accepts only a certificate that the anchor's key signed and that names the origin,
+ * so a new serving certificate of the same anchor needs no new setup. The anchor replaces the
+ * public roots; the signature is checked again here so trust never rests on the runtime's root
+ * list alone.
+ */
+export function verifiedHub(origin: string, anchor: string) {
   if (!origin.startsWith('https://') || !hubOriginSchema.safeParse(origin).success) {
     throw new Error('A verified Hub requires an HTTPS origin.');
   }
-  const expected = new X509Certificate(cert).raw;
+  const authority = new X509Certificate(anchor);
+  if (!authority.ca) {
+    throw new Error("The Hub's trust anchor must be a certificate authority.");
+  }
   const tls: NonNullable<Bun.WebSocketOptions['tls']> = {
-    ca: cert,
+    ca: anchor,
     checkServerIdentity(name, peer) {
-      return expected.equals(peer.raw)
+      return new X509Certificate(peer.raw).verify(authority.publicKey)
         ? checkServerIdentity(name, peer)
         : new Error('Unexpected Hub certificate.');
     },

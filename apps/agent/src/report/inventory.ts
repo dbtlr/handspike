@@ -4,8 +4,8 @@ import { inventoryPath } from '@handspike/api/paths.js';
 import { formatParty, versionHeader } from '@handspike/api/version.js';
 import { maxInventoryBytes } from '@handspike/engine/inventory/schema.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
+import { writeFileDurably } from '@handspike/service/durable.js';
 
-import { writeFileDurably } from '../state/durable.js';
 import { readStateJson } from '../state/file-system.js';
 import type { Fetch } from './hub-client.js';
 

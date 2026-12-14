@@ -1,14 +1,15 @@
-import { Database } from 'bun:sqlite';
+import type { Database } from 'bun:sqlite';
+import { join } from 'node:path';
 
 import { credentialHash } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
-import { migrate } from '@handspike/service/migrations.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from './credentials.js';
 import { inventoryRecorder, readInventory } from './inventory.js';
-import { migrations } from './migrations.js';
+import { openDatabase } from './open.js';
 
 const node = nodeIdentitySchema.parse('node-a');
 const first = '2026-12-13T12:00:00.000Z';
@@ -31,9 +32,8 @@ const inventory: Inventory = {
 };
 let database: Database;
 beforeEach(() => {
-  database = new Database(':memory:', { strict: true });
-  database.run('PRAGMA foreign_keys = ON');
-  migrate(database, migrations);
+  // Pairing raises the trust count in a file beside the database, so the database is a file too.
+  database = openDatabase(join(makeScratchDirectory('hub-inventory'), 'hub.db'));
 });
 afterEach(() => {
   database.close();

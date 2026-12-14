@@ -1,0 +1,128 @@
+import { X509Certificate } from 'node:crypto';
+import { connect } from 'node:tls';
+
+import { runOpenssl } from '@handspike/testing/openssl.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, onTestFinished, test } from 'vite-plus/test';
+
+import {
+  issueServingCertificate,
+  makeTrustAnchor,
+  renewalDays,
+  servingDays,
+} from './hub-identity.js';
+import type { ServingCertificate } from './hub-identity.js';
+import { serveFreshCertificate } from './hub-listener.js';
+import { verifiedHub } from './verified-hub.js';
+
+// A Hub listener that replaces itself before its certificate runs short, on real TLS listeners.
+
+const day = 24 * 60 * 60 * 1000;
+
+// The certificate a listener on `port` presents, read from a real handshake.
+async function presented(port: number): Promise<string> {
+  const seen = Promise.withResolvers<string>();
+  const socket = connect({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+    seen.resolve(new X509Certificate(socket.getPeerCertificate().raw).toString());
+    socket.destroy();
+  });
+  socket.on('error', (error) => seen.reject(error));
+  return seen.promise;
+}
+
+async function fixture() {
+  const anchor = await makeTrustAnchor(runOpenssl);
+  const workFolder = makeScratchDirectory('hub-listener');
+  const issued: ServingCertificate[] = [];
+  let failing = false;
+  const clock = { now: new Date() };
+  const warnings: string[] = [];
+  const kept = await serveFreshCertificate({
+    issue: async () => {
+      if (failing) {
+        throw new Error('openssl is gone');
+      }
+      const serving = await issueServingCertificate({
+        anchor,
+        names: ['127.0.0.1'],
+        run: runOpenssl,
+        workFolder,
+      });
+      issued.push(serving);
+      return serving;
+    },
+    listen: (tls, port) => {
+      const server = Bun.serve({
+        fetch: () => new Response('hub'),
+        hostname: '127.0.0.1',
+        port: port ?? 0,
+        tls,
+      });
+      return { port: server.port ?? 0, stop: async () => server.stop(true) };
+    },
+    now: () => clock.now,
+    warn: (message) => warnings.push(message),
+  });
+  onTestFinished(() => kept.stop());
+  const peer = verifiedHub(`https://127.0.0.1:${kept.port}`, anchor.certificate);
+  return {
+    clock,
+    fail: () => {
+      failing = true;
+    },
+    issued,
+    kept,
+    reach: async () => (await peer.fetch(peer.origin, {})).text(),
+    warnings,
+  };
+}
+
+test('the listener serves a certificate the anchor signed', async () => {
+  const { issued, kept, reach } = await fixture();
+  await expect(reach()).resolves.toBe('hub');
+  expect(await presented(kept.port)).toBe(issued[0]?.cert);
+});
+
+test('a certificate with 30 days or more left stays in place', async () => {
+  const { clock, issued, kept } = await fixture();
+  clock.now = new Date(Date.now() + (servingDays - renewalDays - 1) * day);
+  await expect(kept.renewIfDue()).resolves.toBe(false);
+  expect(issued).toHaveLength(1);
+  expect(await presented(kept.port)).toBe(issued[0]?.cert);
+});
+
+test('with less than 30 days left the Hub issues another and replaces its listener on the same port', async () => {
+  const { clock, issued, kept, reach } = await fixture();
+  const { port } = kept;
+  clock.now = new Date(Date.now() + (servingDays - renewalDays + 1) * day);
+  await expect(kept.renewIfDue()).resolves.toBe(true);
+  expect(issued).toHaveLength(2);
+  expect(kept.port).toBe(port);
+  expect(await presented(port)).toBe(issued[1]?.cert);
+  expect(issued[1]?.cert).not.toBe(issued[0]?.cert);
+  await expect(reach()).resolves.toBe('hub');
+});
+
+test('two renewals asked for at once issue one certificate', async () => {
+  const { clock, issued, kept } = await fixture();
+  clock.now = new Date(Date.now() + (servingDays - renewalDays + 1) * day);
+  await Promise.all([kept.renewIfDue(), kept.renewIfDue()]);
+  expect(issued).toHaveLength(2);
+});
+
+test('a renewal that fails keeps the listener it has, and warns', async () => {
+  const { clock, fail, issued, kept, reach, warnings } = await fixture();
+  clock.now = new Date(Date.now() + (servingDays - renewalDays + 1) * day);
+  fail();
+  await expect(kept.renewIfDue()).resolves.toBe(false);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('serving certificate');
+  expect(await presented(kept.port)).toBe(issued[0]?.cert);
+  await expect(reach()).resolves.toBe('hub');
+});
+
+test('stopping ends the listener', async () => {
+  const { kept, reach } = await fixture();
+  await kept.stop();
+  await expect(reach()).rejects.toThrow();
+});

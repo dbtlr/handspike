@@ -3,7 +3,8 @@ import { constants } from 'node:fs';
 import { chmod, copyFile, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-import { syncDescriptor, syncFolder, temporarySuffix } from '../state/durable.js';
+import { syncDescriptor, syncFolder, temporarySuffix } from '@handspike/service/durable.js';
+
 import { errorCode } from '../state/file-system.js';
 
 /** The mode a placed binary takes when no binary is there to keep the mode of. */

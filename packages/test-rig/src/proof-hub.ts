@@ -6,43 +6,23 @@ import { connectionPath, statePath } from '@handspike/api/paths.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
 import { hubConnections } from '@handspike/service/hub-connections.js';
+import { issueServingCertificate, makeTrustAnchor } from '@handspike/service/hub-identity.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { Hono } from 'hono';
 
-/** Generate a one-day identity in memory. Only the certificate goes to the guest. */
-export function disposableIdentity(address: string) {
-  const result = Bun.spawnSync(
-    [
-      'openssl',
-      'req',
-      '-x509',
-      '-newkey',
-      'ec',
-      '-pkeyopt',
-      'ec_paramgen_curve:P-256',
-      // Bun needs a named curve. LibreSSL otherwise encodes explicit parameters.
-      '-pkeyopt',
-      'ec_param_enc:named_curve',
-      '-nodes',
-      '-days',
-      '1',
-      '-subj',
-      '/CN=rig.invalid',
-      '-addext',
-      `subjectAltName=IP:${address}`,
-      '-keyout',
-      // macOS LibreSSL treats '-' as a filename. OpenSSL on Linux writes it to the pipe.
-      process.platform === 'darwin' ? '/dev/stdout' : '-',
-    ],
-    { stderr: 'pipe', stdout: 'pipe' },
-  );
-  const pem = result.stdout.toString();
-  const split = pem.indexOf('-----BEGIN CERTIFICATE-----');
-  if (!result.success || split <= 0) {
-    throw new Error(
-      'Cannot create the disposable Hub identity. Check that openssl supports req -addext.',
-    );
-  }
-  return { cert: pem.slice(split), key: pem.slice(0, split) };
+/**
+ * A Hub identity for one proof (ADR-0051): a new trust anchor, and a serving certificate it signed
+ * for `address`. Only the anchor's certificate goes to the guest.
+ */
+export async function proofIdentity(address: string, workFolder: string) {
+  const anchor = await makeTrustAnchor(runOpenssl);
+  const { cert, key } = await issueServingCertificate({
+    anchor,
+    names: [address],
+    run: runOpenssl,
+    workFolder,
+  });
+  return { anchor, tls: { cert, key } };
 }
 
 export const proofNode = nodeIdentitySchema.parse('node-a');
@@ -50,7 +30,7 @@ export const proofNode = nodeIdentitySchema.parse('node-a');
 type ProofSettings = {
   hostname: string;
   port?: number;
-  tls: ReturnType<typeof disposableIdentity>;
+  tls: { readonly cert: string; readonly key: string };
   version: string;
   agent: string;
   cli: string;

@@ -12,6 +12,7 @@ import {
   stateAnswerSchema,
 } from '@handspike/api/requests.js';
 import { formatParty, versionHeader } from '@handspike/api/version.js';
+import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
@@ -46,6 +47,12 @@ let withdrawals = 0;
 let withdrawalAnswers: Promise<void> | undefined;
 let warnings: string[] = [];
 let reporter: ReturnType<typeof nodeReporter>;
+// Whether the stand-in Agent's status confirms sudo, as a current Agent's does.
+let agentSudo = false;
+// The sudo password each push the stand-in Agent received carried, or undefined for none.
+let pushedPasswords: (string | undefined)[] = [];
+// Replaces the stand-in Agent's answer to the next push, when set: a dropped connection, say.
+let pushAnswer: ((body: string) => Promise<Response>) | undefined;
 
 beforeEach(() => {
   folder = makeScratchDirectory('hub-requests');
@@ -59,6 +66,9 @@ beforeEach(() => {
   withdrawals = 0;
   withdrawalAnswers = undefined;
   warnings = [];
+  agentSudo = false;
+  pushedPasswords = [];
+  pushAnswer = undefined;
 });
 
 afterEach(() => {
@@ -88,11 +98,28 @@ const pusherFor = () =>
         });
       }
       if (init.method === 'GET') {
-        return Response.json({});
+        return Response.json(
+          agentSudo
+            ? {
+                instance: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
+                node: 'node-a',
+                program: 'agent',
+                sudo: true,
+                version,
+              }
+            : {},
+        );
       }
       pushes += 1;
+      const text = await new Request(url, init).text();
+      pushedPasswords.push((JSON.parse(text) as { sudoPassword?: string }).sudoPassword);
+      const answer = pushAnswer;
+      pushAnswer = undefined;
+      if (answer !== undefined) {
+        return answer(text);
+      }
       await agentAnswers;
-      const { run } = (await new Request(url, init).json()) as { run: string };
+      const { run } = JSON.parse(text) as { run: string };
       return Response.json(
         {
           entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
@@ -703,4 +730,132 @@ test('state reports undeclared dependencies and updates, without exposing kept c
   const failed = await state();
   expect(failed.packages).toBeUndefined();
   expect(failed.providers).toContainEqual({ outcome: 'failed', provider: 'packages' });
+});
+
+// The one-run sudo password through the Hub (HSPK-68): it reaches the Agent's push and nothing the
+// Hub keeps or answers, its database, the database's log, a `VACUUM INTO` copy of it, the run read,
+// or state, when the Agent echoes it back, when the push is interrupted, and when the Hub pushes
+// the Node's work again afterwards. Each value is a phrase of plain words, which no redaction by
+// shape removes.
+
+/** An authorized apply of node-a's checkout with `sudoPassword`: its answer's status and text. */
+async function authorizedApply(app: ReturnType<typeof appFor>, sudoPassword: string) {
+  const planned = planAnswerSchema.parse(
+    await (await send(app, 'POST', planPath, { body: { sudo: true } })).json(),
+  );
+  if (planned.outcome !== 'planned') {
+    throw new Error('no plan');
+  }
+  return answered(app, 'POST', applyPath, { body: { digest: planned.digest, sudoPassword } });
+}
+
+/**
+ * The files of the Hub's scratch folder that hold `password`, after a `VACUUM INTO` copy of the
+ * database is made there, and the answers of the run read and state, and the warnings, that hold it.
+ */
+async function hubHolding(app: ReturnType<typeof appFor>, password: string) {
+  backUpDatabase(database, join(folder, `backup-${String(Date.now())}.db`));
+  const scan = scanFolder(folder, password);
+  expect(scan.scanned).toEqual(expect.arrayContaining(['hub.db', 'hub.db-wal']));
+  expect(scan.scanned.some((name) => name.startsWith('backup-'))).toBe(true);
+  const reads = await Promise.all(
+    runStore(database)
+      .list(nodeA)
+      .map(async (record) => answered(app, 'GET', hubRunPath(record.run))),
+  );
+  expect(reads.map((read) => read.status)).toEqual(reads.map(() => 200));
+  const state = (await answered(app, 'GET', statePath)).body;
+  // What the Hub warns of goes to its stderr.
+  return {
+    files: scan.holding,
+    reads: textsHolding([...reads.map((read) => read.body), state, ...warnings], password),
+  };
+}
+
+test('an Agent that echoes the sudo password in its answer leaves it in nothing the Hub keeps or answers', async () => {
+  agentSudo = true;
+  const password = 'lilac tunnel hums at dawn';
+  const app = appFor(checkoutWith(['apply']));
+  pushAnswer = async () =>
+    Response.json({ code: 'malformed', detail: `cannot take ${password}` }, { status: 400 });
+  const echoed = await authorizedApply(app, password);
+  pushAnswer = async () => new Response(`password ${password} is not JSON`, { status: 500 });
+  const garbled = await authorizedApply(app, password);
+  expect(pushedPasswords).toEqual([password, password]);
+  expect(runStore(database).list(nodeA)).toHaveLength(2);
+  expect(textsHolding([echoed.body, garbled.body], password)).toEqual([]);
+  expect(await hubHolding(app, password)).toEqual({ files: [], reads: [] });
+});
+
+test('an authorized push interrupted by a dropped connection or a stopping Hub keeps the sudo password out of every record', async () => {
+  agentSudo = true;
+  const password = 'walnut ribbon crosses the bay';
+  const app = appFor(checkoutWith(['apply']));
+  pushAnswer = async () => {
+    throw new TypeError(`The socket closed while sending ${password}`);
+  };
+  const dropped = await authorizedApply(app, password);
+  expect(JSON.parse(dropped.body)).toMatchObject({
+    outcome: 'not-pushed',
+    refusal: { kind: 'no-answer' },
+  });
+  // A connection refused part way is recorded with its reason, which must not quote the push.
+  pushAnswer = async () => {
+    throw Object.assign(new Error(`connect refused, unsent body held ${password}`), {
+      code: 'ECONNREFUSED',
+    });
+  };
+  const refused = await authorizedApply(app, password);
+  expect(JSON.parse(refused.body)).toMatchObject({
+    outcome: 'not-pushed',
+    refusal: { kind: 'agent-refused', refusal: expect.stringContaining('no connection') },
+  });
+  expect(textsHolding([dropped.body, refused.body], password)).toEqual([]);
+
+  // The Hub stops while the Agent has yet to answer the next authorized push.
+  agentAnswers = Promise.withResolvers<void>().promise;
+  const handlers = handlersFor(checkoutWith(['apply']));
+  const stopApp = hubApp({
+    authenticate: authenticateWith(nodeCredentials(database)),
+    readiness: () => undefined,
+    recordReport: () => {
+      throw new Error('No report is sent in these tests.');
+    },
+    requests: handlers,
+    version,
+  });
+  const applying = authorizedApply(stopApp, password);
+  await expect.poll(() => pushes).toBe(3);
+  await handlers.stop();
+  // The interrupted push is recorded and not answered; nothing the Hub keeps holds the password.
+  expect(
+    runStore(database)
+      .list(nodeA)
+      .map((each) => each.outcome),
+  ).toContain('pending');
+  expect(pushedPasswords).toEqual([password, password, password]);
+  expect(await hubHolding(app, password)).toEqual({ files: [], reads: [] });
+  void applying;
+});
+
+test('work the Hub pushes again after an authorized push went unanswered carries no sudo password', async () => {
+  agentSudo = true;
+  const password = 'saffron kettle naps upstairs';
+  const app = appFor(checkoutWith(['apply']));
+  pushAnswer = async () => {
+    throw new TypeError(`The connection reset after ${password}`);
+  };
+  const first = await authorizedApply(app, password);
+  // The push got no answer, so the Hub withdrew it and says the Node is behind.
+  expect(JSON.parse(first.body)).toMatchObject({
+    outcome: 'not-pushed',
+    refusal: { kind: 'no-answer' },
+  });
+  // An ordinary apply then withdraws the unanswered run and pushes the Node's work again.
+  const again = await answered(app, 'POST', applyPath, { body: {} });
+  expect(JSON.parse(again.body)).toMatchObject({ outcome: 'pushed' });
+  expect(withdrawals).toBeGreaterThan(0);
+  expect(pushedPasswords).toEqual([password, undefined]);
+  expect(textsHolding([first.body, again.body], password)).toEqual([]);
+  expect(await hubHolding(app, password)).toEqual({ files: [], reads: [] });
 });

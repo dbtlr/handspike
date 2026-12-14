@@ -1,8 +1,8 @@
 import { canonicalJson } from '@handspike/api/json.js';
 import { captureScopeSchema } from '@handspike/api/report.js';
 import type { CaptureScope } from '@handspike/api/report.js';
+import { writeFileDurably } from '@handspike/service/durable.js';
 
-import { writeFileDurably } from './durable.js';
 import { readStateJson } from './file-system.js';
 
 // The capture scope the Hub last gave the Agent (ADR-0043): `capture-scope.json` in the state
