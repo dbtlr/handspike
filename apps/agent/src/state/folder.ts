@@ -198,6 +198,11 @@ export type AgentStatePaths = {
   readonly inventorySequence: string;
   /** The credential store. */
   readonly credentials: string;
+  /**
+   * The pairing request file of ADR-0053: the credentials and the pairing code of the pairing
+   * request `pair` sent and has not finished (`pairing-request.ts`).
+   */
+  readonly pairingRequest: string;
   /** The update record: the attempt expected, and the attempts completed most recently. */
   readonly update: string;
   /**
@@ -230,6 +235,7 @@ export function agentStatePaths(folder: string): AgentStatePaths {
     logFolder,
     movedAside: join(folder, 'moved-aside'),
     nextLogFolder: join(folder, 'log.next'),
+    pairingRequest: join(folder, 'pairing-request.json'),
     staged: join(folder, 'staged'),
     update: join(folder, 'update.json'),
   };
@@ -421,13 +427,14 @@ export function lockStateFolder(paths: AgentStatePaths): StateLock {
 }
 
 /**
- * Removes the temporary files a crash may leave beside the credential store, the update record, the capture scope,
+ * Removes the temporary files a crash may leave beside the credential store, the pairing request file, the update record, the capture scope,
  * the inventory sequence and the check-in interval, `<name>.tmp-<random>`, under the lock and before any of those files is read. A leftover `log.next/` is not this function's:
  * `openLocalLog` either finishes the swap it belongs to or removes it.
  */
 export function removeLeftovers(paths: AgentStatePaths): void {
   const prefixes = [
     paths.credentials,
+    paths.pairingRequest,
     paths.update,
     paths.captureScope,
     paths.checkInInterval,

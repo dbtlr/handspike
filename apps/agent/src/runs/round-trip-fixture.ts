@@ -2,10 +2,12 @@ import type { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { credentialHash } from '@handspike/api/credential.js';
+import type { CredentialHash } from '@handspike/api/credential.js';
 import { hubClient } from '@handspike/api/hub-client.js';
 import type { HubClient } from '@handspike/api/hub-client.js';
 import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
-import type { RunIdentity } from '@handspike/api/identity.js';
+import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import type { Report } from '@handspike/api/report.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
@@ -13,7 +15,11 @@ import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
-import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
+import {
+  authenticateWith,
+  newCredentialSet,
+  nodeCredentials,
+} from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
@@ -135,6 +141,32 @@ function scratchHost(home: string): Host {
 
 export const now = (): string => new Date().toISOString();
 
+/** The Node's part of a pairing the Hub recorded: the Agent and CLI credentials, and the Hub's hash. */
+export type NodePart = {
+  readonly agentCredential: string;
+  readonly cliCredential: string;
+  readonly hubCredentialSha256: CredentialHash;
+};
+
+/**
+ * Pairs `node` on the Hub's `database` at `at` directly, as an approval of its pairing request
+ * would (ADR-0053), with the Agent's listener at `agentOrigin` when given, and gives the Node's part.
+ */
+export function pairOnHub(
+  database: Database,
+  pairedNode: NodeIdentity,
+  at: string,
+  agentOrigin?: string,
+): NodePart {
+  const set = newCredentialSet();
+  nodeCredentials(database).record(pairedNode, set, at, undefined, agentOrigin);
+  return {
+    agentCredential: set.agentCredential,
+    cliCredential: set.cliCredential,
+    hubCredentialSha256: credentialHash(set.hubCredential),
+  };
+}
+
 // The Hub's clock: the real time, moved forward by `advanceClock`, so a test need not wait out the
 // Agent's reporting interval.
 let hubSkewMs = 0;
@@ -226,7 +258,7 @@ export async function startRoundTrip(
     const database = openDatabase(join(scratch, 'hub.db'));
     closers.push(() => database.close());
     hubSkewMs = 0;
-    const issued = nodeCredentials(database).pair(node, hubNow(), agentOrigin);
+    const issued = pairOnHub(database, node, hubNow(), agentOrigin);
     const pusher = runPusher({ database, now: hubNow, version });
     const pushLocks = pushLockFolder(join(scratch, 'hub.db'));
     const finisher =
@@ -425,12 +457,7 @@ export async function startRoundTrip(
         started.queue = queue;
         serving.app = agentApp({
           instance: newInstanceIdentity(),
-          pairing: {
-            agentCredential: issued.agentCredential,
-            hubCredentialSha256: issued.hubCredentialSha256,
-            hubOrigin: hub.origin,
-            node,
-          },
+          pairing: { hubCredentialSha256: issued.hubCredentialSha256, node },
           readiness: () => loop.log().readiness(),
           runs: queue,
           version,

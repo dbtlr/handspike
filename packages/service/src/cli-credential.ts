@@ -6,6 +6,7 @@ import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { z } from 'zod';
 
 import { NoStateFolderError, usable } from './state-folder.js';
+import { trustAnchorOf } from './verified-hub.js';
 
 // The CLI's credential file of ADR-0053 and ADR-0046: `credential.json` in `.local/state/handspike`
 // under the managed account's home. The Agent's `pair` command writes it, mode 0600, once the Hub
@@ -21,7 +22,9 @@ export const cliCredentialFileSchema = z.object({
    * The certificate of the Hub's trust anchor, as PEM, which the Agent took at pairing. The CLI
    * accepts only a Hub certificate that this anchor's key signed.
    */
-  hub_anchor: z.string().min(1),
+  hub_anchor: z
+    .string()
+    .refine((text) => trustAnchorOf(text) !== undefined, 'Not the certificate of a trust anchor.'),
   /** The Hub's origin, the only place the CLI sends its credential. */
   hub_origin: hubOriginSchema,
   /** The Node the credential belongs to. */

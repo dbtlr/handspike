@@ -22,7 +22,8 @@ const unsafeFolderRemedy =
   "Give the folder to the managed account with mode 0700, then run the Agent's pair again.";
 
 /**
- * Writes the CLI's credential file (`@handspike/service/cli-credential.js`) at `path` whole with
+ * Writes the CLI's credential file (`@handspike/service/cli-credential.js`) at `path` whole, with
+ * the Hub's trust anchor the CLI verifies the Hub by (ADR-0053), with
  * `writeFileDurably`, so it is mode 0600 and a power loss leaves the old file or the new one. Its
  * folder goes through `securePrivateFolder` first, as the Agent's state folder does: each folder
  * made on the way is mode 0700 and flushed into the folder above it, a folder above it that another
@@ -48,10 +49,10 @@ export function writeCliCredentialFile(
   const folder = securePrivateFolder(dirname(path), uid, platform, warn, unsafeFolderRemedy);
   const target = join(folder, basename(path));
   removeLeftoverWrites(target);
-  const { credential, hub_origin, node } = file;
+  const { credential, hub_anchor, hub_origin, node } = file;
   writeFileDurably(
     target,
-    `${JSON.stringify({ credential, hub_origin, node }, undefined, 2)}\n`,
+    `${JSON.stringify({ credential, hub_anchor, hub_origin, node }, undefined, 2)}\n`,
     platform,
   );
 }

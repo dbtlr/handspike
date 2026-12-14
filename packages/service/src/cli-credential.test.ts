@@ -2,10 +2,12 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { defaultCliCredentialPath, readCliCredentialFile } from './cli-credential.js';
+import { makeTrustAnchor } from './hub-identity.js';
 import { NoStateFolderError } from './state-folder.js';
 
 let scratch = '';
@@ -17,11 +19,16 @@ beforeEach(() => {
   mkdirSync(join(scratch, 'handspike'));
 });
 
+const anchor = await makeTrustAnchor(runOpenssl);
+
 const file = {
   credential: newCredential('cli'),
-  hub_origin: 'http://hub.example.com:7420',
+  hub_anchor: anchor.certificate,
+  hub_origin: 'https://hub.example.com:7420',
   node: 'node-a',
 };
+
+const { hub_anchor: _anchor, ...withoutAnchor } = file;
 
 test('the file is credential.json in .local/state/handspike under the home, whatever XDG_STATE_HOME says', () => {
   expect(defaultCliCredentialPath({ HOME: '/home/user' })).toBe(
@@ -66,6 +73,12 @@ test.each([
     JSON.stringify({ ...file, hub_origin: 'http://hub.example.com/api' }),
   ],
   ['no Node', JSON.stringify({ credential: file.credential, hub_origin: file.hub_origin })],
+  ['no trust anchor, as a pairing bundle wrote it', JSON.stringify(withoutAnchor)],
+  ['a trust anchor that is not a certificate', JSON.stringify({ ...file, hub_anchor: 'pem' })],
+  [
+    'a plain http Hub origin',
+    JSON.stringify({ ...file, hub_origin: 'http://hub.example.com:7420' }),
+  ],
 ])('a file holding %s reads as no credential', (_why, text) => {
   writeFileSync(path, text);
   expect(readCliCredentialFile(path)).toBeUndefined();
