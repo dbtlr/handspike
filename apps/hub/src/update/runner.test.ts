@@ -1,8 +1,8 @@
 import type { Database } from 'bun:sqlite';
-import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { Exchange } from '@handspike/api/connection.js';
 import {
   attemptIdentitySchema,
   instanceIdentitySchema,
@@ -11,7 +11,6 @@ import {
   nodeIdentitySchema,
 } from '@handspike/api/identity.js';
 import type { AttemptIdentity, InstanceIdentity } from '@handspike/api/identity.js';
-import { statusPath, updatePath } from '@handspike/api/paths.js';
 import { reportSchema } from '@handspike/api/report.js';
 import { updateManifestSchema } from '@handspike/api/update.js';
 import type { UpdateManifest } from '@handspike/api/update.js';
@@ -21,19 +20,21 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 import { pushLockFolder, takePushLock } from '../apply/push-lock.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
+import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
+import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
-import type { Fetch } from '../runs/agent-client.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
+import type { ScriptedCalls } from '../runs/scripted-calls.js';
 import { hubBuilds } from './builds.js';
 import { updateRunner } from './runner.js';
 import type { Reinstall, UpdateRunnerSettings } from './runner.js';
 
-// The Hub's update steps (ADR-0040, ADR-0041) against a stand-in Agent answering through `fetch`,
-// on a hand-driven clock: every wait moves the clock and lets the stand-in report.
+// The Hub's update steps (ADR-0040, ADR-0041, ADR-0054) against a stand-in Agent on a scripted
+// Agent connection, on a hand-driven clock: every wait moves the clock and lets the stand-in act.
 
 const hubVersion = '0.5.2';
 const oldVersion = '0.4.0';
@@ -51,10 +52,16 @@ let clock = 0;
 // Run at each wait, after the clock moves: what the stand-in Agent does meanwhile.
 let duringWait: (() => void) | undefined;
 
-type Call = { path: string; manifest?: UpdateManifest; parts: string[] };
+// What the Node's Agent connection is: open for calls or not, the version it names, and whether
+// the Agent closed it at the hello.
+let open = true;
+let connectionVersion: string | undefined;
+let helloRefused = false;
+
+type Call = { name: string; manifest?: UpdateManifest; timeoutMs: number };
 let calls: Call[] = [];
-type Reply = { status: number; body: unknown } | { error: string; code?: string };
-let replyTo: (call: Call) => Reply;
+let replyTo: (call: Call) => Exchange;
+let connections: ScriptedCalls;
 
 // The Agent's report, naming `completed` attempts and `versions`, from `instance`.
 function report(
@@ -76,65 +83,56 @@ function report(
   );
 }
 
-const fetch: Fetch = async (url, init) => {
-  const request = new Request(url, init);
-  const path = new URL(url).pathname;
-  const call: Call = { parts: [], path };
-  if (path === updatePath) {
-    const form = await request.formData();
-    call.parts = [...form.keys()];
-    const manifest = form.get('manifest');
-    call.manifest = updateManifestSchema.parse(
-      JSON.parse(typeof manifest === 'string' ? manifest : ''),
-    );
-  }
-  calls.push(call);
-  const reply = replyTo(call);
-  if ('error' in reply) {
-    throw Object.assign(new Error(reply.error), { code: reply.code });
-  }
-  return Response.json(reply.body, { status: reply.status });
+const wait = async (ms: number): Promise<void> => {
+  clock += ms;
+  duringWait?.();
 };
 
 const agentInstance = instanceIdentitySchema.parse('1c4e8d63-7b4f-4d2f-8e66-3a1a7b2c9d5e');
 
-// A status call answered 200 for node-a at the Hub's version.
-const statusOk: Reply = {
-  body: { instance: agentInstance, node: nodeA, program: 'agent', version: hubVersion },
-  status: 200,
-};
+const answer = (status: number, body: unknown): Exchange => ({ body, kind: 'answer', status });
+const noAnswer: Exchange = { kind: 'no-answer', reason: 'The Agent did not answer in time.' };
 
-const accepted = (call: Call, staged: string[]): Reply => ({
-  body: {
+// A status call answered 200 for node-a at the Hub's version.
+const statusOk = answer(200, {
+  instance: agentInstance,
+  node: nodeA,
+  program: 'agent',
+  version: hubVersion,
+});
+
+const accepted = (call: Call, staged: string[]): Exchange =>
+  answer(202, {
     attempt: call.manifest?.attempt,
     instance: agentInstance,
     outcome: 'accepted',
     staged,
     version: call.manifest?.version,
-  },
-  status: 202,
-});
+  });
 
-const refused = (reason: string): Reply => ({
-  body: { detail: `Refused: ${reason}.`, instance: agentInstance, outcome: 'refused', reason },
-  status: 422,
-});
+const refused = (reason: string): Exchange =>
+  answer(422, {
+    detail: `Refused: ${reason}.`,
+    instance: agentInstance,
+    outcome: 'refused',
+    reason,
+  });
+
+const updateCalls = () => calls.filter((call) => call.name === 'update');
+const statusCalls = () => calls.filter((call) => call.name === 'status');
 
 function runner(extra: Partial<UpdateRunnerSettings> = {}) {
   return updateRunner({
     builds: hubBuilds(buildsFolder, hubVersion),
+    calls: connections,
     clock: () => clock,
     database,
-    fetch,
     now: () => at(clock),
     pollMs: 1000,
     pushLocks: pushLockFolder(databasePath),
     pushWaitMs: 5000,
     retryMs: 10_000,
-    sleep: async (ms) => {
-      clock += ms;
-      duringWait?.();
-    },
+    sleep: wait,
     updateLocks: join(databasePath, '..', 'update'),
     version: hubVersion,
     ...extra,
@@ -142,6 +140,15 @@ function runner(extra: Partial<UpdateRunnerSettings> = {}) {
 }
 
 const attemptsOf = () => updateStore(database).attempts(nodeA);
+
+// Gives node-a an SSH route, so step 2 runs for it.
+const route = (): void => {
+  sshRoutes(database).record(
+    nodeA,
+    { account: 'handspike', address: '192.0.2.10', port: 22 },
+    at(0),
+  );
+};
 
 // A reinstall whose connection never reaches the machine.
 const unreachedMachine: Reinstall = async () => ({
@@ -156,7 +163,8 @@ beforeEach(() => {
   const folder = makeScratchDirectory('hub-update-runner-');
   databasePath = join(folder, 'hub.db');
   database = openDatabase(databasePath);
-  pairForTest(database, nodeA, at(0), 'http://127.0.0.1:7421');
+  pairForTest(database, nodeA, at(0));
+  updateStore(database).recordTarget(nodeA, 'linux-x64', 'report', at(0));
   buildsFolder = join(folder, 'builds');
   mkdirSync(join(buildsFolder, hubVersion), { recursive: true });
   writeFileSync(join(buildsFolder, hubVersion, 'handspike-agent-linux-x64'), 'agent build');
@@ -164,14 +172,78 @@ beforeEach(() => {
   clock = 0;
   calls = [];
   duringWait = undefined;
-  replyTo = () => ({ body: {}, status: 404 });
+  open = true;
+  connectionVersion = undefined;
+  helloRefused = false;
+  replyTo = () => answer(404, { code: 'not_found' });
+  connections = scriptedCalls({
+    agentVersion: () => (open ? (connectionVersion ?? hubVersion) : undefined),
+    answer: (sent) => {
+      const call: Call = {
+        name: sent.name,
+        timeoutMs: sent.timeoutMs,
+        ...(sent.name === 'update' ? { manifest: updateManifestSchema.parse(sent.body) } : {}),
+      };
+      calls.push(call);
+      return replyTo(call);
+    },
+    open: () => open,
+    refusedHello: () => helloRefused,
+    version: hubVersion,
+    wait,
+  });
+});
+
+test('a Node to pair again gets no step and no reinstall, and is not held for an operator', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  route();
+  hubCredentials(database).remove(nodeA);
+  const reinstalled: string[] = [];
+  const reinstall: Reinstall = async (node) => {
+    reinstalled.push(node);
+    return { kind: 'placed' };
+  };
+  const run = runner({ reinstall });
+  expect(await run.bring(nodeA, 'schedule')).toEqual({
+    kind: 'skipped',
+    reason: 'to-pair-again',
+  });
+  expect(await run.bring(nodeA, 'operator')).toEqual({
+    kind: 'skipped',
+    reason: 'to-pair-again',
+  });
+  expect(calls).toEqual([]);
+  expect(reinstalled).toEqual([]);
+  expect(updateStore(database).get(nodeA)).toBeUndefined();
+});
+
+test('a Node whose Hub credential goes while step 1 runs gets no step 2, and is not held', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  route();
+  const reinstalled: string[] = [];
+  const reinstall: Reinstall = async (node) => {
+    reinstalled.push(node);
+    return { kind: 'placed' };
+  };
+  // The refusal fails step 1 at once, before any wait: the credential goes as the step ends.
+  replyTo = () => {
+    hubCredentials(database).remove(nodeA);
+    return refused('wrong_platform');
+  };
+  expect(await runner({ reinstall }).bring(nodeA, 'schedule')).toEqual({
+    kind: 'skipped',
+    reason: 'to-pair-again',
+  });
+  expect(reinstalled).toEqual([]);
+  expect(updateStore(database).get(nodeA)?.state).not.toBe('operator');
+  expect(attemptsOf().map((each) => [each.step, each.ended?.outcome])).toEqual([[1, 'failed']]);
 });
 
 test('step 1 succeeds on a report from the new instance naming its attempt, after a 200 from status', async () => {
   report({ agent: oldVersion, cli: oldVersion }, [], agentInstance);
   let attempt: AttemptIdentity | undefined;
   replyTo = (call) => {
-    if (call.path === statusPath) {
+    if (call.name === 'status') {
       return statusOk;
     }
     attempt = call.manifest?.attempt;
@@ -193,10 +265,12 @@ test('step 1 succeeds on a report from the new instance naming its attempt, afte
     }
   };
   expect(await runner().bring(nodeA, 'report')).toEqual({ kind: 'current', step: 1 });
-  const update = calls.find((call) => call.path === updatePath);
-  expect(update?.parts).toEqual(['manifest', 'agent', 'cli']);
+  const [update] = updateCalls();
+  // The call is the manifest alone, and waits the rest of the step's bound.
   expect(update?.manifest).toMatchObject({ target: 'linux-x64', version: hubVersion });
-  expect(calls.filter((call) => call.path === statusPath)).toHaveLength(1);
+  expect(Object.keys(update?.manifest?.binaries ?? {})).toEqual(['agent', 'cli']);
+  expect(update?.timeoutMs).toBe(minutes(15));
+  expect(statusCalls()).toHaveLength(1);
   expect(updateStore(database).get(nodeA)).toMatchObject({ state: 'current', version: hubVersion });
   expect(attemptsOf().map((each) => [each.step, each.ended?.outcome])).toEqual([[1, 'succeeded']]);
 });
@@ -204,7 +278,7 @@ test('step 1 succeeds on a report from the new instance naming its attempt, afte
 test('a binary already at the version is left out, and not_at_version gets one more call with both', async () => {
   report({ agent: hubVersion, cli: oldVersion });
   replyTo = (call) => {
-    if (call.path === statusPath) {
+    if (call.name === 'status') {
       return statusOk;
     }
     if (call.manifest?.binaries.agent === undefined) {
@@ -213,82 +287,126 @@ test('a binary already at the version is left out, and not_at_version gets one m
     return accepted(call, ['cli']);
   };
   duringWait = () => {
-    const attempt = calls.find((call) => call.manifest !== undefined)?.manifest?.attempt;
+    const attempt = updateCalls()[0]?.manifest?.attempt;
     if (attempt !== undefined) {
       report({ agent: hubVersion, cli: hubVersion }, [attempt]);
     }
   };
   expect(await runner().bring(nodeA, 'report')).toEqual({ kind: 'current', step: 1 });
-  const parts = calls.filter((call) => call.path === updatePath).map((call) => call.parts);
-  expect(parts).toEqual([
-    ['manifest', 'cli'],
-    ['manifest', 'agent', 'cli'],
+  expect(updateCalls().map((call) => Object.keys(call.manifest?.binaries ?? {}))).toEqual([
+    ['cli'],
+    ['agent', 'cli'],
   ]);
-  const attempts = calls.flatMap((call) => call.manifest?.attempt ?? []);
+  const attempts = updateCalls().map((call) => call.manifest?.attempt);
   expect(new Set(attempts).size).toBe(1);
 });
 
-test('a 426 or a 401 fails step 1 at once, and step 2 runs', async () => {
-  for (const [status, body] of [
-    [
-      426,
-      {
+test.each([
+  ['the Agent refused the Hub’s credential at the hello', 'hello'],
+  ['the Agent refused the Hub’s version', '426'],
+])('step 1 fails at once when %s, and step 2 runs', async (_why, refusal) => {
+  report({ agent: oldVersion, cli: oldVersion });
+  route();
+  if (refusal === 'hello') {
+    open = false;
+    helloRefused = true;
+  } else {
+    replyTo = () =>
+      answer(426, {
         accepted: { from: '0.4.0', to: '0.4.0' },
         code: 'version_unsupported',
         receiver: 'agent/0.4.0',
         remedy: 'Bring the Agent to the version.',
         sender: 'hub/0.5.2',
-      },
-    ],
-    [401, { code: 'unauthorized' }],
-  ] as const) {
-    report({ agent: oldVersion, cli: oldVersion });
-    calls = [];
-    replyTo = () => ({ body, status });
-    let reinstalled: AttemptIdentity | undefined;
-    const reinstall: Reinstall = async (_node, attempt) => {
-      reinstalled = attempt;
-      return { kind: 'placed' };
-    };
-    duringWait = () => {
-      if (reinstalled !== undefined) {
-        replyTo = () => statusOk;
-        report({ agent: hubVersion, cli: hubVersion }, [reinstalled]);
-      }
-    };
-    // oxlint-disable-next-line eslint/no-await-in-loop -- each case after the last.
-    expect(await runner({ reinstall }).bring(nodeA, 'schedule')).toEqual({
-      kind: 'current',
-      step: 2,
-    });
-    expect(calls.filter((call) => call.path === updatePath)).toHaveLength(1);
-    const [first, second] = attemptsOf().slice(-2);
-    expect(first?.ended?.outcome).toBe('failed');
-    expect(first?.ended?.at).toBe(first?.startedAt);
-    expect(second?.ended?.outcome).toBe('succeeded');
+      });
   }
+  let reinstalled: AttemptIdentity | undefined;
+  const reinstall: Reinstall = async (_node, attempt) => {
+    reinstalled = attempt;
+    return { kind: 'placed' };
+  };
+  duringWait = () => {
+    if (reinstalled !== undefined) {
+      open = true;
+      helloRefused = false;
+      replyTo = () => statusOk;
+      report({ agent: hubVersion, cli: hubVersion }, [reinstalled]);
+    }
+  };
+  expect(await runner({ reinstall }).bring(nodeA, 'schedule')).toEqual({
+    kind: 'current',
+    step: 2,
+  });
+  expect(updateCalls()).toHaveLength(refusal === 'hello' ? 0 : 1);
+  const [first, second] = attemptsOf();
+  expect(first?.ended?.outcome).toBe('failed');
+  expect(first?.ended?.at).toBe(first?.startedAt);
+  expect(second?.ended?.outcome).toBe('succeeded');
 });
 
-test('update_under_way and no answer are called again within the bound; the bound fails the step', async () => {
+test('update_under_way, download_failed and no answer are called again within the bound; the bound fails the step', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  const replies: Reply[] = [
+  const replies: Exchange[] = [
     refused('update_under_way'),
-    { error: 'socket hang up' },
-    { body: { error: 'boom' }, status: 500 },
+    refused('download_failed'),
+    noAnswer,
+    answer(500, { error: 'boom' }),
   ];
-  replyTo = () => replies.shift() ?? { error: 'socket hang up' };
+  replyTo = () => replies.shift() ?? noAnswer;
   const outcome = await runner({ updateCallBoundMs: minutes(1) }).bring(nodeA, 'report');
-  expect(outcome).toMatchObject({ kind: 'operator' });
-  // Called at 0, 10, 20, 30, 40, and 50 seconds, then the minute passed.
-  expect(calls.filter((call) => call.path === updatePath)).toHaveLength(6);
+  // Called at 0, 10, 20, 30, 40, and 50 seconds, then the minute passed with the connection open.
+  expect(updateCalls()).toHaveLength(6);
   expect(attemptsOf()[0]?.ended).toMatchObject({ outcome: 'failed' });
   expect(attemptsOf()[0]?.ended?.detail).toMatch(/no answer within 60 seconds/u);
-  expect(attemptsOf()[1]?.ended?.detail).toBe('This Hub cannot reach the machine over SSH.');
+  // The Hub holds no SSH route, so step 2 did not run: the Node is held for an operator, with a
+  // reason that names step 1's failure and the missing route.
+  expect(attemptsOf()).toHaveLength(1);
+  expect(outcome).toMatchObject({ kind: 'operator' });
+  expect(updateStore(database).get(nodeA)?.state).toBe('operator');
+  expect(await runner().bring(nodeA, 'schedule')).toEqual({ kind: 'skipped', reason: 'held' });
+});
+
+test('download_failed answered once is called again within the bound, and the next call is accepted', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  let downloads = 0;
+  replyTo = (call) => {
+    if (call.name === 'status') {
+      return statusOk;
+    }
+    downloads += 1;
+    return downloads === 1 ? refused('download_failed') : accepted(call, ['agent', 'cli']);
+  };
+  duringWait = () => {
+    const attempt = updateCalls()[1]?.manifest?.attempt;
+    if (attempt !== undefined) {
+      report({ agent: hubVersion, cli: hubVersion }, [attempt]);
+    }
+  };
+  expect(await runner().bring(nodeA, 'report')).toEqual({ kind: 'current', step: 1 });
+  expect(updateCalls()).toHaveLength(2);
+  expect(new Set(updateCalls().map((call) => call.manifest?.attempt)).size).toBe(1);
+});
+
+test('a refusal that ends the step with no SSH route holds the Node for an operator, naming both', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  replyTo = () => refused('wrong_platform');
+  behindStore(database).mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
+  const outcome = await runner().bring(nodeA, 'schedule');
+  expect(outcome).toMatchObject({ kind: 'operator' });
+  expect(outcome.kind === 'operator' && outcome.failures.join(' ')).toMatch(
+    /wrong_platform.*no SSH route/su,
+  );
+  expect(updateStore(database).get(nodeA)?.state).toBe('operator');
+  const detail = behindStore(database).get(nodeA)?.detail ?? '';
+  expect(detail).toContain('wrong_platform');
+  expect(detail).toContain('holds no SSH route');
+  expect(detail).not.toContain('Both steps');
 });
 
 test('a refusal fails step 1 at once; a report naming another attempt or another version never succeeds', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  replyTo = (call) => (call.path === statusPath ? statusOk : refused('wrong_platform'));
+  route();
+  replyTo = (call) => (call.name === 'status' ? statusOk : refused('wrong_platform'));
   duringWait = () => {
     report({ agent: hubVersion, cli: oldVersion }, [
       attemptsOf().at(-1)?.attempt ?? attemptIdentitySchema.parse(crypto.randomUUID()),
@@ -300,16 +418,16 @@ test('a refusal fails step 1 at once; a report naming another attempt or another
   );
   expect(outcome).toMatchObject({ kind: 'operator' });
   expect(attemptsOf()[0]?.ended?.detail).toMatch(/wrong_platform/u);
-  expect(calls.filter((call) => call.path === statusPath)).toHaveLength(0);
+  expect(statusCalls()).toHaveLength(0);
   expect(updateStore(database).get(nodeA)).toMatchObject({ state: 'operator' });
 });
 
 test('a step succeeds only once the status call answers 200', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  let status: Reply = { body: { code: 'unauthorized' }, status: 401 };
-  replyTo = (call) => (call.path === statusPath ? status : accepted(call, ['agent', 'cli']));
+  let status: Exchange = noAnswer;
+  replyTo = (call) => (call.name === 'status' ? status : accepted(call, ['agent', 'cli']));
   duringWait = () => {
-    const attempt = calls.findLast((call) => call.manifest !== undefined)?.manifest?.attempt;
+    const attempt = updateCalls().at(-1)?.manifest?.attempt;
     if (attempt !== undefined) {
       report({ agent: hubVersion, cli: hubVersion }, [attempt]);
     }
@@ -319,7 +437,7 @@ test('a step succeeds only once the status call answers 200', async () => {
     updateCallBoundMs: minutes(1),
   }).bring(nodeA, 'report');
   expect(failing).toMatchObject({ kind: 'operator' });
-  expect(calls.filter((call) => call.path === statusPath).length).toBeGreaterThan(1);
+  expect(statusCalls().length).toBeGreaterThan(1);
 
   status = statusOk;
   expect(await runner().bring(nodeA, 'operator')).toEqual({ kind: 'current', step: 1 });
@@ -347,7 +465,7 @@ test('step 3 holds until the operator asks or the Hub version changes', async ()
 
   calls = [];
   expect(await runner().bring(nodeA, 'operator')).toMatchObject({ kind: 'operator' });
-  expect(calls.filter((call) => call.path === updatePath)).toHaveLength(1);
+  expect(updateCalls()).toHaveLength(1);
 });
 
 test('a revoked Node, a Node at the version, and a Node whose steps are under way get no step', async () => {
@@ -368,22 +486,85 @@ test('a revoked Node, a Node at the version, and a Node whose steps are under wa
   expect(calls).toEqual([]);
 });
 
+test('a Node whose last report names the Hub’s version and whose connection names another gets the steps', async () => {
+  report({ agent: hubVersion, cli: hubVersion });
+  connectionVersion = oldVersion;
+  replyTo = (call) => {
+    if (call.name === 'status') {
+      return statusOk;
+    }
+    // The Agent restarts at the Hub's version, and its new connection names it.
+    connectionVersion = undefined;
+    return accepted(call, ['agent', 'cli']);
+  };
+  duringWait = () => {
+    const attempt = updateCalls()[0]?.manifest?.attempt;
+    if (attempt !== undefined) {
+      report({ agent: hubVersion, cli: hubVersion }, [attempt]);
+    }
+  };
+  expect(await runner().bring(nodeA, 'report')).toEqual({ kind: 'current', step: 1 });
+  expect(updateCalls()).toHaveLength(1);
+});
+
+test('step 1 is not reached when the Hub knows no build target, and no call is made', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  database.run('DELETE FROM node_target');
+  expect(await runner().bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
+  expect(calls).toEqual([]);
+  expect(attemptsOf()[0]?.ended).toMatchObject({
+    detail: expect.stringContaining('build target'),
+    outcome: 'unreached',
+  });
+});
+
+test('with no connection open for calls within 60 seconds step 1 is not reached, and no SSH route leaves the Node offline', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  open = false;
+  const run = runner();
+  expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
+  expect(clock).toBe(minutes(1));
+  expect(calls).toEqual([]);
+  expect(attemptsOf().map((each) => [each.step, each.ended?.outcome])).toEqual([[1, 'unreached']]);
+  expect(updateStore(database).get(nodeA)?.state).toBe('offline');
+  // An offline Node gets the steps again.
+  expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
+});
+
+test('a connection that opens within 60 seconds of the step’s start gets the update call', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  open = false;
+  duringWait = () => {
+    if (clock >= 30_000) {
+      open = true;
+    }
+    const attempt = updateCalls()[0]?.manifest?.attempt;
+    if (attempt !== undefined) {
+      report({ agent: hubVersion, cli: hubVersion }, [attempt]);
+    }
+  };
+  replyTo = (call) => (call.name === 'status' ? statusOk : accepted(call, ['agent', 'cli']));
+  expect(await runner().bring(nodeA, 'schedule')).toEqual({ kind: 'current', step: 1 });
+});
+
 test('neither step reaching the Node leaves it offline, which the schedule tries again', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  replyTo = () => ({ code: 'ECONNREFUSED', error: 'connection refused' });
-  const run = runner({ reinstall: unreachedMachine, updateCallBoundMs: minutes(1) });
+  route();
+  open = false;
+  const run = runner({ reinstall: unreachedMachine });
   expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
   expect(updateStore(database).get(nodeA)?.state).toBe('offline');
   expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
 });
 
 test('a reinstall waiting for the first desktop login stays offline without asking for recovery', async () => {
+  route();
   updateStore(database).recordTarget(nodeA, 'darwin-arm64', 'ssh', at(0));
   writeFileSync(join(buildsFolder, hubVersion, 'handspike-agent-darwin-arm64'), 'agent build');
   writeFileSync(join(buildsFolder, hubVersion, 'handspike-darwin-arm64'), 'cli build');
   const behind = behindStore(database);
   behind.mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
-  replyTo = () => ({ code: 'ECONNREFUSED', error: 'connection refused' });
+  open = false;
   const run = runner({
     reinstall: async () => ({ detail: 'The Agent starts at the next login.', kind: 'unreached' }),
   });
@@ -394,32 +575,27 @@ test('a reinstall waiting for the first desktop login stays offline without aski
   expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
 });
 
-test('an update call that never gets a response counts as not reaching the Agent', async () => {
+test('a bound that passes while the Node has no connection open for calls leaves step 1 not reached', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  // An Agent that drops packets: each call ends only when its bound aborts it, with no response.
-  const silent: Fetch = async (url, init) => {
-    calls.push({ parts: [], path: new URL(url).pathname });
-    if (init.signal === undefined || init.signal === null) {
-      throw new Error('The call has no bound.');
-    }
-    await once(init.signal, 'abort');
-    throw init.signal.reason;
+  route();
+  // The connection closes before the call is answered, and does not open again.
+  replyTo = () => {
+    open = false;
+    return { kind: 'no-answer', reason: 'The Agent connection closed before the answer came.' };
   };
-  const run = runner({ fetch: silent, reinstall: unreachedMachine, updateCallBoundMs: 300 });
+  const run = runner({ reinstall: unreachedMachine, updateCallBoundMs: minutes(5) });
   expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
-  expect(updateStore(database).get(nodeA)?.state).toBe('offline');
   expect(attemptsOf().map((each) => [each.step, each.ended?.outcome])).toEqual([
     [1, 'unreached'],
     [2, 'unreached'],
   ]);
-  calls = [];
-  expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
-  expect(calls.filter((call) => call.path === updatePath)).toHaveLength(1);
+  expect(updateCalls()).toHaveLength(1);
 });
 
-test('an answer the Hub cannot read still shows the Agent was reached', async () => {
+test('an answer the Hub cannot read on an open connection fails the step', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  replyTo = () => ({ body: { error: 'boom' }, status: 500 });
+  route();
+  replyTo = () => answer(500, { error: 'boom' });
   const outcome = await runner({
     reinstall: unreachedMachine,
     updateCallBoundMs: minutes(1),
@@ -430,7 +606,8 @@ test('an answer the Hub cannot read still shows the Agent was reached', async ()
 
 test('a Node revoked while step 1 runs gets no step 2', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  replyTo = (call) => (call.path === statusPath ? statusOk : accepted(call, ['agent', 'cli']));
+  route();
+  replyTo = (call) => (call.name === 'status' ? statusOk : accepted(call, ['agent', 'cli']));
   const reinstalled: string[] = [];
   const reinstall: Reinstall = async (node) => {
     reinstalled.push(node);
@@ -454,11 +631,11 @@ test("the behind detail never says an Agent at the Hub's version is not at it", 
   // The Agent is at the version and the CLI is not; an apply refused for it marked the Node behind.
   report({ agent: hubVersion, cli: oldVersion });
   behindStore(database).mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
-  replyTo = (call) => (call.path === statusPath ? statusOk : accepted(call, ['cli']));
+  replyTo = (call) => (call.name === 'status' ? statusOk : accepted(call, ['cli']));
   let during: string | undefined;
   duringWait = () => {
     during ??= behindStore(database).get(nodeA)?.detail;
-    const attempt = calls.find((call) => call.manifest !== undefined)?.manifest?.attempt;
+    const attempt = updateCalls()[0]?.manifest?.attempt;
     if (attempt !== undefined) {
       report({ agent: hubVersion, cli: hubVersion }, [attempt]);
     }
@@ -474,13 +651,9 @@ test("the behind detail never says an Agent at the Hub's version is not at it", 
 
 test('no run is pushed while a step is under way, and the refusal says where the steps stand', async () => {
   report({ agent: oldVersion, cli: oldVersion });
-  replyTo = (call) => (call.path === statusPath ? statusOk : accepted(call, ['agent', 'cli']));
-  const agentCalls = scriptedCalls({
-    answer: () => ({ kind: 'no-answer', reason: '' }),
-    version: hubVersion,
-  });
+  replyTo = (call) => (call.name === 'status' ? statusOk : accepted(call, ['agent', 'cli']));
   const pusher = runPusher({
-    calls: agentCalls,
+    calls: connections,
     database,
     now: () => at(clock),
     version: hubVersion,
@@ -488,7 +661,7 @@ test('no run is pushed while a step is under way, and the refusal says where the
   let refusal: unknown;
   let attempt: AttemptIdentity | undefined;
   duringWait = () => {
-    attempt ??= calls.find((call) => call.manifest !== undefined)?.manifest?.attempt;
+    attempt ??= updateCalls()[0]?.manifest?.attempt;
     if (refusal === undefined) {
       // The Agent already reports the version, but the step has not succeeded.
       report({ agent: hubVersion, cli: hubVersion });
@@ -511,6 +684,5 @@ test('no run is pushed while a step is under way, and the refusal says where the
       update: `The Hub is bringing it to ${hubVersion}: step 1, the update call, is under way.`,
     },
   });
-  expect(calls.filter((call) => call.path !== updatePath && call.path !== statusPath)).toEqual([]);
-  expect(agentCalls.sent).toEqual([]);
+  expect(calls.filter((call) => call.name !== 'update' && call.name !== 'status')).toEqual([]);
 });

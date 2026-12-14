@@ -1,6 +1,8 @@
 import type { Database } from 'bun:sqlite';
 import { dirname, join } from 'node:path';
 
+import type { AgentCalls } from '@handspike/service/hub-connections.js';
+
 import { adoptionLockFolder } from '../adoption/adopt.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
 import { hubKey } from '../adoption/hub-key.js';
@@ -14,13 +16,15 @@ import { updateRunner } from './runner.js';
 import type { UpdateRunner } from './runner.js';
 
 // The update runner as the serving Hub runs it, for its schedule and for `node update` (ADR-0054):
-// over the Hub's database, its builds folder, its SSH material beside the database, and its locks,
-// with the reinstall of step 2 over SSH.
+// over the Hub's database, its Agent connections, its builds folder, its SSH material beside the
+// database, and its locks, with the reinstall of step 2 over SSH.
 
 export type HubUpdateRunnerSettings = {
   readonly host: SshHost;
   readonly database: Database;
   readonly databasePath: string;
+  /** The Hub's Agent connections, which the update call and the status call travel over. */
+  readonly calls: AgentCalls;
   /** The Hub's builds at its own version. */
   readonly builds: Builds;
   /** The bounds of step 1 and step 2, in seconds. */
@@ -40,6 +44,7 @@ export function hubUpdateRunner(settings: HubUpdateRunnerSettings): UpdateRunner
   let key: Promise<HubKey> | undefined;
   return updateRunner({
     builds,
+    calls: settings.calls,
     database,
     now,
     pushLocks: pushLockFolder(databasePath),

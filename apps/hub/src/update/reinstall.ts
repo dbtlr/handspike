@@ -5,10 +5,17 @@ import { join } from 'node:path';
 import { newRunIdentity } from '@handspike/api/identity.js';
 import type { AttemptIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
-import { resolvePath } from '@handspike/engine/executor/executor.js';
+import { readText, resolvePath } from '@handspike/engine/executor/executor.js';
 import { childPath } from '@handspike/engine/executor/path.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
-import { desktopSession } from '@handspike/engine/formulas/adoption/service.js';
+import {
+  desktopSession,
+  label,
+  readDaemonJob,
+  readLaunchAgentJob,
+  readLoomUnit,
+} from '@handspike/engine/formulas/adoption/service.js';
+import type { InstalledService } from '@handspike/engine/formulas/adoption/service.js';
 import { mustRun } from '@handspike/engine/formulas/adoption/shared.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 
@@ -21,8 +28,10 @@ import {
 } from '../adoption/adopt.js';
 import { carryOutHubRun } from '../adoption/carry-out.js';
 import type { HubRunStep } from '../adoption/carry-out.js';
+import { defaultAgentPort } from '../adoption/declaration.js';
 import type { HubKey } from '../adoption/hub-key.js';
 import { nodeCredentials } from '../database/credentials.js';
+import { hubCredentials } from '../database/hub-credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubOperation } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
@@ -40,6 +49,12 @@ import type { Reinstall, ReinstallResult } from './runner.js';
 // Agent's service, records the step's attempt with the newly placed Agent's `expect-attempt`, and
 // starts the service or leaves it for the next desktop login. The binaries go in place before the
 // service stops, so a failed copy never stops a working Agent. It keeps its own image until it stops.
+// The service keeps the listen address it has: the reinstall reads it from the installed service
+// file on the machine, as `service status` reads it, and names the Agent's default listen address
+// when it can read none (ADR-0054).
+
+/** The Agent's own default listen address, which the reinstall names when it reads none. */
+export const defaultAgentListen = `127.0.0.1:${String(defaultAgentPort)}`;
 
 /** What the reinstall needs from the Hub around it. */
 export type ReinstallContext = {
@@ -82,9 +97,11 @@ export function sshReinstall(context: ReinstallContext): Reinstall {
       // ADR-0053: the Hub starts no step that brings a revoked Node to its version.
       return failed(`${node} was revoked: the Hub reinstalls it only once it is paired again.`);
     }
-    const agentOrigin = paired?.agentOrigin;
-    if (agentOrigin === undefined) {
-      return failed(`The Hub has no address for the Agent of ${node}.`);
+    if (hubCredentials(context.database).get(node) === undefined) {
+      // ADR-0054: a Node to pair again is left out of the Hub's work, as a revoked one is.
+      return failed(
+        `The Hub holds no Hub credential for ${node}: it reinstalls it only once it is paired again.`,
+      );
     }
     // One run at a time on a machine (ADR-0044): the reinstall takes the locks `node adopt` takes,
     // for the Node and for its machine, so neither ends the other's run as one the Hub stopped.
@@ -103,7 +120,7 @@ export function sshReinstall(context: ReinstallContext): Reinstall {
         );
       }
       try {
-        return await reinstallOver(context, node, attempt, signal, route, account, agentOrigin);
+        return await reinstallOver(context, node, attempt, signal, route, account);
       } finally {
         machineLock.release();
       }
@@ -121,7 +138,6 @@ async function reinstallOver(
   signal: AbortSignal,
   route: SshRoute,
   account: string,
-  agentOrigin: string,
 ): Promise<ReinstallResult> {
   const hostKeys = pinnedKeys(
     await readKnownHosts(context.knownHostsFile),
@@ -159,7 +175,7 @@ async function reinstallOver(
   }
   try {
     updateStore(context.database).recordTarget(node, connection.target, 'ssh', context.now());
-    return await reinstallRun(context, node, attempt, connection, account, listenOf(agentOrigin));
+    return await reinstallRun(context, node, attempt, connection, account);
   } finally {
     await connection.close();
   }
@@ -167,13 +183,45 @@ async function reinstallOver(
 
 const failed = (detail: string): ReinstallResult => ({ detail, kind: 'failed' });
 
-// The address the Agent listens on, as `host:port`, from the origin the Hub reaches it at. A URL
-// leaves out its scheme's default port, which `listen` must still name.
-const listenOf = (agentOrigin: string): string => {
-  const url = new URL(agentOrigin);
-  const defaultPort = url.protocol === 'https:' ? '443' : '80';
-  return `${url.hostname}:${url.port || defaultPort}`;
+// A listen address the service accepts: `<host>:<port>`, with a port from 1 to 65535.
+const isListen = (value: string): boolean => {
+  const port = /^\S+:([1-9]\d{0,4})$/u.exec(value)?.[1];
+  return port !== undefined && Number(port) <= 65_535;
 };
+
+/**
+ * The listen address the Agent's installed service names on the machine, read through `on` from
+ * its service file as `agent.service` reads it: the systemd user unit on Linux, the LaunchDaemon or
+ * the login-session agent on macOS. `defaultAgentListen` when the file is missing, cannot be read,
+ * or names no address the service accepts.
+ */
+export async function installedListen(
+  on: Executor,
+  system: 'linux' | 'macos',
+  unit: 'daemon' | 'login-session',
+): Promise<string> {
+  let service: InstalledService | undefined;
+  try {
+    if (system === 'linux') {
+      const text = await readText(on, resolvePath(on, `~/.config/systemd/user/${label}.service`));
+      service = text === null ? undefined : readLoomUnit(text);
+    } else {
+      const path =
+        unit === 'daemon'
+          ? childPath('/Library/LaunchDaemons', `${label}.plist`)
+          : resolvePath(on, `~/Library/LaunchAgents/${label}.plist`);
+      const converted = (await on.stat(path))
+        ? await on.run('plutil', ['-convert', 'json', '-o', '-', path])
+        : undefined;
+      const read = unit === 'daemon' ? readDaemonJob : readLaunchAgentJob;
+      service = converted?.code === 0 ? read(converted.stdout) : undefined;
+    }
+  } catch {
+    service = undefined;
+  }
+  const listen = service?.variables.HANDSPIKE_AGENT_LISTEN;
+  return listen !== undefined && isListen(listen) ? listen : defaultAgentListen;
+}
 
 // Carries out the reinstall as a run the Hub carries out itself, and says how it ended.
 async function reinstallRun(
@@ -182,7 +230,6 @@ async function reinstallRun(
   attempt: AttemptIdentity,
   connection: SshConnection,
   account: string,
-  listen: string,
 ): Promise<ReinstallResult> {
   const system = connection.target.startsWith('darwin-') ? 'macos' : 'linux';
   const agentBuild = await context.builds.file('agent', connection.target);
@@ -248,6 +295,8 @@ async function reinstallRun(
   // operator.
   const service = meta('agent.service', account, serviceAccount, [stopped.operation]);
   const staged = stagedCliPath(attempt);
+  // The listen address the installed service names, read before the service stops.
+  let listen = defaultAgentListen;
 
   const steps: HubRunStep[] = [
     {
@@ -271,12 +320,15 @@ async function reinstallRun(
     },
     {
       executor: serviceExecutor,
-      inputs: async () => ({
-        account,
-        stopped: true,
-        system,
-        ...(system === 'macos' ? { unit } : {}),
-      }),
+      inputs: async () => {
+        listen = await installedListen(await serviceExecutor(), system, unit);
+        return {
+          account,
+          stopped: true,
+          system,
+          ...(system === 'macos' ? { unit } : {}),
+        };
+      },
       meta: stopped,
     },
     {

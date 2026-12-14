@@ -12,7 +12,7 @@ export type { NodeUpdateResult } from '../update/operator.js';
 // Hub serving the database runs on its own update runner (ADR-0054): step 1 with a new attempt,
 // then step 2 when step 1 fails, under the Node's update lock. It answers once the steps end.
 
-/** No step ran: the Node is not paired, has no Agent address, or its steps are under way. */
+/** No step ran: the Node is not paired, is to pair again, or its steps are under way. */
 export class UpdateNotStartedError extends FatalError {
   static override readonly code = 'update-not-started';
   static override readonly exitCode = EX_TEMPFAIL;

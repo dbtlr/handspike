@@ -37,10 +37,15 @@ export function describeUpdate(
       return `The Hub is bringing it to ${hubVersion}: step 2, the reinstall over SSH, is under way, after ${sentence(failed)}`;
     }
     case 'operator': {
-      return `Both steps to bring it to ${hubVersion} failed, ${sentence(failed)} Recover the Node through SSH or its console, then run handspike-hub node update ${update.node}.`;
+      // Step 2 left no failure only when it did not run: the Hub holds no SSH route (ADR-0054).
+      return update.step2Failure === undefined
+        ? `The steps to bring it to ${hubVersion} stopped: ${sentence(failed)} The Hub holds no SSH route to the machine, so it cannot reinstall the Agent. Recover the Node through its console, then run handspike-hub node update ${update.node}.`
+        : `Both steps to bring it to ${hubVersion} failed, ${sentence(failed)} Recover the Node through SSH or its console, then run handspike-hub node update ${update.node}.`;
     }
     case 'offline': {
-      return `The Agent is offline. The Hub will retry the update to ${hubVersion} on its schedule: ${sentence(failed)}`;
+      return update.step2Failure === undefined
+        ? `The Agent is offline, and the Hub holds no SSH route to the machine. The Hub will retry the update to ${hubVersion} when its Agent connection opens and on its schedule: ${sentence(failed)}`
+        : `The Agent is offline. The Hub will retry the update to ${hubVersion} on its schedule: ${sentence(failed)}`;
     }
     case 'current': {
       return undefined;

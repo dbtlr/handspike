@@ -5,36 +5,44 @@ import { join } from 'node:path';
 
 import { newAttemptIdentity } from '@handspike/api/identity.js';
 import type { AttemptIdentity, InstanceIdentity, NodeIdentity } from '@handspike/api/identity.js';
-import type { BinaryName, UpdateManifest } from '@handspike/api/update.js';
+import type { UpdateManifest } from '@handspike/api/update.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
+import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
 import { takePushLock } from '../apply/push-lock.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
+import { sshRoutes } from '../database/ssh-routes.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
 import type { AttemptOutcome, UpdateCause, UpdateStep } from '../database/updates.js';
-import { agentCallTimeoutMs } from '../runs/agent-client.js';
-import type { AgentCallTarget, Fetch } from '../runs/agent-client.js';
+import { agentCallTimeoutMs, statusOfAgent } from '../runs/agent-client.js';
 import type { Builds } from './builds.js';
-import { callStatus, callUpdate } from './client.js';
+import { callUpdate } from './client.js';
 import { describeUpdate, notAtVersionDetail } from './describe.js';
 
-// The Hub brings a Node's Agent and CLI to its own version (ADR-0040, ADR-0041): step 1, the update
-// call, then step 2, the reinstall over SSH, each inside its bound, then step 3, the operator. One
-// runner works one Node at a time, under the Node's update lock, which `node update` in another
-// process takes as well. A step succeeds only when, inside its bound, the Node's last report names
-// the step's attempt and both programs at the Hub's version, and then the Agent's status call
-// answers 200, which confirms the Agent accepts the Hub's credential (ADR-0053). The Hub learns of
-// reports through its database, which the service writes, so the runner reads the database until
-// the bound passes.
+// The Hub brings a Node's Agent and CLI to its own version (ADR-0040, ADR-0041, ADR-0054): step 1,
+// the update call over the Node's Agent connection, then step 2, the reinstall over SSH for a Node
+// the Hub holds an SSH route to, each inside its bound, then step 3, the operator. One runner works
+// one Node at a time, under the Node's update lock. A step succeeds only when, inside its bound,
+// the Node's last report names the step's attempt and both programs at the Hub's version, and then
+// the Agent's status call over the connection answers 200 naming the Node and the Hub's version,
+// which confirms the Agent accepts the Hub's credential (ADR-0053). The Hub learns of reports
+// through its database, so the runner reads the database until the bound passes.
+//
+// A Node is not at the Hub's version when its last report does not name that version for both
+// programs, or when its Agent connection names another version, whatever its last report named.
+// A revoked Node, and a Node to pair again, the Hub holding no Hub credential for it, get no step.
 
 /** Step 1's bound when `--update-call-bound` names none: 15 minutes. */
 export const defaultUpdateCallBoundMs = 15 * 60 * 1000;
 
 /** Step 2's bound when `--reinstall-bound` names none: 10 minutes. */
 export const defaultReinstallBoundMs = 10 * 60 * 1000;
+
+/** How long step 1 waits from its start for the Node's connection to be open for calls. */
+export const connectionWaitMs = 60 * 1000;
 
 /** How a step's work over SSH ended, before the Hub waits for the report it brings. */
 export type ReinstallResult =
@@ -67,12 +75,21 @@ export type UpdateRunnerSettings = {
   readonly now: () => string;
   readonly updateCallBoundMs?: number;
   readonly reinstallBoundMs?: number;
-  /** Step 2's work; without it step 2 fails at once. */
+  /**
+   * Step 2's work, for a Node the Hub holds an SSH route to; without it, as without a route, step 2
+   * does not reach the Node.
+   */
   readonly reinstall?: Reinstall;
-  readonly fetch?: Fetch;
+  /** The Hub's Agent connections, which the update call and the status call travel over. */
+  readonly calls: AgentCalls;
+  /** How long step 1 waits from its start for a connection open for calls: `connectionWaitMs`. */
+  readonly connectionWaitMs?: number;
   /** How often the runner reads the database for the report a step waits for. */
   readonly pollMs?: number;
-  /** The wait before an update call is made again after no answer or `update_under_way`. */
+  /**
+   * The wait before an update call is made again after no answer, `update_under_way` or
+   * `download_failed`.
+   */
   readonly retryMs?: number;
   /** How long a step waits for a push under way to end before it gives up starting. */
   readonly pushWaitMs?: number;
@@ -85,8 +102,9 @@ export type UpdateRunnerSettings = {
 export type SkipReason =
   /** The Node is not paired, or was revoked: no step starts until it is paired (ADR-0053). */
   | 'not-paired'
-  | 'no-agent-address'
-  /** The last report names both programs at the Hub's version. */
+  /** The Hub holds no Hub credential for the Node: no step starts until it is paired again. */
+  | 'to-pair-again'
+  /** The last report names both programs at the Hub's version, and the connection no other. */
   | 'at-version'
   /** Both steps failed at this version: step 3 waits for the operator. */
   | 'held'
@@ -132,12 +150,22 @@ export const bothAt = (
   version: string,
 ): boolean => versions?.agent === version && versions.cli === version;
 
+/**
+ * Whether a Node is known to be at `version`: its last report names it for both programs, and its
+ * Agent connection, when it has one, names no other (ADR-0054).
+ */
+export const knownAtVersion = (
+  versions: { readonly agent: string; readonly cli?: string | undefined } | undefined,
+  connected: string | undefined,
+  version: string,
+): boolean => bothAt(versions, version) && (connected === undefined || connected === version);
+
 export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
   const {
     builds,
+    calls,
     clock = () => performance.now(),
     database,
-    fetch = globalThis.fetch,
     now,
     pollMs = 1000,
     pushWaitMs = 30_000,
@@ -148,7 +176,9 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     updateCallBoundMs = defaultUpdateCallBoundMs,
     version,
   } = settings;
+  const waitForConnectionMs = settings.connectionWaitMs ?? connectionWaitMs;
   const credentials = nodeCredentials(database);
+  const routes = sshRoutes(database);
   const hubCredential = hubCredentials(database);
   const reports = lastReports(database);
   const updates = updateStore(database);
@@ -172,19 +202,28 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     checkStopped();
   };
 
-  // Where to call the Node's Agent, read afresh for each call, or undefined when the Hub cannot.
-  const targetFor = (node: NodeIdentity, timeoutMs: number): AgentCallTarget | undefined => {
+  // Why the Hub's work leaves the Node out, read afresh each time: not paired, revoked, or to pair
+  // again (ADR-0053, ADR-0054). `undefined` when it gets the steps.
+  const leftOut = (node: NodeIdentity): 'not-paired' | 'to-pair-again' | undefined => {
     const paired = credentials.node(node);
-    const credential = hubCredential.get(node);
-    if (
-      paired === undefined ||
-      paired.revokedAt !== undefined ||
-      paired.agentOrigin === undefined ||
-      credential === undefined
-    ) {
-      return undefined;
+    if (paired === undefined || paired.revokedAt !== undefined) {
+      return 'not-paired';
     }
-    return { agentOrigin: paired.agentOrigin, credential, fetch, timeoutMs, version };
+    let credential: string | undefined;
+    try {
+      credential = hubCredential.get(node);
+    } catch {
+      credential = undefined;
+    }
+    return credential === undefined ? 'to-pair-again' : undefined;
+  };
+
+  // Waits at most `ms` for the Node's connection to be open for calls, or less when the runner
+  // stops.
+  const waitForConnection = async (node: NodeIdentity, ms: number): Promise<void> => {
+    checkStopped();
+    await Promise.race([calls.whenOpenForCalls(node, Math.max(0, ms), stopping.signal), stopped]);
+    checkStopped();
   };
 
   // Refreshes the detail of a Node behind for its version, so it names where the steps stand. Under
@@ -260,32 +299,23 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     ) {
       return false;
     }
-    const target = targetFor(node, Math.max(1, Math.min(remainingMs, agentCallTimeoutMs)));
-    if (target === undefined) {
-      return false;
-    }
-    const status = await callStatus(target, node);
-    return status.kind === 'confirmed' && status.version === version;
+    const status = await statusOfAgent({
+      calls,
+      node,
+      timeoutMs: Math.max(1, Math.min(remainingMs, agentCallTimeoutMs)),
+    });
+    return status?.node === node && status.version === version;
   };
 
-  // The binaries step 1 carries: each program the last report does not show at the version, or
-  // both. Undefined, with why, when the Hub has no build for the Node's target.
-  const binariesFor = async (
+  // The manifest of step 1: the binaries for `target` of each program the last report does not
+  // show at the version, or of both. Undefined, with why, when the Hub has no build of one.
+  const manifestFor = async (
     node: NodeIdentity,
+    target: string,
     every: boolean,
-  ): Promise<
-    | { manifest: Omit<UpdateManifest, 'attempt'>; files: Partial<Record<BinaryName, string>> }
-    | { missing: string }
-  > => {
-    const target = updates.target(node)?.target;
-    if (target === undefined) {
-      return {
-        missing: `The Hub does not know the build target of ${node}: its Agent names none, and the Hub has not reached the machine over SSH.`,
-      };
-    }
+  ): Promise<{ manifest: Omit<UpdateManifest, 'attempt'> } | { missing: string }> => {
     const versions = reports.get(node)?.versions;
     const manifest: Omit<UpdateManifest, 'attempt'> = { binaries: {}, target, version };
-    const files: Partial<Record<BinaryName, string>> = {};
     for (const program of ['agent', 'cli'] as const) {
       if (!every && versions?.[program] === version) {
         continue;
@@ -298,49 +328,73 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
         };
       }
       manifest.binaries[program] = { sha256: file.sha256, size: file.size };
-      files[program] = file.path;
     }
-    return { files, manifest };
+    return { manifest };
   };
 
-  // Step 1: the update call, made again within the bound as ADR-0041 allows, then the wait for the
-  // report naming the attempt.
+  const helloRefused: StepResult = {
+    detail:
+      "The Agent refused the Hub's credential: it closed its Agent connection at the Hub's hello.",
+    outcome: 'failed',
+  };
+
+  // Step 1: the update call over the Node's Agent connection, made again within the bound as
+  // ADR-0041 and ADR-0054 allow, then the wait for the report naming the attempt. It is not reached
+  // when the Hub knows no build target for the Node, when the Node has no connection open for calls
+  // within `connectionWaitMs` of its start, or when its bound passes while the Node has none. It
+  // fails when the Agent refuses the call with a reason that ends it, when the Agent closed its
+  // connection at the hello, or when its bound passes while the connection is open for calls.
   const updateCallStep = async (
     node: NodeIdentity,
     attempt: AttemptIdentity,
   ): Promise<StepResult> => {
-    const deadline = clock() + updateCallBoundMs;
+    const started = clock();
+    const deadline = started + updateCallBoundMs;
     const remaining = (): number => deadline - clock();
+    const target = updates.target(node)?.target;
+    if (target === undefined) {
+      return {
+        detail: `The Hub does not know the build target of ${node}: its Agent names none, and the Hub has not reached the machine over SSH.`,
+        outcome: 'unreached',
+      };
+    }
+    const openBy = started + Math.min(waitForConnectionMs, updateCallBoundMs);
+    while (!calls.openForCalls(node)) {
+      if (calls.refusedHello(node)) {
+        return helloRefused;
+      }
+      const left = openBy - clock();
+      if (left <= 0) {
+        return {
+          detail: `${node} had no Agent connection open for calls within ${seconds(waitForConnectionMs)} of the step's start.`,
+          outcome: 'unreached',
+        };
+      }
+      // oxlint-disable-next-line eslint/no-await-in-loop -- waiting for the connection.
+      await waitForConnection(node, Math.min(pollMs, left));
+    }
     let answered = false;
     let every = false;
-    let reached = false;
     let lastProblem = 'no answer came';
     let oldInstance: InstanceIdentity | undefined;
     while (remaining() > 0) {
       checkStopped();
+      if (calls.refusedHello(node)) {
+        return helloRefused;
+      }
       if (!answered) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- one call at a time.
-        const chosen = await binariesFor(node, every);
+        const chosen = await manifestFor(node, target, every);
         if ('missing' in chosen) {
           return { detail: chosen.missing, outcome: 'failed' };
         }
-        const target = targetFor(node, Math.max(1, remaining()));
-        if (target === undefined) {
-          return {
-            detail: `${node} is no longer paired, or has no Agent address.`,
-            outcome: 'failed',
-          };
-        }
         // oxlint-disable-next-line eslint/no-await-in-loop -- one call at a time.
-        const outcome = await callUpdate(target, { ...chosen.manifest, attempt }, chosen.files);
-        // Only a response shows the Agent was reached: a call that timed out or broke off may
-        // have met a machine that drops packets (ADR-0040's offline Node).
-        if (
-          outcome.kind !== 'not-reached' &&
-          (outcome.kind !== 'no-answer' || outcome.status !== undefined)
-        ) {
-          reached = true;
-        }
+        const outcome = await callUpdate(
+          calls,
+          node,
+          { ...chosen.manifest, attempt },
+          Math.max(1, remaining()),
+        );
         switch (outcome.kind) {
           case 'accepted': {
             answered = true;
@@ -359,13 +413,13 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
               every = true;
               continue;
             }
-            if (outcome.reason !== 'update_under_way') {
+            if (outcome.reason !== 'update_under_way' && outcome.reason !== 'download_failed') {
               return {
                 detail: `The Agent refused the update call, ${outcome.reason}: ${outcome.detail}`,
                 outcome: 'failed',
               };
             }
-            lastProblem = `the Agent answered update_under_way: ${outcome.detail}`;
+            lastProblem = `the Agent answered ${outcome.reason}: ${outcome.detail}`;
             // oxlint-disable-next-line eslint/no-await-in-loop -- the wait before calling again.
             await pause(retryMs, remaining());
             continue;
@@ -376,13 +430,15 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
               outcome: 'failed',
             };
           }
-          case 'credential-refused': {
-            return {
-              detail: "The Agent refused the Hub's credential on the update call.",
-              outcome: 'failed',
-            };
+          case 'not-reached': {
+            if (calls.refusedHello(node)) {
+              return helloRefused;
+            }
+            lastProblem = outcome.reason;
+            // oxlint-disable-next-line eslint/no-await-in-loop -- waiting for a connection.
+            await waitForConnection(node, Math.min(retryMs, remaining()));
+            continue;
           }
-          case 'not-reached':
           case 'no-answer': {
             lastProblem = outcome.reason;
             break;
@@ -402,16 +458,19 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       // oxlint-disable-next-line eslint/no-await-in-loop -- the wait before the next look.
       await pause(answered ? pollMs : retryMs, remaining());
     }
-    if (!reached) {
+    if (calls.refusedHello(node)) {
+      return helloRefused;
+    }
+    if (!calls.openForCalls(node)) {
       return {
-        detail: `No call got a response from the Agent within ${seconds(updateCallBoundMs)}: ${lastProblem}.`,
+        detail: `The bound of ${seconds(updateCallBoundMs)} passed while ${node} had no Agent connection open for calls: ${trimmed(lastProblem)}.`,
         outcome: 'unreached',
       };
     }
     return {
       detail: answered
         ? `No report named attempt ${attempt} with both programs at ${version}, and the Agent accepting the Hub's credential, within ${seconds(updateCallBoundMs)}.`
-        : `The update call got no answer within ${seconds(updateCallBoundMs)}: ${lastProblem}.`,
+        : `The update call got no answer within ${seconds(updateCallBoundMs)}: ${trimmed(lastProblem)}.`,
       outcome: 'failed',
     };
   };
@@ -422,7 +481,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     attempt: AttemptIdentity,
   ): Promise<StepResult> => {
     if (reinstall === undefined) {
-      return { detail: 'This Hub cannot reach the machine over SSH.', outcome: 'failed' };
+      return { detail: 'This Hub cannot reach the machine over SSH.', outcome: 'unreached' };
     }
     const deadline = clock() + reinstallBoundMs;
     const remaining = (): number => deadline - clock();
@@ -466,12 +525,30 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       refreshBehind(node);
       return { kind: 'current', step: 1 };
     }
-    updates.endStep(node, one.outcome, one.detail, undefined, now());
-    // A Node revoked while step 1 ran gets no step 2 (ADR-0053): the Hub starts no step until it is
-    // paired again. Its record stays at step 1, which the next bring after pairing starts over.
-    if (credentials.node(node)?.revokedAt !== undefined) {
-      return { kind: 'skipped', reason: 'not-paired' };
+    // A Node revoked, or to pair again, while step 1 ran gets no step 2 (ADR-0053, ADR-0054): the
+    // Hub starts no step until it is paired again. Its record stays at step 1, which the next bring
+    // after pairing starts over.
+    const out = leftOut(node);
+    if (out !== undefined) {
+      updates.endStep(node, one.outcome, one.detail, undefined, now());
+      return { kind: 'skipped', reason: out };
     }
+    // Step 2 runs only for a Node the Hub holds an SSH route to. Without one it does not reach the
+    // Node, which is no failure: a Node step 1 did not reach is offline, and one whose step 1 failed
+    // is held for an operator.
+    if (reinstall === undefined || routes.get(node) === undefined) {
+      const state = one.outcome === 'unreached' ? 'offline' : 'operator';
+      updates.endStep(node, one.outcome, one.detail, state, now());
+      refreshBehind(node);
+      return {
+        failures: [
+          one.detail,
+          `The Hub holds no SSH route to the machine of ${node}, so step 2, the reinstall over SSH, did not run.`,
+        ],
+        kind: state,
+      };
+    }
+    updates.endStep(node, one.outcome, one.detail, undefined, now());
     const second = newAttemptIdentity();
     updates.startStep(node, version, 2, second, cause, now());
     refreshBehind(node);
@@ -494,12 +571,9 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       if (stopping.signal.aborted) {
         return { kind: 'skipped', reason: 'stopped' };
       }
-      const paired = credentials.node(node);
-      if (paired === undefined || paired.revokedAt !== undefined) {
-        return { kind: 'skipped', reason: 'not-paired' };
-      }
-      if (paired.agentOrigin === undefined) {
-        return { kind: 'skipped', reason: 'no-agent-address' };
+      const out = leftOut(node);
+      if (out !== undefined) {
+        return { kind: 'skipped', reason: out };
       }
       mkdirSync(settings.updateLocks, { mode: 0o700, recursive: true });
       const lock = takeExclusiveLock(join(settings.updateLocks, `${node}.lock`));
@@ -523,7 +597,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
           if (held?.version === version && held.state === 'operator') {
             return { kind: 'skipped', reason: 'held' };
           }
-          if (bothAt(reports.get(node)?.versions, version)) {
+          if (knownAtVersion(reports.get(node)?.versions, calls.agentVersion(node), version)) {
             return { kind: 'skipped', reason: 'at-version' };
           }
         }
@@ -551,6 +625,9 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     },
   };
 }
+
+// A reason without its closing full stop, to sit inside a sentence.
+const trimmed = (reason: string): string => reason.replace(/\.$/u, '');
 
 // A bound in words, such as `15 minutes` or `90 seconds`.
 function seconds(ms: number): string {

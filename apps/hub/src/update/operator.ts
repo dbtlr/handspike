@@ -55,8 +55,8 @@ const notStarted = (node: NodeIdentity, outcome: BringOutcome): string | undefin
     case 'not-paired': {
       return `${node} is not paired, or its pairing was revoked: pairing it brings it to the Hub's version.`;
     }
-    case 'no-agent-address': {
-      return `The Hub has no address for the Agent of ${node}.`;
+    case 'to-pair-again': {
+      return `The Hub holds no Hub credential for ${node}: pair it again with node approve or node adopt, and the Hub then brings it to its version.`;
     }
     case 'under-way': {
       return `The steps that bring ${node} to the Hub's version are under way; wait for them to end.`;

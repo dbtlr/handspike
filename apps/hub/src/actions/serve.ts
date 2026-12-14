@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
+import type { NodeIdentity } from '@handspike/api/identity.js';
 import { isRepo } from '@handspike/engine/fleet/repo.js';
 import type { ConnectionData } from '@handspike/service/hub-connections.js';
 import { isServingName, issueServingCertificate } from '@handspike/service/hub-identity.js';
@@ -29,7 +30,7 @@ import { localApp } from '../local/app.js';
 import { claimServeFolder, listenLocally } from '../local/listener.js';
 import type { LocalListener } from '../local/listener.js';
 import { requestHandlers } from '../requests/requests.js';
-import { agentLinks } from '../runs/links.js';
+import { afterOpenForCalls, agentLinks } from '../runs/links.js';
 import { runPusher } from '../runs/push.js';
 import { hubTrustAnchor, opensslThrough } from '../store/trust-anchor.js';
 import { buildsFolderFrom, hubBuilds } from '../update/builds.js';
@@ -197,11 +198,13 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * the run's signal aborts. It serves only TLS (ADR-0053): it makes the Hub's trust anchor the first
  * time it serves and keeps it in the store, and serves a certificate the anchor signed for the
  * names of `--name`, or the listen host, renewing it before it runs short (ADR-0051). It serves the
- * pairing exchange and the Agent connection, records each connection as it opens, answers its
- * first probe and closes, and records every connection as closed when it starts and stops. Every
- * call it makes to an Agent, the run call, the withdrawal, the status call and the inventory
- * refresh, travels over that Agent's connection (ADR-0054); only the update call still goes to the
- * Agent's listener. A relative `--database` or `--fleet` is read from the run's working
+ * pairing exchange, the Agent connection, which it opens to an Agent at any version, and the build
+ * download of `--builds`, records each connection as it opens, answers its first probe and closes,
+ * and records every connection as closed when it starts and stops. Every call it makes to an Agent,
+ * the run call, the withdrawal, the status call, the inventory refresh and the update call, travels
+ * over that Agent's connection (ADR-0054), and it sends no request to an Agent's listener. Once a
+ * Node's connection is open for calls, it withdraws the Node's unanswered runs, then starts the
+ * steps of ADR-0040 for it when it is not at the Hub's version. A relative `--database` or `--fleet` is read from the run's working
  * folder. With `--fleet`, the Hub names each Node its capture scope and check-in interval from that checkout of the Fleet
  * configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
@@ -210,8 +213,9 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * answers plan and apply that it has no Fleet configuration. It brings each paired Node's Agent and
  * CLI to its own version through the steps of ADR-0040, with the builds of `--builds` and the
  * bounds of `--update-call-bound` and `--reinstall-bound`: for a Node whose recorded report shows
- * either program at another version, and, for every Node not known to be at its version, at start
- * and on an interval. It serves the work of `node apply`, `node update`, and `node inventory
+ * either program at another version, or whose connection names another version, and, for every
+ * Node not known to be at its version, at start, on an interval, and when its connection becomes
+ * open for calls. It serves the work of `node apply`, `node update`, and `node inventory
  * --refresh` on a Unix socket in the `serve` folder (ADR-0054): the operator's plan and apply, the
  * steps of ADR-0040 as the operator's ask on the same update runner, and the inventory refresh.
  * Stopping takes no new connection, on either listener, and
@@ -261,7 +265,15 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     connections.closeAll(now());
     // Every call the Hub makes to an Agent travels over that Agent's connection (ADR-0054), so the
     // connections come before everything that calls one.
-    const links = agentLinks({ database, now, version: Package.version });
+    // What the Hub does once a Node's connection is open for calls, set once the pusher and the
+    // update scheduler exist; until then it does nothing.
+    const openedForCalls: { handle?: (node: NodeIdentity) => void } = {};
+    const links = agentLinks({
+      database,
+      now,
+      onOpenForCalls: (node) => openedForCalls.handle?.(node),
+      version: Package.version,
+    });
     const pusher = runPusher({ calls: links, database, now, version: Package.version });
     // With the Fleet configuration, the Hub finishes the apply of a Node that is behind at the
     // Node's next report (ADR-0031).
@@ -285,6 +297,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const builds = hubBuilds(buildsFolderFrom(host, options.builds, databasePath), Package.version);
     const runner = hubUpdateRunner({
       builds,
+      calls: links,
       database,
       databasePath,
       host,
@@ -294,6 +307,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       version: Package.version,
     });
     const updates = updateScheduler({
+      calls: links,
       database,
       runner,
       version: Package.version,
@@ -301,6 +315,22 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         void out.warn(message);
       },
     });
+    // Once a Node's connection is open for calls, the Hub withdraws its unanswered runs and then
+    // starts its steps when it is not at the Hub's version (ADR-0054). Nothing of it throws into the
+    // connection.
+    const afterOpened = afterOpenForCalls({
+      database,
+      now,
+      pushLocks,
+      pusher,
+      updates,
+      warn: (message) => {
+        void out.warn(message);
+      },
+    });
+    openedForCalls.handle = (node) => {
+      void afterOpened(node);
+    };
     const requests = requestHandlers({
       checkout,
       database,

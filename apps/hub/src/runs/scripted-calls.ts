@@ -25,7 +25,9 @@ export type ScriptedCalls = AgentCalls & {
  * connection open for calls that names `version`, unless `open`, `agentVersion` or `refusedHello`
  * says otherwise for it; a Node `open` gives no connection names no version unless `agentVersion`
  * says one. A call to a Node whose connection is not open for calls is not reached, and `answer`
- * is not asked.
+ * is not asked. Waiting for a connection that is not open for calls waits through `wait`, which
+ * a test gives to move its own clock, and then answers whether it is open; with no `wait` it
+ * answers at once.
  */
 export function scriptedCalls(script: {
   /** The Hub's own version, which each Node's connection names unless `agentVersion` says not. */
@@ -34,6 +36,7 @@ export function scriptedCalls(script: {
   readonly open?: (node: NodeIdentity) => boolean;
   readonly agentVersion?: (node: NodeIdentity) => string | undefined;
   readonly refusedHello?: (node: NodeIdentity) => boolean;
+  readonly wait?: (ms: number) => Promise<void>;
 }): ScriptedCalls {
   const sent: SentCall[] = [];
   const open = (node: NodeIdentity): boolean => script.open?.(node) ?? true;
@@ -64,6 +67,11 @@ export function scriptedCalls(script: {
     openForCalls: open,
     refusedHello: (node) => script.refusedHello?.(node) ?? false,
     sent,
-    whenOpenForCalls: async (node) => open(node),
+    whenOpenForCalls: async (node, timeoutMs) => {
+      if (!open(node)) {
+        await script.wait?.(timeoutMs);
+      }
+      return open(node);
+    },
   };
 }
