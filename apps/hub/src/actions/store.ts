@@ -1,0 +1,142 @@
+import { resolve } from 'node:path';
+
+import { EX_USAGE, FatalError } from '@loomcli/core';
+import type { ActionHandler } from '@loomcli/core';
+
+import type {
+  confirmRestoreCommand,
+  exportKeyCommand,
+  resetCommand,
+  restoreKeyCommand,
+  rotateKeyCommand,
+} from '../commands/store.js';
+import { trustedNodes } from '../database/node-list.js';
+import type { TrustedNode } from '../database/node-list.js';
+import { openDatabase } from '../database/open.js';
+import { exportKey, resetStore, restoreKey, rotateKey } from '../store/keys.js';
+import { confirmRestore } from '../store/state.js';
+import { databasePathFrom } from './serve.js';
+
+// The `store` commands (ADR-0052). Each opens the database without the store's check, because it
+// is what repairs the files that check reads, and makes the checks of its own that it needs.
+
+type StoreHost = Parameters<typeof databasePathFrom>[0];
+
+const openForStore = (host: StoreHost, database: string | undefined) =>
+  openDatabase(databasePathFrom(host, database), { create: false, store: 'unchecked' });
+
+/** `store reset` was run without `--yes`. */
+export class ResetNotConfirmedError extends FatalError {
+  static override readonly code = 'reset-not-confirmed';
+  static override readonly exitCode = EX_USAGE;
+
+  constructor() {
+    super(
+      'Resetting the store deletes every entry, so every Node must be paired again and a Hub that serves TLS makes a new trust anchor. Pass --yes to reset it.',
+    );
+    this.name = 'ResetNotConfirmedError';
+  }
+}
+
+export const exportStoreKey: ActionHandler<typeof exportKeyCommand> = async ({
+  args,
+  host,
+  options,
+  out,
+}) => {
+  const to = resolve(host.cwd, args.file);
+  const database = openForStore(host, options.database);
+  try {
+    exportKey(database, to);
+  } finally {
+    database.close();
+  }
+  await out.info(
+    `Wrote the recovery key to ${to}. Keep it off the Hub: with a copy of the database it rebuilds the Hub.`,
+  );
+};
+
+export const restoreStoreKey: ActionHandler<typeof restoreKeyCommand> = async ({
+  args,
+  host,
+  options,
+  out,
+}) => {
+  const from = resolve(host.cwd, args.file);
+  const database = openForStore(host, options.database);
+  try {
+    restoreKey(database, from);
+  } finally {
+    database.close();
+  }
+  await out.info(
+    'Put the recovery key in place as the store key file. A rebuilt Hub is in the restore hold: run handspike-hub store confirm-restore before it starts.',
+  );
+};
+
+export const rotateStoreKey: ActionHandler<typeof rotateKeyCommand> = async ({
+  host,
+  options,
+  out,
+}) => {
+  const database = openForStore(host, options.database);
+  try {
+    rotateKey(database);
+  } finally {
+    database.close();
+  }
+  await out.info(
+    'Made a new store key and encrypted every entry again under it. A recovery key exported before now opens nothing: export a new one with handspike-hub store export-key.',
+  );
+};
+
+export const resetHubStore: ActionHandler<typeof resetCommand> = async ({ host, options, out }) => {
+  if (!options.yes) {
+    throw new ResetNotConfirmedError();
+  }
+  const database = openForStore(host, options.database);
+  try {
+    resetStore(database);
+  } finally {
+    database.close();
+  }
+  await out.info(
+    'Deleted every entry of the store and made a new store key. Pair every Node again with node pair or node adopt, and export a recovery key with handspike-hub store export-key.',
+  );
+};
+
+function describeTrusted(node: TrustedNode): string {
+  if (node.revokedAt !== null) {
+    return `${node.node}: revoked at ${node.revokedAt}.`;
+  }
+  const again = node.pairing === 'pair-again' ? ', with no Hub credential' : '';
+  return `${node.node}: paired at ${node.pairedAt}${again}.`;
+}
+
+export const confirmStoreRestore: ActionHandler<typeof confirmRestoreCommand> = async ({
+  host,
+  options,
+  out,
+}) => {
+  const database = openForStore(host, options.database);
+  let nodes: TrustedNode[];
+  let confirmed: boolean;
+  try {
+    nodes = trustedNodes(database);
+    ({ confirmed } = confirmRestore(database));
+  } finally {
+    database.close();
+  }
+  await out.results(nodes);
+  if (!confirmed) {
+    await out.info('The Hub is not in the restore hold. Nothing changed.');
+    return;
+  }
+  const trusted =
+    nodes.length === 0
+      ? 'The database trusts no Node.'
+      : `The database trusts these Nodes:\n${nodes.map(describeTrusted).join('\n')}`;
+  await out.info(
+    `Ended the restore hold. ${trusted}\nBefore the Hub starts, revoke each Node that was revoked after this database was copied, and pair again each Node paired after it.`,
+  );
+};

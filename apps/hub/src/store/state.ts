@@ -206,6 +206,33 @@ function settled(database: Database): Finding {
   return found.kind === 'new' ? { key: makeStore(database), kind: 'ready' } : found;
 }
 
+// The key a finding allows the store to be opened with, or the error that says why it cannot.
+function keyOrThrow(found: Finding, path: string): StoreKey {
+  switch (found.kind) {
+    case 'ready': {
+      return found.key;
+    }
+    case 'key-missing': {
+      throw new StoreKeyMissingError(path);
+    }
+    case 'key-mismatch': {
+      throw new StoreKeyMismatchError(path);
+    }
+    case 'held': {
+      throw new RestoreHoldError(path, found.reason);
+    }
+    case 'new':
+    case 'leftover': {
+      // Both are settled under the write lock before a finding reaches here.
+      throw new Error('The store was neither made nor settled before it was opened.');
+    }
+    default: {
+      const _exhaustive: never = found;
+      return _exhaustive;
+    }
+  }
+}
+
 /**
  * The store key of a database whose files agree with it, making the key and the trust file of a
  * database that records none and has neither. Throws `StoreKeyMissingError`,
@@ -213,35 +240,19 @@ function settled(database: Database): Finding {
  * the database's write lock and looks again, so it must not run inside a caller's transaction.
  */
 export function checkStore(database: Database): StoreKey {
-  let found = look(database);
-  if (found.kind !== 'ready' && !database.inTransaction) {
-    // Another Hub process may be part way through a pairing or a rotation. Its transaction holds
-    // the write lock while its files and the database differ, so look again once it has ended.
-    found = underWriteLock(database, () => settled(database));
-  }
-  switch (found.kind) {
-    case 'ready': {
-      return found.key;
-    }
-    case 'key-missing': {
-      throw new StoreKeyMissingError(database.filename);
-    }
-    case 'key-mismatch': {
-      throw new StoreKeyMismatchError(database.filename);
-    }
-    case 'held': {
-      throw new RestoreHoldError(database.filename, found.reason);
-    }
-    case 'new':
-    case 'leftover': {
-      // Only reached inside a caller's transaction, which a check never is at open.
-      throw new Error('The store cannot be made or settled inside another transaction.');
-    }
-    default: {
-      const _exhaustive: never = found;
-      return _exhaustive;
-    }
-  }
+  const found = look(database);
+  // Another Hub process may be part way through a pairing or a rotation. Its transaction holds the
+  // write lock while its files and the database differ, so look again once it has ended.
+  return found.kind === 'ready'
+    ? found.key
+    : underWriteLock(database, () => keyOrThrow(settled(database), database.filename));
+}
+
+/**
+ * As `checkStore`, for a caller that already holds the database's write lock in its transaction.
+ */
+export function checkStoreLocked(database: Database): StoreKey {
+  return keyOrThrow(settled(database), database.filename);
 }
 
 /**
