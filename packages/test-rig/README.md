@@ -166,7 +166,7 @@ CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.
 
 ### Prove the encrypted Agent connection
 
-The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-connection.md) needs both disposable machines. This test and the local TLS tests use `openssl` from `PATH`, either macOS LibreSSL or OpenSSL 3 or later. Handspike uses it to generate a fresh Hub certificate and key in memory. The proof leaves a guest executable on each disposable machine. Start from the repository root with no other rig in use.
+The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-connection.md) needs both disposable machines. This test and the local TLS tests use `openssl` from `PATH`, either macOS LibreSSL or OpenSSL 3 or later. Handspike uses it to make a fresh trust anchor for the Hub, and each serving certificate the anchor signs, with their keys in memory. The proof leaves a guest executable on each disposable machine. Start from the repository root with no other rig in use.
 
 ```sh
 (
@@ -182,7 +182,7 @@ The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-co
 )
 ```
 
-The rig copies a compiled test program over its verified SSH setup connection. It passes disposable credentials and the expected certificate on standard input. The guest opens no Agent port and runs no scheduled check-in. It uses the real CLI client to read fixture state, checks refusal of plaintext, a different Hub identity and exchanged caller credentials, then opens the Agent connection. A TCP relay on the Mac forwards encrypted bytes to the proof Hub. It drops the connection once. The test then stops and recreates the Hub listener and connection registry with the same identity. Each time, a fresh probe must complete.
+The rig copies a compiled test program over its verified SSH setup connection. It passes disposable credentials and the certificate of the Hub's trust anchor on standard input. The guest opens no Agent port and runs no scheduled check-in. It uses the real CLI client to read fixture state, checks refusal of plaintext, a different Hub identity and exchanged caller credentials, then opens the Agent connection. A TCP relay on the Mac forwards encrypted bytes to the proof Hub. It drops the connection once. The test then stops the Hub listener and recreates it and the connection registry with a new serving certificate of the same anchor, as a restarted Hub issues one. The guest holds only the anchor. Each time, a fresh probe must complete.
 
 One local run on Apple silicon with Bun 1.4.5 gave the following measurements. They describe this rig only.
 
