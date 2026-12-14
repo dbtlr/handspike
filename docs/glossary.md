@@ -68,7 +68,7 @@ An Agent's ask to be paired as a named Node. It grants nothing until an operator
 _Avoid_: Invitation, enrollment request, join request
 
 **Pairing code**:
-The short text an Agent shows for its pairing request, which only that request and the Hub's trust anchor produce. An operator gives it to the Hub to approve that request. It is not a credential.
+The one-time secret an Agent makes and shows for its pairing request. An operator gives it to the Hub to approve that request, and it lets the Agent check that the approval came from that Hub. It is not a credential.
 _Avoid_: Token, PIN, password
 
 **Adoption**:
