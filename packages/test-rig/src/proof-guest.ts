@@ -7,7 +7,7 @@ import { z } from 'zod';
 
 const setupSchema = z.object({
   agent: z.string(),
-  cert: z.string(),
+  anchor: z.string(),
   cli: z.string(),
   origin: z.string(),
   other: z.string(),
@@ -28,11 +28,13 @@ export async function refusedSocket(
   });
   // Bun reports both refusals and network failures as close 1006. Only the
   // error event distinguishes them. A refused upgrade has no HTTP status field.
+  // Every Hub's trust anchor has the same subject, so a certificate of another
+  // anchor is found by name and fails at its signature.
   socket.addEventListener('error', (event) => {
     const error: unknown = event.error;
     refused.resolve(
       expected === 'certificate'
-        ? error instanceof Error && 'code' in error && error.code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
+        ? error instanceof Error && 'code' in error && error.code === 'CERT_SIGNATURE_FAILURE'
         : event.message.endsWith('Expected 101 status code: 401'),
     );
   });
@@ -46,8 +48,8 @@ async function run() {
   if (setup.done) {
     throw new Error('missing setup');
   }
-  const { agent, cli, cert, other, origin, version } = setupSchema.parse(JSON.parse(setup.value));
-  const peer = verifiedHub(origin, cert);
+  const { agent, anchor, cli, other, origin, version } = setupSchema.parse(JSON.parse(setup.value));
+  const peer = verifiedHub(origin, anchor);
   const unexpected = verifiedHub(origin, other);
   async function state(target: typeof peer, credential: string) {
     return hubClient({ credential, fetch: target.fetch, origin, version }).state({
@@ -64,7 +66,7 @@ async function run() {
   }
   function refusedPlaintext() {
     try {
-      verifiedHub(origin.replace('https:', 'http:'), cert);
+      verifiedHub(origin.replace('https:', 'http:'), anchor);
       return false;
     } catch {
       return true;

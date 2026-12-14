@@ -8,39 +8,43 @@ import { connectionPath, statePath } from '@handspike/api/paths.js';
 import { versionHeader } from '@handspike/api/version.js';
 import { connectAgent, openAgentSocket } from '@handspike/service/agent-connection.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
 import { refusedSocket } from './proof-guest.js';
-import { disposableIdentity, proofNode, serveProof } from './proof-hub.js';
+import { proofIdentity, proofNode, serveProof } from './proof-hub.js';
 
 const hostname = '127.0.0.1';
 const version = '0.0.0';
 
-function fixture() {
-  const tls = disposableIdentity(hostname);
+// A new Hub identity: the anchor a caller is given, and a serving certificate for `name`.
+const identity = (name = hostname) => proofIdentity(name, makeScratchDirectory('connection'));
+
+async function fixture() {
+  const { anchor, tls } = await identity();
   const agent = newCredential('agent');
   const cli = newCredential('cli');
   const hub = serveProof({ agent, cli, hostname, tls, version });
   onTestFinished(() => hub.stop());
   const origin = `https://${hostname}:${hub.port}`;
-  return { agent, cli, hub, origin, peer: verifiedHub(origin, tls.cert) };
+  return { agent, cli, hub, origin, peer: verifiedHub(origin, anchor.certificate) };
 }
 
 test('only the CLI credential reads its Node state over a verified connection', async () => {
-  const { agent, cli, origin, peer } = fixture();
+  const { agent, cli, origin, peer } = await fixture();
   const state = (credential: string) =>
     hubClient({ credential, fetch: peer.fetch, origin, version }).state();
   await expect(state(cli)).resolves.toMatchObject({ node: 'node-a' });
   await expect(state(agent)).rejects.toMatchObject({ problem: { kind: 'unauthenticated' } });
   expect(() => verifiedHub(origin.replace('https:', 'http:'), 'unused')).toThrow();
-  const other = verifiedHub(origin, disposableIdentity(hostname).cert);
+  const other = verifiedHub(origin, (await identity()).anchor.certificate);
   await expect(
     hubClient({ credential: cli, fetch: other.fetch, origin, version }).state(),
   ).rejects.toMatchObject({ problem: { kind: 'unreachable' } });
 });
 
 test('the Hub delivers immediately on the outbound connection and refuses concurrent probes', async () => {
-  const { agent, peer, hub } = fixture();
+  const { agent, peer, hub } = await fixture();
   await expect(hub.probe(proofNode)).rejects.toThrow('offline');
   const client = connectAgent(peer, agent, version);
   onTestFinished(client.stop);
@@ -53,7 +57,7 @@ test('the Hub delivers immediately on the outbound connection and refuses concur
 });
 
 test('upgrade checks version, then bearer, then the Agent role', async () => {
-  const { agent, cli, origin, peer } = fixture();
+  const { agent, cli, origin, peer } = await fixture();
   const status = async (path: string, caller: string, credential: string) =>
     (
       await peer.fetch(origin + path, {
@@ -70,7 +74,7 @@ test('upgrade checks version, then bearer, then the Agent role', async () => {
 });
 
 test('replacement fails the old probe and a mismatched reply cannot settle a new one', async () => {
-  const { agent, hub, peer } = fixture();
+  const { agent, hub, peer } = await fixture();
   async function dial() {
     const socket = openAgentSocket(peer, agent, version);
     onTestFinished(() => socket.terminate());
@@ -98,7 +102,7 @@ test('replacement fails the old probe and a mismatched reply cannot settle a new
 }, 2000);
 
 test('a missed heartbeat removes the connection at the next check', async () => {
-  const { agent, hub, peer } = fixture();
+  const { agent, hub, peer } = await fixture();
   vi.useFakeTimers();
   try {
     const client = connectAgent(peer, agent, version);
@@ -119,7 +123,7 @@ test('a missed heartbeat removes the connection at the next check', async () => 
 });
 
 test('an unexpected certificate or name stops both callers before the Hub receives a call', async () => {
-  const tls = disposableIdentity(hostname);
+  const { anchor, tls } = await identity();
   let received = 0;
   const server = Bun.serve({
     fetch() {
@@ -132,8 +136,8 @@ test('an unexpected certificate or name stops both callers before the Hub receiv
   });
   onTestFinished(() => server.stop(true));
   const origin = `https://${hostname}:${server.port}`;
-  const other = verifiedHub(origin, disposableIdentity(hostname).cert);
-  const mismatch = verifiedHub(origin.replace(hostname, 'localhost'), tls.cert);
+  const other = verifiedHub(origin, (await identity()).anchor.certificate);
+  const mismatch = verifiedHub(origin.replace(hostname, 'localhost'), anchor.certificate);
   async function check(peer: typeof other) {
     const socket = openAgentSocket(peer, newCredential('agent'), version);
     const ended = Promise.withResolvers<void>();
@@ -146,7 +150,7 @@ test('an unexpected certificate or name stops both callers before the Hub receiv
 });
 
 test('neither client follows a redirect, even to the same Hub', async () => {
-  const tls = disposableIdentity(hostname);
+  const { anchor, tls } = await identity();
   const paths: string[] = [];
   const server = Bun.serve({
     fetch(request) {
@@ -162,7 +166,7 @@ test('neither client follows a redirect, even to the same Hub', async () => {
   });
   onTestFinished(() => server.stop(true));
   const origin = `https://${hostname}:${server.port}`;
-  const peer = verifiedHub(origin, tls.cert);
+  const peer = verifiedHub(origin, anchor.certificate);
   await expect(peer.fetch(origin + statePath, {})).rejects.toThrow();
   const socket = openAgentSocket(peer, newCredential('agent'), version);
   const ended = Promise.withResolvers<void>();
@@ -172,8 +176,8 @@ test('neither client follows a redirect, even to the same Hub', async () => {
 });
 
 test('the guest distinguishes an unavailable Hub from either expected WebSocket refusal', async () => {
-  const { agent, cli, hub, origin, peer } = fixture();
-  const other = verifiedHub(origin, disposableIdentity(hostname).cert);
+  const { agent, cli, hub, origin, peer } = await fixture();
+  const other = verifiedHub(origin, (await identity()).anchor.certificate);
   expect(await refusedSocket(other, agent, version, 'certificate')).toBe(true);
   expect(await refusedSocket(peer, cli, version, 'caller')).toBe(true);
   expect(await refusedSocket(peer, cli, version, 'certificate')).toBe(false);

@@ -9,7 +9,7 @@ import { expect, onTestFinished, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { askpassEnv, sshArgs, status } from './index.js';
-import { disposableIdentity, proofNode, serveProof } from './proof-hub.js';
+import { proofCertificate, proofIdentity, proofNode, serveProof } from './proof-hub.js';
 
 const sampleSchema = z.strictObject({
   cpuUs: z.number().nonnegative(),
@@ -88,11 +88,12 @@ for (const kind of ['linux', 'macos'] as const) {
       expect(await copy.exited).toBe(0);
 
       const address = machine.address.replace(/\.\d+$/u, '.1');
+      const { anchor, tls: firstTls } = await proofIdentity(address, folder);
       const settings = {
         agent: newCredential('agent'),
         cli: newCredential('cli'),
         hostname: '127.0.0.1',
-        tls: disposableIdentity(address),
+        tls: firstTls,
         version: '0.0.0',
       };
       let hub = serveProof(settings);
@@ -110,14 +111,14 @@ for (const kind of ['linux', 'macos'] as const) {
           guest.kill();
         }
       });
-      const { agent, cli, tls, version } = settings;
+      const { agent, cli, version } = settings;
       await guest.stdin.write(
         `${JSON.stringify({
           agent,
-          cert: tls.cert,
+          anchor: anchor.certificate,
           cli,
           origin: wire.origin,
-          other: disposableIdentity(address).cert,
+          other: (await proofIdentity(address, folder)).anchor.certificate,
           version,
         })}\n`,
       );
@@ -141,7 +142,11 @@ for (const kind of ['linux', 'macos'] as const) {
       const restart = performance.now();
       const port = hub.port;
       await hub.stop();
-      hub = serveProof({ ...settings, port });
+      // A restarted Hub issues a new serving certificate from the anchor it kept. The guest holds
+      // only the anchor, and reconnects with no new setup.
+      const renewed = await proofCertificate(anchor, address, folder);
+      expect(renewed.cert).not.toBe(firstTls.cert);
+      hub = serveProof({ ...settings, port, tls: renewed });
       const restartMs = await recover(restart);
       expect(wire.sockets.size).toBe(1);
       const [link] = wire.sockets;
