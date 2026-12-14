@@ -7,7 +7,6 @@ import { versionCheck } from '@handspike/api/version-middleware.js';
 import { hubPolicy } from '@handspike/api/version.js';
 import { hubConnections } from '@handspike/service/hub-connections.js';
 import { issueServingCertificate, makeTrustAnchor } from '@handspike/service/hub-identity.js';
-import type { TrustAnchor } from '@handspike/service/hub-identity.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
 import { Hono } from 'hono';
 
@@ -17,18 +16,13 @@ import { Hono } from 'hono';
  */
 export async function proofIdentity(address: string, workFolder: string) {
   const anchor = await makeTrustAnchor(runOpenssl);
-  return { anchor, tls: await proofCertificate(anchor, address, workFolder) };
-}
-
-/** A new serving certificate of `anchor` for `address`, as the Hub issues one when it starts. */
-export async function proofCertificate(anchor: TrustAnchor, address: string, workFolder: string) {
   const { cert, key } = await issueServingCertificate({
     anchor,
     names: [address],
     run: runOpenssl,
     workFolder,
   });
-  return { cert, key };
+  return { anchor, tls: { cert, key } };
 }
 
 export const proofNode = nodeIdentitySchema.parse('node-a');
