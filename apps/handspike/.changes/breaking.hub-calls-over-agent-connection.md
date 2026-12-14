@@ -2,6 +2,7 @@
 - Remove `--agent-url` from `handspike-hub node approve`. The Hub stores no Agent address.
 - Remove `--fleet` from `handspike-hub node apply`. The serving Hub plans from the checkout `handspike-hub serve --fleet` was started with.
 - Change `handspike-hub node apply`, `node update` and `node inventory --refresh` to hand their work to the serving Hub, so each needs `handspike-hub serve` to be running.
+- Remove `--builds`, `--update-call-bound` and `--reinstall-bound` from `handspike-hub node update`. The serving Hub runs the steps with the values `handspike-hub serve` was started with.
 - Change the Agent's `--listen` to accept only a loopback address. Its listener serves only health.
 
 ### Migration
