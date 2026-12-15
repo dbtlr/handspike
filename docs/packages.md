@@ -12,7 +12,7 @@ Linux. apt manages Debian packages on a Linux Node that has apt.
 ## Declare packages
 
 Put `packages.yaml` in a [scope](fleet-configuration.md#select-scopes-with-tags).
-Each item names its `manager`. One file can declare items for both managers.
+Each item names its `manager`. One file can declare items for every manager.
 
 ```yaml
 items:
@@ -121,7 +121,8 @@ tools.
 
 An apt item names a Debian binary package as `dpkg-query` lists it, such as
 `curl`. A name without an architecture means the package for the Node's
-native architecture. Add an architecture to name another one, such as
+native architecture, or the architecture-independent package of that name,
+which dpkg lists as `all`. Add an architecture to name a foreign one, such as
 `libc6:i386`. An apt item has no kind and no options. Name the real package,
 not a virtual one: apt installs a provider for `mail-transport-agent`, but
 dpkg lists that provider under its own name, so the apply fails its
@@ -135,9 +136,11 @@ the operator changed when a package ships a new one, and waits up to two
 minutes for another apt or dpkg process, such as Debian's daily upgrade, to
 release its lock. Handspike never lets apt remove a package as a side effect.
 An install or upgrade that apt can only complete by removing another package
-fails without changing anything. Before `state: absent` removes a package,
-Handspike simulates the removal. When apt would also remove a package that
-depends on it, Handspike holds the item and names those packages.
+fails without changing anything. For each `state: absent` item whose package
+is installed, the Agent's package capture simulates the removal. When apt
+would also remove a package that depends on it, the Hub holds the item and
+names those packages. The removal checks again before it runs, and fails
+without changing anything when apt would remove another package.
 
 `state: absent` runs `apt-get remove`. It keeps the package's configuration
 files and the dependencies that apt installed with it. Those dependencies
@@ -153,10 +156,12 @@ interrupted, Handspike holds every apt change and tells the operator to run
 #### The package index
 
 apt installs and upgrades from its package index, the lists that
-`apt-get update` downloads. Refreshing them needs root. An authorized run
-refreshes the index once, before its first apt install or upgrade. When the
-refresh fails, every apt install and upgrade in that run fails. A removal
-needs no refresh.
+`apt-get update` downloads. Refreshing them needs root. A run refreshes the
+index once, as part of its first apt install or upgrade, through sudo like
+the change itself. When the refresh fails, that operation fails, and the rest
+of the run follows the ordinary rules for a failed operation: under the
+default `apt.elevation`, the operation is attended, so the run stops. A
+removal needs no refresh.
 
 Between runs, Handspike reads the index that is already on the Node. Debian's
 `apt-daily` timer usually refreshes it once a day. Handspike reports when the
@@ -166,14 +171,16 @@ nothing outdated.
 
 #### Authorize apt changes
 
-Every apt install, upgrade and removal runs `apt-get` through sudo. Choose how
-the Hub treats that need with `apt.elevation` in `packages.yaml`. A narrower
-scope replaces the value, as for `inventory`.
+`apt-get` cannot install, upgrade or remove a package without root, so every
+apt change runs `apt-get` through sudo. That is a fact about the tool, not a
+policy. Choose when the Hub needs an operator's authorization for those
+changes with `apt.elevation` in `packages.yaml`. A narrower scope replaces
+the value, as for `inventory`.
 
 | `apt.elevation` | What the Hub does |
 | --- | --- |
-| `sudo` (default) | Holds apt changes until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks them attended. |
-| `user` | Sends apt changes with ordinary work. A change that asks the password helper for sudo fails as needing sudo, and the Hub holds it until an authorized apply. |
+| `sudo` (default) | Treats every apt change as a declared need for sudo: holds it until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks it attended. |
+| `user` | Treats the Node's sudo rules as granting `apt-get` to the managed account without a password, so the need for authorization is unknown. Sends apt changes with ordinary work. A change that asks the password helper for a password fails as needing sudo, and from then on the Hub holds it as a discovered need until an authorized apply completes it. |
 
 Choose `user` for a Node where the managed account may run apt without a
 password, so that a `latest` item upgrades on its own. The Node's sudo rule
@@ -238,8 +245,11 @@ A mise item drifts when its entry leaves `handspike.toml`, another file
 overrides it, or no installed version meets its pin. Moving to another
 installed version that still meets the pin is not drift.
 
-An apt item drifts when its package is no longer installed, or, for
-`state: absent`, is installed again. A newer installed version is not drift.
+An apt item drifts when its package is no longer installed. A newer installed
+version is not drift. Removing a package retires its check under
+[ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md), so a
+later reinstall is not drift. The next plan still compares a `state: absent`
+declaration with what is installed.
 
 Handspike runs mise from the root folder, with mise's default folders for the
 managed account and without running a configuration's `[env]` scripts. Every
@@ -250,9 +260,10 @@ reports one as an override.
 
 ## Prepare a package manager
 
-A declaration that needs a package manager selects that manager's default
-setup recipe. An unknown prerequisite holds dependent work. Each installer
-checks again on the Node. The package manager runs as the managed account.
+A declaration that needs Homebrew or mise selects that manager's default
+setup recipe. apt has none. An unknown prerequisite holds dependent work. Each
+installer checks again on the Node. Homebrew and mise run as the managed
+account. apt reads as the managed account and changes through sudo.
 
 The fleet can replace a default Bash step under `setup` in `packages.yaml`.
 The keys are `xcode`, `homebrew` and `mise`. Each replacement supplies a
