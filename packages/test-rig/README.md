@@ -194,7 +194,7 @@ The delivery test, `src/delivery.rig.test.ts`, proves with the shipped programs 
 )
 ```
 
-Each test machine takes about nine minutes. To run one, add `-t linux` or `-t macos`. The test prints the times it measures, each on a line that starts with `[delivery`.
+Each test machine takes about one minute. To run one, add `-t linux` or `-t macos`. The test prints the times it measures, each on a line that starts with `[delivery`.
 
 The test sets up the Hub and the guest as the pairing test does, in `~/handspike-delivery` on the guest, and pairs `node-a` by approval, so the Hub holds no SSH route to the Node and no address for its Agent. The Hub's `serve` plans from a Fleet configuration checkout in the scratch folder, which declares one file for the Node. The Agent checks in every 15 minutes. It runs under a small script that starts it again after every exit, as a service manager does, so that an update call's restart takes effect.
 
@@ -203,7 +203,7 @@ On each test machine, the test checks that:
 1. `node apply --yes` ends with the run ended and every operation completed within seconds, and the Hub's database and output name no address for the Agent.
 2. The plan the guest's `handspike plan` shows and the plan `node apply` shows carry the same digest, and `handspike apply --yes` applies it.
 3. `node inventory --refresh` answers with a newer inventory each time.
-4. With the relay refusing the guest's connections, `node apply --yes` pushes nothing and leaves the Node behind. A Node that returns within half its check-in interval of the last run's end is pushed nothing ([ADR-0031](../../docs/decisions/0031-the-hub-plans-and-pushes-runs-of-operations.md)). A Node that returns after that gets the change within seconds, with no further command. This test waits out that half interval, about seven and a half minutes.
+4. With the relay refusing the guest's connections moments after a run of the Node ended, `node apply --yes` pushes nothing and leaves the Node behind. When the connection returns, the Node gets the change within seconds, with no further command. That is well inside half its check-in interval of the earlier run's end, because the wait after a run's end does not hold an apply whose push never reached the Agent ([ADR-0031](../../docs/decisions/0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 5. After the Hub stops and starts again, the Agent connection opens again and an apply completes.
 6. After the Agent stops and starts again, the Hub records the connection closed, the connection opens again, and an apply completes.
 7. A run call the Agent receives while it is stopped with `SIGSTOP` gets no answer, and the Hub records the run as unanswered. Once the Agent continues, the run ends either accepted with each operation completed once, or withdrawn with none carried out. The declared file is then on the machine, and neither the Agent's log nor the Hub records an operation carried out twice.

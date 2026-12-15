@@ -483,57 +483,42 @@ for (const kind of ['linux', 'macos'] as const) {
       expect(await listed()).toMatchObject({ state: 'ready' });
     });
 
-    test(
-      'a change made while the Node is away converges when it returns',
-      async () => {
-        // ADR-0031: after any run of the Node ends, the Hub pushes what is owed only at a report it
-        // hears at least half the Node's check-in interval after that end. The run of the test
-        // before ended moments ago, so a Node that returns at once is left behind, and one that
-        // returns after that half interval is pushed the change at the report its return makes,
-        // with no further command and before its next scheduled check-in.
-        const awayAndBack = async (awayUntil: number) => {
-          relay.hold(true);
-          try {
-            await until('the Hub sees the connection closed', connections, (rows) =>
-              rows.every(({ closed }) => closed === 1),
-            );
-            const text = change();
-            const { ran, result } = await nodeApply();
-            expect(ran.code, `${ran.stdout}\n${ran.stderr}`).toBe(75);
-            expect(result.outcome).toBe('not-pushed');
-            expect(behind()).toBe('unreached');
-            expect(await declaredFile()).not.toBe(text);
-            await Bun.sleep(Math.max(0, awayUntil - Date.now()));
-          } finally {
-            relay.hold(false);
-          }
-          return Date.now();
-        };
-
-        // Back within the half interval: the report its return makes pushes nothing.
-        const early = await awayAndBack(Date.now());
-        const reported = await until(
-          'the Agent reports after it returns',
-          async () => Date.parse((await listed())?.lastReportAt ?? ''),
-          (at) => at >= early,
-          60_000,
+    test('a change made while the Node is away converges when it returns', async () => {
+      // ADR-0031: after any run of the Node ends, the Hub pushes what is owed only at a report it
+      // hears at least half the Node's check-in interval after that end, but an apply whose push
+      // never reached the Agent is not held by that wait: none of it was carried out. The run of
+      // the test before ended moments ago, so the change follows the Node's return within seconds,
+      // at the report its return makes, with no further command, well inside that half interval.
+      const halfIntervalMs = (checkInSeconds * 1000) / 2;
+      const earlierEnd = Date.parse(lastEnded());
+      relay.hold(true);
+      let text: string;
+      let returnedAt: number;
+      try {
+        await until('the Hub sees the connection closed', connections, (rows) =>
+          rows.every(({ closed }) => closed === 1),
         );
-        expect(reported).toBeGreaterThanOrEqual(early);
-        await Bun.sleep(5000);
-        expect(behind()).toBe('incomplete');
-        expect(await declaredFile()).not.toContain(`change ${String(changes)} `);
+        text = change();
+        const { ran, result } = await nodeApply();
+        expect(ran.code, `${ran.stdout}\n${ran.stderr}`).toBe(75);
+        expect(result.outcome).toBe('not-pushed');
+        expect(behind()).toBe('unreached');
+        expect(await declaredFile()).not.toBe(text);
+      } finally {
+        relay.hold(false);
+        returnedAt = Date.now();
+      }
+      said(kind, 'the earlier run ended before the connection returned', returnedAt - earlierEnd);
+      expect(returnedAt - earlierEnd).toBeLessThan(halfIntervalMs);
 
-        // Away past the half interval: the change follows its return within moments.
-        const halfInterval = Date.parse(lastEnded()) + (checkInSeconds * 1000) / 2;
-        const returnedAt = await awayAndBack(halfInterval + 1000);
-        const text = `change ${String(changes)} on ${kind}\n`;
-        await until('the change reaches the guest', declaredFile, (seen) => seen === text);
-        const ms = measured(kind, 'convergence after the connection returned', returnedAt);
-        expect(ms).toBeLessThan(wellBeforeCheckIn);
-        await until('the Hub clears the Node', behind, (reason) => reason === undefined, 60_000);
-      },
-      15 * minute,
-    );
+      await until('the change reaches the guest', declaredFile, (seen) => seen === text, 60_000);
+      const convergedAt = Date.now();
+      const ms = said(kind, 'convergence after the connection returned', convergedAt - returnedAt);
+      expect(ms).toBeLessThan(60_000);
+      // Inside the half interval of the earlier run's end: the wait did not hold the change.
+      expect(convergedAt - earlierEnd).toBeLessThan(halfIntervalMs);
+      await until('the Hub clears the Node', behind, (reason) => reason === undefined, 60_000);
+    });
 
     test('a Hub restart', async () => {
       expect(await hub.stop()).toBe(143);
