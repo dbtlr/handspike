@@ -357,13 +357,15 @@ test('a sudo password pushed to a Node with no Agent connection, or in a run wit
   const { hub } = trip;
   try {
     // No connection: the status call a password needs never reaches the Agent, so nothing is
-    // pushed or recorded.
+    // pushed, and the run is recorded as one that never reached it.
     await trip.stopAgent();
     await until(() => !hub.links.openForCalls(node), 'the Agent connection closes');
     expect(
       await hub.pusher.pushRun(node, [write('sudo-one')], { sudoPassword: password }),
-    ).toMatchObject({ kind: 'not-pushed', reason: { kind: 'malformed' } });
-    expect(runStore(hub.database).list(node)).toEqual([]);
+    ).toMatchObject({ kind: 'pushed', outcome: 'refused' });
+    expect(runStore(hub.database).list(node)).toMatchObject([
+      { outcome: 'refused', refusal: expect.stringContaining('not open for calls') },
+    ]);
 
     // A run carrying the password whose call is cut before the Agent reads it is withdrawn.
     const agent = await trip.restartAgent();
