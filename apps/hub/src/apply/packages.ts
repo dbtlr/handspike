@@ -1,29 +1,32 @@
 import { scriptData } from '@handspike/engine/capture/sources/scripts.js';
+import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { scriptThing } from '@handspike/engine/formulas/scripts.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
 import { packageObservation } from '@handspike/engine/packages/schema.js';
+import type { PackageObservation } from '@handspike/engine/packages/schema.js';
 import { selectionDigest } from '@handspike/engine/packages/selection.js';
-import { setupSteps } from '@handspike/engine/packages/setup.js';
+import { miseSetup, setupSteps } from '@handspike/engine/packages/setup.js';
+import { miseReportHold } from '@handspike/engine/plan/packages.js';
 import { observed } from '@handspike/engine/plan/types.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
 
 import { isRetirement } from '../database/runs.js';
 
-// Setup goes through the ordinary script planner and authorization path. Inventory
-// and package capture arrive independently. A successful live listing proves
-// Homebrew is present for routine work, but cannot authorize a setup step.
-export function preparePackages(
+/** The setup steps one manager's items wait for, in order, and what holds them all. */
+type SetupGroup = { hold: string | undefined; steps: string[] };
+
+const setupNames = ['packages.homebrew', 'packages.xcode', 'packages.mise'];
+
+// Homebrew's setup steps and holds, on a Mac. Use the capture only to select defaults. The Hub
+// still checks needsFacts against actual inspection results for every monitored step it must rerun.
+function homebrewSetup(
   composed: Composed,
-  observations: Observations,
+  reading: PackageObservation | undefined,
   facts: Inventory['facts'],
+  monitored: ReadonlySet<string>,
 ) {
-  const config = composed.packages;
-  if (!config || composed.host.os !== 'darwin' || !config.items.length) {
-    return undefined;
-  }
-  const data = observed<unknown>(observations, 'packages');
-  const reading = data === undefined ? undefined : packageObservation.parse(data);
+  const config = composed.packages!;
   const fresh = reading?.selection === selectionDigest(config);
   const status = facts.homebrew?.status;
   const existing =
@@ -32,8 +35,6 @@ export function preparePackages(
     (status === undefined || status === 'unknown') &&
     !config.setup.homebrew &&
     !config.setup.xcode;
-  // Use the capture only to select defaults. The Hub still checks needsFacts
-  // against actual inspection results for every monitored step it must rerun.
   const selection = existing ? { ...facts, homebrew: { status: 'yes' as const } } : facts;
   const installed = selection.homebrew?.status;
   let hold;
@@ -44,44 +45,111 @@ export function preparePackages(
   } else if (reading?.installed !== (installed === 'yes')) {
     hold = 'matching Homebrew inspection and package capture';
   }
+  return { hold, steps: setupSteps(config, selection, monitored) };
+}
+
+// mise's setup step and hold, on every Node (docs/packages.md, "Prepare a package manager > mise").
+// An Agent that reports no mise, as one from before mise, leaves mise unobserved, never missing.
+function miseSetupFor(
+  composed: Composed,
+  reading: PackageObservation | undefined,
+  skipped: boolean,
+  inventory: Inventory | undefined,
+  monitored: ReadonlySet<string>,
+) {
+  const config = composed.packages!;
+  const mise = reading?.mise;
+  if (skipped || (reading !== undefined && mise === undefined)) {
+    const { steps } = miseSetup(config, undefined, inventory, monitored);
+    return { hold: steps.length ? miseReportHold : undefined, steps };
+  }
+  const found = mise?.selection === selectionDigest(config, 'mise') ? mise.installed : undefined;
+  const { hold, steps } = miseSetup(config, found, inventory, monitored);
+  return { hold, steps };
+}
+
+// Setup goes through the ordinary script planner and authorization path. Inventory
+// and package capture arrive independently. A successful live listing proves
+// a package manager is present for routine work, but cannot authorize a setup step.
+// `inventory` is the Agent's current inventory, undefined when it is missing or failed.
+export function preparePackages(
+  composed: Composed,
+  observations: Observations,
+  inventory: Inventory | undefined,
+): { brew?: SetupGroup; mise?: SetupGroup } | undefined {
+  const config = composed.packages;
+  if (!config || !config.items.length) {
+    return undefined;
+  }
+  const data = observed<unknown>(observations, 'packages');
+  const reading = data === undefined ? undefined : packageObservation.parse(data);
   const scripts = observed<unknown>(observations, 'scripts');
   const monitored = new Set<string>();
   if (scripts !== undefined) {
     const { steps } = scriptData.parse(scripts);
-    for (const name of ['packages.homebrew', 'packages.xcode']) {
+    for (const name of setupNames) {
       if (steps.some((step) => step.thing === scriptThing(name))) {
         monitored.add(name);
       }
     }
   }
-  const steps = setupSteps(config, selection, monitored);
-  for (const step of steps) {
-    composed.scripts.set(step.name, step);
+  const groups: { brew?: SetupGroup; mise?: SetupGroup } = {};
+  const add = (manager: 'brew' | 'mise', group: ReturnType<typeof homebrewSetup>) => {
+    for (const step of group.steps) {
+      composed.scripts.set(step.name, step);
+    }
+    groups[manager] = {
+      hold: group.hold,
+      steps: group.steps.map((step) => scriptThing(step.name)),
+    };
+  };
+  if (composed.host.os === 'darwin' && config.items.some((item) => item.manager === 'brew')) {
+    add('brew', homebrewSetup(composed, reading, inventory?.facts ?? {}, monitored));
   }
-  return { hold, steps: steps.map((step) => scriptThing(step.name)) };
+  if (config.items.some((item) => item.manager === 'mise')) {
+    const skipped = observations.get('packages')?.status === 'skipped';
+    add('mise', miseSetupFor(composed, reading, skipped, inventory, monitored));
+  }
+  return groups;
 }
 
+const miseItemPrefix = `${packageFormula.name}:mise:`;
+
+/**
+ * Holds each manager's items, and its setup steps, with that manager's hold, and orders them:
+ * each setup step after the one before it, and the items after the last.
+ */
 export function connectSetup(changes: Change[], setup: ReturnType<typeof preparePackages>) {
   if (!setup) {
     return;
   }
   const active = new Set(changes.flatMap(({ op }) => (op && !isRetirement(op) ? [op.id] : [])));
-  const setupIds = setup.steps.filter((id) => active.has(id));
-  for (const change of changes) {
-    const { op } = change;
-    if (!op || isRetirement(op)) {
+  for (const manager of ['brew', 'mise'] as const) {
+    const group = setup[manager];
+    if (!group) {
       continue;
     }
-    const index = setupIds.indexOf(op.id);
-    if (index === -1 && op.formula !== 'packages.item') {
-      continue;
-    }
-    if (setup.hold) {
-      change.hold = setup.hold;
-    }
-    const dependency = setupIds.at(index === -1 ? -1 : index - 1);
-    if (index !== 0 && dependency) {
-      change.op = { ...op, requires: [...op.requires, dependency] };
+    const setupIds = group.steps.filter((id) => active.has(id));
+    for (const change of changes) {
+      const { op } = change;
+      if (!op || isRetirement(op)) {
+        continue;
+      }
+      const index = setupIds.indexOf(op.id);
+      if (
+        index === -1 &&
+        (op.formula !== packageFormula.name ||
+          op.id.startsWith(miseItemPrefix) !== (manager === 'mise'))
+      ) {
+        continue;
+      }
+      if (group.hold) {
+        change.hold = group.hold;
+      }
+      const dependency = setupIds.at(index === -1 ? -1 : index - 1);
+      if (index !== 0 && dependency) {
+        change.op = { ...op, requires: [...op.requires, dependency] };
+      }
     }
   }
 }

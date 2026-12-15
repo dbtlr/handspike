@@ -3,7 +3,10 @@ import { join } from 'node:path';
 
 import { describePlan } from '@handspike/api/describe.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import type { JsonValue } from '@handspike/api/json.js';
 import { sha256 } from '@handspike/engine/capture/files.js';
+import { scriptDigest } from '@handspike/engine/formulas/scripts.js';
+import { defaultSetup } from '@handspike/engine/packages/setup.js';
 import { stableJson } from '@handspike/engine/settings/values.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { test, expect, onTestFinished } from 'vite-plus/test';
@@ -32,6 +35,10 @@ const formulas = [
 ];
 
 function mac() {
+  return fleetNode('darwin', 'items: [{manager: brew, name: hello}]');
+}
+
+function fleetNode(os: 'darwin' | 'debian', packages: string) {
   const node = nodeIdentitySchema.parse('node-a');
   const database = openDatabase(join(makeScratchDirectory('packages-'), 'hub.db'));
   onTestFinished(() => database.close());
@@ -40,12 +47,12 @@ function mac() {
   const agent = credentials.pairingHashes(node)!.agentCredentialSha256;
   const reporter = nodeReporter(database, node);
   const checkout = writeCheckout({
-    'fleet/hosts/node-a.yaml': 'name: node-a\nos: darwin\n',
-    'layers/base/packages.yaml': 'items: [{manager: brew, name: hello}]',
+    'fleet/hosts/node-a.yaml': `name: node-a\nos: ${os}\n`,
+    'layers/base/packages.yaml': packages,
   });
   const publish = inventoryRecorder(database, () => at(4));
   let sequence = 0;
-  function inspect(brew: 'yes' | 'no', tools: 'yes' | 'no' = 'yes') {
+  function inspect(brew: 'yes' | 'no', tools: 'yes' | 'no' = 'yes', software: string[] = []) {
     publish(agent, {
       inventory: {
         account: 'user',
@@ -63,13 +70,14 @@ function mac() {
         issues: [],
         locations: [],
         memoryBytes: 2048,
-        platform: 'Darwin',
+        platform: os === 'darwin' ? 'Darwin' : 'Linux',
         release: '15',
-        software: [],
+        software: software.map((path) => ({ kind: 'executable', path })),
       },
       sequence: ++sequence,
     });
   }
+  const fail = () => publish(agent, { inventory: null, sequence: ++sequence });
   const plan = async (sudo = false) => {
     const result = await planNode({ checkout, database, now: () => at(5) }, node, 'operator', sudo);
     if (result.kind !== 'planned') {
@@ -77,7 +85,7 @@ function mac() {
     }
     return result.plan;
   };
-  return { checkout, inspect, plan, reporter };
+  return { checkout, fail, inspect, plan, reporter };
 }
 
 test('a different owner warns, and only write access releases a package change even with sudo', async () => {
@@ -286,4 +294,166 @@ test('a current working Homebrew capture permits ordinary package work before in
   writeFileSync(recipe, 'items: [{manager: brew, name: hello}]');
   inspect('no');
   expect((await plan(true)).run).toEqual([]);
+});
+
+const node22 = { manager: 'mise', name: 'node', state: 'present', version: '22' };
+const miseRecipe = 'items: [{manager: mise, name: node, version: "22"}]';
+const bothRecipe =
+  'items: [{manager: brew, name: hello}, {manager: mise, name: node, version: "22"}]';
+
+/** The mise part of a package capture under the selection of `node22`. */
+const miseReading = (installed: boolean) => ({
+  checks: [],
+  installed,
+  markers: [],
+  rows: [],
+  selection: sha256(stableJson({ inventory: true, mise: [node22] })),
+  tools: [],
+  writable: true,
+});
+
+/** A Linux package capture: no Homebrew, and the mise part when the Agent reports mise. */
+const linuxReading = (mise?: ReturnType<typeof miseReading>) => ({
+  checks: [],
+  installed: false,
+  markers: [],
+  otherOwner: false,
+  rows: [],
+  selection: sha256(stableJson({ inventory: true, items: [] })),
+  writable: false,
+  ...(mise ? { mise } : {}),
+});
+
+const captured = (data: JsonValue) => ({
+  packages: { data, provider: 'packages', status: 'captured', summary: '' },
+});
+
+const ids = (rows: readonly { operation: { id: string } }[]) => rows.map((r) => r.operation.id);
+const reasons = (held: readonly { id: string; reason: object }[]) =>
+  held.map(({ id, reason }) => ({ id, reason }));
+
+test('on Linux the mise setup step runs before mise items, without sudo', async () => {
+  const { inspect, plan, reporter } = fleetNode('debian', miseRecipe);
+  inspect('no', 'yes', ['/usr/bin/git']);
+  reporter.report({ formulas, observed: captured(linuxReading(miseReading(false))) });
+  const result = await plan();
+  expect(ids(result.run)).toEqual(['scripts.step:packages.mise', 'packages.item:mise:node']);
+  expect(result.run[1]?.operation.requires).toEqual(['scripts.step:packages.mise']);
+  expect(result.run.some((r) => r.needsSudo)).toBe(false);
+  expect(result.held).toEqual([]);
+});
+
+test("on a Mac, mise items follow the mise step and none of Homebrew's steps or holds", async () => {
+  const { inspect, plan, reporter } = fleetNode('darwin', bothRecipe);
+  inspect('no', 'no');
+  reporter.report({
+    formulas,
+    observed: captured({
+      ...reading,
+      installed: false,
+      mise: miseReading(false),
+      otherOwner: false,
+      writable: false,
+    }),
+    platform: 'darwin',
+  });
+  const result = await plan();
+  expect(ids(result.run)).toEqual(['scripts.step:packages.mise', 'packages.item:mise:node']);
+  expect(result.run[1]?.operation.requires).toEqual(['scripts.step:packages.mise']);
+  expect(result.held.map((h) => h.id)).toEqual([
+    'scripts.step:packages.xcode',
+    'scripts.step:packages.homebrew',
+    'packages.item:brew:formula:hello',
+  ]);
+});
+
+test('a mise found in a known folder needs no setup step', async () => {
+  const { inspect, plan, reporter } = fleetNode('debian', miseRecipe);
+  inspect('no');
+  reporter.report({ formulas, observed: captured(linuxReading(miseReading(true))) });
+  expect(ids((await plan()).run)).toEqual(['packages.item:mise:node']);
+});
+
+test('a mise outside the known folders holds the step and the items and names its path', async () => {
+  const { inspect, plan, reporter } = fleetNode('debian', miseRecipe);
+  inspect('no', 'yes', ['/home/user/bin/mise']);
+  reporter.report({ formulas, observed: captured(linuxReading(miseReading(false))) });
+  const result = await plan();
+  expect(result.run).toEqual([]);
+  expect(reasons(result.held)).toEqual([
+    {
+      id: 'scripts.step:packages.mise',
+      reason: { kind: 'requires-held', operation: 'packages:mise:elsewhere:/home/user/bin/mise' },
+    },
+    {
+      id: 'packages.item:mise:node',
+      reason: { kind: 'requires-held', operation: 'packages:mise:elsewhere:/home/user/bin/mise' },
+    },
+  ]);
+  expect(describePlan(planView(result)).join('\n')).toContain(
+    'mise is installed at /home/user/bin/mise',
+  );
+});
+
+test('a missing or failed inventory holds the mise step and the items', async () => {
+  const { fail, inspect, plan, reporter } = fleetNode('debian', miseRecipe);
+  reporter.report({ formulas, observed: captured(linuxReading(miseReading(false))) });
+  const missing = await plan();
+  expect(missing.run).toEqual([]);
+  expect(missing.held.map((h) => h.reason)).toEqual([
+    { kind: 'requires-held', operation: 'a current inventory' },
+    { kind: 'requires-held', operation: 'a current inventory' },
+  ]);
+  inspect('no');
+  expect(ids((await plan()).run)).toEqual([
+    'scripts.step:packages.mise',
+    'packages.item:mise:node',
+  ]);
+  fail();
+  expect((await plan()).run).toEqual([]);
+});
+
+test('an Agent that reports no mise holds mise work and leaves Homebrew work alone', async () => {
+  const darwin = fleetNode('darwin', bothRecipe);
+  darwin.inspect('yes');
+  darwin.reporter.report({ formulas, observed: captured(reading), platform: 'darwin' });
+  const result = await darwin.plan();
+  expect(ids(result.run)).toEqual(['packages.item:brew:formula:hello']);
+  const waiting = { kind: 'requires-held', operation: 'an Agent that reports mise' };
+  expect(reasons(result.held)).toEqual([
+    { id: 'scripts.step:packages.mise', reason: waiting },
+    { id: 'packages.item:mise:node', reason: waiting },
+  ]);
+  const linux = fleetNode('debian', miseRecipe);
+  linux.inspect('no');
+  linux.reporter.report({
+    formulas,
+    observed: { packages: { provider: 'packages', status: 'skipped', summary: 'not macOS' } },
+  });
+  const skipped = await linux.plan();
+  expect(skipped.run).toEqual([]);
+  expect(skipped.held.map((h) => h.reason)).toEqual([waiting, waiting]);
+});
+
+test('the mise setup step stays monitored after mise is found', async () => {
+  const { inspect, plan, reporter } = fleetNode('debian', miseRecipe);
+  inspect('no');
+  const { elevation: _user, ...step } = defaultSetup().mise;
+  reporter.report({
+    formulas,
+    observed: {
+      ...captured(linuxReading(miseReading(true))),
+      scripts: {
+        data: {
+          steps: [
+            { digest: scriptDigest(step), status: 'settled', thing: 'scripts.step:packages.mise' },
+          ],
+        },
+        provider: 'scripts',
+        status: 'captured',
+        summary: '',
+      },
+    },
+  });
+  expect(ids((await plan()).run)).toEqual(['packages.item:mise:node']);
 });

@@ -270,7 +270,7 @@ async function planFor(
   const setup = preparePackages(
     composed,
     observed.observations,
-    inspection && !inspection.failedAt ? inspection.inventory.facts : {},
+    inspection && !inspection.failedAt ? inspection.inventory : undefined,
   );
   const found = await plan(
     composed,
