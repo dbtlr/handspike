@@ -2,6 +2,7 @@ import { expect, test } from 'vite-plus/test';
 
 import {
   describeApplyRefusal,
+  describeHoldReason,
   describeNotPushed,
   describeOperationChange,
   describePlan,
@@ -154,4 +155,27 @@ test('a run with a failed or skipped operation, or a lost run, has not completed
     kind: 'not-completed',
     message: `Run ${run} was lost; node-a is behind. the Node left the log`,
   });
+});
+
+const held = (operation: string) => describeHoldReason({ kind: 'requires-held', operation });
+
+test('each package hold tells the operator the next step', () => {
+  expect(held('packages:brew:write-access')).toBe(
+    'Homebrew is not writable. Ask the operator to grant write access or change ownership.',
+  );
+  expect(held('packages:mise:write-access')).toBe(
+    "mise's folders are not writable. Ask the operator to grant the managed account write access to ~/.local/share/mise, ~/.local/state/mise, ~/.config/mise and ~/.config/mise/conf.d.",
+  );
+  expect(held('packages:mise:override:~/.config/mise/config.toml')).toBe(
+    '~/.config/mise/config.toml asks for this tool and outranks the file Handspike writes. Remove the tool from ~/.config/mise/config.toml, then plan again.',
+  );
+  expect(held('packages:mise:elsewhere:/home/user/bin/mise')).toBe(
+    'mise is installed at /home/user/bin/mise, outside the folders Handspike uses, and Handspike never installs a second copy. Move it to ~/.local/bin, or replace the setup step under setup.mise in packages.yaml, then plan again.',
+  );
+  expect(held('an Agent that reports mise')).toBe(
+    'the Agent does not report mise yet. Plan again once the Agent runs a version that manages mise.',
+  );
+  expect(held('a current inventory')).toBe(
+    "the Hub has no current inventory of the Node. Plan again after the Agent's next inspection.",
+  );
 });
