@@ -451,6 +451,26 @@ test('a Node with no Agent connection open for calls gets a push that never reac
   expect(behind()).toMatchObject({ reason: 'unreached', run: run?.run });
 });
 
+test('a push with a sudo password to a Node with no Agent connection open for calls never reached it: the run is refused and the Node unreached', async () => {
+  open = false;
+  const password = 'example-password';
+  const result = await applyPlan(
+    context(),
+    { ...planOf([operation('files.file:a')]), sudo: true },
+    password,
+  );
+  expect(result).toMatchObject({
+    behind: true,
+    kind: 'not-pushed',
+    refusal: { kind: 'agent-refused', refusal: expect.stringContaining('not open for calls') },
+  });
+  expect(calls).toEqual([]);
+  const [run] = runStore(database).list(nodeA);
+  expect(run?.outcome).toBe('refused');
+  expect(behind()).toMatchObject({ reason: 'unreached', run: run?.run });
+  expect(JSON.stringify([result, run, behind()])).not.toContain(password);
+});
+
 test('a Node whose Agent connection names another version gets no push, and is behind for its version', async () => {
   connectionVersion = '0.3.9';
   const result = await applyPlan(context(), planOf([operation('files.file:a')]));

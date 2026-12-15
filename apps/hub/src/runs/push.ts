@@ -19,7 +19,7 @@ import {
   statusOfAgent,
   withdrawFromAgent,
 } from './agent-client.js';
-import type { ConnectionTarget } from './agent-client.js';
+import type { ConnectionTarget, PushCallOutcome } from './agent-client.js';
 
 // Pushing a run to a Node's Agent over its Agent connection and settling a push that got no answer
 // (ADR-0044, ADR-0054). The Hub records the run with every operation pending before it calls, then
@@ -102,7 +102,9 @@ export type RunPusher = {
    * connection when it has one, name the Hub's version, with no step under way that brings it
    * there, and which has no run whose push awaits an answer; otherwise it gives the reason and
    * records nothing. A push that carries a sudo password goes only to an Agent whose status call
-   * confirms sudo, its Node, and the Hub's version, and whose pairing did not change meanwhile.
+   * confirms sudo, its Node, and the Hub's version, and whose pairing did not change meanwhile;
+   * when that status call finds no connection open for calls, the push is recorded as one that
+   * never reached the Agent, and nothing is sent.
    */
   pushRun: (
     node: NodeIdentity,
@@ -294,6 +296,9 @@ export function runPusher({
         return { kind: 'not-pushed', reason: current };
       }
       const { target } = current;
+      // Set when the status call found no connection open for calls: the push is then recorded as
+      // one that never reached the Agent, and is not sent, since no Agent confirmed sudo.
+      let unreached: PushCallOutcome | undefined;
       if (options.sudoPassword !== undefined) {
         const status = await statusOfAgent(target);
         const after = targetFor(node);
@@ -301,6 +306,15 @@ export function runPusher({
           return { kind: 'not-pushed', reason: after };
         }
         if (
+          status === undefined &&
+          !calls.openForCalls(node) &&
+          after.pairing === current.pairing
+        ) {
+          unreached = {
+            kind: 'not-reached',
+            reason: "The Node's Agent connection is not open for calls.",
+          };
+        } else if (
           status?.sudo !== true ||
           status.node !== node ||
           status.version !== version ||
@@ -333,7 +347,7 @@ export function runPusher({
         now(),
         push.sudoPassword !== undefined,
       );
-      const outcome = await pushToAgent(target, push);
+      const outcome = unreached ?? (await pushToAgent(target, push));
       switch (outcome.kind) {
         case 'accepted': {
           runs.recordAccepted(node, push.run, outcome.entry, 'push', now());

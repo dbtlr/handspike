@@ -514,10 +514,12 @@ test.each([
   expect(runs().list(nodeA)).toEqual([]);
 });
 
-test('a push carrying a sudo password to a Node with no connection open for calls pushes and records nothing', async () => {
+test('a push carrying a sudo password to a Node with no connection open for calls never reached it: it sends nothing, and the run is refused', async () => {
   open = false;
   const result = await pusher().pushRun(nodeA, operations, { sudoPassword: 'synthetic-sudo' });
-  expect(result).toMatchObject({ kind: 'not-pushed', reason: { kind: 'malformed' } });
+  expect(result).toMatchObject({ kind: 'pushed', outcome: 'refused' });
   expect(sent()).toEqual([]);
-  expect(runs().list(nodeA)).toEqual([]);
+  const [run] = runs().list(nodeA);
+  expect(run?.refusal).toContain('not open for calls');
+  expect(JSON.stringify([result, run])).not.toContain('synthetic-sudo');
 });
