@@ -2,6 +2,7 @@ import type { Inventory } from '../inventory/schema.js';
 import type { composePackages } from '../layers/packages.js';
 import { scriptInputs } from '../layers/scripts.js';
 import type { Script } from '../layers/scripts.js';
+import { miseLaunchers } from './mise.js';
 
 // The official installer, pinned to a reviewed commit and its measured digest.
 const homebrewInstaller = {
@@ -299,13 +300,15 @@ export function setupSteps(
  * folder, undefined when it has not reported mise. With none found, the Agent's current inventory
  * decides: a `mise` program anywhere else holds the step and the items and names its path, so
  * Handspike never installs a second copy; no `mise` plans the step; and a missing inventory holds
- * them. A fleet replacement of the step is planned as it is. A step already monitored stays
- * planned, so a later positive capture does not retire it.
+ * them. A `mise` in a known folder is not elsewhere: the capture has not seen it yet, and the
+ * step's own check finds it. `home` is the Node's home folder, which places `~/.local/bin/mise`.
+ * A fleet replacement of the step is planned as it is. A step already monitored stays planned,
+ * so a later positive capture does not retire it.
  */
 export function miseSetup(
   config: ReturnType<typeof composePackages>,
   found: boolean | undefined,
-  inventory: Pick<Inventory, 'software'> | undefined,
+  inventory: (Pick<Inventory, 'software'> & { home: string }) | undefined,
   monitored: ReadonlySet<string> = new Set(),
 ): { steps: Script[]; hold?: string } {
   if (!config.items.some((item) => item.manager === 'mise' && item.state === 'present')) {
@@ -325,8 +328,12 @@ export function miseSetup(
   if (inventory === undefined) {
     return { steps: [step], hold: 'a current inventory' };
   }
+  const known = new Set(miseLaunchers(inventory.home));
   const elsewhere = inventory.software.find(
-    (entry) => entry.kind === 'executable' && entry.path.split('/').at(-1) === 'mise',
+    (entry) =>
+      entry.kind === 'executable' &&
+      entry.path.split('/').at(-1) === 'mise' &&
+      !known.has(entry.path),
   );
   if (elsewhere) {
     return { steps: [step], hold: `packages:mise:elsewhere:${elsewhere.path}` };

@@ -503,6 +503,7 @@ chmod +x "$MISE_INSTALL_PATH"
 describe('miseSetup', () => {
   const node22 = { items: [{ manager: 'mise', name: 'node', version: '22' }] };
   const software = (paths: string[]) => ({
+    home: '/home/user',
     software: paths.map((path) => ({ path, kind: 'executable' as const })),
   });
 
@@ -527,6 +528,17 @@ describe('miseSetup', () => {
   test('a mise elsewhere holds the step and names its path, so no second copy is installed', () => {
     expect(miseSetup(packages(node22), false, software(['/home/user/bin/mise'])).hold).toBe(
       'packages:mise:elsewhere:/home/user/bin/mise',
+    );
+  });
+
+  test('a mise in a known folder that the capture has not seen yet is not elsewhere', () => {
+    for (const path of ['/home/user/.local/bin/mise', '/usr/local/bin/mise', '/usr/bin/mise']) {
+      expect(miseSetup(packages(node22), false, software([path]))).toEqual({
+        steps: [defaultSetup().mise],
+      });
+    }
+    expect(miseSetup(packages(node22), false, software(['/home/other/.local/bin/mise'])).hold).toBe(
+      'packages:mise:elsewhere:/home/other/.local/bin/mise',
     );
   });
 

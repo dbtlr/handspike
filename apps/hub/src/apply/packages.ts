@@ -54,7 +54,7 @@ function miseSetupFor(
   composed: Composed,
   reading: PackageObservation | undefined,
   skipped: boolean,
-  inventory: Inventory | undefined,
+  inventory: Parameters<typeof miseSetup>[2],
   monitored: ReadonlySet<string>,
 ) {
   const config = composed.packages!;
@@ -71,11 +71,13 @@ function miseSetupFor(
 // Setup goes through the ordinary script planner and authorization path. Inventory
 // and package capture arrive independently. A successful live listing proves
 // a package manager is present for routine work, but cannot authorize a setup step.
-// `inventory` is the Agent's current inventory, undefined when it is missing or failed.
+// `inventory` is the Agent's current inventory, undefined when it is missing or failed, and
+// `home` the Node's home folder.
 export function preparePackages(
   composed: Composed,
   observations: Observations,
   inventory: Inventory | undefined,
+  home: string,
 ): { brew?: SetupGroup; mise?: SetupGroup } | undefined {
   const config = composed.packages;
   if (!config || !config.items.length) {
@@ -108,7 +110,8 @@ export function preparePackages(
   }
   if (config.items.some((item) => item.manager === 'mise')) {
     const skipped = observations.get('packages')?.status === 'skipped';
-    add('mise', miseSetupFor(composed, reading, skipped, inventory, monitored));
+    const software = inventory && { home, software: inventory.software };
+    add('mise', miseSetupFor(composed, reading, skipped, software, monitored));
   }
   return groups;
 }

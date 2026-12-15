@@ -374,6 +374,15 @@ test('a mise found in a known folder needs no setup step', async () => {
   expect(ids((await plan()).run)).toEqual(['packages.item:mise:node']);
 });
 
+test('a mise the inventory lists in a known folder, before the capture sees it, needs no hold', async () => {
+  const { inspect, plan, reporter } = fleetNode('debian', miseRecipe);
+  inspect('no', 'yes', ['/home/user/.local/bin/mise']);
+  reporter.report({ formulas, observed: captured(linuxReading(miseReading(false))) });
+  const result = await plan();
+  expect(ids(result.run)).toEqual(['scripts.step:packages.mise', 'packages.item:mise:node']);
+  expect(result.held).toEqual([]);
+});
+
 test('a mise outside the known folders holds the step and the items and names its path', async () => {
   const { inspect, plan, reporter } = fleetNode('debian', miseRecipe);
   inspect('no', 'yes', ['/home/user/bin/mise']);

@@ -271,6 +271,7 @@ async function planFor(
     composed,
     observed.observations,
     inspection && !inspection.failedAt ? inspection.inventory : undefined,
+    reported.home,
   );
   const found = await plan(
     composed,
