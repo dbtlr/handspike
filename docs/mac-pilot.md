@@ -181,9 +181,11 @@ and lets the operator interrupt the route without stopping either program.
    Apply that digest with `handspike-hub node apply node-a --yes --digest "$digest"`.
    Expect `not-pushed` and a behind Node. Check that the guest file has
    not changed.
-4. Restore only the route. Wait for `ready` and a current report. Verify
-   the edit, an empty plan and one completed write across the runs for
-   this change. Check again after another report.
+4. Restore only the route. Run `handspike-hub node list --fleet "$checkout"`
+   until the Node shows `ready`, a new `lastReportAt` and `behind: false`.
+   The Agent can reconnect while the write is still pending. Once the
+   Node catches up, verify the edit, an empty plan and one completed write
+   across the runs for this change. Check again after another report.
 
 ### Results on disposable guests
 
