@@ -98,8 +98,8 @@ export type UpdateManifest = z.infer<typeof updateManifestSchema>;
  *   within the step's bound; the refusal does not fail the step.
  * - `wrong_platform`: the manifest's `target` is not the Agent's own build target, or the Agent was
  *   not built for a release target.
- * - `hash_mismatch`: on a call that is not `current`, a listed binary does not match its size or
- *   SHA-256, whether or not it would be staged.
+ * - `hash_mismatch`: a binary the Agent downloaded to stage does not match its size or SHA-256. A
+ *   listed binary it would not stage is neither downloaded nor checked (ADR-0054).
  * - `not_at_version`: the manifest omits a binary whose program is not at `version`. The Hub makes
  *   one more call within the same step, carrying every binary.
  * - `staging_failed`: the Agent could not write a binary where it stages it, such as on a full disk.

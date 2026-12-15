@@ -102,7 +102,7 @@ The Agent answers `accepted`, `current` or `refused` once every binary it stages
 - Step 1 is **not reached** when the Hub could send the Agent no update call: the Node has no connection open for calls within 60 seconds of the step's start, or the Hub does not yet know the Node's build target. It is also not reached when its bound passes while the Node has no connection open for calls.
 - Step 1 **fails** when the Agent refuses the call with a reason that ends the step, when the Agent closes the connection at the `hello`, which is how it refuses the Hub's credential, or when the bound passes while the Node's connection is open for calls.
 - The Hub confirms that the Agent accepts its credential with a status call that answers 200 and names the Node and the Hub's version.
-- Step 2, the reinstall over SSH, runs only for a Node the Hub holds an SSH route to. It leaves the listen address of the Agent's installed service as it finds it. A Node with no route is not reached by step 2.
+- Step 2, the reinstall over SSH, runs only for a Node the Hub holds an SSH route to. It keeps the listen address of the Agent's installed service when that is a loopback address. In place of any other, it installs the loopback address at the same port. A Node with no route is not reached by step 2.
 - A Node neither step reached is offline, and the Hub tries again as above.
 - A Node whose step 1 failed, and which step 2 had no route to, is held for an operator, as a Node both steps failed for is. The reason names step 1's failure, and that the Hub holds no SSH route to the machine.
 

@@ -191,8 +191,8 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Opens the database, which migrates it, and takes the lock of the `serve` folder beside it, so a
- * second Hub on the same database fails naming the lock before it writes or listens (ADR-0054). It
+ * Opens the database, which migrates it, and then takes the lock of the `serve` folder beside it,
+ * so a second Hub on the same database fails naming the lock before it listens (ADR-0054). It
  * holds as unanswered each pending run, one whose push has no recorded
  * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. It serves only TLS (ADR-0053): it makes the Hub's trust anchor the first
@@ -235,8 +235,8 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   const databasePath = databasePathFrom(host, options.database);
   const checkout = await fleetCheckoutFrom(host, options.fleet);
   const database = openDatabase(databasePath);
-  // One Hub serves a database (ADR-0054): the lock is taken before the Hub writes to the database or
-  // listens anywhere, and held until the database is closed.
+  // One Hub serves a database (ADR-0054): the lock is taken before the Hub listens anywhere, and
+  // held until the database is closed. Opening the database above has already migrated it.
   let claimed;
   try {
     claimed = claimServeFolder(databasePath);
