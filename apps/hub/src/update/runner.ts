@@ -435,8 +435,16 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
               return helloRefused;
             }
             lastProblem = outcome.reason;
-            // oxlint-disable-next-line eslint/no-await-in-loop -- waiting for a connection.
-            await waitForConnection(node, Math.min(retryMs, remaining()));
+            // A call the connection could not take leaves it open for calls, and a wait for a
+            // connection would then return at once: the step pauses, so it never calls again
+            // without letting the Hub's other work run.
+            if (calls.openForCalls(node)) {
+              // oxlint-disable-next-line eslint/no-await-in-loop -- the wait before calling again.
+              await pause(pollMs, remaining());
+            } else {
+              // oxlint-disable-next-line eslint/no-await-in-loop -- waiting for a connection.
+              await waitForConnection(node, Math.min(retryMs, remaining()));
+            }
             continue;
           }
           case 'no-answer': {

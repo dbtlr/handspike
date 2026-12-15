@@ -686,3 +686,27 @@ test('no run is pushed while a step is under way, and the refusal says where the
   });
   expect(calls.filter((call) => call.name !== 'update' && call.name !== 'status')).toEqual([]);
 });
+
+test('an update call the connection could not take does not starve the Hub of its timers', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  // The connection is open for calls, and the frame could not be sent.
+  replyTo = () => ({
+    kind: 'not-reached',
+    reason: 'The Agent connection could not take the call.',
+  });
+  const started = Date.now();
+  let timerAfterMs: number | undefined;
+  const timer = setTimeout(() => {
+    timerAfterMs = Date.now() - started;
+  }, 20);
+  await runner({
+    clock: () => Date.now(),
+    retryMs: 50,
+    sleep: Bun.sleep,
+    updateCallBoundMs: 600,
+  }).bring(nodeA, 'operator');
+  clearTimeout(timer);
+  // A 20 ms timer runs long before the step's 600 ms bound when the step yields between calls.
+  expect(timerAfterMs).toBeLessThan(300);
+  expect(updateCalls().length).toBeLessThan(40);
+});
