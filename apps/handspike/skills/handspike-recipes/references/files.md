@@ -4,7 +4,7 @@ Read this when you supply a whole file, set its mode, render JSON or TOML from d
 
 ## Supply a file
 
-Put the file under a scope's `files/` folder, at its path below the home folder. `layers/base/files/.config/tool/config` supplies `~/.config/tool/config`. That is the whole declaration: the Agent writes the file's bytes as they are, including any final newline. A narrower scope that supplies the same path replaces the content. The Hub skips any file named `README.md`, `.gitkeep` or `.DS_Store` at every depth, including under `files/`, so the Fleet configuration cannot supply a file with one of those names.
+Put the file under a scope's `files/` folder, at its path below the home folder. `layers/base/files/.config/tool/config` supplies `~/.config/tool/config`. That is the whole declaration: the Agent writes the file's text as it is, including any final newline. The file must be UTF-8 text. The plan reports any other file as one handspike cannot write yet, and writes nothing for it. A narrower scope that supplies the same path replaces the content. The Hub skips any file named `README.md`, `.gitkeep` or `.DS_Store` at every depth, including under `files/`, so the Fleet configuration cannot supply a file with one of those names.
 
 Add `files.yaml` beside `files/` to give the file a mode or mark it as a template. Each key is a destination starting with `~/`.
 
