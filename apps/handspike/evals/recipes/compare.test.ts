@@ -1,4 +1,4 @@
-import { cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -87,4 +87,35 @@ test('a script step that takes its label as Bash text is a difference', async ()
     await effectiveRecipes(checkout),
   );
   expect(found.map((line) => line.split('\n')[0])).toEqual(['node-b: scripts differ']);
+});
+
+test('mise tools declared per Node agree, and another pin or a Homebrew item on Debian differs', async () => {
+  const want = await effectiveRecipes(reference('mise-tools'));
+  const moved = copyOf('mise-tools');
+  rmSync(join(moved, 'layers/os-darwin'), { recursive: true });
+  for (const node of ['node-a', 'node-b']) {
+    const mac = node === 'node-a' ? '  - {manager: brew, name: jq}\n' : '';
+    mkdirSync(join(moved, `layers/host-${node}`));
+    writeFileSync(
+      join(moved, `layers/host-${node}/packages.yaml`),
+      `items:\n${mac}  - {manager: mise, name: ripgrep, state: absent}\n`,
+    );
+  }
+  writeFileSync(
+    join(moved, 'layers/base/packages.yaml'),
+    'items:\n  - {manager: mise, name: npm:prettier, version: latest}\n  - {manager: mise, name: node, version: "22"}\n',
+  );
+  expect(differences(want, await effectiveRecipes(moved))).toEqual([]);
+
+  const changed = copyOf('mise-tools');
+  writeFileSync(
+    join(changed, 'layers/base/packages.yaml'),
+    'items:\n  - {manager: mise, name: node, version: "22.4.1"}\n  - {manager: mise, name: npm:prettier, version: latest}\n  - {manager: mise, name: ripgrep, state: absent}\n  - {manager: brew, name: jq}\n',
+  );
+  rmSync(join(changed, 'layers/os-darwin'), { recursive: true });
+  const found = differences(want, await effectiveRecipes(changed));
+  expect(found.map((line) => line.split('\n')[0])).toEqual([
+    'node-a: packages differ',
+    'node-b: packages differ',
+  ]);
 });
