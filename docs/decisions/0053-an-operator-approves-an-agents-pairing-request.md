@@ -4,7 +4,7 @@ title: "ADR-0053 - An operator pairs an Agent by approving its pairing request, 
 description: "An Agent that is given the Hub's address sends a pairing request that holds only the hashes of credentials it made. The pairing request grants nothing. The Agent shows a one-time pairing code, and an operator gives it to the Hub's approve command, which pairs only the pairing request that code made. The code also proves the approval to the Agent. The Hub serves only TLS under its trust anchor, which the Agent takes at pairing. The bearer credentials, their checks, revocation and the status call stay as ADR-0042 set them."
 status: accepted
 created: 2026-12-14
-modified: 2026-12-14
+modified: 2026-12-15
 ---
 
 # ADR-0053 - An operator pairs an Agent by approving its pairing request, and each program presents a bearer credential
@@ -197,7 +197,7 @@ Who makes each credential is new. Under ADR-0042 the Hub made all three.
 - No credential crosses the network during pairing. For a pending pairing request the Hub's database holds two hashes and a signature, none of them a secret, and for a spent code only its digest.
 - Whoever can reach the Hub can post pairing requests. They grant nothing, they expire, and the limits bound what the Hub keeps. Someone who fills the limit for a Node identity delays that Node's pairing until an operator refuses the pairing requests or they expire, and can fill it again.
 - The operator must read the code where the Agent runs, over a path they trust. An operator who approves a code that reached them another way has verified nothing.
-- The pairing code is a secret for at most the 15 minutes its request is pending. It passes through the operator, so an Orchestrator that pairs a Node holds it in its transcript for that time.
+- The pairing code is a secret for at most the 15 minutes its request is pending. The operator chooses who approves and how to convey the code privately. An Orchestrator can receive just the outcome. Handspike cannot control what the operator’s tools record.
 - An Agent's credentials exist on its machine before the Hub accepts them, so a pairing request that is never approved leaves two unused credentials and a code in a file of mode 0600 until `pair` runs again.
 - Every Node paired by a bundle is paired again.
 - A Hub's serving names are settings of `serve`. A Hub reached at a name its certificate does not carry is refused by every caller.
@@ -207,5 +207,6 @@ Who makes each credential is new. Under ADR-0042 the Hub made all three.
 
 ## Changelog
 
+- 2026-12-15: Clarified who controls the pairing code outside Handspike. The exchange is unchanged.
 - 2026-12-14: The exchange landed with this record: the pairing code, the signature and the proof in `packages/api/src/pairing.ts`, the Hub's pairing requests and approval in `apps/hub/src/database/pairing-requests.ts`, and the Agent's `pair` in `apps/agent/src/actions/pair.ts`. The record is accepted.
 - 2026-12-14: [ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md) moves the Hub's calls onto the Agent connection. `node approve` takes no `--agent-url`, the Agent serves no status call at `GET /api/v1/status`, the Hub presents its credential in the connection's `hello`, and a Node to pair again is left out of the Hub's work as a revoked Node is. The exchange, the credentials, the states and revocation stand.
