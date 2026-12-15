@@ -19,7 +19,7 @@ An Agent must prove which Node it is before the Hub gives it work and secrets, a
 | Credential | Held by | Lets it |
 |---|---|---|
 | The Agent's | The Agent | Report to the Hub's API |
-| The Hub's, for this Agent | The Hub | Push to the Agent's API |
+| The Hub's, for this Agent | The Hub | Call the Agent over its Agent connection |
 | The CLI's | The managed account on the Node | Send requests to the Hub's API, carrying the Node's identity ([ADR-0014](0014-the-cli-is-a-remote-control-for-the-hub.md)) |
 
 The side that checks a credential stores only what it needs to check it, never the credential itself. The Hub can revoke a Node, which ends all three.
@@ -49,3 +49,4 @@ The side that checks a credential stores only what it needs to check it, never t
 - 2026-12-11: The Hub's key is authorized for the account it logs in as, which is its own account only under the server pattern, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
 - 2026-12-12: On a Node that is one account, the Hub's key is one line among that account's authorized keys: adoption adds it after the account's own keys, which it leaves as they are, and checks a new login with it before it goes on. The Hub's own account under the server pattern still holds its authorized keys whole.
 - 2026-12-14: [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md) changes who makes the credentials and how they reach the Node. The Agent makes its own credential and the CLI's, and sends the Hub only their hashes in a pairing request, which an operator approves on the Hub with the pairing code the Agent shows. The Hub makes only its own credential. No credential travels over SSH or in a bundle, and `node pair` and the pairing bundle are removed. SSH trust stays the Hub's alone.
+- 2026-12-14: The Hub uses its credential for an Agent to call it over the Agent connection, not at an API the Agent serves ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).

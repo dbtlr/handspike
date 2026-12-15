@@ -4,8 +4,6 @@ import { join } from 'node:path';
 
 import type { InstanceIdentity } from '@handspike/api/identity.js';
 import { newInstanceIdentity } from '@handspike/api/identity.js';
-import { inventoryRefreshTimeoutMs } from '@handspike/api/inventory.js';
-import { inventoryPath } from '@handspike/api/paths.js';
 import { nodeFactsSchema } from '@handspike/api/report.js';
 import { backupDirFor } from '@handspike/engine/executor/backup.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
@@ -13,13 +11,13 @@ import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { inspectLocally } from '@handspike/engine/inventory/probe.js';
 import { connectAgent } from '@handspike/service/agent-connection.js';
-import { parseListen } from '@handspike/service/listen.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { FatalError } from '@loomcli/core';
 import type { ActionHandler, Host } from '@loomcli/core';
 
 import Package from '../../package.json' with { type: 'json' };
 import type { serveCommand } from '../commands/serve.js';
+import { agentCalls } from '../connection/calls.js';
 import { agentApp } from '../http/app.js';
 import { daemonPath } from '../launch-daemon/plist.js';
 import { captureNode } from '../report/capture.js';
@@ -37,6 +35,7 @@ import {
   LoginSessionBesideDaemonError,
   NoUserIdsError,
   loginSessionUnit,
+  parseAgentListen,
   RunsAsRootError,
   unitMarkerVariable,
 } from '../serve-rules.js';
@@ -64,6 +63,7 @@ import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { readUpdateRecord, settleAtStart } from '../state/update-record.js';
 import type { InstalledVersions } from '../state/update-record.js';
+import { hubDownload } from '../update/download.js';
 import { startUpdater } from '../update/updater.js';
 import type { Updater } from '../update/updater.js';
 
@@ -77,8 +77,8 @@ import type { Updater } from '../update/updater.js';
  *    environment setting `HANDSPIKE_AGENT_UNIT=login-session`, and the LaunchDaemon's file,
  *    `daemonPath(serviceLabel)`, exists. That file is root's and readable by every account, outside
  *    the account's home.
- * 3. Parses `--listen` with `parseListen` of `@handspike/service/listen.js`, so a
- *    bad address fails before anything is touched.
+ * 3. Parses `--listen` with `parseAgentListen` of `../serve-rules.ts`, so an address that is not
+ *    host:port, or is not a loopback address, fails before anything is touched (ADR-0054).
  * 4. Resolves the state folder: `--state` against the run's working folder, else
  *    `defaultAgentStateFolder(host.env)` of `../service.js`.
  * 5. Makes and checks it with `prepareStateFolder`: refused when another account could replace it
@@ -99,18 +99,17 @@ import type { Updater } from '../update/updater.js';
  *     and start a new one with a new log identity.
  * 11. Picks a new instance identity for this process.
  * 11a. When paired, verifies the Hub by the pairing's trust anchor with `verifiedHub`, through
- *     which every call to the Hub goes, never the global `fetch`, and opens the Agent connection
- *     of ADR-0051 with `connectAgent`, which answers the Hub's probe until the Agent stops. An
- *     unpaired Agent opens none. Then opens the desired state the Agent keeps for drift with `openKeptStore`
- *     (`../state/kept.ts`), which may move a store it cannot read aside, with a warning, and start
- *     it empty.
+ *     which every call to the Hub goes, never the global `fetch`. Then opens the desired state the
+ *     Agent keeps for drift with `openKeptStore` (`../state/kept.ts`), which may move a store it
+ *     cannot read aside, with a warning, and start it empty.
  * 12. When paired, ends the runs the log holds as accepted and not ended, with `settleRunsAtStart`
  *     (ADR-0044): each operation whose last entry is `working` fails as interrupted, and each with
  *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at the
  *     check-in interval kept in `check-in-interval.json` (`../state/check-in-interval.ts`), or at
- *     `--check-in-interval` when it keeps none or cannot use the file, which is a warning. Every recorded
- *     answer that names an interval has the loop keep it, or drop it on `null`; one that changes the
- *     interval it runs at also replaces the wait under way and sends a prompt report (ADR-0043). The loop checks in at once, and in the same turn the run queue of
+ *     `--check-in-interval` when it keeps none or cannot use the file, which is a warning. Every
+ *     recorded answer that names an interval has the loop keep it, or drop it on `null`; one that
+ *     changes the interval it runs at also replaces the wait under way and sends a prompt report
+ *     (ADR-0043). The loop checks in at once, and in the same turn the run queue of
  *     `../runs/queue.ts`, which appends those runs' `ended` entries once the capture of that
  *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
  *     promptly too when step 9 completed an attempt now (ADR-0041). Before it starts, the Agent
@@ -119,16 +118,21 @@ import type { Updater } from '../update/updater.js';
  *     recorded answer that names another one has the loop keep it and check in again (ADR-0043).
  *     Each check-in made while no run is held re-checks the kept desired state through the
  *     executor runs use, and its report carries the drift snapshot (ADR-0032); each operation that
- *     ends keeps what it reached there first. An unpaired Agent never checks in and serves no run. Each report that fails or is refused is one warning line naming why,
- *     never a credential. Last, it starts the Updater of `../update/updater.ts`, which answers the
- *     update call (ADR-0041) from the versions of step 9, with the CLI's as last read, and asks the
- *     CLI again through the same `readCliVersion` after it puts the CLI alone in place.
- * 13. Serves `agentApp` with `Bun.serve`, its `maxRequestBodySize` `Number.MAX_SAFE_INTEGER`, since
- *     the update call bounds its body by its manifest (`@handspike/api/update.js`) and every other
- *     path that reads a body bounds its own. It says on one line the address, the state folder, the
+ *     ends keeps what it reached there first. An unpaired Agent never checks in and serves no run.
+ *     Each report that fails or is refused is one warning line naming why, never a credential.
+ *     Then it starts the Updater of `../update/updater.ts`, which answers the update call
+ *     (ADR-0041) from the versions of step 9, with the CLI's as last read, asks the CLI again
+ *     through the same `readCliVersion` after it puts the CLI alone in place, and downloads the
+ *     binaries the call stages from the paired Hub with `hubDownload` (ADR-0054). Last, it opens the Agent connection of ADR-0051 with
+ *     `connectAgent`, which serves the Hub's calls with `agentCalls` of `../connection/calls.ts`
+ *     (ADR-0054) until the Agent stops, and has the loop report promptly, without capturing, each
+ *     time a connection is open for calls (ADR-0043). An unpaired Agent opens none.
+ * 13. Serves `agentApp` with `Bun.serve`: health and nothing else, every call of the Hub coming
+ *     over the Agent connection (ADR-0054). It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
- * 14. On abort, closes the Agent connection, stops the check-in loop and the run queue and waits for what they run, the
+ * 14. On abort, closes the Agent connection, which gives up the calls it is serving, stops the
+ *     check-in loop and the run queue and waits for what they run, the
  *     operation that is working included, which finishes and is logged (ADR-0044), and for a CLI
  *     the update call is putting in place alone, then stops the
  *     server, closing every open connection at once, then closes the log, which a conflict may have
@@ -140,7 +144,8 @@ import type { Updater } from '../update/updater.js';
  *     again: step 10 opens or recovers the log, and step 12 ends the runs left unended. A log
  *     that failed as corrupt is moved aside at step 10, and its runs are not ended there; the Hub
  *     records them as lost (ADR-0044). Every unit the Agent installs restarts it when it exits.
- * 16. When an update call stages the Agent's own binary, stops on purpose as in step 14, the
+ * 16. When an update call stages the Agent's own binary, stops on purpose as in step 14 once the
+ *     call's answer has gone out on the Agent connection, the
  *     operation that is working finishing first, then puts the staged set in place with
  *     `placeForRestart`, the CLI before the Agent, each file renamed into place, and exits with
  *     status 0. Every unit the Agent installs restarts it on any exit: the systemd user unit with
@@ -159,7 +164,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
   if (host.env[unitMarkerVariable] === loginSessionUnit && (await daemonInstalled())) {
     throw new LoginSessionBesideDaemonError();
   }
-  const { hostname, port } = parseListen(options.listen);
+  const { hostname, port } = parseAgentListen(options.listen);
   const folder = stateFolderFrom(host, options.state, 'default');
   const platform = statePlatform(host.platform);
   const { lock, paths } = await takeStateFolder({
@@ -201,8 +206,6 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
     if (pairing !== undefined) {
       // The Hub of the pairing, verified by its anchor on every call (ADR-0053).
       const hub = verifiedHub(pairing.hubOrigin, pairing.hubAnchor);
-      // The Agent connection (ADR-0051), open while the Agent serves.
-      connection = connectAgent(hub, pairing.agentCredential, Package.version);
       const endAtStart = settleRunsAtStart(opened, now);
       const warn = (message: string): void => {
         void out.warn(message);
@@ -310,7 +313,11 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         checkIns.reportNow();
       }
       const loop = checkIns;
+      const queue = runs;
+      const publisher = inventory;
       update = startUpdater({
+        // The binaries of an update call on the Agent connection come from the paired Hub.
+        download: hubDownload(hubOf(pairing, hub)),
         instance,
         ownBinary: ownBinaryOf(host),
         paths,
@@ -318,43 +325,43 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         // Through the same CLI version every check-in reads again and every report names.
         refreshCliVersion: async () => readCli(),
         reportNow: () => loop.reportNow(),
-        restart: () => restart.resolve('restart'),
+        // The Updater asks for the restart as it answers the call. The answer goes out on the Agent
+        // connection in the same turn, and stopping terminates that connection, so the restart
+        // waits for the next turn: the Hub gets its answer before the Agent stops (ADR-0041).
+        restart: () => {
+          setTimeout(() => restart.resolve('restart'), 0);
+        },
         target: buildTargetOf(host),
         versions: () => ({ ...installed, cli }),
         warn,
       });
+      // The Agent connection (ADR-0051, ADR-0054), open while the Agent serves: it serves the
+      // Hub's calls, and once it is open for calls the Agent reports promptly (ADR-0043).
+      connection = connectAgent(hub, pairing.agentCredential, Package.version, {
+        hubCredentialHash: pairing.hubCredentialSha256,
+        onOpenForCalls: () => loop.reportNow(),
+        serve: agentCalls({
+          instance,
+          node: pairing.node,
+          refreshInventory: publisher.refresh,
+          runs: queue,
+          update,
+          version: Package.version,
+        }),
+      });
     }
     const app = agentApp({
-      instance,
-      pairing,
       readiness: () => (checkIns?.log() ?? opened).readiness(),
-      refreshInventory: inventory?.refresh,
-      runs,
-      update,
       version: Package.version,
     });
-    const server = Bun.serve({
-      fetch: (request, serving) => {
-        // A new inspection may wait on one already running, beyond Bun's default idle timeout.
-        if (new URL(request.url).pathname === inventoryPath) {
-          serving.timeout(request, inventoryRefreshTimeoutMs / 1000);
-        }
-        return app.fetch(request);
-      },
-      hostname,
-      maxRequestBodySize: Number.MAX_SAFE_INTEGER,
-      port,
-    });
+    const server = Bun.serve({ fetch: app.fetch, hostname, port });
     try {
       const { identity } = opened;
       const moved =
         identity.createdAt === now && identity.origin.kind !== 'first-start'
           ? `, the old log moved to ${join(paths.movedAside, identity.origin.movedAside)}`
           : '';
-      const paired =
-        pairing === undefined
-          ? 'not paired, so it refuses every call but health'
-          : `Node ${pairing.node}`;
+      const paired = pairing === undefined ? 'not paired' : `Node ${pairing.node}`;
       await out.info(
         `Listening on ${server.hostname}:${server.port}, state folder ${paths.folder}, ${paired}, instance ${instance}, log ${identity.identity}${moved}.`,
       );

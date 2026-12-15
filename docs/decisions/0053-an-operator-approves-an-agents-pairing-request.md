@@ -208,3 +208,4 @@ Who makes each credential is new. Under ADR-0042 the Hub made all three.
 ## Changelog
 
 - 2026-12-14: The exchange landed with this record: the pairing code, the signature and the proof in `packages/api/src/pairing.ts`, the Hub's pairing requests and approval in `apps/hub/src/database/pairing-requests.ts`, and the Agent's `pair` in `apps/agent/src/actions/pair.ts`. The record is accepted.
+- 2026-12-14: [ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md) moves the Hub's calls onto the Agent connection. `node approve` takes no `--agent-url`, the Agent serves no status call at `GET /api/v1/status`, the Hub presents its credential in the connection's `hello`, and a Node to pair again is left out of the Hub's work as a revoked Node is. The exchange, the credentials, the states and revocation stand.

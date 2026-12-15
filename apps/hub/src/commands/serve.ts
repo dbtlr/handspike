@@ -8,7 +8,7 @@ import { updateBoundOptions } from './update-options.js';
 
 export const serveCommand = new Command('serve', {
   description:
-    "Run the Hub service: its HTTP API over its database, served only over TLS with a certificate the Hub's trust anchor signed.",
+    "Run the Hub service: its HTTP API over its database, served only over TLS with a certificate the Hub's trust anchor signed, and the work of node apply, node update, and node inventory --refresh, which those commands hand it on a Unix socket in the serve folder beside the database. One Hub serves a database: a second serve on it fails.",
 })
   .option('listen', {
     default: defaultListen,

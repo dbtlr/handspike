@@ -12,11 +12,13 @@ const secondsSchema = z
   .refine(Number.isSafeInteger, 'Give a whole number of seconds from 1.');
 
 export const serveCommand = new Command('serve', {
-  description: 'Run the Agent service on this Node: its HTTP API and its local state-shift log.',
+  description:
+    'Run the Agent service on this Node: its connection to the Hub, which carries every call of the Hub, its health listener on the loopback address, and its local state-shift log.',
 })
   .option('listen', {
     default: defaultListen,
-    description: 'The address to listen on, as host:port.',
+    description:
+      'The address to listen on, as host:port. It must be a loopback address, such as 127.0.0.1:7421 or [::1]:7421: the listener serves only health, to this Node.',
     env: 'HANDSPIKE_AGENT_LISTEN',
     type: 'string',
   })

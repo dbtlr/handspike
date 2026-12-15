@@ -7,8 +7,10 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { nodeCredentials } from '../database/credentials.js';
+import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { reportRecorder } from '../database/reports.js';
 import type { UpdateCause } from '../database/updates.js';
 import type { UpdateRunner } from './runner.js';
 import { updateScheduler } from './schedule.js';
@@ -35,7 +37,11 @@ const reportAt = (agent: string, cli?: string) =>
     versions: cli === undefined ? { agent } : { agent, cli },
   });
 
+// The version each Node's Agent connection names, when it has one.
+const connected = new Map<NodeIdentity, string>();
+
 function harness() {
+  connected.clear();
   const database = openDatabase(join(makeScratchDirectory('update-schedule-'), 'hub.db'));
   const asked: [NodeIdentity, UpdateCause][] = [];
   const release = Promise.withResolvers<undefined>();
@@ -52,6 +58,7 @@ function harness() {
   };
   const warnings: string[] = [];
   const scheduler = updateScheduler({
+    calls: { agentVersion: () => connected.get(nodeA) },
     database,
     runner,
     stopBoundMs: 10,
@@ -77,12 +84,34 @@ test('a report showing either program at another version starts the steps once a
   ]);
 });
 
-test('a sweep asks for every paired Node with an Agent address, and stop stops the runner', async () => {
+test('a report naming the Hub’s version while the connection names another starts the steps', () => {
+  const h = harness();
+  connected.set(nodeA, '0.4.0');
+  h.scheduler.afterReport(nodeA, reportAt('0.5.2', '0.5.2'));
+  expect(h.asked).toEqual([[nodeA, 'report']]);
+});
+
+test('a connection open for calls starts the steps of a Node not known to be at the version', async () => {
+  const h = harness();
+  pairForTest(h.database, nodeA, at);
+  reportRecorder(h.database, () => at)(nodeA, reportAt('0.5.2', '0.5.2'));
+  const atVersion = h.scheduler.afterOpenForCalls(nodeA);
+  await atVersion;
+  expect(h.asked).toEqual([]);
+  connected.set(nodeA, '0.4.0');
+  const behind = h.scheduler.afterOpenForCalls(nodeA);
+  expect(h.asked).toEqual([[nodeA, 'schedule']]);
+  h.release.resolve(undefined);
+  await behind;
+});
+
+test('a sweep asks for every paired Node, neither revoked nor to pair again, and stop stops the runner', async () => {
   const h = harness();
   const credentials = nodeCredentials(h.database);
-  pairForTest(h.database, nodeA, at, 'http://192.0.2.10:7421');
+  pairForTest(h.database, nodeA, at);
   pairForTest(h.database, nodeB, at);
-  pairForTest(h.database, nodeC, at, 'http://192.0.2.12:7421');
+  hubCredentials(h.database).remove(nodeB);
+  pairForTest(h.database, nodeC, at);
   credentials.revoke(nodeC, at);
   const swept = h.scheduler.sweep();
   expect(h.asked).toEqual([[nodeA, 'schedule']]);

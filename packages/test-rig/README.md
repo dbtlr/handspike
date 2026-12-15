@@ -133,7 +133,9 @@ Run the test from `apps/hub`. Point `HANDSPIKE_RIG_STATE` at the state directory
 )
 ```
 
-For the update suite, replace the filename with `src/update/update.rig.test.ts`. After the last test, run `bun run rig:down` from the repository root and close the session with `tmux kill-session -t handspike-rig`.
+For the update suite, replace the filename with `src/update/update.rig.test.ts`, and for adoption with `src/adoption/adopt.rig.test.ts`. After the last test, run `bun run rig:down` from the repository root and close the session with `tmux kill-session -t handspike-rig`.
+
+Each suite serves its own Hub on the Mac, at the Mac's address on the rig network. The Hub calls an Agent only over the Agent connection, so `node apply`, `node update`, and `node inventory --refresh` hand their work to that serving Hub. The Agent listens only on the test machine's loopback address. A test asks the Agent's health on the test machine itself, through `tart exec`, which logs no account in and so starts no session.
 
 ### Test Homebrew on disposable Macs
 
@@ -179,6 +181,34 @@ The pairing test, `src/pairing.rig.test.ts`, proves the pairing of [ADR-0053](..
 The test runs the Hub's `serve` and its own commands on the Mac from the checkout, with a scratch database. The Hub listens on the Mac's loopback, and its serving certificate names the Mac's address on the rig network, where a relay on the Mac carries the guest's connections to it and can cut them. The test compiles the Agent and the CLI for the test machine with `loom build --release`, and copies them over the rig's own SSH login into `~/handspike-pairing`, which it empties first and removes last. Every command there runs as the rig's account with its own `HOME` and state folder in that folder, so it leaves the account's own Agent and CLI files alone. The Hub's code makes no SSH connection, and the Agent listens only on the test machine's loopback.
 
 On each test machine the test pairs `node-a` with `pair --no-wait`, `node approve`, and `pair`, starts the Agent's `serve`, waits for `node list` to show it ready, and reads `state` with the test machine's CLI. It then checks that the Agent connection opens again after the relay cuts it; that an unsolicited pairing request for the paired Node, made from another state folder, leaves it ready while a wrong code and the right code without `--replace` approve nothing and `node refuse` ends it; that a code given a second time approves nothing; that a `pair` stopped while it waits finishes after the approval with no new code; that the Hub and then the Agent stop and start again with no new pairing; and that `node revoke` refuses the CLI at once and closes the Agent connection by the Hub's next 15-second check. An expired pairing request needs the Hub's clock moved, which only the in-process round trip, `apps/agent/src/actions/pair-round-trip.test.ts`, can do.
+
+### Prove delivery over the Agent connection
+
+The delivery test, `src/delivery.rig.test.ts`, proves with the shipped programs on each test machine that the Hub calls an Agent only over the Agent connection ([ADR-0054](../../docs/decisions/0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). It needs a running rig, and runs nine tests for each test machine, in order. Run the file alone, as the pairing test:
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/delivery.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+Each test machine takes about one minute. To run one, add `-t linux` or `-t macos`. The test prints the times it measures, each on a line that starts with `[delivery`.
+
+The test sets up the Hub and the guest as the pairing test does, in `~/handspike-delivery` on the guest, and pairs `node-a` by approval, so the Hub holds no SSH route to the Node and no address for its Agent. The Hub's `serve` plans from a Fleet configuration checkout in the scratch folder, which declares one file for the Node. The Agent checks in every 15 minutes. It runs under a small script that starts it again after every exit, as a service manager does, so that an update call's restart takes effect.
+
+On each test machine, the test checks that:
+
+1. `node apply --yes` ends with the run ended and every operation completed within seconds, and the Hub's database and output name no address for the Agent.
+2. The plan the guest's `handspike plan` shows and the plan `node apply` shows carry the same digest, and `handspike apply --yes` applies it.
+3. `node inventory --refresh` answers with a newer inventory each time.
+4. With the relay refusing the guest's connections moments after a run of the Node ended, `node apply --yes` pushes nothing and leaves the Node behind. When the connection returns, the Node gets the change within seconds, with no further command. That is well inside half its check-in interval of the earlier run's end, because the wait after a run's end does not hold an apply whose push never reached the Agent ([ADR-0031](../../docs/decisions/0031-the-hub-plans-and-pushes-runs-of-operations.md)).
+5. After the Hub stops and starts again, the Agent connection opens again and an apply completes.
+6. After the Agent stops and starts again, the Hub records the connection closed, the connection opens again, and an apply completes.
+7. A run call the Agent receives while it is stopped with `SIGSTOP` gets no answer, and the Hub records the run as unanswered. Once the Agent continues, the run ends either accepted with each operation completed once, or withdrawn with none carried out. The declared file is then on the machine, and neither the Agent's log nor the Hub records an operation carried out twice.
+8. A Hub restarted as the compiled next version, `0.0.1`, brings the Agent and the CLI to it through the update call and the build download. Then a Hub at `0.3.0` does the same for that Agent, which is outside the Hub's version window. Each update succeeds at step 1, and an apply then completes.
+9. The Hub's output and database, and the Agent's output and log, hold neither the Agent credential nor the Hub credential.
 
 ### Prove the encrypted Agent connection
 

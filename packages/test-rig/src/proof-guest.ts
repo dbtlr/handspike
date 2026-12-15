@@ -1,7 +1,9 @@
 import { createInterface } from 'node:readline';
 
+import { credentialHash } from '@handspike/api/credential.js';
 import { hubClient, HubRequestError } from '@handspike/api/hub-client.js';
 import { connectAgent, openAgentSocket } from '@handspike/service/agent-connection.js';
+import type { AgentHandlers } from '@handspike/service/agent-connection.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { z } from 'zod';
 
@@ -13,6 +15,22 @@ const setupSchema = z.object({
   other: z.string(),
   version: z.string(),
 });
+
+/**
+ * The Hub credential of a proof, made from its Agent credential so the guest needs no third value
+ * to check the Hub's hello. Only a proof may do this: a pairing makes each credential at random.
+ */
+export function proofHubCredential(agent: string): string {
+  return `hs_hub_${agent.slice('hs_agent_'.length)}`;
+}
+
+/** What the proof's Agent does on its connection: it checks the hello and serves no call. */
+export function proofHandlers(agent: string): AgentHandlers {
+  return {
+    hubCredentialHash: credentialHash(proofHubCredential(agent)),
+    serve: async () => ({ body: { code: 'not_found' }, status: 404 }),
+  };
+}
 
 export async function refusedSocket(
   peer: ReturnType<typeof verifiedHub>,
@@ -85,7 +103,7 @@ async function run() {
   if (!checks.every(Boolean)) {
     throw new Error('refusal failed');
   }
-  const client = connectAgent(peer, agent, version);
+  const client = connectAgent(peer, agent, version, proofHandlers(agent));
   try {
     if ((await lines.next()).value !== 'start') {
       throw new Error('missing start');

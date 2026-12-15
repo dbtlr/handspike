@@ -7,6 +7,7 @@ import { hubClient } from '@handspike/api/hub-client.js';
 import type { HubClient } from '@handspike/api/hub-client.js';
 import { newInstanceIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { connectionPath } from '@handspike/api/paths.js';
 import type { Report } from '@handspike/api/report.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
@@ -23,12 +24,19 @@ import type { RunRecord } from '@handspike/hub/src/database/runs.js';
 import { fleetAnswerSource } from '@handspike/hub/src/fleet-answer.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
+import { agentLinks } from '@handspike/hub/src/runs/links.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
 import type { RunPusher } from '@handspike/hub/src/runs/push.js';
+import { connectAgent } from '@handspike/service/agent-connection.js';
+import type { AgentHandlers } from '@handspike/service/agent-connection.js';
+import type { ConnectionData, HubConnections } from '@handspike/service/hub-connections.js';
+import { issueServingCertificate, makeTrustAnchor } from '@handspike/service/hub-identity.js';
+import { verifiedHub } from '@handspike/service/verified-hub.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
 import { processHandle } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 
-import { agentApp } from '../http/app.js';
+import { agentCalls } from '../connection/calls.js';
 import { captureNode } from '../report/capture.js';
 import {
   captureGraceMs,
@@ -51,8 +59,11 @@ import type { RunQueueOptions, RunQueue } from './queue.js';
 import { startRunQueue } from './queue.js';
 
 // What the round trips between the real Hub and the real Agent share: the Hub over its own
-// database, served on the loopback, and the Agent with its check-in loop and run queue on a real
-// state folder, both paired at the Agent's origin, each able to stop and start again where it was.
+// database, served over TLS on the loopback under a trust anchor of its own, with its real Agent
+// connections, and the Agent with its check-in loop and run queue on a real state folder, its real
+// Agent connection serving the Hub's calls (ADR-0054), both paired, each able to stop and start
+// again where it was. The Agent has no listener: every call of the Hub travels over the
+// connection, and every report over HTTPS to the Hub its anchor verifies.
 
 export const uid = process.getuid?.() ?? 0;
 export const version = '0.5.2';
@@ -146,15 +157,10 @@ export type NodePart = {
 
 /**
  * Pairs `node` on the Hub's `database` at `at` directly, as an approval of its pairing request
- * would (ADR-0053), with the Agent's listener at `agentOrigin` when given, and gives the Node's part.
+ * would (ADR-0053), and gives the Node's part. The Hub reaches the Agent only over its connection.
  */
-export function pairOnHub(
-  database: Database,
-  pairedNode: NodeIdentity,
-  at: string,
-  agentOrigin?: string,
-): NodePart {
-  const set = pairForTest(database, pairedNode, at, agentOrigin);
+export function pairOnHub(database: Database, pairedNode: NodeIdentity, at: string): NodePart {
+  const set = pairForTest(database, pairedNode, at);
   return {
     agentCredential: set.agentCredential,
     cliCredential: set.cliCredential,
@@ -167,26 +173,46 @@ export function pairOnHub(
 let hubSkewMs = 0;
 const hubNow = (): string => new Date(Date.now() + hubSkewMs).toISOString();
 
-/** The Hub: its database, its real `pushRun`, and the HTTP server it can stop and start again. */
+/** One call the Agent's connection read, as its `serve` gets it. */
+export type AgentCall = Parameters<AgentHandlers['serve']>[0];
+
+/** What the Agent answers a call with. */
+export type AgentAnswer = Awaited<ReturnType<AgentHandlers['serve']>>;
+
+/**
+ * The Hub: its database, its real `pushRun` over its real Agent connections, and its TLS listener,
+ * whose requests it can stop answering while its Agent connections stay.
+ */
 export type LiveHub = {
   readonly database: Database;
   readonly pusher: RunPusher;
+  /** The Hub's Agent connections, as `serve` builds them. */
+  readonly links: HubConnections;
   /** The folder of the Hub's push locks. */
   readonly pushLocks: string;
   readonly push: (operations: readonly RunOperation[]) => Promise<RunIdentity>;
-  /** The CLI's requests to the Hub (ADR-0046), sent over HTTP with the Node's CLI credential. */
+  /** The CLI's requests to the Hub (ADR-0046), sent over HTTPS with the Node's CLI credential. */
   readonly cli: () => HubClient;
   readonly record: (run: RunIdentity) => RunRecord;
   /** The Hub's time, an instant in `toISOString` form. */
   readonly now: () => string;
   /** Moves the Hub's clock forward. */
   readonly advanceClock: (ms: number) => void;
-  origin: string;
+  readonly origin: string;
+  /**
+   * The Hub answers every request but the Agent connection's 503 until `resumeRequests`, so a
+   * report gets no answer the Agent can read. Its Agent connections stay open and take calls.
+   */
+  readonly pauseRequests: () => void;
+  readonly resumeRequests: () => void;
+  /** Cuts the Node's Agent connection from the Hub's side, as a broken network would. */
+  readonly cutConnection: () => void;
+  /** Called after the Hub records each report, before the finisher's work. */
+  afterReport: (() => void) | undefined;
   readonly stop: () => Promise<void>;
-  readonly start: () => void;
 };
 
-/** The Agent: its HTTP app, check-in loop, and run queue on a real state folder. */
+/** The Agent: its check-in loop, run queue, and Agent connection on a real state folder. */
 export type LiveAgent = {
   readonly loop: CheckInLoop;
   readonly queue: RunQueue;
@@ -194,6 +220,8 @@ export type LiveAgent = {
   readonly home: string;
   /** Every report the Agent sent to the Hub, in the order sent. */
   readonly sent: readonly Report[];
+  /** The name of every call the Agent's connection read, in the order read. */
+  readonly calls: readonly string[];
   /** The desired state the Agent keeps for drift, when the round trip keeps it. */
   readonly kept: KeptStore | undefined;
   readonly stop: () => Promise<void>;
@@ -203,11 +231,18 @@ export type RoundTrip = {
   readonly hub: LiveHub;
   /** The Agent as last started. */
   agent: LiveAgent;
-  /** Stops the Agent, which leaves its state folder, home, and address as they are. */
+  /**
+   * Stands between the Agent's connection and the Agent's real handling of each call, when set:
+   * it is given the call and the real handling, and answers in its place.
+   */
+  onCall:
+    | ((call: AgentCall, serve: (call: AgentCall) => Promise<AgentAnswer>) => Promise<AgentAnswer>)
+    | undefined;
+  /** Stops the Agent, which leaves its state folder and home as they are. */
   readonly stopAgent: () => Promise<void>;
   /** Stops the Hub's finisher, which `stopRoundTrip` does before it closes the database. */
   readonly stopFinisher: () => Promise<void>;
-  /** Starts the Agent again on its state folder and address, after `stopAgent`. */
+  /** Starts the Agent again on its state folder, after `stopAgent`. */
   readonly restartAgent: () => Promise<LiveAgent>;
 };
 
@@ -225,27 +260,25 @@ export type RoundTripOptions = {
    * `serve` does. Without it the Agent keeps nothing and reports no drift.
    */
   readonly drift?: boolean;
+  /** The Hub's wait for each call's answer, 30 seconds unless a test shortens it. */
+  readonly callTimeoutMs?: number;
+  /** How many times the Hub withdraws a push that got no answer at once, 3 unless given. */
+  readonly withdrawAttempts?: number;
 };
 
 export async function startRoundTrip(
   scratch: string,
-  { drift, fleet, authorize }: RoundTripOptions = {},
+  { authorize, callTimeoutMs, drift, fleet, withdrawAttempts }: RoundTripOptions = {},
 ): Promise<RoundTrip> {
-  // The Agent's server is first made before the pairing, so the Hub can pair the Node at its real
-  // origin; its app is set once it exists.
-  const serving: { app?: ReturnType<typeof agentApp> | undefined } = {};
-  const serveAgent = (port: number) =>
-    Bun.serve({
-      fetch: async (request) =>
-        serving.app === undefined
-          ? new Response('not ready', { status: 503 })
-          : serving.app.fetch(request),
-      hostname: '127.0.0.1',
-      port,
-    });
-  let agentServer = serveAgent(0);
-  const agentPort = agentServer.port ?? 0;
-  const agentOrigin = `http://127.0.0.1:${agentPort}`;
+  // The Hub's trust anchor and a serving certificate it signed for the loopback, which the Agent
+  // verifies the Hub by (ADR-0051).
+  const anchor = await makeTrustAnchor(runOpenssl);
+  const serving = await issueServingCertificate({
+    anchor,
+    names: ['127.0.0.1'],
+    run: runOpenssl,
+    workFolder: mkdtempSync(join(scratch, 'certificate-')),
+  });
 
   // What is opened so far, closed in reverse when a later step throws, so nothing leaks.
   const closers: (() => Promise<void> | void)[] = [];
@@ -253,8 +286,16 @@ export async function startRoundTrip(
     const database = openDatabase(join(scratch, 'hub.db'));
     closers.push(() => database.close());
     hubSkewMs = 0;
-    const issued = pairOnHub(database, node, hubNow(), agentOrigin);
-    const pusher = runPusher({ database, now: hubNow, version });
+    const issued = pairOnHub(database, node, hubNow());
+    const links = agentLinks({ database, now: hubNow, version });
+    const pusher = runPusher({
+      calls: links,
+      database,
+      now: hubNow,
+      ...(callTimeoutMs === undefined ? {} : { timeoutMs: callTimeoutMs }),
+      version,
+      ...(withdrawAttempts === undefined ? {} : { withdrawAttempts }),
+    });
     const pushLocks = pushLockFolder(join(scratch, 'hub.db'));
     const finisher =
       fleet === undefined
@@ -276,6 +317,12 @@ export async function startRoundTrip(
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => undefined,
       recordReport: reportRecorder(database, hubNow),
+      reportRecorded: (reported, report) => {
+        hub.afterReport?.();
+        if (finisher !== undefined) {
+          void finisher.afterReport(reported, report);
+        }
+      },
       requests: requestHandlers({
         checkout: fleet,
         database,
@@ -285,26 +332,52 @@ export async function startRoundTrip(
         warn: () => {},
       }),
       ...(source === undefined ? {} : { fleetAnswerFor: source }),
-      ...(finisher === undefined
-        ? {}
-        : {
-            reportRecorded: (reported, report) => {
-              void finisher.afterReport(reported, report);
-            },
-          }),
       version,
     });
-    let hubServer: ReturnType<typeof Bun.serve> | undefined;
-    let hubPort = 0;
+    let paused = false;
+    // The Hub's side of the Node's newest Agent connection, which `cutConnection` cuts.
+    let newest: Bun.ServerWebSocket<ConnectionData> | undefined;
+    const hubServer = Bun.serve<ConnectionData>({
+      fetch: (request, listener) => {
+        if (paused && new URL(request.url).pathname !== connectionPath) {
+          return new Response('paused', { status: 503 });
+        }
+        return hubServe.fetch(request, {
+          upgrade: (raw: Request, data: ConnectionData) => listener.upgrade(raw, { data }),
+        });
+      },
+      hostname: '127.0.0.1',
+      port: 0,
+      tls: { cert: serving.cert, key: serving.key },
+      websocket: {
+        ...links.websocket,
+        open: (socket) => {
+          newest = socket;
+          void links.websocket.open?.(socket);
+        },
+      },
+    });
+    closers.push(async () => hubServer.stop(true));
+    const origin = `https://127.0.0.1:${hubServer.port}`;
+    const peer = verifiedHub(origin, anchor.certificate);
     const runs = runStore(database);
     const hub: LiveHub = {
       advanceClock: (ms) => {
         hubSkewMs += ms;
       },
-      cli: () => hubClient({ credential: issued.cliCredential, origin: hub.origin, version }),
+      afterReport: undefined,
+      cli: () =>
+        hubClient({ credential: issued.cliCredential, fetch: peer.fetch, origin, version }),
+      cutConnection: () => {
+        newest?.terminate();
+      },
       database,
+      links,
       now: hubNow,
-      origin: '',
+      origin,
+      pauseRequests: () => {
+        paused = true;
+      },
       push: async (operations) => {
         const result = await pusher.pushRun(node, operations);
         if (result.kind !== 'pushed' || result.outcome !== 'accepted') {
@@ -321,32 +394,32 @@ export async function startRoundTrip(
         }
         return record;
       },
-      start: () => {
-        hubServer = Bun.serve({ fetch: hubServe.fetch, hostname: '127.0.0.1', port: hubPort });
-        hubPort = hubServer.port ?? 0;
-        hub.origin = `http://127.0.0.1:${hubPort}`;
+      resumeRequests: () => {
+        paused = false;
       },
-      stop: async () => {
-        await hubServer?.stop(true);
-        hubServer = undefined;
-      },
+      stop: async () => hubServer.stop(true),
     };
-    hub.start();
-    closers.push(async () => hub.stop());
 
     const home = join(scratch, 'home');
     mkdirSync(home);
 
-    // Starts the Agent on its state folder: a first start opens a new log, a later one the log it left.
+    // Stands between the Agent's connection and its handling of each call, as `trip.onCall` sets.
+    let onCall: RoundTrip['onCall'];
+
+    // Starts the Agent on its state folder: a first start opens a new log, a later one the log it
+    // left. It returns once its check-in at start has reported and its Agent connection is open
+    // for calls.
     const startAgent = async (): Promise<LiveAgent> => {
       const paths = prepareStateFolder(join(scratch, 'agent'), uid, platform, () => {});
       const timers = handTimers();
       const controller = new AbortController();
       let captures = 0;
       const sent: Report[] = [];
+      const calls: string[] = [];
       const log = openLocalLog({ now: now(), paths, platform });
       let openLog = (): LocalLog => log;
       let kept: KeptStore | undefined;
+      let connection: { readonly stop: () => void } | undefined;
       try {
         const endAtStart = settleRunsAtStart(log, now());
         const scope = holdCaptureScope({ path: paths.captureScope, platform, warn: () => {} });
@@ -358,6 +431,7 @@ export async function startRoundTrip(
             : undefined;
         const store = kept;
         const scripts = store && scriptChecks(store);
+        const instance = newInstanceIdentity();
         // Set once the queue exists: the loop asks it how many runs it holds.
         const started: { queue?: RunQueue } = {};
         const loop = startCheckIns({
@@ -407,7 +481,7 @@ export async function startRoundTrip(
                   scripts: scripts.capture,
                 },
               }),
-          facts: ((instance) => () => ({
+          facts: () => ({
             formulas: [...builtInFormulas.values()].map(({ name, version: at }) => ({
               name,
               version: at,
@@ -415,7 +489,7 @@ export async function startRoundTrip(
             instance,
             ...(fleet === undefined ? {} : { node: { home, platform } }),
             versions: { agent: version },
-          }))(newInstanceIdentity()),
+          }),
           intervalSeconds,
           log,
           moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
@@ -424,8 +498,8 @@ export async function startRoundTrip(
             sent.push(report);
             return sendReport({
               credential: issued.agentCredential,
-              fetch: async (url, init) => fetch(url, init),
-              hubOrigin: hub.origin,
+              fetch: peer.fetch,
+              hubOrigin: origin,
               report,
               signal,
               version,
@@ -450,20 +524,49 @@ export async function startRoundTrip(
           signal: controller.signal,
         });
         started.queue = queue;
-        serving.app = agentApp({
-          instance: newInstanceIdentity(),
-          pairing: { hubCredentialSha256: issued.hubCredentialSha256, node },
-          readiness: () => loop.log().readiness(),
+        // The Agent connection, as `serve` opens it: it serves the Hub's calls, and once it is
+        // open for calls the Agent reports promptly (ADR-0043, ADR-0054).
+        const served = agentCalls({
+          instance,
+          node,
+          refreshInventory: async () => undefined,
           runs: queue,
+          // The round trips make no update call: one is refused.
+          update: {
+            connectionCall: async () => ({
+              body: {
+                detail: 'The round trip serves no update call.',
+                instance,
+                outcome: 'refused',
+                reason: 'malformed',
+              },
+              status: 422,
+            }),
+          },
           version,
         });
+        const opened = Promise.withResolvers<void>();
+        connection = connectAgent(peer, issued.agentCredential, version, {
+          hubCredentialHash: issued.hubCredentialSha256,
+          onOpenForCalls: () => {
+            loop.reportNow();
+            opened.resolve();
+          },
+          serve: async (call) => {
+            calls.push(call.name);
+            return onCall === undefined ? served(call) : onCall(call, served);
+          },
+        });
+        const open = connection;
         const live: LiveAgent = {
+          calls,
           home,
           kept: store,
           loop,
           queue,
           sent,
           stop: async () => {
+            open.stop();
             controller.abort();
             await queue.idle();
             await loop.idle();
@@ -472,11 +575,15 @@ export async function startRoundTrip(
           },
           timers,
         };
-        // The check-in at start reports, so the Hub holds the Node's log and its Agent's version.
+        // The check-in at start reports, so the Hub holds the Node's log and its Agent's version,
+        // and the report its open connection brings settles too.
+        await opened.promise;
+        await until(() => links.openForCalls(node), 'the Hub holds the connection open for calls');
         await loop.idle();
         return live;
       } catch (error) {
         // The Agent never started, so nothing else closes the log: `live.stop` is not handed out.
+        connection?.stop();
         controller.abort();
         openLog().close();
         kept?.close();
@@ -488,9 +595,14 @@ export async function startRoundTrip(
     const trip: RoundTrip = {
       agent: await startAgent(),
       hub,
+      get onCall() {
+        return onCall;
+      },
+      set onCall(intercept) {
+        onCall = intercept;
+      },
       restartAgent: async () => {
         agentRunning = true;
-        agentServer = serveAgent(agentPort);
         trip.agent = await startAgent();
         return trip.agent;
       },
@@ -498,8 +610,6 @@ export async function startRoundTrip(
         if (agentRunning) {
           agentRunning = false;
           await trip.agent.stop();
-          await agentServer.stop(true);
-          serving.app = undefined;
         }
       },
       stopFinisher: async () => finisher?.stop(),
@@ -515,7 +625,6 @@ export async function startRoundTrip(
         // The failure that brought us here is the one to report; the other closers still run.
       }
     }
-    await agentServer.stop(true);
     throw error;
   }
 }

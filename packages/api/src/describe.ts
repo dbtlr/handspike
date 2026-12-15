@@ -143,9 +143,6 @@ export function describeApplyRefusal(
     case 'not-paired': {
       return `${node} is not paired with the Hub, or its pairing was revoked, so the Hub cannot reach its Agent.`;
     }
-    case 'no-agent-address': {
-      return `The Hub has no address for the Agent of ${node}, so it pushes it no run.`;
-    }
     case 'not-at-hub-version': {
       const agent = refusal.agentVersion ?? 'no version';
       const hub = hubVersion === undefined ? 'the Hub’s' : `the Hub’s ${hubVersion}`;

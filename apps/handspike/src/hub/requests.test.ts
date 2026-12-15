@@ -17,6 +17,7 @@ import { hubApp } from '@handspike/hub/src/http/app.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
 import type { ServedRequests } from '@handspike/hub/src/requests/requests.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
+import { scriptedCalls } from '@handspike/hub/src/runs/scripted-calls.js';
 import { issueServingCertificate, makeTrustAnchor } from '@handspike/service/hub-identity.js';
 import type { ServingCertificate, TrustAnchor } from '@handspike/service/hub-identity.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
@@ -32,7 +33,8 @@ import Package from '../../package.json' with { type: 'json' };
 import { handspike } from '../application.js';
 
 // The CLI's plan, apply, and state against a real Hub (ADR-0046): the Hub's HTTP application over a
-// scratch database and a Fleet configuration checkout, served on the loopback, a stand-in Agent that
+// scratch database and a Fleet configuration checkout, served on the loopback, a scripted Agent
+// connection that
 // accepts every push, and this Node's CLI credential file in a scratch home folder. The test plays
 // the Agent's reports, which carry each operation's status to the Hub.
 
@@ -49,7 +51,6 @@ let anchor: TrustAnchor | undefined;
 let serving: ServingCertificate | undefined;
 let reporter: ReturnType<typeof nodeReporter>;
 let hub: Server<undefined>;
-let agent: Server<undefined>;
 let received: string | undefined;
 let pushes: string[] = [];
 // What the stand-in Agent's reports say after it accepts a push: `none` leaves the run working.
@@ -119,13 +120,53 @@ function playRefusal(run: string): void {
   }, 100);
 }
 
+// The Node's Agent connection: the status of a current Agent that can take a sudo password, and
+// each push accepted, then played through the Agent's reports as `reports` says.
+const agentCalls = () =>
+  scriptedCalls({
+    answer: ({ body, name }) => {
+      if (name === 'status') {
+        return {
+          body: {
+            instance: newInstanceIdentity(),
+            node: nodeA,
+            program: 'agent',
+            sudo: true,
+            version: Package.version,
+          },
+          kind: 'answer',
+          status: 200,
+        };
+      }
+      const { run, sudoPassword } = body as { run: string; sudoPassword?: string };
+      received = sudoPassword;
+      pushes.push(run);
+      if (reports === 'complete') {
+        playReports(run);
+      }
+      if (reports === 'refused') {
+        playRefusal(run);
+      }
+      return {
+        body: {
+          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+          outcome: 'accepted',
+          run,
+        },
+        kind: 'answer',
+        status: 202,
+      };
+    },
+    version: Package.version,
+  });
+
 const serve = (forCheckout: string | undefined): Server<undefined> => {
   const requests = requestHandlers({
     checkout: forCheckout,
     database,
     now,
     pushLocks: join(folder, 'push'),
-    pusher: runPusher({ database, now, version: Package.version }),
+    pusher: runPusher({ calls: agentCalls(), database, now, version: Package.version }),
     warn: () => undefined,
   });
   served = requests;
@@ -185,43 +226,8 @@ beforeEach(async () => {
   failedRunReads = 0;
   hangRunReads = false;
   hungRunReads = 0;
-  agent = Bun.serve({
-    fetch: async (request) => {
-      if (request.method === 'GET') {
-        return Response.json({
-          program: 'agent',
-          node: nodeA,
-          instance: newInstanceIdentity(),
-          version: Package.version,
-          sudo: true,
-        });
-      }
-      const { run, sudoPassword } = (await request.json()) as {
-        run: string;
-        sudoPassword?: string;
-      };
-      received = sudoPassword;
-      pushes.push(run);
-      if (reports === 'complete') {
-        playReports(run);
-      }
-      if (reports === 'refused') {
-        playRefusal(run);
-      }
-      return Response.json(
-        {
-          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
-          outcome: 'accepted',
-          run,
-        },
-        { status: 202 },
-      );
-    },
-    hostname: '127.0.0.1',
-    port: 0,
-  });
   database = openDatabase(join(folder, 'hub.db'));
-  credentials = pairForTest(database, nodeA, at(0), `http://127.0.0.1:${agent.port}`);
+  credentials = pairForTest(database, nodeA, at(0));
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version: Package.version });
   hub = serve(checkout);
@@ -230,7 +236,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await hub.stop(true);
-  await agent.stop(true);
   database.close();
 });
 

@@ -150,21 +150,3 @@ export const hubUrlSchema = z
     (text) => hubOriginOf(text) !== undefined,
     'Give the Hub URL as its scheme, host, and port only, such as https://hub.example.com:7420. The Hub serves only https.',
   );
-
-/**
- * The origin of an Agent's listener that an operator's URL names, such as
- * `http://node-a.example.com:7421`, or `undefined` when the URL is not http or https, or names more
- * than an origin. The Hub calls an Agent's listener over plain HTTP until its calls move onto the
- * Agent connection (ADR-0053).
- */
-export function agentOriginOf(text: string): string | undefined {
-  return originOf(text, ['http:', 'https:']);
-}
-
-/** An Agent URL an operator gives, which `agentOriginOf` turns into the origin of the Agent's listener. */
-export const agentUrlSchema = z
-  .string()
-  .refine(
-    (text) => agentOriginOf(text) !== undefined,
-    'Give the Agent URL as its scheme, host, and port only, such as http://node-a.example.com:7421.',
-  );

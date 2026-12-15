@@ -7,6 +7,7 @@ import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js
 import type { ProgramAnswer } from '@loomcli/testing';
 import { beforeEach, describe, expect, test, vi } from 'vite-plus/test';
 
+import { ListenNotLoopbackError } from '../serve-rules.js';
 import { InstalledUnitUnreadableError, UnitListenPortError } from '../service.js';
 import {
   controlDaemon,
@@ -404,6 +405,11 @@ describe('resolveDaemonValues', () => {
   test.each([
     ['--unit-listen with port 0', { unitListen: '127.0.0.1:0' }, UnitListenPortError],
     ['a bad --unit-listen', { unitListen: 'nowhere' }, InvalidListenError],
+    [
+      'a --unit-listen that is not loopback',
+      { unitListen: '0.0.0.0:7421' },
+      ListenNotLoopbackError,
+    ],
     ['a relative --unit-state', { unitState: 'state/agent' }, UnitStateNotAbsoluteError],
     ['a relative --unit-program', { unitProgram: 'bin/agent' }, UnitProgramError],
     [
@@ -454,11 +460,11 @@ describe('resolveDaemonValues', () => {
     await writeFile(jobFile(layout), installedJob('user', '/srv/old', '127.0.0.1:7500'));
     const values = await resolveDaemonValues(run, {
       ...request,
-      unitListen: '0.0.0.0:7600',
+      unitListen: '127.0.0.2:7600',
       unitState: '/srv/new',
     });
     expect(Object.fromEntries(values.environment)).toMatchObject({
-      HANDSPIKE_AGENT_LISTEN: '0.0.0.0:7600',
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7600',
       HANDSPIKE_AGENT_STATE: '/srv/new',
     });
   });

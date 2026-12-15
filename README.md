@@ -28,8 +28,9 @@ Each plan uses the same Fleet checkout.
 - On the first laptop, the file matches. There’s nothing to write.
 - On the second, the plan calls for one write. When you apply the plan, the
   **Agent** running on that laptop writes `~/.zshrc` and reports the result.
-- For the sleeping laptop, run `handspike-hub node apply node-c --fleet <checkout>`
-  on the Hub. If the Hub can’t reach `node-c`, it marks that Node as behind.
+- For the sleeping laptop, run `handspike-hub node apply node-c`
+  on the Hub while it serves. If `node-c` has no Agent connection open for
+  calls, the Hub marks that Node as behind.
   When the laptop checks back in, a Hub running with `serve --fleet <checkout>`
   makes a fresh plan from the new report.
 

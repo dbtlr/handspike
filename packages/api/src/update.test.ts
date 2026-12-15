@@ -1,17 +1,13 @@
 import { describe, expect, test } from 'vite-plus/test';
 
-import { updatePath } from './paths.js';
+import { buildPath } from './paths.js';
 import {
   binaryNames,
   binarySizeLimit,
   buildTargets,
-  framingAllowance,
-  manifestPartLimit,
   updateAnswerSchema,
   updateAnswerStatuses,
   updateManifestSchema,
-  updateMethod,
-  updateParts,
   updateRefusalReasons,
 } from './update.js';
 
@@ -29,16 +25,13 @@ const manifest = {
   version: '0.6.0',
 };
 
-test('the call is a POST to /api/v1/update with a manifest part and one part per program', () => {
-  expect(updatePath).toBe('/api/v1/update');
-  expect(updateMethod).toBe('POST');
-  expect(updateParts).toEqual({ agent: 'agent', cli: 'cli', manifest: 'manifest' });
+test('the call names the binaries of two programs, which the Agent downloads from the Hub', () => {
   expect(binaryNames).toEqual(['agent', 'cli']);
+  expect(buildPath('linux-x64', 'agent')).toBe('/api/v1/builds/linux-x64/agent');
+  expect(buildPath('linux-x64', 'cli')).toBe('/api/v1/builds/linux-x64/cli');
 });
 
-test('the body’s bounds are 64 KiB of manifest, 64 KiB of framing, and 4 GiB per binary', () => {
-  expect(manifestPartLimit).toBe(65_536);
-  expect(framingAllowance).toBe(65_536);
+test('a binary is at most 4 GiB', () => {
   expect(binarySizeLimit).toBe(4_294_967_296);
 });
 
@@ -180,6 +173,7 @@ describe('the answer', () => {
       'hash_mismatch',
       'not_at_version',
       'staging_failed',
+      'download_failed',
     ]);
   });
 });

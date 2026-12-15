@@ -13,7 +13,7 @@ Pairing makes a machine's Agent and CLI known to the Hub, and the Hub known to t
 
 The pairing code is a secret until its pairing request is approved, refused, or expired, 15 minutes at most. Whoever reads it in that time can try to pair in the Agent's place. Keep it out of chat messages, tickets and logs.
 
-The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust anchor. The Hub's own calls to the Agent are another matter: the Hub pushes runs, and makes the status call and the update call, over plain HTTP to the Agent's listener. Only a protected network keeps those calls private, so give `--agent-url` only for an address on such a network.
+The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust anchor. After approval, the Agent opens its Agent connection to the Hub, and the Hub presents its Hub credential there. Every call the Hub makes to the Agent travels over that connection: runs, the status call, the inventory refresh, and the update call. A Node needs only a route out to the Hub. The Hub keeps no address for an Agent and never calls the Agent's listener, which serves only health, on the loopback address.
 
 ## Pair a Node
 
@@ -42,13 +42,13 @@ The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust a
 3. On the Hub's machine, approve the pairing request with the code the machine shows:
 
    ```sh
-   handspike-hub node approve node-a --code K7QM-D2XP-0A9R-TNCH --agent-url http://node-a.example.com:7421
+   handspike-hub node approve node-a --code K7QM-D2XP-0A9R-TNCH
    ```
 
-   Give `--agent-url` with the address the Hub reaches the Agent's listener at. Without it, the Hub never calls the Agent and pushes it no run. The command says:
+   The command says:
 
    ```text
-   Approved the pairing request of node-a: the Hub accepts its Agent and CLI. The Hub reaches its Agent at http://node-a.example.com:7421. The Agent's pair finishes the pairing when it next reads its pairing request.
+   Approved the pairing request of node-a: the Hub accepts its Agent and CLI. The Agent's pair finishes the pairing when it next reads its pairing request.
    ```
 
 4. On the machine, `pair` checks the Hub's proof, writes the Agent's credential store and the CLI's credential file, and ends:
@@ -59,7 +59,7 @@ The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust a
 
 5. Start the Agent again, with `handspike-agent service start` for an installed service.
 
-6. On the Hub's machine, run `handspike-hub node list` until the Node shows `ready`.
+6. On the Hub's machine, run `handspike-hub node list` until the Node shows `ready`. The Node is ready once its Agent has reported under the pairing and its Agent connection is open for calls.
 
 ## Pair without waiting
 
@@ -112,7 +112,7 @@ The Hub keeps at most 4 pending pairing requests for one Node identity and 64 in
 A machine that was rebuilt, or whose credentials may have leaked, sends a new pairing request for an identity the Hub holds as paired. `node approve` refuses it until you give `--replace`:
 
 ```sh
-handspike-hub node approve node-a --code K7QM-D2XP-0A9R-TNCH --replace --agent-url http://node-a.example.com:7421
+handspike-hub node approve node-a --code K7QM-D2XP-0A9R-TNCH --replace
 ```
 
 The approval ends the Node's earlier credentials, and closes its Agent connection by the next check. Until you approve, the Node keeps its earlier pairing.

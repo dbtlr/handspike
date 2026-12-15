@@ -3,18 +3,23 @@ import type { Database } from 'bun:sqlite';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { Report } from '@handspike/api/report.js';
+import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
 import { within } from '../apply/finisher.js';
+import { pairingSummaries } from '../database/node-list.js';
+import { lastReports } from '../database/stores.js';
 import type { UpdateCause } from '../database/updates.js';
-import { bothAt } from './runner.js';
+import { knownAtVersion } from './runner.js';
 import type { UpdateRunner } from './runner.js';
 
-// When the Hub starts the steps on its own (ADR-0040): upgrading the Hub is the operator's command,
-// so the service brings each Node to its version without another one. It starts them when it
-// records a report that shows the Agent or the CLI at another version, and, for the Nodes not known
-// to be at its version, when it starts and on an interval, since a Node it cannot reach tells it
-// nothing. The runner decides whether a Node gets a step; the scheduler only asks, once at a time
-// per Node.
+// When the Hub starts the steps on its own (ADR-0040, ADR-0054): upgrading the Hub is the operator's
+// command, so the service brings each Node to its version without another one. A Node is not at
+// the Hub's version when its last report does not name it for both programs, or its Agent
+// connection names another version. The Hub starts the steps for such a Node when it records a
+// report, when the Node's connection becomes open for calls, and, for every paired Node neither
+// revoked nor to pair again, when it starts and on an interval, since a Node it cannot reach tells
+// it nothing. The runner decides whether a Node gets a step; the scheduler only asks, once at a
+// time per Node.
 
 /** How often the Hub looks for Nodes not known to be at its version: every 10 minutes. */
 export const defaultSweepMs = 10 * 60 * 1000;
@@ -25,6 +30,8 @@ export const defaultStopBoundMs = 200;
 export type UpdateSchedulerSettings = {
   readonly database: Database;
   readonly runner: UpdateRunner;
+  /** The Hub's Agent connections, whose version is the Agent's (ADR-0054). */
+  readonly calls: Pick<AgentCalls, 'agentVersion'>;
   /** The Hub's own version. */
   readonly version: string;
   readonly warn: (message: string) => void;
@@ -33,9 +40,20 @@ export type UpdateSchedulerSettings = {
 };
 
 export type UpdateScheduler = {
-  /** Starts the steps for `node` when `report` shows either program at another version. */
+  /**
+   * Starts the steps for `node` when `report` shows either program at another version, or its
+   * connection names another version.
+   */
   readonly afterReport: (node: NodeIdentity, report: Report) => void;
-  /** Starts the steps for every paired Node not known to be at the version, now and on the interval. */
+  /**
+   * Starts the steps, under the rules of a sweep, for `node` once its connection is open for calls,
+   * when it is not known to be at the version. Resolves when they end.
+   */
+  readonly afterOpenForCalls: (node: NodeIdentity) => Promise<void>;
+  /**
+   * Starts the steps for every paired Node, neither revoked nor to pair again, now and on the
+   * interval; the runner skips each one known to be at the version.
+   */
   readonly start: () => void;
   /** Looks once for the Nodes to bring to the version, and resolves when their steps end. */
   readonly sweep: () => Promise<void>;
@@ -44,11 +62,11 @@ export type UpdateScheduler = {
 };
 
 export function updateScheduler(settings: UpdateSchedulerSettings): UpdateScheduler {
-  const { database, runner, version, warn } = settings;
+  const { calls, database, runner, version, warn } = settings;
   const inFlight = new Map<NodeIdentity, Promise<void>>();
-  const pairedNodes = database.query<{ identity: string }, []>(
-    'SELECT identity FROM node WHERE revoked_at IS NULL AND agent_origin IS NOT NULL ORDER BY identity',
-  );
+  const reports = lastReports(database);
+  const atVersion = (node: NodeIdentity, versions = reports.get(node)?.versions): boolean =>
+    knownAtVersion(versions, calls.agentVersion(node), version);
   let timer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
 
@@ -62,7 +80,7 @@ export function updateScheduler(settings: UpdateSchedulerSettings): UpdateSchedu
         const outcome = await runner.bring(node, cause);
         if (outcome.kind === 'operator') {
           warn(
-            `Both steps to bring ${node} to ${version} failed: ${outcome.failures.join(' ')} Recover it, then run handspike-hub node update ${node}.`,
+            `The steps to bring ${node} to ${version} failed: ${outcome.failures.join(' ')} Recover it, then run handspike-hub node update ${node}.`,
           );
         }
       } catch (error) {
@@ -78,13 +96,21 @@ export function updateScheduler(settings: UpdateSchedulerSettings): UpdateSchedu
   };
 
   const sweep = async (): Promise<void> => {
-    const nodes = pairedNodes.all().map((row) => nodeIdentitySchema.parse(row.identity));
+    const nodes = [...pairingSummaries(database)]
+      .filter(([, summary]) => summary.pairing === 'paired')
+      .map(([node]) => nodeIdentitySchema.parse(node))
+      .toSorted();
     await Promise.all(nodes.map(async (node) => bring(node, 'schedule')));
   };
 
   return {
+    afterOpenForCalls: async (node) => {
+      if (!atVersion(node)) {
+        await bring(node, 'schedule');
+      }
+    },
     afterReport: (node, report) => {
-      if (!bothAt(report.versions, version)) {
+      if (!atVersion(node, report.versions)) {
         void bring(node, 'report');
       }
     },

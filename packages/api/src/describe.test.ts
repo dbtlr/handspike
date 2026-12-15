@@ -18,7 +18,6 @@ const at = '2026-12-07T12:00:00.000Z';
 test('every apply refusal has a sentence naming the Node', () => {
   const refusals: ApplyRefusal[] = [
     { kind: 'not-paired' },
-    { kind: 'no-agent-address' },
     { agentVersion: '0.3.0', kind: 'not-at-hub-version' },
     { kind: 'unanswered-run', run },
     { detail: 'too big', kind: 'malformed' },

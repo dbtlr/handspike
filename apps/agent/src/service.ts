@@ -3,14 +3,18 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import { probeHealth } from '@handspike/service/health-probe.js';
-import { parseListen } from '@handspike/service/listen.js';
 import { agentStateFolder, defaultStateFolder } from '@handspike/service/state-folder.js';
 import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
 
 import { readPlist } from './launch-daemon/plist.js';
-import { defaultListen, loginSessionUnit, unitMarkerVariable } from './serve-rules.js';
+import {
+  defaultListen,
+  loginSessionUnit,
+  parseAgentListen,
+  unitMarkerVariable,
+} from './serve-rules.js';
 
 // The Agent as a service of the platform, through Loom's service plugin: a systemd user unit on
 // Linux, where lingering keeps it running after the account logs out, and on macOS a launchd agent
@@ -94,12 +98,14 @@ export class UnitListenPortError extends FatalError {
 }
 
 /**
- * The listen address an installed unit writes: `parseListen`'s address (`@handspike/service/listen.js`), which throws
- * `InvalidListenError` for one that is not host:port, with a port from 1 to 65535, else
- * `UnitListenPortError`. The LaunchDaemon's `--unit-listen` is checked the same way.
+ * The listen address an installed unit writes: `parseAgentListen`'s address (`./serve-rules.ts`),
+ * which throws `InvalidListenError` for one that is not host:port and `ListenNotLoopbackError` for
+ * one that is not a loopback address, with a port from 1 to 65535, else `UnitListenPortError`. The
+ * LaunchDaemon's `--unit-listen` is checked the same way, so no unit is installed that `serve`
+ * would refuse.
  */
 export function parseUnitListen(value: string): { hostname: string; port: number } {
-  const address = parseListen(value);
+  const address = parseAgentListen(value);
   if (address.port === 0) {
     throw new UnitListenPortError(value);
   }

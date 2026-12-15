@@ -287,9 +287,9 @@ when the managed account can verify the result on its own.
 Review the plan and the programs it can run. Authorization covers the entire
 selected run, including programs that first ask for sudo during that run.
 Trust the Fleet configuration, the managed account and its programs before
-authorizing. Use the paired, authenticated and encrypted network described in
-[ADR-0042](decisions/0042-bearer-credentials-and-the-hub-pairs-and-revokes-a-node.md).
-The bearer credential alone does not encrypt HTTP.
+authorizing. The Hub sends the password to the Agent only in a run call over the
+Agent connection, which is encrypted and carries the Hub credential of
+[ADR-0054](decisions/0054-the-hub-calls-an-agent-only-over-the-agent-connection.md).
 
 Have your password source write one nonempty UTF-8 line to a pipe, at most
 255 bytes excluding an optional LF or CRLF. Embedded CR, LF and NUL are
@@ -297,11 +297,12 @@ invalid. Pipe it to one of these commands.
 
 ```sh
 handspike apply --sudo-stdin --yes
-handspike-hub node apply node-a --fleet ./checkout --sudo-stdin --yes
+handspike-hub node apply node-a --sudo-stdin --yes
 ```
 
 The CLI acts on its own Node with the `apply` grant. The Hub command uses
-the operator's existing access. Neither accepts a password argument. MCP
+the operator's existing access. It needs the Hub to be serving, and the serving
+Hub plans from the checkout `serve --fleet` was started with. Neither accepts a password argument. MCP
 can plan and push ordinary work and returns the next command when needed.
 To review the authorized plan before supplying a password, run
 `handspike plan --sudo` or `handspike-hub node plan node-a --fleet ./checkout --sudo`.

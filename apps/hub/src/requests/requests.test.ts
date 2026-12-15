@@ -2,9 +2,10 @@ import type { Database } from 'bun:sqlite';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { Exchange } from '@handspike/api/connection.js';
 import { authorizationHeader } from '@handspike/api/credential.js';
 import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
-import { applyPath, hubRunPath, planPath, statePath, withdrawPath } from '@handspike/api/paths.js';
+import { applyPath, hubRunPath, planPath, statePath } from '@handspike/api/paths.js';
 import {
   applyAnswerSchema,
   planAnswerSchema,
@@ -25,6 +26,7 @@ import type { TestPairing } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { hubApp } from '../http/app.js';
 import { runPusher } from '../runs/push.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
 import { notDeclaredDetail, planningFailedDetail, requestHandlers } from './requests.js';
 import type { RequestSettings } from './requests.js';
 
@@ -53,13 +55,13 @@ let agentSudo = false;
 // The sudo password each push the stand-in Agent received carried, or undefined for none.
 let pushedPasswords: (string | undefined)[] = [];
 // Replaces the stand-in Agent's answer to the next push, when set: a dropped connection, say.
-let pushAnswer: ((body: string) => Promise<Response>) | undefined;
+let pushAnswer: (() => Promise<Exchange>) | undefined;
 
 beforeEach(() => {
   folder = makeScratchDirectory('hub-requests');
   database = openDatabase(join(folder, 'hub.db'));
-  credentials = pairForTest(database, nodeA, at(0), 'http://node-a.example.com:7421');
-  others = pairForTest(database, nodeB, at(0), 'http://node-b.example.com:7421');
+  credentials = pairForTest(database, nodeA, at(0));
+  others = pairForTest(database, nodeB, at(0));
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version });
   pushes = 0;
@@ -86,50 +88,59 @@ const checkoutWith = (grants: string[], text = 'export A=1\n'): string =>
 
 const pusherFor = () =>
   runPusher({
+    calls: scriptedCalls({
+      answer: async ({ body, name }): Promise<Exchange> => {
+        if (name === 'withdraw') {
+          withdrawals += 1;
+          await withdrawalAnswers;
+          const { run } = body as { run: string };
+          return {
+            body: {
+              entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
+              outcome: 'withdrawn',
+              run,
+            },
+            kind: 'answer',
+            status: 200,
+          };
+        }
+        if (name === 'status') {
+          return {
+            body: agentSudo
+              ? {
+                  instance: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
+                  node: 'node-a',
+                  program: 'agent',
+                  sudo: true,
+                  version,
+                }
+              : {},
+            kind: 'answer',
+            status: 200,
+          };
+        }
+        pushes += 1;
+        const push = body as { run: string; sudoPassword?: string };
+        pushedPasswords.push(push.sudoPassword);
+        const answer = pushAnswer;
+        pushAnswer = undefined;
+        if (answer !== undefined) {
+          return answer();
+        }
+        await agentAnswers;
+        return {
+          body: {
+            entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+            outcome: 'accepted',
+            run: push.run,
+          },
+          kind: 'answer',
+          status: 202,
+        };
+      },
+      version,
+    }),
     database,
-    fetch: async (url, init) => {
-      if (new URL(url).pathname === withdrawPath) {
-        withdrawals += 1;
-        await withdrawalAnswers;
-        const { run } = (await new Request(url, init).json()) as { run: string };
-        return Response.json({
-          entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
-          outcome: 'withdrawn',
-          run,
-        });
-      }
-      if (init.method === 'GET') {
-        return Response.json(
-          agentSudo
-            ? {
-                instance: '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d',
-                node: 'node-a',
-                program: 'agent',
-                sudo: true,
-                version,
-              }
-            : {},
-        );
-      }
-      pushes += 1;
-      const text = await new Request(url, init).text();
-      pushedPasswords.push((JSON.parse(text) as { sudoPassword?: string }).sudoPassword);
-      const answer = pushAnswer;
-      pushAnswer = undefined;
-      if (answer !== undefined) {
-        return answer(text);
-      }
-      await agentAnswers;
-      const { run } = JSON.parse(text) as { run: string };
-      return Response.json(
-        {
-          entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
-          outcome: 'accepted',
-          run,
-        },
-        { status: 202 },
-      );
-    },
     now,
     version,
   });
@@ -775,10 +786,17 @@ test('an Agent that echoes the sudo password in its answer leaves it in nothing 
   agentSudo = true;
   const password = 'lilac tunnel hums at dawn';
   const app = appFor(checkoutWith(['apply']));
-  pushAnswer = async () =>
-    Response.json({ code: 'malformed', detail: `cannot take ${password}` }, { status: 400 });
+  pushAnswer = async () => ({
+    body: { code: 'malformed', detail: `cannot take ${password}` },
+    kind: 'answer',
+    status: 400,
+  });
   const echoed = await authorizedApply(app, password);
-  pushAnswer = async () => new Response(`password ${password} is not JSON`, { status: 500 });
+  pushAnswer = async () => ({
+    body: `password ${password} is no answer the run call gives`,
+    kind: 'answer',
+    status: 500,
+  });
   const garbled = await authorizedApply(app, password);
   expect(pushedPasswords).toEqual([password, password]);
   expect(runStore(database).list(nodeA)).toHaveLength(2);
@@ -790,24 +808,25 @@ test('an authorized push interrupted by a dropped connection or a stopping Hub k
   agentSudo = true;
   const password = 'walnut ribbon crosses the bay';
   const app = appFor(checkoutWith(['apply']));
-  pushAnswer = async () => {
-    throw new TypeError(`The socket closed while sending ${password}`);
-  };
+  pushAnswer = async () => ({
+    kind: 'no-answer',
+    reason: `The connection closed while sending ${password}`,
+  });
   const dropped = await authorizedApply(app, password);
   expect(JSON.parse(dropped.body)).toMatchObject({
     outcome: 'not-pushed',
     refusal: { kind: 'no-answer' },
   });
-  // A connection refused part way is recorded with its reason, which must not quote the push.
-  pushAnswer = async () => {
-    throw Object.assign(new Error(`connect refused, unsent body held ${password}`), {
-      code: 'ECONNREFUSED',
-    });
-  };
+  // A frame the connection could not take is recorded with its reason, which must not quote the
+  // push.
+  pushAnswer = async () => ({
+    kind: 'not-reached',
+    reason: `The Agent connection could not take the call, which held ${password}.`,
+  });
   const refused = await authorizedApply(app, password);
   expect(JSON.parse(refused.body)).toMatchObject({
     outcome: 'not-pushed',
-    refusal: { kind: 'agent-refused', refusal: expect.stringContaining('no connection') },
+    refusal: { kind: 'agent-refused', refusal: expect.stringContaining('could not take') },
   });
   expect(textsHolding([dropped.body, refused.body], password)).toEqual([]);
 
@@ -841,9 +860,10 @@ test('work the Hub pushes again after an authorized push went unanswered carries
   agentSudo = true;
   const password = 'saffron kettle naps upstairs';
   const app = appFor(checkoutWith(['apply']));
-  pushAnswer = async () => {
-    throw new TypeError(`The connection reset after ${password}`);
-  };
+  pushAnswer = async () => ({
+    kind: 'no-answer',
+    reason: `The connection reset after ${password}`,
+  });
   const first = await authorizedApply(app, password);
   // The push got no answer, so the Hub withdrew it and says the Node is behind.
   expect(JSON.parse(first.body)).toMatchObject({

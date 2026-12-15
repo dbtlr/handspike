@@ -165,7 +165,6 @@ export type PlanRefusal = WireOf<typeof planRefusalSchema>;
 /** Why an apply pushed nothing, or why what it pushed did not get to run. */
 export const applyRefusalSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('not-paired') }),
-  z.object({ kind: z.literal('no-agent-address') }),
   z.object({
     agentVersion: z.string().optional(),
     kind: z.literal('not-at-hub-version'),

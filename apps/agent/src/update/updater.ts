@@ -15,9 +15,11 @@ import {
   readUpdateRecord,
 } from '../state/update-record.js';
 import type { InstalledVersions } from '../state/update-record.js';
+import { agentAt, cliAt, refuse } from './call-checks.js';
+import type { CallGate, CallReading, Refusal } from './call-checks.js';
+import { checkConnectionCall, downloadSet } from './connection-call.js';
+import type { BinaryDownload } from './download.js';
 import { placeFile } from './place.js';
-import { agentAt, cliAt, readUpdateCall } from './read-call.js';
-import type { Refusal } from './read-call.js';
 
 // The Agent's side of the update call (ADR-0040, ADR-0041): it checks each call, stages what
 // differs, and answers at once; then it puts the staged set in place.
@@ -33,6 +35,10 @@ import type { Refusal } from './read-call.js';
 // - `placing`: the Agent is putting a set in place, the CLI alone or before it restarts. A call is
 //   refused `update_under_way` (step 5).
 //
+// The update call comes over the Agent connection (ADR-0054) to `connectionCall`: its body is the
+// manifest alone, and the Agent downloads each binary it would stage from the Hub. One call
+// downloads at a time: another that reaches step 5 meanwhile is refused `update_under_way`.
+//
 // A call that stages the CLI alone, from `idle`, puts it in place at once, without a restart and
 // without stopping any run: it then asks the CLI beside the Agent for its version, completes the
 // expected attempt when the Agent and the CLI are both at its version or discards it otherwise, and
@@ -44,7 +50,7 @@ import type { Refusal } from './read-call.js';
 // in `staged/` removed. A failure before the record is written leaves the earlier set and its
 // attempt as they were, and refuses the call `staging_failed`.
 
-/** The answer to an update call with its HTTP status (ADR-0041). */
+/** The answer to an update call with its status (ADR-0041). */
 export type UpdateCallAnswer = { readonly status: 200 | 202 | 422; readonly body: UpdateAnswer };
 
 export type UpdaterOptions = {
@@ -71,11 +77,26 @@ export type UpdaterOptions = {
   /** Asks `serve` to stop on purpose and then call `placeForRestart`. Called once at most. */
   readonly restart: () => void;
   readonly warn: (message: string) => void;
+  /**
+   * Downloads a binary from the paired Hub for `connectionCall`, as `hubDownload` does. Absent, a
+   * connection call that would stage a binary is refused `download_failed`.
+   */
+  readonly download?: BinaryDownload | undefined;
 };
 
 export type Updater = {
-  /** Answers an update call whose `Handspike-Version` header named `senderVersion`. */
-  readonly call: (request: Request, senderVersion: string) => Promise<UpdateCallAnswer>;
+  /**
+   * Answers an update call of the Agent connection (ADR-0054), whose `body` is the manifest alone,
+   * from a Hub whose `hello` named `senderVersion`. Downloads each binary it would stage, and
+   * answers once every one is checked, before anything is put in place. When `signal` aborts, it
+   * stops the download, stages nothing, and leaves any set staged earlier as it was. Never rejects
+   * for a call it cannot serve; it refuses it.
+   */
+  readonly connectionCall: (
+    body: unknown,
+    senderVersion: string,
+    signal: AbortSignal,
+  ) => Promise<UpdateCallAnswer>;
   /**
    * Puts the staged set in place, the CLI first and then the Agent, once `serve` has stopped its
    * work; the Agent then exits for its service manager to start it again. A binary that cannot be
@@ -183,62 +204,96 @@ export function startUpdater(options: UpdaterOptions): Updater {
     status: 422,
   });
 
-  return {
-    call: async (request, senderVersion) => {
-      const reading = await readUpdateCall(request, {
-        discardOtherVersion: (version) => {
-          const { expected } = readUpdateRecord(paths.update);
-          if (
-            (expected !== undefined && expected.version !== version) ||
-            (staged !== undefined && staged.version !== version)
-          ) {
-            discard();
-          }
-        },
-        incoming: paths.incoming,
-        senderVersion,
-        target: options.ownBinary === undefined ? undefined : options.target,
-        underWay: () => phase === 'placing',
-        versions: options.versions,
-      });
-      if (reading.kind === 'refused') {
-        return refused(reading);
-      }
-      const { attempt, version } = reading.manifest;
-      // The phase may have moved on while the body was read.
-      if (phase === 'placing') {
-        if (reading.kind === 'staged') {
-          rmSync(reading.folder, { force: true, recursive: true });
-        }
-        return refused({
-          detail: 'The Agent is putting a set in place or restarting; call again within the step.',
-          kind: 'refused',
-          reason: 'update_under_way',
-        });
-      }
-      if (reading.kind === 'current') {
+  // What the checks read of the Agent, and the change step 6 makes.
+  const gateFor = (senderVersion: string, underWay: () => boolean): CallGate => ({
+    discardOtherVersion: (version) => {
+      const { expected } = readUpdateRecord(paths.update);
+      if (
+        (expected !== undefined && expected.version !== version) ||
+        (staged !== undefined && staged.version !== version)
+      ) {
         discard();
-        completeAttempt(paths.update, attempt, platform);
-        options.reportNow();
-        return { body: { attempt, instance, outcome: 'current', version }, status: 200 };
       }
-      const refusal = stage(reading.folder, attempt, version, reading.staged);
-      if (refusal !== undefined) {
-        return refused(refusal);
+    },
+    incoming: paths.incoming,
+    senderVersion,
+    target: options.ownBinary === undefined ? undefined : options.target,
+    underWay,
+    versions: options.versions,
+  });
+
+  // Answers what checking and downloading a call found: refused, current, or staged and accepted.
+  const settle = async (reading: CallReading): Promise<UpdateCallAnswer> => {
+    if (reading.kind === 'refused') {
+      return refused(reading);
+    }
+    const { attempt, version } = reading.manifest;
+    // The phase may have moved on while the binaries downloaded.
+    if (phase === 'placing') {
+      if (reading.kind === 'staged') {
+        rmSync(reading.folder, { force: true, recursive: true });
       }
-      if (phase === 'idle') {
-        if (reading.staged.includes('agent')) {
-          phase = 'stopping';
-          options.restart();
-        } else {
-          phase = 'placing';
-          placingAlone = placeCliAlone(staged!, options.ownBinary!);
-        }
+      return refused(
+        refuse(
+          'update_under_way',
+          'The Agent is putting a set in place or restarting; call again within the step.',
+        ),
+      );
+    }
+    if (reading.kind === 'current') {
+      discard();
+      completeAttempt(paths.update, attempt, platform);
+      options.reportNow();
+      return { body: { attempt, instance, outcome: 'current', version }, status: 200 };
+    }
+    const refusal = stage(reading.folder, attempt, version, reading.staged);
+    if (refusal !== undefined) {
+      return refused(refusal);
+    }
+    if (phase === 'idle') {
+      if (reading.staged.includes('agent')) {
+        phase = 'stopping';
+        options.restart();
+      } else {
+        phase = 'placing';
+        placingAlone = placeCliAlone(staged!, options.ownBinary!);
       }
-      return {
-        body: { attempt, instance, outcome: 'accepted', staged: [...reading.staged], version },
-        status: 202,
-      };
+    }
+    return {
+      body: { attempt, instance, outcome: 'accepted', staged: [...reading.staged], version },
+      status: 202,
+    };
+  };
+
+  // Whether a connection call is downloading or staging, so another is `update_under_way`.
+  let downloading = false;
+
+  return {
+    connectionCall: async (body, senderVersion, signal) => {
+      const checked = checkConnectionCall(
+        body,
+        gateFor(senderVersion, () => phase === 'placing' || downloading),
+      );
+      if (checked.kind !== 'download') {
+        return settle(checked);
+      }
+      if (options.download === undefined) {
+        return refused(
+          refuse('download_failed', 'This Agent has no Hub to download the binaries from.'),
+        );
+      }
+      downloading = true;
+      try {
+        return await settle(
+          await downloadSet(checked, {
+            download: options.download,
+            incoming: paths.incoming,
+            signal,
+          }),
+        );
+      } finally {
+        downloading = false;
+      }
     },
     idle: async () => {
       await placingAlone;

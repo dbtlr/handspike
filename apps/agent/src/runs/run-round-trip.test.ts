@@ -11,10 +11,10 @@ import type { LocalLog } from '../state/log.js';
 import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 import type { LiveHub } from './round-trip-fixture.js';
 
-// Runs of operations between the real Hub and the real Agent, over HTTP on the loopback
-// (ADR-0044): the Hub's `pushRun` calls the Agent's run call, the Agent works the run with the
-// built-in formulas through the local executor in a scratch home, logs each status, and its
-// check-in loop reports them to the Hub, which folds them into its record of the run.
+// Runs of operations between the real Hub and the real Agent, on the loopback (ADR-0044,
+// ADR-0054): the Hub's `pushRun` sends the run call over the Agent connection, the Agent works the
+// run with the built-in formulas through the local executor in a scratch home, logs each status,
+// and its check-in loop reports them to the Hub, which folds them into its record of the run.
 
 let scratch = '';
 
@@ -204,8 +204,9 @@ test('a run waits while the Hub cannot hold its working entry, and its statuses 
   const trip = await startRoundTrip(scratch);
   const { agent, hub } = trip;
   try {
-    // The Hub stops serving reports; the push, which the Hub makes itself, still reaches the Agent.
-    await hub.stop();
+    // The Hub stops answering reports; the push, which travels over the Agent connection, still
+    // reaches the Agent.
+    hub.pauseRequests();
     const operations = [write('one'), write('two', ['one']), write('three')];
     const run = await hub.push(operations);
 
@@ -235,8 +236,8 @@ test('a run waits while the Hub cannot hold its working entry, and its statuses 
     const heldWhileDown = hubHistory(hub).length;
     expect(story(hubHistory(hub), run)).toEqual(['observed']);
 
-    // The Hub comes back on the same port, and the retry replays what it missed.
-    hub.start();
+    // The Hub answers again, and the retry replays what it missed.
+    hub.resumeRequests();
     agent.timers.fire('retry');
     await until(ended(hub, run), 'the Hub holds the run as ended');
     await agent.queue.idle();
@@ -277,8 +278,8 @@ test('a run pushed while another is working waits behind it', async () => {
   const trip = await startRoundTrip(scratch);
   const { agent, hub } = trip;
   try {
-    // The Hub stops serving reports, so the first run holds at its first operation's gate.
-    await hub.stop();
+    // The Hub stops answering reports, so the first run holds at its first operation's gate.
+    hub.pauseRequests();
     const first = await hub.push([write('first-1'), write('first-2')]);
     await until(
       () => storyFrom(agentEntries(agent.loop.log()), first).includes('first-1 working'),
@@ -292,7 +293,7 @@ test('a run pushed while another is working waits behind it', async () => {
       'first-1 working',
     ]);
 
-    hub.start();
+    hub.resumeRequests();
     agent.timers.fire('retry');
     await until(
       () => ended(hub, first)() && ended(hub, second)(),

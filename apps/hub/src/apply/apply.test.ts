@@ -2,10 +2,8 @@ import type { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 
 import { newAttemptIdentity, newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
-import { runsPath, withdrawPath } from '@handspike/api/paths.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import type { Server } from 'bun';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { behindStore } from '../database/behind.js';
@@ -17,13 +15,14 @@ import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
 import { runPusher } from '../runs/push.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
 import { applyPlan } from './apply.js';
 import { at, nodeReporter } from './fixture.js';
 import type { HeldOperation, NodePlan } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
-// Applying a plan to a Node (ADR-0031): the locked push, from a real database to a real server on
-// the loopback standing in for the Node's Agent.
+// Applying a plan to a Node (ADR-0031): the locked push, from a real database over scripted Agent
+// connections standing in for the Node's.
 
 const hubVersion = '0.4.0';
 const nodeA = nodeIdentitySchema.parse('node-a');
@@ -38,57 +37,62 @@ const operation = (id: string): RunOperation => ({
   requires: [],
 });
 
-type Call = { path: string; body: { run?: string } };
-type Answer = { status: number; body: unknown } | ((body: { run: string }) => Response) | 'hang';
+type Name = 'run' | 'withdraw';
+type Call = { name: Name; body: { run?: string } };
+type Reply = { status: number; body: unknown };
+type Answer = Reply | ((body: { run: string }) => Reply) | 'hang';
 
 let database: Database;
 let locks = '';
-let server: Server<undefined> | undefined;
 let calls: Call[] = [];
-let answers: Record<string, Answer> = {};
+let answers: Partial<Record<Name, Answer>> = {};
+// Whether the Node has a connection open for calls, and the version it names.
+let open = true;
+let connectionVersion: string | undefined;
 let reporter: ReturnType<typeof nodeReporter>;
 
 // The Agent accepts a push at an entry past those the Hub holds.
-const accept: Answer = (body) =>
-  Response.json(
-    {
-      entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
-      outcome: 'accepted',
-      run: body.run,
+const accept: Answer = (body) => ({
+  body: {
+    entry: { digest: 'c'.repeat(64), log: reporter.log, sequence: 1000 },
+    outcome: 'accepted',
+    run: body.run,
+  },
+  status: 202,
+});
+
+// The scripted Agent connections, which record each call and answer it as `answers` says.
+const connections = () =>
+  scriptedCalls({
+    agentVersion: () => (open ? (connectionVersion ?? hubVersion) : undefined),
+    answer: ({ body, name }) => {
+      const sent = body as { run: string };
+      calls.push({ body: sent, name: name as Name });
+      const answer = answers[name as Name] ?? { body: {}, status: 404 };
+      if (answer === 'hang') {
+        return { kind: 'no-answer', reason: 'The Agent did not answer within 50 ms.' };
+      }
+      const reply = typeof answer === 'function' ? answer(sent) : answer;
+      return { body: reply.body, kind: 'answer', status: reply.status };
     },
-    { status: 202 },
-  );
+    open: () => open,
+    version: hubVersion,
+  });
 
 beforeEach(() => {
   const directory = makeScratchDirectory('hub-apply');
   database = openDatabase(join(directory, 'hub.db'));
   locks = join(directory, 'push');
   calls = [];
-  answers = { [runsPath]: accept };
-  server = Bun.serve({
-    fetch: async (request) => {
-      const path = new URL(request.url).pathname;
-      const body = (await request.json()) as { run: string };
-      calls.push({ body, path });
-      const answer = answers[path] ?? { body: {}, status: 404 };
-      if (answer === 'hang') {
-        await Bun.sleep(500);
-        return new Response('late', { status: 500 });
-      }
-      return typeof answer === 'function'
-        ? answer(body)
-        : Response.json(answer.body, { status: answer.status });
-    },
-    hostname: '127.0.0.1',
-    port: 0,
-  });
-  pairForTest(database, nodeA, at(0), `http://127.0.0.1:${server.port}`);
+  answers = { run: accept };
+  open = true;
+  connectionVersion = undefined;
+  pairForTest(database, nodeA, at(0));
   reporter = nodeReporter(database, nodeA);
   reporter.report({ version: hubVersion });
 });
 
-afterEach(async () => {
-  await server?.stop(true);
+afterEach(() => {
   database.close();
 });
 
@@ -98,6 +102,7 @@ const context = (timeoutMs = 1000) => ({
   now: () => at(10),
   pushLocks: locks,
   pusher: runPusher({
+    calls: connections(),
     database,
     now: () => at(10),
     sleep: async () => {},
@@ -152,7 +157,7 @@ test('a plan that only holds operations marks the Node held and pushes nothing',
 test('a push marks the Node applying, naming the run, before the run is recorded', async () => {
   // What the Hub held when the Agent got the push, the run being recorded by then.
   let heldAtPush: { behind: unknown; recorded: boolean } | undefined;
-  answers[runsPath] = (body) => {
+  answers.run = (body) => {
     heldAtPush = {
       behind: behind(),
       recorded: runStore(database).list(nodeA).length === 1,
@@ -171,7 +176,7 @@ test('a push marks the Node applying, naming the run, before the run is recorded
   });
   expect(behind()).toMatchObject({ reason: 'applying', run: result.run, since: at(10) });
   expect(runStore(database).get(result.run)?.outcome).toBe('accepted');
-  expect(calls.map((call) => call.path)).toEqual([runsPath]);
+  expect(calls.map((call) => call.name)).toEqual(['run']);
 });
 
 test('a held push lock gives push-under-way, and writes nothing and calls nothing', async () => {
@@ -227,7 +232,7 @@ test('a stale pending run is held as unanswered and withdrawn before the push', 
     [operation('files.file:old')],
     at(1),
   );
-  answers[withdrawPath] = {
+  answers.withdraw = {
     body: {
       entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
       outcome: 'withdrawn',
@@ -237,7 +242,7 @@ test('a stale pending run is held as unanswered and withdrawn before the push', 
   };
   const result = await applyPlan(context(), planOf([operation('files.file:a')]));
   expect(result.kind).toBe('pushed');
-  expect(calls.map((call) => call.path)).toEqual([withdrawPath, runsPath]);
+  expect(calls.map((call) => call.name)).toEqual(['withdraw', 'run']);
   expect(runStore(database).get(stale)?.outcome).toBe('withdrawn');
 });
 
@@ -250,7 +255,7 @@ test('a stale run the Agent does not answer for is an unanswered run, and the No
     [operation('files.file:old')],
     at(1),
   );
-  answers[withdrawPath] = 'hang';
+  answers.withdraw = 'hang';
   const result = await applyPlan(context(50), planOf([operation('files.file:a')]));
   expect(result).toEqual({
     behind: true,
@@ -358,16 +363,15 @@ test('a state reported in another log since the plan gives state-moved', async (
 });
 
 test('a push withdrawn after it got no answer is not reported as pushed', async () => {
-  answers[runsPath] = 'hang';
-  answers[withdrawPath] = (body) =>
-    Response.json(
-      {
-        entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
-        outcome: 'withdrawn',
-        run: body.run,
-      },
-      { status: 200 },
-    );
+  answers.run = 'hang';
+  answers.withdraw = (body) => ({
+    body: {
+      entry: { digest: 'd'.repeat(64), log: reporter.log, sequence: 999 },
+      outcome: 'withdrawn',
+      run: body.run,
+    },
+    status: 200,
+  });
   const result = await applyPlan(context(50), planOf([operation('files.file:a')]));
   expect(result).toMatchObject({
     behind: true,
@@ -408,7 +412,7 @@ test('a Node whose pairing was revoked gets no push and no mark', async () => {
 });
 
 test('an Agent that refuses the push leaves the Node unreached, with the run', async () => {
-  answers[runsPath] = { body: { code: 'too_many_runs' }, status: 503 };
+  answers.run = { body: { code: 'too_many_runs' }, status: 503 };
   const result = await applyPlan(context(), planOf([operation('files.file:a')]));
   expect(result).toMatchObject({
     behind: true,
@@ -421,8 +425,8 @@ test('an Agent that refuses the push leaves the Node unreached, with the run', a
 });
 
 test('a push the Agent does not answer leaves the Node unreached', async () => {
-  answers[runsPath] = 'hang';
-  answers[withdrawPath] = 'hang';
+  answers.run = 'hang';
+  answers.withdraw = 'hang';
   const result = await applyPlan(context(50), planOf([operation('files.file:a')]));
   expect(result).toMatchObject({
     behind: true,
@@ -430,4 +434,52 @@ test('a push the Agent does not answer leaves the Node unreached', async () => {
     refusal: { kind: 'no-answer', outcome: 'unanswered' },
   });
   expect(behind()).toMatchObject({ reason: 'unreached' });
+});
+
+test('a Node with no Agent connection open for calls gets a push that never reached it: the run is refused and the Node unreached', async () => {
+  open = false;
+  const result = await applyPlan(context(), planOf([operation('files.file:a')]));
+  expect(result).toMatchObject({
+    behind: true,
+    kind: 'not-pushed',
+    refusal: { kind: 'agent-refused', refusal: expect.stringContaining('not open for calls') },
+  });
+  expect(calls).toEqual([]);
+  const [run] = runStore(database).list(nodeA);
+  expect(run?.outcome).toBe('refused');
+  expect(run?.operations.map(({ status }) => status)).toEqual(['skipped']);
+  expect(behind()).toMatchObject({ reason: 'unreached', run: run?.run });
+});
+
+test('a push with a sudo password to a Node with no Agent connection open for calls never reached it: the run is refused and the Node unreached', async () => {
+  open = false;
+  const password = 'example-password';
+  const result = await applyPlan(
+    context(),
+    { ...planOf([operation('files.file:a')]), sudo: true },
+    password,
+  );
+  expect(result).toMatchObject({
+    behind: true,
+    kind: 'not-pushed',
+    refusal: { kind: 'agent-refused', refusal: expect.stringContaining('not open for calls') },
+  });
+  expect(calls).toEqual([]);
+  const [run] = runStore(database).list(nodeA);
+  expect(run?.outcome).toBe('refused');
+  expect(behind()).toMatchObject({ reason: 'unreached', run: run?.run });
+  expect(JSON.stringify([result, run, behind()])).not.toContain(password);
+});
+
+test('a Node whose Agent connection names another version gets no push, and is behind for its version', async () => {
+  connectionVersion = '0.3.9';
+  const result = await applyPlan(context(), planOf([operation('files.file:a')]));
+  expect(result).toMatchObject({
+    behind: true,
+    kind: 'not-pushed',
+    refusal: { agentVersion: '0.3.9', kind: 'not-at-hub-version' },
+  });
+  expect(calls).toEqual([]);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+  expect(behind()).toMatchObject({ reason: 'not-at-hub-version' });
 });

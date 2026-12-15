@@ -401,9 +401,9 @@ function adoptionSteps(
     operation: `${formula}:${subject}`,
     requires,
   });
-  const listenHost = address.includes(':') ? `[${address}]` : address;
-  const listen = `${listenHost}:${String(declaration.agentPort)}`;
-  const agentOrigin = `http://${listen}`;
+  // The Agent's listener serves only health, on the loopback address (ADR-0054): the declared
+  // address is where SSH reaches the machine, and the Hub calls the Agent over its connection.
+  const listen = `127.0.0.1:${String(declaration.agentPort)}`;
 
   const access = server
     ? serverAccess(context, declaration, logins, meta)
@@ -480,7 +480,6 @@ function adoptionSteps(
       return pairingPlan(
         nodeCredentials(context.database),
         declaration,
-        agentOrigin,
         await readAgentStore(executor, agentPaths(executor).state),
       );
     })();
@@ -518,7 +517,7 @@ function adoptionSteps(
         const hashes =
           held.kind === 'current'
             ? held.hashes
-            : await pairThroughExchange(context, executor, asked, agentOrigin);
+            : await pairThroughExchange(context, executor, asked);
         return {
           ...asked,
           agentCredentialSha256: hashes.agentCredentialSha256,
@@ -722,11 +721,9 @@ type PairingPlan =
 function pairingPlan(
   credentials: NodeCredentials,
   declaration: Declaration,
-  agentOrigin: string,
   store: AgentStore,
 ): PairingPlan {
   const held = credentials.pairingHashes(declaration.node);
-  const paired = credentials.node(declaration.node);
   if (store.kind === 'unknown') {
     return { kind: 'unknown', reason: store.reason };
   }
@@ -736,8 +733,7 @@ function pairingPlan(
     store.node === declaration.node &&
     store.hubOrigin === declaration.hubOrigin &&
     store.agentCredentialSha256 === held.agentCredentialSha256 &&
-    store.hubCredentialSha256 === held.hubCredentialSha256 &&
-    paired?.agentOrigin === agentOrigin
+    store.hubCredentialSha256 === held.hubCredentialSha256
   ) {
     return { hashes: held, kind: 'current' };
   }
@@ -747,40 +743,16 @@ function pairingPlan(
 /**
  * Pairs the Agent through ADR-0053's exchange over the pinned SSH connection, and resolves with
  * the hashes the Hub then holds for the Node. It runs the Agent's `pair --no-wait` as the managed
- * account. A pending pairing request is approved here, with replacement, the Agent's listener as its
- * address, and the Hub's own anchor; its pairing code is held only in this call, until the
- * approval, and no message names it. An Agent that answers paired finished a pairing request the Hub
- * approved before, in an adoption that stopped part way, so nothing is approved; when that approval
- * recorded another Agent origin than `agentOrigin`, the Agent is asked once more, which makes a new
- * pairing request that is approved with `agentOrigin`. Throws naming why when `pair` fails, the
- * approval ends as anything but approved, or the Hub still holds another Agent origin.
+ * account. A pending pairing request is approved here, with replacement and the Hub's own anchor;
+ * its pairing code is held only in this call, until the approval, and no message names it. An Agent
+ * that answers paired finished a pairing request the Hub approved before, in an adoption that
+ * stopped part way, so nothing is approved. Throws naming why when `pair` fails or the approval
+ * ends as anything but approved.
  */
 async function pairThroughExchange(
   context: AdoptionContext,
   executor: Executor,
   asked: Pick<PairingInputs, 'agent' | 'state' | 'hubOrigin'> & { readonly node: NodeIdentity },
-  agentOrigin: string,
-): Promise<PairingHashes> {
-  const held = () => nodeCredentials(context.database).node(asked.node)?.agentOrigin;
-  let hashes = await askAndApprove(context, executor, asked, agentOrigin);
-  if (held() !== agentOrigin) {
-    hashes = await askAndApprove(context, executor, asked, agentOrigin);
-  }
-  const recorded = held();
-  if (recorded !== agentOrigin) {
-    throw new Error(
-      `The Hub holds ${recorded ?? 'no Agent origin'} for the Agent of ${asked.node}, not ${agentOrigin}, after pairing it twice.`,
-    );
-  }
-  return hashes;
-}
-
-/** One ask of the Agent's `pair --no-wait`, with the approval of a pending pairing request. */
-async function askAndApprove(
-  context: AdoptionContext,
-  executor: Executor,
-  asked: Pick<PairingInputs, 'agent' | 'state' | 'hubOrigin'> & { readonly node: NodeIdentity },
-  agentOrigin: string,
 ): Promise<PairingHashes> {
   const answer = await askToPair(executor, asked);
   if (answer.kind === 'failed') {
@@ -797,7 +769,6 @@ async function askAndApprove(
       );
     }
     const approved = pairingRequests(context.database).approve({
-      agentOrigin,
       anchorSha256: anchorSha256(anchor.certificate),
       code,
       node: asked.node,

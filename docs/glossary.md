@@ -52,8 +52,12 @@ The stable name by which the Hub addresses a Node.
 _Avoid_: Hostname, address
 
 **Agent connection**:
-The one persistent encrypted connection a paired Agent opens to the Hub and keeps open. The Hub can reach the Agent over it without waiting for a check-in.
+The one persistent encrypted connection a paired Agent opens to the Hub and keeps open. It is the only path by which the Hub reaches the Agent.
 _Avoid_: Session, tunnel, socket
+
+**Call**:
+Something the Hub asks an Agent to do or to answer, sent over the Agent connection.
+_Avoid_: Request, command, message
 
 **Ready**:
 The state of a Node that has reported under its pairing, and whose Agent connection is open and answered the Hub's probe.
@@ -216,7 +220,7 @@ An Agent's check-in with the Hub, on its schedule or when it comes back, after w
 _Avoid_: Sync, poll
 
 **Status call**:
-The call the Hub and each Agent serve that answers who the receiver is, and for the Hub who the caller is. A 200 answer from an Agent's status call confirms that it accepts the Hub's credential. It is not an operation status.
+The call that answers who the receiver is. The Hub serves one to the Agent and the CLI, which also answers who the caller is. An Agent answers one over its Agent connection, and its 200 answer confirms that it accepts the Hub's credential. It is not an operation status.
 _Avoid_: Health, ping, whoami
 
 **Update call**:

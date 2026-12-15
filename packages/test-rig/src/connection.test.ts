@@ -11,7 +11,7 @@ import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
-import { refusedSocket } from './proof-guest.js';
+import { proofHandlers, refusedSocket } from './proof-guest.js';
 import { proofIdentity, proofNode, serveProof } from './proof-hub.js';
 
 const hostname = '127.0.0.1';
@@ -46,7 +46,7 @@ test('only the CLI credential reads its Node state over a verified connection', 
 test('the Hub delivers immediately on the outbound connection and refuses concurrent probes', async () => {
   const { agent, peer, hub } = await fixture();
   await expect(hub.probe(proofNode)).rejects.toThrow('offline');
-  const client = connectAgent(peer, agent, version);
+  const client = connectAgent(peer, agent, version, proofHandlers(agent));
   onTestFinished(client.stop);
   await expect.poll(() => hub.connected(proofNode)).toBe(true);
   const first = hub.probe(proofNode);
@@ -75,13 +75,23 @@ test('upgrade checks version, then bearer, then the Agent role', async () => {
 
 test('replacement fails the old probe and a mismatched reply cannot settle a new one', async () => {
   const { agent, hub, peer } = await fixture();
+  // Dials as an Agent that answers only the Hub's opening probe, so a later probe stays pending.
   async function dial() {
     const socket = openAgentSocket(peer, agent, version);
     onTestFinished(() => socket.terminate());
+    let answered = false;
+    socket.addEventListener('message', ({ data }) => {
+      const frame = String(data);
+      if (!answered && frame.startsWith('probe ')) {
+        answered = true;
+        socket.send(`reply ${frame.slice(6)}`);
+      }
+    });
     const opened = Promise.withResolvers<void>();
     socket.addEventListener('open', () => opened.resolve());
     socket.addEventListener('error', () => opened.reject(new Error('dial failed')));
     await opened.promise;
+    await expect.poll(() => hub.connected(proofNode)).toBe(true);
     return socket;
   }
   await dial();
@@ -105,7 +115,7 @@ test('a missed heartbeat removes the connection at the next check', async () => 
   const { agent, hub, peer } = await fixture();
   vi.useFakeTimers();
   try {
-    const client = connectAgent(peer, agent, version);
+    const client = connectAgent(peer, agent, version, proofHandlers(agent));
     onTestFinished(client.stop);
     for (let i = 0; i < 100 && !hub.connected(proofNode); i++) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- let the real TLS handshake finish.

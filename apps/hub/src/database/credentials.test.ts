@@ -53,21 +53,10 @@ test('a pairing records the Agent and CLI credentials by hash, and keeps only th
     node: 'node-a',
   });
   expect(store.node(nodeA)).toEqual({
-    agentOrigin: undefined,
     node: 'node-a',
     pairedAt: t(0),
     revokedAt: undefined,
   });
-});
-
-test('pairing records the Agent’s address, and pairing again replaces it, or clears it when none is given', () => {
-  const store = nodeCredentials(database);
-  pairForTest(database, nodeA, t(0), 'http://node-a.example.com:7421');
-  expect(store.node(nodeA)?.agentOrigin).toBe('http://node-a.example.com:7421');
-  pairForTest(database, nodeA, t(10), 'https://node-a.example.com');
-  expect(store.node(nodeA)?.agentOrigin).toBe('https://node-a.example.com');
-  pairForTest(database, nodeA, t(20));
-  expect(store.node(nodeA)?.agentOrigin).toBeUndefined();
 });
 
 test('the Hub credential is no credential a caller of the Hub presents', () => {
@@ -134,7 +123,6 @@ test('revoking ends all three credentials and keeps the Node’s recorded state'
   expect(store.callerFor(credentialHash(issued.cliCredential))).toBeUndefined();
   expect(hubCredentials(database).get(nodeA)).toBeUndefined();
   expect(store.node(nodeA)).toEqual({
-    agentOrigin: undefined,
     node: 'node-a',
     pairedAt: t(0),
     revokedAt: t(20),
@@ -164,7 +152,6 @@ test('pairing a revoked Node pairs it again', () => {
   store.revoke(nodeA, t(10));
   const issued = pairForTest(database, nodeA, t(20));
   expect(store.node(nodeA)).toEqual({
-    agentOrigin: undefined,
     node: 'node-a',
     pairedAt: t(20),
     revokedAt: undefined,

@@ -14,7 +14,6 @@ import { dirname, join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
-import { healthPath } from '@handspike/api/paths.js';
 import { planAnswerSchema, runRecordSchema, stateAnswerSchema } from '@handspike/api/requests.js';
 import type { StateAnswer } from '@handspike/api/requests.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
@@ -40,6 +39,7 @@ import {
   loginOf,
   closeRigNode,
   openRigShell,
+  rigAgentAnswers,
   rigAgentService,
   rigBuilds,
   rigGateway,
@@ -399,13 +399,9 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(ran.code, ran.stderr).toBe(0);
   };
 
-  const agentAnswers = async (): Promise<boolean> => {
-    try {
-      return (await fetch(`http://${rig.address}:7421${healthPath}`)).ok;
-    } catch {
-      return false;
-    }
-  };
+  // The Agent's listener takes only the machine's loopback address (ADR-0054), so its health is
+  // asked on the machine itself.
+  const agentAnswers = async (): Promise<boolean> => rigAgentAnswers(rig);
 
   beforeAll(async () => {
     const [hubBuild] = await Promise.all([
@@ -892,17 +888,7 @@ commands:
       const repeated = await hubCommand(
         hubBinary,
         home,
-        [
-          'node',
-          'apply',
-          node,
-          '--fleet',
-          checkout,
-          '--database',
-          database,
-          '--sudo-stdin',
-          '--yes',
-        ],
+        ['node', 'apply', node, '--database', database, '--sudo-stdin', '--yes'],
         `${loginOf(rig).password}\n`,
       );
       expect(repeated.code, repeated.stderr).toBe(0);

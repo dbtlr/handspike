@@ -143,6 +143,7 @@ export default defineConfig({
           'apps/hub/src/actions/node-inspect.ts',
           'apps/hub/src/actions/node-inspect.test.ts',
           'apps/hub/src/actions/node-inventory.test.ts',
+          'apps/hub/src/actions/node-update.test.ts',
           'apps/hub/src/actions/serve.test.ts',
           'apps/hub/src/actions/node.test.ts',
           'apps/hub/src/fleet-answer.test.ts',
@@ -202,6 +203,13 @@ export default defineConfig({
           'apps/hub/src/adoption/*.test.ts',
         ],
         rules: { 'node/no-sync': 'off' },
+      },
+      {
+        // The serving Hub's local socket sits in a folder only the Hub's account can enter, beside
+        // the database, with a lock file and a socket file, which it makes, takes, and removes with
+        // the platform's fs and path modules, before and after it serves.
+        files: ['apps/hub/src/local/**'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
         // The Hub's update steps read and hash the binaries of its builds folder, stream them to the
@@ -280,8 +288,9 @@ export default defineConfig({
         // hangs into a temporary folder, to stop a real capture. The run round trip makes a home
         // folder for the formulas to write in, and checks which files they wrote; the apply round trip
         // does the same and puts a folder where a file belongs, and the drift round trip changes
-        // what an operation wrote by hand and reads the kept store's files. Their shared fixture
-        // makes the home.
+        // what an operation wrote by hand and reads the kept store's files, and the connection round
+        // trip checks which files a run wrote, and scans the scratch folder for a sudo password.
+        // Their shared fixture makes the home.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
@@ -295,6 +304,7 @@ export default defineConfig({
           'apps/agent/src/runs/drift-round-trip.test.ts',
           'apps/agent/src/runs/scripts-round-trip.test.ts',
           'apps/agent/src/runs/keys-round-trip.test.ts',
+          'apps/agent/src/runs/connection-round-trip.test.ts',
           'apps/agent/src/runs/round-trip-fixture.ts',
           'apps/agent/src/service.test.ts',
         ],

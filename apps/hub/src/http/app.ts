@@ -17,6 +17,7 @@ import type { PairingAnchorAnswer } from '@handspike/api/pairing.js';
 import {
   apiPrefix,
   applyPath,
+  buildsRoute,
   connectionPath,
   healthPath,
   hubRunRoute,
@@ -34,8 +35,12 @@ import { maxReportBytes, reportAnswerStatuses } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
 import { maxRequestBytes } from '@handspike/api/requests.js';
 import type { HubStatus } from '@handspike/api/status.js';
+import { binaryNames } from '@handspike/api/update.js';
+import type { BinaryName } from '@handspike/api/update.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
-import { hubPolicy } from '@handspike/api/version.js';
+import type { VersionVariables } from '@handspike/api/version-middleware.js';
+import { hubPolicy, parseParty, versionHeader } from '@handspike/api/version.js';
+import type { VersionPolicy } from '@handspike/api/version.js';
 import { maxInventoryBytes } from '@handspike/engine/inventory/schema.js';
 import type { ConnectionData } from '@handspike/service/hub-connections.js';
 import { Hono } from 'hono';
@@ -48,6 +53,8 @@ import type { PairingRequests } from '../database/pairing-requests.js';
 import type { RecordReport } from '../database/reports.js';
 import type { FleetAnswer } from '../fleet-answer.js';
 import type { RequestHandlers } from '../requests/requests.js';
+import { isBuildTarget } from '../update/builds.js';
+import type { Builds } from '../update/builds.js';
 import { readReport } from './report.js';
 
 /** Why the Hub cannot serve its API, in one sentence, or `undefined` when it can. */
@@ -93,6 +100,11 @@ export type HubAppSettings = {
     readonly requests: Pick<PairingRequests, 'post' | 'read'>;
     readonly now: () => string;
   };
+  /**
+   * The Hub's builds at its own version, which the build download serves (ADR-0054). Absent, the
+   * download answers 404 for every build.
+   */
+  readonly builds?: Pick<Builds, 'present'>;
 };
 
 /**
@@ -103,9 +115,15 @@ export type HubBindings = {
   readonly upgrade?: (request: Request, data: ConnectionData) => boolean;
 };
 
-type HubEnvironment = { Bindings: HubBindings; Variables: CredentialVariables<HubCaller> };
+type HubEnvironment = {
+  Bindings: HubBindings;
+  Variables: CredentialVariables<HubCaller> & VersionVariables;
+};
 
 const notFound = (context: Context) => context.json({ code: 'not_found' } as const, 404);
+
+const isBinaryName = (name: string): name is BinaryName =>
+  (binaryNames as readonly string[]).includes(name);
 
 /** The most bytes the Hub reads of a pairing request, which holds three hashes and a Node identity. */
 const maxPairingRequestBytes = 4096;
@@ -137,8 +155,15 @@ const limited = (maxSize: number) =>
  * answered 429, and a read of a signature the Hub does not hold 404. No answer says whether the
  * Hub knows a Node identity.
  *
- * The Agent connection's path upgrades an Agent's request only, with the Node and the hash of the
- * credential it presented, so the connection's credential can be checked again.
+ * Two paths admit an Agent at any version (ADR-0054): the Agent connection and the build download.
+ * Their version check takes a well-formed header naming an Agent whatever its version, and holds a
+ * CLI to the window as every other path does; then the credential check, and only an Agent caller.
+ * The Agent connection's path upgrades the request with the Node, the hash of the credential it
+ * presented, so the connection's credential can be checked again, and the Agent's version as its
+ * header named it, which the Hub then knows as the Node's Agent version. The build download,
+ * `GET buildsRoute`, answers 200 with the bytes of the Hub's own version's build of `agent` or
+ * `cli` for the target, streamed from the builds folder with their length, and 404 `not_found`
+ * for a target the Hub does not build for, another program, or a build it does not hold.
  *
  * The CLI's requests, plan, apply, the run read, and state, are served to a CLI caller only, and
  * to an Agent caller they do not exist; each acts on the caller's own Node.
@@ -157,6 +182,7 @@ export function hubApp({
   reportRecorded,
   requests,
   pairing,
+  builds,
   version,
 }: HubAppSettings): Hono<HubEnvironment> {
   const app = new Hono<HubEnvironment>();
@@ -196,7 +222,61 @@ export function hubApp({
     });
   }
 
-  app.use(`${apiPrefix}/*`, versions, credentialCheck(authenticate));
+  // The Agent connection and the build download admit an Agent at any version (ADR-0054). They are
+  // routed before the general checks, which a route that answers never reaches.
+  const anyAgent: VersionPolicy = {
+    accepted: 'any',
+    callers: ['agent'],
+    receiver: { program: 'hub', version },
+  };
+  const anyAgentCheck = versionCheck(anyAgent);
+  const agentAtAnyVersion: MiddlewareHandler<{ Variables: VersionVariables }> = async (
+    context,
+    next,
+  ) => {
+    const header = context.req.header(versionHeader);
+    const sender = header === undefined ? undefined : parseParty(header);
+    return (sender?.program === 'agent' ? anyAgentCheck : versions)(context, next);
+  };
+  const credentials = credentialCheck(authenticate);
+  app.get(connectionPath, agentAtAnyVersion, credentials, only('agent'), (context) => {
+    const token = bearerToken(context.req.header(authorizationHeaderName));
+    const upgrade = context.env?.upgrade;
+    if (token === undefined || upgrade === undefined) {
+      return notFound(context);
+    }
+    const data = {
+      credentialHash: credentialHash(token),
+      node: context.get('caller').node,
+      version: context.get('sender').version,
+    };
+    // Bun sends the upgrade's own answer once it succeeds, and ignores this one.
+    return upgrade(context.req.raw, data)
+      ? new Response(null)
+      : context.json({ code: 'not_websocket' } as const, 400);
+  });
+  app.get(buildsRoute, agentAtAnyVersion, credentials, only('agent'), (context) => {
+    const target = context.req.param('target');
+    const program = context.req.param('program');
+    const path =
+      builds !== undefined && isBuildTarget(target) && isBinaryName(program)
+        ? builds.present(program, target)
+        : undefined;
+    if (path === undefined) {
+      return notFound(context);
+    }
+    const file = Bun.file(path);
+    return new Response(file, {
+      headers: {
+        'Content-Length': String(file.size),
+        'Content-Type': 'application/octet-stream',
+      },
+    });
+  });
+  app.all(connectionPath, agentAtAnyVersion, credentials, notFound);
+  app.all(buildsRoute, agentAtAnyVersion, credentials, notFound);
+
+  app.use(`${apiPrefix}/*`, versions, credentials);
   app.get(statusPath, (context) => {
     const { kind, node } = context.get('caller');
     return context.json({ caller: { kind, node }, program: 'hub', version } satisfies HubStatus);
@@ -266,18 +346,6 @@ export function hubApp({
       }, 0);
     }
     return context.json({ ...answer, ...fromFleet }, reportAnswerStatuses.recorded);
-  });
-  app.get(connectionPath, only('agent'), (context) => {
-    const token = bearerToken(context.req.header(authorizationHeaderName));
-    const upgrade = context.env?.upgrade;
-    if (token === undefined || upgrade === undefined) {
-      return notFound(context);
-    }
-    const data = { credentialHash: credentialHash(token), node: context.get('caller').node };
-    // Bun sends the upgrade's own answer once it succeeds, and ignores this one.
-    return upgrade(context.req.raw, data)
-      ? new Response(null)
-      : context.json({ code: 'not_websocket' } as const, 400);
   });
   app.all(`${apiPrefix}/*`, notFound);
 

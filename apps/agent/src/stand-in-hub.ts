@@ -3,6 +3,7 @@ import { issueServingCertificate, makeTrustAnchor } from '@handspike/service/hub
 import type { TrustAnchor } from '@handspike/service/hub-identity.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import type { ServerWebSocket } from 'bun';
 
 // Test support: a stand-in for the Hub that serves real TLS on the loopback under a trust anchor
 // made by the real openssl (ADR-0051), so the Agent verifies it as it verifies a real Hub. Nothing
@@ -32,21 +33,32 @@ export type StandInHub = {
   readonly stop: () => Promise<void>;
 };
 
+/** How a test plays the Hub's end of an Agent connection the stand-in accepted. */
+export type StandInTalk = {
+  /** Called when a connection opens, to send the Hub's first frames. */
+  readonly open?: (socket: ServerWebSocket) => void;
+  /** Called with each text frame the Agent sends. */
+  readonly message?: (socket: ServerWebSocket, frame: string) => void;
+};
+
 /**
  * Serves `handle` over TLS with a serving certificate for `127.0.0.1` that `anchor` signed, on
  * `port` when given. When `acceptConnections` is set, an upgrade on the Agent connection's path is
- * accepted whatever it presents, and counted.
+ * accepted whatever it presents, and counted; `talk` then plays the Hub's end of it, and without
+ * it the stand-in sends nothing.
  */
 export async function serveStandInHub({
   acceptConnections = false,
   anchor,
   handle,
   port = 0,
+  talk,
 }: {
   readonly acceptConnections?: boolean;
   readonly anchor?: TrustAnchor;
   readonly handle: (request: Request) => Response | Promise<Response>;
   readonly port?: number;
+  readonly talk?: StandInTalk;
 }): Promise<StandInHub> {
   const signer = anchor ?? (await testAnchor());
   const serving = await issueServingCertificate({
@@ -72,9 +84,14 @@ export async function serveStandInHub({
       close: () => {
         connections.closed += 1;
       },
-      message: () => {},
-      open: () => {
+      message: (socket, frame) => {
+        if (typeof frame === 'string') {
+          talk?.message?.(socket, frame);
+        }
+      },
+      open: (socket) => {
         connections.opened += 1;
+        talk?.open?.(socket);
       },
     },
   });

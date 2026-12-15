@@ -2,8 +2,8 @@ import { once } from 'node:events';
 import { chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
+import type { NodeIdentity } from '@handspike/api/identity.js';
 import { isRepo } from '@handspike/engine/fleet/repo.js';
-import { hubConnections } from '@handspike/service/hub-connections.js';
 import type { ConnectionData } from '@handspike/service/hub-connections.js';
 import { isServingName, issueServingCertificate } from '@handspike/service/hub-identity.js';
 import { serveFreshCertificate } from '@handspike/service/hub-listener.js';
@@ -25,10 +25,17 @@ import { pairingRequests } from '../database/pairing-requests.js';
 import { reportRecorder } from '../database/reports.js';
 import { fleetAnswerSource } from '../fleet-answer.js';
 import { hubApp } from '../http/app.js';
+import { inventoryRefresher } from '../inventory/refresh.js';
+import { localApp } from '../local/app.js';
+import { claimServeFolder, listenLocally } from '../local/listener.js';
+import type { LocalListener } from '../local/listener.js';
 import { requestHandlers } from '../requests/requests.js';
+import { afterOpenForCalls, agentLinks } from '../runs/links.js';
 import { runPusher } from '../runs/push.js';
 import { hubTrustAnchor, opensslThrough } from '../store/trust-anchor.js';
+import { buildsFolderFrom, hubBuilds } from '../update/builds.js';
 import { hubUpdateRunner } from '../update/hub-runner.js';
+import { operatorUpdate } from '../update/operator.js';
 import { updateScheduler } from '../update/schedule.js';
 
 // The Hub's time, an instant in `toISOString` form.
@@ -184,13 +191,20 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Opens the database, which migrates it, holds as unanswered each pending run, one whose push has no recorded
+ * Opens the database, which migrates it, and then takes the lock of the `serve` folder beside it,
+ * so a second Hub on the same database fails naming the lock before it listens (ADR-0054). It
+ * holds as unanswered each pending run, one whose push has no recorded
  * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. It serves only TLS (ADR-0053): it makes the Hub's trust anchor the first
  * time it serves and keeps it in the store, and serves a certificate the anchor signed for the
  * names of `--name`, or the listen host, renewing it before it runs short (ADR-0051). It serves the
- * pairing exchange and the Agent connection, records each connection as it opens, answers its
- * first probe and closes, and records every connection as closed when it starts and stops. A relative `--database` or `--fleet` is read from the run's working
+ * pairing exchange, the Agent connection, which it opens to an Agent at any version, and the build
+ * download of `--builds`, records each connection as it opens, answers its first probe and closes,
+ * and records every connection as closed when it starts and stops. Every call it makes to an Agent,
+ * the run call, the withdrawal, the status call, the inventory refresh and the update call, travels
+ * over that Agent's connection (ADR-0054), and it sends no request to an Agent's listener. Once a
+ * Node's connection is open for calls, it withdraws the Node's unanswered runs, then starts the
+ * steps of ADR-0040 for it when it is not at the Hub's version. A relative `--database` or `--fleet` is read from the run's working
  * folder. With `--fleet`, the Hub names each Node its capture scope and check-in interval from that checkout of the Fleet
  * configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
@@ -199,11 +213,16 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * answers plan and apply that it has no Fleet configuration. It brings each paired Node's Agent and
  * CLI to its own version through the steps of ADR-0040, with the builds of `--builds` and the
  * bounds of `--update-call-bound` and `--reinstall-bound`: for a Node whose recorded report shows
- * either program at another version, and, for every Node not known to be at its version, at start
- * and on an interval. Stopping takes no new connection and
+ * either program at another version, or whose connection names another version, and, for every
+ * Node not known to be at its version, at start, on an interval, and when its connection becomes
+ * open for calls. It serves the work of `node apply`, `node update`, and `node inventory
+ * --refresh` on a Unix socket in the `serve` folder (ADR-0054): the operator's plan and apply, the
+ * steps of ADR-0040 as the operator's ask on the same update runner, and the inventory refresh.
+ * Stopping takes no new connection, on either listener, and
  * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, letting open
  * connections finish meanwhile and for 50 ms more, then closes the rest and the database, so a
- * request that never finishes arriving cannot hold the Hub past its shutdown budget.
+ * request that never finishes arriving cannot hold the Hub past its shutdown budget. It removes the
+ * socket's file and releases the lock last.
  */
 export const serveHub: ActionHandler<typeof serveCommand> = async ({
   host,
@@ -216,6 +235,15 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   const databasePath = databasePathFrom(host, options.database);
   const checkout = await fleetCheckoutFrom(host, options.fleet);
   const database = openDatabase(databasePath);
+  // One Hub serves a database (ADR-0054): the lock is taken before the Hub listens anywhere, and
+  // held until the database is closed. Opening the database above has already migrated it.
+  let claimed;
+  try {
+    claimed = claimServeFolder(databasePath);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
   try {
     if (options.database === undefined) {
       // The default folder is the Hub's own, but when it is the folder of the service's log,
@@ -232,7 +260,21 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     // A Node whose push lock is held has a live pusher, which records its own answer.
     const pushLocks = pushLockFolder(databasePath);
     holdStalePending(database, pushLocks, now());
-    const pusher = runPusher({ database, now, version: Package.version });
+    // A Hub that stopped without closing its Agent connections left them recorded as open.
+    const connections = agentConnections(database);
+    connections.closeAll(now());
+    // Every call the Hub makes to an Agent travels over that Agent's connection (ADR-0054), so the
+    // connections come before everything that calls one.
+    // What the Hub does once a Node's connection is open for calls, set once the pusher and the
+    // update scheduler exist; until then it does nothing.
+    const openedForCalls: { handle?: (node: NodeIdentity) => void } = {};
+    const links = agentLinks({
+      database,
+      now,
+      onOpenForCalls: (node) => openedForCalls.handle?.(node),
+      version: Package.version,
+    });
+    const pusher = runPusher({ calls: links, database, now, version: Package.version });
     // With the Fleet configuration, the Hub finishes the apply of a Node that is behind at the
     // Node's next report (ADR-0031).
     const finisher =
@@ -251,23 +293,44 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
           });
     // The Hub brings each Node's Agent and CLI to its own version on its own (ADR-0040): upgrading
     // the Hub is the operator's command.
-    const updates = updateScheduler({
+    // The Hub's builds at its own version, which adoption, the steps and the build download read.
+    const builds = hubBuilds(buildsFolderFrom(host, options.builds, databasePath), Package.version);
+    const runner = hubUpdateRunner({
+      builds,
+      calls: links,
       database,
-      runner: hubUpdateRunner({
-        builds: options.builds,
-        database,
-        databasePath,
-        host,
-        now,
-        reinstallBound: options['reinstall-bound'],
-        updateCallBound: options['update-call-bound'],
-        version: Package.version,
-      }),
+      databasePath,
+      host,
+      now,
+      reinstallBound: options['reinstall-bound'],
+      updateCallBound: options['update-call-bound'],
+      version: Package.version,
+    });
+    const updates = updateScheduler({
+      calls: links,
+      database,
+      runner,
       version: Package.version,
       warn: (message) => {
         void out.warn(message);
       },
     });
+    // Once a Node's connection is open for calls, the Hub withdraws its unanswered runs and then
+    // starts its steps when it is not at the Hub's version (ADR-0054). Nothing of it throws into the
+    // connection.
+    const afterOpened = afterOpenForCalls({
+      database,
+      now,
+      pushLocks,
+      pusher,
+      updates,
+      warn: (message) => {
+        void out.warn(message);
+      },
+    });
+    openedForCalls.handle = (node) => {
+      void afterOpened(node);
+    };
     const requests = requestHandlers({
       checkout,
       database,
@@ -283,27 +346,9 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     const openssl = opensslThrough(host);
     const anchor = await hubTrustAnchor(database, openssl);
     const credentials = nodeCredentials(database);
-    // A Hub that stopped without closing its Agent connections left them recorded as open.
-    const connections = agentConnections(database);
-    connections.closeAll(now());
-    const links = hubConnections({
-      // A connection stays open only while the Hub accepts the Agent credential it presented, so
-      // revocation and replacement close it by the next check (ADR-0053).
-      accepts: (data) => {
-        if (typeof data === 'string') {
-          return false;
-        }
-        const caller = credentials.callerFor(data.credentialHash);
-        return caller?.kind === 'agent' && caller.node === data.node;
-      },
-      record: {
-        closed: (connection) => connections.closed(connection, now()),
-        opened: (connection, node) => connections.opened(connection, node, now()),
-        ready: (connection) => connections.ready(connection, now()),
-      },
-    });
     const app = hubApp({
       authenticate: authenticateWith(credentials),
+      builds,
       readiness: () => databaseReadiness(database),
       recordInventory: inventoryRecorder(database, now),
       recordReport: reportRecorder(database, now),
@@ -329,29 +374,53 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       },
       version: Package.version,
     });
+    // A Hub command hands the serving Hub its work over the local socket (ADR-0054).
+    const local: LocalListener = listenLocally(
+      claimed.socket,
+      localApp({
+        inventory: inventoryRefresher(database, links),
+        requests: requests.operator,
+        update: operatorUpdate(database, runner, Package.version),
+        version: Package.version,
+        warn: (message) => {
+          void out.warn(message);
+        },
+      }).fetch,
+    );
     // The listener in place; a renewal of the serving certificate replaces it on the same port.
     let server: Bun.Server<ConnectionData> | undefined;
-    const listening = await serveFreshCertificate({
-      issue: () =>
-        issueServingCertificate({ anchor, names, run: openssl, workFolder: dirname(databasePath) }),
-      listen: (tls, replaced) => {
-        const opened = Bun.serve<ConnectionData>({
-          fetch: (request, listener) =>
-            app.fetch(request, {
-              upgrade: (raw: Request, data: ConnectionData) => listener.upgrade(raw, { data }),
-            }),
-          hostname,
-          port: replaced ?? port,
-          tls,
-          websocket: links.websocket,
-        });
-        server = opened;
-        return { port: opened.port ?? 0, stop: async () => opened.stop(true) };
-      },
-      warn: (message) => {
-        void out.warn(message);
-      },
-    });
+    let listening;
+    try {
+      listening = await serveFreshCertificate({
+        issue: () =>
+          issueServingCertificate({
+            anchor,
+            names,
+            run: openssl,
+            workFolder: dirname(databasePath),
+          }),
+        listen: (tls, replaced) => {
+          const opened = Bun.serve<ConnectionData>({
+            fetch: (request, listener) =>
+              app.fetch(request, {
+                upgrade: (raw: Request, data: ConnectionData) => listener.upgrade(raw, { data }),
+              }),
+            hostname,
+            port: replaced ?? port,
+            tls,
+            websocket: links.websocket,
+          });
+          server = opened;
+          return { port: opened.port ?? 0, stop: async () => opened.stop(true) };
+        },
+        warn: (message) => {
+          void out.warn(message);
+        },
+      });
+    } catch (error) {
+      await local.close();
+      throw error;
+    }
     updates.start();
     try {
       const fleet = checkout === undefined ? '' : `, Fleet configuration ${checkout}`;
@@ -364,13 +433,14 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // bound gets its answer. The applies and the finisher's work in flight still write to the
       // database; each `stop` waits for its own only so long. A short wait lets the last answers
       // finish sending before every connection left is closed.
-      const graceful = server?.stop(false);
+      const graceful = Promise.all([server?.stop(false), local.drain()]);
       await Promise.all([requests.stop(), finisher?.stop(), updates.stop()]);
       await Promise.race([graceful, Bun.sleep(50)]);
-      await listening.stop();
+      await Promise.all([listening.stop(), local.close()]);
       connections.closeAll(now());
     }
   } finally {
     database.close();
+    claimed.release();
   }
 };

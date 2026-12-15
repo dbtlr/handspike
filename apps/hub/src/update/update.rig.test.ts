@@ -10,7 +10,6 @@ import {
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
-import { healthPath } from '@handspike/api/paths.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
@@ -27,6 +26,7 @@ import {
   loginOf,
   closeRigNode,
   openRigShell,
+  rigAgentAnswers,
   rigAgentService,
   rigBuilds,
   rigGateway,
@@ -158,11 +158,14 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
   };
 
-  /** Serves the compiled Hub `binary` over the database, with the builds folder `builds`. */
-  const startHub = async (binary: string, builds: string): Promise<void> => {
+  /**
+   * Serves the compiled Hub `binary` over the database, with the builds folder `builds` and `more`
+   * of serve's options.
+   */
+  const startHub = async (binary: string, builds: string, more: string[] = []): Promise<void> => {
     const out = openSync(log, 'a');
     try {
-      hub = Bun.spawn([binary, 'serve', '--listen', listen, '--builds', builds], {
+      hub = Bun.spawn([binary, 'serve', '--listen', listen, '--builds', builds, ...more], {
         env: hubEnv(home, database),
         stderr: out,
         stdin: 'ignore',
@@ -310,15 +313,11 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     const { as, script } = rigAgentService(rig, 'stop');
     const stopped = await (await theShell()).run(as, script);
     expect(stopped.code, stopped.stderr).toBe(0);
-    const ran = await hubCommand(await newer.build('darwin-arm64', 'hub'), hubEnv(home, database), [
-      'node',
-      'update',
-      node,
-      '--builds',
-      newer.folder(),
-      '--update-call-bound',
-      '20',
-    ]);
+    // The serving Hub runs the steps of node update, with the builds and the bounds it serves with.
+    await stopHub();
+    const newerHub = await newer.build('darwin-arm64', 'hub');
+    await startHub(newerHub, newer.folder(), ['--update-call-bound', '20']);
+    const ran = await hubCommand(newerHub, hubEnv(home, database), ['node', 'update', node]);
     expect(ran.code, `${ran.stderr}\n${readFileSync(log, 'utf8')}`).toBe(0);
     const result = nodeUpdateResultSchema.parse(JSON.parse(ran.stdout));
     expect(result.attempts.map((each) => [each.step, each.outcome])).toEqual([
@@ -326,11 +325,13 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       [2, 'succeeded'],
     ]);
     expect(result).toMatchObject({ state: 'current', version: nextVersion });
-    // The reinstall left the Agent at the next version, serving again at its declared address.
+    // The reinstall left the Agent at the next version, serving health again on the machine's
+    // loopback address, the only address its listener takes (ADR-0054).
     expect(sha256(await onMachine('~/.local/bin/handspike-agent'))).toBe(
       sha256(await Bun.file(await newer.build(target, 'agent')).bytes()),
     );
-    const health = await fetch(`http://${rig.address}:7421${healthPath}`);
-    expect(health.ok).toBe(true);
+    expect(
+      await until('the Agent answers its health call', () => rigAgentAnswers(rig), Boolean, 60_000),
+    ).toBe(true);
   });
 });

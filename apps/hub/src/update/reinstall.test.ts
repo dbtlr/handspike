@@ -14,6 +14,7 @@ import { expect, test } from 'vite-plus/test';
 import { machineLockName } from '../adoption/adopt.js';
 import { adoptionFormulas } from '../adoption/formulas.js';
 import { nodeCredentials } from '../database/credentials.js';
+import { hubCredentials } from '../database/hub-credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
@@ -46,7 +47,6 @@ function actingAccount(as: SshAccount, login: string): string {
 function harness(
   options: {
     connect?: SshConnect;
-    origin?: string;
     routed?: boolean;
     target?: 'darwin-arm64' | 'linux-x64';
     /** The account the Hub logs in as: its own under the server pattern, or the managed one. */
@@ -135,12 +135,7 @@ function harness(
     probe: async () => ({ found: { running: world.running }, known: true }),
   });
 
-  pairForTest(
-    database,
-    nodeA,
-    '2026-12-09T12:00:00.000Z',
-    options.origin ?? 'http://192.0.2.10:7421',
-  );
+  pairForTest(database, nodeA, '2026-12-09T12:00:00.000Z');
   const knownHostsFile = join(scratch, 'known_hosts');
   writeFileSync(knownHostsFile, '');
   if (options.routed !== false) {
@@ -218,7 +213,7 @@ test('a macOS reinstall without a desktop session leaves the Agent offline until
     join(folder, `${label}.plist`),
     JSON.stringify({
       EnvironmentVariables: {
-        HANDSPIKE_AGENT_LISTEN: '192.0.2.10:7421',
+        HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
         HANDSPIKE_AGENT_STATE: h.state,
       },
       ProgramArguments: [join(h.home, '.local/bin/handspike-agent'), 'serve'],
@@ -242,18 +237,55 @@ test('under the server pattern the reinstall logs in as the Hub’s account and 
 });
 
 test.each([
-  ['http://192.0.2.10:7421', '192.0.2.10:7421'],
-  ['http://192.0.2.10:80', '192.0.2.10:80'],
-  ['https://agent-a.example.com', 'agent-a.example.com:443'],
-  ['http://[2001:db8::1]', '[2001:db8::1]:80'],
-])('the Agent at %s is started listening on %s', async (origin, listen) => {
-  const h = harness({ origin });
+  ['127.0.0.1:7500', '127.0.0.1:7500'],
+  ['127.0.0.2:7500', '127.0.0.2:7500'],
+  ['[::1]:7421', '[::1]:7421'],
+  ['localhost:7500', 'localhost:7500'],
+  // A unit installed before the Agent took only a loopback address, which it now refuses.
+  ['192.0.2.10:7500', '127.0.0.1:7500'],
+  ['0.0.0.0:7421', '127.0.0.1:7421'],
+  ['[::]:7500', '127.0.0.1:7500'],
+  ['node-a.example.com:7500', '127.0.0.1:7500'],
+  ['no-port', '127.0.0.1:7421'],
+  [undefined, '127.0.0.1:7421'],
+])(
+  'an Agent whose installed unit listens at %s is started again listening at %s',
+  async (installed, listen) => {
+    const h = harness();
+    await h.pin();
+    if (installed !== undefined) {
+      const folder = join(h.home, '.config/systemd/user');
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(
+        join(folder, `${label}.service`),
+        [
+          '[Service]',
+          `ExecStart="${join(h.home, '.local/bin/handspike-agent')}" "serve"`,
+          `Environment="HANDSPIKE_AGENT_LISTEN=${installed}"`,
+          `Environment="HANDSPIKE_AGENT_STATE=${h.state}"`,
+          '',
+        ].join('\n'),
+      );
+    }
+    const attempt = newAttemptIdentity();
+    const result = await sshReinstall(h.context)(nodeA, attempt, new AbortController().signal);
+    expect(result).toEqual({ kind: 'placed' });
+    expect(h.world.listen).toBe(listen);
+    expect(h.world.running).toBe(true);
+  },
+);
+
+test('a Node to pair again gets no reinstall', async () => {
+  const h = harness();
   await h.pin();
-  const attempt = newAttemptIdentity();
-  const result = await sshReinstall(h.context)(nodeA, attempt, new AbortController().signal);
-  expect(result).toEqual({ kind: 'placed' });
-  expect(h.world.listen).toBe(listen);
-  expect(h.world.running).toBe(true);
+  hubCredentials(h.database).remove(nodeA);
+  const result = await sshReinstall(h.context)(
+    nodeA,
+    newAttemptIdentity(),
+    new AbortController().signal,
+  );
+  expect(result).toMatchObject({ detail: expect.stringContaining('pair'), kind: 'failed' });
+  expect(h.world.events).toEqual([]);
 });
 
 function managedFiles(home: string): string[] {

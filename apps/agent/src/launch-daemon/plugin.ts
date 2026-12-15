@@ -20,7 +20,7 @@ const options = {
   },
   'unit-listen': {
     description:
-      'The address the installed LaunchDaemon listens on, as host:port, for service install as root on macOS. Defaults to the address the installed daemon names, else the Agent default.',
+      'The address the installed LaunchDaemon listens on, as host:port, for service install as root on macOS. It must be a loopback address, such as 127.0.0.1:7421. Defaults to the address the installed daemon names, else the Agent default.',
     type: 'string',
   },
   'unit-program': {

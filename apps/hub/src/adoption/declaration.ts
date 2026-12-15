@@ -37,10 +37,13 @@ const declarationFields = z.strictObject({
   account: z.string().min(1),
   /**
    * Where the Hub reaches the machine, as `ssh` takes it: a DNS name in lower-case ASCII, or an IP
-   * address as OpenSSH writes it. The Agent listens there too.
+   * address as OpenSSH writes it.
    */
   address: z.string().min(1),
-  /** The port the Agent listens at, on the declared address. */
+  /**
+   * The port the Agent's listener takes on the loopback address, `127.0.0.1`, not on the declared
+   * address: it serves only health, to the machine itself (ADR-0054).
+   */
   agent_port: port.default(defaultAgentPort),
   /**
    * The account the bootstrap credential opens. Without the server pattern it is the managed

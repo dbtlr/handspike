@@ -35,8 +35,6 @@ export type PairedNode = {
   readonly pairedAt: string;
   /** When the Hub revoked it, or `undefined` while it is paired. */
   readonly revokedAt: string | undefined;
-  /** The origin at which the Hub reaches its Agent (ADR-0044), or `undefined` when none was given. */
-  readonly agentOrigin: string | undefined;
 };
 
 export type RevokeOutcome = 'revoked' | 'already-revoked';
@@ -81,7 +79,6 @@ type NodeRow = {
   identity: string;
   paired_at: string;
   revoked_at: string | null;
-  agent_origin: string | null;
 };
 
 /** The hashes of the Agent's and the CLI's credentials of one pairing, as the Hub keeps them. */
@@ -93,31 +90,29 @@ export type AgentAndCliHashes = {
 /**
  * Writes a pairing of `node` at `now` inside the caller's transaction: records the Node, or pairs
  * again one already paired or revoked, replaces the hashes of its Agent and CLI credentials with
- * `hashes` and its Hub credential with `hubCredential`, records `agentOrigin` (or none), and raises
- * the trust count. The Node's earlier credentials stop working at once.
+ * `hashes` and its Hub credential with `hubCredential`, and raises the trust count. The Node's
+ * earlier credentials stop working at once.
  */
 export type WritePairing = (
   node: NodeIdentity,
   hashes: AgentAndCliHashes,
   hubCredential: string,
   now: string,
-  agentOrigin: string | undefined,
 ) => void;
 
 export function pairingWriter(database: Database): WritePairing {
   const hub = hubCredentials(database);
   const store = hubStore(database);
   const recordNode = database.query(
-    `INSERT INTO node (identity, paired_at, revoked_at, agent_origin) VALUES (?, ?, NULL, ?)
-     ON CONFLICT (identity) DO UPDATE
-       SET paired_at = excluded.paired_at, revoked_at = NULL, agent_origin = excluded.agent_origin`,
+    `INSERT INTO node (identity, paired_at, revoked_at) VALUES (?, ?, NULL)
+     ON CONFLICT (identity) DO UPDATE SET paired_at = excluded.paired_at, revoked_at = NULL`,
   );
   const deleteHashes = database.query('DELETE FROM credential WHERE node = ?');
   const insertHash = database.query(
     'INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)',
   );
-  return (node, hashes, hubCredential, now, agentOrigin) => {
-    recordNode.run(node, now, agentOrigin ?? null);
+  return (node, hashes, hubCredential, now) => {
+    recordNode.run(node, now);
     deleteHashes.run(node);
     insertHash.run(hashes.agentCredentialSha256, node, 'agent', now);
     insertHash.run(hashes.cliCredentialSha256, node, 'cli', now);
@@ -181,7 +176,6 @@ export function nodeCredentials(database: Database): NodeCredentials {
       return row === null
         ? undefined
         : {
-            agentOrigin: row.agent_origin ?? undefined,
             node: nodeIdentitySchema.parse(row.identity),
             pairedAt: row.paired_at,
             revokedAt: row.revoked_at ?? undefined,

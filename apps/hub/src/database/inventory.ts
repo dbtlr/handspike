@@ -20,11 +20,20 @@ export type StoredInventory = {
   readonly sequence: number;
   readonly inventory: Inventory;
   /** When set the latest inspection failed and all the retained observations are historical. */
-  readonly failedAt?: string;
+  readonly failedAt?: string | undefined;
   readonly receivedAt: string;
   /** Only for reference. Plans read the current facts in inventory. */
   readonly lastKnown: LastKnown;
 };
+
+/** A stored inventory as JSON carries it, such as from the serving Hub to `node inventory`. */
+export const storedInventorySchema = z.object({
+  failedAt: z.string().optional(),
+  inventory: inventorySchema,
+  lastKnown: historySchema,
+  receivedAt: z.string(),
+  sequence: z.number(),
+});
 
 type Row = {
   inventory: string | null;

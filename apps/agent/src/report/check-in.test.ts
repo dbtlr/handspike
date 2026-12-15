@@ -402,6 +402,23 @@ test('a prompt report the Hub answers while a retry waits cancels that retry', a
   expect(clock.live().filter(isRetry)).toEqual([]);
 });
 
+test('a prompt report while a retry waits replaces it, without capturing, even when it gets no answer', async () => {
+  const { captures, clock, hub, loop: running } = start();
+  hub.scripted.push(
+    { kind: 'no-answer', reason: 'the Agent could not reach the Hub' },
+    { kind: 'no-answer', reason: 'the Agent could not reach the Hub' },
+  );
+  await running.idle();
+  expect(clock.live().filter(isRetry)).toEqual([30_000]);
+  const before = hub.reports.length;
+  running.reportNow();
+  await running.idle();
+  expect(captures()).toBe(1);
+  expect(hub.reports.length).toBe(before + 1);
+  // The waiting retry is gone; the report that got no answer set the one retry that waits now.
+  expect(clock.live().filter(isRetry)).toEqual([60_000]);
+});
+
 test('an answer that holds none of the entries sent is no answer, and the Agent waits to retry', async () => {
   let sends = 0;
   const {

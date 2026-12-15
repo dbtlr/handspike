@@ -70,7 +70,7 @@ export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
       }
       throw new PlanRefusedError(describePlanRefusal(outcome.refusal, args.node));
     }
-    const view = planView(outcome.plan, nextForNode(args.node, checkout, databasePath));
+    const view = planView(outcome.plan, nextForNode(args.node, databasePath));
     await out.results({
       behind,
       digest: planDigest(outcome.plan),

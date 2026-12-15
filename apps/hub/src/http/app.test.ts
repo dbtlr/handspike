@@ -11,6 +11,7 @@ import {
   pairingRequestsFullCode,
 } from '@handspike/api/pairing.js';
 import {
+  buildPath,
   connectionPath,
   pairingAnchorPath,
   pairingRequestPath,
@@ -26,13 +27,16 @@ import type { ReportEntry } from '@handspike/api/report.js';
 import { hubStatusSchema } from '@handspike/api/status.js';
 import { versionHeader, versionUnsupportedSchema } from '@handspike/api/version.js';
 import { migrate } from '@handspike/service/migrations.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { afterEach, beforeEach, describe, expect, test } from 'vite-plus/test';
 
 import type { HubCaller } from '../database/credentials.js';
 import { migrations } from '../database/migrations.js';
 import { pairingRequests } from '../database/pairing-requests.js';
 import { reportRecorder } from '../database/reports.js';
 import { stateShiftLog } from '../database/stores.js';
+import { hubBuilds } from '../update/builds.js';
+import type { Builds } from '../update/builds.js';
 import { hubApp as makeHubApp } from './app.js';
 import type { HubAppSettings } from './app.js';
 
@@ -671,7 +675,7 @@ test('a Hub without the pairing exchange asks for a credential on its paths', as
   await expectRefused(response);
 });
 
-test('the Agent connection upgrades an Agent with the Node and the hash of its credential', async () => {
+test('the Agent connection upgrades an Agent with the Node, the hash of its credential, and its version', async () => {
   const upgraded: unknown[] = [];
   const response = await hubApp({ readiness: ready, version: '0.5.2' }).request(
     connectionPath,
@@ -686,7 +690,9 @@ test('the Agent connection upgrades an Agent with the Node and the hash of its c
     },
   );
   expect(response.status).toBe(200);
-  expect(upgraded).toEqual([{ credentialHash: credentialHash(agentCredential), node: 'node-a' }]);
+  expect(upgraded).toEqual([
+    { credentialHash: credentialHash(agentCredential), node: 'node-a', version: '0.5.2' },
+  ]);
 });
 
 const upgrade = () => true;
@@ -702,4 +708,121 @@ test('the Agent connection does not exist for a CLI, and needs a credential', as
   );
   expect(asCli.status).toBe(404);
   await expectRefused(await app.request(connectionPath, { headers: agentHeaders }, { upgrade }));
+});
+
+test.each(['agent/0.1.0', 'agent/9.0.0', 'agent/0.5.3-rc.1'])(
+  'the Agent connection upgrades an Agent at any version, here %s, naming that version',
+  async (sender) => {
+    const upgraded: unknown[] = [];
+    const response = await hubApp({ readiness: ready, version: '0.5.2' }).request(
+      connectionPath,
+      { headers: { Authorization: authorizationHeader(agentCredential), [versionHeader]: sender } },
+      {
+        upgrade: (_request: Request, data: unknown) => {
+          upgraded.push(data);
+          return true;
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(upgraded).toEqual([
+      {
+        credentialHash: credentialHash(agentCredential),
+        node: 'node-a',
+        version: sender.slice('agent/'.length),
+      },
+    ]);
+  },
+);
+
+test.each([undefined, 'agent/0.5', 'hub/0.5.2'])(
+  'the Agent connection answers a header that is %s 426',
+  async (sender) => {
+    const response = await hubApp({ readiness: ready, version: '0.5.2' }).request(
+      connectionPath,
+      {
+        headers: {
+          Authorization: authorizationHeader(agentCredential),
+          ...(sender === undefined ? {} : { [versionHeader]: sender }),
+        },
+      },
+      { upgrade },
+    );
+    expect(response.status).toBe(426);
+  },
+);
+
+test('an Agent outside the window is still refused every other path', async () => {
+  expect((await askStatus('agent/0.1.0', authorizationHeader(agentCredential))).status).toBe(426);
+});
+
+describe('the build download', () => {
+  const target = 'linux-x64';
+  let builds: Builds;
+  const agentBytes = 'agent build bytes';
+
+  beforeEach(async () => {
+    const folder = makeScratchDirectory('hub-app-builds');
+    // Bun makes the version's folder as it writes the build into it.
+    await Bun.write(`${folder}/0.5.2/handspike-agent-${target}`, agentBytes);
+    builds = hubBuilds(folder, '0.5.2');
+  });
+
+  const download = (
+    path: string,
+    sender = 'agent/0.5.2',
+    credential: string | null = agentCredential,
+  ) =>
+    hubApp({ builds, readiness: ready, version: '0.5.2' }).request(path, {
+      headers: {
+        [versionHeader]: sender,
+        ...(credential === null ? {} : { Authorization: authorizationHeader(credential) }),
+      },
+    });
+
+  test.each(['agent/0.5.2', 'agent/0.1.0', 'agent/9.0.0'])(
+    'answers an Agent at %s 200 with the bytes of the Hub’s own build and their length',
+    async (sender) => {
+      const response = await download(buildPath(target, 'agent'), sender);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe(String(agentBytes.length));
+      expect(await response.text()).toBe(agentBytes);
+    },
+  );
+
+  test.each([
+    ['a target the Hub does not build for', buildPath('plan9-mips', 'agent')],
+    ['a program that is neither agent nor cli', buildPath(target, 'hub')],
+    ['a build the Hub does not hold', buildPath(target, 'cli')],
+  ])('answers %s 404 not_found', async (_why, path) => {
+    const response = await download(path);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ code: 'not_found' });
+  });
+
+  test('asks for the Agent credential, and a CLI credential is refused as on any Agent path', async () => {
+    await expectRefused(await download(buildPath(target, 'agent'), 'agent/0.5.2', null));
+    await expectRefused(
+      await download(buildPath(target, 'agent'), 'agent/0.5.2', newCredential('agent')),
+    );
+    expect((await download(buildPath(target, 'agent'), 'cli/0.5.2', cliCredential)).status).toBe(
+      404,
+    );
+    expect((await download(buildPath(target, 'agent'), 'cli/0.1.0', cliCredential)).status).toBe(
+      426,
+    );
+  });
+
+  test('a Hub given no builds answers 404 behind the checks', async () => {
+    const response = await hubApp({ readiness: ready, version: '0.5.2' }).request(
+      buildPath(target, 'agent'),
+      {
+        headers: {
+          Authorization: authorizationHeader(agentCredential),
+          [versionHeader]: 'agent/0.1.0',
+        },
+      },
+    );
+    expect(response.status).toBe(404);
+  });
 });

@@ -59,44 +59,30 @@ test('node list shows each declared or paired identity once, including machines 
   expect(lines).toContain('node-b: not declared, paired; no report; not behind');
 });
 
-test('node list shows the last report the Hub heard and the behind mark without calling the Agent', async () => {
-  let calls = 0;
-  const agent = Bun.serve({
-    fetch: () => {
-      calls += 1;
-      return new Response(null, { status: 503 });
-    },
-    hostname: '127.0.0.1',
-    port: 0,
-  });
-  try {
-    const opened = openDatabase(database);
-    const node = nodeIdentitySchema.parse('node-a');
-    pairForTest(opened, node, at(0), agent.url.origin);
-    let now = at(1);
-    const reporter = nodeReporter(opened, node, () => now);
-    reporter.report();
-    now = at(2);
-    reporter.report(); // A check-in with no new log entries.
-    behindStore(opened).mark(node, 'unreached', 'The Agent did not answer.', undefined, at(3));
-    opened.close();
+test('node list shows the last report the Hub heard and the behind mark', async () => {
+  const opened = openDatabase(database);
+  const node = nodeIdentitySchema.parse('node-a');
+  pairForTest(opened, node, at(0));
+  let now = at(1);
+  const reporter = nodeReporter(opened, node, () => now);
+  reporter.report();
+  now = at(2);
+  reporter.report(); // A check-in with no new log entries.
+  behindStore(opened).mark(node, 'unreached', 'The Agent did not answer.', undefined, at(3));
+  opened.close();
 
-    const { lines, nodes } = await list(nodeACheckout());
-    expect(calls).toBe(0);
-    expect(nodes).toEqual([
-      {
-        ...unpaired,
-        behind: true,
-        declared: true,
-        lastReportAt: at(2),
-        node: 'node-a',
-        state: 'reported',
-      },
-    ]);
-    expect(lines).toContain(`node-a: declared, reported; last report at ${at(2)}; behind.`);
-  } finally {
-    await agent.stop(true);
-  }
+  const { lines, nodes } = await list(nodeACheckout());
+  expect(nodes).toEqual([
+    {
+      ...unpaired,
+      behind: true,
+      declared: true,
+      lastReportAt: at(2),
+      node: 'node-a',
+      state: 'reported',
+    },
+  ]);
+  expect(lines).toContain(`node-a: declared, reported; last report at ${at(2)}; behind.`);
 });
 
 test('node list distinguishes revocation from never pairing and keeps the last report', async () => {
