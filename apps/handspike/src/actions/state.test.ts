@@ -138,3 +138,71 @@ test('state distinguishes an update and an undeclared dependency from permission
   expect(lines).toContain('dependency');
   expect(lines).toContain('grant write access or change ownership');
 });
+
+test("state lists mise's tools beside Homebrew's, and warns when mise is not writable", () => {
+  const lines = describeState({
+    ...answer(),
+    packages: {
+      installed: false,
+      writable: false,
+      otherOwner: false,
+      rows: [],
+      mise: {
+        installed: true,
+        writable: false,
+        rows: [
+          {
+            manager: 'mise',
+            name: 'node',
+            versions: ['20.1.0', '22.4.1'],
+            reason: 'direct',
+            outdated: true,
+            declared: true,
+            installedByHandspike: true,
+          },
+          {
+            manager: 'mise',
+            name: 'npm:prettier',
+            versions: ['3.3.3'],
+            reason: 'unknown',
+            declared: false,
+            installedByHandspike: false,
+          },
+        ],
+      },
+    },
+  });
+  expect(lines).toContain(
+    "mise's folders are not writable. Ask the operator to grant the managed account write access to them.",
+  );
+  expect(lines).toContain(
+    '  mise node 20.1.0 22.4.1 (declared, direct, outdated, installed by Handspike)',
+  );
+  expect(lines).toContain('  mise npm:prettier 3.3.3 (undeclared, unknown)');
+  expect(lines.join('\n')).not.toContain('Homebrew');
+});
+
+test('state from a Hub or Agent without mise lists Homebrew alone', () => {
+  const lines = describeState({
+    ...answer(),
+    packages: {
+      installed: true,
+      writable: true,
+      otherOwner: false,
+      rows: [
+        {
+          manager: 'brew',
+          kind: 'formula',
+          name: 'hello',
+          versions: ['2.12.1'],
+          outdated: false,
+          declared: true,
+          installedByHandspike: true,
+          reason: 'direct',
+        },
+      ],
+    },
+  });
+  expect(lines).toContain('  brew formula hello 2.12.1 (declared, direct, installed by Handspike)');
+  expect(lines.join('\n')).not.toContain('mise');
+});
