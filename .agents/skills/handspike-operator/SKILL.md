@@ -155,8 +155,8 @@ outstanding changes, held work or failed operations and the Node is current.
    Report an unknown outcome as unknown. Never repeat an action just
    because its acknowledgment was lost. Review remaining work separately.
 4. If still stuck, report the failing stage, last confirmed result and
-   next check. A verification failure warrants investigating the Hub's
-   identity. Never disable TLS or reset the store to fix connectivity.
+   next check. If verification fails, check the Hub's certificate and
+   trust anchor. Never disable TLS or reset the store to fix connectivity.
 
 ### Replace a pairing
 

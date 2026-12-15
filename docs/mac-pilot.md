@@ -206,6 +206,7 @@ check-in, the run records showed six completed operations in total on
 macOS and two on Debian. Neither Node was behind.
 
 The [pairing test](../packages/test-rig/README.md#prove-pairing-on-the-guests)
-exercised replacement separately on both guests. A fresh Agent identity
-under the same name needed explicit replacement. A route change alone
-kept the original pairing.
+exercised replacement separately on both guests. An Agent with a fresh
+state folder and new credentials needed explicit approval to replace the
+pairing under the same Node name. Restoring connectivity to the same Hub
+origin preserved the original pairing during the outage test.
