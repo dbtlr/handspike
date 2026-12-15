@@ -8,8 +8,8 @@ import type { RunOptions, RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { brewAdapter, homebrewTrees, locateScript, matchesPackage, readBrew } from './brew.js';
 import type { BrewRow } from './brew.js';
-import { packageItem } from './schema.js';
-import type { PackageItem } from './schema.js';
+import { brewItem as packageItem } from './schema.js';
+import type { BrewItem as PackageItem } from './schema.js';
 
 const launcher = '/opt/homebrew/bin/brew';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });

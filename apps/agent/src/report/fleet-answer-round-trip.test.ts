@@ -54,6 +54,8 @@ beforeEach(() => {
   write(home, '.gitconfig', '[user]\n');
   write(checkout, 'fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\n');
   write(checkout, 'layers/base/files/.zshrc', 'export A=1\n');
+  // The Hub asks every Node for its packages; this Agent runs no programs, so it reports none.
+  write(checkout, 'layers/base/packages.yaml', 'inventory: false\n');
 });
 
 type Scenario = {
@@ -193,7 +195,10 @@ test('the Hub names the declared scope, the Agent captures with it at once, and 
   expect(running.captures()).toBe(2);
   expect(filesHeld(running.database)).toEqual(['~/.zshrc']);
   // The Agent keeps the files alone, not the fixed workspace root the Hub names for older Agents.
-  expect(readCaptureScope(running.statePath).scope).toEqual({ files: ['~/.zshrc'] });
+  expect(readCaptureScope(running.statePath).scope).toEqual({
+    files: ['~/.zshrc'],
+    packages: { inventory: false, items: [] },
+  });
   expect(lastReports(running.database).get(node)).toMatchObject({ home, platform });
 });
 

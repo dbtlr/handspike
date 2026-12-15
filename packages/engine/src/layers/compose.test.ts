@@ -656,3 +656,11 @@ test('a fleet script cannot replace a package setup step by reusing its identity
   });
   await expect(compose(dir, { ...host, os: 'darwin' })).rejects.toThrow('packages.homebrew');
 });
+
+test('a fleet script cannot take the mise setup step’s identity', async () => {
+  const dir = repo({
+    'layers/base/packages.yaml': 'items: [{manager: mise, name: node}]',
+    'layers/base/scripts.yaml': 'packages.mise: {check: "true", apply: "true"}',
+  });
+  await expect(compose(dir, host)).rejects.toThrow('packages.mise');
+});

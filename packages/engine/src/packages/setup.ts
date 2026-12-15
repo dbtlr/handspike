@@ -186,7 +186,7 @@ export function setupSteps(
   facts: Inventory['facts'],
   monitored: ReadonlySet<string> = new Set(),
 ): Script[] {
-  if (!config.items.some((item) => item.state === 'present')) {
+  if (!config.items.some((item) => item.manager === 'brew' && item.state === 'present')) {
     return [];
   }
   const working = (name: string) => facts[name]?.status === 'yes';

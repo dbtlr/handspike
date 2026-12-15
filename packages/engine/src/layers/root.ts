@@ -10,7 +10,8 @@ export const captureScope = (composed: Composed): CaptureScope => {
   return {
     ...(checks.size ? { needsFacts: [...checks].toSorted() } : {}),
     files: ownedFilePaths(composed),
-    ...(composed.host.os === 'darwin' ? { packages: packageSelection(composed.packages) } : {}),
+    // Every Node reports its package managers: Homebrew on macOS, and mise wherever it is.
+    packages: packageSelection(composed.packages),
     ...(composed.keys?.size
       ? {
           keys: [...composed.keys.values()]

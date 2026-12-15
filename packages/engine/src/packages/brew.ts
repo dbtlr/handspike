@@ -3,12 +3,12 @@ import { z } from 'zod';
 import type { Executor, RunOptions } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import { packageKey } from './schema.js';
-import type { PackageItem } from './schema.js';
+import type { BrewItem } from './schema.js';
 
 /** One installed Homebrew formula, cask, or tap, under the full name brew gives it. */
 export type BrewRow = {
   manager: 'brew';
-  kind: PackageItem['kind'];
+  kind: BrewItem['kind'];
   name: string;
   /** Every installed version brew lists, newest first as brew prints them; none for a tap. */
   versions: string[];
@@ -43,9 +43,9 @@ export type Changed = { ok: boolean; detail: string };
  * reject, naming the manager and never its output, when the manager cannot answer.
  */
 export type PackageAdapter = {
-  manager: PackageItem['manager'];
+  manager: BrewItem['manager'];
   /** Null when the manager is not installed in a known place. */
-  locate(executor: Executor, items?: readonly PackageItem[]): Promise<BrewInstall | null>;
+  locate(executor: Executor, items?: readonly BrewItem[]): Promise<BrewInstall | null>;
   /** Every installed item, read locally and offline, with `outdated` false. */
   installed(executor: Executor, install: BrewInstall): Promise<BrewRow[]>;
   /**
@@ -53,20 +53,15 @@ export type PackageAdapter = {
    * it, only those installed casks, checked greedily.
    */
   outdated(executor: Executor, install: BrewInstall, greedy?: readonly string[]): Promise<Outdated>;
-  install(executor: Executor, install: BrewInstall, item: PackageItem): Promise<Changed>;
+  install(executor: Executor, install: BrewInstall, item: BrewItem): Promise<Changed>;
   /** Upgrades the installed item by its installed name, greedily only for a greedy cask. */
   upgrade(
     executor: Executor,
     install: BrewInstall,
-    item: PackageItem,
+    item: BrewItem,
     row?: BrewRow,
   ): Promise<Changed>;
-  remove(
-    executor: Executor,
-    install: BrewInstall,
-    item: PackageItem,
-    row?: BrewRow,
-  ): Promise<Changed>;
+  remove(executor: Executor, install: BrewInstall, item: BrewItem, row?: BrewRow): Promise<Changed>;
 };
 
 export type Outdated = { formula: string[]; cask: string[] };
@@ -391,7 +386,7 @@ export function isOutdated(row: BrewRow, outdated: Outdated): boolean {
  */
 export async function readBrew(
   executor: Executor,
-  items: readonly PackageItem[],
+  items: readonly BrewItem[],
 ): Promise<BrewReading> {
   const install = await brewAdapter.locate(executor, items);
   if (install === null) {
@@ -444,7 +439,7 @@ export async function readBrew(
  * any letter case, with an official tap spelled out or not. Another tap's item of the same short
  * name, an alias, and an old name never match.
  */
-export function matchesPackage(row: BrewRow, item: PackageItem): boolean {
+export function matchesPackage(row: BrewRow, item: BrewItem): boolean {
   return packageKey(row) === packageKey(item);
 }
 
@@ -452,7 +447,7 @@ export function matchesPackage(row: BrewRow, item: PackageItem): boolean {
  * An installed row of the item's kind that brew keys under the same short name as the item, but
  * that is another item: installing or removing the declared one would act on it or collide.
  */
-export function namesake(rows: readonly BrewRow[], item: PackageItem): BrewRow | undefined {
+export function namesake(rows: readonly BrewRow[], item: BrewItem): BrewRow | undefined {
   if (item.kind === 'tap') {
     return undefined;
   }

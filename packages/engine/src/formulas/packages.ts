@@ -4,23 +4,41 @@ import type { KeptThing } from '../formula/drift.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { brewAdapter, isOutdated, matchesPackage, namesake } from '../packages/brew.js';
 import type { BrewInstall, BrewRow } from '../packages/brew.js';
+import { handspikeMiseFile, miseAdapter, miseOverride } from '../packages/mise.js';
+import type { MiseConfigured, MiseInstall } from '../packages/mise.js';
 import { packageItem, packageKey } from '../packages/schema.js';
-import type { PackageItem } from '../packages/schema.js';
+import type { BrewItem, MiseItem, PackageItem } from '../packages/schema.js';
 
 /** A withdrawn declaration: its check retires and the item stays as it is. */
 const retireInputs = z.strictObject({ retire: z.literal(true), item: packageItem });
 const packageInputs = z.union([packageItem, retireInputs]);
 export type PackageInputs = z.infer<typeof packageInputs>;
 
-export type PackageFound =
-  | { retire: true }
-  | {
-      /** Null when Homebrew is not installed in a known tree. */
-      install: BrewInstall | null;
-      /** The installed row that is exactly the declared item, or null. */
-      row: BrewRow | null;
-      installedByHandspike: boolean;
-    };
+type BrewFound = {
+  /** Null when Homebrew is not installed in a known tree. */
+  install: BrewInstall | null;
+  /** The installed row that is exactly the declared item, or null. */
+  row: BrewRow | null;
+  installedByHandspike: boolean;
+};
+
+/** What mise says about one tool: its installed versions, its configuration, and its updates. */
+export type MiseToolState = MiseConfigured & {
+  versions: string[];
+  /** Installed versions `mise prune` would remove; read only for an absence. */
+  prunable: string[];
+  /** mise reports an update; asked only for a settled `latest`. */
+  outdated: boolean;
+};
+
+type MiseFound = {
+  /** Null when no mise is in a known folder. */
+  install: MiseInstall | null;
+  mise: MiseToolState;
+  installedByHandspike: boolean;
+};
+
+export type PackageFound = { retire: true } | BrewFound | MiseFound;
 
 /** The recorded form: the declaration, the versions it reached, and whether handspike installed it. */
 const packageRecorded = z.strictObject({
@@ -36,22 +54,27 @@ const installWritten = z.object({ installed: z.literal(true) });
 const name = 'packages.item';
 const version = 1;
 
-const label = (item: PackageItem) => `${item.manager} ${item.kind} ${item.name}`;
+const label = (item: PackageItem) =>
+  item.manager === 'mise' ? `mise ${item.name}` : `${item.manager} ${item.kind} ${item.name}`;
 
 const unknown = (item: PackageItem, reason: string): Probed<never> => ({
   known: false,
   reason,
-  findings: { manager: item.manager, kind: item.kind, name: item.name },
+  findings: {
+    manager: item.manager,
+    ...(item.manager === 'brew' ? { kind: item.kind } : {}),
+    name: item.name,
+  },
 });
 
-const messageOf = (error: unknown) =>
-  error instanceof Error ? error.message : 'Homebrew could not be read';
+const messageOf = (error: unknown, manager = 'Homebrew') =>
+  error instanceof Error ? error.message : `${manager} could not be read`;
 
 /**
  * Where Homebrew is and what it has installed, read locally and offline, shared by every probe of
  * a run or drift pass. A failure rejects; it never reads as nothing installed.
  */
-async function observe(ctx: FormulaContext, item?: PackageItem) {
+async function observe(ctx: FormulaContext, item?: BrewItem) {
   const install =
     item === undefined
       ? await ctx.memo('packages:brew:locate', () => brewAdapter.locate(ctx.executor))
@@ -69,7 +92,7 @@ async function observe(ctx: FormulaContext, item?: PackageItem) {
  * Whether brew reports an update for the installed row. A greedy cask is asked about alone and
  * greedily; everything else shares brew's default check.
  */
-function outdated(ctx: FormulaContext, install: BrewInstall, item: PackageItem, row: BrewRow) {
+function outdated(ctx: FormulaContext, install: BrewInstall, item: BrewItem, row: BrewRow) {
   const greedy = item.kind === 'cask' && item.greedy;
   return greedy
     ? ctx.memo(`packages:brew:outdated:greedy:${row.name}`, () =>
@@ -79,7 +102,7 @@ function outdated(ctx: FormulaContext, install: BrewInstall, item: PackageItem, 
 }
 
 /** True when the item's declaration asks for a change to what was found. */
-function needsChange(item: PackageItem, row: BrewRow | null) {
+function needsChange(item: BrewItem, row: BrewRow | null) {
   if (item.state === 'absent') {
     return row !== null;
   }
@@ -91,8 +114,8 @@ function needsChange(item: PackageItem, row: BrewRow | null) {
  * earlier one while the item is still installed. Taking an existing installation under
  * management, and upgrading it, are not installs.
  */
-function installedByHandspike(ctx: FormulaContext, item: PackageItem, row: BrewRow | null) {
-  if (row === null) {
+function installedByHandspike(ctx: FormulaContext, item: PackageItem, installed: boolean) {
+  if (!installed) {
     return false;
   }
   if (installWritten.safeParse(ctx.written).success) {
@@ -102,7 +125,7 @@ function installedByHandspike(ctx: FormulaContext, item: PackageItem, row: BrewR
   return prior !== undefined && keptPackage(prior)?.installedByHandspike === true;
 }
 
-async function probeItem(ctx: FormulaContext, item: PackageItem): Promise<Probed<PackageFound>> {
+async function probeBrew(ctx: FormulaContext, item: BrewItem): Promise<Probed<PackageFound>> {
   let seen;
   try {
     seen = await observe(ctx, item);
@@ -141,16 +164,172 @@ async function probeItem(ctx: FormulaContext, item: PackageItem): Promise<Probed
   }
   return {
     known: true,
-    found: { install, row, installedByHandspike: installedByHandspike(ctx, item, row) },
+    found: {
+      install,
+      row,
+      installedByHandspike: installedByHandspike(ctx, item, row !== null),
+    },
   };
 }
 
+/** What `handspike.toml` asks for a tool: an omitted version and `latest` both write `latest`. */
+export const miseRequest = (item: MiseItem) => item.version ?? 'latest';
+
+/** The tool's entry in `handspike.toml` is the one mise resolves, as declared, and it is met. */
+export const miseEntryHolds = (item: MiseItem, tool: MiseConfigured) =>
+  tool.source === handspikeMiseFile && tool.requested === miseRequest(item) && tool.met;
+
+/** True when the declaration asks for a change to what mise reports. */
+function miseNeedsChange(item: MiseItem, tool: MiseToolState) {
+  if (item.state === 'absent') {
+    return tool.files.includes(handspikeMiseFile) || tool.prunable.length > 0;
+  }
+  return !miseEntryHolds(item, tool) || (item.version === 'latest' && tool.outdated);
+}
+
+const noTool: MiseConfigured = { files: [], source: null, requested: null, met: false };
+
 /**
- * One declared package (docs/packages.md). Without a version, a missing item is installed and an
- * installed one is left at its version. `latest` also upgrades an item brew reports outdated,
- * greedily only for a cask that opts in. `absent` removes the item only when it is installed.
- * A retired declaration completes without reading or changing anything. Every change acts on the
- * one named item, and is held when the managed account cannot write to Homebrew.
+ * Where mise is, its installed versions, and its global configuration, read offline from the
+ * root folder and shared by every probe of a run or drift pass.
+ */
+async function observeMise(ctx: FormulaContext, item: MiseItem, absent: boolean) {
+  const install = await ctx.memo('packages:mise:locate', () => miseAdapter.locate(ctx.executor));
+  if (install === null) {
+    return { install, mise: { ...noTool, versions: [], prunable: [], outdated: false } };
+  }
+  const installed = await ctx.memo('packages:mise:installed', () =>
+    miseAdapter.installed(ctx.executor, install),
+  );
+  const configured = await ctx.memo('packages:mise:configured', () =>
+    miseAdapter.configured(ctx.executor, install),
+  );
+  const prunable = absent
+    ? await ctx.memo('packages:mise:prunable', () => miseAdapter.prunable(ctx.executor, install))
+    : new Map<string, string[]>();
+  return {
+    install,
+    mise: {
+      ...(configured.get(item.name) ?? noTool),
+      versions: installed.get(item.name) ?? [],
+      prunable: prunable.get(item.name) ?? [],
+      outdated: false,
+    },
+  };
+}
+
+async function probeMise(ctx: FormulaContext, item: MiseItem): Promise<Probed<PackageFound>> {
+  const absent = item.state === 'absent';
+  let seen;
+  try {
+    seen = await observeMise(ctx, item, absent);
+  } catch (error) {
+    return unknown(item, messageOf(error, 'mise'));
+  }
+  const { install, mise } = seen;
+  if (install === null) {
+    return absent
+      ? { known: true, found: { install, mise, installedByHandspike: false } }
+      : unknown(
+          item,
+          'mise is not installed in a known folder; prepare it with the setup recipe, then plan again',
+        );
+  }
+  const other = absent
+    ? mise.files.find((file) => file !== handspikeMiseFile)
+    : (miseOverride(mise) ?? undefined);
+  if (other !== undefined) {
+    return unknown(
+      item,
+      `${other} asks for ${item.name} and Handspike leaves it alone; change that file, then plan again`,
+    );
+  }
+  if (!absent && item.version === 'latest' && miseEntryHolds(item, mise)) {
+    try {
+      const updates = await ctx.memo('packages:mise:outdated', () =>
+        miseAdapter.outdated(ctx.executor, install),
+      );
+      mise.outdated = updates.has(item.name);
+    } catch (error) {
+      return unknown(item, messageOf(error, 'mise'));
+    }
+  }
+  if (miseNeedsChange(item, mise) && !install.writable) {
+    return unknown(
+      item,
+      "the managed account cannot write mise's folders; grant it write access, then plan again",
+    );
+  }
+  return {
+    known: true,
+    found: {
+      install,
+      mise,
+      installedByHandspike: installedByHandspike(ctx, item, mise.versions.length > 0),
+    },
+  };
+}
+
+async function applyMise(ctx: FormulaContext, item: MiseItem, found: MiseFound) {
+  const { install, mise } = found;
+  if (install === null) {
+    return { ok: false, detail: 'nothing to change' };
+  }
+  if (item.state === 'absent') {
+    const steps = [];
+    if (mise.files.includes(handspikeMiseFile)) {
+      const unused = await miseAdapter.unuse(ctx.executor, install, item);
+      if (!unused.ok) {
+        return unused;
+      }
+      steps.push(unused.detail);
+    }
+    const pruned = await miseAdapter.prune(ctx.executor, install, item);
+    return { ok: pruned.ok, detail: [...steps, pruned.detail].join('; ') };
+  }
+  if (miseEntryHolds(item, mise)) {
+    return miseAdapter.upgrade(ctx.executor, install, item);
+  }
+  // Offline, an omitted version writes `latest` and keeps the installed version.
+  const fresh = mise.versions.length === 0;
+  const used = await miseAdapter.use(
+    ctx.executor,
+    install,
+    item,
+    item.version === undefined && !fresh,
+  );
+  return used.ok && fresh ? { ...used, written: new Map([[0, { installed: true }]]) } : used;
+}
+
+async function applyBrew(ctx: FormulaContext, item: BrewItem, found: BrewFound) {
+  const { install, row } = found;
+  if (install === null) {
+    return { ok: false, detail: 'nothing to change' };
+  }
+  if (item.state === 'absent') {
+    return brewAdapter.remove(ctx.executor, install, item, row ?? undefined);
+  }
+  if (row !== null) {
+    return brewAdapter.upgrade(ctx.executor, install, item, row);
+  }
+  const installed = await brewAdapter.install(ctx.executor, install, item);
+  return installed.ok ? { ...installed, written: new Map([[0, { installed: true }]]) } : installed;
+}
+
+const isMise = (found: PackageFound): found is MiseFound => 'mise' in found;
+const isBrew = (found: PackageFound): found is BrewFound => 'row' in found;
+
+/**
+ * One declared package (docs/packages.md), of either manager. Without a version, a missing item is
+ * installed and an installed one is left at its version. `latest` also upgrades an item the
+ * manager reports outdated. `absent` removes the item. A retired declaration completes without
+ * reading or changing anything. Every change acts on the one named item, and is held when the
+ * managed account cannot write to the manager.
+ *
+ * For Homebrew, `latest` upgrades greedily only for a cask that opts in. For mise, the item is
+ * met when its entry in `handspike.toml` is the one mise resolves, as declared, and resolves to
+ * an installed version; a pin never upgrades. An absence removes the entry and prunes what no
+ * configuration mise tracks still needs. A tool another global mise file asks for is held.
  */
 export const packageFormula: Formula<PackageInputs, PackageFound> = {
   name,
@@ -165,36 +344,55 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
     if (inputs.state === 'absent') {
       return `remove ${label(inputs)}`;
     }
+    if (inputs.manager === 'mise' && inputs.version !== undefined && inputs.version !== 'latest') {
+      return `install ${label(inputs)} at ${inputs.version}`;
+    }
     return `${inputs.version === 'latest' ? 'install or upgrade' : 'install'} ${label(inputs)}`;
   },
-  probe: (ctx, inputs) =>
-    'retire' in inputs
-      ? Promise.resolve({ known: true, found: { retire: true } })
-      : probeItem(ctx, inputs),
-  check: (inputs, found) =>
-    'retire' in inputs || 'retire' in found || !needsChange(inputs, found.row),
-  async apply(ctx, inputs, found) {
-    if ('retire' in inputs || 'retire' in found || found.install === null) {
-      return { ok: false, detail: 'nothing to change' };
+  probe(ctx, inputs) {
+    if ('retire' in inputs) {
+      return Promise.resolve({ known: true, found: { retire: true } });
     }
-    const { install, row } = found;
-    if (inputs.state === 'absent') {
-      return brewAdapter.remove(ctx.executor, install, inputs, row ?? undefined);
+    return inputs.manager === 'mise' ? probeMise(ctx, inputs) : probeBrew(ctx, inputs);
+  },
+  check(inputs, found) {
+    if ('retire' in inputs || 'retire' in found) {
+      return true;
     }
-    if (row !== null) {
-      return brewAdapter.upgrade(ctx.executor, install, inputs, row);
+    if (inputs.manager === 'mise') {
+      return isMise(found) && !miseNeedsChange(inputs, found.mise);
     }
-    const installed = await brewAdapter.install(ctx.executor, install, inputs);
-    return installed.ok
-      ? { ...installed, written: new Map([[0, { installed: true }]]) }
-      : installed;
+    return isBrew(found) && !needsChange(inputs, found.row);
+  },
+  apply(ctx, inputs, found) {
+    if ('retire' in inputs || 'retire' in found) {
+      return Promise.resolve({ ok: false, detail: 'nothing to change' });
+    }
+    if (inputs.manager === 'mise') {
+      return isMise(found)
+        ? applyMise(ctx, inputs, found)
+        : Promise.resolve({ ok: false, detail: 'nothing to change' });
+    }
+    return isBrew(found)
+      ? applyBrew(ctx, inputs, found)
+      : Promise.resolve({ ok: false, detail: 'nothing to change' });
   },
   // What was reached is the installed versions, read again locally: a newer release is not drift,
   // and a recheck never asks for one. A removal or a withdrawal retires the record.
   drift: {
     recorded: packageRecorded,
     record(inputs, found) {
-      if ('retire' in inputs || 'retire' in found || inputs.state === 'absent' || !found.row) {
+      if ('retire' in inputs || 'retire' in found || inputs.state === 'absent') {
+        return null;
+      }
+      if (isMise(found)) {
+        return {
+          item: inputs,
+          versions: found.mise.versions,
+          installedByHandspike: found.installedByHandspike,
+        };
+      }
+      if (!isBrew(found) || !found.row) {
         return null;
       }
       return {
@@ -204,17 +402,34 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
       };
     },
     async probe(ctx, recorded) {
+      const { item } = recorded;
+      if (item.manager === 'mise') {
+        const { install, mise } = await observeMise(ctx, item, false);
+        return {
+          known: true,
+          found: { install, mise, installedByHandspike: recorded.installedByHandspike },
+        };
+      }
       const { install, rows } = await observe(ctx);
-      const row = rows.find((r) => matchesPackage(r, recorded.item)) ?? null;
+      const row = rows.find((r) => matchesPackage(r, item)) ?? null;
       return {
         known: true,
         found: { install, row, installedByHandspike: recorded.installedByHandspike },
       };
     },
-    holds: (recorded, found) =>
-      !('retire' in found) &&
-      found.row !== null &&
-      recorded.versions.every((v) => found.row!.versions.includes(v)),
+    // A mise item drifts when its entry leaves handspike.toml, another file overrides it, or no
+    // installed version meets its pin; another installed version that meets it is not drift.
+    holds(recorded, found) {
+      const { item } = recorded;
+      if (item.manager === 'mise') {
+        return isMise(found) && found.install !== null && miseEntryHolds(item, found.mise);
+      }
+      return (
+        isBrew(found) &&
+        found.row !== null &&
+        recorded.versions.every((v) => found.row!.versions.includes(v))
+      );
+    },
   } satisfies Drift<PackageInputs, PackageFound, PackageRecorded>,
 };
 
