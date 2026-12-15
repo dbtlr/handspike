@@ -61,6 +61,14 @@ report the difference as **drift**. The next person or assistant can check
 `handspike state` and the run record to see that the write succeeded and
 the file changed afterward.
 
+## Connect or recover a Node
+
+Follow the [operator skill](.agents/skills/handspike-operator/SKILL.md)
+to install and pair an Agent, check its first report, apply a recipe and
+restore a lost connection. To use it in a harness outside this checkout,
+copy the `handspike-operator` folder into the harness’s skills directory.
+The [pairing guide](docs/pairing.md) explains each refusal.
+
 ## Try it on a disposable Mac
 
 Follow the [Mac walkthrough](docs/mac-pilot.md) to install Homebrew packages

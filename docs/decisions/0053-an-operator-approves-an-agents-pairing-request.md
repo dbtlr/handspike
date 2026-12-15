@@ -4,7 +4,7 @@ title: "ADR-0053 - An operator pairs an Agent by approving its pairing request, 
 description: "An Agent that is given the Hub's address sends a pairing request that holds only the hashes of credentials it made. The pairing request grants nothing. The Agent shows a one-time pairing code, and an operator gives it to the Hub's approve command, which pairs only the pairing request that code made. The code also proves the approval to the Agent. The Hub serves only TLS under its trust anchor, which the Agent takes at pairing. The bearer credentials, their checks, revocation and the status call stay as ADR-0042 set them."
 status: accepted
 created: 2026-12-14
-modified: 2026-12-14
+modified: 2026-12-15
 ---
 
 # ADR-0053 - An operator pairs an Agent by approving its pairing request, and each program presents a bearer credential
@@ -209,3 +209,4 @@ Who makes each credential is new. Under ADR-0042 the Hub made all three.
 
 - 2026-12-14: The exchange landed with this record: the pairing code, the signature and the proof in `packages/api/src/pairing.ts`, the Hub's pairing requests and approval in `apps/hub/src/database/pairing-requests.ts`, and the Agent's `pair` in `apps/agent/src/actions/pair.ts`. The record is accepted.
 - 2026-12-14: [ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md) moves the Hub's calls onto the Agent connection. `node approve` takes no `--agent-url`, the Agent serves no status call at `GET /api/v1/status`, the Hub presents its credential in the connection's `hello`, and a Node to pair again is left out of the Hub's work as a revoked Node is. The exchange, the credentials, the states and revocation stand.
+- 2026-12-15: The transcript example in Consequences assumes that the Orchestrator reads the pairing code. The operator chooses who approves and how to convey the code privately. The [operator skill](../../.agents/skills/handspike-operator/SKILL.md#optional-private-handoff) shows how a runner can return just the outcome and Node name. Handspike cannot control what the operator's tools record. The pairing exchange is unchanged.

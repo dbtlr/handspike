@@ -1,0 +1,172 @@
+---
+name: handspike-operator
+description: Bring a machine under Handspike management, approve or replace a pairing, apply an existing recipe, or recover a Node that stopped reporting.
+---
+
+# Operate a Handspike Node
+
+Use disposable VMs only while Handspike is in early development. For a Node
+that worked before, start at [Recover access](#recover-access). A dropped
+connection is no reason to replace a pairing.
+
+## Prepare the two ends
+
+- **On the Hub**, identify the serving account, database, HTTPS origin and
+  Fleet checkout. Run Hub commands there as that account. If the service
+  uses a custom database, pass the same `--database` path to every Hub
+  command. Set `checkout` to the folder containing `fleet/hosts` that
+  `handspike-hub serve --fleet` uses. Pairing needs no recipe. Even
+  without a declaration, `node list` needs a checkout.
+- **On the machine**, use the operator's provisioning and access tools.
+  Choose the account that will own the files and run the Agent. It needs
+  persistent private storage and an outbound route to the Hub. The Agent
+  opens the connection. No inbound Agent port, SSH login from the Hub or
+  particular VPN is required. Use HTTPS even on a private network. The
+  Hub's serving certificate must name the host in the origin.
+- Obtain trusted builds for the machine's OS and architecture at the Hub's
+  version. As the managed account, place the Agent and CLI side by side.
+  For example, in a directory holding the two new builds on a fresh machine:
+
+  ```sh
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 handspike-agent handspike "$HOME/.local/bin/"
+  export PATH="$HOME/.local/bin:$PATH"
+  handspike-agent --version
+  handspike --version
+  ```
+
+Confirm the intended Node name and the operator's authority to pair it.
+Use the same managed account, home and Agent state folder throughout.
+On later logins, ensure `$HOME/.local/bin` is on `PATH`.
+Stop an existing service with `handspike-agent service stop` before pairing.
+Never run `pair` as root.
+
+## Pair once
+
+The operator decides who approves and how to carry the code. **The pairing
+code is secret while pending**, for up to 15 minutes. Use a trusted private
+path from the intended machine to the intended Hub. Keep the code out of
+instructions, chat, logs and transcripts. Arrange that path before running
+either form of `pair`. See [an optional private handoff](#optional-private-handoff).
+
+1. On the machine, substitute the actual origin and Node name. Leave this
+   command waiting in a private terminal.
+
+   ```sh
+   handspike-agent pair --hub https://hub.example.com:7420 --node node-a
+   ```
+
+2. On the Hub, run `handspike-hub node requests`. Check the name, time,
+   expiry and existing pairing. The list has no codes. The code from the
+   installed Agent selects the exact request, even among several for one
+   name. Stop on a mismatch. Refuse a known unwanted request with
+   `handspike-hub node refuse NUMBER` after checking its number.
+
+3. On the Hub, run `handspike-hub node approve node-a --code "$code"`
+   with the privately supplied value. Keep shell tracing off. The code
+   is a process argument, so use a context where arguments are private.
+   A refusal can leave it live. If the Hub says the Node is paired, stop
+   and check [replacement](#replace-a-pairing).
+
+4. Wait for the Agent's `pair` to finish. If interrupted, repeat the same
+   command to resume. It can finish an approval already given. If the
+   request expired or was refused, verify the reason before starting a
+   fresh request. If proof verification fails, stop and verify both ends
+   and the route.
+
+### Optional private handoff
+
+For example, an authorized runner with trusted sessions to both ends can
+run the same `pair` command with `--no-wait` and capture stdout in memory.
+Stop on failure or an unexpected JSON `node`, `hub_origin` or `state`.
+For `pending`, check the request on the Hub as above. Pass the JSON `code`
+directly to the approval process as the value of `--code`. After approval,
+repeat the same `pair --no-wait` command on the machine. If the first call
+returned `paired`, skip approval.
+
+Require `paired` before starting the Agent. Return only the outcome and
+Node name to the Orchestrator. Suppress raw output and argument logging
+on failure too. This example needs no shared file.
+
+## Verify readiness
+
+Start the Agent once. Choose the path that fits the machine.
+
+- For a supervised test, run `handspike-agent serve` in a separate terminal
+  and keep it running.
+- For a new user service, run `handspike-agent service install` as the
+  managed account. For an existing stopped service, run
+  `handspike-agent service start`. Check `handspike-agent service status`.
+  On Linux, heed any warning about lingering after logout. On macOS a
+  login agent needs a desktop session. An SSH login alone does not start it.
+
+On the Hub, run `handspike-hub node list --fleet "$checkout"`. Check this
+Node’s row. Read `pendingRequest` separately from `state`. An existing
+pairing can still work while another request is pending.
+
+| State | Next check |
+| --- | --- |
+| `unpaired` or `pending` | Verify the intended Hub and request. Neither state grants access. |
+| `paired` | Approval succeeded. Check that pairing finished and the Agent started. Wait for its first report. |
+| `reported` | The Hub received a report. Check the Agent connection before sending work. |
+| `ready` | The Agent reported under this pairing and answered the connection probe. Check the report time and whether the Node is behind. |
+| `revoked` or `pair-again` | Establish why trust ended before pairing again. |
+
+Confirm a live round trip with `handspike-hub node inventory node-a --refresh`
+on the Hub. On the machine, run `handspike state` to confirm the CLI reaches
+the intended Hub and the report covers this Node. Inventory and recipe
+captures are separate. Resolve failed captures before relying on them.
+
+## Apply an existing recipe
+
+Check that the serving Hub has the intended Fleet revision and the machine
+meets the recipe's prerequisites. For example, a standard Mac account needs
+working, writable Homebrew before routine package changes.
+
+On the Node, run `handspike plan`. Review the operations, held work and
+changes the Hub cannot apply. A changed package selection can need another
+report. Wait for a current capture and plan again. With the Node's `apply`
+grant and approval for this plan, run `handspike apply` interactively or
+`handspike apply --yes --digest "$digest"` with the reviewed digest. If the
+plan changes, review it again.
+
+From the Hub, use `handspike-hub node plan node-a --fleet "$checkout"`
+and `handspike-hub node apply node-a`. The serving Hub plans the apply from
+its own checkout and must be running. A push to an absent Node can mark it
+behind for later work.
+
+Check the run ID with `handspike state --run "$run"` on the Node. Verify
+the expected operations completed and inspect the actual result. Check
+`handspike state` and plan again after the report. A clean result has no
+outstanding changes, held work or failed operations and the Node is current.
+
+## Recover access
+
+1. Record the last report time, state, behind flag and relevant run ID.
+   Check the Hub service, the route from the machine, the origin and
+   certificate name, and the Agent service and login session. Repair
+   access with the operator's tools. Keep the existing state and pairing.
+2. After a route loss or restart, let the Agent reconnect. Repeat the
+   readiness checks. An apply that could not reach the Node can return
+   `not-pushed`. When the Node reports, the serving Hub plans what is still
+   owed from current state. Allow for another check-in and fresh captures.
+3. If a reply was lost, look up the original run and inspect its effects.
+   Stopping the CLI stops following the run. The work can continue.
+   Report an unknown outcome as unknown. Never repeat an action just
+   because its acknowledgment was lost. Review remaining work separately.
+4. If still stuck, report the failing stage, last confirmed result and
+   next check. If verification fails, check the Hub's certificate and
+   trust anchor. Never disable TLS or reset the store to fix connectivity.
+
+### Replace a pairing
+
+For a verified rebuild using the same Node name, start a fresh request on
+the rebuilt machine. The old pairing keeps working. Only when authorized to
+end that pairing, approve the verified request on the Hub with
+`handspike-hub node approve node-a --code "$code" --replace`. This ends the
+old credentials. Finish pairing and verify readiness again.
+
+To withdraw trust, an authorized operator can run
+`handspike-hub node revoke node-a`. For a revoked Node or a confirmed Hub
+store reset (`pair-again`), verify the intended peers and obtain approval
+to pair again. Neither case needs `--replace`.

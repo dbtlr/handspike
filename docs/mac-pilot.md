@@ -154,3 +154,61 @@ On macOS 15.7.7 the first apply wrote both files and installed `hello`
 `.vimrc` and installed `tree` 2.3.2. Both comparisons passed after each
 apply. Both plans after apply were empty. The recipe needed no custom
 script or scheduled job. The example leaves versions unpinned.
+
+## Repeat the pilot with a separate Hub
+
+To try the [operator skill](../.agents/skills/handspike-operator/SKILL.md)
+across a network, keep the Fleet checkout and Hub on the development Mac.
+Use a scratch database. Give each guest its own exercise with a fresh Hub.
+Use the rig's [delivery test](../packages/test-rig/README.md#prove-delivery-over-the-agent-connection)
+as a reference for the relay. It forwards encrypted traffic to the Hub
+and lets the operator interrupt the route without stopping either program.
+
+1. Serve the checkout with `--fleet`. Give `serve --name` the host in the
+   HTTPS origin the guest uses. Put the Agent and CLI on the guest.
+   Use the skill's private handoff example, then run the Agent with
+   `serve --check-in-interval 10`. Set `checkInInterval: 10` in the Node
+   declaration for this exercise.
+2. Check for `pending`, then `paired` after approval, then `ready` with a
+   first report. Refresh inventory from the Hub. On the Mac guest, apply
+   the two revisions above using the reviewed plan digests. Compare the
+   guest files with the expected contents, owners and modes on each pass.
+   The checkout stays on the Hub, so the local `cmp` paths above do not
+   apply. For Debian, declare a user Node with `os: debian`, the apply
+   grant and one home file instead of the Mac recipe.
+3. Hold the relay closed until the Hub shows `reported`. Edit one declared
+   file on the Hub. Review `handspike-hub node plan node-a --fleet "$checkout"`.
+   Apply that digest with `handspike-hub node apply node-a --yes --digest "$digest"`.
+   Expect `not-pushed` and a behind Node. Check that the guest file has
+   not changed.
+4. Restore only the route. Run `handspike-hub node list --fleet "$checkout"`
+   until the Node shows `ready`, a new `lastReportAt` and `behind: false`.
+   The Agent can reconnect while the write is still pending. Once the
+   Node catches up, verify the edit, an empty plan and one completed write
+   across the runs for this change. Check again after another report.
+
+### Results on disposable guests
+
+On 2026-12-15, Debian 13.7 and macOS 15.7.7 both passed those checks.
+The rig used test builds and a separate scratch Hub for each guest.
+The operator used the rig's SSH access for setup and commands. The Hub
+held no SSH route. The Agents ran in the foreground. This exercise did
+not test desktop login, service persistence or cloud provisioning.
+
+The operator prepared the Mac account and writable Homebrew before
+pairing. The account had no admin membership. Both applies ran without
+sudo. The first completed three operations and the second completed two,
+with the same formula versions and file modes as above. The second plan
+held both formulas until the new selection had a current capture.
+
+During the outage, both Hub applies exited 75. The Mac added `set ruler`
+to `.vimrc` after reconnecting. Debian updated its single file. Each Node
+completed one more write without another approval or apply. After another
+check-in, the run records showed six completed operations in total on
+macOS and two on Debian. Neither Node was behind.
+
+The [pairing test](../packages/test-rig/README.md#prove-pairing-on-the-guests)
+exercised replacement separately on both guests. An Agent with a fresh
+state folder and new credentials needed explicit approval to replace the
+pairing under the same Node name. Restoring connectivity to the same Hub
+origin preserved the original pairing during the outage test.

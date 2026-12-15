@@ -221,17 +221,44 @@ for (const kind of ['linux', 'macos'] as const) {
       await expect.poll(latestReportAt, { timeout: 30_000 }).toBeGreaterThan(agentStoppedAt);
       expect(await pendingRequests()).toEqual([]);
 
+      // A rebuilt machine has fresh Agent and CLI state but asks for the same Node name.
+      // Ordinary approval must leave the original pairing usable.
+      const rebuilt: Side = { name: 'rebuilt', node: sideA.node };
+      const replacementCode = await pendingCode(rebuilt);
+      const ordinary = await approve(rebuilt.node, replacementCode);
+      expect(ordinary.code).toBe(65);
+      expect(ordinary.stderr).toContain('--replace');
+      expect(await listed()).toMatchObject({ pendingRequest: true, state: 'ready' });
+      expect((await guest.run(`${sideEnv(sideA)} ./handspike state`)).code).toBe(0);
+
+      const replacement = await approve(rebuilt.node, replacementCode, ['--replace']);
+      expect(replacement.code).toBe(0);
+      expect(await listed()).toMatchObject({ pendingRequest: false, state: 'paired' });
+      const previous = await guest.run(`${sideEnv(sideA)} ./handspike state`);
+      expect(previous.code).toBe(77);
+      expect(previous.stderr).toContain("does not accept this Node's CLI credential");
+      await expect
+        .poll(() => connections().at(-1)?.closed, { interval: 200, timeout: nextCheckMs })
+        .toBe(1);
+      expect(await agentA.stop()).toBe(143);
+      const paired = await guest.run(pairArgs(rebuilt, ' --no-wait'));
+      expect(paired.code).toBe(0);
+      expect((JSON.parse(paired.stdout) as { state: string }).state).toBe('paired');
+      const replacementAgent = startAgent(rebuilt);
+      await untilListed('ready');
+      expect((await guest.run(`${sideEnv(rebuilt)} ./handspike state`)).code).toBe(0);
+
       // Revocation refuses the Node's credentials at once, and closes its connection by the next
       // check. An expired pairing request is left to the in-process round trip, which can move the
       // Hub's clock (apps/agent/src/actions/pair-round-trip.test.ts).
       expect((await hubCommand(['node', 'revoke', 'node-a'])).code).toBe(0);
       expect(await listed()).toMatchObject({ state: 'revoked' });
-      const revokedState = await guest.run(`${sideEnv(sideA)} ./handspike state`);
+      const revokedState = await guest.run(`${sideEnv(rebuilt)} ./handspike state`);
       expect(revokedState.code).not.toBe(0);
       await expect
         .poll(() => connections().at(-1)?.closed, { interval: 200, timeout: nextCheckMs })
         .toBe(1);
-      expect(await agentA.stop()).toBe(143);
+      expect(await replacementAgent.stop()).toBe(143);
     },
     20 * minute,
   );

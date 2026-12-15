@@ -8,10 +8,10 @@ Pairing makes a machine's Agent and CLI known to the Hub, and the Hub known to t
 
 - A running Hub that the machine reaches over HTTPS, at a name or address its certificate carries. `handspike-hub serve` issues its certificate for each `--name` it is given. Without `--name`, the certificate names the listen host, unless that is a wildcard address.
 - The Agent installed on the machine, inside the Hub's version window, and stopped.
-- A shell on the Hub's machine, as the Hub's account.
+- Access to the Hub commands as the serving account. If the Hub uses a custom database, give each command the same `--database` path. For `node list`, set `checkout` to the Fleet checkout, the folder containing `fleet/hosts`. The Node needs no declaration to pair.
 - A way to read the pairing code from the machine that you trust, such as its own screen or an SSH session whose host key you checked. The code proves the approval to both sides only when it reaches the Hub by a path that no one else can read or change.
 
-The pairing code is a secret until its pairing request is approved, refused, or expired, 15 minutes at most. Whoever reads it in that time can try to pair in the Agent's place. Keep it out of chat messages, tickets and logs.
+The pairing code is a secret until its pairing request is approved, refused, or expired, 15 minutes at most. Whoever reads it in that time can try to pair in the Agent's place. Keep it out of chat messages, transcripts, tickets and logs. Choose who approves and how to carry the code before starting. The [operator skill](../.agents/skills/handspike-operator/SKILL.md#optional-private-handoff) gives one example.
 
 The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust anchor. After approval, the Agent opens its Agent connection to the Hub, and the Hub presents its Hub credential there. Every call the Hub makes to the Agent travels over that connection: runs, the status call, the inventory refresh, and the update call. A Node needs only a route out to the Hub. The Hub keeps no address for an Agent and never calls the Agent's listener, which serves only health, on the loopback address.
 
@@ -39,10 +39,12 @@ The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust a
 
    It then waits for the approval. Leave it running.
 
-3. On the Hub's machine, approve the pairing request with the code the machine shows:
+3. On the Hub's machine, run `handspike-hub node requests`. Check the Node name, timing and existing pairing. The Hub lists no code. The code from the intended machine selects the exact request. Stop on a mismatch.
+
+   Approve that request. For example, in a private Bash session with tracing off, read the code without echoing it or putting its value in shell history. The code still appears in the process arguments. A refused approval can leave it valid.
 
    ```sh
-   handspike-hub node approve node-a --code K7QM-D2XP-0A9R-TNCH
+   (IFS= read -r -s -p 'Pairing code: ' code && handspike-hub node approve node-a --code "$code")
    ```
 
    The command says:
@@ -59,11 +61,11 @@ The Agent and the CLI reach the Hub only over TLS, verified by the Hub's trust a
 
 5. Start the Agent again, with `handspike-agent service start` for an installed service.
 
-6. On the Hub's machine, run `handspike-hub node list` until the Node shows `ready`. The Node is ready once its Agent has reported under the pairing and its Agent connection is open for calls.
+6. On the Hub's machine, run `handspike-hub node list --fleet "$checkout"` until the Node shows `ready`. The Node is ready once its Agent has reported under the pairing and its Agent connection is open for calls.
 
 ## Pair without waiting
 
-An Orchestrator, or a script, cannot keep `pair` running while it approves. Give `--no-wait`:
+To let the command exit while the request is pending, give `--no-wait`. Capture standard output privately.
 
 ```sh
 handspike-agent pair --hub https://hub.example.com:7420 --node node-a --no-wait
@@ -73,7 +75,7 @@ The command sends the pairing request and exits. Its standard output is a JSON o
 
 Approve the code on the Hub, then run the same `pair` command again, with or without `--no-wait`. It takes up the pairing request it kept, finishes the pairing, and prints a JSON object whose `state` is `paired`.
 
-An Orchestrator holds the code in its transcript until the pairing request ends. Approve it at once.
+If the first command already returned `paired`, it finished an earlier approval. Skip the approval and start the Agent.
 
 ## Read the states in `node list`
 
@@ -109,10 +111,10 @@ The Hub keeps at most 4 pending pairing requests for one Node identity and 64 in
 
 ## Replace a pairing
 
-A machine that was rebuilt, or whose credentials may have leaked, sends a new pairing request for an identity the Hub holds as paired. `node approve` refuses it until you give `--replace`:
+A machine that was rebuilt, or whose credentials may have leaked, sends a new pairing request for an identity the Hub holds as paired. `node approve` refuses it until you give `--replace`. Verify the replacement first. In the same private Bash setting as above, run the following command.
 
 ```sh
-handspike-hub node approve node-a --code K7QM-D2XP-0A9R-TNCH --replace
+(IFS= read -r -s -p 'Pairing code: ' code && handspike-hub node approve node-a --code "$code" --replace)
 ```
 
 The approval ends the Node's earlier credentials, and closes its Agent connection by the next check. Until you approve, the Node keeps its earlier pairing.
