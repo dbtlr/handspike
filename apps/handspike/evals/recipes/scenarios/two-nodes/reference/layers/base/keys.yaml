@@ -1,0 +1,12 @@
+editor-theme:
+  path: ~/.config/editor/settings.json
+  format: json
+  key: [display, theme]
+  hold: enforce
+  value: '${editor.theme}'
+editor-plugins:
+  path: ~/.config/editor/settings.json
+  format: json
+  key: [plugins]
+  hold: contain
+  value: [format]

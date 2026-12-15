@@ -1,0 +1,17 @@
+backup-directory:
+  outputs: [directory]
+  check: |
+    printf '%s' "$HOME/backups" > "$HANDSPIKE_OUTPUTS/directory" || exit 3
+    test -d "$HOME/backups" || exit 1
+  apply: |
+    mkdir -p "$HOME/backups"
+backup-label:
+  inputs:
+    DIRECTORY: { step: backup-directory, output: directory }
+    LABEL: nightly
+  check: |
+    test -f "$DIRECTORY/latest" || exit 1
+    current=$(cat "$DIRECTORY/latest") || exit 3
+    test "$current" = "$LABEL" || exit 2
+  apply: |
+    printf '%s\n' "$LABEL" > "$DIRECTORY/latest"

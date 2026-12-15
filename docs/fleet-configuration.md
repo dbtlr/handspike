@@ -3,6 +3,10 @@
 The Hub reads the Fleet checkout when it plans. Editing a declaration changes the
 next plan for each Node that uses it. An edit alone starts no run.
 
+An agent that writes the configuration can learn the recipe format from the
+`handspike-recipes` skill. Run `handspike skills install --project` in the
+checkout to install it for Claude Code and for agents that read `.agents/skills/`.
+
 ## Select scopes with tags
 
 A Node declares its tags in `fleet/hosts/<name>.yaml`. For example, this Node

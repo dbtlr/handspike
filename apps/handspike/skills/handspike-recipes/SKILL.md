@@ -1,0 +1,111 @@
+---
+name: handspike-recipes
+description: Use when writing or changing a handspike Fleet configuration, the checkout holding fleet/hosts and layers/, to declare what a Node should have, such as packages, dotfiles, settings in a JSON, TOML or YAML file, or Bash steps, or when a handspike plan refuses or holds a declaration.
+---
+
+# Write handspike recipes
+
+A **recipe** says how a Node is set up. It is data in the Fleet configuration, a checkout that the Hub reads each time it plans. Handspike owns the machinery: what applies where, what has drifted, which Node is behind, and catching an offline Node up. The fleet owns the policy: what to install, where, and with which settings. You write the policy. You never write the machinery.
+
+## Choose the declaration
+
+Take the first that fits. Declare the state that should hold, and let handspike work out the change.
+
+1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS: [packages](references/packages.md).
+2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
+3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md).
+
+Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
+
+Handspike has no lane yet for apt, mise, scheduled jobs, services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
+
+## Lay out the checkout
+
+```text
+fleet/hosts/<node>.yaml        one file per Node
+layers/base/                   every Node
+layers/os-darwin/              each macOS Node (os-debian for Debian)
+layers/tag-<tag>/              each Node that lists the tag
+layers/host-<node>/            one Node
+```
+
+A Node file names the Node and its scopes. `name` must match the file name.
+
+| Field | Values |
+| --- | --- |
+| `name` | The Node's name: lowercase letters, digits and inner hyphens. |
+| `os` | `darwin` or `debian`. |
+| `access` | `user` when the managed account is a standard account, or `admin`, the default. It records the account's rights. Whether a step uses sudo comes from the step itself. |
+| `tags` | Tag names. Each selects `layers/tag-<tag>/`. Order does not matter. |
+| `grants` | `[apply]` lets the Node's own CLI apply its plan. Without it, that CLI can still plan and read state. |
+
+A scope folder can hold `files/`, `files.yaml`, `keys.yaml`, `packages.yaml`, `scripts.yaml`, `variables.yaml` and `grants.yaml`. The Hub skips `README.md`, `.gitkeep` and `.DS_Store` and refuses any other file there, and a scope folder that does not exist contributes nothing. Narrower scopes win: base, then the operating system, then the tags, then the Node. Tags are peers, so when two tags set one value differently, settle it at Node scope. [Composition](references/composition.md) covers scopes, tags, variables and grants.
+
+## Work the loop
+
+The Hub plans from the checkout that `handspike-hub serve --fleet` names. Editing that checkout starts no run. Your edit shows up in the next plan.
+
+1. **Declare.** Edit the checkout.
+2. **Plan.** On a Node, `handspike plan` shows that Node's plan. On the Hub, `handspike-hub node plan <node> --fleet <checkout>` shows the plan for any Node. A plan lists each change, the operations it would send, the work it holds and why, and what it cannot apply. A declaration the Hub refuses fails the plan, with an error that names the file and the problem. Fix the file and plan again.
+3. **Settle every hold.** After you change the package selection, the Hub holds package work until the Agent reports against the new selection. Wait for a check-in and plan again. A hold for sudo, a missing fact or Homebrew write access names its own reason.
+4. **Apply.** Run `handspike apply --yes` on a Node that has the `apply` grant, or `handspike-hub node apply <node> --yes` on the Hub. Each plans again and pushes the result. To push only the plan you reviewed, pass the digest from that plan with `--digest`. If the plan has changed since, nothing is pushed.
+5. **Confirm.** Plan again. A settled Node plans no changes, holds nothing, and has nothing it cannot apply. `handspike state` shows that Node's captures, its runs, drift and installed packages.
+
+A run that needs sudo exits 80 and names the work. Only a person can authorize it: they pipe their password to `apply --sudo-stdin --yes`, once, for that run. Hand that step to the operator. Never ask for the password, and never put it in the checkout.
+
+The installed `references/commands/` holds the reference for `plan`, `apply` and `state`, generated from this version of the CLI.
+
+## A worked example
+
+This Mac has a standard account and a Homebrew installation that account can write to. It keeps `jq` installed, keeps `ripgrep` current, and supplies a private `~/.gitconfig` and a shell profile. Its own CLI may apply its plan.
+
+`fleet/hosts/node-b.yaml`:
+```yaml
+name: node-b
+os: darwin
+access: user
+tags: [dev]
+grants: [apply]
+```
+
+`layers/os-darwin/packages.yaml`:
+```yaml
+items:
+  - {manager: brew, name: jq}
+```
+
+`layers/tag-dev/packages.yaml`:
+```yaml
+items:
+  - {manager: brew, name: ripgrep, version: latest}
+```
+
+`layers/tag-dev/files.yaml`:
+```yaml
+"~/.gitconfig": {mode: "0600"}
+```
+
+`layers/tag-dev/files/.gitconfig`:
+```text
+[init]
+	defaultBranch = main
+[pull]
+	rebase = true
+```
+
+`layers/base/files/.profile`:
+```text
+export EDITOR=vi
+```
+
+`.profile` needs no `files.yaml` entry: a file under `files/` is enough, and the Agent keeps the existing mode or writes a new file with 0644. `jq` sits in `os-darwin` because the packages lane only runs on macOS. A Debian Node that picks up `layers/base/` does not get it.
+
+The first plan writes both files and holds both formulae until the Agent reports against the new package selection. Plan again after its next check-in, then apply. Every later change to the packages holds them the same way. A later edit to `.gitconfig` in the checkout reaches the Node at its next apply. An edit to `~/.gitconfig` on the Node shows up as drift.
+
+## Rules that save a refused plan
+
+- **Destinations start with `~/`.** Files, links and keys live under the managed account's home folder.
+- **Quote modes.** Write `"0600"`, not `0600`: YAML reads an unquoted number.
+- **Removal is a declaration.** Leaving something out of the checkout never deletes it. `state: absent` does. Withdrawing a declaration stops handspike checking it and leaves files, links, packages and what script steps made in place. A withdrawn key is the exception: the Agent removes the value it added, if it can still verify it.
+- **Keep secrets out.** Supply no password, token or key in the checkout. Choose names for script inputs, such as `TOOL_FILE` rather than `API_TOKEN_FILE`, that do not look like credentials. If they do, the Agent cannot monitor the step.
+- **Names stay literal.** `${variable}` works in values, but not in names, destination paths, tags or Bash source.

@@ -1,0 +1,118 @@
+# Script steps
+
+Read this when no lane or primitive holds the state you need, and you write a Bash `check` and `apply`.
+
+## Declare a step
+
+`scripts.yaml` maps a step name to its declaration. A narrower scope that declares the same name replaces the whole step, so a field it leaves out reverts to the default.
+
+`layers/base/scripts.yaml`:
+```yaml
+tool-version:
+  inputs:
+    VERSION: "${tool.version}"
+  outputs: [location]
+  check: |
+    file="$HOME/.tool-version"
+    printf '%s' "$file" > "$HANDSPIKE_OUTPUTS/location" || exit 3
+    test -f "$file" || exit 1
+    current=$(cat "$file") || exit 3
+    test "$current" = "$VERSION" || exit 2
+  apply: |
+    printf '%s\n' "$VERSION" > "$HOME/.tool-version"
+tool-view:
+  inputs:
+    SOURCE: {step: tool-version, output: location}
+  check: |
+    test -f "$HOME/.tool-view" || exit 1
+    cmp -s "$SOURCE" "$HOME/.tool-view"
+    case $? in
+      0) exit 0 ;;
+      1) exit 2 ;;
+      *) exit 3 ;;
+    esac
+  apply: |
+    cp "$SOURCE" "$HOME/.tool-view"
+```
+
+`layers/base/variables.yaml`:
+```yaml
+tool:
+  version: "2.1"
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `check` | Bash that reports the state through its exit code. Required. | |
+| `apply` | Bash that makes the state hold. Required unless `state: absent`. | |
+| `down` | Bash that undoes the step. Required for `state: absent`. | |
+| `state` | `present` or `absent`. | `present` |
+| `inputs` | Environment variables for the bodies: text, which can hold `${variable}` references, or `{step, output}` to take another step's output. | none |
+| `outputs` | Names the check writes, one file each, into `$HANDSPIKE_OUTPUTS`. | none |
+| `elevation` | `user`, `sudo` or `root`. See below. | `user` |
+| `checkAs` | `user`, so a `root` step checks as the managed account. | |
+| `needsFacts` | Inventory checks that must answer first. See below. | none |
+| `checkTimeoutSeconds` | The limit on each check, in whole seconds. | 30 |
+| `changeTimeoutSeconds` | The limit on each apply or down. | 600 |
+
+## Write the check
+
+The check is the drift test. It runs again at later check-ins, so it must change nothing.
+
+| Check exit | Meaning | `state: present` | `state: absent` |
+| --- | --- | --- | --- |
+| 0 | Settled | Keep | Run down |
+| 1 | Absent | Run apply | Keep |
+| 2 | Present, needs an update | Run apply | Run down |
+| Any other | The check failed | Fail | Fail |
+
+Translate each command's failure into an explicit exit, as `|| exit 3` does above. A stray 1 or 2 from a failing command would read as absent or outdated. After apply the check must exit 0, and after down it must exit 1, or the step fails.
+
+Each body runs in non-login Bash, from the managed account's home folder, with only the declared inputs. A `user` or `sudo` body gets the Agent's `PATH`. A `root` body runs through sudo, which sets root's own environment, `HOME` and `PATH` included, so reach the managed account's files there through the working directory, not `$HOME`. The Bash source is literal: handspike substitutes variables in `inputs`, never in the bodies.
+
+## Pass outputs between steps
+
+The check writes each declared output to `$HANDSPIKE_OUTPUTS/<name>`. Use `printf '%s'` to leave out a final newline. A consumer receives the outputs of the producer's check that exited 0, either at first or when the check runs again after apply. Write outputs before any early exit, as `tool-version` does, so a check that exits 0 always has them. An output name starts with a letter or underscore and holds only letters, digits and underscores. An input `{step: tool-version, output: location}` runs the producing step first and passes the value it found. A missing output fails the consumer before it runs. Unknown steps, undeclared outputs and cycles fail the plan.
+
+A step's `down` also receives the step's own outputs, from the check that exited 0 or 2, under their names.
+
+## Choose the account
+
+| `elevation` | Apply and down run as | Check runs as |
+| --- | --- | --- |
+| `user` | The managed account | The managed account |
+| `sudo` | The managed account, which calls `sudo -k -A` for single commands | The managed account |
+| `root` | Root | Root, or the managed account with `checkAs: user` |
+
+Use `sudo` when the program needs the account's own files and only some commands need privilege. Use `root` only when the whole step does. Give a `root` step `checkAs: user` whenever the account can read the result, because a root check cannot run at a scheduled check-in. Any step that needs sudo waits for a person to authorize one apply. Its work is held until then.
+
+## Require a fact
+
+`needsFacts` lists inventory checks that must answer before the step plans. An unknown answer holds the step and every step that consumes its outputs. A known `no` lets the step run its own check and install what is missing.
+
+| Fact | Evidence |
+| --- | --- |
+| `git` | The system Git reports a version. |
+| `xcode-tools` | The macOS developer tools include a compiler. |
+| `homebrew` | A Homebrew installation is present. |
+| `program:NAME` | An executable `NAME` is on the account's `PATH`. |
+| `writable:PATH` | The account can write to the directory: an absolute path or one under `~/`. |
+
+`layers/os-darwin/scripts.yaml`:
+```yaml
+build-directory:
+  needsFacts: ["writable:~/Build"]
+  check: |
+    test -d "$HOME/Build" || exit 1
+  apply: |
+    mkdir -p "$HOME/Build"
+```
+
+## Remove or withdraw
+
+- **Remove.** Set `state: absent` and give a `down`. The check decides whether down runs.
+- **Withdraw.** Delete the declaration. The next plan has an operation that stops monitoring the step. It runs no Bash and leaves what the step made.
+
+## Keep the step monitorable
+
+The Agent keeps a step's check and inputs to check for drift later. If a body or an input looks like a secret, the Agent leaves the step unchecked, and every plan shows it again. An input counts when its name contains a word such as `token`, `secret`, `password`, `passwd`, `api_key`, `credential`, `private_key`, `authorization`, `bearer`, `cookie` or `session_key`, in any case. Pass a file path under a plain name such as `TOOL_FILE`, and keep real secrets out of the checkout. An input cannot use a name that handspike or Bash sets for itself. Those include `HOME`, `PATH`, `PWD`, `IFS`, `SHLVL`, the `BASH_` names, `HANDSPIKE_ENV`, `HANDSPIKE_OUTPUTS` and `SUDO_ASKPASS`.

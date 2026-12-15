@@ -139,7 +139,8 @@ test('a scope past the bounds of an answer is none, with its reason, and the int
   expect(answer).not.toHaveProperty('captureScope');
   expect(answer.reasons.captureScope).toContain('bounds');
   expect(answer.checkInInterval).toBe(600);
-});
+  // It writes more files than a scope may hold, which outlasts the default limit on a busy machine.
+}, 30_000);
 
 test('the source says why a Node has no scope once for each reason, and not again while it holds', async () => {
   const dir = checkout(nodeA);

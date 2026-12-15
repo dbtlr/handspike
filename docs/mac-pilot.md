@@ -3,7 +3,9 @@
 Use a disposable [macOS test machine](../packages/test-rig/README.md) for this
 exercise. One Fleet checkout supplies both [Homebrew packages](packages.md)
 and [dotfiles](files-and-links.md). A second apply picks up an edit to that
-checkout using the original pairing.
+checkout using the original pairing. An agent with the `handspike-recipes`
+skill can write this checkout from a plain description of the Mac. See
+[Composing a Node's configuration](fleet-configuration.md).
 
 ## Prepare the test machine
 
