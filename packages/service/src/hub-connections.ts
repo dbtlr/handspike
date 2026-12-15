@@ -10,6 +10,7 @@ import {
   writeProbe,
 } from '@handspike/api/connection.js';
 import type { CallName, Exchange } from '@handspike/api/connection.js';
+import { credentialHash } from '@handspike/api/credential.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 
@@ -18,8 +19,9 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 // or a call sent on it. At a connection's opening the Hub presents its credential for the Node in
 // a `hello`, then probes; the connection is open for calls from the Agent's reply until it closes.
 // The Hub checks each connection every 15 seconds with a ping, and checks again that it still
-// accepts the connection's credential, then and before each probe and call, closing a connection
-// whose credential it no longer accepts: so revocation and replacement close it by the next check.
+// accepts the connection's credential and holds the Hub credential its `hello` presented, then and
+// before each probe and call, closing a connection that fails either: so revocation, replacement
+// and a store reset close it by the next check.
 
 /**
  * What a connection was opened with: the Node, the hash of the Agent credential it presented, so
@@ -65,6 +67,8 @@ type Link = {
   buffered: number;
   /** The Hub sent its `hello` on this connection. Without one, the Agent answers nothing. */
   greeted: boolean;
+  /** The hash of the Hub credential the `hello` presented, never the credential. */
+  presented?: CredentialHash;
   /** Open for calls: the Agent answered the probe after the `hello`. */
   open: boolean;
   /** The opening probe, while it is outstanding. */
@@ -82,8 +86,9 @@ const probeTimeoutMs = 5000;
  * The Hub's Agent connections. `version` is the Hub's own version, named in each `hello` and
  * compared with each Agent's. `hubCredential` gives the Hub credential of a Node, read at each
  * connection's opening; `undefined` is the "to pair again" state, in which the Hub sends nothing
- * on the connection but its checks. With `accepts`, every check, probe and call first asks
- * whether the Hub still accepts the connection's Agent credential, and closes it when not. With
+ * on the connection but its checks. Every check, probe and call first asks whether `hubCredential`
+ * still gives the Hub credential the connection's `hello` presented and, with `accepts`, whether
+ * the Hub still accepts the connection's Agent credential, and closes it when not. With
  * `record`, each connection is recorded as it opens, becomes open for calls, is refused and
  * closes. `checkEvery` is the interval of the check, 15 seconds unless a test shortens it.
  */
@@ -134,9 +139,14 @@ export function hubConnections({
     drop(socket);
     socket.terminate();
   }
-  // Closes the connection when the Hub no longer accepts its credential. Answers whether it stays.
+  // Closes the connection when the Hub no longer accepts its credential, or no longer holds the Hub
+  // credential its `hello` presented. Answers whether it stays.
   function stillAccepted(socket: Socket): boolean {
-    if (accepts === undefined || accepts(socket.data)) {
+    const presented = current(socket)?.presented;
+    const held = presented === undefined ? undefined : credentialFor(socket.data.node);
+    const stillHeld =
+      presented === undefined || (held !== undefined && credentialHash(held) === presented);
+    if (stillHeld && (accepts === undefined || accepts(socket.data))) {
       return true;
     }
     drop(socket);
@@ -233,6 +243,7 @@ export function hubConnections({
       }
       socket.send(writeHello({ program: 'hub', version }, credential));
       link.greeted = true;
+      link.presented = credentialHash(credential);
       link.opening = probeAtOpening(socket, link);
     },
     pong(socket) {
@@ -295,7 +306,8 @@ export function hubConnections({
    * Sends the call `name` with `body` to the Node's Agent and waits for its answer. Never throws,
    * and no reason it gives names a credential. The call is not reached when the Node has no
    * connection open for calls, once any opening probe has settled; when the Hub no longer accepts
-   * the connection's Agent credential, which closes it; when the connection names another version
+   * the connection's Agent credential or holds the Hub credential of its `hello`, which closes it;
+   * when the connection names another version
    * than the Hub's and the call is not `update`; or when the runtime refuses the frame. A frame the
    * runtime queues counts as sent. It got no answer when none came on the same connection within
    * `timeoutMs`, or the connection closed first.
@@ -320,7 +332,7 @@ export function hubConnections({
     if (!stillAccepted(link.socket)) {
       return {
         kind: 'not-reached',
-        reason: 'The Hub no longer accepts the Agent credential the connection was opened with.',
+        reason: 'The Hub no longer holds the pairing the connection was opened with.',
       };
     }
     const agentVersion = link.socket.data.version;

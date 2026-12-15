@@ -18,8 +18,9 @@ import type { RunPusher } from './push.js';
 
 /**
  * The Hub's Agent connections at `version` over `database`. A connection stays open only while the
- * Hub accepts the Agent credential it presented, so revocation and replacement close it by the next
- * check and no call follows them onto it. Each connection presents the Node's Hub credential in its
+ * Hub accepts the Agent credential it presented and holds the Hub credential its `hello` presented,
+ * so revocation, replacement and a store reset close it by the next check and no call follows them
+ * onto it. Each connection presents the Node's Hub credential in its
  * `hello`, read as it opens, and is recorded in the database as it opens, becomes open for calls,
  * and closes. `checkEvery` shortens the interval of the check for a test.
  */

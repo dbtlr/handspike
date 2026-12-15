@@ -44,7 +44,7 @@ async function hub(options: Options = {}) {
   });
   const agentCredential = newCredential('agent');
   const hubCredential = newCredential('hub');
-  const held = options.hubHolds === undefined ? hubCredential : options.hubHolds;
+  let held = options.hubHolds === undefined ? hubCredential : options.hubHolds;
   const events: string[] = [];
   const opened: string[] = [];
   const record: ConnectionRecord = {
@@ -106,6 +106,10 @@ async function hub(options: Options = {}) {
     anchor: anchor.certificate,
     buffered: () => newest?.getBufferedAmount() ?? 0,
     events,
+    /** Changes the Hub credential the Hub holds for the Node, as a reset or a pairing does. */
+    hold: (credential: string | null) => {
+      held = credential;
+    },
     hubCredential,
     links,
     opened,
@@ -280,6 +284,33 @@ test('the check closes a connection whose credential the Hub no longer accepts',
   accepted = false;
   await expect.poll(() => fixture.links.connected(nodeA)).toBe(false);
   expect(fixture.events).toEqual(['opened node-a', 'ready', 'closed']);
+});
+
+test('a call after the Hub lost the Hub credential of its hello is not reached, and closes the connection', async () => {
+  const fixture = await hub();
+  fixture.agent(echo);
+  expect(await fixture.links.whenOpenForCalls(nodeA, 5000)).toBe(true);
+  fixture.hold(null);
+  expect(await fixture.links.call(nodeA, 'status', undefined, { timeoutMs: 1000 })).toMatchObject({
+    kind: 'not-reached',
+  });
+  expect(fixture.links.connected(nodeA)).toBe(false);
+
+  fixture.hold(fixture.hubCredential);
+  expect(await fixture.links.whenOpenForCalls(nodeA, 5000)).toBe(true);
+  fixture.hold(newCredential('hub'));
+  expect(await fixture.links.call(nodeA, 'status', undefined, { timeoutMs: 1000 })).toMatchObject({
+    kind: 'not-reached',
+  });
+});
+
+test('the check closes a connection after the Hub lost the Hub credential of its hello', async () => {
+  const fixture = await hub({ checkEvery: 20 });
+  fixture.agent(echo);
+  expect(await fixture.links.whenOpenForCalls(nodeA, 5000)).toBe(true);
+  fixture.hold(null);
+  await expect.poll(() => fixture.links.openForCalls(nodeA)).toBe(false);
+  expect(fixture.events.slice(0, 3)).toEqual(['opened node-a', 'ready', 'closed']);
 });
 
 test('an Agent at another version is sent only the update call', async () => {
