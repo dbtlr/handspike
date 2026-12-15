@@ -20,7 +20,7 @@ items:
 | --- | --- |
 | `manager` | `brew`. |
 | `name` | The exact formula or cask name, including any version in it, such as `python@3.13`. A tap is `owner/repository`. |
-| `version` | Leave it out to install the item once and leave its version alone. `latest` also upgrades whenever Homebrew reports an update. No other version is accepted, and a tap takes none. |
+| `version` | Leave it out to install the item once and leave its version alone. `latest` also upgrades whenever Homebrew reports an update. No other version is accepted, and neither a tap nor an item with `state: absent` takes one. |
 | `state` | `present`, the default, or `absent`, which uninstalls a formula or cask, or untaps a tap. |
 | `options.kind` | `formula`, the default, `cask` or `tap`. |
 | `options.greedy` | For a cask only: `true` makes Homebrew's outdated check and upgrade include casks that update themselves. It never upgrades by itself. |

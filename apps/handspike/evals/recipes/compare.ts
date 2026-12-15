@@ -36,7 +36,13 @@ const byJson = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.
 
 /** The parts of a recipe a writer has no choice about, in an order that ignores the writer's. */
 function comparable(recipe: EffectiveRecipe) {
-  const { notes: _notes, tags: _tags, ...host } = recipe.host as Record<string, unknown>;
+  // The Node file's own grants are one source of the effective grants, which `grants` compares.
+  const {
+    notes: _notes,
+    tags: _tags,
+    grants: _grants,
+    ...host
+  } = recipe.host as Record<string, unknown>;
   const packages = recipe.packages as { items?: unknown[] } | undefined;
   return {
     host,

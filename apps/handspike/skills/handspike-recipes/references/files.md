@@ -4,7 +4,7 @@ Read this when you supply a whole file, set its mode, render JSON or TOML from d
 
 ## Supply a file
 
-Put the file under a scope's `files/` folder, at its path below the home folder. `layers/base/files/.config/tool/config` supplies `~/.config/tool/config`. That is the whole declaration: the Agent writes the file's bytes as they are, including any final newline. A narrower scope that supplies the same path replaces the content.
+Put the file under a scope's `files/` folder, at its path below the home folder. `layers/base/files/.config/tool/config` supplies `~/.config/tool/config`. That is the whole declaration: the Agent writes the file's bytes as they are, including any final newline. A narrower scope that supplies the same path replaces the content. The Hub skips any file named `README.md`, `.gitkeep` or `.DS_Store` at every depth, including under `files/`, so the Fleet configuration cannot supply a file with one of those names.
 
 Add `files.yaml` beside `files/` to give the file a mode or mark it as a template. Each key is a destination starting with `~/`.
 
@@ -35,7 +35,7 @@ editor:
   theme: dark
 ```
 
-- **`mode`** is a quoted four-digit octal string from `"0400"` to `"0777"`, with owner read. Without a mode the Agent matches only whether the file is executable: it writes 0755 for an executable source, 0644 for a new file, and otherwise keeps the existing permissions.
+- **`mode`** is a quoted four-digit octal string from `"0400"` to `"0777"`, with owner read. Without a mode the Agent matches only whether the file is executable: it writes 0755 for an executable source, 0644 for a new file or one replacing an executable file, and otherwise keeps the existing permissions.
 - **`template: true`** substitutes `${variable}` references in the file's text. Without it the text stays literal. A narrower scope can set `template: false`.
 - **`link`** makes the destination a symbolic link to the target, which can be home-relative or absolute. The target may be missing. The Agent checks the link's stored target and never follows it.
 - **`state: absent`** removes the file or link if it is there.

@@ -68,7 +68,7 @@ The check is the drift test. It runs again at later check-ins, so it must change
 
 Translate each command's failure into an explicit exit, as `|| exit 3` does above. A stray 1 or 2 from a failing command would read as absent or outdated. After apply the check must exit 0, and after down it must exit 1, or the step fails.
 
-Each body runs in non-login Bash, from the managed account's home folder, with the Agent's `PATH` and only the declared inputs. The Bash source is literal: handspike substitutes variables in `inputs`, never in the bodies.
+Each body runs in non-login Bash, from the managed account's home folder, with only the declared inputs. A `user` or `sudo` body gets the Agent's `PATH`. A `root` body runs through sudo, which sets root's own environment, `HOME` and `PATH` included, so reach the managed account's files there through the working directory, not `$HOME`. The Bash source is literal: handspike substitutes variables in `inputs`, never in the bodies.
 
 ## Pass outputs between steps
 
@@ -115,4 +115,4 @@ build-directory:
 
 ## Keep the step monitorable
 
-The Agent keeps a step's check and inputs to check for drift later. If a body or an input looks like a secret, the Agent leaves the step unchecked, and every plan shows it again. An input whose name contains `token`, `password` or `cookie` counts. Pass a file path under a plain name such as `TOOL_FILE`, and keep real secrets out of the checkout. An input cannot use a name that handspike or Bash sets for itself. Those include `HOME`, `PATH`, `PWD`, `IFS`, `SHLVL`, the `BASH_` names, `HANDSPIKE_ENV`, `HANDSPIKE_OUTPUTS` and `SUDO_ASKPASS`.
+The Agent keeps a step's check and inputs to check for drift later. If a body or an input looks like a secret, the Agent leaves the step unchecked, and every plan shows it again. An input counts when its name contains a word such as `token`, `secret`, `password`, `passwd`, `api_key`, `credential`, `private_key`, `authorization`, `bearer`, `cookie` or `session_key`, in any case. Pass a file path under a plain name such as `TOOL_FILE`, and keep real secrets out of the checkout. An input cannot use a name that handspike or Bash sets for itself. Those include `HOME`, `PATH`, `PWD`, `IFS`, `SHLVL`, the `BASH_` names, `HANDSPIKE_ENV`, `HANDSPIKE_OUTPUTS` and `SUDO_ASKPASS`.

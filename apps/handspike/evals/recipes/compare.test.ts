@@ -39,6 +39,18 @@ test('a checkout with other scopes, tags and names for the same declarations agr
   expect(differences(await effectiveRecipes(reference('two-nodes')), candidate)).toEqual([]);
 });
 
+test('apply granted in the Node file agrees with apply granted by a scope', async () => {
+  const checkout = copyOf('mac-pilot');
+  writeFileSync(
+    join(checkout, 'fleet/hosts/node-a.yaml'),
+    'name: node-a\nos: darwin\naccess: user\n',
+  );
+  writeFileSync(join(checkout, 'layers/base/grants.yaml'), '[apply]\n');
+  expect(
+    differences(await effectiveRecipes(reference('mac-pilot')), await effectiveRecipes(checkout)),
+  ).toEqual([]);
+});
+
 test('a different mode or file text is a difference', async () => {
   const checkout = copyOf('mac-pilot');
   writeFileSync(join(checkout, 'layers/base/files.yaml'), '"~/.vimrc": {mode: "0644"}\n');

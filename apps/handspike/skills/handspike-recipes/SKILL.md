@@ -100,12 +100,12 @@ export EDITOR=vi
 
 `.profile` needs no `files.yaml` entry: a file under `files/` is enough, and the Agent keeps the existing mode or writes a new file with 0644. `jq` sits in `os-darwin` because the packages lane only runs on macOS. A Debian Node that picks up `layers/base/` does not get it.
 
-The first plan writes both files and installs both formulae. After you add a formula, plan again until the hold clears, then apply. A later edit to `.gitconfig` in the checkout reaches the Node at its next apply. An edit to `~/.gitconfig` on the Node shows up as drift.
+The first plan writes both files and holds both formulae until the Agent reports against the new package selection. Plan again after its next check-in, then apply. Every later change to the packages holds them the same way. A later edit to `.gitconfig` in the checkout reaches the Node at its next apply. An edit to `~/.gitconfig` on the Node shows up as drift.
 
 ## Rules that save a refused plan
 
 - **Destinations start with `~/`.** Files, links and keys live under the managed account's home folder.
 - **Quote modes.** Write `"0600"`, not `0600`: YAML reads an unquoted number.
-- **Removal is a declaration.** Leaving something out of the checkout never deletes it. `state: absent` does. Withdrawing a declaration stops handspike checking it and leaves the item in place.
+- **Removal is a declaration.** Leaving something out of the checkout never deletes it. `state: absent` does. Withdrawing a declaration stops handspike checking it and leaves files, links, packages and what script steps made in place. A withdrawn key is the exception: the Agent removes the value it added, if it can still verify it.
 - **Keep secrets out.** Supply no password, token or key in the checkout. Choose names for script inputs, such as `TOOL_FILE` rather than `API_TOKEN_FILE`, that do not look like credentials. If they do, the Agent cannot monitor the step.
 - **Names stay literal.** `${variable}` works in values, but not in names, destination paths, tags or Bash source.
