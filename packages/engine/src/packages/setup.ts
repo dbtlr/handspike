@@ -12,7 +12,7 @@ const homebrewInstaller = {
 
 // The official mise installer of a pinned release, at its measured digest. It installs that
 // release, checking the archive against the checksums built into it.
-const miseInstaller = {
+export const miseInstaller = {
   url: 'https://github.com/jdx/mise/releases/download/v2026.12.7/install.sh',
   sha256: '6bc3c4745b5adce4035ec6a83fc6c5406d0a434cdde4121ea3ce0c4dce3516c2',
   version: 'v2026.12.7',
