@@ -4,7 +4,7 @@ title: "ADR-0050 - An operator authorizes sudo for one apply run"
 description: "A recipe declares how a step runs. A program can also reveal a need for sudo. The Hub holds that work until an operator supplies authorization for one run, and keeps only the outcome."
 status: proposed
 created: 2026-12-13
-modified: 2026-12-14
+modified: 2026-12-15
 ---
 
 # ADR-0050 - An operator authorizes sudo for one apply run
@@ -21,7 +21,7 @@ The fleet decides how each recipe runs ([ADR-0047](0047-the-core-owns-primitives
 
 ### Choose the account in the recipe
 
-Compose the Node's recipe across scopes under [ADR-0005](0005-tags-are-the-only-grouping.md). Identify the action and its subject explicitly. For a [script step](../fleet-configuration.md#run-script-steps), the step name identifies the subject and its desired state selects apply or down. The selected step in `scripts.yaml` supplies its `elevation` mode as part of the whole declaration. A narrower replacement that omits it gets the default. No formula or lane adapter fixes a list of privileged tools, commands or subjects.
+Compose the Node's recipe across scopes under [ADR-0005](0005-tags-are-the-only-grouping.md). Identify the action and its subject explicitly. For a [script step](../fleet-configuration.md#run-script-steps), the step name identifies the subject and its desired state selects apply or down. The selected step in `scripts.yaml` supplies its `elevation` mode as part of the whole declaration. A narrower replacement that omits it gets the default. For a package lane manager whose every change needs root, the manager's setting in `packages.yaml` supplies the mode for that manager's changes, with a default; apt's is `apt.elevation`, `sudo` or `user`, default `sudo` ([packages](../packages.md#authorize-apt-changes)). Its checks run as the managed account. No formula or lane adapter fixes a list of privileged tools, commands or subjects.
 
 | Mode | Account for the step | When the Hub needs authorization |
 |---|---|---|
@@ -82,3 +82,4 @@ An operator authorizes the selected run, including programs whose need for sudo 
 ## Changelog
 
 - 2026-12-14: The password travels to the Agent in the run call on the Agent connection, and from a Hub command over the serving Hub's local socket. `node apply` takes no `--fleet` ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
+- 2026-12-15: A package lane manager can take its elevation mode from `packages.yaml`. apt's changes default to `sudo`, so the Hub knows their need at planning.

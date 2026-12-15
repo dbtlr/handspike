@@ -115,7 +115,9 @@ See [ADR-0015](decisions/0015-grants-set-what-a-node-may-ask.md) and
 ## Manage packages
 
 Use [packages.yaml](packages.md) to manage Homebrew formulae, casks and taps
-on macOS, and mise tools on macOS and Linux. The Hub plans each package
+on macOS, mise tools on macOS and Linux, and apt packages on Linux. apt
+changes need sudo: by default the Hub holds them until you
+[authorize one apply](#authorize-one-apply). The Hub plans each package
 manager's setup from inspection and the Agent's package observations, and
 uses those observations to plan changes. Run `handspike state` to see
 installed versions, available updates and undeclared items.

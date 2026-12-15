@@ -5,9 +5,9 @@ Agent's observations. The Agent runs the package manager on its Node. Normal
 package work needs no SSH route from the Hub.
 See [the Mac pilot](mac-pilot.md) to apply packages and dotfiles together.
 
-The package lane has two adapters. Homebrew manages formulae, casks and taps
+The package lane has three adapters. Homebrew manages formulae, casks and taps
 on macOS. [mise](https://mise.jdx.dev) manages global tools on macOS and
-Linux.
+Linux. apt manages Debian packages on a Linux Node that has apt.
 
 ## Declare packages
 
@@ -31,6 +31,11 @@ items:
   - manager: mise
     name: ripgrep
     state: absent
+  - manager: apt
+    name: curl
+    version: latest
+apt:
+  elevation: sudo
 ```
 
 Each manager validates the names, versions and options it supports. Use the
@@ -43,7 +48,7 @@ duplicate declarations in one scope.
 | Omit the version | Ensure the item is installed. Leave an installed version alone. |
 | `version: latest` | Install if missing, otherwise upgrade when the manager reports an update. |
 | A mise pin, such as `"22"` | Install a version that meets the pin if none is installed. Never upgrade. |
-| `state: absent` | Uninstall the item. For mise, keep versions that another folder's mise configuration still needs. |
+| `state: absent` | Uninstall the item. For mise, keep versions that another folder's mise configuration still needs. For apt, keep the package's configuration files. |
 | Withdraw the declaration | Retire the check on apply. Change nothing on the Node. |
 
 An absence declaration needs neither an install nor an upgrade to satisfy it.
@@ -112,6 +117,71 @@ Setting `MISE_GLOBAL_CONFIG_FILE` or `MISE_CONFIG_DIR` in a shell turns the
 `conf.d` folder off or moves it, so that shell no longer sees the declared
 tools.
 
+### apt items
+
+An apt item names a Debian binary package as `dpkg-query` lists it, such as
+`curl`. A name without an architecture means the package for the Node's
+native architecture. Add an architecture to name another one, such as
+`libc6:i386`. An apt item has no kind and no options. Name the real package,
+not a virtual one: apt installs a provider for `mail-transport-agent`, but
+dpkg lists that provider under its own name, so the apply fails its
+verification.
+
+An apt version is omitted or `latest`, as for Homebrew. Any other version is
+a configuration error.
+
+Each change runs `apt-get` noninteractively, keeps a configuration file that
+the operator changed when a package ships a new one, and waits up to two
+minutes for another apt or dpkg process, such as Debian's daily upgrade, to
+release its lock. Handspike never lets apt remove a package as a side effect.
+An install or upgrade that apt can only complete by removing another package
+fails without changing anything. Before `state: absent` removes a package,
+Handspike simulates the removal. When apt would also remove a package that
+depends on it, Handspike holds the item and names those packages.
+
+`state: absent` runs `apt-get remove`. It keeps the package's configuration
+files and the dependencies that apt installed with it. Those dependencies
+then appear as undeclared. The item is met when dpkg lists the package as not
+installed, including a package of which only configuration files remain.
+
+Handspike never changes an `apt-mark hold`. A held package's item that needs
+an install, an upgrade or a removal is held, and Handspike names the hold.
+Run `apt-mark unhold` to release it. When dpkg reports that an earlier run was
+interrupted, Handspike holds every apt change and tells the operator to run
+`sudo dpkg --configure -a`.
+
+#### The package index
+
+apt installs and upgrades from its package index, the lists that
+`apt-get update` downloads. Refreshing them needs root. An authorized run
+refreshes the index once, before its first apt install or upgrade. When the
+refresh fails, every apt install and upgrade in that run fails. A removal
+needs no refresh.
+
+Between runs, Handspike reads the index that is already on the Node. Debian's
+`apt-daily` timer usually refreshes it once a day. Handspike reports when the
+index was last refreshed. When the Node has no index, Handspike reports every
+package's update status as unknown. It never reads a missing index as
+nothing outdated.
+
+#### Authorize apt changes
+
+Every apt install, upgrade and removal runs `apt-get` through sudo. Choose how
+the Hub treats that need with `apt.elevation` in `packages.yaml`. A narrower
+scope replaces the value, as for `inventory`.
+
+| `apt.elevation` | What the Hub does |
+| --- | --- |
+| `sudo` (default) | Holds apt changes until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks them attended. |
+| `user` | Sends apt changes with ordinary work. A change that asks the password helper for sudo fails as needing sudo, and the Hub holds it until an authorized apply. |
+
+Choose `user` for a Node where the managed account may run apt without a
+password, so that a `latest` item upgrades on its own. The Node's sudo rule
+must let the account set `DEBIAN_FRONTEND` for `apt-get`, as
+`user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` does. Without `SETENV`,
+sudo refuses the variable and every change fails. Handspike reads apt state
+as the managed account in either mode.
+
 ## Observe and verify
 
 Each adapter lists installed items with their versions, reports what's
@@ -142,6 +212,14 @@ mise file asks for, so another installed tool shows no update status. The
 update check runs online. mise's offline check reports nothing outdated, so
 Handspike never reads a failed or offline check as current.
 
+apt's installed list comes from `dpkg-query` and holds every installed
+package, each with its architecture. A package that `apt-mark` lists as
+manually installed is a direct request, and one it lists as automatically
+installed is a dependency. A Debian install marks many base-system packages
+as manual, so expect a long undeclared list on a fresh Node. A package has an
+update when the index offers a newer version than the installed one. That
+check runs offline against the index on the Node.
+
 Package observations are a capture source in the Agent’s state-shift log.
 The separate [machine inventory](machine-inspection.md) supplies setup facts.
 
@@ -159,6 +237,9 @@ is needed.
 A mise item drifts when its entry leaves `handspike.toml`, another file
 overrides it, or no installed version meets its pin. Moving to another
 installed version that still meets the pin is not drift.
+
+An apt item drifts when its package is no longer installed, or, for
+`state: absent`, is installed again. A newer installed version is not drift.
 
 Handspike runs mise from the root folder, with mise's default folders for the
 managed account and without running a configuration's `[env]` scripts. Every
@@ -224,6 +305,14 @@ If the managed account cannot write mise's data folder,
 configuration folders, `~/.config/mise` and `~/.config/mise/conf.d`, hold
 mise changes and tell the operator to grant write access.
 
+### apt
+
+apt has no setup step. Handspike never installs apt. It uses `apt-get`,
+`apt-mark` and `dpkg-query` from `/usr/bin` and never a copy found only on
+PATH. On a Node without them, such as a Mac or a Linux distribution without
+apt, the Hub holds apt items and says that apt is not present. `setup` takes no
+`apt` key.
+
 ## Read package state
 
 The Hub reports the latest package observations for the Node, including
@@ -233,6 +322,7 @@ evidence of installation by Handspike. Set `inventory: false` in
 manager. The Agent still observes the items needed to manage declarations and
 retire checks. The Hub sends the selection and per-cask choices in the capture
 scope. A missing or stale selection cannot establish absence. Keep existing
-reports readable when a peer has no package support, or no mise support.
+reports readable when a peer has no package support, no mise support or no
+apt support.
 Leave package work pending until the Agent can report and carry out the
 requested operations.
