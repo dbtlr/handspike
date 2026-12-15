@@ -423,6 +423,24 @@ test('a call sent while the opening probe is outstanding waits for it, then is s
   expect(await waiting).toMatchObject({ kind: 'answer', status: 200 });
 });
 
+test("a call that waited on a replaced connection's opening probe waits for the new one's", async () => {
+  const fixture = await hub();
+  const first = await scripted(fixture, { replies: false });
+  await first.next('probe');
+  const waiting = fixture.links.call(nodeA, 'status', undefined, { timeoutMs: 5000 });
+  await Bun.sleep(50);
+  const second = await scripted(fixture, { replies: false });
+  const probe = await second.next('probe');
+  await Bun.sleep(50);
+  const answering = (async () => {
+    const id = callIdOf(await second.next('call'));
+    second.socket.send(`answer ${JSON.stringify({ id, status: 200 })}`);
+  })();
+  second.socket.send(`reply ${probe.slice(6)}`);
+  expect(await waiting).toMatchObject({ kind: 'answer', status: 200 });
+  await answering;
+}, 10000);
+
 test('a call whose opening probe goes unanswered is not reached, and the Hub closes the connection', async () => {
   const fixture = await hub();
   const agent = await scripted(fixture, { replies: false });

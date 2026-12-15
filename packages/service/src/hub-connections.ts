@@ -323,9 +323,12 @@ export function hubConnections({
     body: unknown,
     options: CallOptions,
   ): Promise<Exchange> {
-    const opening = links.get(node)?.opening;
-    if (opening !== undefined) {
+    // A newer connection can replace the one waited on while its own opening probe is outstanding.
+    let opening = links.get(node)?.opening;
+    while (opening !== undefined) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each wait is for the current connection.
       await opening;
+      opening = links.get(node)?.opening;
     }
     const link = links.get(node);
     if (link === undefined) {
