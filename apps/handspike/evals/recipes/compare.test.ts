@@ -1,0 +1,78 @@
+import { cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, test } from 'vite-plus/test';
+
+import { differences } from './compare.js';
+import { effectiveRecipes } from './effective.js';
+
+const scenarios = join(import.meta.dirname, 'scenarios');
+const reference = (scenario: string) => join(scenarios, scenario, 'reference');
+
+/** A copy of a scenario's reference checkout to change. */
+function copyOf(scenario: string): string {
+  const checkout = makeScratchDirectory('recipe-grade');
+  cpSync(reference(scenario), checkout, { recursive: true });
+  return checkout;
+}
+
+test.each(readdirSync(scenarios))(
+  'the %s reference composes and agrees with itself',
+  async (scenario) => {
+    const recipes = await effectiveRecipes(reference(scenario));
+    expect(differences(recipes, recipes)).toEqual([]);
+  },
+);
+
+test('a checkout with other scopes, tags and names for the same declarations agrees', async () => {
+  const checkout = copyOf('two-nodes');
+  writeFileSync(
+    join(checkout, 'fleet/hosts/node-b.yaml'),
+    'name: node-b\nos: debian\ntags: [backup]\n',
+  );
+  const keys = join(checkout, 'layers/base/keys.yaml');
+  writeFileSync(keys, readFileSync(keys, 'utf8').replace('editor-theme:', 'theme:'));
+  rmSync(join(checkout, 'layers/tag-workstation/grants.yaml'));
+  writeFileSync(join(checkout, 'layers/host-node-a/grants.yaml'), '[apply]\n');
+  const candidate = await effectiveRecipes(checkout);
+  expect(differences(await effectiveRecipes(reference('two-nodes')), candidate)).toEqual([]);
+});
+
+test('a different mode or file text is a difference', async () => {
+  const checkout = copyOf('mac-pilot');
+  writeFileSync(join(checkout, 'layers/base/files.yaml'), '"~/.vimrc": {mode: "0644"}\n');
+  writeFileSync(join(checkout, 'layers/base/files/.inputrc'), 'set editing-mode emacs\n');
+  const found = differences(
+    await effectiveRecipes(reference('mac-pilot')),
+    await effectiveRecipes(checkout),
+  );
+  expect(found.map((line) => line.split('\n')[0])).toEqual([
+    'node-a: entries differ',
+    'node-a: files differ',
+  ]);
+});
+
+test('a script step that takes its label as Bash text is a difference', async () => {
+  const checkout = copyOf('two-nodes');
+  writeFileSync(
+    join(checkout, 'layers/host-node-b/scripts.yaml'),
+    [
+      'backup-directory:',
+      '  outputs: [directory]',
+      '  check: test -d "$HOME/backups" || exit 1',
+      '  apply: mkdir -p "$HOME/backups"',
+      'backup-label:',
+      '  inputs:',
+      '    DIRECTORY: {step: backup-directory, output: directory}',
+      '  check: grep -qx nightly "$DIRECTORY/latest" || exit 2',
+      '  apply: echo nightly > "$DIRECTORY/latest"',
+      '',
+    ].join('\n'),
+  );
+  const found = differences(
+    await effectiveRecipes(reference('two-nodes')),
+    await effectiveRecipes(checkout),
+  );
+  expect(found.map((line) => line.split('\n')[0])).toEqual(['node-b: scripts differ']);
+});

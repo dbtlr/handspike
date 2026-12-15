@@ -1,0 +1,1 @@
+- Install the `handspike-recipes` agent skill with `handspike skills install`. It teaches an agent to write a Fleet configuration: scopes, tags, variables and grants, files and links, keys, script steps and Homebrew packages. `--project` installs it into the current checkout.

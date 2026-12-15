@@ -130,6 +130,12 @@ export default defineConfig({
         },
       },
       {
+        // The recipe-skill eval grader is a plain Bun script a developer runs, not a Loom
+        // application: it has no Loom host to read its arguments or set its exit code through.
+        files: ['apps/handspike/evals/recipes/grade.ts'],
+        rules: { '@loomcli/host-bypass': 'off' },
+      },
+      {
         // The Hub's database code moves database and backup files, and the Hub's serve action and
         // service settings resolve paths and wait on its signal, with the platform's fs, path, and
         // events modules.
