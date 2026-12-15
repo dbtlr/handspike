@@ -251,6 +251,17 @@ test('an Agent that refuses the Hub credential closes with 1008, and the Hub rem
   expect(fixture.links.refusedHello(nodeA)).toBe(false);
 });
 
+test('a refusal of the Hub credential is forgotten once the Hub holds another', async () => {
+  const fixture = await hub();
+  const wrong = fixture.agent(echo, { hubKnown: newCredential('hub') });
+  await expect.poll(() => fixture.links.refusedHello(nodeA)).toBe(true);
+  wrong.stop();
+  fixture.hold(newCredential('hub'));
+  expect(fixture.links.refusedHello(nodeA)).toBe(false);
+  fixture.hold(null);
+  expect(fixture.links.refusedHello(nodeA)).toBe(false);
+});
+
 test('a call to a Node with no connection is not reached', async () => {
   const fixture = await hub();
   expect(await fixture.links.call(nodeA, 'status', undefined, { timeoutMs: 1000 })).toEqual({

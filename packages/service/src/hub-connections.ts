@@ -108,8 +108,9 @@ export function hubConnections({
   readonly record?: ConnectionRecord;
 }) {
   const links = new Map<NodeIdentity, Link>();
-  // The Nodes whose Agent refused the Hub's credential, until a connection opens for calls again.
-  const refused = new Set<NodeIdentity>();
+  // The Nodes whose Agent refused the Hub's credential, with the hash of the one it refused, until a
+  // connection opens for calls again.
+  const refused = new Map<NodeIdentity, CredentialHash>();
   // Who waits for each Node's connection to open for calls.
   const openWaiters = new Map<NodeIdentity, Set<() => void>>();
 
@@ -129,8 +130,8 @@ export function hubConnections({
       settle({ kind: 'no-answer', reason: 'The Agent connection closed before the answer came.' });
     }
     link.calls.clear();
-    if (code === unauthenticatedCloseCode && !link.open) {
-      refused.add(socket.data.node);
+    if (code === unauthenticatedCloseCode && !link.open && link.presented !== undefined) {
+      refused.set(socket.data.node, link.presented);
       record?.refused?.(link.connection);
     }
     record?.closed(link.connection);
@@ -412,9 +413,14 @@ export function hubConnections({
     probe,
     /**
      * Whether the Node's Agent refused the Hub's credential: it closed a connection at the
-     * `hello`, and no connection of the Node opened for calls since.
+     * `hello`, no connection of the Node opened for calls since, and the Hub still holds the Hub
+     * credential it refused.
      */
-    refusedHello: (node: NodeIdentity): boolean => refused.has(node),
+    refusedHello: (node: NodeIdentity): boolean => {
+      const refusedHash = refused.get(node);
+      const held = refusedHash === undefined ? undefined : credentialFor(node);
+      return held !== undefined && credentialHash(held) === refusedHash;
+    },
     websocket,
     whenOpenForCalls,
   };
