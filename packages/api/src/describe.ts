@@ -46,6 +46,34 @@ export function describePlanRefusal(refusal: PlanRefusal, node: string): string 
   }
 }
 
+const miseOverride = 'packages:mise:override:';
+const miseElsewhere = 'packages:mise:elsewhere:';
+
+/** The clause for a hold the package lane names, with the operator's next step; else undefined. */
+function describePackageHold(hold: string): string | undefined {
+  if (hold === 'packages:brew:write-access') {
+    return 'Homebrew is not writable. Ask the operator to grant write access or change ownership.';
+  }
+  if (hold === 'packages:mise:write-access') {
+    return "mise's folders are not writable. Ask the operator to grant the managed account write access to ~/.local/share/mise, ~/.local/state/mise, ~/.config/mise and ~/.config/mise/conf.d.";
+  }
+  if (hold.startsWith(miseOverride)) {
+    const file = hold.slice(miseOverride.length);
+    return `${file} asks for this tool, so Handspike leaves it alone. Remove the tool from ${file}, then plan again.`;
+  }
+  if (hold.startsWith(miseElsewhere)) {
+    const path = hold.slice(miseElsewhere.length);
+    return `mise is installed at ${path}, outside the folders Handspike uses, and Handspike never installs a second copy. Move it to ~/.local/bin, or replace the setup step under setup.mise in packages.yaml, then plan again.`;
+  }
+  if (hold === 'an Agent that reports mise') {
+    return 'the Agent does not report mise yet. Plan again once the Agent runs a version that manages mise.';
+  }
+  if (hold === 'a current inventory') {
+    return "the Hub has no current inventory of the Node. Plan again after the Agent's next inspection.";
+  }
+  return undefined;
+}
+
 /** The clause that says why an operation is held back. */
 export function describeHoldReason(reason: HoldReason): string {
   switch (reason.kind) {
@@ -56,8 +84,9 @@ export function describeHoldReason(reason: HoldReason): string {
       return `the Agent does not hold formula ${reason.formula} at version ${String(reason.version)}`;
     }
     case 'requires-held': {
-      if (reason.operation === 'packages:brew:write-access') {
-        return 'Homebrew is not writable. Ask the operator to grant write access or change ownership.';
+      const packageHold = describePackageHold(reason.operation);
+      if (packageHold !== undefined) {
+        return packageHold;
       }
       if (reason.fact !== undefined) {
         return `the inventory has no reliable answer for ${reason.fact}`;

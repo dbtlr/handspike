@@ -8,7 +8,7 @@ import { describe, expect, test } from 'vite-plus/test';
 
 import type { Inventory } from '../inventory/schema.js';
 import { composePackages, packageDocument } from '../layers/packages.js';
-import { defaultSetup, setupSteps } from './setup.js';
+import { defaultSetup, miseSetup, setupSteps } from './setup.js';
 
 type Facts = Inventory['facts'];
 const yes = { status: 'yes' } as const;
@@ -381,4 +381,185 @@ test('a request already in progress keeps its developer tools marker', () => {
   const { apply } = defaultSetup({ root: machine.root }).xcode;
   expect(machine.run(apply ?? '').code).not.toBe(0);
   expect(readFileSync(join(machine.root, marker), 'utf8')).toBe('existing');
+});
+
+describe('the default mise step', () => {
+  const pinned = { url: 'https://example.com/install.sh', version: 'v2026.12.7' };
+  function mise(machine: ReturnType<typeof node>, sha256 = '0'.repeat(64)) {
+    return defaultSetup({ root: machine.root, miseInstaller: { ...pinned, sha256 } }).mise;
+  }
+  const working = 'echo "2026.12.7 linux-x64 (2026-12-12)"';
+  // Serves a scripted installer that puts a working mise where it is told, and returns its digest.
+  function downloadable(machine: ReturnType<typeof node>, tool: 'shasum' | 'sha256sum' = 'shasum') {
+    const source = join(machine.root, 'installer.sh');
+    const installer = `#!/bin/sh
+echo "installer MISE_INSTALL_PATH=$MISE_INSTALL_PATH MISE_VERSION=$MISE_VERSION MISE_CONFIG_DIR=$MISE_CONFIG_DIR" >> '${join(machine.root, 'log')}'
+mkdir -p "\${MISE_INSTALL_PATH%/*}"
+printf '#!/bin/sh\\n${working}\\n' > "$MISE_INSTALL_PATH"
+chmod +x "$MISE_INSTALL_PATH"
+`;
+    writeFileSync(source, installer);
+    machine.program(
+      '/usr/bin/curl',
+      `while [[ $# -gt 0 ]]; do [[ $1 == --output ]] && out=$2; shift; done\ncp '${source}' "$out"`,
+    );
+    const digest = createHash('sha256').update(installer).digest('hex');
+    machine.program(`/usr/bin/${tool}`, `echo "${digest}  \${@: -1}"`);
+    return digest;
+  }
+
+  test('it needs no elevation and works on macOS and Linux alike', () => {
+    expect(defaultSetup().mise).toMatchObject({ name: 'packages.mise', elevation: 'user' });
+    for (const platform of ['Darwin', 'Linux']) {
+      const machine = node(platform);
+      machine.program('/usr/bin/mise', working);
+      expect(machine.run(mise(machine).check).code).toBe(0);
+    }
+  });
+
+  test('its check finds a working mise in each known folder', () => {
+    for (const launcher of [
+      '/home/.local/bin/mise',
+      '/opt/homebrew/bin/mise',
+      '/usr/local/bin/mise',
+      '/home/linuxbrew/.linuxbrew/bin/mise',
+      '/usr/bin/mise',
+    ]) {
+      const machine = node('Linux');
+      machine.program(launcher, working);
+      expect(machine.run(mise(machine).check).code).toBe(0);
+    }
+  });
+
+  test('its check reports absence only when no mise is in a known folder', () => {
+    const machine = node('Linux');
+    machine.program('/usr/local/bin/other', 'exit 0');
+    expect(machine.run(mise(machine).check).code).toBe(1);
+  });
+
+  test('its check fails on a mise that does not run or is not a program', () => {
+    const failing = node('Linux');
+    failing.program('/usr/local/bin/mise', 'exit 1');
+    const result = failing.run(mise(failing).check);
+    expect(result.code).toBe(3);
+    expect(result.stderr).toContain('does not run');
+    const folder = node('Linux');
+    folder.file('/opt/homebrew/bin/mise/leftover');
+    expect(folder.run(mise(folder).check).code).toBe(3);
+    const silent = node('Linux');
+    silent.program('/usr/bin/mise', 'echo hello');
+    expect(silent.run(mise(silent).check).code).toBe(3);
+  });
+
+  test('its apply runs the pinned installer of the pinned release into ~/.local/bin, then checks it', () => {
+    const machine = node('Linux');
+    const digest = downloadable(machine);
+    const result = machine.run(mise(machine, digest).apply ?? '');
+    expect(result.code).toBe(0);
+    expect(machine.calls()).toContain(
+      'installer MISE_INSTALL_PATH=/home/.local/bin/mise MISE_VERSION=v2026.12.7 MISE_CONFIG_DIR=',
+    );
+    expect(machine.run(mise(machine).check).code).toBe(0);
+  });
+
+  test('its apply checks the digest with sha256sum where shasum is missing', () => {
+    const machine = node('Linux');
+    const digest = downloadable(machine, 'sha256sum');
+    expect(machine.run(mise(machine, digest).apply ?? '').code).toBe(0);
+    expect(machine.calls().some((call) => call.startsWith('/usr/bin/sha256sum'))).toBe(true);
+  });
+
+  test('its apply refuses an installer that does not match the pin', () => {
+    const machine = node('Linux');
+    downloadable(machine);
+    const result = machine.run(mise(machine).apply ?? '');
+    expect(result.code).toBe(3);
+    expect(result.stderr).toContain('pinned SHA-256');
+    expect(machine.calls().some((call) => call.startsWith('installer'))).toBe(false);
+  });
+
+  test('its apply never installs a second copy over an existing or broken mise', () => {
+    const present = node('Linux');
+    present.program('/usr/bin/mise', working);
+    downloadable(present);
+    expect(present.run(mise(present).apply ?? '').code).toBe(0);
+    const broken = node('Linux');
+    broken.program('/usr/local/bin/mise', 'exit 1');
+    downloadable(broken);
+    expect(broken.run(mise(broken).apply ?? '').code).toBe(3);
+    for (const machine of [present, broken]) {
+      expect(machine.calls().some((call) => call.startsWith('/usr/bin/curl'))).toBe(false);
+    }
+  });
+
+  test('production pins the measured official installer of mise 2026.12.7', () => {
+    const { apply } = defaultSetup().mise;
+    expect(apply).toContain('https://github.com/jdx/mise/releases/download/v2026.12.7/install.sh');
+    expect(apply).toContain('6bc3c4745b5adce4035ec6a83fc6c5406d0a434cdde4121ea3ce0c4dce3516c2');
+    expect(apply).toContain("MISE_VERSION='v2026.12.7'");
+  });
+});
+
+describe('miseSetup', () => {
+  const node22 = { items: [{ manager: 'mise', name: 'node', version: '22' }] };
+  const software = (paths: string[]) => ({
+    home: '/home/user',
+    software: paths.map((path) => ({ path, kind: 'executable' as const })),
+  });
+
+  test('only a present mise item selects the mise step, and Homebrew steps stay out of it', () => {
+    expect(miseSetup(packages(hello), false, software([]))).toEqual({ steps: [] });
+    expect(
+      miseSetup(
+        packages({ items: [{ manager: 'mise', name: 'node', state: 'absent' }] }),
+        false,
+        software([]),
+      ),
+    ).toEqual({ steps: [] });
+    expect(names(packages(node22), { git: no, 'xcode-tools': no, homebrew: no })).toEqual([]);
+  });
+
+  test('with no mise found and none in the inventory, the default step comes first', () => {
+    expect(miseSetup(packages(node22), false, software(['/usr/bin/git']))).toEqual({
+      steps: [defaultSetup().mise],
+    });
+  });
+
+  test('a mise elsewhere holds the step and names its path, so no second copy is installed', () => {
+    expect(miseSetup(packages(node22), false, software(['/home/user/bin/mise'])).hold).toBe(
+      'packages:mise:elsewhere:/home/user/bin/mise',
+    );
+  });
+
+  test('a mise in a known folder that the capture has not seen yet is not elsewhere', () => {
+    for (const path of ['/home/user/.local/bin/mise', '/usr/local/bin/mise', '/usr/bin/mise']) {
+      expect(miseSetup(packages(node22), false, software([path]))).toEqual({
+        steps: [defaultSetup().mise],
+      });
+    }
+    expect(miseSetup(packages(node22), false, software(['/home/other/.local/bin/mise'])).hold).toBe(
+      'packages:mise:elsewhere:/home/other/.local/bin/mise',
+    );
+  });
+
+  test('a missing inventory or capture holds the step', () => {
+    expect(miseSetup(packages(node22), false, undefined).hold).toBe('a current inventory');
+    expect(miseSetup(packages(node22), undefined, software([])).hold).toBe(
+      'a current package capture',
+    );
+  });
+
+  test('a mise found in a known folder needs no step, unless the step is already monitored', () => {
+    expect(miseSetup(packages(node22), true, software([]))).toEqual({ steps: [] });
+    expect(miseSetup(packages(node22), true, software([]), new Set(['packages.mise']))).toEqual({
+      steps: [defaultSetup().mise],
+    });
+  });
+
+  test('a fleet replacement is planned as it is', () => {
+    const config = packages({ ...node22, setup: { mise: { check: 'exit 0', apply: 'true' } } });
+    expect(miseSetup(config, false, software(['/home/user/bin/mise']))).toEqual({
+      steps: [config.setup.mise],
+    });
+  });
 });

@@ -45,6 +45,56 @@ function describeDrift(drift: StateAnswer['drift']): string[] {
   ];
 }
 
+type PackageRow = Readonly<{
+  name: string;
+  versions: readonly string[];
+  reason: string;
+  outdated?: boolean | undefined;
+  declared: boolean;
+  installedByHandspike: boolean;
+}>;
+
+/** One installed item, after its manager's prefix, such as `brew formula` or `mise`. */
+function packageLine(prefix: string, row: PackageRow): string {
+  const labels = [row.declared ? 'declared' : 'undeclared', row.reason];
+  if (row.outdated) {
+    labels.push('outdated');
+  }
+  if (row.installedByHandspike) {
+    labels.push('installed by Handspike');
+  }
+  return `  ${prefix} ${[row.name, ...row.versions].join(' ')} (${labels.join(', ')})`;
+}
+
+/**
+ * Each package manager the Agent found, with its warnings and installed items. A Hub or an Agent
+ * without mise support reports Homebrew alone.
+ */
+function describePackages(packages: StateAnswer['packages']): string[] {
+  const lines: string[] = [];
+  if (packages?.installed) {
+    if (packages.otherOwner) {
+      lines.push('Warning: another account owns Homebrew. Handspike leaves ownership unchanged.');
+    }
+    if (!packages.writable) {
+      lines.push(
+        'Homebrew is not writable. Ask the operator to grant write access or change ownership.',
+      );
+    }
+    lines.push(...packages.rows.map((row) => packageLine(`brew ${row.kind}`, row)));
+  }
+  const mise = packages?.mise;
+  if (mise?.installed) {
+    if (!mise.writable) {
+      lines.push(
+        "mise's folders are not writable. Ask the operator to grant the managed account write access to them.",
+      );
+    }
+    lines.push(...mise.rows.map((row) => packageLine('mise', row)));
+  }
+  return lines;
+}
+
 /** The summary as lines for a person. */
 export function describeState(state: StateAnswer): string[] {
   const { lastReport, node } = state;
@@ -65,29 +115,7 @@ export function describeState(state: StateAnswer): string[] {
   lines.push(`Latest captures: ${captures.join('; ')}.`);
   lines.push(state.behind === null ? `${node} is not behind.` : describeBehind(state.behind));
   lines.push(...describeDrift(state.drift));
-  const packages = state.packages;
-  if (packages?.installed) {
-    if (packages.otherOwner) {
-      lines.push('Warning: another account owns Homebrew. Handspike leaves ownership unchanged.');
-    }
-    if (!packages.writable) {
-      lines.push(
-        'Homebrew is not writable. Ask the operator to grant write access or change ownership.',
-      );
-    }
-    for (const row of packages.rows) {
-      const labels = [row.declared ? 'declared' : 'undeclared', row.reason];
-      if (row.outdated) {
-        labels.push('outdated');
-      }
-      if (row.installedByHandspike) {
-        labels.push('installed by Handspike');
-      }
-      lines.push(
-        `  brew ${row.kind} ${[row.name, ...row.versions].join(' ')} (${labels.join(', ')})`,
-      );
-    }
-  }
+  lines.push(...describePackages(state.packages));
   if (state.runs.length > 0) {
     lines.push(
       `Latest runs (${String(state.runs.length)}):`,

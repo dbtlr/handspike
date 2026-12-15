@@ -11,13 +11,13 @@ A **recipe** says how a Node is set up. It is data in the Fleet configuration, a
 
 Take the first that fits. Declare the state that should hold, and let handspike work out the change.
 
-1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS: [packages](references/packages.md).
+1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS and mise on macOS and Linux: [packages](references/packages.md).
 2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
 3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md).
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 
-Handspike has no lane yet for apt, mise, scheduled jobs, services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
+Handspike has no lane yet for apt, scheduled jobs, services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
 
 ## Lay out the checkout
 
@@ -47,7 +47,7 @@ The Hub plans from the checkout that `handspike-hub serve --fleet` names. Editin
 
 1. **Declare.** Edit the checkout.
 2. **Plan.** On a Node, `handspike plan` shows that Node's plan. On the Hub, `handspike-hub node plan <node> --fleet <checkout>` shows the plan for any Node. A plan lists each change, the operations it would send, the work it holds and why, and what it cannot apply. A declaration the Hub refuses fails the plan, with an error that names the file and the problem. Fix the file and plan again.
-3. **Settle every hold.** After you change the package selection, the Hub holds package work until the Agent reports against the new selection. Wait for a check-in and plan again. A hold for sudo, a missing fact or Homebrew write access names its own reason.
+3. **Settle every hold.** After you change the package selection, the Hub holds package work until the Agent reports against the new selection. Wait for a check-in and plan again. A hold for sudo, a missing fact, a package manager's write access or a mise file that overrides a declaration names its own reason.
 4. **Apply.** Run `handspike apply --yes` on a Node that has the `apply` grant, or `handspike-hub node apply <node> --yes` on the Hub. Each plans again and pushes the result. To push only the plan you reviewed, pass the digest from that plan with `--digest`. If the plan has changed since, nothing is pushed.
 5. **Confirm.** Plan again. A settled Node plans no changes, holds nothing, and has nothing it cannot apply. `handspike state` shows that Node's captures, its runs, drift and installed packages.
 
@@ -57,7 +57,7 @@ The installed `references/commands/` holds the reference for `plan`, `apply` and
 
 ## A worked example
 
-This Mac has a standard account and a Homebrew installation that account can write to. It keeps `jq` installed, keeps `ripgrep` current, and supplies a private `~/.gitconfig` and a shell profile. Its own CLI may apply its plan.
+This Mac has a standard account and a Homebrew installation that account can write to. It keeps `jq` installed, keeps `ripgrep` current, keeps Node.js 22 through mise, and supplies a private `~/.gitconfig` and a shell profile. Its own CLI may apply its plan.
 
 `fleet/hosts/node-b.yaml`:
 ```yaml
@@ -78,6 +78,7 @@ items:
 ```yaml
 items:
   - {manager: brew, name: ripgrep, version: latest}
+  - {manager: mise, name: node, version: "22"}
 ```
 
 `layers/tag-dev/files.yaml`:
@@ -98,9 +99,9 @@ items:
 export EDITOR=vi
 ```
 
-`.profile` needs no `files.yaml` entry: a file under `files/` is enough, and the Agent keeps the existing mode or writes a new file with 0644. `jq` sits in `os-darwin` because the packages lane only runs on macOS. A Debian Node that picks up `layers/base/` does not get it.
+`.profile` needs no `files.yaml` entry: a file under `files/` is enough, and the Agent keeps the existing mode or writes a new file with 0644. `jq` sits in `os-darwin` because Homebrew items need a macOS Node. A Debian Node that picks up `layers/base/` does not get it. A mise item works on either.
 
-The first plan writes both files and holds both formulae until the Agent reports against the new package selection. Plan again after its next check-in, then apply. Every later change to the packages holds them the same way. A later edit to `.gitconfig` in the checkout reaches the Node at its next apply. An edit to `~/.gitconfig` on the Node shows up as drift.
+The first plan writes both files and holds the packages until the Agent reports against the new package selection. With no mise on the Mac yet, the plan installs it first. Plan again after its next check-in, then apply. Every later change to the packages holds them the same way. A later edit to `.gitconfig` in the checkout reaches the Node at its next apply. An edit to `~/.gitconfig` on the Node shows up as drift.
 
 ## Rules that save a refused plan
 

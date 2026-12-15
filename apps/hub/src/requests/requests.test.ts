@@ -742,6 +742,68 @@ test('state reports undeclared dependencies and updates, without exposing kept c
   expect(failed.providers).toContainEqual({ outcome: 'failed', provider: 'packages' });
 });
 
+test("state reports mise's tools and writability, without its kept checks or configuration", async () => {
+  const mise = {
+    installed: true,
+    rows: [
+      {
+        declared: true,
+        installedByHandspike: true,
+        manager: 'mise',
+        name: 'node',
+        outdated: false,
+        reason: 'direct',
+        versions: ['22.4.1'],
+      },
+      {
+        declared: false,
+        installedByHandspike: false,
+        manager: 'mise',
+        name: 'npm:prettier',
+        reason: 'unknown',
+        versions: ['3.3.3'],
+      },
+    ],
+    writable: false,
+  };
+  const homebrew = { installed: false, otherOwner: false, rows: [], writable: false };
+  reporter.report({
+    observed: {
+      packages: {
+        data: {
+          ...homebrew,
+          checks: [],
+          markers: [],
+          mise: {
+            ...mise,
+            checks: [],
+            markers: ['packages.item:mise:ripgrep'],
+            selection: 'b'.repeat(64),
+            tools: [
+              {
+                files: ['~/.config/mise/conf.d/handspike.toml'],
+                met: true,
+                name: 'node',
+                prunable: [],
+                requested: '22',
+                source: '~/.config/mise/conf.d/handspike.toml',
+              },
+            ],
+          },
+          selection: 'a'.repeat(64),
+        },
+        provider: 'packages',
+        status: 'captured',
+        summary: '',
+      },
+    },
+  });
+  const answer = await (await send(appFor(undefined), 'GET', statePath)).json();
+  expect(answer).toMatchObject({ packages: { ...homebrew, mise } });
+  expect(JSON.stringify(answer)).not.toMatch(/selection|markers|tools|handspike\.toml/u);
+  expect(stateAnswerSchema.parse(answer).packages?.mise).toEqual(mise);
+});
+
 // The one-run sudo password through the Hub (HSPK-68): it reaches the Agent's push and nothing the
 // Hub keeps or answers, its database, the database's log, a `VACUUM INTO` copy of it, the run read,
 // or state, when the Agent echoes it back, when the push is interrupted, and when the Hub pushes

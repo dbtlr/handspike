@@ -214,6 +214,33 @@ On each test machine, the test checks that:
 8. A Hub restarted as the compiled next version, `0.0.1`, brings the Agent and the CLI to it through the update call and the build download. Then a Hub at `0.3.0` does the same for that Agent, which is outside the Hub's version window. Each update succeeds at step 1, and an apply then completes.
 9. The Hub's output and database, and the Agent's output and log, hold neither the Agent credential nor the Hub credential.
 
+### Prove the mise adapter
+
+The mise test, `src/mise.rig.test.ts`, proves the mise package adapter of [Managing packages](../../docs/packages.md) with the shipped programs on each test machine. It needs a running rig and network access, because the setup step downloads mise and mise downloads each tool. Run the file alone, as the pairing test:
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/mise.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+Each test machine takes a few minutes. To run one, add `-t linux` or `-t macos`. The test prints the key lines of each proof, each on a line that starts with `[mise`.
+
+The test sets up the Hub and the guest as the delivery test does, in `~/handspike-mise` on the guest. It pairs two Nodes there by approval, each with its own home folder and state folder in that folder, so neither sees the other's mise. Their Agents check in every 20 seconds, so a change to a declaration or to a file on the guest reaches the Hub's plan within a check-in. `node-a` starts with no mise. `node-b` has mise installed in its home before the Hub plans, by the pinned installer the setup step uses, run outside Handspike. The macOS base image has Homebrew's mise in `/opt/homebrew/bin`, so on macOS the test moves it aside with `sudo` before it starts and puts it back at the end.
+
+On each test machine, the test checks that:
+
+1. For `node-a`, the plan puts the `packages.mise` setup step first, and each mise item requires it. The step runs as the managed account with no sudo, and installs the pinned mise release to `~/.local/bin/mise`. Then the items install.
+2. A pinned tool, `jq` at `"1.7"`, is written to `~/.config/mise/conf.d/handspike.toml` and installed, and a second plan needs no operation.
+3. For `node-b`, the plan has no setup step, and the apply leaves its `~/.local/bin/mise` unchanged.
+4. With the version omitted, the installed `jq` stays at its version under a `latest` entry, and `handspike state` reports it outdated. Declared `latest`, it is upgraded.
+5. With `jq` asked for in `~/.config/mise/config.toml`, the item is held, the hold names that file, and the apply leaves the file as it was.
+6. A withdrawn declaration retires its check, leaves the entry in `handspike.toml` and the tool installed, and `handspike state` reports the tool undeclared.
+7. `state: absent` removes the entry from `handspike.toml` and the tool's versions, and a second plan needs no operation.
+8. `handspike state` shows the mise rows with their installed versions.
+
 ### Prove the encrypted Agent connection
 
 The pairing test above proves the Agent connection and the CLI's verified requests with the shipped programs, including recovery after a cut link and a Hub restart. The connection proof below runs a proof program and a proof Hub instead, and stays for what only it covers on the test machines: a Hub that replaces its listener to renew its serving certificate, and the idle cost of a connection, which it measures.

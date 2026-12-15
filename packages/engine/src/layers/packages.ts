@@ -1,13 +1,13 @@
 import { z } from 'zod';
 
-import { packageItem, packageKey } from '../packages/schema.js';
+import { brewItem, miseItem, packageKey } from '../packages/schema.js';
 import type { PackageItem } from '../packages/schema.js';
 import { scriptDefaults, scriptInputs } from './scripts.js';
 import type { Script } from './scripts.js';
 import { selectValue, scopedField } from './values.js';
 import type { Origin, Scoped } from './values.js';
 
-const item = z
+const brewDeclaration = z
   .strictObject({
     manager: z.literal('brew'),
     name: z.string(),
@@ -25,7 +25,19 @@ const item = z
     kind: options?.kind ?? 'formula',
     greedy: options?.greedy ?? false,
   }))
-  .pipe(packageItem);
+  .pipe(brewItem);
+
+// A mise item has no kind and no options; the strict object refuses them.
+const miseDeclaration = z
+  .strictObject({
+    manager: z.literal('mise'),
+    name: z.string(),
+    state: z.enum(['present', 'absent']).default('present'),
+    version: z.string().optional(),
+  })
+  .pipe(miseItem);
+
+const item = z.discriminatedUnion('manager', [brewDeclaration, miseDeclaration]);
 
 // A replacement keeps only the account and timeout options, so it stays one self-contained step.
 // The script schema still validates every value it supplies.
@@ -59,6 +71,7 @@ export const packageDocument = z
       .strictObject({
         xcode: setupStep('packages.xcode').optional(),
         homebrew: setupStep('packages.homebrew').optional(),
+        mise: setupStep('packages.mise').optional(),
       })
       .optional(),
   })
@@ -80,8 +93,8 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
     }
   }
   const reports = scopedField(parts, (doc) => doc.inventory);
-  const setup: Partial<Record<'xcode' | 'homebrew', Script>> = {};
-  for (const key of ['xcode', 'homebrew'] as const) {
+  const setup: Partial<Record<'xcode' | 'homebrew' | 'mise', Script>> = {};
+  for (const key of ['xcode', 'homebrew', 'mise'] as const) {
     const choices = scopedField(parts, (doc) => doc.setup?.[key]);
     if (choices.length) {
       setup[key] = selectValue(choices, ['packages', 'setup', key], origins);

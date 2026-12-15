@@ -10,8 +10,9 @@ import type { KeptThing } from '../formula/drift.js';
 import { operation } from '../formula/formula.js';
 import type { Formula } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
-import { packageItem } from '../packages/schema.js';
-import type { PackageItem } from '../packages/schema.js';
+import { scriptedMise } from '../packages/mise-fixture.js';
+import { miseItem, packageItem } from '../packages/schema.js';
+import type { MiseItem, PackageItem } from '../packages/schema.js';
 import { keptPackage, packageFormula } from './packages.js';
 import type { PackageInputs } from './packages.js';
 
@@ -474,4 +475,284 @@ test('absence recognizes the repository prefix brew strips when listing a tap', 
   expect(result.status).toBe('completed');
   expect(m.writesSince()).toEqual(['untap example/tools']);
   expect(m.state.taps.size).toBe(0);
+});
+
+/** A Node with a scripted mise, and a runner of packages.item operations over it. */
+function miseMachine() {
+  const home = makeScratchDirectory('packages-mise');
+  const mise = scriptedMise(home);
+  const executor = scriptedExecutor(home, {
+    '/bin/sh': mise.sh,
+    mise: () => {
+      throw new Error('mise on PATH must never run');
+    },
+  });
+  const formulas = new Map([[packageFormula.name, packageFormula as Formula]]);
+  const previous = new Map<string, KeptThing>();
+  let runs = 0;
+  const run = async (inputs: PackageInputs) => {
+    const [result] = await runOperations(
+      {
+        executor,
+        formulas,
+        backupDir: join(home, `backup-${runs++}`),
+        secrets: [],
+        previous,
+        starting: async () => {},
+        ended: ({ id }, _index, entry) => {
+          if (entry.kind === 'record') {
+            previous.set(id, { ...entry, thing: id });
+          } else if (entry.kind === 'retire') {
+            previous.delete(id);
+          }
+        },
+      },
+      [operation(packageFormula, inputs)],
+    );
+    return result!;
+  };
+  const check = () => recheck(formulas, executor, [...previous.values()], { detailLength: 512 });
+  return { ...mise, executor, run, check, previous };
+}
+
+const tool = (fields: Partial<MiseItem> & { name: string }): MiseItem =>
+  miseItem.parse({ manager: 'mise', state: 'present', ...fields });
+
+const kept = (m: ReturnType<typeof miseMachine>) =>
+  [...m.previous.values()].map((thing) => keptPackage(thing));
+
+test('a mise item is named by its tool name exactly as mise lists it', () => {
+  expect(operation(packageFormula, tool({ name: 'npm:prettier' })).id).toBe(
+    'packages.item:mise:npm:prettier',
+  );
+  expect(operation(packageFormula, tool({ name: 'github:Owner/Repo' })).id).toBe(
+    'packages.item:mise:github:Owner/Repo',
+  );
+  expect(packageFormula.describe(tool({ name: 'node', version: '22' }))).toBe(
+    'install mise node at 22',
+  );
+  expect(packageFormula.describe(tool({ name: 'node', version: 'latest' }))).toBe(
+    'install or upgrade mise node',
+  );
+  expect(packageFormula.describe(tool({ name: 'node', state: 'absent' }))).toBe('remove mise node');
+});
+
+test('a missing tool is written into handspike.toml online, installed, and recorded as installed by handspike', async () => {
+  const m = miseMachine();
+  expect(await m.run(tool({ name: 'node', version: '22' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.writesSince()).toEqual([`change use --fuzzy --path ${m.handspikePath} node@22`]);
+  expect(kept(m)).toEqual([
+    {
+      item: tool({ name: 'node', version: '22' }),
+      versions: ['22.0.0'],
+      installedByHandspike: true,
+    },
+  ]);
+  // A second run with the same declaration changes nothing.
+  expect(await m.run(tool({ name: 'node', version: '22' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  expect(m.writesSince()).toEqual([]);
+});
+
+test('a tool declared by a registry alias fails, names the tool mise lists, and leaves no entry in handspike.toml', async () => {
+  const m = miseMachine();
+  m.state.aliases.set('nodejs', 'node');
+  m.state.handspike.set('jq', 'latest');
+  const result = await m.run(tool({ name: 'nodejs', version: '22' }));
+  expect(result).toMatchObject({ status: 'failed' });
+  expect(result.detail).toContain('mise lists nodejs as node; declare node');
+  // The entry mise wrote under its own name is removed again; the install and other entries stay.
+  expect([...m.state.handspike.keys()]).toEqual(['jq']);
+  expect(m.state.installed.get('node')).toEqual(['22.0.0']);
+  expect(kept(m)).toEqual([]);
+});
+
+test('an omitted version takes an installed tool under management offline, keeping its version', async () => {
+  const m = miseMachine();
+  m.state.installed.set('jq', ['1.7.1']);
+  m.state.outdated.add('jq');
+  expect(await m.run(tool({ name: 'jq' }))).toMatchObject({ status: 'completed' });
+  expect(m.writesSince()).toEqual([`change-offline use --fuzzy --path ${m.handspikePath} jq`]);
+  expect(m.state.handspike.get('jq')).toBe('latest');
+  expect(kept(m)).toEqual([
+    { item: tool({ name: 'jq' }), versions: ['1.7.1'], installedByHandspike: false },
+  ]);
+  // Without latest, an update is never asked about or installed.
+  expect(await m.run(tool({ name: 'jq' }))).toMatchObject({ detail: 'already holds' });
+  expect(m.state.runs.some((run) => run.startsWith('check'))).toBe(false);
+});
+
+test('a pin that an installed version meets never upgrades', async () => {
+  const m = miseMachine();
+  m.state.installed.set('node', ['22.4.1']);
+  m.state.handspike.set('node', '22');
+  m.state.outdated.add('node');
+  expect(await m.run(tool({ name: 'node', version: '22' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  expect(m.writesSince()).toEqual([]);
+});
+
+test('latest upgrades only a tool mise reports outdated, online', async () => {
+  const m = miseMachine();
+  m.state.installed.set('jq', ['1.7.1']);
+  m.state.handspike.set('jq', 'latest');
+  expect(await m.run(tool({ name: 'jq', version: 'latest' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  m.state.outdated.add('jq');
+  expect(await m.run(tool({ name: 'jq', version: 'latest' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.writesSince()).toEqual(['change upgrade jq']);
+  expect(m.state.runs.filter((run) => run.includes('outdated'))).toEqual([
+    'check outdated --json',
+    'check outdated --json',
+    'check outdated --json',
+  ]);
+});
+
+test('a global file that outranks handspike.toml holds the item and is named, and nothing is written', async () => {
+  const m = miseMachine();
+  m.state.installed.set('node', ['20.1.0', '22.4.1']);
+  m.state.handspike.set('node', '22');
+  m.state.others.push({
+    path: '.config/mise/config.toml',
+    above: true,
+    tools: new Map([['node', '20']]),
+  });
+  const result = await m.run(tool({ name: 'node', version: '22' }));
+  expect(result.status).toBe('failed');
+  expect(result.detail).toContain('~/.config/mise/config.toml asks for node');
+  expect(m.writesSince()).toEqual([]);
+});
+
+test('a global file that handspike.toml outranks does not hold the item', async () => {
+  const m = miseMachine();
+  m.state.installed.set('node', ['20.1.0', '22.4.1']);
+  m.state.others.push({
+    path: '.config/mise/conf.d/aa.toml',
+    above: false,
+    tools: new Map([['node', '20']]),
+  });
+  expect(await m.run(tool({ name: 'node', version: '22' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.state.handspike.get('node')).toBe('22');
+});
+
+test('absent removes the entry, then prunes what nothing needs, and retires the record', async () => {
+  const m = miseMachine();
+  m.state.installed.set('ripgrep', ['14.1.1']);
+  await m.run(tool({ name: 'ripgrep' }));
+  m.writesSince();
+  expect(m.previous.size).toBe(1);
+  expect(await m.run(tool({ name: 'ripgrep', state: 'absent' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.writesSince()).toEqual([
+    `change unuse --no-prune --path ${m.handspikePath} ripgrep`,
+    'change prune --tools ripgrep',
+  ]);
+  expect(m.state.installed.has('ripgrep')).toBe(false);
+  expect(m.previous.size).toBe(0);
+  expect(await m.run(tool({ name: 'ripgrep', state: 'absent' }))).toMatchObject({
+    detail: 'already holds',
+  });
+});
+
+test('absent is held while another global file asks for the tool', async () => {
+  const m = miseMachine();
+  m.state.installed.set('ripgrep', ['14.1.1']);
+  m.state.others.push({
+    path: '.config/mise/conf.d/aa.toml',
+    above: false,
+    tools: new Map([['ripgrep', '14']]),
+  });
+  const result = await m.run(tool({ name: 'ripgrep', state: 'absent' }));
+  expect(result.status).toBe('failed');
+  expect(result.detail).toContain('~/.config/mise/conf.d/aa.toml asks for ripgrep');
+  expect(m.writesSince()).toEqual([]);
+});
+
+test('an account that cannot write mise’s folders holds a change, but not a state that holds', async () => {
+  const m = miseMachine();
+  m.state.located = 'found 0 no';
+  m.state.installed.set('jq', ['1.7.1']);
+  m.state.handspike.set('jq', 'latest');
+  expect(await m.run(tool({ name: 'jq' }))).toMatchObject({ detail: 'already holds' });
+  const result = await m.run(tool({ name: 'node' }));
+  expect(result.status).toBe('failed');
+  expect(result.detail).toContain("cannot write mise's folders");
+  expect(m.writesSince()).toEqual([]);
+});
+
+test('without mise in a known folder a present tool holds for setup, and an absent one holds', async () => {
+  const m = miseMachine();
+  m.state.located = 'none';
+  const result = await m.run(tool({ name: 'node' }));
+  expect(result.status).toBe('failed');
+  expect(result.detail).toContain('mise is not installed');
+  expect(await m.run(tool({ name: 'node', state: 'absent' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  expect(m.state.runs).toEqual([]);
+});
+
+test('a failed read or change of mise fails the item without mise output', async () => {
+  const m = miseMachine();
+  m.state.fail.set('config ls --json', failed());
+  const read = await m.run(tool({ name: 'node' }));
+  expect(read.status).toBe('failed');
+  expect(read.detail).toMatch(/^.*mise/u);
+  expect(read.detail).not.toMatch(/example\.com|tok3n/u);
+  m.state.fail.delete('config ls --json');
+  m.state.fail.set(`use --fuzzy --path ${m.handspikePath} node`, failed());
+  expect(await m.run(tool({ name: 'node' }))).toMatchObject({
+    status: 'failed',
+    detail: `mise use --fuzzy --path ${m.handspikePath} node exited with code 1`,
+  });
+  expect(m.previous.size).toBe(0);
+});
+
+test('a recheck reads offline: an entry that leaves, an override, or an unmet pin drifts; another version that meets the pin does not', async () => {
+  const m = miseMachine();
+  await m.run(tool({ name: 'node', version: '22' }));
+  m.state.outdated.add('node');
+  expect((await m.check()).map((r) => r.outcome)).toEqual(['holds']);
+  // Another installed version that still meets the pin.
+  m.state.installed.set('node', ['22.0.0', '22.9.0']);
+  expect((await m.check()).map((r) => r.outcome)).toEqual(['holds']);
+  m.state.installed.set('node', ['20.1.0']);
+  expect((await m.check()).map((r) => r.outcome)).toEqual(['drifted']);
+  m.state.installed.set('node', ['22.9.0']);
+  m.state.others.push({
+    path: '.config/mise/config.override.toml',
+    above: true,
+    tools: new Map([['node', '22']]),
+  });
+  expect((await m.check()).map((r) => r.outcome)).toEqual(['drifted']);
+  m.state.others = [];
+  m.state.handspike.delete('node');
+  expect((await m.check()).map((r) => r.outcome)).toEqual(['drifted']);
+  expect(m.state.runs.every((run) => run.startsWith('read') || run.startsWith('change'))).toBe(
+    true,
+  );
+  expect(m.state.runs.some((run) => run.startsWith('check'))).toBe(false);
+});
+
+test('withdrawal of a mise item retires its check and runs no mise', async () => {
+  const m = miseMachine();
+  m.state.installed.set('jq', ['1.7.1']);
+  await m.run(tool({ name: 'jq' }));
+  const before = m.state.runs.length;
+  expect(await m.run({ retire: true, item: tool({ name: 'jq' }) })).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.state.runs.length).toBe(before);
+  expect(m.previous.size).toBe(0);
+  expect(m.state.handspike.get('jq')).toBe('latest');
 });

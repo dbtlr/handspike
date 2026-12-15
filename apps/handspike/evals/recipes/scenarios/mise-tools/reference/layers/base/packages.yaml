@@ -1,0 +1,4 @@
+items:
+  - { manager: mise, name: node, version: '22' }
+  - { manager: mise, name: npm:prettier, version: latest }
+  - { manager: mise, name: ripgrep, state: absent }

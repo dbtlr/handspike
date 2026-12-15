@@ -26,7 +26,9 @@ const nodeAWithInterval = (value: string) => ({
   'fleet/hosts/node-a.yaml': `name: node-a\nos: debian\ncheckInInterval:${value === '' ? '' : ` ${value}`}\n`,
 });
 
-const defaultScope = { files: [], workspaceRoot: '~/workspaces' };
+// Every Node reports its package managers by default: Homebrew on macOS, and mise anywhere.
+const defaultPackages = { inventory: true, items: [] };
+const defaultScope = { files: [], packages: defaultPackages, workspaceRoot: '~/workspaces' };
 
 test('names the files the layers own, in one fixed order, with the fixed workspace root older Agents require', async () => {
   const dir = checkout({
@@ -37,6 +39,7 @@ test('names the files the layers own, in one fixed order, with the fixed workspa
   });
   expect((await nodeFleetAnswer('node-a', dir)).captureScope).toEqual({
     files: ['~/.config/tmux/tmux.conf', '~/.gitconfig', '~/.zshrc'],
+    packages: defaultPackages,
     workspaceRoot: '~/workspaces',
   });
 });
