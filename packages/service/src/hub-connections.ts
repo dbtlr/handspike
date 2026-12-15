@@ -257,11 +257,15 @@ export function hubConnections({
     sendPings: false,
   };
   // Probes a connection after its `hello`, and opens it for calls once the Agent answers while it
-  // is still the Node's. A connection that does not answer stays open and is not open for calls.
+  // is still the Node's. A connection still the Node's that does not answer is closed, so the Agent
+  // connects again and gets a fresh `hello` and probe.
   async function probeAtOpening(socket: Socket, link: Link): Promise<void> {
     try {
       await probe(socket.data.node);
     } catch {
+      if (current(socket) === link) {
+        terminate(socket);
+      }
       return;
     } finally {
       delete link.opening;

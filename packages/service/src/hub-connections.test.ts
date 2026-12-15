@@ -423,7 +423,7 @@ test('a call sent while the opening probe is outstanding waits for it, then is s
   expect(await waiting).toMatchObject({ kind: 'answer', status: 200 });
 });
 
-test('a call whose opening probe goes unanswered is not reached', async () => {
+test('a call whose opening probe goes unanswered is not reached, and the Hub closes the connection', async () => {
   const fixture = await hub();
   const agent = await scripted(fixture, { replies: false });
   await agent.next('probe');
@@ -432,6 +432,9 @@ test('a call whose opening probe goes unanswered is not reached', async () => {
     kind: 'not-reached',
   });
   expect(performance.now() - started).toBeGreaterThan(4000);
+  expect(fixture.links.connected(nodeA)).toBe(false);
+  await expect.poll(() => agent.socket.readyState).toBe(WebSocket.CLOSED);
+  expect(fixture.events).toEqual(['opened node-a', 'closed']);
 }, 10000);
 
 test('no reason and no refusal names a credential', async () => {
