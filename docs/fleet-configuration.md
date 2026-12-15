@@ -112,12 +112,13 @@ grant takes effect on the next request. Invalid configuration never grants acces
 See [ADR-0015](decisions/0015-grants-set-what-a-node-may-ask.md) and
 [ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md).
 
-## Manage Homebrew packages
+## Manage packages
 
-On macOS, use [packages.yaml](packages.md) to manage formulae, casks and
-taps. The Hub plans setup from inspection and uses package observations from
-the Agent to plan changes. Run `handspike state` to see installed versions,
-available updates and undeclared items.
+Use [packages.yaml](packages.md) to manage Homebrew formulae, casks and taps
+on macOS, and mise tools on macOS and Linux. The Hub plans each package
+manager's setup from inspection and the Agent's package observations, and
+uses those observations to plan changes. Run `handspike state` to see
+installed versions, available updates and undeclared items.
 
 ## Manage a shared setting
 
