@@ -338,22 +338,33 @@ test('the run script drops every MISE_ variable the account set and runs mise as
       },
       encoding: 'utf8',
     }).stdout.split('\n');
+  // The settings variables override the account's global [settings] (see runScript).
+  const settings = ['MISE_AUTO_INSTALL=0', 'MISE_LOG_LEVEL=warn', 'MISE_NO_ENV=1'];
   expect(run('read')).toEqual([
     '/',
     'ls',
     '--json',
-    'MISE_AUTO_INSTALL=0',
-    'MISE_NO_ENV=1',
+    ...settings,
     'MISE_OFFLINE=1',
+    'MISE_QUIET=0',
     '',
   ]);
-  expect(run('check')).toEqual(['/', 'ls', '--json', 'MISE_AUTO_INSTALL=0', 'MISE_NO_ENV=1', '']);
+  expect(run('check')).toEqual([
+    '/',
+    'ls',
+    '--json',
+    ...settings,
+    'MISE_OFFLINE=0',
+    'MISE_QUIET=0',
+    '',
+  ]);
   expect(run('change')).toEqual([
     '/',
     'ls',
     '--json',
-    'MISE_AUTO_INSTALL=0',
-    'MISE_NO_ENV=1',
+    ...settings,
+    'MISE_OFFLINE=0',
+    'MISE_QUIET=0',
     'MISE_YES=1',
     '',
   ]);
@@ -451,6 +462,39 @@ test.skipIf(realMise === null && !process.env.CI)(
     ]);
   },
 );
+
+// A closed local port stands in for unreachable sources, so the check fails without the network.
+const unreachable = 'http://127.0.0.1:9';
+
+for (const settings of [
+  'quiet = true',
+  'log_level = "error"',
+  'offline = true',
+  'offline = true\nquiet = true',
+]) {
+  test.skipIf(realMise === null && !process.env.CI)(
+    `with the real mise, an update check that cannot reach its sources rejects even with ${settings} in the global settings`,
+    async () => {
+      const home = makeScratchDirectory('mise-real');
+      mkdirSync(join(home, '.local/bin'), { recursive: true });
+      symlinkSync(realMise ?? 'mise', join(home, '.local/bin/mise'));
+      mkdirSync(join(home, '.local/share/mise/installs/node/22.4.1'), { recursive: true });
+      mkdirSync(join(home, '.config/mise/conf.d'), { recursive: true });
+      writeFileSync(join(home, conf), '[tools]\nnode = "latest"\n');
+      writeFileSync(join(home, globalConfig), `[settings]\n${settings}\n`);
+      const loom = programHost(home);
+      const proxies = { HTTPS_PROXY: unreachable, HTTP_PROXY: unreachable, ALL_PROXY: unreachable };
+      const executor = localExecutor(
+        { ...loom, env: { ...loom.env, ...proxies } },
+        new AbortController().signal,
+      );
+      const install = (await miseAdapter.locate(executor))!;
+      await expect(miseAdapter.outdated(executor, install)).rejects.toThrow(
+        'mise could not reach its sources',
+      );
+    },
+  );
+}
 
 test.skipIf(realMise === null && !process.env.CI)(
   'with the real mise, offline, an omitted version takes an installed tool under management, and unuse removes only its entry',

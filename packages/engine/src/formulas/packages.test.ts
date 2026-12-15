@@ -557,6 +557,19 @@ test('a missing tool is written into handspike.toml online, installed, and recor
   expect(m.writesSince()).toEqual([]);
 });
 
+test('a tool declared by a registry alias fails, names the tool mise lists, and leaves no entry in handspike.toml', async () => {
+  const m = miseMachine();
+  m.state.aliases.set('nodejs', 'node');
+  m.state.handspike.set('jq', 'latest');
+  const result = await m.run(tool({ name: 'nodejs', version: '22' }));
+  expect(result).toMatchObject({ status: 'failed' });
+  expect(result.detail).toContain('mise lists nodejs as node; declare node');
+  // The entry mise wrote under its own name is removed again; the install and other entries stay.
+  expect([...m.state.handspike.keys()]).toEqual(['jq']);
+  expect(m.state.installed.get('node')).toEqual(['22.0.0']);
+  expect(kept(m)).toEqual([]);
+});
+
 test('an omitted version takes an installed tool under management offline, keeping its version', async () => {
   const m = miseMachine();
   m.state.installed.set('jq', ['1.7.1']);

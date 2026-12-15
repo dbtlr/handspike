@@ -29,6 +29,8 @@ export function scriptedMise(home: string) {
     fail: new Map<string, RunResult | undefined>(),
     /** Every mise run as `<mode> <args>`. */
     runs: [] as string[],
+    /** Registry aliases: `use` writes the tool under the name each maps to, as `nodejs` to `node`. */
+    aliases: new Map<string, string>(),
   };
   /** The installed version a request resolves to, or undefined. */
   const resolve = (request: string, versions: readonly string[]) =>
@@ -155,7 +157,8 @@ export function scriptedMise(home: string) {
       args[3] === handspikePath
     ) {
       const at = name.indexOf('@', name.startsWith('@') ? 1 : 0);
-      const tool = at === -1 ? name : name.slice(0, at);
+      const declared = at === -1 ? name : name.slice(0, at);
+      const tool = state.aliases.get(declared) ?? declared;
       const request = at === -1 ? 'latest' : name.slice(at + 1);
       const versions = state.installed.get(tool) ?? [];
       if (resolve(request, versions) === undefined) {

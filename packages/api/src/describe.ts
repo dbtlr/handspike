@@ -59,7 +59,7 @@ function describePackageHold(hold: string): string | undefined {
   }
   if (hold.startsWith(miseOverride)) {
     const file = hold.slice(miseOverride.length);
-    return `${file} asks for this tool and outranks the file Handspike writes. Remove the tool from ${file}, then plan again.`;
+    return `${file} asks for this tool, so Handspike leaves it alone. Remove the tool from ${file}, then plan again.`;
   }
   if (hold.startsWith(miseElsewhere)) {
     const path = hold.slice(miseElsewhere.length);

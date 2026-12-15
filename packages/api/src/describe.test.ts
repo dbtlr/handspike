@@ -167,7 +167,7 @@ test('each package hold tells the operator the next step', () => {
     "mise's folders are not writable. Ask the operator to grant the managed account write access to ~/.local/share/mise, ~/.local/state/mise, ~/.config/mise and ~/.config/mise/conf.d.",
   );
   expect(held('packages:mise:override:~/.config/mise/config.toml')).toBe(
-    '~/.config/mise/config.toml asks for this tool and outranks the file Handspike writes. Remove the tool from ~/.config/mise/config.toml, then plan again.',
+    '~/.config/mise/config.toml asks for this tool, so Handspike leaves it alone. Remove the tool from ~/.config/mise/config.toml, then plan again.',
   );
   expect(held('packages:mise:elsewhere:/home/user/bin/mise')).toBe(
     'mise is installed at /home/user/bin/mise, outside the folders Handspike uses, and Handspike never installs a second copy. Move it to ~/.local/bin, or replace the setup step under setup.mise in packages.yaml, then plan again.',

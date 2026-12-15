@@ -292,13 +292,36 @@ async function applyMise(ctx: FormulaContext, item: MiseItem, found: MiseFound) 
   }
   // Offline, an omitted version writes `latest` and keeps the installed version.
   const fresh = mise.versions.length === 0;
+  const before = await handspikeEntries(ctx, install);
   const used = await miseAdapter.use(
     ctx.executor,
     install,
     item,
     item.version === undefined && !fresh,
   );
-  return used.ok && fresh ? { ...used, written: new Map([[0, { installed: true }]]) } : used;
+  if (!used.ok) {
+    return used;
+  }
+  // mise writes a registry alias, such as `nodejs`, under the tool's own name, `node`. Such an entry
+  // could never match the declaration, so it is removed again, keeping what was installed.
+  const after = await handspikeEntries(ctx, install);
+  if (!after.has(item.name)) {
+    const added = [...after].filter((tool) => !before.has(tool));
+    for (const tool of added) {
+      await miseAdapter.unuse(ctx.executor, install, { ...item, name: tool, state: 'absent' });
+    }
+    const listed = added.length > 0 ? added.join(', ') : 'another name';
+    return { ok: false, detail: `mise lists ${item.name} as ${listed}; declare ${listed}` };
+  }
+  return fresh ? { ...used, written: new Map([[0, { installed: true }]]) } : used;
+}
+
+/** The tools `handspike.toml` asks for, read offline. */
+async function handspikeEntries(ctx: FormulaContext, install: MiseInstall) {
+  const configured = await miseAdapter.configured(ctx.executor, install);
+  return new Set(
+    [...configured].filter(([, tool]) => tool.files.includes(handspikeMiseFile)).map(([n]) => n),
+  );
 }
 
 async function applyBrew(ctx: FormulaContext, item: BrewItem, found: BrewFound) {

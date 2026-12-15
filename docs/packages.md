@@ -72,7 +72,11 @@ A mise item has no kind and no options. Two spellings are configuration
 errors, because mise lists the tool under another name and Handspike could
 never match the declaration to what is installed: a `core:` prefix, since mise
 lists `core:node` as `node`, and tool options in brackets, since mise lists
-`cargo:ripgrep[features=pcre2]` as `cargo:ripgrep`.
+`cargo:ripgrep[features=pcre2]` as `cargo:ripgrep`. A registry alias, such as
+`nodejs` for `node` or `golang` for `go`, fails its apply for the same reason:
+mise writes the tool under its own name. Handspike removes that entry from
+`handspike.toml` again, keeps what was installed, and names the tool to
+declare instead.
 
 A version is omitted, `latest`, or a pin that mise reads, such as `"22"`,
 `"22.4.1"`, `temurin-21` or `prefix:1.2`. Handspike passes the pin to mise as

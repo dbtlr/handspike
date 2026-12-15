@@ -148,13 +148,15 @@ printf '%s\\n' "$result"
  * The first argument is the mode: \`read\` runs offline, \`check\` online, \`change\` online and
  * answering yes to any prompt, and \`change-offline\` offline and answering yes. The rest is the
  * launcher and its arguments. A configuration's \`[env]\` never runs, and nothing installs on
- * its own.
+ * its own. The variables also override the account's global \`[settings]\`: \`offline\` would make an
+ * online run offline, and \`quiet\` or a stricter \`log_level\` would hide the warning that is the
+ * only sign of a failed update check.
  */
 export const runScript = `
 for name in $(env | sed -n 's/^\\(MISE_[A-Za-z0-9_]*\\)=.*/\\1/p'); do unset "$name"; done
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
-export MISE_NO_ENV=1 MISE_AUTO_INSTALL=0
-case $1 in read|change-offline) export MISE_OFFLINE=1;; esac
+export MISE_NO_ENV=1 MISE_AUTO_INSTALL=0 MISE_QUIET=0 MISE_LOG_LEVEL=warn
+case $1 in read|change-offline) export MISE_OFFLINE=1;; *) export MISE_OFFLINE=0;; esac
 case $1 in change|change-offline) export MISE_YES=1;; esac
 shift
 exec "$@"

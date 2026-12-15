@@ -27,7 +27,7 @@ items:
 | Field | Meaning |
 | --- | --- |
 | `manager` | `brew` or `mise`. |
-| `name` | For Homebrew, the exact formula or cask name, including any version in it, such as `python@3.13`. A tap is `owner/repository`. For mise, the tool as `mise ls` lists it, with its backend prefix when it has one, such as `node`, `npm:prettier` or `aqua:cli/cli`. A mise name never starts with `core:` and never carries options in brackets. |
+| `name` | For Homebrew, the exact formula or cask name, including any version in it, such as `python@3.13`. A tap is `owner/repository`. For mise, the tool as `mise ls` lists it, with its backend prefix when it has one, such as `node`, `npm:prettier` or `aqua:cli/cli`. A mise name never starts with `core:`, never carries options in brackets, and is never a registry alias such as `nodejs` or `golang`: declare `node` or `go`. |
 | `version` | Leave it out to install the item once and leave its version alone. `latest` also upgrades whenever the manager reports an update. Homebrew accepts no other version, and neither a tap nor an item with `state: absent` takes one. mise also takes a pin it reads, such as `"22"` or `"22.4.1"`: the item is met by any installed version that meets the pin, and never upgrades. Quote a pin, so YAML keeps it a string. |
 | `state` | `present`, the default, or `absent`. For Homebrew it uninstalls a formula or cask, or untaps a tap. For mise it removes the tool from handspike's own mise file and its versions that no other mise configuration needs. |
 | `options.kind` | Homebrew only: `formula`, the default, `cask` or `tap`. |
