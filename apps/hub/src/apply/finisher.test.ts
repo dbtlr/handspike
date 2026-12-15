@@ -322,6 +322,24 @@ test('what a run left is pushed at the first report half the interval after the 
   expect(pushes).toBe(1);
 });
 
+test('an apply that never reached the Agent after a run ended is finished at the next report, without the wait', async () => {
+  endedRun('failed');
+  // The operator applied after that run ended, and the push never reached the Agent.
+  behindStore(database).mark(nodeA, 'unreached', 'The Agent did not answer.', undefined, at(5));
+  clock = at(6);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+});
+
+test('a run that ends after an apply never reached the Agent still starts the wait', async () => {
+  behindStore(database).mark(nodeA, 'unreached', 'The Agent did not answer.', undefined, at(3));
+  endedRun('failed');
+  clock = at(6);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()).toMatchObject({ reason: 'incomplete' });
+});
+
 test('the end of a run the Hub carries out itself starts the wait too', async () => {
   markBehind();
   const run = newRunIdentity();

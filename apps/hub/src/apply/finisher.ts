@@ -15,7 +15,8 @@ import { takePushLock } from './push-lock.js';
 // progress until it has cleared, marked, or pushed, and reads when runs ended only from its own run
 // records, never from the report. After any run of the Node ends, it pushes nothing until half the
 // Node's check-in interval has passed since the Hub recorded that end, counted to the time it heard
-// the report.
+// the report. An apply whose push never reached the Agent after that end is not held by the wait:
+// none of it was carried out, so the Hub finishes it at the Node's next report.
 
 /** How long the finisher waits for a plan before it lets go of the Node's lock. */
 export const defaultPlanBoundMs = 30_000;
@@ -79,11 +80,19 @@ export function applyFinisher(c: FinisherContext): Finisher {
   }
 
   // Whether the latest end of a run of `node` was recorded less than half of `report`'s check-in
-  // interval before `heardAt`, when the Hub heard the report, and the run, when it was.
+  // interval before `heardAt`, when the Hub heard the report, and the run, when it was. The wait
+  // does not hold a Node marked `unreached` since that end: a push made after it never reached the
+  // Agent, so the run that ended is not what the Node is behind for.
   function inWait(node: NodeIdentity, report: Report, heardAt: number) {
     const last = runs.lastEnded(node);
     const waitMs = report.intervalSeconds * 500;
-    return last !== undefined && heardAt - Date.parse(last.endedAt) < waitMs ? last : undefined;
+    if (last === undefined || heardAt - Date.parse(last.endedAt) >= waitMs) {
+      return undefined;
+    }
+    const held = behind.get(node);
+    const unreachedSince =
+      held?.reason === 'unreached' && Date.parse(held.recordedAt) >= Date.parse(last.endedAt);
+    return unreachedSince ? undefined : last;
   }
 
   // The plan for `node`, or `undefined` when it does not return in time: the caller then lets go

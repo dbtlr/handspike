@@ -114,7 +114,7 @@ The Agent still listens, at `--listen`, by default `127.0.0.1:7421`. It refuses 
 
 ### The Agent reports once its connection is open for calls
 
-When the Agent has answered the first probe after a `hello`, it makes a prompt report, without capturing ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). A retry that was waiting after a report got no answer is replaced by it. The Hub then holds what the Agent logged while it was away, and finishes the apply of a Node that is behind as it does after any report ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)): it plans again from the state it now holds, and pushes what is still owed. The connection itself starts no run, and changes no capture schedule.
+When the Agent has answered the first probe after a `hello`, it makes a prompt report, without capturing ([ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md)). A retry that was waiting after a report got no answer is replaced by it. The Hub then holds what the Agent logged while it was away, and finishes the apply of a Node that is behind as it does after any report ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)): it plans again from the state it now holds, and pushes what is still owed. The wait of ADR-0031 after a run's end does not hold an apply whose push never reached the Agent since that end, so a change made while a Node was away is applied when it returns. The connection itself starts no run, and changes no capture schedule.
 
 ### A Hub command hands its work to the serving Hub
 
