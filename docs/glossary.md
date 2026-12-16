@@ -169,6 +169,18 @@ _Avoid_: Foreign, unknown
 **Drift**:
 A difference between a Node's observed state and its desired state. A thing has drifted when the Node moved away from the state an operation reached. A newer release of something a Node follows at its latest is not drift.
 
+**Outdated**:
+A package manager reports a newer release than the installed one. This says nothing about drift or permission to upgrade.
+
+**Candidate**:
+The release a package manager offers. For apt this is the preferred candidate under the Node’s repository priorities.
+
+**Eligible update**:
+A release that the declaration and the manager allow. It may still require authorization for the run.
+
+**Held update**:
+A known update that cannot proceed, with the reason. When the manager cannot establish availability, the result is unknown.
+
 **Capture scope**:
 What the Fleet configuration has an Agent look at when it captures its Node: the paths of the files and keys it owns, the inventory checks its scripts name, and what each of the Node's lanes reads. The Hub names it in its answer to a report, when it has one for the Node, and the Agent keeps the last one it was given. It is not a Scope, which is a level of the configuration.
 

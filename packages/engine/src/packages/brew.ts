@@ -3,7 +3,8 @@ import { z } from 'zod';
 import type { Executor, RunOptions } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import { packageKey } from './schema.js';
-import type { BrewItem } from './schema.js';
+import type { BrewItem, PackageUpdate } from './schema.js';
+import { compareNumeric } from './versions.js';
 
 /** One installed Homebrew formula, cask, or tap, under the full name brew gives it. */
 export type BrewRow = {
@@ -15,6 +16,8 @@ export type BrewRow = {
   /** brew's request evidence for a formula. brew keeps none for a cask or a tap. */
   reason: 'direct' | 'dependency' | 'unknown';
   outdated: boolean;
+  candidate?: string;
+  update?: PackageUpdate;
 };
 
 export type BrewReading = {
@@ -64,7 +67,12 @@ export type PackageAdapter = {
   remove(executor: Executor, install: BrewInstall, item: BrewItem, row?: BrewRow): Promise<Changed>;
 };
 
-export type Outdated = { formula: string[]; cask: string[] };
+const release = z.object({
+  name: z.string(),
+  current_version: z.string().nullish(),
+  pinned: z.boolean().optional(),
+});
+export type Outdated = { formula: z.infer<typeof release>[]; cask: z.infer<typeof release>[] };
 
 /**
  * Homebrew's repository trees, in the order machine inspection checks them: Apple silicon,
@@ -182,7 +190,11 @@ async function brewOutput(
   if (ran.code === 1 && args[0] === 'outdated' && args[2] === '--greedy') {
     const names = args.slice(4);
     const { cask } = outdatedOf(ran.stdout);
-    if (cask.some((value) => names.some((name) => value === name || value === shortName(name)))) {
+    if (
+      cask.some(({ name: value }) =>
+        names.some((name) => value === name || value === shortName(name)),
+      )
+    ) {
       return ran.stdout;
     }
   }
@@ -228,8 +240,8 @@ function fullNames(text: string, short: ReadonlyMap<string, unknown>, what: stri
 }
 
 const outdatedSchema = z.object({
-  formulae: z.array(z.object({ name: z.string() })),
-  casks: z.array(z.object({ name: z.string() })),
+  formulae: z.array(release),
+  casks: z.array(release),
 });
 
 /** brew can print an auto-update report on stdout before the JSON, so it is read from its first `{` line. */
@@ -238,8 +250,8 @@ function outdatedOf(text: string): Outdated {
   try {
     const parsed = outdatedSchema.parse(JSON.parse(start < 0 ? '' : text.slice(start)));
     return {
-      formula: parsed.formulae.map((f) => f.name),
-      cask: parsed.casks.map((c) => c.name),
+      formula: parsed.formulae,
+      cask: parsed.casks,
     };
   } catch {
     throw new Error('Homebrew reported outdated items in a shape handspike does not know');
@@ -367,16 +379,59 @@ export const brewAdapter: PackageAdapter = {
   },
 };
 
-/** True when an outdated listing names this row, by its full or its short name. */
-export function isOutdated(row: BrewRow, outdated: Outdated): boolean {
-  if (row.kind === 'tap') {
+/** Compare the upstream version before a formula revision (_2) or cask build (,105). */
+function newerRelease(installed: string, candidate: string) {
+  const parts = /^(\d+(?:\.\d+)*)(?:[_,](\d+(?:\.\d+)*))?$/u;
+  const left = parts.exec(installed);
+  const right = parts.exec(candidate);
+  if (!left || !right) {
     return false;
   }
-  const names = outdated[row.kind];
-  return names.some(
-    (name) =>
+  return (
+    (compareNumeric(left[1]!, right[1]!) || compareNumeric(left[2] ?? '0', right[2] ?? '0')) > 0
+  );
+}
+
+export function brewOffer(row: BrewRow, listing: Outdated | undefined, item?: BrewItem): BrewRow {
+  if (row.kind === 'tap') {
+    return row;
+  }
+  // Older CLIs require the boolean. Only a positive answer sets it.
+  if (!listing) {
+    return { ...row, update: { status: 'unknown', reason: 'Homebrew update lookup failed' } };
+  }
+  const offered = listing[row.kind].find(
+    ({ name }) =>
       name.toLowerCase() === row.name.toLowerCase() || name.toLowerCase() === shortName(row.name),
   );
+  if (!offered) {
+    return row;
+  }
+  const candidate = offered.current_version;
+  // Homebrew has reported openssl@3 3.6.4 as outdated against 3.5.10.
+  // Its outdated list can describe a rollback as well as an upgrade.
+  if (candidate) {
+    const higher = row.versions.find((v) => newerRelease(v, candidate));
+    if (higher) {
+      return {
+        ...row,
+        candidate,
+        outdated: false,
+        update: { status: 'held', reason: `refusing to downgrade ${higher} to ${candidate}` },
+      };
+    }
+  }
+  const result = { ...row, outdated: true, ...(candidate ? { candidate } : {}) };
+  if (item?.state !== 'present') {
+    return result;
+  }
+  if (offered.pinned) {
+    return { ...result, update: { status: 'held', reason: 'Homebrew pin' } };
+  }
+  if (!item.version) {
+    return { ...result, update: { status: 'held', reason: 'no version declared, install only' } };
+  }
+  return { ...result, update: { status: 'eligible', ...(candidate ? { target: candidate } : {}) } };
 }
 
 /**
@@ -418,19 +473,21 @@ export async function readBrew(
       }
     }
   }
-  const outdated = await brewAdapter.outdated(executor, install);
+  const outdated = await brewAdapter.outdated(executor, install).catch(() => undefined);
   const greedy = rows
     .filter((row) => items.some((item) => item.greedy && matchesPackage(row, item)))
     .map((row) => row.name);
-  if (greedy.length > 0) {
-    const greedily = await brewAdapter.outdated(executor, install, greedy);
-    outdated.cask.push(...greedily.cask);
-  }
+  const greedily = greedy.length
+    ? await brewAdapter.outdated(executor, install, greedy).catch(() => undefined)
+    : undefined;
   return {
     installed: true,
     writable: install.writable,
     otherOwner: install.otherOwner,
-    rows: rows.map((row) => ({ ...row, outdated: isOutdated(row, outdated) })),
+    rows: rows.map((row) => {
+      const item = items.find((each) => matchesPackage(row, each));
+      return brewOffer(row, item?.greedy ? greedily : outdated, item);
+    }),
   };
 }
 
@@ -439,7 +496,10 @@ export async function readBrew(
  * any letter case, with an official tap spelled out or not. Another tap's item of the same short
  * name, an alias, and an old name never match.
  */
-export function matchesPackage(row: BrewRow, item: BrewItem): boolean {
+export function matchesPackage(
+  row: Pick<BrewRow, 'manager' | 'name' | 'kind'>,
+  item: BrewItem,
+): boolean {
   return packageKey(row) === packageKey(item);
 }
 

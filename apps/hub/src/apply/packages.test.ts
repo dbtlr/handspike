@@ -30,7 +30,7 @@ const reading = {
   writable: true,
 };
 const formulas = [
-  { name: 'packages.item', version: 1 },
+  { name: 'packages.item', version: 2 },
   { name: 'scripts.step', version: 1 },
   { name: 'files.link', version: 1 },
 ];
@@ -601,4 +601,17 @@ test('on a Mac, apt items are held as apt not present, apart from Homebrew’s s
   const apt = result.held.find((entry) => entry.id === 'packages.item:apt:curl');
   expect(apt?.reason).toEqual({ kind: 'requires-held', operation: 'packages:apt:not-present' });
   expect(describePlan(planView(result)).join('\n')).toContain('apt is not present on this Node');
+});
+
+test('a peer with package formula 1 cannot receive new package work even with sudo approval', async () => {
+  const { plan, reporter } = fleetNode('debian', aptRecipe);
+  reporter.report({
+    formulas: [{ name: 'packages.item', version: 1 }],
+    observed: captured(linuxAptReading(aptReading())),
+  });
+  const view = await plan(true);
+  expect(view.run).toEqual([]);
+  expect(view.held).toMatchObject([
+    { id: 'packages.item:apt:curl', reason: { kind: 'formula-not-held', version: 2 } },
+  ]);
 });

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { operation } from '../formula/formula.js';
 import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
-import { matchesApt } from '../packages/apt.js';
+import { aptSatisfies, aptUpdate, matchesApt } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
 import { handspikeMiseFile, miseOverride } from '../packages/mise.js';
 import {
@@ -22,6 +22,13 @@ import type {
   PackageObservation,
 } from '../packages/schema.js';
 import { selectionDigest } from '../packages/selection.js';
+import {
+  currentMise,
+  debianRelease,
+  followsMise,
+  miseSatisfies,
+  numericRelease,
+} from '../packages/versions.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
@@ -90,7 +97,10 @@ function planBrew(
     const row = data?.rows.find((entry) => matchesPackage(entry, item));
     const op = operation(packageFormula, item);
     const absent = item.state === 'absent';
-    const upgrade = item.version === 'latest' && row?.outdated;
+    const update = item.version === 'latest' ? row?.update : undefined;
+    const upgrade =
+      item.version === 'latest' &&
+      (row?.outdated || update?.status === 'unknown' || update?.status === 'held');
     const tracked =
       check &&
       isDeepStrictEqual(item, check.item) &&
@@ -111,6 +121,8 @@ function planBrew(
     let hold;
     if (stale) {
       hold = 'a current package capture';
+    } else if (update?.status === 'held' || update?.status === 'unknown') {
+      hold = `packages:update:${update.reason}`;
     } else if (data?.installed && !data.writable && write) {
       hold = 'packages:brew:write-access';
     }
@@ -178,13 +190,22 @@ function planMise(
     const row = mise?.rows.find((entry) => entry.name === item.name);
     const absent = item.state === 'absent';
     const ours = tool?.files.includes(handspikeMiseFile) ?? false;
+    const current = currentMise(item.version, tool?.resolved, row?.versions ?? []);
+    const movingPin =
+      item.version &&
+      numericRelease(item.version) &&
+      !followsMise(item.version) &&
+      current !== item.version;
+    const update = followsMise(item.version) || movingPin ? row?.update : undefined;
     const settled = absent
       ? !check && !ours && !tool?.prunable.length && !tool?.files.length
       : check !== undefined &&
         isDeepStrictEqual(item, check.item) &&
         tool !== undefined &&
         miseEntryHolds(item, tool) &&
-        !(item.version === 'latest' && row?.outdated);
+        update?.status !== 'eligible' &&
+        update?.status !== 'unknown' &&
+        !(update === undefined && followsMise(item.version) && row?.outdated);
     if (
       !waiting &&
       !stale &&
@@ -208,6 +229,14 @@ function planMise(
     } else if (other !== undefined) {
       hold = miseOverrideHold(other);
       detail = `${other} asks for ${item.name}, so Handspike leaves it alone; change that file`;
+    } else if (
+      update?.status === 'unknown' ||
+      (update?.status === 'held' &&
+        item.version &&
+        (!current || !miseSatisfies(item.version, current)))
+    ) {
+      hold = `packages:update:${update.reason}`;
+      detail = update.reason;
     } else if (mise?.installed && !mise.writable) {
       hold = 'packages:mise:write-access';
     }
@@ -265,19 +294,24 @@ function planApt(
     const row = apt?.rows.find((each) => matchesApt(each, item));
     const held = apt?.held.find((each) => matchesApt(each, item));
     const absent = item.state === 'absent';
-    // A newer installed version is not drift; an update the index cannot tell is one to make.
+    const installed = row?.versions[0];
+    const pinned =
+      item.version && debianRelease(item.version) && installed && aptSatisfies(item, installed);
+    const update =
+      item.version && row && !pinned ? aptUpdate(item, installed, row.candidate) : undefined;
+    // Legacy latest rows have only an outdated flag. An empty index can be refreshed on apply.
+    const write = absent
+      ? Boolean(row)
+      : !row ||
+        (update !== undefined &&
+          update.status !== 'current' &&
+          !(item.version === 'latest' && !row.candidate && row.outdated === false));
     const settled = absent
       ? !row && !check
-      : row !== undefined &&
-        check !== undefined &&
-        isDeepStrictEqual(item, check.item) &&
-        !(item.version === 'latest' && row.outdated !== false);
+      : !write && check !== undefined && isDeepStrictEqual(item, check.item);
     if (!waiting && !stale && !apt?.markers.includes(op.id) && !discovered?.has(op.id) && settled) {
       continue;
     }
-    const write = absent
-      ? row !== undefined
-      : !row || (item.version === 'latest' && row.outdated !== false);
     const others = apt?.removals.find((removal) => removal.name === item.name)?.others;
     let hold;
     let detail = packageFormula.describe(item);
@@ -293,6 +327,12 @@ function planApt(
       hold = aptHolds.interrupted;
     } else if (write && held) {
       hold = aptHolds.held(held.name);
+    } else if (
+      update?.status === 'held' ||
+      (update?.status === 'unknown' && apt.refreshedAt && row?.outdated === undefined)
+    ) {
+      hold = `packages:update:${update.reason}`;
+      detail = `${item.name} ${installed} held, ${update.reason}`;
     } else if (absent && others === null) {
       hold = aptHolds.removalRefused;
     } else if (absent && others?.length) {

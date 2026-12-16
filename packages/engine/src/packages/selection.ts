@@ -13,7 +13,13 @@ export function selectionDigest(
   scope?: Parameters<typeof packageSelection>[0],
   manager: PackageManager = 'brew',
 ) {
-  const { inventory, items, mise = [], apt = [] } = packageSelection(scope);
+  const selected = packageSelection(scope);
+  const {
+    inventory,
+    items,
+    mise = selected.miseRules ?? [],
+    apt = selected.aptRules ?? [],
+  } = selected;
   const parts: Record<PackageManager, Partial<PackageScope>> = {
     brew: { inventory, items },
     mise: { inventory, mise },

@@ -4,7 +4,7 @@ title: "ADR-0037 - A pinned version moves only through a released change, and th
 description: "A declaration can pin what it installs, and an operator moves or sets a pin through a request that becomes a change to the Fleet configuration. Whether a thing is pinned, follows a range, or follows its latest release is its declaration's. The Hub lists outdated pins and moves nothing on its own."
 status: proposed
 created: 2026-11-30
-modified: 2026-12-11
+modified: 2026-12-15
 ---
 
 # ADR-0037 - A pinned version moves only through a released change, and the Hub lists outdated pins
@@ -23,6 +23,8 @@ modified: 2026-12-11
 
 These requests change the Fleet configuration, so a Node sends them under the grant to manage it ([ADR-0015](0015-grants-set-what-a-node-may-ask.md)).
 
+**A package range is a standing choice within its bounds.** On apply an omitted version installs only when missing, a pin stays fixed and a range or `latest` can advance. Short numeric mise selectors already in the configuration count as ranges. A declaration of `"22"` follows 22.x, `"22.4"` follows 22.4.x and `"22.4.1"` pins one patch. An exact Debian version is a pin. A named Homebrew channel limits `latest` to that item. No package change downgrades an installed version to satisfy a selector. Package observations show the installed versions, known candidate and eligibility or reason for a hold. An inconclusive lookup gives no evidence of currency. This reporting works independently of the proposed transaction requests above.
+
 ## Considered options
 
 - **The Hub opens a pull request for each newer upstream commit, on a schedule.** It depends on the optional pull-request route ([ADR-0011](0011-the-hub-polls-for-pull-requests.md)). It can be added later on top of this record, because a merged pull request is the same released change.
@@ -36,3 +38,4 @@ These requests change the Fleet configuration, so a Node sends them under the gr
 
 ## Changelog
 - 2026-12-11: Pins are no longer tied to outside skills, harness plugins, and tools: any declaration can pin what it installs, and whether a thing is pinned, follows a range, or follows its latest release is its declaration's, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
+- 2026-12-15: Distinguish package ranges from pins, and report eligibility independently of drift.

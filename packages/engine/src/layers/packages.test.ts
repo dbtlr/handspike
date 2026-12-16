@@ -193,7 +193,7 @@ test.each([
   ['the any architecture', { name: 'python3:any' }, 'a bare name'],
   ['the native architecture alias', { name: 'curl:native' }, 'a bare name'],
   ['the all architecture', { name: 'adduser:all' }, 'a bare name'],
-  ['a version other than latest', { name: 'curl', version: '8.14.1-2' }, 'latest'],
+  ['a malformed range', { name: 'curl', version: '>=8 <' }, 'latest'],
   ['latest on an absence', { name: 'curl', version: 'latest', state: 'absent' }, 'latest'],
   ['a kind', { name: 'curl', options: { kind: 'formula' } }, ''],
 ])('an apt item with %s is a configuration error', (_name, fields, message) => {
@@ -226,4 +226,48 @@ test.each([
 ])('apt settings with %s are a configuration error', (_name, apt) => {
   const value = apt === undefined ? { setup: { apt: brew } } : { apt };
   expect(packageDocument.safeParse(value).success).toBe(false);
+});
+
+test('a tool overrides the scoped release age and conflicting tag defaults need a narrower choice', () => {
+  const items = [
+    { manager: 'mise', name: 'node', version: '22', options: { minimumReleaseAge: '0s' } },
+    { manager: 'mise', name: 'jq', version: '>=1.7 <2' },
+    { manager: 'apt', name: 'curl', version: '1:8.14.1-2~deb13+1' },
+    { manager: 'apt', name: 'other', version: '>=18 <19' },
+    { manager: 'brew', name: 'python@3.13', version: 'latest' },
+  ];
+  const age = (scope: string, minimumReleaseAge: string) => ({
+    scope,
+    value: doc({ mise: { minimumReleaseAge } }),
+  });
+  const choices = [
+    { scope: 'base', value: doc({ items }) },
+    age('tag-dev', '7d'),
+    age('tag-ci', '1d'),
+  ];
+  expect(() => composePackages(choices, [])).toThrow(/conflicting declarations/);
+  const origins: Origin[] = [];
+  const result = composePackages([...choices, age('host-node-a', '2d')], origins);
+  expect(result.items).toMatchObject([
+    items[0],
+    { ...items[1], options: { minimumReleaseAge: '2d' } },
+    ...items.slice(2),
+  ]);
+  expect(origins).toContainEqual({
+    path: ['packages', 'mise', 'minimumReleaseAge'],
+    scopes: ['host-node-a'],
+  });
+});
+
+test.each([
+  { manager: 'brew', version: '>=1 <2' },
+  { manager: 'mise', version: '>=1 <' },
+  { manager: 'mise', version: '22 || 23' },
+  { manager: 'apt', version: '1.*' },
+  { manager: 'apt', version: '1.2-' },
+  { manager: 'apt', version: '<19 || >=20' },
+  { manager: 'mise', options: { minimumReleaseAge: '-1d' } },
+  { manager: 'mise', options: { minimumReleaseAge: 1 } },
+])('invalid package policy %j is refused', (fields) => {
+  expect(packageDocument.safeParse({ items: [{ name: 'tool', ...fields }] }).success).toBe(false);
 });

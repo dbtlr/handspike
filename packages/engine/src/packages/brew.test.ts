@@ -71,11 +71,15 @@ const outdatedJson = (formulae: string[], casks: string[]) =>
     formulae: formulae.map((name) => ({
       name,
       installed_versions: ['1'],
-      current_version: '2',
+      current_version: '3.5.0',
       pinned: false,
       pinned_version: null,
     })),
-    casks: casks.map((name) => ({ name, installed_versions: ['1'], current_version: '2' })),
+    casks: casks.map((name) => ({
+      name,
+      installed_versions: ['1'],
+      current_version: name === 'firefox' ? '134.0' : '2',
+    })),
   });
 
 test('without Homebrew in a known tree nothing is installed, and no brew program runs', async () => {
@@ -113,10 +117,11 @@ test('every installed formula, cask, and tap is a row under its native full name
       versions: ['3.4.0', '3.3.2'],
       reason: 'dependency',
       outdated: true,
+      candidate: '3.5.0',
     }),
     row('formula', 'example/tap/tools', { versions: ['1.0'] }),
     row('cask', 'firefox', { versions: ['133.0'] }),
-    row('cask', 'example/tap/example-app', { versions: ['1.2,3'], outdated: true }),
+    row('cask', 'example/tap/example-app', { versions: ['1.2,3'], outdated: true, candidate: '2' }),
     row('tap', 'example/tap', {}),
     row('tap', 'homebrew/cask-fonts', {}),
   ]);
@@ -188,8 +193,6 @@ test('failures fail the whole reading without native output, never an empty inve
     // The listings disagree about which formulae are installed.
     { ...listing, 'list --formula --full-name': ok('hello\nopenssl@3\n') },
     { ...listing, 'list --cask --versions': ok('firefox\n') },
-    { ...listing, 'outdated --json=v2': ok(`${secretish}\nnot json`) },
-    { ...listing, 'outdated --json=v2': { code: 1, stdout: '', stderr: secretish } },
   ];
   for (const answers of cases) {
     const { executor } = fixture(answers);
@@ -405,4 +408,64 @@ test('a lock or keg owned by another account must be writable before unlinking t
     chmodSync(keg, 0o755);
   }
   expect(await locate([prefix], 'jq')).toBe('found 0 yes own');
+});
+
+test('a named channel follows only its own latest release, and a native pin holds it', async () => {
+  const channel = packageItem.parse({
+    manager: 'brew',
+    kind: 'formula',
+    name: 'openssl@3',
+    state: 'present',
+    version: 'latest',
+    greedy: false,
+  });
+  const read = async (pinned: boolean) => {
+    const { executor } = fixture({
+      ...listing,
+      'outdated --json=v2': ok(
+        JSON.stringify({
+          formulae: [
+            { name: 'openssl@3', current_version: '3.5.0', pinned },
+            { name: 'openssl', current_version: '4.0.0' },
+          ],
+          casks: [],
+        }),
+      ),
+    });
+    return (await readBrew(executor, [channel])).rows.find((row) => row.name === channel.name);
+  };
+  expect(await read(false)).toMatchObject({
+    outdated: true,
+    candidate: '3.5.0',
+    update: { status: 'eligible' },
+  });
+  expect(await read(true)).toMatchObject({
+    outdated: true,
+    candidate: '3.5.0',
+    update: { status: 'held', reason: expect.stringContaining('pin') },
+  });
+});
+
+test('Homebrew lookup failure keeps installed rows and reports an unknown update', async () => {
+  const { executor } = fixture({ ...listing, 'outdated --json=v2': ok('not json') });
+  expect((await readBrew(executor, [])).rows[0]).toMatchObject({
+    name: 'hello',
+    update: { status: 'unknown' },
+  });
+});
+
+test('a named formula with an older numeric current_version in brew outdated is held against downgrade', async () => {
+  const { executor } = fixture({
+    ...listing,
+    'list --formula --versions': ok('hello 2.12.1\nopenssl@3 3.6.4\ntools 1.0\n'),
+    'outdated --json=v2': ok(
+      JSON.stringify({ formulae: [{ name: 'openssl@3', current_version: '3.5.10' }], casks: [] }),
+    ),
+  });
+  const state = await readBrew(executor, [item({ name: 'openssl@3', version: 'latest' })]);
+  expect(state.rows.find((row) => row.name === 'openssl@3')).toMatchObject({
+    outdated: false,
+    candidate: '3.5.10',
+    update: { status: 'held', reason: expect.stringContaining('downgrade') },
+  });
 });

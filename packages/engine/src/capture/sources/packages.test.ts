@@ -14,6 +14,7 @@ import {
   miseItem,
   packageObservation,
   packageScope,
+  packageSelection,
 } from '../../packages/schema.js';
 import type { PackageScope } from '../../packages/schema.js';
 import { selectionDigest } from '../../packages/selection.js';
@@ -132,20 +133,20 @@ test('the mise checks and markers the Agent keeps are reported under mise, apart
     {
       thing: 'packages.item:mise:node',
       formula: 'packages.item',
-      formulaVersion: 1,
+      formulaVersion: 2,
       recorded: { item: node, versions: ['22.4.1'], installedByHandspike: true },
     },
     {
       thing: 'packages.item:mise:npm:prettier',
       formula: 'packages.item',
-      formulaVersion: 1,
+      formulaVersion: 2,
       recorded: null,
       unchecked: 'lost',
     },
     {
       thing: 'packages.item:brew:formula:hello',
       formula: 'packages.item',
-      formulaVersion: 1,
+      formulaVersion: 2,
       recorded: { item: hello, versions: ['1.0'], installedByHandspike: false },
     },
   ];
@@ -204,13 +205,13 @@ test('on Linux the source reports apt: installed packages, reasons, holds, updat
     {
       thing: 'packages.item:apt:curl',
       formula: 'packages.item',
-      formulaVersion: 1,
+      formulaVersion: 2,
       recorded: { item: curl, versions: ['8.14.1-2'], installedByHandspike: true },
     },
     {
       thing: 'packages.item:apt:jq',
       formula: 'packages.item',
-      formulaVersion: 1,
+      formulaVersion: 2,
       recorded: null,
       unchecked: 'lost',
     },
@@ -348,4 +349,113 @@ test('a Hub parses an observation from an Agent before apt, and finds no apt in 
     },
   };
   expect(packageObservation.parse(beforeApt).apt).toBeUndefined();
+});
+
+test('strict older Agents skip new rules, so their captures cannot settle the new selections', async () => {
+  const range = aptItem.parse({ ...curl, version: '>=18 <19' });
+  const scoped = { ...node, options: { minimumReleaseAge: '7d' } };
+  const current = packageSelection({ items: [hello, range, scoped] });
+  const legacy = z
+    .object({
+      inventory: z.boolean(),
+      items: z.array(brewItem),
+      mise: z
+        .array(
+          z.strictObject({
+            manager: z.literal('mise'),
+            name: z.string(),
+            state: z.enum(['present', 'absent']),
+            version: z.string().optional(),
+          }),
+        )
+        .optional(),
+      apt: z
+        .array(
+          z.strictObject({
+            manager: z.literal('apt'),
+            name: z.string(),
+            state: z.enum(['present', 'absent']),
+            version: z.literal('latest').optional(),
+          }),
+        )
+        .optional(),
+    })
+    .parse(current);
+  expect(selectionDigest(legacy, 'brew')).toBe(selectionDigest(current, 'brew'));
+  for (const manager of ['apt', 'mise'] as const) {
+    expect(selectionDigest(legacy, manager)).not.toBe(selectionDigest(current, manager));
+  }
+  const { ctx, apt } = context('debian', packageScope.parse(current));
+  apt.state.present = true;
+  apt.install('curl', '18.1');
+  apt.state.index.set('curl', '19');
+  const outcome = await packages.capture(ctx);
+  const data = packageObservation.parse(outcome.status === 'captured' ? outcome.data : undefined);
+  expect(data.apt?.rows.find((row) => row.name === 'curl')).toMatchObject({
+    declared: true,
+    outdated: true,
+    candidate: '19',
+    update: { status: 'held', reason: expect.stringContaining('outside >=18 <19') },
+  });
+});
+
+test('a declared short selector distinguishes an eligible patch from a newer major, and keeps installed versions when discovery fails', async () => {
+  const { ctx, mise } = context('debian', { inventory: true, items: [], mise: [node] });
+  mise.state.installed.set('node', ['22.4.1']);
+  mise.state.handspike.set('node', '22');
+  mise.state.releases = ['22.4.1', '22.4.2', '23.0.0'];
+  const read = async () => {
+    const outcome = await packages.capture(ctx);
+    return packageObservation.parse(outcome.status === 'captured' ? outcome.data : undefined).mise
+      ?.rows[0];
+  };
+  expect(await read()).toMatchObject({
+    outdated: true,
+    candidate: '23.0.0',
+    update: { status: 'eligible', target: '22.4.2' },
+  });
+  mise.state.fail.set('ls-remote --json node', { code: 1, stdout: '', stderr: 'secret' });
+  expect(await read()).toMatchObject({ versions: ['22.4.1'], update: { status: 'unknown' } });
+});
+
+test('a missing or failed policy lookup gives no evidence that even an exact Debian pin is current', async () => {
+  const pin = aptItem.parse({ ...curl, version: '18.1' });
+  const { ctx, apt } = context('debian', packageSelection({ inventory: false, items: [pin] }));
+  apt.state.present = true;
+  apt.install('curl', '18.1');
+  apt.state.fail.set('apt-cache policy curl', { code: 1, stdout: '', stderr: 'secret' });
+  const outcome = await packages.capture(ctx);
+  const row = packageObservation.parse(outcome.status === 'captured' ? outcome.data : undefined).apt
+    ?.rows[0];
+  expect(row?.outdated).toBeUndefined();
+  expect(row?.update?.status).toBe('unknown');
+});
+
+test('a moved numeric mise pin identifies the requested target and refuses to downgrade an active release', async () => {
+  const pin = miseItem.parse({ ...node, version: '22.4.1' });
+  const { ctx, mise } = context('debian', packageSelection({ items: [pin] }));
+  mise.state.releases = ['22.4.0', '22.4.1', '22.5.0'];
+  const read = async (current: string) => {
+    mise.state.installed.set('node', [current]);
+    mise.state.handspike.set('node', current);
+    const outcome = await packages.capture(ctx);
+    return packageObservation.parse(outcome.status === 'captured' ? outcome.data : undefined).mise
+      ?.rows[0]?.update;
+  };
+  expect(await read('22.4.0')).toEqual({ status: 'eligible', target: '22.4.1' });
+  expect(await read('22.5.0')).toMatchObject({
+    status: 'held',
+    reason: expect.stringContaining('downgrade'),
+  });
+});
+
+test('a release installed by a project is not the global baseline for a mise range', async () => {
+  const { ctx, mise } = context('debian', { inventory: true, items: [], mise: [node] });
+  mise.state.installed.set('node', ['23.0.0']);
+  mise.state.releases = ['22.4.2', '23.0.0'];
+  const outcome = await packages.capture(ctx);
+  expect(
+    packageObservation.parse(outcome.status === 'captured' ? outcome.data : undefined).mise
+      ?.rows[0],
+  ).toMatchObject({ versions: ['23.0.0'], update: { status: 'eligible', target: '22.4.2' } });
 });

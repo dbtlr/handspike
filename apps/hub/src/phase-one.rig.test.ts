@@ -1262,6 +1262,42 @@ consumer:
         ready,
         (p) => p?.run.length === 0 && p.held.length === 0,
       );
+      if (scenario === 'existing') {
+        // The pinned image carries this older keg. Use the named channel through
+        // planning and upgrade, and check both the version and the second plan.
+        const channel = 'python@3.14';
+        writeFileSync(
+          recipe,
+          `items: [{manager: brew, name: hello}, {manager: brew, name: ${channel}, version: latest}]\n`,
+        );
+        const eligible = await until(
+          'the named channel has a candidate',
+          state,
+          (s) =>
+            s.packages?.rows.some(
+              (r) =>
+                r.name === channel && r.declared && r.outdated && r.update?.status === 'eligible',
+            ) ?? false,
+          180_000,
+        );
+        const row = eligible.packages?.rows.find((r) => r.name === channel);
+        expect(row?.candidate).toMatch(/^3\.14\./u);
+        const channelId = `packages.item:brew:formula:${channel}`;
+        await until(
+          'the named channel is planned',
+          ready,
+          (p) => p?.run.some((r) => r.operation.id === channelId) ?? false,
+        );
+        const upgraded = await apply();
+        expect(upgraded.code, upgraded.stdout + upgraded.stderr).toBe(0);
+        const installed = await run('login', '/opt/homebrew/bin/brew list --versions python@3.14');
+        expect(installed.split(/\s+/u)).toContain(row?.candidate);
+        await until(
+          'the channel is settled',
+          ready,
+          (p) => p?.run.length === 0 && p.held.length === 0,
+        );
+      }
       writeFileSync(recipe, 'items: []\n');
       await until('the withdrawal is visible', state, (s) =>
         Boolean(s.packages?.rows.some((row) => row.name === 'hello' && !row.declared)),

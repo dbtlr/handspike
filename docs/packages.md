@@ -15,6 +15,8 @@ Put `packages.yaml` in a [scope](fleet-configuration.md#select-scopes-with-tags)
 Each item names its `manager`. One file can declare items for every manager.
 
 ```yaml
+mise:
+  minimumReleaseAge: "7d"
 items:
   - manager: brew
     name: hello
@@ -25,6 +27,7 @@ items:
   - manager: mise
     name: node
     version: "22"
+    options: {minimumReleaseAge: "0s"}
   - manager: mise
     name: npm:prettier
     version: latest
@@ -33,7 +36,7 @@ items:
     state: absent
   - manager: apt
     name: curl
-    version: latest
+    version: ">=8 <9"
 apt:
   elevation: sudo
 ```
@@ -47,13 +50,18 @@ duplicate declarations in one scope.
 | --- | --- |
 | Omit the version | Ensure the item is installed. Leave an installed version alone. |
 | `version: latest` | Install if missing, otherwise upgrade when the manager reports an update. |
-| A mise pin, such as `"22"` | Install a version that meets the pin if none is installed. Never upgrade. |
+| A range, such as `">=18 <19"` | Install or upgrade within the range. A short mise version such as `"22"` follows 22.x. |
+| An exact pin, such as `"22.4.1"` | Reach the named version and keep it until the declaration changes. |
 | `state: absent` | Uninstall the item. For mise, keep versions that another folder's mise configuration still needs. For apt, keep the package's configuration files. |
 | Withdraw the declaration | Retire the check on apply. Change nothing on the Node. |
 
 An absence declaration needs neither an install nor an upgrade to satisfy it.
-Only `latest` follows new releases. A Node does not yet move within a version
-range on its own.
+Quote versions in YAML. For mise and apt, combine comparisons with spaces.
+Every comparison must hold. Use `>`, `>=`, `<`, `<=` or `=` immediately before a
+version. Write an exact pin without an operator. A comparison with `=` still
+uses the manager’s range rules. Handspike does not downgrade an installed
+release to meet a range or pin. Resolve that conflict on the Node or change
+the declaration. A range or `latest` permits upgrades on apply.
 
 ### Homebrew items
 
@@ -67,13 +75,16 @@ Homebrew accepts only an omitted version or `latest`. Any other version is a
 configuration error. A tap has no version. Only a cask can request
 `greedy: true`. Use that choice for both the outdated check and the upgrade
 of that cask. It never requests an upgrade by itself. Homebrew items require
-a macOS Node.
+a macOS Node. Handspike leaves a native Homebrew pin in place. It checks
+all installed kegs for numeric rollbacks, including formula revisions such
+as `3.6.4_2`. Homebrew can list an older release as outdated. The Agent
+holds that change before invoking `brew upgrade`.
 
 ### mise items
 
 A mise item names a tool as `mise ls` lists it, with its backend prefix when
 it has one: `node`, `npm:prettier`, `aqua:cli/cli` or `github:owner/repo`.
-A mise item has no kind and no options. Two spellings are configuration
+A mise item takes no kind. Keep version selectors out of the name. Two spellings are configuration
 errors, because mise lists the tool under another name and Handspike could
 never match the declaration to what is installed: a `core:` prefix, since mise
 lists `core:node` as `node`, and tool options in brackets, since mise lists
@@ -83,16 +94,42 @@ mise writes the tool under its own name. Handspike removes that entry from
 `handspike.toml` again, keeps what was installed, and names the tool to
 declare instead.
 
-A version is omitted, `latest`, or a pin that mise reads, such as `"22"`,
-`"22.4.1"`, `temurin-21` or `prefix:1.2`. Handspike passes the pin to mise as
-written, version prefixes such as `prefix:` included. A pin is met when mise
-resolves it to an installed version.
+Short numeric versions follow a release line, including in existing
+declarations. `"22"` follows 22.x and `"22.4"` follows 22.4.x. To stay on
+one patch, name all three parts, such as `"22.4.1"`. Explicit comparisons
+use dotted numbers in numeric order, so 22.10 is newer than 22.4. A native
+request such as `temurin-21` or `prefix:1.2` still goes to mise as written.
+Handspike leaves that request alone once mise resolves it locally.
 
-Handspike writes each declared tool into its own global mise file,
-`~/.config/mise/conf.d/handspike.toml`, through `mise use`. It never edits
-`~/.config/mise/config.toml` or another file. An omitted version and `latest`
-both write `latest`. A pin writes the pin. A tool that is already installed
-when an omitted version takes it under management keeps its installed version.
+Set `mise.minimumReleaseAge` at any scope to delay releases. A narrower
+scope wins. Different tag values need a Node override. Set a tool’s
+`options.minimumReleaseAge` to override the effective default. Use a whole
+number and a duration unit such as `"7d"`. With neither setting, mise chooses
+its own delay. The example above lets Node.js follow 22.x immediately while
+other tools wait seven days. `"0s"` waives only the delay. Native mise can
+filter only releases with known dates. Exact pins bypass its age filter.
+
+For a range, the Agent selects the newest matching numeric release from
+mise's age-filtered list. For `latest`, it asks `mise latest` for the release
+that meets the effective age, including versions like Java's `27.0.1.1+4`.
+It repeats discovery on apply, gives `mise use --pin` the exact target and
+checks which installed version mise activates. If the Agent cannot establish
+the target or its order relative to the active global release, availability
+is unknown. During adoption Handspike checks the age of the selected release
+even when a project has already installed it.
+A newer release outside the range can coexist with an eligible patch inside it.
+
+Handspike writes only `~/.config/mise/conf.d/handspike.toml`. An omitted
+version adopts an installed tool offline and writes `latest`. For `latest`
+and short versions Handspike restores the selector offline after installation
+unless another installed version could shadow the target. A project may
+already have installed a release too young for the global request.
+For instance, mise selects an installed `1.7` over `1.7.1` for `jq@1.7`.
+In that case and for explicit comparisons the file names the resolved
+version. The Agent keeps the range in the declaration it checks, so the
+next apply can still move within it. If a later project install makes mise
+resolve a global selector to a release still inside the waiting period,
+Handspike reports the age hold and leaves the active version in place.
 
 These global mise files outrank `handspike.toml`: `config.override.toml`,
 `config.local.toml`, `mise.toml` and `config.toml` in `~/.config/mise`, and a
@@ -128,8 +165,17 @@ not a virtual one: apt installs a provider for `mail-transport-agent`, but
 dpkg lists that provider under its own name, so the apply fails its
 verification.
 
-An apt version is omitted or `latest`, as for Homebrew. Any other version is
-a configuration error.
+An apt version can be omitted, `latest`, an exact Debian pin such as
+`"1:2.0-2~deb13"`, or a range. Comparisons follow Debian ordering, including
+the epoch, tilde and revision. A pin requests that version explicitly.
+
+For a range and `latest`, only the preferred candidate from `apt-cache policy`
+counts. With 18.1 installed and `">=18 <19"` declared, apply can upgrade to
+18.2. If apt prefers 19, the update is held even when 18.2 is listed.
+The Agent checks again after refreshing the index and gives apt-get
+`name=version`. A new candidate outside the range stops the operation
+before installation. A missing target or a verification mismatch fails
+the operation and leaves the previous recorded check in place.
 
 Each change runs `apt-get` noninteractively, keeps a configuration file that
 the operator changed when a package ships a new one, and waits up to two
@@ -183,7 +229,7 @@ the value, as for `inventory`.
 | `user` | Treats the Node's sudo rules as granting `apt-get` to the managed account without a password, so the need for authorization is unknown. Sends apt changes with ordinary work. A change that asks the password helper for a password fails as needing sudo, and from then on the Hub holds it as a discovered need until an authorized apply completes it. |
 
 Choose `user` for a Node where the managed account may run apt without a
-password, so that a `latest` item upgrades on its own. The Node's sudo rule
+password. The Node's sudo rule
 must let the account set `DEBIAN_FRONTEND` for `apt-get`, as
 `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` does. Without `SETENV`,
 sudo refuses the variable and every change fails. Handspike reads apt state
@@ -214,10 +260,10 @@ Homebrew can omit installed formulae from its metadata response, so its
 installed list comes from `brew list`. mise lists every installed version of
 every tool, including tools that only another folder's `mise.toml` uses. A
 tool is a direct request when a global mise file asks for it, and the reason is
-unknown otherwise. Handspike asks mise for updates only to tools that a global
-mise file asks for, so another installed tool shows no update status. The
-update check runs online. mise's offline check reports nothing outdated, so
-Handspike never reads a failed or offline check as current.
+unknown otherwise. The Agent checks declared tools individually and asks
+mise about other globally requested tools with `mise outdated`. These
+checks run online. Failed update lookups preserve the installed inventory
+and leave availability unknown.
 
 apt's installed list comes from `dpkg-query` and holds every installed
 package, each with its architecture. A package that `apt-mark` lists as
@@ -242,11 +288,10 @@ second plan with the same declarations and settled observations, no operation
 is needed.
 
 A mise item drifts when its entry leaves `handspike.toml`, another file
-overrides it, or no installed version meets its pin. Moving to another
-installed version that still meets the pin is not drift.
-
-An apt item drifts when its package is no longer installed. A newer installed
-version is not drift. Removing a package retires its check under
+overrides it, the entry stops resolving locally or the active release no
+longer meets the declaration. An apt item drifts when the package disappears
+or its installed version violates the range or pin. A newer release in the
+index alone causes no drift. Removing a package retires its check under
 [ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md), so a
 later reinstall is not drift. The next plan still compares a `state: absent`
 declaration with what is installed.
@@ -325,6 +370,13 @@ apt, the Hub holds apt items and says that apt is not present. `setup` takes no
 `apt` key.
 
 ## Read package state
+
+Run `handspike state` to compare installed versions with the manager’s
+candidate. **Outdated** means a newer release is known. **Eligible** names
+an update the declaration allows. A **held** update includes its reason.
+**Update unknown** means the lookup did not establish availability.
+Eligibility still requires the run’s normal permissions. A successful
+apply replaces the recorded check with the verified result.
 
 The Hub reports the latest package observations for the Node, including
 installed versions, outdated items, declaration status, install reason and

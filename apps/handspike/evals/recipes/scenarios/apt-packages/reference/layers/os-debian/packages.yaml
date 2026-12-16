@@ -2,3 +2,5 @@ items:
   - { manager: apt, name: curl, version: latest }
   - { manager: apt, name: htop }
   - { manager: apt, name: telnet, state: absent }
+  - { manager: apt, name: git, version: '>=1:2.40 <1:3' }
+  - { manager: apt, name: example-tool, version: '1:2.0-2~deb13' }

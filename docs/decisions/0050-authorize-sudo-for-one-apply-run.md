@@ -75,6 +75,8 @@ The Hub records a discovered need against the Node, formula and subject. A need 
 
 While this work is owed, the Node stays behind for **needs sudo**. Reports can still advance independent work. Both apply commands give **needs sudo** the same distinct nonzero exit for a hold or a discovery, including after a partial run, and show the corresponding command above for the same Node. The next plan also gives that command. **Sudo password refused** has its own nonzero exit. Keep both outcomes distinct from ordinary holds, failures and request refusals, and visible in structured results and run or state reads as applicable.
 
+**Eligibility grants no elevation.** The same apt authorization covers the index refresh and the exact installation in that run. After the refresh the Agent must check the new preferred candidate against any range. Neither an authorized run nor a passwordless rule releases a version hold or an apt-mark hold. The Agent reads installed versions and local policy as the managed account. No later run inherits the password.
+
 ## Consequences
 
 An operator authorizes the selected run, including programs whose need for sudo first appears during that run. The operator must trust the recipe and the programs it invokes. A newly discovered need may follow partial changes. The next authorized apply probes again before changing anything. Handspike can remember why work waits without keeping the means to perform it unattended.
@@ -83,3 +85,4 @@ An operator authorizes the selected run, including programs whose need for sudo 
 
 - 2026-12-14: The password travels to the Agent in the run call on the Agent connection, and from a Hub command over the serving Hub's local socket. `node apply` takes no `--fleet` ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
 - 2026-12-15: A lane adapter runs through sudo the changes its tool cannot make without root, and the manager's setting in `packages.yaml` chooses when the Hub needs authorization for them. apt's `apt.elevation` defaults to `sudo`, a need known at planning.
+- 2026-12-15: Keep sudo approval independent of package version eligibility.

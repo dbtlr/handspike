@@ -192,6 +192,7 @@ test('apt reads as the managed account: rows, reasons, holds and updates from th
       name: 'dpkg',
       architecture: 'arm64',
       versions: ['1.22.22'],
+      candidate: '1.22.22',
       reason: 'direct',
       outdated: false,
       held: false,
@@ -319,3 +320,33 @@ test('a refused change fails naming the command, never what apt printed', async 
     detail: 'apt-get install --only-upgrade --no-remove curl exited with code 100',
   });
 });
+
+test('apt reports its preferred candidate, leaves failed and inconclusive lookups unknown', async () => {
+  const m = machine();
+  m.install('example-tool', '18.1');
+  const key = 'apt-cache policy example-tool';
+  m.state.fail.set(
+    key,
+    okPolicy(
+      'example-tool:\n  Installed: 18.1\n  Candidate: 19\n  Version table:\n     19 500\n     18.2 100\n',
+    ),
+  );
+  expect((await readApt(m.executor, (row) => row.name === 'example-tool')).rows[0]).toMatchObject({
+    candidate: '19',
+    outdated: true,
+  });
+  for (const result of [
+    okPolicy(''),
+    okPolicy('example-tool:\n  Candidate: (none)\n'),
+    { code: 100, stdout: '', stderr: 'secret' },
+  ]) {
+    m.state.fail.set(key, result);
+    const row = (await readApt(m.executor, (r) => r.name === 'example-tool')).rows[0];
+    expect(row?.versions).toEqual(['18.1']);
+    expect(row?.outdated).toBeUndefined();
+    expect(row?.candidate).toBeUndefined();
+  }
+});
+function okPolicy(stdout: string) {
+  return { code: 0, stdout, stderr: '' };
+}

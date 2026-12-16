@@ -264,3 +264,50 @@ test("state lists apt's packages with holds and updates, the index's age, and an
     '  apt curl 8.14.1-2+deb13u7 (declared, direct, update unknown, installed by Handspike)',
   );
 });
+
+test('state distinguishes an outdated candidate, the permitted target, a range hold and an unknown answer from drift', () => {
+  const row = {
+    manager: 'mise' as const,
+    name: 'node',
+    versions: ['18.1'],
+    reason: 'direct' as const,
+    declared: true,
+    installedByHandspike: false,
+  };
+  const lines = describeState({
+    ...answer(),
+    packages: {
+      installed: false,
+      writable: false,
+      otherOwner: false,
+      rows: [],
+      mise: {
+        installed: true,
+        writable: true,
+        rows: [
+          {
+            ...row,
+            outdated: true,
+            candidate: '19',
+            update: { status: 'eligible', target: '18.2' },
+          },
+          {
+            ...row,
+            name: 'other',
+            outdated: true,
+            candidate: '19',
+            update: { status: 'held', reason: 'outside >=18 <19' },
+          },
+          { ...row, name: 'third', update: { status: 'unknown', reason: 'lookup failed' } },
+        ],
+      },
+    },
+  });
+  expect(lines).toContain(
+    '  mise node 18.1 (declared, direct, outdated, candidate 19, eligible 18.2)',
+  );
+  expect(lines).toContain(
+    '  mise other 18.1 (declared, direct, outdated, candidate 19, held, outside >=18 <19)',
+  );
+  expect(lines).toContain('  mise third 18.1 (declared, direct, update unknown, lookup failed)');
+});

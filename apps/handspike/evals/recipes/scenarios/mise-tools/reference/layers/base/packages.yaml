@@ -1,4 +1,5 @@
+mise: { minimumReleaseAge: '7d' }
 items:
-  - { manager: mise, name: node, version: '22' }
+  - { manager: mise, name: node, version: '22', options: { minimumReleaseAge: '0s' } }
   - { manager: mise, name: npm:prettier, version: latest }
   - { manager: mise, name: ripgrep, state: absent }

@@ -26,6 +26,7 @@ export function scriptedMise(home: string) {
     outdated: new Set<string>(),
     /** The version an install or an upgrade puts in place. */
     release: '9.0.0',
+    releases: undefined as string[] | undefined,
     fail: new Map<string, RunResult | undefined>(),
     /** Every mise run as `<mode> <args>`. */
     runs: [] as string[],
@@ -148,11 +149,24 @@ export function scriptedMise(home: string) {
         );
       }
     }
+    if (args[0] === 'ls-remote' || args[0] === 'latest') {
+      const tool = args.at(-1)!;
+      const known = state.installed.get(tool) ?? [];
+      const versions =
+        state.releases ??
+        (known.length
+          ? [...known, ...(state.outdated.has(tool) ? [state.release] : [])]
+          : [tool === 'node' || tool === 'nodejs' ? '22.0.0' : state.release]);
+      if (args[0] === 'latest') {
+        return ok(versions.at(-1));
+      }
+      return ok(JSON.stringify(versions.map((version) => ({ version }))));
+    }
     const [verb] = args;
     const name = args.at(-1) ?? '';
     if (
       verb === 'use' &&
-      args[1] === '--fuzzy' &&
+      (args[1] === '--fuzzy' || args[1] === '--pin') &&
       args[2] === '--path' &&
       args[3] === handspikePath
     ) {
@@ -167,15 +181,14 @@ export function scriptedMise(home: string) {
         }
         install(
           tool,
-          request === 'latest' ? state.release : `${request}.0.0`.split('.').slice(0, 3).join('.'),
+          args[1] === '--pin'
+            ? request
+            : request === 'latest'
+              ? state.release
+              : `${request}.0.0`.split('.').slice(0, 3).join('.'),
         );
       }
       state.handspike.set(tool, request);
-      return ok();
-    }
-    if (verb === 'upgrade') {
-      install(name, state.release);
-      state.outdated.delete(name);
       return ok();
     }
     if (verb === 'unuse' && args.join(' ') === `unuse --no-prune --path ${handspikePath} ${name}`) {

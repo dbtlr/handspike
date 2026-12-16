@@ -465,3 +465,92 @@ test('a withdrawn apt item, or a refused record, retires its check without runni
     item: { manager: 'apt', name: 'libc6:i386', state: 'present' },
   });
 });
+
+test('a preferred Debian candidate outside the range is held with versions, an eligible one is planned once', async () => {
+  const item = deb({ name: 'curl', version: '>=18 <19' });
+  const result = (candidate: string, installed = '18.1') =>
+    plan(
+      'debian',
+      [item],
+      aptObservation([item], {
+        checks: [{ item, versions: [installed], installedByHandspike: true }],
+        rows: [
+          aptRow('curl', { versions: [installed], candidate, outdated: candidate !== installed }),
+        ],
+      }),
+    );
+  expect((await result('19'))[0]).toMatchObject({
+    hold: expect.stringContaining('19 is outside >=18 <19'),
+    detail: expect.stringContaining('18.1'),
+  });
+  expect(planned(await result('18.2'))).toEqual([['packages.item:apt:curl', 'update', undefined]]);
+  expect(await result('18.2', '18.2')).toEqual([]);
+});
+
+test('a tracked short mise range plans its eligible patch and holds an inconclusive lookup', async () => {
+  const changes = (update: NonNullable<MiseData['rows'][number]['update']>) =>
+    plan(
+      'debian',
+      [node],
+      observation([node], {
+        rows: [
+          {
+            manager: 'mise',
+            name: 'node',
+            versions: ['22.4.1'],
+            reason: 'direct',
+            outdated: true,
+            declared: true,
+            installedByHandspike: true,
+            update,
+          },
+        ],
+      }),
+    );
+  expect(planned(await changes({ status: 'eligible', target: '22.4.2' }))).toEqual([
+    ['packages.item:mise:node', 'update', undefined],
+  ]);
+  expect((await changes({ status: 'unknown', reason: 'lookup failed' }))[0]?.hold).toBe(
+    'packages:update:lookup failed',
+  );
+  expect(await changes({ status: 'held', reason: '23 outside 22' })).toEqual([]);
+});
+
+test('a mise downgrade or empty selection waits before apply when the installed tool cannot meet the range', async () => {
+  const locked = tool({ name: 'node', version: '>=18 <19' });
+  const seen = observation([locked], {
+    rows: [
+      {
+        manager: 'mise',
+        name: 'node',
+        versions: ['22.4.1'],
+        reason: 'direct',
+        outdated: true,
+        declared: true,
+        installedByHandspike: false,
+        candidate: '23.0.0',
+        update: { status: 'held', reason: 'mise candidate 23.0.0 is outside >=18 <19' },
+      },
+    ],
+  });
+  expect((await plan('debian', [locked], seen))[0]?.hold).toContain('outside >=18 <19');
+});
+
+test('initial mise adoption holds when only a project has the age-excluded release', async () => {
+  const seen = observation([node], {
+    tools: [],
+    checks: [],
+    rows: [
+      {
+        manager: 'mise',
+        name: 'node',
+        versions: ['22.4.1'],
+        reason: 'unknown',
+        declared: true,
+        installedByHandspike: false,
+        update: { status: 'held', reason: 'minimum release age excludes 22.4.1' },
+      },
+    ],
+  });
+  expect((await plan('debian', [node], seen))[0]?.hold).toContain('minimum release age');
+});

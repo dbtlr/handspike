@@ -46,6 +46,7 @@ export function describePlanRefusal(refusal: PlanRefusal, node: string): string 
   }
 }
 
+const packageUpdate = 'packages:update:';
 const miseOverride = 'packages:mise:override:';
 const miseElsewhere = 'packages:mise:elsewhere:';
 const aptHold = 'packages:apt:hold:';
@@ -53,6 +54,9 @@ const aptRemoves = 'packages:apt:removes:';
 
 /** The clause for a hold the package lane names, with the operator's next step; else undefined. */
 function describePackageHold(hold: string): string | undefined {
+  if (hold.startsWith(packageUpdate)) {
+    return `${hold.slice(packageUpdate.length)}.`;
+  }
   if (hold === 'packages:brew:write-access') {
     return 'Homebrew is not writable. Ask the operator to grant write access or change ownership.';
   }
