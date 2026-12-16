@@ -127,6 +127,12 @@ export type FormulaContext = {
    * folder a read ran in when it depends on one.
    */
   memo<T>(key: string, read: () => Promise<T>): Promise<T>;
+  /**
+   * Does work a run does once, such as refreshing a package index before its first install, and
+   * hands every later caller in the run the same outcome, a failure too. Unlike a memo, it is never
+   * forgotten after an apply. A key starts with the lane's name, as a memo's does.
+   */
+  once<T>(key: string, work: () => Promise<T>): Promise<T>;
 };
 
 /**

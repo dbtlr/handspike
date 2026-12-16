@@ -50,15 +50,28 @@ type PackageRow = Readonly<{
   versions: readonly string[];
   reason: string;
   outdated?: boolean | undefined;
+  held?: boolean | undefined;
   declared: boolean;
   installedByHandspike: boolean;
 }>;
 
-/** One installed item, after its manager's prefix, such as `brew formula` or `mise`. */
-function packageLine(prefix: string, row: PackageRow): string {
+/**
+ * One installed item, after its manager's prefix, such as `brew formula` or `mise`. `updates`
+ * says that an absent `outdated` means the manager could not tell, as apt without an index.
+ */
+function packageLine(
+  prefix: string,
+  row: PackageRow,
+  updates: 'known' | 'unknown' = 'known',
+): string {
   const labels = [row.declared ? 'declared' : 'undeclared', row.reason];
   if (row.outdated) {
     labels.push('outdated');
+  } else if (row.outdated === undefined && updates === 'unknown') {
+    labels.push('update unknown');
+  }
+  if (row.held) {
+    labels.push('held');
   }
   if (row.installedByHandspike) {
     labels.push('installed by Handspike');
@@ -68,7 +81,7 @@ function packageLine(prefix: string, row: PackageRow): string {
 
 /**
  * Each package manager the Agent found, with its warnings and installed items. A Hub or an Agent
- * without mise support reports Homebrew alone.
+ * without mise or apt support reports the managers it knows.
  */
 function describePackages(packages: StateAnswer['packages']): string[] {
   const lines: string[] = [];
@@ -91,6 +104,24 @@ function describePackages(packages: StateAnswer['packages']): string[] {
       );
     }
     lines.push(...mise.rows.map((row) => packageLine('mise', row)));
+  }
+  const apt = packages?.apt;
+  if (apt?.installed) {
+    lines.push(
+      apt.refreshedAt === null
+        ? 'apt has no package index on the Node, so every update is unknown.'
+        : `apt package index last refreshed at ${apt.refreshedAt}.`,
+    );
+    if (apt.interrupted) {
+      lines.push(
+        'dpkg reports that an earlier run was interrupted. Run sudo dpkg --configure -a on the Node.',
+      );
+    }
+    lines.push(
+      ...apt.rows.map((row) =>
+        packageLine('apt', row, apt.refreshedAt === null ? 'unknown' : 'known'),
+      ),
+    );
   }
   return lines;
 }

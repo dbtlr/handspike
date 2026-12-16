@@ -1,0 +1,4 @@
+items:
+  - { manager: apt, name: curl, version: latest }
+  - { manager: apt, name: htop }
+  - { manager: apt, name: telnet, state: absent }

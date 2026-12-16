@@ -1,0 +1,468 @@
+import type { Executor } from '../executor/executor.js';
+import type { AptItem } from './schema.js';
+
+/**
+ * The apt adapter (docs/packages.md, "apt items"). It reads as the managed account, offline,
+ * against the index already on the Node, and changes through sudo. Every tool runs from `/usr/bin`,
+ * never from PATH alone.
+ */
+export const aptTools = {
+  aptGet: '/usr/bin/apt-get',
+  aptMark: '/usr/bin/apt-mark',
+  aptCache: '/usr/bin/apt-cache',
+  dpkgQuery: '/usr/bin/dpkg-query',
+} as const;
+
+/** The folder of apt's package index, the lists `apt-get update` downloads. */
+export const aptLists = '/var/lib/apt/lists';
+
+/** dpkg's journal: a file here is a run that was interrupted, as apt itself checks. */
+export const dpkgJournal = '/var/lib/dpkg/updates';
+
+/** What `dpkg-query -W` prints for each package, one tab-separated line each. */
+export const dpkgFormat = `\${Package}\\t\${Architecture}\\t\${Version}\\t\${db:Status-Want}\\t\${db:Status-Status}\\n`;
+
+/**
+ * apt-get's options for every run that names a package: the name stands for the one package of
+ * that name, never for a regular expression apt falls back to when no package has it, and a
+ * removal keeps configuration files whatever apt's configuration says.
+ */
+const aptGetOptions = ['-o', 'APT::Cmd::Pattern-Only=true', '-o', 'APT::Get::Purge=false'];
+
+/**
+ * What every change runs through sudo, before its own arguments: noninteractive, keeping a
+ * configuration file the operator changed, and waiting up to two minutes for another apt or dpkg
+ * to release its lock. It never lets apt change a held package.
+ */
+export const aptGetPrefix = [
+  '-k',
+  '-A',
+  'DEBIAN_FRONTEND=noninteractive',
+  aptTools.aptGet,
+  '-y',
+  '-q',
+  ...aptGetOptions,
+  '-o',
+  'Dpkg::Options::=--force-confdef',
+  '-o',
+  'Dpkg::Options::=--force-confold',
+  '-o',
+  'DPkg::Lock::Timeout=120',
+];
+
+const readTimeout = 120_000;
+const refreshTimeout = 600_000;
+const changeTimeout = 3_600_000;
+
+/**
+ * Checks for apt's tools, given as arguments, without running them, then prints `absent`, or
+ * `present <interrupted> <index>`: `yes` when dpkg's journal holds an entry, as apt itself checks,
+ * and the time of the last refresh, or `none` when the lists folder holds no package list.
+ * `apt-get update` stamps each list with the mirror's time but touches the `partial` folder on
+ * every refresh, so the newest of those is the last refresh. Nothing else in the folder counts:
+ * an install that downloads a package rewrites `auxfiles` on a `mirror+file:` source.
+ */
+export const inspectScript = `
+for tool in "$@"; do
+  if ! { [ -f "$tool" ] && [ -x "$tool" ]; }; then echo absent; exit 0; fi
+done
+interrupted=no
+for entry in ${dpkgJournal}/*; do
+  case \${entry##*/} in ''|*[!0-9]*) ;; *) interrupted=yes;; esac
+done
+index=none
+for list in ${aptLists}/*_Packages*; do
+  if [ -f "$list" ]; then
+    index=$(/usr/bin/stat -c %Y ${aptLists}/partial ${aptLists}/*_Packages* ${aptLists}/*Release 2>/dev/null | /usr/bin/sort -n | /usr/bin/tail -n 1)
+    break
+  fi
+done
+printf 'present %s %s\\n' "$interrupted" "$index"
+`;
+
+export type AptInspection =
+  | { present: false }
+  | { present: true; interrupted: boolean; refreshedAt: string | null };
+
+/** A package `apt-mark hold` keeps, in whatever state dpkg lists it. */
+export type AptHeld = Pick<AptPackage, 'name' | 'architecture'>;
+
+/** One package dpkg lists in a state other than not installed or only configuration files kept. */
+export type AptPackage = {
+  /** Bare for the native architecture or `all`, else `name:arch`, as apt prints it. */
+  name: string;
+  architecture: string;
+  version: string;
+  /** `apt-mark hold` keeps the package as it is. */
+  held: boolean;
+};
+
+/** One installed package with why it was installed and, when the Node has an index, its update. */
+export type AptRow = {
+  manager: 'apt';
+  name: string;
+  architecture: string;
+  versions: string[];
+  /** `direct` for `apt-mark showmanual`, `dependency` for `showauto`, else `unknown`. */
+  reason: 'direct' | 'dependency' | 'unknown';
+  /** Absent when the Node has no package index, so the update status is unknown. */
+  outdated?: boolean;
+  held: boolean;
+};
+
+export type AptReading = {
+  /** apt's tools are in `/usr/bin`. */
+  installed: boolean;
+  /** When the package index was last refreshed, or null when the Node has none. */
+  refreshedAt: string | null;
+  /** dpkg reports that an earlier run was interrupted. */
+  interrupted: boolean;
+  rows: AptRow[];
+  /** Every package `apt-mark hold` keeps, installed or not. */
+  held: AptHeld[];
+};
+
+/** The outcome of one change. The detail names the command, never what apt printed. */
+export type AptChanged = { ok: boolean; detail: string };
+
+/** The states in which dpkg holds nothing of a package but, at most, its configuration files. */
+const gone = new Set(['not-installed', 'config-files']);
+
+/** `name` without `:arch` when the architecture is the native one or `all`. */
+export function canonicalAptName(name: string, native: string): string {
+  const [base, architecture] = name.split(':');
+  return architecture === native || architecture === 'all' ? (base ?? name) : name;
+}
+
+/**
+ * The packages `dpkg-query -W -f <dpkgFormat>` lists, other than those not installed or of which
+ * only configuration files remain; every package held, in any state, since a hold on a package
+ * that is not installed still stops apt from installing it; and the native architecture, which is
+ * the `dpkg` package's.
+ */
+export function parseDpkgList(text: string): {
+  native: string;
+  packages: AptPackage[];
+  held: AptHeld[];
+} {
+  const lines = text
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => line.split('\t'));
+  if (lines.some((fields) => fields.length !== 5)) {
+    throw new Error('dpkg-query answered in a shape handspike does not know');
+  }
+  const native = lines.find(([name]) => name === 'dpkg')?.[1];
+  if (native === undefined || native === '') {
+    throw new Error("dpkg-query did not list dpkg, so the Node's architecture is unknown");
+  }
+  const listed = lines.map(([name = '', architecture = '', version = '', want, status = '']) => ({
+    row: {
+      name: canonicalAptName(`${name}:${architecture}`, native),
+      architecture,
+      version,
+      held: want === 'hold',
+    },
+    present: !gone.has(status),
+  }));
+  return {
+    native,
+    packages: listed.flatMap(({ row, present }) => (present ? [row] : [])),
+    held: listed.flatMap(({ row: { name, architecture, held } }) =>
+      held ? [{ name, architecture }] : [],
+    ),
+  };
+}
+
+/** The names `apt-mark showmanual` or `showauto` prints, one a line. */
+export const parseMarks = (text: string): Set<string> =>
+  new Set(
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== ''),
+  );
+
+/** What `apt-cache policy` says of each package it was asked about, by the name it heads. */
+export function parsePolicy(
+  text: string,
+): Map<string, { installed: string | null; candidate: string | null }> {
+  const result = new Map<string, { installed: string | null; candidate: string | null }>();
+  let current: { installed: string | null; candidate: string | null } | undefined;
+  for (const line of text.split('\n')) {
+    const heading = /^(\S+):$/u.exec(line);
+    if (heading) {
+      current = { installed: null, candidate: null };
+      result.set(heading[1]!, current);
+      continue;
+    }
+    const field = /^ {2}(Installed|Candidate): (\S+)$/u.exec(line);
+    if (field && current) {
+      const value = field[2] === '(none)' ? null : field[2]!;
+      if (field[1] === 'Installed') {
+        current.installed = value;
+      } else {
+        current.candidate = value;
+      }
+    }
+  }
+  return result;
+}
+
+/** The packages a simulated `apt-get -s` run removes, each as its `Remv` or `Purg` line names it. */
+export const parseRemovals = (text: string): string[] =>
+  text.split('\n').flatMap((line) => {
+    const removed = /^(?:Remv|Purg) (\S+)/u.exec(line);
+    return removed ? [removed[1]!] : [];
+  });
+
+const isDigit = (c: string | undefined) => c !== undefined && c >= '0' && c <= '9';
+
+/** dpkg's order of one character of a non-digit part: `~` sorts before anything, letters next. */
+function weight(c: string | undefined): number {
+  if (c === undefined || isDigit(c)) {
+    return 0;
+  }
+  if (/[A-Za-z]/u.test(c)) {
+    return c.charCodeAt(0);
+  }
+  return c === '~' ? -1 : c.charCodeAt(0) + 256;
+}
+
+/** dpkg's comparison of an upstream version or a revision. */
+function compareFragment(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    while ((i < a.length && !isDigit(a[i])) || (j < b.length && !isDigit(b[j]))) {
+      const difference = weight(a[i]) - weight(b[j]);
+      if (difference !== 0) {
+        return difference;
+      }
+      i++;
+      j++;
+    }
+    while (a[i] === '0') {
+      i++;
+    }
+    while (b[j] === '0') {
+      j++;
+    }
+    let first = 0;
+    while (isDigit(a[i]) && isDigit(b[j])) {
+      first ||= a.charCodeAt(i) - b.charCodeAt(j);
+      i++;
+      j++;
+    }
+    if (isDigit(a[i])) {
+      return 1;
+    }
+    if (isDigit(b[j])) {
+      return -1;
+    }
+    if (first !== 0) {
+      return first;
+    }
+  }
+  return 0;
+}
+
+function versionParts(version: string) {
+  const colon = version.indexOf(':');
+  const epoch = colon === -1 ? 0 : Number(version.slice(0, colon));
+  const rest = version.slice(colon + 1);
+  const dash = rest.lastIndexOf('-');
+  return dash === -1
+    ? { epoch, upstream: rest, revision: '' }
+    : { epoch, upstream: rest.slice(0, dash), revision: rest.slice(dash + 1) };
+}
+
+/** Compares two Debian versions as `dpkg --compare-versions` does: negative when `a` is older. */
+export function compareDebianVersions(a: string, b: string): number {
+  const left = versionParts(a);
+  const right = versionParts(b);
+  return (
+    Math.sign(left.epoch - right.epoch) ||
+    Math.sign(compareFragment(left.upstream, right.upstream)) ||
+    Math.sign(compareFragment(left.revision, right.revision))
+  );
+}
+
+/** True when the installed package is the one the item names: by architecture when it names one. */
+export function matchesApt(row: Pick<AptPackage, 'name' | 'architecture'>, item: AptItem) {
+  const [base, architecture] = item.name.split(':');
+  return architecture === undefined
+    ? row.name === base
+    : row.name.split(':')[0] === base && row.architecture === architecture;
+}
+
+async function read(executor: Executor, program: string, args: string[]): Promise<string> {
+  const command = `${program.slice(program.lastIndexOf('/') + 1)} ${args.join(' ')}`;
+  const ran = await executor.run(program, args, {
+    cwd: '/',
+    env: { LC_ALL: 'C' },
+    timeoutMs: readTimeout,
+  });
+  if (ran === undefined) {
+    throw new Error(`${command} could not start`);
+  }
+  if (ran.code !== 0) {
+    throw new Error(`${command} failed with code ${ran.code}`);
+  }
+  return ran.stdout;
+}
+
+async function change(executor: Executor, args: string[], timeoutMs: number): Promise<AptChanged> {
+  const command = `apt-get ${args.join(' ')}`;
+  const ran = await executor.run('/usr/bin/sudo', [...aptGetPrefix, ...args], {
+    cwd: '/',
+    input: '',
+    isolated: true,
+    timeoutMs,
+  });
+  if (ran === undefined) {
+    return { ok: false, detail: `${command} could not start` };
+  }
+  return ran.code === 0
+    ? { ok: true, detail: `ran ${command}` }
+    : { ok: false, detail: `${command} exited with code ${ran.code}` };
+}
+
+export const aptAdapter = {
+  manager: 'apt' as const,
+  /**
+   * Whether apt's tools are in `/usr/bin`, and, when they are, whether dpkg reports an interrupted
+   * run and when the package index was last refreshed, or null when the Node has none.
+   */
+  async inspect(executor: Executor): Promise<AptInspection> {
+    const ran = await executor.run(
+      '/bin/sh',
+      ['-c', inspectScript, 'sh', ...Object.values(aptTools)],
+      {
+        cwd: '/',
+        env: { LC_ALL: 'C' },
+        timeoutMs: readTimeout,
+      },
+    );
+    const answer = ran?.code === 0 ? ran.stdout.trim() : undefined;
+    if (answer === 'absent') {
+      return { present: false };
+    }
+    const found = /^present (yes|no) (none|\d+)$/u.exec(answer ?? '');
+    if (!found) {
+      throw new Error("apt's state could not be read");
+    }
+    return {
+      present: true,
+      interrupted: found[1] === 'yes',
+      refreshedAt: found[2] === 'none' ? null : new Date(Number(found[2]) * 1000).toISOString(),
+    };
+  },
+  /** Every package dpkg lists as present, and the native architecture. */
+  async packages(executor: Executor) {
+    return parseDpkgList(await read(executor, aptTools.dpkgQuery, ['-W', '-f', dpkgFormat]));
+  },
+  /** The packages apt marks as manually and as automatically installed. */
+  async marks(executor: Executor) {
+    return {
+      manual: parseMarks(await read(executor, aptTools.aptMark, ['showmanual'])),
+      auto: parseMarks(await read(executor, aptTools.aptMark, ['showauto'])),
+    };
+  },
+  /** The packages, by name, whose index candidate is newer than the installed version. */
+  async outdated(executor: Executor, names: readonly string[]): Promise<Set<string>> {
+    if (names.length === 0) {
+      return new Set();
+    }
+    const policy = parsePolicy(await read(executor, aptTools.aptCache, ['policy', ...names]));
+    return new Set(
+      [...policy].flatMap(([name, { installed, candidate }]) =>
+        installed !== null && candidate !== null && compareDebianVersions(candidate, installed) > 0
+          ? [name]
+          : [],
+      ),
+    );
+  },
+  /**
+   * The other packages apt would remove with the named one, from an unprivileged simulation, or
+   * null when apt refuses to plan the removal.
+   */
+  async removes(executor: Executor, name: string, native: string): Promise<string[] | null> {
+    const ran = await executor.run(aptTools.aptGet, [...aptGetOptions, '-s', 'remove', name], {
+      cwd: '/',
+      env: { LC_ALL: 'C' },
+      timeoutMs: readTimeout,
+    });
+    if (ran === undefined) {
+      throw new Error(`apt-get -s remove ${name} could not start`);
+    }
+    if (ran.code !== 0) {
+      return null;
+    }
+    const own = canonicalAptName(name, native);
+    return parseRemovals(ran.stdout)
+      .map((removed) => canonicalAptName(removed, native))
+      .filter((removed) => removed !== own);
+  },
+  /** Refreshes the package index through sudo, failing when any source fails to download. */
+  refresh: (executor: Executor) => change(executor, ['update', '--error-on=any'], refreshTimeout),
+  /** Installs the package, failing rather than removing any other. */
+  install: (executor: Executor, name: string) =>
+    change(executor, ['install', '--no-remove', name], changeTimeout),
+  /** Upgrades the installed package alone, failing rather than removing any other. */
+  upgrade: (executor: Executor, name: string) =>
+    change(executor, ['install', '--only-upgrade', '--no-remove', name], changeTimeout),
+  /** Removes the package, keeping its configuration files and its dependencies. */
+  remove: (executor: Executor, name: string) => change(executor, ['remove', name], changeTimeout),
+};
+
+/**
+ * Every installed package with its version, why it was installed, whether it is held, and, when
+ * the Node has a package index, whether the index offers a newer version, with every held package,
+ * read as the managed account. `wanted` limits the packages read, such as to the declared ones
+ * when the inventory is off. A reading that fails rejects, so it never stands for an empty
+ * inventory.
+ */
+export async function readApt(
+  executor: Executor,
+  wanted: (row: AptHeld) => boolean = () => true,
+): Promise<AptReading & { native: string | null }> {
+  const inspected = await aptAdapter.inspect(executor);
+  if (!inspected.present) {
+    return {
+      installed: false,
+      native: null,
+      refreshedAt: null,
+      interrupted: false,
+      rows: [],
+      held: [],
+    };
+  }
+  const { native, packages, held } = await aptAdapter.packages(executor);
+  const listed = packages.filter(wanted);
+  const { manual, auto } = await aptAdapter.marks(executor);
+  const { refreshedAt, interrupted } = inspected;
+  const outdated =
+    refreshedAt === null
+      ? undefined
+      : await aptAdapter.outdated(
+          executor,
+          listed.map((row) => row.name),
+        );
+  return {
+    installed: true,
+    native,
+    refreshedAt,
+    interrupted,
+    rows: listed.map((row) => ({
+      manager: 'apt',
+      name: row.name,
+      architecture: row.architecture,
+      versions: [row.version],
+      reason: manual.has(row.name) ? 'direct' : auto.has(row.name) ? 'dependency' : 'unknown',
+      ...(outdated === undefined ? {} : { outdated: outdated.has(row.name) }),
+      held: row.held,
+    })),
+    held: held.filter(wanted),
+  };
+}

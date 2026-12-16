@@ -162,7 +162,14 @@ export async function recheck(
   options: RecheckOptions,
 ): Promise<Rechecked[]> {
   const memos = new Map<string, Promise<unknown>>();
+  const done = new Map<string, Promise<unknown>>();
   const ctx: FormulaContext = {
+    once: <T>(key: string, work: () => Promise<T>): Promise<T> => {
+      if (!done.has(key)) {
+        done.set(key, work());
+      }
+      return done.get(key) as Promise<T>;
+    },
     outputs: new Map(),
     executor,
     backup: () => Promise.reject(new Error('re-checking backs nothing up')),

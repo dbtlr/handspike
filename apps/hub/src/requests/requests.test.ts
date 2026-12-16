@@ -804,6 +804,65 @@ test("state reports mise's tools and writability, without its kept checks or con
   expect(stateAnswerSchema.parse(answer).packages?.mise).toEqual(mise);
 });
 
+test("state reports apt's packages, index and dpkg state, without its kept checks or removals", async () => {
+  const apt = {
+    installed: true,
+    interrupted: false,
+    refreshedAt: '2026-12-15T23:48:40.000Z',
+    rows: [
+      {
+        architecture: 'arm64',
+        declared: true,
+        held: false,
+        installedByHandspike: true,
+        manager: 'apt',
+        name: 'curl',
+        outdated: true,
+        reason: 'direct',
+        versions: ['8.14.1-2+deb13u7'],
+      },
+      {
+        architecture: 'armhf',
+        declared: false,
+        held: true,
+        installedByHandspike: false,
+        manager: 'apt',
+        name: 'libc6:armhf',
+        reason: 'dependency',
+        versions: ['2.41-12+deb13u6'],
+      },
+    ],
+  };
+  const homebrew = { installed: false, otherOwner: false, rows: [], writable: false };
+  reporter.report({
+    observed: {
+      packages: {
+        data: {
+          ...homebrew,
+          apt: {
+            ...apt,
+            checks: [],
+            held: [],
+            markers: ['packages.item:apt:jq'],
+            removals: [{ name: 'wget', others: ['git'] }],
+            selection: 'c'.repeat(64),
+          },
+          checks: [],
+          markers: [],
+          selection: 'a'.repeat(64),
+        },
+        provider: 'packages',
+        status: 'captured',
+        summary: '',
+      },
+    },
+  });
+  const answer = await (await send(appFor(undefined), 'GET', statePath)).json();
+  expect(answer).toMatchObject({ packages: { ...homebrew, apt } });
+  expect(JSON.stringify(answer)).not.toMatch(/selection|markers|removals|wget/u);
+  expect(stateAnswerSchema.parse(answer).packages?.apt).toEqual(apt);
+});
+
 // The one-run sudo password through the Hub (HSPK-68): it reaches the Agent's push and nothing the
 // Hub keeps or answers, its database, the database's log, a `VACUUM INTO` copy of it, the run read,
 // or state, when the Agent echoes it back, when the push is interrupted, and when the Hub pushes

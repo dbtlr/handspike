@@ -206,3 +206,61 @@ test('state from a Hub or Agent without mise lists Homebrew alone', () => {
   expect(lines).toContain('  brew formula hello 2.12.1 (declared, direct, installed by Handspike)');
   expect(lines.join('\n')).not.toContain('mise');
 });
+
+test("state lists apt's packages with holds and updates, the index's age, and an interrupted dpkg", () => {
+  const apt = {
+    installed: true,
+    refreshedAt: '2026-12-15T23:48:40.000Z',
+    interrupted: true,
+    rows: [
+      {
+        manager: 'apt' as const,
+        name: 'curl',
+        architecture: 'arm64',
+        versions: ['8.14.1-2+deb13u7'],
+        reason: 'direct' as const,
+        outdated: true,
+        held: false,
+        declared: true,
+        installedByHandspike: true,
+      },
+      {
+        manager: 'apt' as const,
+        name: 'libc6:armhf',
+        architecture: 'armhf',
+        versions: ['2.41-12+deb13u6'],
+        reason: 'dependency' as const,
+        outdated: false,
+        held: true,
+        declared: false,
+        installedByHandspike: false,
+      },
+    ],
+  };
+  const homebrew = { installed: false, writable: false, otherOwner: false, rows: [] };
+  const lines = describeState({ ...answer(), packages: { ...homebrew, apt } });
+  expect(lines).toContain('apt package index last refreshed at 2026-12-15T23:48:40.000Z.');
+  expect(lines).toContain(
+    'dpkg reports that an earlier run was interrupted. Run sudo dpkg --configure -a on the Node.',
+  );
+  expect(lines).toContain(
+    '  apt curl 8.14.1-2+deb13u7 (declared, direct, outdated, installed by Handspike)',
+  );
+  expect(lines).toContain('  apt libc6:armhf 2.41-12+deb13u6 (undeclared, dependency, held)');
+  const unknown = describeState({
+    ...answer(),
+    packages: {
+      ...homebrew,
+      apt: {
+        ...apt,
+        refreshedAt: null,
+        interrupted: false,
+        rows: [{ ...apt.rows[0]!, outdated: undefined }],
+      },
+    },
+  });
+  expect(unknown).toContain('apt has no package index on the Node, so every update is unknown.');
+  expect(unknown).toContain(
+    '  apt curl 8.14.1-2+deb13u7 (declared, direct, update unknown, installed by Handspike)',
+  );
+});

@@ -1,0 +1,2 @@
+items:
+  - { manager: mise, name: node, version: '22' }

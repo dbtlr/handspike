@@ -2,12 +2,14 @@ import { z } from 'zod';
 
 import type { KeptThing } from '../formula/drift.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
+import { aptAdapter, matchesApt } from '../packages/apt.js';
+import type { AptPackage } from '../packages/apt.js';
 import { brewAdapter, isOutdated, matchesPackage, namesake } from '../packages/brew.js';
 import type { BrewInstall, BrewRow } from '../packages/brew.js';
 import { handspikeMiseFile, miseAdapter, miseOverride } from '../packages/mise.js';
 import type { MiseConfigured, MiseInstall } from '../packages/mise.js';
 import { packageItem, packageKey } from '../packages/schema.js';
-import type { BrewItem, MiseItem, PackageItem } from '../packages/schema.js';
+import type { AptItem, BrewItem, MiseItem, PackageItem } from '../packages/schema.js';
 
 /** A withdrawn declaration: its check retires and the item stays as it is. */
 const retireInputs = z.strictObject({ retire: z.literal(true), item: packageItem });
@@ -38,7 +40,30 @@ type MiseFound = {
   installedByHandspike: boolean;
 };
 
-export type PackageFound = { retire: true } | BrewFound | MiseFound;
+/** What apt says about one declared package, read as the managed account. */
+export type AptPackageState = {
+  /** The installed package the item names, or null. */
+  row: AptPackage | null;
+  /** The name of the package the item names when `apt-mark hold` keeps it, installed or not. */
+  held: string | null;
+  /**
+   * Whether the index offers a newer version: `unknown` when the Node has no index. Asked only for
+   * an installed package declared `latest`.
+   */
+  outdated: boolean | 'unknown';
+  /** dpkg reports that an earlier run was interrupted. */
+  interrupted: boolean;
+  /** The Node's native architecture. */
+  native: string;
+};
+
+type AptFound = {
+  /** Null when apt's tools are not in `/usr/bin`. */
+  apt: AptPackageState | null;
+  installedByHandspike: boolean;
+};
+
+export type PackageFound = { retire: true } | BrewFound | MiseFound | AptFound;
 
 /** The recorded form: the declaration, the versions it reached, and whether handspike installed it. */
 const packageRecorded = z.strictObject({
@@ -55,7 +80,7 @@ const name = 'packages.item';
 const version = 1;
 
 const label = (item: PackageItem) =>
-  item.manager === 'mise' ? `mise ${item.name}` : `${item.manager} ${item.kind} ${item.name}`;
+  item.manager === 'brew' ? `brew ${item.kind} ${item.name}` : `${item.manager} ${item.name}`;
 
 const unknown = (item: PackageItem, reason: string): Probed<never> => ({
   known: false,
@@ -324,6 +349,115 @@ async function handspikeEntries(ctx: FormulaContext, install: MiseInstall) {
   );
 }
 
+/**
+ * Where apt is and what dpkg lists, read as the managed account and shared by every probe of a run
+ * or drift pass, with the item's update status when `updates` asks for it. Null without apt.
+ */
+async function observeApt(
+  ctx: FormulaContext,
+  item: AptItem,
+  updates: boolean,
+): Promise<AptPackageState | null> {
+  const inspected = await ctx.memo('packages:apt:inspect', () => aptAdapter.inspect(ctx.executor));
+  if (!inspected.present) {
+    return null;
+  }
+  const { native, packages, held } = await ctx.memo('packages:apt:packages', () =>
+    aptAdapter.packages(ctx.executor),
+  );
+  const row = packages.find((each) => matchesApt(each, item)) ?? null;
+  const hold = held.find((each) => matchesApt(each, item))?.name ?? null;
+  let update: boolean | 'unknown' = false;
+  if (updates && row !== null) {
+    update =
+      inspected.refreshedAt === null
+        ? 'unknown'
+        : (
+            await ctx.memo(`packages:apt:outdated:${row.name}`, () =>
+              aptAdapter.outdated(ctx.executor, [row.name]),
+            )
+          ).has(row.name);
+  }
+  return { row, held: hold, outdated: update, interrupted: inspected.interrupted, native };
+}
+
+/** True when the declaration asks for a change to what dpkg lists. An unknown update is one. */
+function aptNeedsChange(item: AptItem, apt: AptPackageState) {
+  if (item.state === 'absent') {
+    return apt.row !== null;
+  }
+  return apt.row === null || (item.version === 'latest' && apt.outdated !== false);
+}
+
+async function probeApt(ctx: FormulaContext, item: AptItem): Promise<Probed<PackageFound>> {
+  let apt;
+  try {
+    apt = await observeApt(ctx, item, item.state === 'present' && item.version === 'latest');
+  } catch (error) {
+    return unknown(item, messageOf(error, 'apt'));
+  }
+  if (apt === null) {
+    return item.state === 'absent'
+      ? { known: true, found: { apt, installedByHandspike: false } }
+      : unknown(
+          item,
+          'apt is not present: Handspike uses apt-get, apt-mark, apt-cache and dpkg-query from /usr/bin and never installs apt',
+        );
+  }
+  if (aptNeedsChange(item, apt) && apt.interrupted) {
+    return unknown(
+      item,
+      'dpkg reports that an earlier run was interrupted; run sudo dpkg --configure -a on the Node, then plan again',
+    );
+  }
+  if (aptNeedsChange(item, apt) && apt.held !== null) {
+    return unknown(
+      item,
+      `${apt.held} is held by apt-mark hold, and Handspike never changes a hold; run sudo apt-mark unhold ${apt.held} to release it, then plan again`,
+    );
+  }
+  return {
+    known: true,
+    found: { apt, installedByHandspike: installedByHandspike(ctx, item, apt.row !== null) },
+  };
+}
+
+/**
+ * Removes the package when apt would remove nothing else, or refreshes the index once for the run
+ * and installs or upgrades it, never letting apt remove another package.
+ */
+async function applyApt(ctx: FormulaContext, item: AptItem, found: AptFound) {
+  const { apt } = found;
+  if (apt === null) {
+    return { ok: false, detail: 'nothing to change' };
+  }
+  if (item.state === 'absent') {
+    const others = await aptAdapter.removes(ctx.executor, item.name, apt.native);
+    if (others === null) {
+      return {
+        ok: false,
+        detail: `apt-get -s remove ${item.name} refused the removal, so nothing was removed`,
+      };
+    }
+    if (others.length > 0) {
+      return {
+        ok: false,
+        detail: `apt would also remove ${others.join(', ')}, so nothing was removed`,
+      };
+    }
+    return aptAdapter.remove(ctx.executor, item.name);
+  }
+  const refreshed = await ctx.once('packages:apt:refresh', () => aptAdapter.refresh(ctx.executor));
+  if (!refreshed.ok) {
+    return refreshed;
+  }
+  if (apt.row !== null) {
+    return aptAdapter.upgrade(ctx.executor, item.name);
+  }
+  const installed = await aptAdapter.install(ctx.executor, item.name);
+  return installed.ok ? { ...installed, written: new Map([[0, { installed: true }]]) } : installed;
+}
+
 async function applyBrew(ctx: FormulaContext, item: BrewItem, found: BrewFound) {
   const { install, row } = found;
   if (install === null) {
@@ -340,6 +474,7 @@ async function applyBrew(ctx: FormulaContext, item: BrewItem, found: BrewFound) 
 }
 
 const isMise = (found: PackageFound): found is MiseFound => 'mise' in found;
+const isApt = (found: PackageFound): found is AptFound => 'apt' in found;
 const isBrew = (found: PackageFound): found is BrewFound => 'row' in found;
 
 /**
@@ -353,6 +488,11 @@ const isBrew = (found: PackageFound): found is BrewFound => 'row' in found;
  * met when its entry in `handspike.toml` is the one mise resolves, as declared, and resolves to
  * an installed version; a pin never upgrades. An absence removes the entry and prunes what no
  * configuration mise tracks still needs. A tool another global mise file asks for is held.
+ *
+ * For apt, every change runs apt-get through sudo, never letting apt remove another package; a run
+ * refreshes the index once, before its first install or upgrade. Without an index, `latest`
+ * upgrades. An absence removes the package alone, keeping its configuration files, and fails when
+ * apt would remove anything else. A held package, or an interrupted dpkg, holds a change.
  */
 export const packageFormula: Formula<PackageInputs, PackageFound> = {
   name,
@@ -376,6 +516,9 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
     if ('retire' in inputs) {
       return Promise.resolve({ known: true, found: { retire: true } });
     }
+    if (inputs.manager === 'apt') {
+      return probeApt(ctx, inputs);
+    }
     return inputs.manager === 'mise' ? probeMise(ctx, inputs) : probeBrew(ctx, inputs);
   },
   check(inputs, found) {
@@ -384,6 +527,12 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
     }
     if (inputs.manager === 'mise') {
       return isMise(found) && !miseNeedsChange(inputs, found.mise);
+    }
+    if (inputs.manager === 'apt') {
+      return (
+        isApt(found) &&
+        (found.apt === null ? inputs.state === 'absent' : !aptNeedsChange(inputs, found.apt))
+      );
     }
     return isBrew(found) && !needsChange(inputs, found.row);
   },
@@ -394,6 +543,11 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
     if (inputs.manager === 'mise') {
       return isMise(found)
         ? applyMise(ctx, inputs, found)
+        : Promise.resolve({ ok: false, detail: 'nothing to change' });
+    }
+    if (inputs.manager === 'apt') {
+      return isApt(found)
+        ? applyApt(ctx, inputs, found)
         : Promise.resolve({ ok: false, detail: 'nothing to change' });
     }
     return isBrew(found)
@@ -415,6 +569,16 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
           installedByHandspike: found.installedByHandspike,
         };
       }
+      if (isApt(found)) {
+        const row = found.apt?.row;
+        return row
+          ? {
+              item: inputs,
+              versions: [row.version],
+              installedByHandspike: found.installedByHandspike,
+            }
+          : null;
+      }
       if (!isBrew(found) || !found.row) {
         return null;
       }
@@ -433,6 +597,10 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
           found: { install, mise, installedByHandspike: recorded.installedByHandspike },
         };
       }
+      if (item.manager === 'apt') {
+        const apt = await observeApt(ctx, item, false);
+        return { known: true, found: { apt, installedByHandspike: recorded.installedByHandspike } };
+      }
       const { install, rows } = await observe(ctx);
       const row = rows.find((r) => matchesPackage(r, item)) ?? null;
       return {
@@ -446,6 +614,10 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
       const { item } = recorded;
       if (item.manager === 'mise') {
         return isMise(found) && found.install !== null && miseEntryHolds(item, found.mise);
+      }
+      // An apt item drifts when its package is no longer installed; a newer version is not drift.
+      if (item.manager === 'apt') {
+        return isApt(found) && (found.apt?.row ?? null) !== null;
       }
       return (
         isBrew(found) &&

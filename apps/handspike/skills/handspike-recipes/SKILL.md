@@ -11,13 +11,13 @@ A **recipe** says how a Node is set up. It is data in the Fleet configuration, a
 
 Take the first that fits. Declare the state that should hold, and let handspike work out the change.
 
-1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS and mise on macOS and Linux: [packages](references/packages.md).
+1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md).
 2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
 3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md).
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 
-Handspike has no lane yet for apt, scheduled jobs, services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
+Handspike has no lane yet for scheduled jobs, services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
 
 ## Lay out the checkout
 
@@ -47,7 +47,7 @@ The Hub plans from the checkout that `handspike-hub serve --fleet` names. Editin
 
 1. **Declare.** Edit the checkout.
 2. **Plan.** On a Node, `handspike plan` shows that Node's plan. On the Hub, `handspike-hub node plan <node> --fleet <checkout>` shows the plan for any Node. A plan lists each change, the operations it would send, the work it holds and why, and what it cannot apply. A declaration the Hub refuses fails the plan, with an error that names the file and the problem. Fix the file and plan again.
-3. **Settle every hold.** After you change the package selection, the Hub holds package work until the Agent reports against the new selection. Wait for a check-in and plan again. A hold for sudo, a missing fact, a package manager's write access or a mise file that overrides a declaration names its own reason.
+3. **Settle every hold.** After you change the package selection, the Hub holds package work until the Agent reports against the new selection. Wait for a check-in and plan again. A hold for sudo, a missing fact, a package manager's write access, a mise file that overrides a declaration, an `apt-mark hold`, an interrupted dpkg or an apt removal that takes other packages names its own reason. apt changes hold for sudo by default.
 4. **Apply.** Run `handspike apply --yes` on a Node that has the `apply` grant, or `handspike-hub node apply <node> --yes` on the Hub. Each plans again and pushes the result. To push only the plan you reviewed, pass the digest from that plan with `--digest`. If the plan has changed since, nothing is pushed.
 5. **Confirm.** Plan again. A settled Node plans no changes, holds nothing, and has nothing it cannot apply. `handspike state` shows that Node's captures, its runs, drift and installed packages.
 

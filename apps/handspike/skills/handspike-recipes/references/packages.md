@@ -1,10 +1,10 @@
 # Packages
 
-Read this when you install, keep current or remove software through a package manager. The packages lane has two adapters. Homebrew manages formulae, casks and taps on macOS Nodes. mise manages global tools on macOS and Linux Nodes. A Node with another `os` that receives a Homebrew item fails its plan, so keep Homebrew items in `layers/os-darwin/` or in a scope that only Macs reach. A mise item can sit in any scope.
+Read this when you install, keep current or remove software through a package manager. The packages lane has three adapters. Homebrew manages formulae, casks and taps on macOS Nodes. mise manages global tools on macOS and Linux Nodes. apt manages Debian packages on Linux Nodes that have apt. A Node with another `os` that receives a Homebrew item fails its plan, so keep Homebrew items in `layers/os-darwin/` or in a scope that only Macs reach. A mise item can sit in any scope. A Mac that receives an apt item holds it as apt not present, so keep apt items in `layers/os-debian/`.
 
 ## Declare packages
 
-`packages.yaml` holds an `items` list. Each item names its `manager`, and one file can hold both.
+`packages.yaml` holds an `items` list. Each item names its `manager`, and one file can hold items of every manager.
 
 `layers/os-darwin/packages.yaml`:
 ```yaml
@@ -26,10 +26,10 @@ items:
 
 | Field | Meaning |
 | --- | --- |
-| `manager` | `brew` or `mise`. |
-| `name` | For Homebrew, the exact formula or cask name, including any version in it, such as `python@3.13`. A tap is `owner/repository`. For mise, the tool as `mise ls` lists it, with its backend prefix when it has one, such as `node`, `npm:prettier` or `aqua:cli/cli`. A mise name never starts with `core:`, never carries options in brackets, and is never a registry alias such as `nodejs` or `golang`: declare `node` or `go`. |
-| `version` | Leave it out to install the item once and leave its version alone. `latest` also upgrades whenever the manager reports an update. Homebrew accepts no other version, and neither a tap nor an item with `state: absent` takes one. mise also takes a pin it reads, such as `"22"` or `"22.4.1"`: the item is met by any installed version that meets the pin, and never upgrades. Quote a pin, so YAML keeps it a string. |
-| `state` | `present`, the default, or `absent`. For Homebrew it uninstalls a formula or cask, or untaps a tap. For mise it removes the tool from handspike's own mise file and its versions that no other mise configuration needs. |
+| `manager` | `brew`, `mise` or `apt`. |
+| `name` | For Homebrew, the exact formula or cask name, including any version in it, such as `python@3.13`. A tap is `owner/repository`. For mise, the tool as `mise ls` lists it, with its backend prefix when it has one, such as `node`, `npm:prettier` or `aqua:cli/cli`. A mise name never starts with `core:`, never carries options in brackets, and is never a registry alias such as `nodejs` or `golang`: declare `node` or `go`. For apt, the Debian binary package as `dpkg-query` lists it, such as `curl`; a bare name means the Node's native architecture or an architecture-independent package, and `libc6:i386` names a foreign architecture. Name the real package, never a virtual one such as `mail-transport-agent`. |
+| `version` | Leave it out to install the item once and leave its version alone. `latest` also upgrades whenever the manager reports an update. Homebrew accepts no other version, and neither a tap nor an item with `state: absent` takes one. mise also takes a pin it reads, such as `"22"` or `"22.4.1"`: the item is met by any installed version that meets the pin, and never upgrades. Quote a pin, so YAML keeps it a string. apt, like Homebrew, accepts only `latest`. |
+| `state` | `present`, the default, or `absent`. For Homebrew it uninstalls a formula or cask, or untaps a tap. For mise it removes the tool from handspike's own mise file and its versions that no other mise configuration needs. For apt it runs `apt-get remove`, keeping the package's configuration files and the dependencies apt installed with it. |
 | `options.kind` | Homebrew only: `formula`, the default, `cask` or `tap`. |
 | `options.greedy` | Homebrew casks only: `true` makes Homebrew's outdated check and upgrade include casks that update themselves. It never upgrades by itself. |
 
@@ -39,13 +39,26 @@ Withdrawing an item stops handspike checking it and leaves it installed. Use `st
 
 handspike writes each mise tool into its own global mise file, `~/.config/mise/conf.d/handspike.toml`, and never edits another. When a global mise file that outranks it, such as `~/.config/mise/config.toml`, asks for the same tool, the plan holds the item and names that file. Remove the tool from that file.
 
+`layers/os-debian/packages.yaml`:
+```yaml
+items:
+  - {manager: apt, name: curl, version: latest}
+  - {manager: apt, name: iperf3, state: absent}
+apt:
+  elevation: sudo
+```
+
+apt changes always run `apt-get` through sudo. `apt.elevation` chooses only when the Hub needs a person for them. `sudo`, the default, holds every apt install, upgrade and removal until an operator authorizes one apply, so hand that apply to the operator. `user` says that the Node's sudo rules let the managed account run apt-get without a password, such as `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get`, so apt changes go out with ordinary work and a `latest` item upgrades on its own; a change that asks for a password then holds for authorization. A narrower scope replaces `apt.elevation`, as it does `inventory`.
+
+handspike never lets apt remove a package as a side effect. An install or upgrade that would remove another package fails. When removing a `state: absent` package would also remove packages that depend on it, the plan holds the item and names them: declare those absent too, or withdraw the absence. handspike never changes an `apt-mark hold`: an item whose package is held is held while it needs a change, until the operator runs `sudo apt-mark unhold`. When dpkg reports an interrupted run, every apt change holds until the operator runs `sudo dpkg --configure -a`.
+
 ## Wait for the selection
 
 The Agent reports packages against the selection the Hub last gave it. After you add, remove or change an item, the next plan can hold every item of that manager until the Agent checks in again with a report for the new selection. File changes in the same plan are not held. Plan again after a check-in, and apply once nothing is held.
 
 ## Read what is installed
 
-`handspike state` lists each item with its installed versions, whether an update is available, whether it is declared, why it was installed and whether handspike installed it. An available update is not drift. Only an item declared `latest` acts on it. Undeclared items are reported but never removed. mise reports every installed version of every tool, including tools only a project's `mise.toml` uses. Add `inventory: false` to a `packages.yaml` to leave undeclared items out of reports.
+`handspike state` lists each item with its installed versions, whether an update is available, whether it is declared, why it was installed and whether handspike installed it. An available update is not drift. Only an item declared `latest` acts on it. Undeclared items are reported but never removed. mise reports every installed version of every tool, including tools only a project's `mise.toml` uses. apt reports every installed package, and a fresh Debian install marks many base packages as manually installed, so expect a long undeclared list; it also says when the package index was last refreshed, and without an index every update is unknown. Add `inventory: false` to a `packages.yaml` to leave undeclared items out of reports.
 
 ## Prepare Homebrew
 
@@ -58,6 +71,10 @@ When Homebrew is present but the managed account cannot write to it, the plan ho
 handspike uses the first mise it finds in `~/.local/bin`, Homebrew's `bin` folders, `/usr/local/bin` or `/usr/bin`. With none there, the plan installs mise into `~/.local/bin` before the mise items. That step needs no sudo. It does not put mise on the shell's PATH or activate it in a shell; a file recipe for the shell profile does that.
 
 The plan holds mise work instead when the Node's inventory lists a `mise` somewhere else, and names its path: handspike never installs a second copy. Move that mise to a known folder, or replace the setup step. It also holds mise work while the inventory is missing, and when the managed account cannot write mise's folders.
+
+## apt needs no preparation
+
+handspike never installs apt and has no apt setup step. It uses `apt-get`, `apt-cache`, `apt-mark` and `dpkg-query` from `/usr/bin` only. A run refreshes the package index once, before its first apt install or upgrade. `setup` takes no `apt` key.
 
 ## Replace a setup step
 

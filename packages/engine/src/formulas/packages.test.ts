@@ -5,14 +5,16 @@ import { expect, test } from 'vite-plus/test';
 
 import type { RunOptions, RunResult } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { discoveryExecutor } from '../executor/sudo.js';
 import { recheck } from '../formula/drift.js';
 import type { KeptThing } from '../formula/drift.js';
 import { operation } from '../formula/formula.js';
 import type { Formula } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
+import { scriptedApt } from '../packages/apt-fixture.js';
 import { scriptedMise } from '../packages/mise-fixture.js';
-import { miseItem, packageItem } from '../packages/schema.js';
-import type { MiseItem, PackageItem } from '../packages/schema.js';
+import { aptItem, miseItem, packageItem } from '../packages/schema.js';
+import type { AptItem, MiseItem, PackageItem } from '../packages/schema.js';
 import { keptPackage, packageFormula } from './packages.js';
 import type { PackageInputs } from './packages.js';
 
@@ -755,4 +757,361 @@ test('withdrawal of a mise item retires its check and runs no mise', async () =>
   expect(m.state.runs.length).toBe(before);
   expect(m.previous.size).toBe(0);
   expect(m.state.handspike.get('jq')).toBe('latest');
+});
+
+/** A Debian Node with a scripted apt, and a runner of packages.item operations over it. */
+function aptMachine() {
+  const home = makeScratchDirectory('packages-apt');
+  const apt = scriptedApt();
+  const base = scriptedExecutor(home, apt.programs);
+  const formulas = new Map([[packageFormula.name, packageFormula as Formula]]);
+  const previous = new Map<string, KeptThing>();
+  let runs = 0;
+  /** Runs the operations as one run; `discovery` runs it as an unauthorized run of the Agent. */
+  const runAll = async (all: PackageInputs[], discovery = false) =>
+    runOperations(
+      {
+        executor: discovery ? discoveryExecutor(base) : base,
+        formulas,
+        backupDir: join(home, `backup-${runs++}`),
+        secrets: [],
+        previous,
+        starting: async () => {},
+        ended: ({ id }, _index, entry) => {
+          if (entry.kind === 'record') {
+            previous.set(id, { ...entry, thing: id });
+          } else if (entry.kind === 'retire') {
+            previous.delete(id);
+          }
+        },
+      },
+      all.map((inputs) => operation(packageFormula, inputs)),
+    );
+  const run = async (inputs: PackageInputs) => (await runAll([inputs]))[0]!;
+  const check = () => recheck(formulas, base, [...previous.values()], { detailLength: 512 });
+  return { ...apt, executor: base, run, runAll, check, previous };
+}
+
+const deb = (fields: Partial<AptItem> & { name: string }): AptItem =>
+  aptItem.parse({ manager: 'apt', state: 'present', ...fields });
+
+const keptApt = (m: ReturnType<typeof aptMachine>) =>
+  [...m.previous.values()].map((thing) => keptPackage(thing));
+
+test('an apt item is named by its package name as declared', () => {
+  expect(operation(packageFormula, deb({ name: 'libc6:i386' })).id).toBe(
+    'packages.item:apt:libc6:i386',
+  );
+  expect(packageFormula.describe(deb({ name: 'curl' }))).toBe('install apt curl');
+  expect(packageFormula.describe(deb({ name: 'curl', version: 'latest' }))).toBe(
+    'install or upgrade apt curl',
+  );
+  expect(packageFormula.describe(deb({ name: 'curl', state: 'absent' }))).toBe('remove apt curl');
+  expect(packageFormula.describe({ retire: true, item: deb({ name: 'curl' }) })).toBe(
+    'retire the check of apt curl',
+  );
+});
+
+test('a missing package is installed after a refresh of the index, verified, and recorded as installed by handspike', async () => {
+  const m = aptMachine();
+  m.state.published.set('curl', '8.14.1-2+deb13u7');
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({ status: 'completed' });
+  expect(m.changesSince()).toEqual([
+    'apt-get update --error-on=any',
+    'apt-get install --no-remove curl',
+  ]);
+  expect(keptApt(m)).toEqual([
+    { item: deb({ name: 'curl' }), versions: ['8.14.1-2+deb13u7'], installedByHandspike: true },
+  ]);
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({ detail: 'already holds' });
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('a run refreshes the index once, before its first install or upgrade, and a removal needs none', async () => {
+  const m = aptMachine();
+  m.install('openssl', '3.5.7-1~deb13u3');
+  m.install('iperf3', '3.18-2+deb13u2');
+  m.state.index.set('openssl', '3.5.10-1~deb13u1');
+  m.state.published.set('curl', '8.14.1-2').set('libc6:i386', '2.41-12');
+  const results = await m.runAll([
+    deb({ name: 'iperf3', state: 'absent' }),
+    deb({ name: 'curl' }),
+    deb({ name: 'libc6:i386' }),
+    deb({ name: 'openssl', version: 'latest' }),
+  ]);
+  expect(results.map((r) => r.status)).toEqual([
+    'completed',
+    'completed',
+    'completed',
+    'completed',
+  ]);
+  expect(m.changesSince()).toEqual([
+    'apt-get remove iperf3',
+    'apt-get update --error-on=any',
+    'apt-get install --no-remove curl',
+    'apt-get install --no-remove libc6:i386',
+    'apt-get install --only-upgrade --no-remove openssl',
+  ]);
+  // The next run refreshes again.
+  m.state.packages.delete('curl');
+  await m.run(deb({ name: 'curl' }));
+  expect(m.changesSince()).toEqual([
+    'apt-get update --error-on=any',
+    'apt-get install --no-remove curl',
+  ]);
+});
+
+test('a failed refresh fails the install it was part of, and the run never refreshes again', async () => {
+  const m = aptMachine();
+  m.state.published.set('curl', '8.14.1-2').set('jq', '1.7.1-6');
+  m.state.fail.set('sudo apt-get update --error-on=any', {
+    code: 100,
+    stdout: '',
+    stderr: 'E: secret mirror',
+  });
+  const results = await m.runAll([deb({ name: 'curl' }), deb({ name: 'jq' })]);
+  expect(results.map((r) => [r.status, r.detail])).toEqual([
+    ['failed', 'apt-get update --error-on=any exited with code 100'],
+    ['failed', 'apt-get update --error-on=any exited with code 100'],
+  ]);
+  expect(m.changesSince()).toEqual(['apt-get update --error-on=any']);
+});
+
+test('a declared name no package has fails its install, never installing what it matches as a pattern', async () => {
+  const m = aptMachine();
+  m.state.published.set('figlet', '2.2.5-3+b2').set('toilet', '0.3-3');
+  expect(await m.run(deb({ name: 'fig.et' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt-get install --no-remove fig.et exited with code 100',
+  });
+  expect(m.state.packages.has('figlet')).toBe(false);
+  expect(m.previous.size).toBe(0);
+});
+
+test('a refresh that cannot download a source fails the install it was part of', async () => {
+  const m = aptMachine();
+  m.state.published.set('curl', '8.14.1-2');
+  m.state.unreachable = true;
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt-get update --error-on=any exited with code 100',
+  });
+  expect(m.state.packages.has('curl')).toBe(false);
+});
+
+test('an installed package without a version is adopted as it is, reading no index', async () => {
+  const m = aptMachine();
+  m.install('curl', '8.14.1-2+deb13u7');
+  m.state.index.set('curl', '8.23.0-2');
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({ detail: 'already holds' });
+  expect(m.changesSince()).toEqual([]);
+  expect(m.state.runs.some((run) => run.startsWith('apt-cache'))).toBe(false);
+  expect(keptApt(m)).toEqual([
+    { item: deb({ name: 'curl' }), versions: ['8.14.1-2+deb13u7'], installedByHandspike: false },
+  ]);
+});
+
+test('latest upgrades only a package the index offers a newer version of', async () => {
+  const m = aptMachine();
+  m.install('curl', '8.14.1-2+deb13u7');
+  m.state.index.set('curl', '8.14.1-2+deb13u7');
+  expect(await m.run(deb({ name: 'curl', version: 'latest' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  m.state.index.set('curl', '8.14.1-2+deb13u8');
+  expect(await m.run(deb({ name: 'curl', version: 'latest' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.changesSince()).toEqual([
+    'apt-get update --error-on=any',
+    'apt-get install --only-upgrade --no-remove curl',
+  ]);
+  expect(keptApt(m)[0]).toMatchObject({
+    versions: ['8.14.1-2+deb13u8'],
+    installedByHandspike: false,
+  });
+});
+
+test('without an index, latest refreshes and upgrades rather than reading the package as current', async () => {
+  const m = aptMachine();
+  m.install('curl', '8.14.1-2+deb13u7');
+  m.state.refreshed = null;
+  m.state.published.set('curl', '8.14.1-2+deb13u8');
+  expect(await m.run(deb({ name: 'curl', version: 'latest' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.changesSince()).toEqual([
+    'apt-get update --error-on=any',
+    'apt-get install --only-upgrade --no-remove curl',
+  ]);
+  expect(m.state.packages.get('curl')?.version).toBe('8.14.1-2+deb13u8');
+});
+
+test('an install apt could only complete by removing another package fails, and nothing is recorded', async () => {
+  const m = aptMachine();
+  m.state.published.set('chrony', '4.6.1-3');
+  m.state.conflicts.add('chrony');
+  expect(await m.run(deb({ name: 'chrony' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt-get install --no-remove chrony exited with code 100',
+  });
+  expect(m.previous.size).toBe(0);
+});
+
+test('absent removes the package alone, keeping its configuration files, and retires the record', async () => {
+  const m = aptMachine();
+  m.state.published.set('iperf3', '3.18-2+deb13u2');
+  await m.run(deb({ name: 'iperf3' }));
+  m.changesSince();
+  expect(await m.run(deb({ name: 'iperf3', state: 'absent' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.changesSince()).toEqual(['apt-get remove iperf3']);
+  expect(m.state.runs).toContain('apt-get -s remove iperf3');
+  expect(m.state.packages.get('iperf3')?.status).toBe('config-files');
+  expect(m.previous.size).toBe(0);
+  // A package of which only configuration files remain is absent.
+  expect(await m.run(deb({ name: 'iperf3', state: 'absent' }))).toMatchObject({
+    detail: 'already holds',
+  });
+});
+
+test('a removal that would take other packages with it fails without changing anything, naming them', async () => {
+  const m = aptMachine();
+  m.install('libcurl4t64', '8.14.1-2', { mark: 'auto' });
+  m.install('curl', '8.14.1-2');
+  m.state.dependents.set('libcurl4t64', ['curl']);
+  expect(await m.run(deb({ name: 'libcurl4t64', state: 'absent' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt would also remove curl, so nothing was removed',
+  });
+  m.state.protectedPackages.add('curl');
+  expect(await m.run(deb({ name: 'curl', state: 'absent' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt-get -s remove curl refused the removal, so nothing was removed',
+  });
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('with apt configured to purge, a removal still sees what else it takes and keeps configuration files', async () => {
+  const m = aptMachine();
+  m.state.purge = true;
+  m.install('libcurl4t64', '8.14.1-2', { mark: 'auto' });
+  m.install('curl', '8.14.1-2');
+  m.install('iperf3', '3.18-2+deb13u2');
+  m.state.dependents.set('libcurl4t64', ['curl']);
+  expect(await m.run(deb({ name: 'libcurl4t64', state: 'absent' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt would also remove curl, so nothing was removed',
+  });
+  expect(await m.run(deb({ name: 'iperf3', state: 'absent' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.state.packages.get('iperf3')?.status).toBe('config-files');
+  expect(m.state.packages.get('curl')?.status).toBe('installed');
+});
+
+test('a held package that needs a change fails naming the hold, and one that already holds is fine', async () => {
+  const m = aptMachine();
+  m.install('openssl', '3.5.7-1~deb13u3', { want: 'hold' });
+  m.state.index.set('openssl', '3.5.10-1~deb13u1');
+  expect(await m.run(deb({ name: 'openssl' }))).toMatchObject({ detail: 'already holds' });
+  for (const declared of [
+    deb({ name: 'openssl', version: 'latest' }),
+    deb({ name: 'openssl', state: 'absent' }),
+  ]) {
+    expect(await m.run(declared)).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining(
+        'openssl is held by apt-mark hold, and Handspike never changes a hold; run sudo apt-mark unhold openssl',
+      ),
+    });
+  }
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('a hold on a package dpkg lists as not installed holds its install, naming the hold', async () => {
+  const m = aptMachine();
+  m.install('openssl', '3.5.7-1~deb13u3', { status: 'config-files', want: 'hold' });
+  m.state.index.set('openssl', '3.5.10-1~deb13u1');
+  expect(await m.run(deb({ name: 'openssl' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('openssl is held by apt-mark hold'),
+  });
+  // An absence it already meets needs no change, so the hold holds nothing.
+  expect(await m.run(deb({ name: 'openssl', state: 'absent' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('an interrupted dpkg fails every change, telling the operator to run dpkg --configure -a', async () => {
+  const m = aptMachine();
+  m.install('curl', '8.14.1-2');
+  m.state.interrupted = true;
+  m.state.published.set('jq', '1.7.1-6');
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({ detail: 'already holds' });
+  for (const declared of [deb({ name: 'jq' }), deb({ name: 'curl', state: 'absent' })]) {
+    expect(await m.run(declared)).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining('sudo dpkg --configure -a'),
+    });
+  }
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('without apt in /usr/bin a present item fails as apt not present, and an absent one holds', async () => {
+  const m = aptMachine();
+  m.state.present = false;
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining(
+      'apt is not present: Handspike uses apt-get, apt-mark, apt-cache and dpkg-query from /usr/bin',
+    ),
+  });
+  expect(await m.run(deb({ name: 'curl', state: 'absent' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('a change sudo asks a password for, in a run without authorization, fails as needing sudo', async () => {
+  const m = aptMachine();
+  m.state.published.set('curl', '8.14.1-2');
+  m.state.password = true;
+  const [result] = await m.runAll([deb({ name: 'curl' })], true);
+  expect(result).toMatchObject({ status: 'failed', reason: 'needs-sudo' });
+  // A Node whose sudo rule grants apt-get without a password needs no authorization.
+  m.state.password = false;
+  const [granted] = await m.runAll([deb({ name: 'curl' })], true);
+  expect(granted).toMatchObject({ status: 'completed' });
+});
+
+test('a recheck reads as the managed account: a removal drifts, a newer version does not, and a removal retires the check', async () => {
+  const m = aptMachine();
+  m.state.published.set('curl', '8.14.1-2');
+  await m.run(deb({ name: 'curl' }));
+  m.install('curl', '8.14.1-3');
+  expect((await m.check()).map((r) => r.outcome)).toEqual(['holds']);
+  m.state.packages.set('curl', { ...m.state.packages.get('curl')!, status: 'config-files' });
+  expect((await m.check()).map((r) => r.outcome)).toEqual(['drifted']);
+  m.install('curl', '8.14.1-3');
+  await m.run(deb({ name: 'curl', state: 'absent' }));
+  expect(m.previous.size).toBe(0);
+  m.changesSince();
+  expect(
+    m.state.runs.filter((run) => run.startsWith('sudo') && run.includes('update')),
+  ).toHaveLength(1);
+});
+
+test('withdrawal of an apt item retires its check and runs no apt', async () => {
+  const m = aptMachine();
+  m.install('curl', '8.14.1-2');
+  await m.run(deb({ name: 'curl' }));
+  const before = m.state.runs.length;
+  expect(await m.run({ retire: true, item: deb({ name: 'curl' }) })).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.state.runs.length).toBe(before);
+  expect(m.previous.size).toBe(0);
 });

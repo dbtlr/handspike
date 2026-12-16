@@ -67,7 +67,44 @@ export const miseItem = z
   });
 export type MiseItem = z.infer<typeof miseItem>;
 
-export const packageItem = z.discriminatedUnion('manager', [brewItem, miseItem]);
+/** A Debian binary package name, as policy allows it, with an optional `:<architecture>`. */
+const aptName = /^[a-z0-9][a-z0-9+.-]+(?::[a-z0-9][a-z0-9-]*)?$/u;
+
+/** Architecture qualifiers that name no one architecture, so they never match what dpkg lists. */
+const aptPseudoArchitectures = new Set(['any', 'native', 'all']);
+
+/**
+ * One declared apt package, named as `dpkg-query` lists it. A bare name means the package for the
+ * Node's native architecture, or the architecture-independent one; `name:arch` names a foreign one.
+ * An apt item takes no version but `latest`.
+ */
+export const aptItem = z
+  .strictObject({
+    manager: z.literal('apt'),
+    name: z.string().max(512),
+    state: z.enum(['present', 'absent']),
+    version: z.literal('latest').optional(),
+  })
+  .superRefine((item, ctx) => {
+    if (!aptName.test(item.name)) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'expected a Debian package name, such as curl, or a name and architecture, such as libc6:i386',
+      });
+    } else if (aptPseudoArchitectures.has(item.name.split(':')[1] ?? '')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `${item.name} names no one architecture; a bare name means the native or architecture-independent package`,
+      });
+    }
+    if (item.version !== undefined && item.state === 'absent') {
+      ctx.addIssue({ code: 'custom', message: 'only a present apt item supports latest' });
+    }
+  });
+export type AptItem = z.infer<typeof aptItem>;
+
+export const packageItem = z.discriminatedUnion('manager', [brewItem, miseItem, aptItem]);
 export type PackageItem = z.infer<typeof packageItem>;
 export type PackageManager = PackageItem['manager'];
 
@@ -82,53 +119,61 @@ export const canonicalPackageName = (kind: BrewItem['kind'], name: string) => {
 };
 
 /**
- * The identity of an item: `brew:<kind>:<name>` with Homebrew's canonical name, or
- * `mise:<name>` with the name exactly as mise lists it.
+ * The identity of an item: `brew:<kind>:<name>` with Homebrew's canonical name, `mise:<name>` with
+ * the name exactly as mise lists it, or `apt:<name>` with the name as declared.
  */
 export function packageKey(
-  item: Pick<BrewItem, 'manager' | 'kind' | 'name'> | Pick<MiseItem, 'manager' | 'name'>,
+  item:
+    | Pick<BrewItem, 'manager' | 'kind' | 'name'>
+    | Pick<MiseItem, 'manager' | 'name'>
+    | Pick<AptItem, 'manager' | 'name'>,
 ) {
-  if (item.manager === 'mise') {
-    return `mise:${item.name}`;
+  if (item.manager === 'mise' || item.manager === 'apt') {
+    return `${item.manager}:${item.name}`;
   }
   return [item.manager, item.kind, canonicalPackageName(item.kind, item.name)].join(':');
 }
 
 /**
  * The package selection the Hub sends in a capture scope. `items` holds Homebrew items only: an
- * Agent from before mise parses them with a Homebrew-only schema, and drops the `mise` field it
- * does not know, so it keeps capturing Homebrew under the same selection digest (ADR-0040).
+ * Agent from before mise parses them with a Homebrew-only schema, and drops the `mise` and `apt`
+ * fields it does not know, so it keeps capturing Homebrew under the same selection digest
+ * (ADR-0040). An Agent from before apt drops `apt` the same way.
  */
 export const packageScope = z.object({
   inventory: z.boolean(),
   items: z.array(brewItem),
   mise: z.array(miseItem).optional(),
+  apt: z.array(aptItem).optional(),
 });
 export type PackageScope = z.infer<typeof packageScope>;
 
-/** Declarations of either manager, as the layers compose them or as a scope carries them. */
+/** Declarations of every manager, as the layers compose them or as a scope carries them. */
 type Selected = {
   inventory?: boolean | undefined;
   items?: readonly PackageItem[] | undefined;
   mise?: readonly MiseItem[] | undefined;
+  apt?: readonly AptItem[] | undefined;
 };
 
-/** Every item a selection or a composition declares, of both managers. */
+/** Every item a selection or a composition declares, of every manager. */
 export function selectedItems(config?: Selected): PackageItem[] {
-  return [...(config?.items ?? []), ...(config?.mise ?? [])];
+  return [...(config?.items ?? []), ...(config?.mise ?? []), ...(config?.apt ?? [])];
 }
 
 /**
- * The capture scope's selection, with each manager's items in its own field. `mise` is left out
- * when nothing declares a mise tool, so the selection reads as it did before mise.
+ * The capture scope's selection, with each manager's items in its own field. `mise` and `apt` are
+ * left out when nothing declares one of their items, so the selection reads as it did before them.
  */
 export function packageSelection(config?: Selected): PackageScope {
   const items = selectedItems(config);
   const mise = items.filter((item) => item.manager === 'mise');
+  const apt = items.filter((item) => item.manager === 'apt');
   return {
     inventory: config?.inventory ?? true,
     items: items.filter((item) => item.manager === 'brew'),
     ...(mise.length ? { mise } : {}),
+    ...(apt.length ? { apt } : {}),
   };
 }
 
@@ -162,8 +207,37 @@ const miseState = z.object({
 });
 
 /**
+ * One installed Debian package. `name` is bare for the native architecture or `all`, else
+ * `name:arch`, as apt prints it. `outdated` is absent when the Node has no package index.
+ */
+const aptRow = z.object({
+  manager: z.literal('apt'),
+  name: z.string().min(1),
+  architecture: z.string().min(1),
+  versions: z.array(z.string()),
+  reason: z.enum(['direct', 'dependency', 'unknown']),
+  outdated: z.boolean().optional(),
+  /** `apt-mark hold` keeps the package as it is. */
+  held: z.boolean(),
+  declared: z.boolean(),
+  installedByHandspike: z.boolean(),
+});
+
+/**
+ * What the Hub reports of apt: whether its tools are in `/usr/bin`, when its package index was
+ * last refreshed (null when the Node has none), whether dpkg reports an interrupted run, and the
+ * installed packages.
+ */
+const aptState = z.object({
+  installed: z.boolean(),
+  refreshedAt: z.string().nullable(),
+  interrupted: z.boolean(),
+  rows: z.array(aptRow),
+});
+
+/**
  * The package state the Hub reports. The Homebrew fields stay where a reader from before mise
- * finds them; mise sits in its own field, which such a reader drops.
+ * finds them; mise and apt sit in their own fields, which such a reader drops.
  */
 export const packageState = z.object({
   installed: z.boolean(),
@@ -171,6 +245,7 @@ export const packageState = z.object({
   otherOwner: z.boolean(),
   rows: z.array(packageRow),
   mise: miseState.optional(),
+  apt: aptState.optional(),
 });
 
 const selectionDigestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -201,9 +276,26 @@ const miseObservation = miseState.extend({
 });
 export type MiseObservation = z.infer<typeof miseObservation>;
 
+const aptObservation = aptState.extend({
+  selection: selectionDigestSchema,
+  /** Every watched package `apt-mark hold` keeps, installed or not. */
+  held: z.array(z.object({ name: z.string(), architecture: z.string() })),
+  /**
+   * For each `state: absent` item whose package is installed, the other packages apt would remove
+   * with it, or null when apt refuses to plan the removal.
+   */
+  removals: z.array(z.object({ name: z.string(), others: z.array(z.string()).nullable() })),
+  checks: z.array(
+    z.object({ item: aptItem, versions: z.array(z.string()), installedByHandspike: z.boolean() }),
+  ),
+  markers: z.array(z.string()),
+});
+export type AptObservation = z.infer<typeof aptObservation>;
+
 /**
  * The package capture source's data. The Homebrew fields keep the shape an Agent from before mise
  * reports; a Hub reading such an observation finds no `mise`, and treats mise as not observed.
+ * An Agent from before apt reports no `apt`, and apt is then not observed.
  */
 export const packageObservation = packageState.extend({
   selection: selectionDigestSchema,
@@ -216,5 +308,6 @@ export const packageObservation = packageState.extend({
   ),
   markers: z.array(z.string()),
   mise: miseObservation.optional(),
+  apt: aptObservation.optional(),
 });
 export type PackageObservation = z.infer<typeof packageObservation>;

@@ -1,13 +1,14 @@
 import { keptPackage, packageFormula } from '../../formulas/packages.js';
+import { aptAdapter, matchesApt, readApt } from '../../packages/apt.js';
 import { matchesPackage, readBrew } from '../../packages/brew.js';
 import { readMise } from '../../packages/mise.js';
 import { packageObservation } from '../../packages/schema.js';
-import type { PackageScope } from '../../packages/schema.js';
+import type { PackageManager, PackageScope } from '../../packages/schema.js';
 import { selectionDigest } from '../../packages/selection.js';
 import type { CaptureContext, CaptureSource } from '../types.js';
 
 /** The checks and markers the Agent keeps for one manager's items. */
-function keptOf(ctx: CaptureContext, manager: 'brew' | 'mise') {
+function keptOf(ctx: CaptureContext, manager: PackageManager) {
   const kept = (ctx.kept ?? []).filter((entry) => entry.formula === packageFormula.name);
   const prefix = `${packageFormula.name}:${manager}:`;
   return {
@@ -70,9 +71,58 @@ async function misePart(ctx: CaptureContext, scope: PackageScope) {
   return { ...reading, selection, rows, checks, markers };
 }
 
+/**
+ * apt's part, on every Node whose apt tools are in `/usr/bin`, read as the managed account. For
+ * each absence whose package is installed, it simulates the removal and names what else apt would
+ * remove.
+ */
+async function aptPart(ctx: CaptureContext, scope: PackageScope) {
+  const kept = keptOf(ctx, 'apt');
+  const checks = kept.checks.flatMap(({ item, ...check }) =>
+    item.manager === 'apt' ? [{ ...check, item }] : [],
+  );
+  const { markers } = kept;
+  const items = scope.apt ?? [];
+  const selection = selectionDigest(scope, 'apt');
+  const empty = {
+    installed: false,
+    refreshedAt: null,
+    interrupted: false,
+    rows: [],
+    held: [],
+    removals: [],
+  };
+  if (!scope.inventory && !items.length) {
+    return { selection, checks, markers, ...empty };
+  }
+  const watched = [...items, ...checks.map((check) => check.item)];
+  const { native, ...reading } = await readApt(
+    ctx.executor,
+    scope.inventory ? undefined : (row) => watched.some((item) => matchesApt(row, item)),
+  );
+  const rows = reading.rows.map((row) => ({
+    ...row,
+    declared: items.some((item) => matchesApt(row, item)),
+    installedByHandspike: checks.some(
+      (check) => check.installedByHandspike && matchesApt(row, check.item),
+    ),
+  }));
+  const removals = [];
+  for (const item of items) {
+    const row = reading.rows.find((each) => matchesApt(each, item));
+    if (item.state === 'absent' && row !== undefined && native !== null) {
+      removals.push({
+        name: item.name,
+        others: await aptAdapter.removes(ctx.executor, item.name, native),
+      });
+    }
+  }
+  return { ...reading, selection, rows, removals, checks, markers };
+}
+
 export const packages: CaptureSource = {
   id: 'packages',
-  description: 'Installed Homebrew items and mise tools, and available updates.',
+  description: 'Installed Homebrew items, mise tools and apt packages, and available updates.',
   appliesTo: () => true,
   async capture(ctx) {
     const scope = ctx.packages;
@@ -81,16 +131,24 @@ export const packages: CaptureSource = {
     }
     const brew = await brewPart(ctx, scope);
     const mise = await misePart(ctx, scope);
-    const nothing = !scope.inventory && !scope.items.length && !scope.mise?.length;
-    if (nothing && !keptOf(ctx, 'brew').any && !keptOf(ctx, 'mise').any) {
+    const apt = await aptPart(ctx, scope);
+    const nothing =
+      !scope.inventory && !scope.items.length && !scope.mise?.length && !scope.apt?.length;
+    const managers = ['brew', 'mise', 'apt'] as const;
+    if (nothing && !managers.some((manager) => keptOf(ctx, manager).any)) {
       return { status: 'absent', summary: 'Package reporting disabled' };
     }
-    const data = packageObservation.parse({ ...brew, mise });
+    const data = packageObservation.parse({ ...brew, mise, apt });
     const parts = [];
     if (ctx.host.os === 'darwin') {
       parts.push(brew.installed ? `${brew.rows.length} Homebrew items` : 'Homebrew absent');
     }
     parts.push(mise.installed ? `${mise.rows.length} mise tools` : 'mise absent');
+    if (apt.installed) {
+      parts.push(`${apt.rows.length} apt packages`);
+    } else if (scope.apt?.length) {
+      parts.push('apt absent');
+    }
     return {
       status: 'captured',
       summary: nothing ? 'Package reporting disabled' : parts.join(', '),
