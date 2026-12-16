@@ -119,3 +119,33 @@ test('mise tools declared per Node agree, and another pin or a Homebrew item on 
     'node-b: packages differ',
   ]);
 });
+
+test('apt packages declared per Node agree, and another elevation or an apt item on the Mac differs', async () => {
+  const want = await effectiveRecipes(reference('apt-packages'));
+  const moved = copyOf('apt-packages');
+  rmSync(join(moved, 'layers/os-debian'), { recursive: true });
+  const apt =
+    '  - {manager: apt, name: telnet, state: absent}\n  - {manager: apt, name: htop}\n  - {manager: apt, name: curl, version: latest}\n';
+  mkdirSync(join(moved, 'layers/host-node-b'));
+  writeFileSync(
+    join(moved, 'layers/host-node-b/packages.yaml'),
+    `items:\n${apt}apt: {elevation: sudo}\n`,
+  );
+  writeFileSync(
+    join(moved, 'layers/host-node-c/packages.yaml'),
+    `items:\n${apt}apt: {elevation: user}\n`,
+  );
+  expect(differences(want, await effectiveRecipes(moved))).toEqual([]);
+
+  const changed = copyOf('apt-packages');
+  writeFileSync(
+    join(changed, 'layers/base/packages.yaml'),
+    `items:\n  - {manager: mise, name: node, version: "22"}\n${apt}apt: {elevation: user}\n`,
+  );
+  rmSync(join(changed, 'layers/os-debian'), { recursive: true });
+  const found = differences(want, await effectiveRecipes(changed));
+  expect(found.map((line) => line.split('\n')[0])).toEqual([
+    'node-a: packages differ',
+    'node-b: packages differ',
+  ]);
+});
