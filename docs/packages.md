@@ -319,8 +319,8 @@ mise changes and tell the operator to grant write access.
 ### apt
 
 apt has no setup step. Handspike never installs apt. It uses `apt-get`,
-`apt-mark` and `dpkg-query` from `/usr/bin` and never a copy found only on
-PATH. On a Node without them, such as a Mac or a Linux distribution without
+`apt-cache`, `apt-mark` and `dpkg-query` from `/usr/bin` and never a copy
+found only on PATH. On a Node without them, such as a Mac or a Linux distribution without
 apt, the Hub holds apt items and says that apt is not present. `setup` takes no
 `apt` key.
 
