@@ -9,7 +9,7 @@ import { localExecutor } from '../executor/local.js';
 import { renderRunner } from './runner.js';
 import { jobSchema, occurrenceSchema } from './schema.js';
 
-function fixture(catchUp: boolean) {
+function fixture(catchUp: boolean, installedMinute = 0) {
   const dir = makeScratchDirectory('job-runner');
   const path = (s: string) => join(dir, s);
   const executor = localExecutor(programHost(dir), new AbortController().signal);
@@ -22,7 +22,7 @@ function fixture(catchUp: boolean) {
   });
   const source = renderRunner({ name: 'sync', system: false, job }, 'abc', dir, dir);
   const start = Date.parse('2026-12-16T09:00:00Z') / 1000;
-  writeFileSync(path('enabled'), new Date(start * 1000).toISOString());
+  writeFileSync(path('enabled'), new Date((start + installedMinute * 60) * 1000).toISOString());
   writeFileSync(path('events.jsonl'), '');
   return {
     journal: path('events.jsonl'),
@@ -131,3 +131,29 @@ test('the scheduler umask applies to job files while the runner log stays privat
   expect(statSync(join(home, 'output')).mode & 0o777).toBe(0o600);
   expect(statSync(join(home, 'artifact')).mode & 0o777).toBe(0o644);
 });
+
+test.each([true, false])(
+  'after a reboot with no finish record, catchUp=%s applies only to the next due time',
+  async (catchUp) => {
+    const f = fixture(catchUp, -1);
+    const [started] = await f.tick(0);
+    // The durable start survives the reboot, but the result did not reach the journal.
+    writeFileSync(f.journal, `${JSON.stringify(started)}\n`);
+    const events = await f.tick(22);
+    expect(events[1]).toMatchObject({ event: 'unknown', scheduledAt: '2026-12-16T09:00:00.000Z' });
+    expect(events.slice(2)).toMatchObject(
+      catchUp
+        ? [
+            {
+              event: 'started',
+              scheduledAt: '2026-12-16T09:15:00.000Z',
+              startedAt: '2026-12-16T09:22:00.000Z',
+            },
+            { event: 'failed', scheduledAt: '2026-12-16T09:15:00.000Z', exitCode: 23 },
+          ]
+        : [{ event: 'missed', scheduledAt: '2026-12-16T09:15:00.000Z' }],
+    );
+    expect(await f.tick(23)).toEqual(events);
+    expect(f.output()).toBe("private $arg ' hello\ndiagnostic\n".repeat(catchUp ? 2 : 1));
+  },
+);

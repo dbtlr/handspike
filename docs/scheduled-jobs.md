@@ -50,6 +50,16 @@ The runner needs the system Perl. A lost Hub connection does not stop it.
 - If a job is still running at its next scheduled time, that time is
   skipped for overlap, even with catch-up enabled.
 
+After a reboot, a start with no finish record has an `unknown` outcome.
+For example, a job starts at 09:00 and the Node returns at 09:22. The
+runner cannot tell whether the command was still active at 09:15. With
+`catchUp: true` it runs once for 09:15. Otherwise it reports 09:15 as
+missed and waits for 09:30. Enable catch-up only if repeating work is safe.
+
+Keep the Node's time zone fixed when using catch-up. A change of zone can
+make an earlier time appear due under the new clock and trigger an
+unexpected invocation.
+
 ## Choose the account and approve changes
 
 The default `availability: session` uses the managed account's login
