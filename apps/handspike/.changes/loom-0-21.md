@@ -1,0 +1,2 @@
+- Fix `handspike skills install`, `update`, and `uninstall`, and `handspike completion install`, `update`, and `uninstall`, changing files before they failed on a path they could not reach, read, or write. Each now checks every path first and, when one fails, names it and changes nothing.
+- Change each help row and generated skill reference row that lists several facts to separate them with a semicolon and a space, so a fact no longer reads as one more alias.
