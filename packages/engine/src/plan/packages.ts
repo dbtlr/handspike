@@ -2,9 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { operation } from '../formula/formula.js';
 import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
+import { matchesApt } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
 import { handspikeMiseFile, miseOverride } from '../packages/mise.js';
 import {
+  aptItem,
   brewItem,
   canonicalPackageName,
   miseItem,
@@ -12,7 +14,13 @@ import {
   packageObservation,
   selectedItems,
 } from '../packages/schema.js';
-import type { BrewItem, MiseItem, PackageItem, PackageObservation } from '../packages/schema.js';
+import type {
+  AptItem,
+  BrewItem,
+  MiseItem,
+  PackageItem,
+  PackageObservation,
+} from '../packages/schema.js';
 import { selectionDigest } from '../packages/selection.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -46,6 +54,8 @@ function markerItem(marker: string): PackageItem {
   let item: PackageItem;
   if (rest.startsWith('mise:')) {
     item = miseItem.parse({ manager: 'mise', name: rest.slice('mise:'.length), state: 'present' });
+  } else if (rest.startsWith('apt:')) {
+    item = aptItem.parse({ manager: 'apt', name: rest.slice('apt:'.length), state: 'present' });
   } else {
     const [manager, kind, name] = rest.split(':');
     item = brewItem.parse({ manager, kind, name, state: 'present', greedy: false });
@@ -213,12 +223,100 @@ function planMise(
   return [...changes, ...[...monitored.values()].map(retirement)];
 }
 
+/** The holds that keep apt work back, each with the operator's next step in `describe.ts`. */
+export const aptHolds = {
+  /** apt's tools are not in `/usr/bin`, as on a Mac. */
+  notPresent: 'packages:apt:not-present',
+  /** dpkg reports that an earlier run was interrupted. */
+  interrupted: 'packages:apt:interrupted',
+  /** apt refuses to plan the removal. */
+  removalRefused: 'packages:apt:removal-refused',
+  /** `apt-mark hold` keeps the package. */
+  held: (name: string) => `packages:apt:hold:${name}`,
+  /** Removing the package would remove these too. */
+  removes: (others: readonly string[]) => `packages:apt:removes:${others.join(',')}`,
+} as const;
+
+/** The hold for apt work while the Agent reports no apt, as one from before apt does. */
+export const aptReportHold = 'an Agent that reports apt';
+
+function planApt(
+  items: AptItem[],
+  data: PackageObservation | undefined,
+  skipped: boolean,
+  digest: string,
+  discovered: ReadonlyMap<string, string> | undefined,
+): Change[] {
+  const apt = data?.apt;
+  // An Agent from before apt reports no apt: apt stays unobserved, never missing.
+  const waiting = skipped || (data !== undefined && apt === undefined);
+  const stale = !waiting && apt?.selection !== digest;
+  const checks = new Map(apt?.checks.map((check) => [check.item.name, check]));
+  const monitored = new Map<string, PackageItem>(apt?.checks.map(({ item }) => [item.name, item]));
+  for (const marker of apt?.markers ?? []) {
+    const item = markerItem(marker);
+    monitored.set(item.name, item);
+  }
+  const changes: Change[] = [];
+  for (const item of items) {
+    const check = checks.get(item.name);
+    monitored.delete(item.name);
+    const op = operation(packageFormula, item);
+    const row = apt?.rows.find((each) => matchesApt(each, item));
+    const absent = item.state === 'absent';
+    // A newer installed version is not drift; an update the index cannot tell is one to make.
+    const settled = absent
+      ? !row && !check
+      : row !== undefined &&
+        check !== undefined &&
+        isDeepStrictEqual(item, check.item) &&
+        !(item.version === 'latest' && row.outdated !== false);
+    if (!waiting && !stale && !apt?.markers.includes(op.id) && !discovered?.has(op.id) && settled) {
+      continue;
+    }
+    const write = absent
+      ? row !== undefined
+      : !row || (item.version === 'latest' && row.outdated !== false);
+    const others = apt?.removals.find((removal) => removal.name === item.name)?.others;
+    let hold;
+    let detail = packageFormula.describe(item);
+    if (waiting) {
+      hold = aptReportHold;
+      detail = 'waiting for an Agent that reports apt';
+    } else if (stale) {
+      hold = 'a current package capture';
+      detail = 'waiting for a current package capture';
+    } else if (!apt?.installed) {
+      hold = aptHolds.notPresent;
+    } else if (write && apt.interrupted) {
+      hold = aptHolds.interrupted;
+    } else if (write && row?.held) {
+      hold = aptHolds.held(row.name);
+    } else if (absent && others === null) {
+      hold = aptHolds.removalRefused;
+    } else if (absent && others?.length) {
+      hold = aptHolds.removes(others);
+      detail = `removing ${item.name} would also remove ${others.join(', ')}`;
+    }
+    changes.push({
+      provider: 'packages',
+      item: item.name,
+      action: absent ? 'remove' : row ? 'update' : 'install',
+      detail,
+      op,
+      ...(hold ? { hold } : {}),
+    });
+  }
+  return [...changes, ...[...monitored.values()].map(retirement)];
+}
+
 export const packagesPlanner: Planner = {
   provider: 'packages',
   async plan({ packages, host }, observations, _home, _run, discovered) {
     const items = selectedItems(packages);
     const brew = items.filter((item) => item.manager === 'brew');
     const mise = items.filter((item) => item.manager === 'mise');
+    const apt = items.filter((item) => item.manager === 'apt');
     const raw = observed<unknown>(observations, 'packages');
     const data = raw === undefined ? undefined : packageObservation.parse(raw);
     const changes: Change[] = [];
@@ -230,6 +328,7 @@ export const packagesPlanner: Planner = {
     }
     const skipped = observations.get('packages')?.status === 'skipped';
     changes.push(...planMise(mise, data, skipped, selectionDigest(packages, 'mise'), discovered));
+    changes.push(...planApt(apt, data, skipped, selectionDigest(packages, 'apt'), discovered));
     return changes;
   },
 };

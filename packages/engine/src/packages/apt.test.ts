@@ -1,0 +1,294 @@
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { expect, test } from 'vite-plus/test';
+
+import { scriptedExecutor } from '../executor/scripted.js';
+import { scriptedApt } from './apt-fixture.js';
+import {
+  aptAdapter,
+  aptGetPrefix,
+  compareDebianVersions,
+  matchesApt,
+  parseDpkgList,
+  parseMarks,
+  parsePolicy,
+  parseRemovals,
+  readApt,
+} from './apt.js';
+import { aptItem } from './schema.js';
+
+// Output the rig's Debian 13 guest (arm64, apt 3.0.4, dpkg 1.22.22) printed, trimmed to a few
+// packages: armhf added as a foreign architecture, openssl held, and iperf3 removed with its
+// configuration files kept.
+const dpkgList = [
+  'adduser\tall\t3.152\tinstall\tinstalled',
+  'curl\tarm64\t8.14.1-2+deb13u7\tinstall\tinstalled',
+  'dpkg\tarm64\t1.22.22\tinstall\tinstalled',
+  'iperf3\tarm64\t3.18-2+deb13u2\tdeinstall\tconfig-files',
+  'libc6\tarm64\t2.41-12+deb13u6\tinstall\tinstalled',
+  'libc6\tarmhf\t2.41-12+deb13u6\tinstall\tinstalled',
+  'libzstd1\tarm64\t1.5.7+dfsg-1+deb13u1\tinstall\tinstalled',
+  'libzstd1\tarmhf\t1.5.7+dfsg-1+deb13u1\tinstall\tinstalled',
+  'openssl\tarm64\t3.5.7-1~deb13u3\thold\tinstalled',
+  '',
+].join('\n');
+
+const policy = `openssl:
+  Installed: 3.5.7-1~deb13u3
+  Candidate: 3.5.10-1~deb13u1
+  Version table:
+     3.5.10-1~deb13u1 500
+        500 mirror+file:/etc/apt/mirrors/debian-security.list trixie-security/main arm64 Packages
+     3.5.9-1~deb13u1 500
+        500 mirror+file:/etc/apt/mirrors/debian.list trixie/main arm64 Packages
+ *** 3.5.7-1~deb13u3 100
+        100 /var/lib/dpkg/status
+curl:
+  Installed: 8.14.1-2+deb13u7
+  Candidate: 8.14.1-2+deb13u7
+  Version table:
+     8.23.0-2~bpo13+1 100
+        100 mirror+file:/etc/apt/mirrors/debian.list trixie-backports/main arm64 Packages
+ *** 8.14.1-2+deb13u7 500
+        500 mirror+file:/etc/apt/mirrors/debian.list trixie/main arm64 Packages
+        100 /var/lib/dpkg/status
+libzstd1:armhf:
+  Installed: 1.5.7+dfsg-1+deb13u1
+  Candidate: 1.5.7+dfsg-1+deb13u1
+  Version table:
+ *** 1.5.7+dfsg-1+deb13u1 500
+        500 mirror+file:/etc/apt/mirrors/debian-security.list trixie-security/main armhf Packages
+        100 /var/lib/dpkg/status
+iperf3:
+  Installed: (none)
+  Candidate: 3.18-2+deb13u2
+  Version table:
+     3.18-2+deb13u2 500
+        500 mirror+file:/etc/apt/mirrors/debian.list trixie/main arm64 Packages
+        100 /var/lib/dpkg/status
+`;
+
+const removal = `NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following packages were automatically installed and are no longer required:
+  libiperf0 libldap2 libnghttp3-9 librtmp1 libsasl2-2 libsasl2-modules-db
+  libsctp1 libssh2-1t64
+Use 'apt autoremove' to remove them.
+The following packages will be REMOVED:
+  curl libcurl4t64
+0 upgraded, 0 newly installed, 2 to remove and 34 not upgraded.
+Remv curl [8.14.1-2+deb13u7]
+Remv libcurl4t64 [8.14.1-2+deb13u7]
+`;
+
+test('dpkg-query lists present packages by the names apt prints, with the native architecture', () => {
+  const { native, packages } = parseDpkgList(dpkgList);
+  expect(native).toBe('arm64');
+  expect(packages.map((row) => [row.name, row.architecture, row.version, row.held])).toEqual([
+    ['adduser', 'all', '3.152', false],
+    ['curl', 'arm64', '8.14.1-2+deb13u7', false],
+    ['dpkg', 'arm64', '1.22.22', false],
+    ['libc6', 'arm64', '2.41-12+deb13u6', false],
+    ['libc6:armhf', 'armhf', '2.41-12+deb13u6', false],
+    ['libzstd1', 'arm64', '1.5.7+dfsg-1+deb13u1', false],
+    ['libzstd1:armhf', 'armhf', '1.5.7+dfsg-1+deb13u1', false],
+    ['openssl', 'arm64', '3.5.7-1~deb13u3', true],
+  ]);
+  expect(() => parseDpkgList('curl arm64 8.14.1\n')).toThrow('shape');
+  expect(() => parseDpkgList('curl\tarm64\t1\tinstall\tinstalled\n')).toThrow('architecture');
+});
+
+test('apt-mark names a foreign package with its architecture and a native one without', () => {
+  expect([...parseMarks('libc6\nlibzstd1\nlibzstd1:armhf\nzstd\n')]).toEqual([
+    'libc6',
+    'libzstd1',
+    'libzstd1:armhf',
+    'zstd',
+  ]);
+});
+
+test('apt-cache policy gives each package’s installed and candidate versions', () => {
+  expect(Object.fromEntries(parsePolicy(policy))).toEqual({
+    openssl: { installed: '3.5.7-1~deb13u3', candidate: '3.5.10-1~deb13u1' },
+    curl: { installed: '8.14.1-2+deb13u7', candidate: '8.14.1-2+deb13u7' },
+    'libzstd1:armhf': { installed: '1.5.7+dfsg-1+deb13u1', candidate: '1.5.7+dfsg-1+deb13u1' },
+    iperf3: { installed: null, candidate: '3.18-2+deb13u2' },
+  });
+});
+
+test('a simulated removal names every package apt would remove', () => {
+  expect(parseRemovals(removal)).toEqual(['curl', 'libcurl4t64']);
+  expect(parseRemovals('Remv libzstd1:armhf [1.5.7+dfsg-1+deb13u1]\n')).toEqual(['libzstd1:armhf']);
+});
+
+test.each([
+  ['3.5.10-1~deb13u1', '3.5.7-1~deb13u3', 1],
+  ['1.0~rc1', '1.0', -1],
+  ['1:0.9', '2.0', 1],
+  ['2.41-12+deb13u6', '2.41-12+deb13u4', 1],
+  ['8.23.0-2~bpo13+1', '8.14.1-2+deb13u7', 1],
+  ['1.5.7+dfsg-1', '1.5.7+dfsg-1+deb13u1', -1],
+  ['1.0', '1.0-0', 0],
+  ['1.0a', '1.0+', -1],
+  ['5.2.37-2+b10', '5.2.37-2', 1],
+  ['0010', '10', 0],
+  ['1.0-1', '1.0-1', 0],
+])('%s compared with %s is %i, as dpkg --compare-versions answers', (a, b, expected) => {
+  expect(compareDebianVersions(a, b)).toBe(expected);
+});
+
+test('a bare item matches the native or architecture-independent package; a qualified one its architecture', () => {
+  const item = (name: string) => aptItem.parse({ manager: 'apt', name, state: 'present' });
+  const libc6 = { name: 'libc6', architecture: 'arm64' };
+  const foreign = { name: 'libc6:armhf', architecture: 'armhf' };
+  const adduser = { name: 'adduser', architecture: 'all' };
+  expect(matchesApt(libc6, item('libc6'))).toBe(true);
+  expect(matchesApt(foreign, item('libc6'))).toBe(false);
+  expect(matchesApt(foreign, item('libc6:armhf'))).toBe(true);
+  expect(matchesApt(libc6, item('libc6:arm64'))).toBe(true);
+  expect(matchesApt(libc6, item('libc6:armhf'))).toBe(false);
+  expect(matchesApt(adduser, item('adduser'))).toBe(true);
+  expect(matchesApt(libc6, item('libc6-dev'))).toBe(false);
+});
+
+function machine() {
+  const apt = scriptedApt();
+  const executor = scriptedExecutor(makeScratchDirectory('apt'), apt.programs);
+  return { ...apt, executor };
+}
+
+test('apt reads as the managed account: rows, reasons, holds and updates from the index on the Node', async () => {
+  const m = machine();
+  m.install('curl', '8.14.1-2+deb13u7');
+  m.install('adduser', '3.152', { architecture: 'all', mark: 'auto' });
+  m.install('openssl', '3.5.7-1~deb13u3', { want: 'hold' });
+  m.install('libzstd1:armhf', '1.5.7+dfsg-1');
+  m.install('iperf3', '3.18-2+deb13u2', { status: 'config-files', want: 'deinstall' });
+  m.state.index.set('openssl', '3.5.10-1~deb13u1').set('libzstd1:armhf', '1.5.7+dfsg-1+deb13u1');
+  const reading = await readApt(m.executor);
+  expect(reading).toMatchObject({
+    installed: true,
+    native: 'arm64',
+    refreshedAt: '2026-12-15T23:48:40.000Z',
+    interrupted: false,
+  });
+  expect(reading.rows).toEqual([
+    {
+      manager: 'apt',
+      name: 'dpkg',
+      architecture: 'arm64',
+      versions: ['1.22.22'],
+      reason: 'direct',
+      outdated: false,
+      held: false,
+    },
+    expect.objectContaining({ name: 'curl', reason: 'direct', outdated: false }),
+    expect.objectContaining({ name: 'adduser', architecture: 'all', reason: 'dependency' }),
+    expect.objectContaining({ name: 'openssl', outdated: true, held: true }),
+    expect.objectContaining({ name: 'libzstd1:armhf', architecture: 'armhf', outdated: true }),
+  ]);
+  // No read asks for sudo.
+  expect(m.state.runs.some((run) => run.startsWith('sudo'))).toBe(false);
+});
+
+test('without a package index every update status is unknown, never current', async () => {
+  const m = machine();
+  m.install('openssl', '3.5.7-1~deb13u3');
+  m.state.index.set('openssl', '3.5.10-1~deb13u1');
+  m.state.refreshed = null;
+  const reading = await readApt(m.executor);
+  expect(reading.refreshedAt).toBeNull();
+  expect(reading.rows.every((row) => row.outdated === undefined)).toBe(true);
+  expect(m.state.runs.some((run) => run.startsWith('apt-cache'))).toBe(false);
+});
+
+test('a Node without apt in /usr/bin reads as apt not installed, running nothing else', async () => {
+  const m = machine();
+  m.state.present = false;
+  expect(await readApt(m.executor)).toEqual({
+    installed: false,
+    native: null,
+    refreshedAt: null,
+    interrupted: false,
+    rows: [],
+  });
+  expect(m.state.runs).toEqual(['inspect']);
+});
+
+test('an interrupted dpkg is reported from its journal', async () => {
+  const m = machine();
+  m.state.interrupted = true;
+  expect((await readApt(m.executor)).interrupted).toBe(true);
+});
+
+test('a failed read rejects, naming the command and nothing apt printed', async () => {
+  const m = machine();
+  m.state.fail.set('apt-mark showauto', { code: 100, stdout: '', stderr: 'E: secret' });
+  await expect(readApt(m.executor)).rejects.toThrow('apt-mark showauto failed with code 100');
+  await expect(readApt(m.executor)).rejects.not.toThrow('secret');
+});
+
+test('a simulated removal names the other packages apt would remove, or null when apt refuses', async () => {
+  const m = machine();
+  m.install('curl', '8.14.1-2+deb13u7');
+  m.install('libcurl4t64', '8.14.1-2+deb13u7', { mark: 'auto' });
+  m.state.dependents.set('libcurl4t64', ['curl']);
+  expect(await aptAdapter.removes(m.executor, 'libcurl4t64', 'arm64')).toEqual(['curl']);
+  expect(await aptAdapter.removes(m.executor, 'curl', 'arm64')).toEqual([]);
+  m.state.protectedPackages.add('curl');
+  expect(await aptAdapter.removes(m.executor, 'curl', 'arm64')).toBeNull();
+  expect(m.state.runs.filter((run) => run.startsWith('apt-get'))).toEqual([
+    'apt-get -s remove libcurl4t64',
+    'apt-get -s remove curl',
+    'apt-get -s remove curl',
+  ]);
+});
+
+test('each change runs apt-get through sudo noninteractively, never letting apt remove or change a hold', async () => {
+  const m = machine();
+  m.state.index.set('curl', '8.14.1-2+deb13u7');
+  await aptAdapter.refresh(m.executor);
+  await aptAdapter.install(m.executor, 'curl');
+  await aptAdapter.upgrade(m.executor, 'curl');
+  await aptAdapter.remove(m.executor, 'curl');
+  expect(m.changesSince()).toEqual([
+    'apt-get update',
+    'apt-get install --no-remove curl',
+    'apt-get install --only-upgrade --no-remove curl',
+    'apt-get remove curl',
+  ]);
+  expect(aptGetPrefix).toEqual([
+    '-k',
+    '-A',
+    'DEBIAN_FRONTEND=noninteractive',
+    '/usr/bin/apt-get',
+    '-y',
+    '-q',
+    '-o',
+    'Dpkg::Options::=--force-confdef',
+    '-o',
+    'Dpkg::Options::=--force-confold',
+    '-o',
+    'DPkg::Lock::Timeout=120',
+  ]);
+  expect(aptGetPrefix).not.toContain('--allow-change-held-packages');
+  // Each runs from the root folder, without the account's environment, with nothing on stdin.
+  expect(m.state.sudoOptions).toEqual(
+    Array.from({ length: 4 }, () =>
+      expect.objectContaining({ cwd: '/', input: '', isolated: true }),
+    ),
+  );
+});
+
+test('a refused change fails naming the command, never what apt printed', async () => {
+  const m = machine();
+  m.install('curl', '8.14.1-2+deb13u7', { want: 'hold' });
+  expect(await aptAdapter.upgrade(m.executor, 'curl')).toEqual({
+    ok: false,
+    detail: 'apt-get install --only-upgrade --no-remove curl exited with code 100',
+  });
+});

@@ -145,3 +145,85 @@ test('the mise setup step is replaceable as setup.mise under the step name packa
     'packages.mise',
   );
 });
+
+test('an apt item names a Debian binary package, with an architecture for a foreign one', () => {
+  const parsed = doc({
+    items: [
+      { manager: 'apt', name: 'curl' },
+      { manager: 'apt', name: 'libc6:i386', version: 'latest' },
+      { manager: 'apt', name: 'g++', state: 'absent' },
+      { manager: 'apt', name: 'libstdc++6:arm64' },
+    ],
+  });
+  expect(parsed.items).toEqual([
+    { manager: 'apt', name: 'curl', state: 'present' },
+    { manager: 'apt', name: 'libc6:i386', state: 'present', version: 'latest' },
+    { manager: 'apt', name: 'g++', state: 'absent' },
+    { manager: 'apt', name: 'libstdc++6:arm64', state: 'present' },
+  ]);
+});
+
+test('an apt package and a mise tool of the same name are different items, and apt names are case-exact', () => {
+  expect(
+    doc({
+      items: [
+        { manager: 'apt', name: 'ripgrep' },
+        { manager: 'mise', name: 'ripgrep' },
+      ],
+    }).items,
+  ).toHaveLength(2);
+  expect(
+    packageDocument.safeParse({
+      items: [
+        { manager: 'apt', name: 'curl' },
+        { manager: 'apt', name: 'curl', version: 'latest' },
+      ],
+    }).success,
+  ).toBe(false);
+});
+
+test.each([
+  ['an upper-case name', { name: 'Curl' }, 'Debian package name'],
+  ['a one-letter name', { name: 'c' }, 'Debian package name'],
+  ['a leading dash', { name: '-curl' }, 'Debian package name'],
+  ['a space', { name: 'curl wget' }, 'Debian package name'],
+  ['a version in the name', { name: 'curl=8.0' }, 'Debian package name'],
+  ['an empty architecture', { name: 'curl:' }, 'Debian package name'],
+  ['two architectures', { name: 'libc6:i386:amd64' }, 'Debian package name'],
+  ['the any architecture', { name: 'python3:any' }, 'a bare name'],
+  ['the native architecture alias', { name: 'curl:native' }, 'a bare name'],
+  ['the all architecture', { name: 'adduser:all' }, 'a bare name'],
+  ['a version other than latest', { name: 'curl', version: '8.14.1-2' }, 'latest'],
+  ['latest on an absence', { name: 'curl', version: 'latest', state: 'absent' }, 'latest'],
+  ['a kind', { name: 'curl', options: { kind: 'formula' } }, ''],
+])('an apt item with %s is a configuration error', (_name, fields, message) => {
+  const result = packageDocument.safeParse({ items: [{ manager: 'apt', ...fields }] });
+  expect(result.success).toBe(false);
+  expect(JSON.stringify(result.error?.issues)).toContain(message);
+});
+
+test('apt.elevation defaults to sudo, and a narrower scope replaces it as inventory is', () => {
+  expect(composePackages([{ scope: 'base', value: doc({}) }], []).aptElevation).toBe('sudo');
+  const origins: Origin[] = [];
+  const parts = [
+    { scope: 'base', value: doc({ apt: { elevation: 'sudo' } }) },
+    { scope: 'tag-ci', value: doc({ apt: { elevation: 'user' } }) },
+  ];
+  expect(composePackages(parts, origins).aptElevation).toBe('user');
+  expect(origins).toContainEqual({ path: ['packages', 'apt', 'elevation'], scopes: ['tag-ci'] });
+  expect(() =>
+    composePackages(
+      [...parts, { scope: 'tag-dev', value: doc({ apt: { elevation: 'sudo' } }) }],
+      [],
+    ),
+  ).toThrow(/conflicting declarations/);
+});
+
+test.each([
+  ['root', { elevation: 'root' }],
+  ['an unknown key', { elevation: 'sudo', sources: [] }],
+  ['an apt setup step', undefined],
+])('apt settings with %s are a configuration error', (_name, apt) => {
+  const value = apt === undefined ? { setup: { apt: brew } } : { apt };
+  expect(packageDocument.safeParse(value).success).toBe(false);
+});

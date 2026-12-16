@@ -4,10 +4,16 @@ import type { CaptureOutcome } from '../capture/types.js';
 import type { Host } from '../fleet/schema.js';
 import type { Composed } from '../layers/compose.js';
 import { handspikeMiseFile } from '../packages/mise.js';
-import { brewItem, miseItem } from '../packages/schema.js';
-import type { MiseItem, PackageItem, PackageObservation } from '../packages/schema.js';
+import { aptItem, brewItem, miseItem, packageObservation } from '../packages/schema.js';
+import type { AptItem, MiseItem, PackageItem, PackageObservation } from '../packages/schema.js';
 import { selectionDigest } from '../packages/selection.js';
-import { miseOverrideHold, miseReportHold, packagesPlanner } from './packages.js';
+import {
+  aptHolds,
+  aptReportHold,
+  miseOverrideHold,
+  miseReportHold,
+  packagesPlanner,
+} from './packages.js';
 
 const host = (os: Host['os']): Host => ({
   access: 'admin',
@@ -249,5 +255,201 @@ test('a refused mise record is retired from its operation identity alone', async
   expect(changes[0]?.op?.inputs).toEqual({
     retire: true,
     item: { manager: 'mise', name: 'npm:prettier', state: 'present' },
+  });
+});
+
+const deb = (fields: Partial<AptItem> & { name: string }): AptItem =>
+  aptItem.parse({ manager: 'apt', state: 'present', ...fields });
+const curl = deb({ name: 'curl' });
+
+type AptData = NonNullable<PackageObservation['apt']>;
+type AptRowData = AptData['rows'][number];
+
+const aptRow = (name: string, fields: Partial<AptRowData> = {}): AptRowData => ({
+  manager: 'apt',
+  name,
+  architecture: 'arm64',
+  versions: ['1.0-1'],
+  reason: 'direct',
+  outdated: false,
+  held: false,
+  declared: true,
+  installedByHandspike: false,
+  ...fields,
+});
+
+/** A Linux observation, current for `items`, with apt settled for curl unless `apt` says else. */
+function aptObservation(items: PackageItem[], apt: Partial<AptData> | null = {}) {
+  const outcome = observation(items, null).get('packages');
+  const data = packageObservation.parse(outcome?.status === 'captured' ? outcome.data : undefined);
+  if (apt !== null) {
+    data.apt = {
+      installed: true,
+      refreshedAt: '2026-12-15T23:48:40.000Z',
+      interrupted: false,
+      rows: [aptRow('curl')],
+      removals: [],
+      selection: selectionDigest({ inventory: true, items }, 'apt'),
+      checks: [{ item: curl, versions: ['1.0-1'], installedByHandspike: false }],
+      markers: [],
+      ...apt,
+    };
+  }
+  return new Map<string, CaptureOutcome>([
+    ['packages', { provider: 'packages', status: 'captured', summary: '', data }],
+  ]);
+}
+
+const planned = (changes: Awaited<ReturnType<typeof plan>>) =>
+  changes.map((change) => [change.op?.id, change.action, change.hold]);
+
+test('an apt package that is installed and checked needs no operation, and a missing one installs', async () => {
+  expect(await plan('debian', [curl], aptObservation([curl]))).toEqual([]);
+  const jq = deb({ name: 'jq' });
+  expect(planned(await plan('debian', [curl, jq], aptObservation([curl, jq])))).toEqual([
+    ['packages.item:apt:jq', 'install', undefined],
+  ]);
+  // An installed package Handspike does not check yet is taken under management.
+  expect(planned(await plan('debian', [curl], aptObservation([curl], { checks: [] })))).toEqual([
+    ['packages.item:apt:curl', 'update', undefined],
+  ]);
+  // A newer version installed outside Handspike is not drift and plans nothing.
+  expect(
+    await plan(
+      'debian',
+      [curl],
+      aptObservation([curl], { rows: [aptRow('curl', { versions: ['2.0-1'] })] }),
+    ),
+  ).toEqual([]);
+});
+
+test('latest upgrades a package the index offers a newer version of, or whose update is unknown', async () => {
+  const latest = deb({ name: 'curl', version: 'latest' });
+  const checks = [{ item: latest, versions: ['1.0-1'], installedByHandspike: false }];
+  expect(await plan('debian', [latest], aptObservation([latest], { checks }))).toEqual([]);
+  expect(
+    planned(
+      await plan(
+        'debian',
+        [latest],
+        aptObservation([latest], { checks, rows: [aptRow('curl', { outdated: true })] }),
+      ),
+    ),
+  ).toEqual([['packages.item:apt:curl', 'update', undefined]]);
+  const { outdated: _unknown, ...unknownRow } = aptRow('curl');
+  expect(
+    planned(
+      await plan(
+        'debian',
+        [latest],
+        aptObservation([latest], { checks, refreshedAt: null, rows: [unknownRow] }),
+      ),
+    ),
+  ).toEqual([['packages.item:apt:curl', 'update', undefined]]);
+});
+
+test('an absence removes an installed package, and holds one whose removal takes others or that apt refuses', async () => {
+  const gone = deb({ name: 'curl', state: 'absent' });
+  expect(
+    planned(
+      await plan(
+        'debian',
+        [gone],
+        aptObservation([gone], { checks: [], removals: [{ name: 'curl', others: [] }] }),
+      ),
+    ),
+  ).toEqual([['packages.item:apt:curl', 'remove', undefined]]);
+  const dependents = await plan(
+    'debian',
+    [gone],
+    aptObservation([gone], { checks: [], removals: [{ name: 'curl', others: ['wget', 'git'] }] }),
+  );
+  expect(planned(dependents)).toEqual([
+    ['packages.item:apt:curl', 'remove', aptHolds.removes(['wget', 'git'])],
+  ]);
+  expect(aptHolds.removes(['wget', 'git'])).toBe('packages:apt:removes:wget,git');
+  expect(dependents[0]?.detail).toBe('removing curl would also remove wget, git');
+  expect(
+    planned(
+      await plan(
+        'debian',
+        [gone],
+        aptObservation([gone], { checks: [], removals: [{ name: 'curl', others: null }] }),
+      ),
+    ),
+  ).toEqual([['packages.item:apt:curl', 'remove', aptHolds.removalRefused]]);
+  // Removed, with only configuration files kept: settled.
+  expect(await plan('debian', [gone], aptObservation([gone], { checks: [], rows: [] }))).toEqual(
+    [],
+  );
+});
+
+test('a held package is held when its item needs a change, naming the hold, and left alone otherwise', async () => {
+  const latest = deb({ name: 'curl', version: 'latest' });
+  const rows = [aptRow('curl', { held: true, outdated: true })];
+  expect(
+    planned(await plan('debian', [latest], aptObservation([latest], { rows, checks: [] }))),
+  ).toEqual([['packages.item:apt:curl', 'update', aptHolds.held('curl')]]);
+  expect(aptHolds.held('curl')).toBe('packages:apt:hold:curl');
+  expect(await plan('debian', [curl], aptObservation([curl], { rows }))).toEqual([]);
+});
+
+test('an interrupted dpkg holds every apt change', async () => {
+  const jq = deb({ name: 'jq' });
+  const gone = deb({ name: 'curl', state: 'absent' });
+  const changes = await plan(
+    'debian',
+    [gone, jq],
+    aptObservation([gone, jq], {
+      interrupted: true,
+      checks: [],
+      removals: [{ name: 'curl', others: [] }],
+    }),
+  );
+  expect(changes.map((change) => change.hold)).toEqual([
+    aptHolds.interrupted,
+    aptHolds.interrupted,
+  ]);
+});
+
+test('a Node without apt holds present apt items as apt not present, on Linux or a Mac', async () => {
+  const gone = deb({ name: 'jq', state: 'absent' });
+  const absent = { installed: false, refreshedAt: null, rows: [], checks: [] };
+  for (const os of ['debian', 'darwin'] as const) {
+    const changes = await plan(os, [curl, gone], aptObservation([curl, gone], absent));
+    expect(planned(changes)).toEqual([['packages.item:apt:curl', 'install', aptHolds.notPresent]]);
+  }
+});
+
+test('apt work waits for an Agent that reports apt, and for a current capture of its selection', async () => {
+  expect(planned(await plan('debian', [curl], aptObservation([curl], null)))).toEqual([
+    ['packages.item:apt:curl', 'install', aptReportHold],
+  ]);
+  const skipped = new Map<string, CaptureOutcome>([
+    ['packages', { provider: 'packages', status: 'skipped', summary: 'does not apply to debian' }],
+  ]);
+  expect((await plan('debian', [curl], skipped)).map((change) => change.hold)).toEqual([
+    aptReportHold,
+  ]);
+  const jq = deb({ name: 'jq' });
+  expect((await plan('debian', [curl, jq], aptObservation([curl]))).map((c) => c.hold)).toEqual([
+    'a current package capture',
+    'a current package capture',
+  ]);
+});
+
+test('a withdrawn apt item, or a refused record, retires its check without running apt', async () => {
+  const changes = await plan(
+    'debian',
+    [],
+    aptObservation([], { markers: ['packages.item:apt:libc6:i386'] }),
+  );
+  expect(changes.map((change) => [change.op?.id, change.detail])).toEqual([
+    ['packages.item:apt:curl', 'retire the check of apt curl'],
+    ['packages.item:apt:libc6:i386', 'retire the check of apt libc6:i386'],
+  ]);
+  expect(changes[1]?.op?.inputs).toEqual({
+    retire: true,
+    item: { manager: 'apt', name: 'libc6:i386', state: 'present' },
   });
 });

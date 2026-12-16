@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { brewItem, miseItem, packageKey } from '../packages/schema.js';
+import { aptItem, brewItem, miseItem, packageKey } from '../packages/schema.js';
 import type { PackageItem } from '../packages/schema.js';
 import { scriptDefaults, scriptInputs } from './scripts.js';
 import type { Script } from './scripts.js';
@@ -37,7 +37,22 @@ const miseDeclaration = z
   })
   .pipe(miseItem);
 
-const item = z.discriminatedUnion('manager', [brewDeclaration, miseDeclaration]);
+// An apt item has no kind and no options either.
+const aptDeclaration = z
+  .strictObject({
+    manager: z.literal('apt'),
+    name: z.string(),
+    state: z.enum(['present', 'absent']).default('present'),
+    version: z.string().optional(),
+  })
+  .pipe(aptItem);
+
+const item = z.discriminatedUnion('manager', [brewDeclaration, miseDeclaration, aptDeclaration]);
+
+/** How apt changes reach sudo (docs/packages.md, "Authorize apt changes"). */
+export const aptElevation = z.enum(['sudo', 'user']);
+export type AptElevation = z.infer<typeof aptElevation>;
+const defaultAptElevation: AptElevation = 'sudo';
 
 // A replacement keeps only the account and timeout options, so it stays one self-contained step.
 // The script schema still validates every value it supplies.
@@ -67,6 +82,7 @@ export const packageDocument = z
   .strictObject({
     items: z.array(item).default([]),
     inventory: z.boolean().optional(),
+    apt: z.strictObject({ elevation: aptElevation.optional() }).optional(),
     setup: z
       .strictObject({
         xcode: setupStep('packages.xcode').optional(),
@@ -93,6 +109,7 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
     }
   }
   const reports = scopedField(parts, (doc) => doc.inventory);
+  const elevations = scopedField(parts, (doc) => doc.apt?.elevation);
   const setup: Partial<Record<'xcode' | 'homebrew' | 'mise', Script>> = {};
   for (const key of ['xcode', 'homebrew', 'mise'] as const) {
     const choices = scopedField(parts, (doc) => doc.setup?.[key]);
@@ -103,6 +120,10 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
   return {
     setup,
     inventory: reports.length === 0 || selectValue(reports, ['packages', 'inventory'], origins),
+    // Named apart from a scope's `apt` items, which a composition never carries.
+    aptElevation: elevations.length
+      ? selectValue(elevations, ['packages', 'apt', 'elevation'], origins)
+      : defaultAptElevation,
     items: [...declarations].map(([key, choices]) =>
       selectValue(choices, ['packages', key], origins),
     ),
