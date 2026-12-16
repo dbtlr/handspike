@@ -156,17 +156,21 @@ export function parseDpkgList(text: string): {
   if (native === undefined || native === '') {
     throw new Error("dpkg-query did not list dpkg, so the Node's architecture is unknown");
   }
-  const rows = lines.map(([name = '', architecture = '', version = '', want, status]) => ({
-    name: canonicalAptName(`${name}:${architecture}`, native),
-    architecture,
-    version,
-    held: want === 'hold',
-    gone: gone.has(status ?? ''),
+  const listed = lines.map(([name = '', architecture = '', version = '', want, status = '']) => ({
+    row: {
+      name: canonicalAptName(`${name}:${architecture}`, native),
+      architecture,
+      version,
+      held: want === 'hold',
+    },
+    present: !gone.has(status),
   }));
   return {
     native,
-    packages: rows.flatMap(({ gone: isGone, ...row }) => (isGone ? [] : [row])),
-    held: rows.flatMap(({ name, architecture, held }) => (held ? [{ name, architecture }] : [])),
+    packages: listed.flatMap(({ row, present }) => (present ? [row] : [])),
+    held: listed.flatMap(({ row: { name, architecture, held } }) =>
+      held ? [{ name, architecture }] : [],
+    ),
   };
 }
 
@@ -414,9 +418,10 @@ export const aptAdapter = {
 
 /**
  * Every installed package with its version, why it was installed, whether it is held, and, when
- * the Node has a package index, whether the index offers a newer version, with every held
- * package, read as the managed account. `wanted` limits the rows read, such as to the declared packages when the inventory is
- * off. A reading that fails rejects, so it never stands for an empty inventory.
+ * the Node has a package index, whether the index offers a newer version, with every held package,
+ * read as the managed account. `wanted` limits the packages read, such as to the declared ones
+ * when the inventory is off. A reading that fails rejects, so it never stands for an empty
+ * inventory.
  */
 export async function readApt(
   executor: Executor,
