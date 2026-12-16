@@ -348,10 +348,21 @@ test('a logged-out user manager keeps session installations visible without clai
     system: false,
   };
   let available = false;
+  let manager: string | undefined = 'inactive';
   const executor = scriptedExecutor(home, {
     '/usr/bin/id': () => ({ code: 0, stderr: '', stdout: '501\n' }),
-    '/usr/bin/systemctl': (args) =>
-      available && args.includes('--property=Version')
+    '/usr/bin/systemctl': (args) => {
+      if (args[0] === '--system') {
+        expect(args).toEqual([
+          '--system',
+          'show',
+          '--property=ActiveState',
+          '--value',
+          'user@501.service',
+        ]);
+        return manager === undefined ? undefined : { code: 0, stderr: '', stdout: `${manager}\n` };
+      }
+      return available && args.includes('--property=Version')
         ? { code: 0, stderr: '', stdout: 'Version=257\n' }
         : {
             code: 1,
@@ -359,7 +370,8 @@ test('a logged-out user manager keeps session installations visible without clai
               ? 'inspection failed'
               : 'Failed to connect to user scope bus via local transport: No medium found',
             stdout: '',
-          },
+          };
+    },
   });
   await executor.writeFile(
     join(dir, 'installation.json'),
@@ -383,6 +395,16 @@ test('a logged-out user manager keeps session installations visible without clai
       session: false,
     },
     status: 'captured',
+  });
+  manager = 'active';
+  expect(await inspect()).toMatchObject({
+    status: 'failed',
+    summary: expect.stringContaining('user manager'),
+  });
+  manager = undefined;
+  expect(await inspect()).toMatchObject({
+    status: 'failed',
+    summary: expect.stringContaining('user manager'),
   });
   available = true;
   expect(await inspect()).toMatchObject({

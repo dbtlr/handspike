@@ -23,6 +23,20 @@ export function scheduledJobs(accounts: readonly string[]): CaptureSource {
           : await executor.run('/usr/bin/systemctl', ['--user', 'show', '--property=Version'], {
               env: managerEnv(uid),
             });
+      const session = login?.code === 0;
+      // A failed user-bus query can also mean the manager is running but unreachable.
+      if (host.os === 'debian' && !session) {
+        const manager = await executor.run('/usr/bin/systemctl', [
+          '--system',
+          'show',
+          '--property=ActiveState',
+          '--value',
+          `user@${uid}.service`,
+        ]);
+        if (manager?.code !== 0 || manager.stdout.trim() !== 'inactive') {
+          throw new Error('Could not verify the systemd user manager state');
+        }
+      }
       const verified: string[] = [];
       for (const account of accounts) {
         // Avoid launching one process per declaration at the same time.
@@ -32,7 +46,6 @@ export function scheduledJobs(accounts: readonly string[]): CaptureSource {
           verified.push(account);
         }
       }
-      const session = login?.code === 0;
       const rows = await readJobs(executor, { session });
       const data = jobState.parse({
         accounts: verified,
