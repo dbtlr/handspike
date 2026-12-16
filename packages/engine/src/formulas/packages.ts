@@ -401,7 +401,7 @@ async function probeApt(ctx: FormulaContext, item: AptItem): Promise<Probed<Pack
       ? { known: true, found: { apt, installedByHandspike: false } }
       : unknown(
           item,
-          'apt is not present: Handspike uses apt-get, apt-mark and dpkg-query from /usr/bin and never installs apt',
+          'apt is not present: Handspike uses apt-get, apt-mark, apt-cache and dpkg-query from /usr/bin and never installs apt',
         );
   }
   if (aptNeedsChange(item, apt) && apt.interrupted) {
@@ -413,7 +413,7 @@ async function probeApt(ctx: FormulaContext, item: AptItem): Promise<Probed<Pack
   if (aptNeedsChange(item, apt) && apt.held !== null) {
     return unknown(
       item,
-      `${apt.held} is held by apt-mark hold, and Handspike never changes a hold; run apt-mark unhold ${apt.held} to release it, then plan again`,
+      `${apt.held} is held by apt-mark hold, and Handspike never changes a hold; run sudo apt-mark unhold ${apt.held} to release it, then plan again`,
     );
   }
   return {

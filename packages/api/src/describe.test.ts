@@ -182,7 +182,7 @@ test('each package hold tells the operator the next step', () => {
 
 test('each apt hold tells the operator the next step', () => {
   expect(held('packages:apt:not-present')).toBe(
-    'apt is not present on this Node. Handspike uses apt-get, apt-mark and dpkg-query from /usr/bin and never installs apt. Remove the apt items from the scopes this Node selects.',
+    'apt is not present on this Node. Handspike uses apt-get, apt-mark, apt-cache and dpkg-query from /usr/bin and never installs apt. Remove the apt items from the scopes this Node selects.',
   );
   expect(held('packages:apt:interrupted')).toBe(
     'dpkg reports that an earlier run was interrupted, so Handspike holds every apt change. Run sudo dpkg --configure -a on the Node, then plan again.',

@@ -1022,7 +1022,9 @@ test('a held package that needs a change fails naming the hold, and one that alr
   ]) {
     expect(await m.run(declared)).toMatchObject({
       status: 'failed',
-      detail: expect.stringContaining('openssl is held by apt-mark hold'),
+      detail: expect.stringContaining(
+        'openssl is held by apt-mark hold, and Handspike never changes a hold; run sudo apt-mark unhold openssl',
+      ),
     });
   }
   expect(m.changesSince()).toEqual([]);
@@ -1063,7 +1065,9 @@ test('without apt in /usr/bin a present item fails as apt not present, and an ab
   m.state.present = false;
   expect(await m.run(deb({ name: 'curl' }))).toMatchObject({
     status: 'failed',
-    detail: expect.stringContaining('apt is not present'),
+    detail: expect.stringContaining(
+      'apt is not present: Handspike uses apt-get, apt-mark, apt-cache and dpkg-query from /usr/bin',
+    ),
   });
   expect(await m.run(deb({ name: 'curl', state: 'absent' }))).toMatchObject({
     detail: 'already holds',

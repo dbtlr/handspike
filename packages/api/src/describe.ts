@@ -71,7 +71,7 @@ function describePackageHold(hold: string): string | undefined {
     return 'the Agent does not report mise yet. Plan again once the Agent runs a version that manages mise.';
   }
   if (hold === 'packages:apt:not-present') {
-    return 'apt is not present on this Node. Handspike uses apt-get, apt-mark and dpkg-query from /usr/bin and never installs apt. Remove the apt items from the scopes this Node selects.';
+    return 'apt is not present on this Node. Handspike uses apt-get, apt-mark, apt-cache and dpkg-query from /usr/bin and never installs apt. Remove the apt items from the scopes this Node selects.';
   }
   if (hold === 'packages:apt:interrupted') {
     return 'dpkg reports that an earlier run was interrupted, so Handspike holds every apt change. Run sudo dpkg --configure -a on the Node, then plan again.';
