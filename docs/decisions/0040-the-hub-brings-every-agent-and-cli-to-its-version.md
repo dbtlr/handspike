@@ -4,7 +4,7 @@ title: "ADR-0040 - The Hub brings every Agent and CLI to its own version, and se
 description: "The CLI, the Hub, and the Agent share one handspike version. The Hub accepts an Agent or a CLI up to two minor versions older than itself, refuses any other, and brings each Node's Agent and CLI to its own version: through an update call whose shape never changes, then by reinstalling the Agent over SSH, then by an operator. An operation names its formula's version, and the Agent carries it out only with that exact version."
 status: proposed
 created: 2026-11-30
-modified: 2026-12-14
+modified: 2026-12-15
 ---
 
 # ADR-0040 - The Hub brings every Agent and CLI to its own version, and serves them two minor versions back
@@ -69,6 +69,8 @@ A formula's inputs schema rejects a key it does not know, rather than dropping i
 
 The desired state an Agent keeps for finding drift ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)) names the formula version that reached it. Whenever the formulas an Agent holds change, at a new version, the Agent drops the desired state whose formula version it no longer holds, and reports what it dropped. The Hub plans each of those things again from the latest release: when the release still declares it, the operation names the formula's current version, and the formula's check completes it with nothing changed when the thing still holds, so the Agent keeps its desired state again. No operation applies a thing the release no longer declares again; its removal is planned as for any thing that stops being declared. The Hub does the same with the desired state it keeps for what it carries out itself over SSH, when its own version changes. A formula handspike retired on purpose is not a lost version: the Agent keeps what it kept for each thing the formula reached, stops checking it, and reports it as lost coverage, and the Hub plans nothing from it ([ADR-0032](0032-operations-are-carried-out-by-formulas.md)). A formula the Agent holds at no version that is not retired is dropped and reported as above.
 
+**Package delegation has its own formula version.** The Hub checks for `packages.updates` version 1 before pushing permission. Each grant also names the exact version of `packages.item` it authorizes. The Hub holds a grant for an Agent without that version. The Agent requires a new apply when its package formula changes. An empty list can still withdraw permission. Ordinary package inputs and capture selections carry no opt-in field. Older Agents can still handle their supported package operations. An optional policy digest and discovered sudo needs in the package observation let newer Hubs plan replacements and holds. An unreadable, missing or unsupported policy grants nothing. The kept store migrates older Nodes without enabling upgrades.
+
 ## Considered options
 
 - **Each program with its own version, and an API version that alone decides compatibility.** It pays off only when the programs are built on separate schedules, and they are built from one commit.
@@ -115,3 +117,4 @@ The desired state an Agent keeps for finding drift ([ADR-0032](0032-operations-a
 - 2026-12-11: A fleet writes no formulas, so there is no fleet formula bundle to build or push, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md); the record no longer waits on one. It stays proposed while every package is at version 0.0.0, so the version window is not yet exercised.
 - 2026-12-14: Pairing no longer installs the Hub's version first ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)). An Agent an operator installed is at the version the operator installed: its pairing request is answered 426 when it is outside the Hub's window, and its operator installs a build inside the window before running `pair` again. Adoption still places the Hub's own build before it pairs.
 - 2026-12-14: The update call travels over the Agent connection and names the binaries, which the Agent downloads from the Hub. An Agent outside the window can open the connection and be brought to the Hub's version with no SSH. Step 2 runs only for a Node the Hub holds an SSH route to, and a Node to pair again gets no step ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
+- 2026-12-15: Version package delegation independently of ordinary package changes.

@@ -1,0 +1,3 @@
+- Apply `autoUpdate: true` to let the Agent upgrade an installed package within a range or at `latest`, including while disconnected from the Hub. Set `packageUpdateInterval` on the Node to change the daily schedule.
+- Refresh package availability before the next scheduled check with `handspike-hub node inventory node-a --refresh`.
+- Hold conflicting native apt package names and protect other pinned packages during installs and upgrades.

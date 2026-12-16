@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Executor, RunOptions } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import { packageKey } from './schema.js';
-import type { BrewItem, PackageUpdate } from './schema.js';
+import type { BrewItem, PackageObservation, PackageUpdate } from './schema.js';
 import { compareNumeric } from './versions.js';
 
 /** One installed Homebrew formula, cask, or tap, under the full name brew gives it. */
@@ -442,6 +442,7 @@ export function brewOffer(row: BrewRow, listing: Outdated | undefined, item?: Br
 export async function readBrew(
   executor: Executor,
   items: readonly BrewItem[],
+  previous?: PackageObservation['rows'],
 ): Promise<BrewReading> {
   const install = await brewAdapter.locate(executor, items);
   if (install === null) {
@@ -472,6 +473,30 @@ export async function readBrew(
         row.reason = direct ? 'direct' : 'dependency';
       }
     }
+  }
+  const cache = new Map(
+    previous
+      ?.filter((row) => row.update?.status !== 'unknown')
+      .map((row) => [packageKey(row), row]),
+  );
+  if (
+    previous &&
+    rows.every(
+      (row) =>
+        JSON.stringify(cache.get(packageKey(row))?.versions) === JSON.stringify(row.versions),
+    )
+  ) {
+    for (const row of rows) {
+      const prior = cache.get(packageKey(row))!;
+      row.outdated = prior.outdated;
+      if (prior.candidate !== undefined) {
+        row.candidate = prior.candidate;
+      }
+      if (prior.update) {
+        row.update = prior.update;
+      }
+    }
+    return { installed: true, writable: install.writable, otherOwner: install.otherOwner, rows };
   }
   const outdated = await brewAdapter.outdated(executor, install).catch(() => undefined);
   const greedy = rows

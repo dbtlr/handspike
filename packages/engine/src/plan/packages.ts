@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { operation } from '../formula/formula.js';
 import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
+import { dailySeconds, policyDigest, updateFormula, updatePolicy } from '../formulas/updates.js';
 import { aptSatisfies, aptUpdate, matchesApt } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
 import { handspikeMiseFile, miseOverride } from '../packages/mise.js';
@@ -23,6 +24,7 @@ import type {
 } from '../packages/schema.js';
 import { selectionDigest } from '../packages/selection.js';
 import {
+  comparisons,
   currentMise,
   debianRelease,
   followsMise,
@@ -269,8 +271,29 @@ export const aptHolds = {
 /** The hold for apt work while the Agent reports no apt, as one from before apt does. */
 export const aptReportHold = 'an Agent that reports apt';
 
+// A bare name and its native spelling identify one package even before installation.
+// Until dpkg supplies the architecture, do not grant either spelling permission to change it.
+function aptConflicts(items: AptItem[], native: string | undefined) {
+  const names = new Set(items.map((item) => item.name));
+  const conflicts = new Map<string, string>();
+  for (const { name } of items) {
+    const [base, arch] = name.split(':');
+    if (!base || !arch || !names.has(base) || (native && arch !== native)) {
+      continue;
+    }
+    const reason = native
+      ? `declare only one of ${base} and ${name}, which name the same apt package`
+      : `waiting for the native apt architecture to distinguish ${base} and ${name}`;
+    conflicts.set(base, reason);
+    conflicts.set(name, reason);
+  }
+  return conflicts;
+}
+
 function planApt(
   items: AptItem[],
+  conflicts: ReadonlyMap<string, string>,
+  pins: readonly string[],
   data: PackageObservation | undefined,
   skipped: boolean,
   digest: string,
@@ -290,7 +313,19 @@ function planApt(
   for (const item of items) {
     const check = checks.get(item.name);
     monitored.delete(item.name);
-    const op = operation(packageFormula, item);
+    const op = operation(packageFormula, protectPins(item, pins));
+    const conflict = conflicts.get(item.name);
+    if (conflict) {
+      changes.push({
+        provider: 'packages',
+        item: item.name,
+        action: 'update',
+        detail: conflict,
+        op,
+        hold: `packages:update:${conflict}`,
+      });
+      continue;
+    }
     const row = apt?.rows.find((each) => matchesApt(each, item));
     const held = apt?.held.find((each) => matchesApt(each, item));
     const absent = item.state === 'absent';
@@ -351,6 +386,11 @@ function planApt(
   return [...changes, ...[...monitored.values()].map(retirement)];
 }
 
+function protectPins(item: AptItem, pins: readonly string[]) {
+  const aptPins = pins.filter((name) => name !== item.name);
+  return item.state === 'present' && aptPins.length ? { ...item, aptPins } : item;
+}
+
 export const packagesPlanner: Planner = {
   provider: 'packages',
   async plan({ packages, host }, observations, _home, _run, discovered) {
@@ -361,6 +401,37 @@ export const packagesPlanner: Planner = {
     const raw = observed<unknown>(observations, 'packages');
     const data = raw === undefined ? undefined : packageObservation.parse(raw);
     const changes: Change[] = [];
+    const conflicts = aptConflicts(apt, data?.apt?.native);
+    const pins = apt
+      .filter(
+        ({ version }) =>
+          version &&
+          (debianRelease(version) ||
+            comparisons(version, debianRelease)?.some((term) => term.op === '=')),
+      )
+      .map((item) => item.name)
+      .toSorted();
+    const optedIn =
+      packages?.items.filter(
+        (item) => item.autoUpdate && !(item.manager === 'apt' && conflicts.has(item.name)),
+      ) ?? [];
+    const policy = updatePolicy.parse({
+      intervalSeconds: host.packageUpdateInterval ?? dailySeconds,
+      itemFormulaVersion: packageFormula.version,
+      items: optedIn.map((item) => (item.manager === 'apt' ? protectPins(item, pins) : item)),
+      aptElevation: optedIn.some((item) => item.manager === 'apt')
+        ? (packages?.aptElevation ?? 'sudo')
+        : 'sudo',
+    });
+    if (policyDigest(policy) !== data?.updatePolicy) {
+      changes.push({
+        provider: 'packages',
+        action: 'update',
+        item: 'package update policy',
+        detail: updateFormula.describe(policy),
+        op: { ...operation(updateFormula, policy), attended: true },
+      });
+    }
     if (host.os === 'darwin') {
       const stale = data?.selection !== selectionDigest(packages, 'brew');
       changes.push(...planBrew(brew, data, stale, discovered));
@@ -369,7 +440,9 @@ export const packagesPlanner: Planner = {
     }
     const skipped = observations.get('packages')?.status === 'skipped';
     changes.push(...planMise(mise, data, skipped, selectionDigest(packages, 'mise'), discovered));
-    changes.push(...planApt(apt, data, skipped, selectionDigest(packages, 'apt'), discovered));
+    changes.push(
+      ...planApt(apt, conflicts, pins, data, skipped, selectionDigest(packages, 'apt'), discovered),
+    );
     return changes;
   },
 };

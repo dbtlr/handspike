@@ -46,6 +46,10 @@ export type KeptRow = KeptThing & {
 
 /** The open store of the kept desired state. */
 export type KeptStore = {
+  readonly packageNeeds: () => string[];
+  readonly packageSudo: (thing: string, required: boolean) => void;
+  readonly checkedAt: (purpose: 'availability' | 'upgrades') => string | undefined;
+  readonly checked: (purpose: 'availability' | 'upgrades', at: string) => void;
   /**
    * Applies what a completed operation on `thing` keeps, at `at`: `record` replaces the thing's
    * row and clears its outcome, `refused` replaces it with a marker naming the reason, `retire`
@@ -215,7 +219,30 @@ function openedStore(database: Database): KeptStore {
   const retire = database.query<never, [string, string, string]>(
     'UPDATE kept_thing SET formula_retired_at = ?, outcome = NULL, detail = NULL, since = NULL WHERE thing = ? AND kept_at = ? AND formula_retired_at IS NULL',
   );
-  const statements = [replace, remove, select, mark, outcome, retire];
+  const checkedAt = database.query<{ checked_at: string }, [string]>(
+    'SELECT checked_at FROM package_check WHERE purpose=?',
+  );
+  const checked = database.query<never, [string, string]>(
+    'INSERT OR REPLACE INTO package_check VALUES (?, ?)',
+  );
+  const listNeeds = database.query<{ thing: string }, []>(
+    'SELECT thing FROM package_sudo ORDER BY thing',
+  );
+  const need = database.query<never, [string]>('INSERT OR IGNORE INTO package_sudo VALUES (?)');
+  const release = database.query<never, [string]>('DELETE FROM package_sudo WHERE thing=?');
+  const statements = [
+    listNeeds,
+    need,
+    release,
+    checkedAt,
+    checked,
+    replace,
+    remove,
+    select,
+    mark,
+    outcome,
+    retire,
+  ];
   let closed = false;
 
   // A conversion must not leave the previous kind checked if the Agent stops mid-write.
@@ -255,6 +282,10 @@ function openedStore(database: Database): KeptStore {
   return {
     all: () => select.all().map(readRow),
     apply,
+    checked: (purpose, at) => {
+      checked.run(purpose, at);
+    },
+    checkedAt: (purpose) => checkedAt.get(purpose)?.checked_at,
     close: () => {
       if (!closed) {
         closed = true;
@@ -267,6 +298,10 @@ function openedStore(database: Database): KeptStore {
     markFormulaRetired: (thing, keptAt, at) => {
       assertInstant('at', at);
       retire.run(at, thing, keptAt);
+    },
+    packageNeeds: () => listNeeds.all().map((row) => row.thing),
+    packageSudo: (thing, required) => {
+      (required ? need : release).run(thing);
     },
     setOutcome: (thing, keptAt, drift) => {
       if (drift !== undefined) {

@@ -20,6 +20,7 @@ import {
 import type { PairingCode, PairingRequest } from '@handspike/api/pairing.js';
 import { pairingAnchorPath, pairingRequestsPath } from '@handspike/api/paths.js';
 import { versionHeader } from '@handspike/api/version.js';
+import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { issueServingCertificate } from '@handspike/service/hub-identity.js';
 import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
@@ -34,6 +35,7 @@ import { otherAnchor, serveStandInHub, testAnchor } from '../stand-in-hub.js';
 import type { StandInHub } from '../stand-in-hub.js';
 import { pairingOf, readCredentials, withPairing, writeCredentials } from '../state/credentials.js';
 import { agentStatePaths, lockStateFolder, prepareStateFolder } from '../state/folder.js';
+import { openKeptStore } from '../state/kept.js';
 import { readPairingRequestFile, writePairingRequestFile } from '../state/pairing-request.js';
 import type { PairingRequestFile } from '../state/pairing-request.js';
 
@@ -536,11 +538,38 @@ test('pair keeps every other key of the credential store and drops what the earl
   writeFileSync(paths.credentials, JSON.stringify({ later_key: 'kept', node: 'node-old' }));
   writeFileSync(paths.captureScope, JSON.stringify({ files: [], workspaceRoot: '~/old' }));
   writeFileSync(paths.checkInInterval, JSON.stringify({ seconds: 60 }));
+  const time = new Date().toISOString();
+  const options = { now: time, paths, platform: process.platform, warn: () => {} };
+  const previous = openKeptStore(options);
+  previous.apply(
+    'packages.updates:policy',
+    {
+      formula: 'packages.updates',
+      formulaVersion: 1,
+      kind: 'record',
+      recorded: {
+        aptElevation: 'user',
+        intervalSeconds: 60,
+        itemFormulaVersion: packageFormula.version,
+        items: [
+          { autoUpdate: true, manager: 'apt', name: 'tool', state: 'present', version: 'latest' },
+        ],
+      },
+    },
+    time,
+  );
+  previous.close();
   hub.reads = ['approve'];
   expect((await run(hub)).code).toBe(0);
   expect(readCredentials(paths.credentials)).toMatchObject({ later_key: 'kept', node: 'node-a' });
   expect(existsSync(paths.captureScope)).toBe(false);
   expect(existsSync(paths.checkInInterval)).toBe(false);
+  const current = openKeptStore(options);
+  try {
+    expect(current.all()).toEqual([]);
+  } finally {
+    current.close();
+  }
 });
 
 test('pair under XDG_STATE_HOME still writes the CLI credential file under the home', async () => {

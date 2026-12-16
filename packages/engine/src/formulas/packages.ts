@@ -14,9 +14,10 @@ import { brewAdapter, brewOffer, matchesPackage, namesake } from '../packages/br
 import type { BrewInstall, BrewRow } from '../packages/brew.js';
 import { handspikeMiseFile, miseAdapter, miseOverride } from '../packages/mise.js';
 import type { MiseConfigured, MiseInstall } from '../packages/mise.js';
-import { packageItem, packageKey } from '../packages/schema.js';
+import { aptOperation, packageItem, packageKey } from '../packages/schema.js';
 import type {
   AptItem,
+  AptOperation,
   BrewItem,
   MiseItem,
   PackageItem,
@@ -34,7 +35,7 @@ import {
 
 /** A withdrawn declaration: its check retires and the item stays as it is. */
 const retireInputs = z.strictObject({ retire: z.literal(true), item: packageItem });
-const packageInputs = z.union([packageItem, retireInputs]);
+const packageInputs = z.union([packageItem, aptOperation, retireInputs]);
 export type PackageInputs = z.infer<typeof packageInputs>;
 
 type BrewFound = {
@@ -68,6 +69,7 @@ export type AptPackageState = {
   /** The name of the package the item names when `apt-mark hold` keeps it, installed or not. */
   held: string | null;
   update?: PackageUpdate;
+  candidate?: string;
   /** dpkg reports that an earlier run was interrupted. */
   interrupted: boolean;
   /** The Node's native architecture. */
@@ -117,7 +119,7 @@ const messageOf = (error: unknown, manager = 'Homebrew') =>
  * Where Homebrew is and what it has installed, read locally and offline, shared by every probe of
  * a run or drift pass. A failure rejects; it never reads as nothing installed.
  */
-async function observe(ctx: FormulaContext, item?: BrewItem) {
+export async function observe(ctx: FormulaContext, item?: BrewItem) {
   const install =
     item === undefined
       ? await ctx.memo('packages:brew:locate', () => brewAdapter.locate(ctx.executor))
@@ -135,7 +137,7 @@ async function observe(ctx: FormulaContext, item?: BrewItem) {
  * Whether brew reports an update for the installed row. A greedy cask is asked about alone and
  * greedily; everything else shares brew's default check.
  */
-function outdated(ctx: FormulaContext, install: BrewInstall, item: BrewItem, row: BrewRow) {
+export function outdated(ctx: FormulaContext, install: BrewInstall, item: BrewItem, row: BrewRow) {
   const greedy = item.kind === 'cask' && item.greedy;
   return greedy
     ? ctx.memo(`packages:brew:outdated:greedy:${row.name}`, () =>
@@ -157,7 +159,7 @@ function needsChange(item: BrewItem, row: BrewRow | null) {
  * earlier one while the item is still installed. Taking an existing installation under
  * management, and upgrading it, are not installs.
  */
-function installedByHandspike(ctx: FormulaContext, item: PackageItem, installed: boolean) {
+export function installedByHandspike(ctx: FormulaContext, item: PackageItem, installed: boolean) {
   if (!installed) {
     return false;
   }
@@ -259,7 +261,7 @@ const noTool: MiseConfigured = { files: [], source: null, requested: null, met: 
  * Where mise is, its installed versions, and its global configuration, read offline from the
  * root folder and shared by every probe of a run or drift pass.
  */
-async function observeMise(ctx: FormulaContext, item: MiseItem, absent: boolean) {
+export async function observeMise(ctx: FormulaContext, item: MiseItem, absent: boolean) {
   const install = await ctx.memo('packages:mise:locate', () => miseAdapter.locate(ctx.executor));
   if (install === null) {
     return { install, mise: { ...noTool, versions: [], prunable: [] } };
@@ -441,7 +443,7 @@ async function handspikeEntries(ctx: FormulaContext, install: MiseInstall) {
  * Where apt is and what dpkg lists, read as the managed account and shared by every probe of a run
  * or drift pass, with the item's update status when `updates` asks for it. Null without apt.
  */
-async function observeApt(
+export async function observeApt(
   ctx: FormulaContext,
   item: AptItem,
   updates: boolean,
@@ -456,13 +458,14 @@ async function observeApt(
   const row = packages.find((each) => matchesApt(each, item)) ?? null;
   const hold = held.find((each) => matchesApt(each, item))?.name ?? null;
   let update: PackageUpdate | undefined;
+  let candidate: string | undefined;
   if (
     updates &&
     row &&
     item.version &&
     !(debianRelease(item.version) && aptSatisfies(item, row.version))
   ) {
-    const candidate =
+    candidate =
       inspected.refreshedAt === null
         ? undefined
         : (await aptAdapter.candidates(ctx.executor, [row])).get(row.name);
@@ -472,6 +475,7 @@ async function observeApt(
     row,
     held: hold,
     ...(update ? { update } : {}),
+    ...(candidate && { candidate }),
     interrupted: inspected.interrupted,
     native,
   };
@@ -529,11 +533,15 @@ async function probeApt(ctx: FormulaContext, item: AptItem): Promise<Probed<Pack
   };
 }
 
+export function refreshApt(ctx: FormulaContext) {
+  return ctx.once('packages:apt:refresh', () => aptAdapter.refresh(ctx.executor));
+}
+
 /**
  * Removes the package when apt would remove nothing else, or refreshes the index once for the run
  * and installs or upgrades it, never letting apt remove another package.
  */
-async function applyApt(ctx: FormulaContext, item: AptItem, found: AptFound) {
+async function applyApt(ctx: FormulaContext, item: AptOperation, found: AptFound) {
   const { apt } = found;
   if (apt === null) {
     return { ok: false, detail: 'nothing to change' };
@@ -554,12 +562,12 @@ async function applyApt(ctx: FormulaContext, item: AptItem, found: AptFound) {
     }
     return aptAdapter.remove(ctx.executor, item.name);
   }
-  const refreshed = await ctx.once('packages:apt:refresh', () => aptAdapter.refresh(ctx.executor));
+  const refreshed = await refreshApt(ctx);
   if (!refreshed.ok) {
     return refreshed;
   }
   if (!item.version) {
-    const installed = await aptAdapter.install(ctx.executor, item.name);
+    const installed = await aptAdapter.install(ctx.executor, item.name, item.aptPins);
     return installed.ok
       ? { ...installed, written: new Map([[0, { installed: true }]]) }
       : installed;
@@ -594,8 +602,8 @@ async function applyApt(ctx: FormulaContext, item: AptItem, found: AptFound) {
   }
   const argument = `${item.name}=${target}`;
   const result = row
-    ? await aptAdapter.upgrade(ctx.executor, argument)
-    : await aptAdapter.install(ctx.executor, argument);
+    ? await aptAdapter.upgrade(ctx.executor, argument, item.aptPins)
+    : await aptAdapter.install(ctx.executor, argument, item.aptPins);
   return result.ok ? { ...result, written: new Map([[0, { installed: !row, target }]]) } : result;
 }
 
@@ -712,9 +720,14 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
       }
       if (isApt(found)) {
         const row = found.apt?.row;
+        // Peer pins constrain this transaction, not the local drift check for this item.
+        const item = { ...inputs };
+        if ('aptPins' in item) {
+          delete item.aptPins;
+        }
         return row
           ? {
-              item: inputs,
+              item,
               versions: [row.version],
               installedByHandspike: found.installedByHandspike,
             }

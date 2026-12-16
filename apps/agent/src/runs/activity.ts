@@ -77,8 +77,13 @@ export function agentActivity(log: LocalLog) {
     );
   }
 
-  /** Pass null for confirmed clearance. An inconclusive check makes no observation. */
-  function observeHold(item: string, hold: Evidence | null, occurredAt: string) {
+  /** A caller resolving a specific hold cannot clear a different, still active reason. */
+  function observeHold(
+    item: string,
+    hold: Evidence | null,
+    occurredAt: string,
+    resolvedReason?: string,
+  ) {
     const subject = redactText(item);
     const last = log.lastHold(subject);
     const previous = last && activityPayloadSchema.parse(last.payload);
@@ -87,7 +92,7 @@ export function agentActivity(log: LocalLog) {
         ? previous
         : undefined;
     if (!hold) {
-      if (held) {
+      if (held && (resolvedReason === undefined || held.reason === resolvedReason)) {
         append({ event: 'cleared', reason: held.reason, subject }, occurredAt);
       }
       return;

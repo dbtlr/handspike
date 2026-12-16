@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { comparisons, debianRelease, numericRelease } from './versions.js';
+import { comparisons, debianRelease, numericRelease, shortMise } from './versions.js';
 
 export const miseOptions = z.strictObject({
   minimumReleaseAge: z.string().regex(/^\d{1,8}(?:s|m|h|d|w|y)$/u),
@@ -137,9 +137,35 @@ export const aptItem = z
   });
 export type AptItem = z.infer<typeof aptItem>;
 
+/** The Hub supplies the other pinned names. They constrain a transaction, never a declaration. */
+export const aptOperation = aptItem.safeExtend({
+  aptPins: z
+    .array(
+      z
+        .string()
+        .max(512)
+        .regex(aptName)
+        .refine((name) => !aptPseudoArchitectures.has(name.split(':')[1] ?? '')),
+    )
+    .optional(),
+});
+export type AptOperation = z.infer<typeof aptOperation>;
+
 export const packageItem = z.discriminatedUnion('manager', [brewItem, miseItem, aptItem]);
 export type PackageItem = z.infer<typeof packageItem>;
 export type PackageManager = PackageItem['manager'];
+
+export function canAutoUpdate(item: PackageItem) {
+  const { version } = item;
+  if (!version || item.state !== 'present') {
+    return false;
+  }
+  if (version === 'latest' || (item.manager === 'mise' && shortMise(version))) {
+    return true;
+  }
+  const terms = comparisons(version, item.manager === 'apt' ? debianRelease : numericRelease);
+  return terms !== undefined && terms.every(({ op }) => op !== '=');
+}
 
 /** The official tap a short name means for each kind; `homebrew/core/x` is the formula `x`. */
 const officialTap = { formula: 'homebrew/core/', cask: 'homebrew/cask/', tap: undefined };
@@ -188,7 +214,7 @@ export type PackageScope = z.infer<typeof packageScope>;
 /** Declarations of every manager, as the layers compose them or as a scope carries them. */
 type Selected = {
   inventory?: boolean | undefined;
-  items?: readonly PackageItem[] | undefined;
+  items?: readonly (PackageItem & { autoUpdate?: boolean | undefined })[] | undefined;
   mise?: readonly MiseItem[] | undefined;
   apt?: readonly AptItem[] | undefined;
   aptRules?: readonly AptItem[] | undefined;
@@ -198,7 +224,7 @@ type Selected = {
 /** Every item a selection or a composition declares, of every manager. */
 export function selectedItems(config?: Selected): PackageItem[] {
   return [
-    ...(config?.items ?? []),
+    ...(config?.items ?? []).map(({ autoUpdate: _permission, ...item }) => item),
     ...(config?.miseRules ?? config?.mise ?? []),
     ...(config?.aptRules ?? config?.apt ?? []),
   ];
@@ -338,6 +364,8 @@ const miseObservation = miseState.extend({
 export type MiseObservation = z.infer<typeof miseObservation>;
 
 const aptObservation = aptState.extend({
+  /** dpkg's architecture, including when no declared package is installed. */
+  native: z.string().min(1).optional(),
   selection: selectionDigestSchema,
   /** Every watched package `apt-mark hold` keeps, installed or not. */
   held: z.array(z.object({ name: z.string(), architecture: z.string() })),
@@ -359,6 +387,8 @@ export type AptObservation = z.infer<typeof aptObservation>;
  * An Agent from before apt reports no `apt`, and apt is then not observed.
  */
 export const packageObservation = packageState.extend({
+  updatePolicy: selectionDigestSchema.optional(),
+  needsSudo: z.array(z.string().startsWith('packages.item:')).optional(),
   selection: selectionDigestSchema,
   checks: z.array(
     z.object({

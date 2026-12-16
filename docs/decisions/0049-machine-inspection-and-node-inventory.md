@@ -4,7 +4,7 @@ title: "ADR-0049 - Inspect before adoption and refresh inventory after pairing"
 description: "The Hub inspects a machine over SSH without installing anything. A paired Agent keeps the Hub's inventory current. A missing observation holds only the work that requires it."
 status: proposed
 created: 2026-12-13
-modified: 2026-12-14
+modified: 2026-12-15
 ---
 
 # ADR-0049 - Inspect before adoption and refresh inventory after pairing
@@ -33,6 +33,8 @@ Inventory is kept outside Node state, alongside the state-shift log ([ADR-0043](
 
 An unknown or missing answer holds that step and its dependents in the plan. A known negative answer allows the step's own check and installer to run. A fact grants no permission and makes no change by itself. An unrelated change can proceed. Historical values cannot release a hold. This rule concerns only inventory. Failure of any capture source still refuses planning under [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md). Existing plan approval, grants and catch-up rules still apply.
 
+An explicit inventory refresh also asks a supporting Agent with a package selection to refresh package availability. The inventory still has its own sequence. Package evidence travels in the ordinary report, and the Agent waits for the Hub to hold it before answering success. A failed capture or delivery can therefore fail the request even when the inspection was published. Scheduled inventory publication remains separate.
+
 ## Considered options
 
 - Discover only after pairing. An operator would have to adopt before deciding how to configure the machine.
@@ -47,3 +49,4 @@ Inspection gives recipes facts to plan from. Setup, package policy and one-off S
 
 - 2026-12-14: `node inspect` takes the bootstrap password on standard input, and refuses a declaration that holds `bootstrap.password` ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)).
 - 2026-12-14: The Hub asks for a refresh with the inventory call on the Agent connection, and `node inventory --refresh` hands that ask to the serving Hub ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
+- 2026-12-15: Refresh package observations on explicit inspection requests.

@@ -4,7 +4,7 @@ title: "ADR-0054 - The Hub calls an Agent only over the Agent connection"
 description: "Every call the Hub makes to an Agent travels as a frame on the connection that Agent opened, after the Hub presents its credential there. The Agent downloads the binaries an update call names. An Agent at any version may connect to be updated. The Agent's listener serves only health, on the loopback address, and a Hub command hands its work to the serving Hub over a local socket."
 status: accepted
 created: 2026-12-14
-modified: 2026-12-14
+modified: 2026-12-15
 ---
 
 # ADR-0054 - The Hub calls an Agent only over the Agent connection
@@ -154,6 +154,8 @@ The accepted records keep their text. Each names this record in its changelog, a
 
 The proposed records this one touches, ADR-0001, 0010, 0033, 0040, 0044, 0049 and 0050, are edited where they stand.
 
+The existing inventory call also requests fresh package evidence on supporting Agents. That evidence reaches the Hub through the report. The call keeps its existing body, answer and timeout. Delegated package upgrades use no new call. Policy delivery uses the ordinary run call, and disconnected activity reaches the Hub by report.
+
 ## Considered options
 
 - **Falling back to the listener when no connection is open.** It keeps plain HTTP and a second route to every Agent, and every delivery rule would need a case for each route.
@@ -178,3 +180,4 @@ The proposed records this one touches, ADR-0001, 0010, 0033, 0040, 0044, 0049 an
 ## Changelog
 
 - 2026-12-14: The code landed with this record, so it is accepted. The frames are in `packages/api/src/connection.ts` and the two ends of the Agent connection in `packages/service/src/hub-connections.ts` and `agent-connection.ts`. The Hub's calls are in `apps/hub/src/runs/agent-client.ts` and `apps/hub/src/update/client.ts`, its build download in `apps/hub/src/http/app.ts`, and its local socket in `apps/hub/src/local/`. The Agent serves the calls in `apps/agent/src/connection/calls.ts`, and downloads an update's binaries in `apps/agent/src/update/download.ts`.
+- 2026-12-15: Use the existing calls for package evidence and policy delivery.

@@ -27,6 +27,7 @@ items:
   - manager: mise
     name: node
     version: "22"
+    autoUpdate: true
     options: {minimumReleaseAge: "0s"}
   - manager: mise
     name: npm:prettier
@@ -62,6 +63,72 @@ version. Write an exact pin without an operator. A comparison with `=` still
 uses the manager’s range rules. Handspike does not downgrade an installed
 release to meet a range or pin. Resolve that conflict on the Node or change
 the declaration. A range or `latest` permits upgrades on apply.
+
+## Schedule package upgrades
+
+Use `autoUpdate: true` only for an installed item you want the Agent to
+upgrade between applies, including when it cannot reach the Hub. In the
+example above only Node.js may advance independently, within 22.x. The
+per-tool release delay is zero. The other tools still need an apply.
+
+- Choose `latest` or a range, including a short numeric mise selector.
+  A pin, an omitted version, an absent item and a tap cannot opt in. An
+  explicit equality such as `=18.1`, even among other bounds, also cannot
+  opt in. Inclusive bounds such as `>=18 <=18.9` are allowed.
+- Set `packageUpdateInterval` in the Node file, for example
+  `fleet/hosts/node-a.yaml`. It takes a positive whole number of seconds.
+  Use `21600` for six hours. Omit it for the daily default of 86400.
+  The separate `checkInInterval` determines when the Agent wakes up.
+- Review `packages.updates:policy` in the plan and apply it. It replaces
+  the complete permission list and interval before other package work.
+  This can succeed even when a package is held. Confirm that operation
+  completed in the run. An older Agent missing the formula needs an update.
+- To stop automatic upgrades, apply the item with `autoUpdate: false`,
+  omit the field in the winning declaration, or withdraw the declaration
+  and apply. A narrower declaration replaces the entire item. Withdrawal
+  also retires its drift check. Use `state: absent` only for removal.
+
+The last applied policy stays in effect across restarts and loss of the Hub.
+Editing the checkout, receiving a new capture scope or reading a plan changes
+no permission. If the Hub could not deliver a policy change, **apply again
+after reconnecting**. While the policy change is held, package items wait
+with it so the previous permission cannot undo a new pin. The Hub can
+still finish unrelated work. A new pairing drops the old policy.
+
+The first scheduled check-in after the interval passes checks once, including
+at startup after a long stop. Replacing the policy starts a new interval.
+The Agent finishes a run already in progress first. An incoming run waits
+for an independent pass to finish. A missing package stays missing. For mise
+the Agent requires a globally active installed version. It leaves a tool used
+only in a project alone. The same version constraints, release ages and
+manager holds apply as on an operator apply.
+
+With the default apt elevation an eligible change waits for an authorized
+apply. With `apt.elevation: user` the Agent can refresh the index and upgrade
+through an existing passwordless rule. It checks the preferred candidate
+again after refreshing. A password request holds work for an operator.
+The Agent never retains an apply password for the next check.
+
+### Check before the next interval
+
+The Agent still lists installed versions at check-in. It can reuse the last
+availability reading for the same selection and unchanged installed versions
+until the next check. An updated apt index, a changed global mise resolution,
+a policy change or a new selection can require a fresh reading sooner.
+Availability can therefore lag a new release. An inconclusive lookup is
+retried on the next capture. It never grants permission to upgrade.
+Every independent upgrade uses a live manager reading.
+
+To ask for fresh evidence sooner, run
+`handspike-hub node inventory node-a --refresh` on the Hub. It also refreshes
+package availability on a supporting Agent with a package selection.
+It leaves apt's index as it is. Read `handspike state`, review the next plan
+and apply to move sooner. This works even without automatic upgrades.
+
+Use `handspike-hub node activity node-a` to follow [independent attempts and
+holds](activity.md). A disconnected attempt keeps its original time and
+appears once after reconnecting. Success replaces the recorded check with
+the verified versions. A newer release alone never causes drift.
 
 ### Homebrew items
 
@@ -165,6 +232,14 @@ not a virtual one: apt installs a provider for `mail-transport-agent`, but
 dpkg lists that provider under its own name, so the apply fails its
 verification.
 
+Use one spelling for each package across scopes. On an arm64 Node,
+`example` and `example:arm64` name the same package. If both survive
+composition the Hub holds both declarations and leaves them out of the
+new permission list. Apply the withdrawal to stop any previous permission,
+then use the same spelling in every scope and apply again. A foreign
+variant such as `example:armhf` remains a distinct package. Until dpkg
+reports the native architecture, ambiguous pairs wait.
+
 An apt version can be omitted, `latest`, an exact Debian pin such as
 `"1:2.0-2~deb13"`, or a range. Comparisons follow Debian ordering, including
 the epoch, tilde and revision. A pin requests that version explicitly.
@@ -176,6 +251,21 @@ The Agent checks again after refreshing the index and gives apt-get
 `name=version`. A new candidate outside the range stops the operation
 before installation. A missing target or a verification mismatch fails
 the operation and leaves the previous recorded check in place.
+
+An install or upgrade must preserve other pinned packages, including
+declarations with an equality term. The Agent simulates the transaction
+after refreshing the index. For an upgrade with the other pins installed,
+it passes their installed versions to apt as exact constraints in both the
+simulation and the real command. Only a pinned package's own operation
+can change its version. For example, if a client upgrade requires library
+19 and the library is pinned at 18.1, the Agent holds the scheduled upgrade.
+The next check can install a compatible client release.
+
+For a fresh install, naming a pinned dependency in the command can mark it
+as manually installed. A missing pin could also be installed as a side
+effect. In either case, when protecting other pins the Agent requires a
+single-package transaction with `--trivial-only`. If apt needs to change
+additional packages, install the prerequisites separately and apply again.
 
 Each change runs `apt-get` noninteractively, keeps a configuration file that
 the operator changed when a package ships a new one, and waits up to two

@@ -43,6 +43,15 @@ export const keptMigrations: readonly Migration[] = [
     // and keeps what was kept for it; a later operation on the thing replaces the row and clears it.
     sql: `ALTER TABLE kept_thing ADD COLUMN ${optionalInstant('formula_retired_at')};`,
   },
+  {
+    name: 'Last scheduled package checks',
+    number: 3,
+    sql: `CREATE TABLE package_sudo (thing TEXT NOT NULL PRIMARY KEY) STRICT, WITHOUT ROWID;
+    CREATE TABLE package_check (
+      purpose TEXT NOT NULL PRIMARY KEY CHECK (purpose IN ('availability','upgrades')),
+      ${instant('checked_at')}
+    ) STRICT, WITHOUT ROWID;`,
+  },
 ];
 
 /** The number of the newest migration of the kept desired state this Agent knows. */

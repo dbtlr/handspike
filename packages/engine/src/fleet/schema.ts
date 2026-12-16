@@ -23,6 +23,11 @@ export const grantList = z
     'A scope cannot both give and remove apply.',
   );
 
+export const packageUpdateInterval = z
+  .int()
+  .positive()
+  .max(Math.floor(Number.MAX_SAFE_INTEGER / 1000));
+
 /** One host in the fleet, as `fleet/hosts/<name>.yaml` declares it. */
 export const hostSchema = z.strictObject({
   name: fleetName,
@@ -46,6 +51,7 @@ export const hostSchema = z.strictObject({
     .custom<number>((value) => typeof value === 'number', 'Expected a number.')
     .nullable()
     .optional(),
+  packageUpdateInterval: packageUpdateInterval.optional(),
   notes: z.string().optional(),
 });
 

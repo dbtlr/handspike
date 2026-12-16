@@ -6,11 +6,14 @@ import { maxHeldRuns } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { redactString } from '@handspike/engine/capture/redact.js';
 import { createLocalExecutor } from '@handspike/engine/executor/local.js';
+import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import { withSudo } from '@handspike/engine/executor/sudo.js';
 import type { Kept } from '@handspike/engine/formula/drift.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
+import { policyId, updateFormula } from '@handspike/engine/formulas/updates.js';
+import { scriptedApt } from '@handspike/engine/packages/apt-fixture.js';
 import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
@@ -23,6 +26,7 @@ import { openKeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
+import { agentActivity } from './activity.js';
 import { settleRunsAtStart } from './at-start.js';
 import { startRunQueue } from './queue.js';
 import type { KeptWriter, RunQueue, RunQueueOptions, RunsLoop } from './queue.js';
@@ -152,6 +156,7 @@ function start({
   authorize = undefined as RunQueueOptions['authorize'],
   endAtStart = [] as RunIdentity[],
   kept = undefined as KeptWriter | undefined,
+  executor = undefined as RunQueueOptions['executor'] | undefined,
   runner = undefined as RunQueueOptions['runner'],
   // What the first capture, the one at start, does first.
   firstCapture = undefined as (() => Promise<void>) | undefined,
@@ -187,6 +192,7 @@ function start({
     log: log ?? openLocalLog({ now: '2026-12-01T00:00:00.000Z', paths, platform }),
     moveAside: (old, now) => moveAsideForConflict(old, { now, paths, platform }),
     random: () => 0.5,
+    scheduled: () => queue?.scheduled(),
     send: hub.send,
     signal: controller.signal,
     timers: stillTimers,
@@ -197,7 +203,7 @@ function start({
     backupDir: () => `${paths.folder}/backups`,
     clock,
     endAtStart,
-    executor: createLocalExecutor(paths.folder, async () => undefined),
+    executor: executor ?? createLocalExecutor(paths.folder, async () => undefined),
     formulas: new Map([
       ['test.step', steps.formula as Formula],
       ...formulas.map((each): [string, Formula] => [each.name, each]),
@@ -1166,6 +1172,43 @@ test('an Agent that stops while it validates the sudo password, then starts and 
   expect(stateHolding(password)).toEqual([]);
 });
 
+test('a successful operator apply does not clear an independent range hold', async () => {
+  const op = {
+    ...step('node'),
+    formula: packageFormula.name,
+    formulaVersion: packageFormula.version,
+    id: 'packages.item:mise:node',
+    inputs: { manager: 'mise', name: 'node', state: 'present', version: '18' },
+  };
+  const { loop: running, queue: runs } = start({
+    runner: keepingRunner(() => ({
+      kept: {
+        formula: op.formula,
+        formulaVersion: op.formulaVersion,
+        kind: 'record',
+        recorded: { installedByHandspike: true, item: op.inputs, versions: ['18.2'] },
+      },
+      status: 'completed',
+    })),
+  });
+  await running.idle();
+  const log = running.log();
+  const activity = agentActivity(log);
+  const hold = { candidate: '19', reason: 'mise candidate 19 is outside 18' };
+  activity.observeHold(op.id, hold, '2026-12-01T00:00:00.000Z');
+  const before = log.lastHold(op.id);
+  const run = newRunIdentity();
+  push(running, runs, run, [op]);
+  await runs.idle();
+  expect(log.runEntries(run)).toContainEqual(
+    expect.objectContaining({
+      payload: expect.objectContaining({ status: 'completed' }),
+    }),
+  );
+  activity.observeHold(op.id, hold, '2026-12-02T00:00:00.000Z');
+  expect(log.lastHold(op.id)).toEqual(before);
+});
+
 test('a pushed package reports the last observed versions and the verified installed versions, without copying the declaration', async () => {
   const declaration = { manager: 'apt', name: 'tool', state: 'present', version: 'latest' };
   const operation = {
@@ -1230,4 +1273,105 @@ test('a pushed package reports the last observed versions and the verified insta
     { payload: { status: 'completed', to: ['2:18.2-1'] } },
   ]);
   expect(JSON.stringify(entries)).not.toContain('latest');
+});
+
+test('an incoming run waits behind an independent write, and the next due pass waits for the run and its authorization to end', async () => {
+  const at = '2026-11-30T00:00:00.000Z';
+  const kept = openKeptStore({ now: at, paths, platform, warn: () => {} });
+  const apt = scriptedApt();
+  apt.install('example', '18.1');
+  apt.state.index.set('example', '18.2');
+  const base = scriptedExecutor(paths.folder, apt.programs);
+  const writing = Promise.withResolvers<void>();
+  const allow = Promise.withResolvers<void>();
+  holds.push(allow.resolve);
+  const executor: RunQueueOptions['executor'] = {
+    ...base,
+    run: async (program, args, options) => {
+      if (program === '/usr/bin/sudo' && args.includes('install')) {
+        writing.resolve();
+        await allow.promise;
+      }
+      return base.run(program, args, options);
+    },
+  };
+  let authorization: AbortSignal | undefined;
+  const started = start({
+    authorize: async (baseExecutor, given, signal) => {
+      authorization = signal;
+      return { executor: withSudo(baseExecutor, given, signal) };
+    },
+    executor,
+    formulas: [updateFormula, packageFormula],
+    kept,
+  });
+  const { queue: runs, loop: checking, steps, hub } = started;
+  await checking.idle();
+  kept.apply(
+    policyId,
+    {
+      formula: updateFormula.name,
+      formulaVersion: updateFormula.version,
+      kind: 'record',
+      recorded: {
+        aptElevation: 'user',
+        intervalSeconds: 1,
+        itemFormulaVersion: packageFormula.version,
+        items: [
+          {
+            autoUpdate: true,
+            manager: 'apt',
+            name: 'example',
+            state: 'present',
+            version: '>=18 <19',
+          },
+        ],
+      },
+    },
+    at,
+  );
+  const release = steps.hold('slow');
+  try {
+    const check = checking.checkInLogged(true);
+    await writing.promise;
+    const run = newRunIdentity();
+    expect(
+      runs.push({
+        log: currentLog(checking),
+        operations: [step('slow')],
+        run,
+        sudoPassword: 'one-run',
+      }).status,
+    ).toBe(202);
+    await Promise.resolve();
+    expect(authorization).toBeUndefined();
+    expect(
+      checking
+        .log()
+        .runEntries(run)
+        .filter((entry) => entry.kind === 'operation'),
+    ).toEqual([]);
+    expect(steps.applied).toEqual([]);
+    allow.resolve();
+    await check;
+    await expect.poll(() => steps.applied).toEqual(['slow']);
+    expect(authorization?.aborted).toBe(false);
+    expect(steps.heldAtProbe.get('slow')).toBeGreaterThan(0);
+    expect(hub.last(currentLog(checking))).toBeGreaterThan(0);
+    expect(apt.state.packages.get('example')?.version).toBe('18.2');
+    apt.state.index.set('example', '18.3');
+    await checking.checkInLogged(true);
+    expect(apt.state.packages.get('example')?.version).toBe('18.2');
+    release();
+    await runs.idle();
+    await checking.idle();
+    expect(authorization?.aborted).toBe(true);
+    expect(apt.state.packages.get('example')?.version).toBe('18.3');
+  } finally {
+    allow.resolve();
+    release();
+    await runs.idle();
+    await checking.idle();
+    kept.close();
+  }
 });

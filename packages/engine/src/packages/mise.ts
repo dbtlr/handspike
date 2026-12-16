@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { homeRelative } from '../capture/home.js';
 import type { Executor } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
-import type { MiseItem, PackageUpdate } from './schema.js';
+import type { MiseItem, MiseObservation, PackageUpdate } from './schema.js';
 import {
   compareNumeric,
   currentMise,
@@ -577,6 +577,7 @@ export async function readMise(
   executor: Executor,
   names: readonly string[],
   items: readonly MiseItem[] = [],
+  previous?: MiseObservation,
 ): Promise<MiseReading> {
   const install = await miseAdapter.locate(executor);
   if (install === null) {
@@ -594,6 +595,26 @@ export async function readMise(
   const unselected: MiseRow[] = [];
   for (const row of rows) {
     const item = items.find((each) => each.name === row.name && each.state === 'present');
+    const cached = previous?.rows.find((each) => each.name === row.name);
+    const resolved = previous?.tools.find((each) => each.name === row.name)?.resolved;
+    if (
+      cached &&
+      cached.update?.status !== 'unknown' &&
+      cached.reason === row.reason &&
+      JSON.stringify(cached.versions) === JSON.stringify(row.versions) &&
+      (!item || resolved === configured.get(row.name)?.resolved)
+    ) {
+      if (cached.candidate !== undefined) {
+        row.candidate = cached.candidate;
+      }
+      if (cached.outdated !== undefined) {
+        row.outdated = cached.outdated;
+      }
+      if (cached.update) {
+        row.update = cached.update;
+      }
+      continue;
+    }
     if (item) {
       const current = currentMise(item.version, configured.get(row.name)?.resolved, row.versions);
       // oxlint-disable-next-line eslint/no-await-in-loop -- one native lookup at a time.

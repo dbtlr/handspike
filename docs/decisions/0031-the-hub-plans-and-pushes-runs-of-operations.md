@@ -4,7 +4,7 @@ title: "ADR-0031 - The Hub plans each change and pushes it to the Agent as a run
 description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent, or the Hub over SSH, works the run as a queue and reports each operation's status, with redacted detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-13
+modified: 2026-12-15
 ---
 # ADR-0031 - The Hub plans each change and pushes it to the Agent as a run of operations
 
@@ -51,6 +51,8 @@ Every status can carry detail. Today that is the output of the programs the form
 
 **A run uses the formulas of the Hub's version.** The Hub pushes a run only to an Agent at its own version ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)), so every operation in it is carried out with the formulas that version holds.
 
+**An operator can delegate bounded package upgrades.** The Hub plans one attended `packages.updates:policy` operation before the package work. This operation replaces the complete list of approved items and the interval, even if no installed version needs changing or a package operation is held. Until it completes, the previous policy applies. A report cannot deliver a different policy. When the Hub holds a policy change, it also holds package items so the previous policy cannot undo a new pin. A report can still finish unrelated work. If the push never reached the Agent, the operator must review and apply again. Under a delivered policy the Agent may upgrade an installed item without reaching the Hub. It cannot install a missing item, remove one, move a pin or perform setup independently.
+
 ## Considered options
 
 - **The Agent pulls a desired-state version and converges on its own.** The Hub cannot direct a change or see its progress, and a request that is not a configuration change, such as reading state now, has no way to reach the Agent.
@@ -79,3 +81,4 @@ Every status can carry detail. Today that is the output of the programs the form
 - 2026-12-11: Which operations the Hub carries out over SSH is no longer a fixed list: beyond what cannot run through the Agent, a declaration or a pattern gives them to it, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Stated plainly that a run whose push never reached the Agent is recorded and ended as refused, which "keeps no planned run" left unclear. A fleet writes no formulas, so no fleet formula bundle is pushed or pinned to a run, and planning keeps no cache of outside sources. Declared actions rest on ADR-0047.
 - 2026-12-13: Catch-up holds a discovered need for sudo and its dependents. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-14: An apply whose push never reached the Agent is finished at the Node's next report, without the wait that follows a run's end ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
+- 2026-12-15: Delegate upgrades only through an operator-applied package policy.

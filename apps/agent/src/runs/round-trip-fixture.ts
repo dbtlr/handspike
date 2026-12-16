@@ -11,6 +11,8 @@ import { connectionPath } from '@handspike/api/paths.js';
 import type { Report } from '@handspike/api/report.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { localExecutor } from '@handspike/engine/executor/local.js';
+import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
+import type { ScriptedProgram } from '@handspike/engine/executor/scripted.js';
 import { recheck } from '@handspike/engine/formula/drift.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
@@ -255,6 +257,8 @@ export type RoundTrip = {
 };
 
 export type RoundTripOptions = {
+  readonly programs?: Record<string, ScriptedProgram>;
+  readonly agentClock?: () => Date;
   readonly authorize?: RunQueueOptions['authorize'];
   /**
    * A checkout of the Fleet configuration. With it the Hub names each Node its capture scope and
@@ -289,7 +293,15 @@ function withoutHostPackages(checkout: string) {
 
 export async function startRoundTrip(
   scratch: string,
-  { authorize, callTimeoutMs, drift, fleet, withdrawAttempts }: RoundTripOptions = {},
+  {
+    authorize,
+    callTimeoutMs,
+    drift,
+    fleet,
+    withdrawAttempts,
+    programs,
+    agentClock = () => new Date(),
+  }: RoundTripOptions = {},
 ): Promise<RoundTrip> {
   if (fleet !== undefined) {
     withoutHostPackages(fleet);
@@ -451,7 +463,8 @@ export async function startRoundTrip(
         const endAtStart = settleRunsAtStart(log, now());
         const scope = holdCaptureScope({ path: paths.captureScope, platform, warn: () => {} });
         const host = scratchHost(home);
-        const executor = localExecutor(host, new AbortController().signal);
+        const scripted = programs && scriptedExecutor(home, programs);
+        const executor = scripted ?? localExecutor(host, new AbortController().signal);
         kept =
           drift === true
             ? openKeptStore({ now: now(), paths, platform, warn: () => {} })
@@ -477,15 +490,17 @@ export async function startRoundTrip(
                     },
                   ];
                 }
-              : async (signal) =>
+              : async (signal, refresh) =>
                   captureNode({
+                    executor: scripted,
                     host,
                     kept: store?.all(),
                     name: node,
                     scope: scope.current(),
                     signal,
+                    updates: store && { log: openLog(), now: agentClock(), refresh, store },
                   }),
-          clock: () => new Date(),
+          clock: agentClock,
           completedAttempts: () => [],
           ...(store === undefined || scripts === undefined
             ? {}
@@ -494,9 +509,9 @@ export async function startRoundTrip(
                   pass: async (stop: AbortSignal) =>
                     driftPass(
                       {
-                        clock: () => new Date(),
+                        clock: agentClock,
                         // As `serve` does: a pass abandoned at its bound stops its program.
-                        executor: localExecutor(host, stop),
+                        executor: scripted ?? localExecutor(host, stop),
                         formulas: builtInFormulas,
                         recheck,
                         retired: retiredFormulas,
@@ -521,6 +536,7 @@ export async function startRoundTrip(
           log,
           moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
           random: () => 0.5,
+          scheduled: () => started.queue?.scheduled(),
           send: async (report, signal) => {
             sent.push(report);
             const deliver = (batch: Report) =>
@@ -542,7 +558,7 @@ export async function startRoundTrip(
         const queue = startRunQueue({
           ...(authorize ? { authorize } : {}),
           backupDir: () => mkdtempSync(join(scratch, 'backups-')),
-          clock: () => new Date(),
+          clock: agentClock,
           endAtStart,
           executor,
           formulas: builtInFormulas,
@@ -558,7 +574,7 @@ export async function startRoundTrip(
         const served = agentCalls({
           instance,
           node,
-          refreshInventory: async () => undefined,
+          refreshInventory: async () => ((await loop.refreshPackages()) ? 1 : undefined),
           runs: queue,
           // The round trips make no update call: one is refused.
           update: {

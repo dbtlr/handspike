@@ -1,14 +1,23 @@
 import { z } from 'zod';
 
-import { aptItem, brewItem, miseItem, miseOptions, packageKey } from '../packages/schema.js';
-import type { PackageItem } from '../packages/schema.js';
+import {
+  aptItem,
+  brewItem,
+  miseItem,
+  miseOptions,
+  packageKey,
+  canAutoUpdate,
+} from '../packages/schema.js';
 import { scriptDefaults, scriptInputs } from './scripts.js';
 import type { Script } from './scripts.js';
 import { selectValue, scopedField } from './values.js';
 import type { Origin, Scoped } from './values.js';
 
+const permission = { autoUpdate: z.boolean().optional() };
+
 const brewDeclaration = z
   .strictObject({
+    ...permission,
     manager: z.literal('brew'),
     name: z.string(),
     state: z.enum(['present', 'absent']).default('present'),
@@ -25,29 +34,36 @@ const brewDeclaration = z
     kind: options?.kind ?? 'formula',
     greedy: options?.greedy ?? false,
   }))
-  .pipe(brewItem);
+  .pipe(brewItem.safeExtend(permission));
 
 const miseDeclaration = z
   .strictObject({
+    ...permission,
     manager: z.literal('mise'),
     name: z.string(),
     state: z.enum(['present', 'absent']).default('present'),
     version: z.string().optional(),
     options: miseOptions.optional(),
   })
-  .pipe(miseItem);
+  .pipe(miseItem.safeExtend(permission));
 
 // An apt item has no kind and no options.
 const aptDeclaration = z
   .strictObject({
+    ...permission,
     manager: z.literal('apt'),
     name: z.string(),
     state: z.enum(['present', 'absent']).default('present'),
     version: z.string().optional(),
   })
-  .pipe(aptItem);
+  .pipe(aptItem.safeExtend(permission));
 
-const item = z.discriminatedUnion('manager', [brewDeclaration, miseDeclaration, aptDeclaration]);
+const item = z
+  .discriminatedUnion('manager', [brewDeclaration, miseDeclaration, aptDeclaration])
+  .refine(
+    (entry) => !entry.autoUpdate || canAutoUpdate(entry),
+    'autoUpdate: true requires latest or a version range',
+  );
 
 /** How apt changes reach sudo (docs/packages.md, "Authorize apt changes"). */
 export const aptElevation = z.enum(['sudo', 'user']);
@@ -100,7 +116,7 @@ export const packageDocument = z
 export type PackageDocument = z.output<typeof packageDocument>;
 
 export function composePackages(parts: Scoped<PackageDocument>[], origins: Origin[]) {
-  const declarations = new Map<string, Scoped<PackageItem>[]>();
+  const declarations = new Map<string, Scoped<PackageDocument['items'][number]>[]>();
   for (const { scope, value } of parts) {
     for (const entry of value.items) {
       const key = packageKey(entry);

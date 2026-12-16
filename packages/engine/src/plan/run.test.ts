@@ -20,6 +20,7 @@ const change = (provider: string, op?: Change['op']): Change => ({
  * The order of a run, written out here rather than imported, so a change to it fails this test.
  */
 const runOrder = [
+  'packages.updates',
   'files.file',
   'files.link',
   'handspike.binary',

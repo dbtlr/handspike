@@ -554,3 +554,43 @@ test('initial mise adoption holds when only a project has the age-excluded relea
   });
   expect((await plan('debian', [node], seen))[0]?.hold).toContain('minimum release age');
 });
+
+test('a native apt alias holds both declarations and withdraws the old grant without blocking a foreign package', async () => {
+  const bare = { ...deb({ name: 'example', version: '>=18 <19' }), autoUpdate: true };
+  const native = deb({ name: 'example:arm64', version: '18.1' });
+  const foreign = { ...deb({ name: 'example:armhf', version: 'latest' }), autoUpdate: true };
+  const items = [bare, native, foreign];
+  const changes = await plan(
+    'debian',
+    items,
+    aptObservation(items, {
+      native: 'arm64',
+      checks: [],
+      rows: [aptRow('example', { versions: ['18.1'], candidate: '18.2' })],
+    }),
+  );
+  expect(changes.filter((c) => c.hold).map((c) => c.item)).toEqual(['example', 'example:arm64']);
+  expect(changes.find((c) => c.item === 'example')?.hold).toContain('example:arm64');
+  expect(changes[0]?.op?.inputs).toMatchObject({ items: [foreign] });
+});
+
+test('operator changes and automatic grants protect the same other apt pins', async () => {
+  const cli = { ...deb({ name: 'example-cli', version: '>=18 <19' }), autoUpdate: true };
+  const pin = deb({ name: 'libexample', version: '18.1' });
+  const equal = deb({ name: 'libother', version: '=3' });
+  const items = [cli, pin, equal];
+  const changes = await plan(
+    'debian',
+    items,
+    aptObservation(items, { native: 'arm64', checks: [], rows: [] }),
+  );
+  const aptPins = ['libexample', 'libother'];
+  expect(changes.find((c) => c.item === 'example-cli')?.op?.inputs).toEqual({
+    ...deb({ name: 'example-cli', version: '>=18 <19' }),
+    aptPins,
+  });
+  expect(changes[0]?.op?.inputs).toMatchObject({ items: [{ ...cli, aptPins }] });
+  expect(changes.find((c) => c.item === 'libexample')?.op?.inputs).toMatchObject({
+    aptPins: ['libother'],
+  });
+});

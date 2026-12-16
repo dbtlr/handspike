@@ -255,9 +255,11 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       checkIns = startCheckIns({
         adoptCaptureScope: scope.adopt,
         adoptCheckInInterval: interval.adopt,
-        capture: async (stop) => {
+        capture: async (stop, refresh) => {
           // A change of scope asks for a check-in too. No report waits on inspection (ADR-0049).
-          void inventory?.refresh();
+          if (!refresh) {
+            void inventory?.refresh();
+          }
           // A CLI placed or replaced while the Agent runs reaches the next report (ADR-0041).
           await readCli();
           return captureNode({
@@ -266,6 +268,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
             name: pairing.node,
             scope: scope.current(),
             signal: stop,
+            updates: { log: openLog()!, now: new Date(), refresh, store },
           });
         },
         clock: () => new Date(),
@@ -293,6 +296,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),
         random: Math.random,
+        scheduled: () => runs?.scheduled(),
         send: async (report, stop) => sendReport({ ...hubOf(pairing, hub), report, signal: stop }),
         signal: running,
         timers: realTimers,
@@ -343,7 +347,13 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         serve: agentCalls({
           instance,
           node: pairing.node,
-          refreshInventory: publisher.refresh,
+          refreshInventory: async () => {
+            const [sequence, reported] = await Promise.all([
+              publisher.refresh(),
+              scope.current()?.packages ? loop.refreshPackages() : true,
+            ]);
+            return reported ? sequence : undefined;
+          },
           runs: queue,
           update,
           version: Package.version,

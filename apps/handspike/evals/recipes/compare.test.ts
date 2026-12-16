@@ -106,7 +106,7 @@ test('mise tools declared per Node agree, and another pin or a Homebrew item on 
   }
   writeFileSync(
     join(moved, 'layers/base/packages.yaml'),
-    'items:\n  - {manager: mise, name: npm:prettier, version: latest, options: {minimumReleaseAge: "7d"}}\n  - {manager: mise, name: node, version: "22", options: {minimumReleaseAge: "0s"}}\n',
+    'items:\n  - {manager: mise, name: npm:prettier, version: latest, options: {minimumReleaseAge: "7d"}}\n  - {manager: mise, name: node, version: "22", autoUpdate: true, options: {minimumReleaseAge: "0s"}}\n',
   );
   expect(differences(want, await effectiveRecipes(moved))).toEqual([]);
 
@@ -151,4 +151,22 @@ test('apt packages declared per Node agree, and another elevation or an apt item
     'node-a: packages differ',
     'node-b: packages differ',
   ]);
+});
+
+test('the mise example delegates Node.js alone and checks every six hours on the Debian Node', async () => {
+  const want = await effectiveRecipes(reference('mise-tools'));
+  expect(want['node-b']?.host).toMatchObject({ packageUpdateInterval: 21600 });
+  expect(want['node-a']?.host).not.toHaveProperty('packageUpdateInterval');
+  for (const recipe of Object.values(want)) {
+    expect(recipe.packages).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ manager: 'mise', name: 'node', autoUpdate: true, version: '22' }),
+      ]),
+    });
+  }
+  const other = copyOf('mise-tools');
+  writeFileSync(join(other, 'fleet/hosts/node-b.yaml'), 'name: node-b\nos: debian\n');
+  expect(
+    differences(want, await effectiveRecipes(other)).map((line) => line.split('\n')[0]),
+  ).toEqual(['node-b: host differ']);
 });

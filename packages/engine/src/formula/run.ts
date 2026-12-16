@@ -37,6 +37,44 @@ export type RunContext = {
   ended?(result: OperationResult, index: number, kept: Kept): void | Promise<void>;
 };
 
+/** One set of live probes. Forget their readings after each write, keeping once-only work. */
+export function formulaPass(ctx: Pick<RunContext, 'executor' | 'backupDir' | 'previous'>) {
+  const backup = createBackup(ctx.executor, ctx.backupDir);
+  const memos = new Map<string, Promise<unknown>>();
+  const done = new Map<string, Promise<unknown>>();
+  const formulaCtx: FormulaContext = {
+    once: <T>(key: string, work: () => Promise<T>): Promise<T> => {
+      if (!done.has(key)) {
+        done.set(key, work());
+      }
+      return done.get(key) as Promise<T>;
+    },
+    outputs: new Map(),
+    executor: ctx.executor,
+    ...backup,
+    previous: ctx.previous,
+    memo: async <T>(key: string, read: () => Promise<T>): Promise<T> => {
+      const held = memos.get(key);
+      if (held !== undefined) {
+        return (await held) as T;
+      }
+      const reading = read();
+      memos.set(key, reading);
+      try {
+        return await reading;
+      } catch (error) {
+        // A read that fails is tried again by the next probe that asks.
+        if (memos.get(key) === reading) {
+          memos.delete(key);
+        }
+        throw error;
+      }
+    },
+  };
+  const forget = () => memos.clear();
+  return { formulaCtx, forget };
+}
+
 /**
  * Carries out a run's operations through their formulas (ADR-0031, ADR-0032), and resolves one
  * result for each, in the order the operations were given.
@@ -86,39 +124,7 @@ export async function runOperations(
   ops: readonly Operation[],
 ): Promise<OperationResult[]> {
   const results = new Map<number, OperationResult>();
-  const backup = createBackup(ctx.executor, ctx.backupDir);
-  const memos = new Map<string, Promise<unknown>>();
-  const done = new Map<string, Promise<unknown>>();
-  const formulaCtx: FormulaContext = {
-    once: <T>(key: string, work: () => Promise<T>): Promise<T> => {
-      if (!done.has(key)) {
-        done.set(key, work());
-      }
-      return done.get(key) as Promise<T>;
-    },
-    outputs: new Map(),
-    executor: ctx.executor,
-    ...backup,
-    previous: ctx.previous,
-    memo: async <T>(key: string, read: () => Promise<T>): Promise<T> => {
-      const held = memos.get(key);
-      if (held !== undefined) {
-        return (await held) as T;
-      }
-      const reading = read();
-      memos.set(key, reading);
-      try {
-        return await reading;
-      } catch (error) {
-        // A read that fails is tried again by the next probe that asks.
-        if (memos.get(key) === reading) {
-          memos.delete(key);
-        }
-        throw error;
-      }
-    },
-  };
-  const forget = () => memos.clear();
+  const { formulaCtx, forget } = formulaPass(ctx);
   const secrets = textual(ctx.secrets);
   // An operation failed or skipped before it starts is still described by its formula.
   const unstarted = (op: Operation): Prepared => prepare(op, ctx.formulas.get(op.formula), secrets);

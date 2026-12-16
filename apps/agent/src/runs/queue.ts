@@ -16,11 +16,16 @@ import type { Formula } from '@handspike/engine/formula/formula.js';
 import { runOperations } from '@handspike/engine/formula/run.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
 import { keptPackage, packageFormula } from '@handspike/engine/formulas/packages.js';
+import { appliedPolicy, policyId } from '@handspike/engine/formulas/updates.js';
+import { authorizationHold } from '@handspike/engine/formulas/upgrades.js';
+import { packageKey } from '@handspike/engine/packages/schema.js';
 
 import type { CheckInLoop } from '../report/check-in.js';
 import type { scriptChecks } from '../report/scripts.js';
 import type { KeptStore } from '../state/kept.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
+import { agentActivity } from './activity.js';
+import { checkPackages } from './updates.js';
 
 // The runs the Agent holds (ADR-0044). The Hub pushes a run once; the Agent accepts it by logging
 // it, keeps its operations' inputs in memory only, and works its runs one at a time in the order it
@@ -53,7 +58,8 @@ export type RunsLoop = Pick<
 >;
 
 /** What the run queue uses of the kept desired state. */
-export type KeptWriter = Pick<KeptStore, 'apply'> & Partial<Pick<KeptStore, 'all'>>;
+export type KeptWriter = Pick<KeptStore, 'apply'> &
+  Partial<Pick<KeptStore, 'all' | 'checkedAt' | 'checked' | 'packageNeeds' | 'packageSudo'>>;
 
 /** Carries out a run's operations, as `runOperations` does. */
 export type Runner = (context: RunContext, operations: readonly RunOperation[]) => Promise<unknown>;
@@ -96,6 +102,8 @@ export type RunQueueOptions = {
 };
 
 export type RunQueue = {
+  /** The check-in loop waits on independent work only. A Hub run may itself be waiting on the loop. */
+  readonly scheduled: () => Promise<void>;
   /** Answers a push in ADR-0044's fixed order, accepting the run when nothing refuses it. */
   readonly push: (push: RunPush) => RunAnswer<RunPushAnswer>;
   /** Answers a withdrawal: the run's acceptance when the log holds it, else a new `withdrawn` entry. */
@@ -164,6 +172,8 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   const { loop, signal } = options;
   let held: HeldRun[] = [];
   let working: Promise<void> | undefined;
+  let updating: Promise<void> | undefined;
+  let deferred = false;
   // Set once the Agent ends over a failure: nothing more starts or is logged.
   let ending = false;
   const isEnding = (): boolean => ending;
@@ -220,7 +230,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     const captured = startCapture;
     startCapture = undefined;
     try {
-      await Promise.resolve();
+      await updating;
       if (captured !== undefined) {
         try {
           await endStartRuns(captured);
@@ -252,7 +262,48 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       }
     } finally {
       working = undefined;
+      if (deferred && !ending && !signal.aborted) {
+        deferred = false;
+        void captureEnded(loop.checkInLogged(true));
+      }
     }
+  }
+
+  async function scheduled() {
+    const { all, apply, checked, checkedAt, packageNeeds, packageSudo } = options.kept;
+    if (
+      signal.aborted ||
+      ending ||
+      !all ||
+      !checked ||
+      !checkedAt ||
+      !packageNeeds ||
+      !packageSudo
+    ) {
+      return;
+    }
+    if (working) {
+      deferred = true;
+      return;
+    }
+    const log = loop.log();
+    // Both the check-in and a run accepted meanwhile wait for this same turn.
+    // Handle a recording failure here so every waiter sees the Agent stopping.
+    const check = async () => {
+      try {
+        await checkPackages({
+          ...options,
+          kept: { all, apply, checked, checkedAt, packageNeeds, packageSudo },
+          log,
+          stopping: () => signal.aborted || ending || log !== loop.log(),
+        });
+      } catch (error) {
+        endAgent('The Agent could not record scheduled package work', error);
+      }
+    };
+    updating = check();
+    await updating;
+    updating = undefined;
   }
 
   const kick = (): void => {
@@ -312,7 +363,44 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
               // Kept before the status is logged, and kept even for a dropped run: the Node holds it.
               // A store that cannot be written ends the Agent, dropped run or not.
               try {
+                const previous =
+                  operation === policyId ? appliedPolicy(options.kept.all?.() ?? []) : undefined;
                 options.kept.apply(operation, kept, now());
+                if (!run.dropped && result.status === 'completed' && previous) {
+                  const replacement = appliedPolicy(options.kept.all?.() ?? []);
+                  const active = new Set(replacement?.items.map(packageKey));
+                  for (const item of previous.items) {
+                    if (!active.has(packageKey(item))) {
+                      agentActivity(log).observeHold(
+                        `${packageFormula.name}:${packageKey(item)}`,
+                        null,
+                        now(),
+                      );
+                    }
+                  }
+                }
+                if (run.operations[index]!.formula === packageFormula.name) {
+                  if (result.reason === 'needs-sudo') {
+                    options.kept.packageSudo?.(operation, true);
+                  }
+                  if (result.status === 'completed') {
+                    if (validated.executor.sudoAuthorized) {
+                      options.kept.packageSudo?.(operation, false);
+                    }
+                    // Only the next live check can confirm that a candidate or range hold ended.
+                    if (
+                      !run.dropped &&
+                      (kept.kind === 'retire' || validated.executor.sudoAuthorized)
+                    ) {
+                      agentActivity(log).observeHold(
+                        operation,
+                        null,
+                        now(),
+                        kept.kind === 'retire' ? undefined : authorizationHold,
+                      );
+                    }
+                  }
+                }
                 options.scripts?.ended(run.run, run.operations[index]!, kept);
               } catch (error) {
                 endAgent(`The Agent could not keep the desired state of run ${run.run}`, error);
@@ -410,6 +498,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   return {
     held: () => held.length,
     idle: async () => {
+      await updating;
       await working;
     },
     push: (push) => {
@@ -463,6 +552,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
         status: 202,
       };
     },
+    scheduled,
     withdraw: (withdrawal) => {
       if (ending) {
         return { body: { code: 'agent_ending' }, status: 503 };
