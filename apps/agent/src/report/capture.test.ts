@@ -332,3 +332,61 @@ test('a backlog of scheduled evidence drains in bounded batches without skipping
   expect(log.occurrenceCount('long')).toBe(600);
   expect(log.readSince(511, 1)[0]?.payload).toEqual(JSON.parse(lines[511]!));
 });
+
+test('a logged-out user manager keeps session installations visible without claiming registration', async () => {
+  const home = makeScratchDirectory('job-logout');
+  const host = { cwd: home, env: {}, home, platform: 'linux' } as Partial<Host> as Host;
+  const installation = crypto.randomUUID();
+  const dir = join(home, '.local/state/handspike/jobs', installation);
+  const row = {
+    digest: 'a'.repeat(64),
+    installation,
+    installedAt: at,
+    name: 'sync',
+    registered: false,
+    schedule: { everyMinutes: 15 },
+    system: false,
+  };
+  let available = false;
+  const executor = scriptedExecutor(home, {
+    '/usr/bin/id': () => ({ code: 0, stderr: '', stdout: '501\n' }),
+    '/usr/bin/systemctl': (args) =>
+      available && args.includes('--property=Version')
+        ? { code: 0, stderr: '', stdout: 'Version=257\n' }
+        : {
+            code: 1,
+            stderr: available
+              ? 'inspection failed'
+              : 'Failed to connect to user scope bus via local transport: No medium found',
+            stdout: '',
+          },
+  });
+  await executor.writeFile(
+    join(dir, 'installation.json'),
+    JSON.stringify({ account: 'user', os: 'linux', row, runnerHash: 'a'.repeat(64), uid: '501' }),
+    0o600,
+  );
+  await executor.writeFile(join(dir, 'enabled'), at, 0o600);
+  const inspect = async () =>
+    (
+      await captureNode({
+        executor,
+        host,
+        name: 'node-a',
+        scope: { files: [], jobs: [] },
+        signal: new AbortController().signal,
+      })
+    ).find((o) => o.provider === 'jobs');
+  expect(await inspect()).toMatchObject({
+    data: {
+      rows: [{ enabled: true, installation, name: 'sync', registered: false }],
+      session: false,
+    },
+    status: 'captured',
+  });
+  available = true;
+  expect(await inspect()).toMatchObject({
+    status: 'failed',
+    summary: expect.stringContaining('could not inspect'),
+  });
+});

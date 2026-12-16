@@ -108,15 +108,20 @@ async function matches(executor: Executor, path: string, digest: string) {
   return bytes !== null && sha256(bytes) === digest;
 }
 
-export async function readJobs(executor: Executor): Promise<InstalledJob[]> {
+/** Keep the installed identity even when the user scheduler cannot confirm registration. */
+export async function readJobs(
+  executor: Executor,
+  { session = true, name }: { session?: boolean; name?: string } = {},
+): Promise<InstalledJob[]> {
   const result: InstalledJob[] = [];
   for (const { data, files, retired } of await installations(executor)) {
-    if (retired) {
+    if (retired || (name !== undefined && data.row.name !== name)) {
       continue;
     }
     const native = manager(executor, data, files.directory);
     const enabled = await readText(executor, files.enabled);
     let registered =
+      (data.row.system || session) &&
       (await native.state()) === 'active' &&
       enabled !== null &&
       (await matches(executor, files.runner, data.runnerHash)) &&

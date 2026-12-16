@@ -84,3 +84,17 @@ test('withdraw only known installations, on an attended apply', async () => {
     { attended: true, inputs: { name: 'sync', job: null, system: false } },
   ]);
 });
+
+test('without a user manager, hold a session removal or conversion but allow a distinct system job', async () => {
+  const { write, read } = setup();
+  const unattended = { ...sync, availability: 'unattended' as const };
+  const removal = await plan(await read(), state(false, false), ['jobs'], undefined);
+  expect(removal).toMatchObject([{ action: 'remove', hold: expect.stringMatching(/session/u) }]);
+  write('base', unattended);
+  const composed = await read();
+  composed.jobs!.set('report', unattended);
+  const changed = await plan(composed, state(false, false), ['jobs'], undefined);
+  expect(changed.find((c) => c.item === 'sync')?.hold).toMatch(/session/u);
+  expect(changed.find((c) => c.item === 'report')).toMatchObject({ action: 'install' });
+  expect(changed.find((c) => c.item === 'report')?.hold).toBeUndefined();
+});

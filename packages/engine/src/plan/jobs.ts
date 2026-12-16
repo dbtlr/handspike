@@ -5,17 +5,15 @@ import type { Job, JobState } from '../jobs/schema.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
-function unavailable(job: Job | null, state: JobState | undefined) {
+function unavailable(job: Job | null, state: JobState | undefined, needsUserManager: boolean) {
   if (!state) {
     return 'awaiting the Agent’s job inventory';
   }
-  if (job?.availability === 'session') {
-    if (job.account) {
-      return 'a named account requires unattended availability';
-    }
-    if (!state.session) {
-      return 'the managed account has no available scheduler session';
-    }
+  if (job?.availability === 'session' && job.account) {
+    return 'a named account requires unattended availability';
+  }
+  if (!state.session && (needsUserManager || job?.availability === 'session')) {
+    return 'the managed account has no available scheduler session';
   }
   if (job?.account && !state.accounts?.includes(job.account)) {
     return `account ${job.account} has not been verified on this Node`;
@@ -25,7 +23,7 @@ function unavailable(job: Job | null, state: JobState | undefined) {
 
 export const jobsPlanner: Planner = {
   provider: 'jobs',
-  async plan({ jobs }, observations) {
+  async plan({ host, jobs }, observations) {
     const data = observed<unknown>(observations, 'jobs');
     const state = data === undefined ? undefined : jobState.parse(data);
     const installed = new Map(state?.rows.map((row) => [row.name, row]));
@@ -41,7 +39,8 @@ export const jobsPlanner: Planner = {
       if (jobFormula.check(input, row ?? null, '')) {
         continue;
       }
-      const reason = unavailable(job, state);
+      // Retiring a systemd user timer also requires the user manager.
+      const reason = unavailable(job, state, host.os === 'debian' && row?.system === false);
       changes.push({
         provider: 'jobs',
         item: name,

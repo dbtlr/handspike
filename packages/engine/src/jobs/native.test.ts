@@ -4,6 +4,10 @@ import { expect, test } from 'vite-plus/test';
 import { readText } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import { scriptedExecutor } from '../executor/scripted.js';
+import { operation } from '../formula/formula.js';
+import { runOperations } from '../formula/run.js';
+import { builtInFormulas } from '../formulas/index.js';
+import { jobFormula } from '../formulas/jobs.js';
 import { changeJob, evidenceFiles, readJobs } from './native.js';
 import { jobInput } from './schema.js';
 
@@ -152,4 +156,22 @@ test('a failed registration leaves a repairable job with no enabled schedule', a
   expect(await readJobs(executor)).toMatchObject([
     { name: 'sync', enabled: false, registered: false },
   ]);
+});
+
+test('a system removal verifies without querying an unrelated broken session', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  state.fail = true;
+  const results = await runOperations(
+    {
+      executor: { ...executor, sudoAuthorized: true },
+      backupDir: childPath(executor.home, 'backup'),
+      formulas: builtInFormulas,
+      secrets: [],
+      starting: async () => {},
+      ended: () => {},
+    },
+    [operation(jobFormula, { name: 'report', job: null, system: true })],
+  );
+  expect(results).toMatchObject([{ status: 'completed' }]);
 });

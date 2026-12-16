@@ -69,8 +69,9 @@ did not finish or removal is underway. The Hub shows the job for recovery
 without assigning new due times.
 
 Treat every listed job as one that `mayStillRun`, even after deleting its
-declaration. Apply the removal and check for a fresh capture that no longer
-lists the installation. An active invocation can still finish.
+declaration. Apply the removal to prevent future starts. If a command is
+still running, let it finish and apply again to unregister the schedule.
+Then check that a fresh capture no longer lists the installation.
 
 The Hub uses the Node's last reported time zone to find the latest
 `scheduledAt`. A zone change applies from the first observation in that zone.

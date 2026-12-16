@@ -32,11 +32,12 @@ export function scheduledJobs(accounts: readonly string[]): CaptureSource {
           verified.push(account);
         }
       }
-      const rows = await readJobs(executor);
+      const session = login?.code === 0;
+      const rows = await readJobs(executor, { session });
       const data = jobState.parse({
         accounts: verified,
         rows,
-        session: login?.code === 0,
+        session,
         zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       return { data, status: 'captured', summary: `${rows.length} scheduled jobs` };

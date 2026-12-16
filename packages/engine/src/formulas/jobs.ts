@@ -8,8 +8,8 @@ import type { JobInput, InstalledJob } from '../jobs/schema.js';
 
 type Found = InstalledJob | null;
 async function probe(ctx: FormulaContext, { name }: { name: string }) {
-  const rows = await ctx.memo('jobs:list', () => readJobs(ctx.executor));
-  return { known: true as const, found: rows.find((row) => row.name === name) ?? null };
+  const [row] = await readJobs(ctx.executor, { name });
+  return { known: true as const, found: row ?? null };
 }
 const recorded = installedJob.pick({ name: true, digest: true, system: true });
 const drift: Drift<JobInput, Found, z.infer<typeof recorded>> = {
