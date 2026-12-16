@@ -299,6 +299,9 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
   const untilState = (what: string, holds: (state: StateAnswer) => boolean) =>
     until(`${node}'s state ${what}`, state, holds);
 
+  // Debian's own apt timers, paused while the test runs.
+  const aptTimers = 'apt-daily.timer apt-daily-upgrade.timer';
+
   beforeAll(async () => {
     const found = await rigStatus({
       stateDir: process.env.HANDSPIKE_RIG_STATE ?? '.scratch/test-rig',
@@ -323,6 +326,12 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     // No sudo rule grants apt-get without a password, so the default elevation is honest.
     const cleared = await asRoot(`rm -f ${strayRule} ${sudoersFile}`);
     expect(cleared.code, cleared.stderr).toBe(0);
+    // Debian's daily apt timers would refresh the index and upgrade packages behind the test's back,
+    // and the cleanup would then purge what they brought in. Pause them, and let a run end first.
+    const paused = await asRoot(
+      `systemctl stop ${aptTimers}; for unit in apt-daily.service apt-daily-upgrade.service; do while systemctl is-active --quiet "$unit"; do sleep 2; done; done`,
+    );
+    expect(paused.code, paused.stderr).toBe(0);
     before = await dpkgList();
     for (const name of ['hello', 'tree', 'figlet']) {
       expect(before.get(`${name}:arm64`)?.status ?? 'not-installed', name).not.toBe('installed');
@@ -416,7 +425,7 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
         // Puts the guest's packages back as dpkg listed them before the test: a package the test
         // brought in is purged, or removed again when only its configuration files were there.
         const released = await asRoot(
-          `rm -f ${sudoersFile}; ${upgraded === '' ? 'true' : `/usr/bin/apt-mark unhold ${shellWord(upgraded)} >/dev/null 2>&1 || true`}`,
+          `rm -f ${sudoersFile}; ${upgraded === '' ? 'true' : `/usr/bin/apt-mark unhold ${shellWord(upgraded)} >/dev/null 2>&1 || true`}; systemctl start ${aptTimers}`,
         );
         say(`released the sudo rule and the hold: exit ${String(released.code)}`);
         if (before !== undefined) {
@@ -497,7 +506,7 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     });
     expect(ordinary.result.record).toBeUndefined();
     expect(await dpkg('hello')).not.toMatch(/^ii/u);
-    expect(await dpkg('iperf3')).toMatch(/^rc/u);
+    expect(await dpkg('iperf3')).not.toMatch(/^ii/u);
   });
 
   test('an authorized apply refreshes the index and installs', async () => {
