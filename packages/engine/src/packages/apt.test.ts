@@ -279,7 +279,7 @@ test('each change runs apt-get through sudo noninteractively, never letting apt 
   await aptAdapter.upgrade(m.executor, 'curl');
   await aptAdapter.remove(m.executor, 'curl');
   expect(m.changesSince()).toEqual([
-    'apt-get update',
+    'apt-get update --error-on=any',
     'apt-get install --no-remove curl',
     'apt-get install --only-upgrade --no-remove curl',
     'apt-get remove curl',

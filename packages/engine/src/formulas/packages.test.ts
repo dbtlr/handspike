@@ -816,7 +816,10 @@ test('a missing package is installed after a refresh of the index, verified, and
   const m = aptMachine();
   m.state.published.set('curl', '8.14.1-2+deb13u7');
   expect(await m.run(deb({ name: 'curl' }))).toMatchObject({ status: 'completed' });
-  expect(m.changesSince()).toEqual(['apt-get update', 'apt-get install --no-remove curl']);
+  expect(m.changesSince()).toEqual([
+    'apt-get update --error-on=any',
+    'apt-get install --no-remove curl',
+  ]);
   expect(keptApt(m)).toEqual([
     { item: deb({ name: 'curl' }), versions: ['8.14.1-2+deb13u7'], installedByHandspike: true },
   ]);
@@ -844,7 +847,7 @@ test('a run refreshes the index once, before its first install or upgrade, and a
   ]);
   expect(m.changesSince()).toEqual([
     'apt-get remove iperf3',
-    'apt-get update',
+    'apt-get update --error-on=any',
     'apt-get install --no-remove curl',
     'apt-get install --no-remove libc6:i386',
     'apt-get install --only-upgrade --no-remove openssl',
@@ -852,19 +855,26 @@ test('a run refreshes the index once, before its first install or upgrade, and a
   // The next run refreshes again.
   m.state.packages.delete('curl');
   await m.run(deb({ name: 'curl' }));
-  expect(m.changesSince()).toEqual(['apt-get update', 'apt-get install --no-remove curl']);
+  expect(m.changesSince()).toEqual([
+    'apt-get update --error-on=any',
+    'apt-get install --no-remove curl',
+  ]);
 });
 
 test('a failed refresh fails the install it was part of, and the run never refreshes again', async () => {
   const m = aptMachine();
   m.state.published.set('curl', '8.14.1-2').set('jq', '1.7.1-6');
-  m.state.fail.set('sudo apt-get update', { code: 100, stdout: '', stderr: 'E: secret mirror' });
+  m.state.fail.set('sudo apt-get update --error-on=any', {
+    code: 100,
+    stdout: '',
+    stderr: 'E: secret mirror',
+  });
   const results = await m.runAll([deb({ name: 'curl' }), deb({ name: 'jq' })]);
   expect(results.map((r) => [r.status, r.detail])).toEqual([
-    ['failed', 'apt-get update exited with code 100'],
-    ['failed', 'apt-get update exited with code 100'],
+    ['failed', 'apt-get update --error-on=any exited with code 100'],
+    ['failed', 'apt-get update --error-on=any exited with code 100'],
   ]);
-  expect(m.changesSince()).toEqual(['apt-get update']);
+  expect(m.changesSince()).toEqual(['apt-get update --error-on=any']);
 });
 
 test('a declared name no package has fails its install, never installing what it matches as a pattern', async () => {
@@ -876,6 +886,17 @@ test('a declared name no package has fails its install, never installing what it
   });
   expect(m.state.packages.has('figlet')).toBe(false);
   expect(m.previous.size).toBe(0);
+});
+
+test('a refresh that cannot download a source fails the install it was part of', async () => {
+  const m = aptMachine();
+  m.state.published.set('curl', '8.14.1-2');
+  m.state.unreachable = true;
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt-get update --error-on=any exited with code 100',
+  });
+  expect(m.state.packages.has('curl')).toBe(false);
 });
 
 test('an installed package without a version is adopted as it is, reading no index', async () => {
@@ -902,7 +923,7 @@ test('latest upgrades only a package the index offers a newer version of', async
     status: 'completed',
   });
   expect(m.changesSince()).toEqual([
-    'apt-get update',
+    'apt-get update --error-on=any',
     'apt-get install --only-upgrade --no-remove curl',
   ]);
   expect(keptApt(m)[0]).toMatchObject({
@@ -920,7 +941,7 @@ test('without an index, latest refreshes and upgrades rather than reading the pa
     status: 'completed',
   });
   expect(m.changesSince()).toEqual([
-    'apt-get update',
+    'apt-get update --error-on=any',
     'apt-get install --only-upgrade --no-remove curl',
   ]);
   expect(m.state.packages.get('curl')?.version).toBe('8.14.1-2+deb13u8');

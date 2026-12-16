@@ -79,6 +79,8 @@ export function scriptedApt() {
     conflicts: new Set<string>(),
     /** apt's configuration sets `APT::Get::Purge "true";`, so a removal purges. */
     purge: false,
+    /** A source of the index cannot be reached, so a refresh keeps its old lists. */
+    unreachable: false,
     /**
      * sudo asks the password helper for a password for apt-get, as when no rule grants it without
      * one, and runs the helper the run gives it.
@@ -205,7 +207,14 @@ export function scriptedApt() {
         "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n",
       );
     }
-    if (verb === 'update' && rest.length === 0) {
+    if (verb === 'update' && (rest.length === 0 || args.join(' ') === 'update --error-on=any')) {
+      if (state.unreachable) {
+        const failed =
+          'Some index files failed to download. They have been ignored, or old ones used instead.\n';
+        return args.includes('--error-on=any')
+          ? refused(`E: ${failed}`)
+          : { code: 0, stdout: '', stderr: `W: ${failed}` };
+      }
       state.refreshed = (state.refreshed ?? 1_797_378_520) + 60;
       for (const [each, version] of state.published) {
         state.index.set(each, version);

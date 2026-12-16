@@ -400,8 +400,8 @@ export const aptAdapter = {
       .map((removed) => canonicalAptName(removed, native))
       .filter((removed) => removed !== own);
   },
-  /** Refreshes the package index through sudo. */
-  refresh: (executor: Executor) => change(executor, ['update'], refreshTimeout),
+  /** Refreshes the package index through sudo, failing when any source fails to download. */
+  refresh: (executor: Executor) => change(executor, ['update', '--error-on=any'], refreshTimeout),
   /** Installs the package, failing rather than removing any other. */
   install: (executor: Executor, name: string) =>
     change(executor, ['install', '--no-remove', name], changeTimeout),
