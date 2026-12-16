@@ -50,7 +50,7 @@ apt:
 
 apt changes always run `apt-get` through sudo. `apt.elevation` chooses only when the Hub needs a person for them. `sudo`, the default, holds every apt install, upgrade and removal until an operator authorizes one apply, so hand that apply to the operator. `user` says that the Node's sudo rules let the managed account run apt-get without a password, such as `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get`, so apt changes go out with ordinary work and a `latest` item upgrades on its own; a change that asks for a password then holds for authorization. A narrower scope replaces `apt.elevation`, as it does `inventory`.
 
-handspike never lets apt remove a package as a side effect. An install or upgrade that would remove another package fails. When removing a `state: absent` package would also remove packages that depend on it, the plan holds the item and names them: declare those absent too, or withdraw the absence. handspike never changes an `apt-mark hold`: an item whose package is held is held while it needs a change, until the operator runs `apt-mark unhold`. When dpkg reports an interrupted run, every apt change holds until the operator runs `sudo dpkg --configure -a`.
+handspike never lets apt remove a package as a side effect. An install or upgrade that would remove another package fails. When removing a `state: absent` package would also remove packages that depend on it, the plan holds the item and names them: declare those absent too, or withdraw the absence. handspike never changes an `apt-mark hold`: an item whose package is held is held while it needs a change, until the operator runs `sudo apt-mark unhold`. When dpkg reports an interrupted run, every apt change holds until the operator runs `sudo dpkg --configure -a`.
 
 ## Wait for the selection
 
@@ -74,7 +74,7 @@ The plan holds mise work instead when the Node's inventory lists a `mise` somewh
 
 ## apt needs no preparation
 
-handspike never installs apt and has no apt setup step. It uses `apt-get`, `apt-mark` and `dpkg-query` from `/usr/bin` only. A run refreshes the package index once, before its first apt install or upgrade. `setup` takes no `apt` key.
+handspike never installs apt and has no apt setup step. It uses `apt-get`, `apt-cache`, `apt-mark` and `dpkg-query` from `/usr/bin` only. A run refreshes the package index once, before its first apt install or upgrade. `setup` takes no `apt` key.
 
 ## Replace a setup step
 

@@ -149,7 +149,7 @@ installed, including a package of which only configuration files remain.
 
 Handspike never changes an `apt-mark hold`. A held package's item that needs
 an install, an upgrade or a removal is held, and Handspike names the hold.
-Run `apt-mark unhold` to release it. When dpkg reports that an earlier run was
+Run `sudo apt-mark unhold` to release it. When dpkg reports that an earlier run was
 interrupted, Handspike holds every apt change and tells the operator to run
 `sudo dpkg --configure -a`.
 
