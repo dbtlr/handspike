@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { CredentialHash } from '@handspike/api/credential.js';
@@ -251,7 +251,9 @@ export type RoundTripOptions = {
   /**
    * A checkout of the Fleet configuration. With it the Hub names each Node its capture scope and
    * finishes the apply of a Node that is behind at its reports, and the Agent captures with the
-   * real capture sources, within that scope, and reports its home folder.
+   * real capture sources, within that scope, and reports its home folder. The round trip turns
+   * package inventory off in it, unless it has its own `layers/base/packages.yaml`: see
+   * `withoutHostPackages`.
    */
   readonly fleet?: string;
   /**
@@ -266,10 +268,24 @@ export type RoundTripOptions = {
   readonly withdrawAttempts?: number;
 };
 
+// The Agent captures with the real capture sources on the machine the tests run on. apt sits in
+// /usr/bin whatever HOME says, so with inventory on, a Linux test machine's own packages would be
+// read at every report: seconds each on a CI runner, which no round trip is about.
+function withoutHostPackages(checkout: string) {
+  const file = join(checkout, 'layers/base/packages.yaml');
+  if (!existsSync(file)) {
+    mkdirSync(join(checkout, 'layers/base'), { recursive: true });
+    writeFileSync(file, 'inventory: false\n');
+  }
+}
+
 export async function startRoundTrip(
   scratch: string,
   { authorize, callTimeoutMs, drift, fleet, withdrawAttempts }: RoundTripOptions = {},
 ): Promise<RoundTrip> {
+  if (fleet !== undefined) {
+    withoutHostPackages(fleet);
+  }
   // The Hub's trust anchor and a serving certificate it signed for the loopback, which the Agent
   // verifies the Hub by (ADR-0051).
   const anchor = await makeTrustAnchor(runOpenssl);
