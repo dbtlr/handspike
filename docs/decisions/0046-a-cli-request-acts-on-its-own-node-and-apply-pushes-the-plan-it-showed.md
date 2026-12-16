@@ -4,7 +4,7 @@ title: "ADR-0046 - A CLI request acts on its own Node, and apply pushes only the
 description: "The CLI asks the Hub for a plan, an apply, a run, and a state summary, each for the Node whose credential it presents and no other. Apply needs the apply grant, which a Node's file under fleet/hosts declares until scopes exist; the others only read the caller's own Node and need none. A plan carries a digest, and an apply that names it pushes only when the plan the Hub makes again has the same digest. The CLI follows a run by reading it, and stopping does not stop the run."
 status: accepted
 created: 2026-12-08
-modified: 2026-12-15
+modified: 2026-12-16
 ---
 
 # ADR-0046 - A CLI request acts on its own Node, and apply pushes only the plan it showed
@@ -83,3 +83,4 @@ A plan the Hub refuses to make is an answer, not an error: `plan` and `apply` an
 - 2026-12-13: Bind the plan digest to the authorization choice and the execution choices of the operations under [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-15: The Hub operator can also read the [activity audit log](../activity.md) with `handspike-hub node activity <node>`. Like an inventory read without refresh, it uses the Hub database directly. It adds no network request or grant. Both apply commands keep the same checks. A plan read or a rejected digest records no hold. An apply and its continuation record new, changed and cleared holds when they decide what to send.
 - 2026-12-15: Include package permission and withdrawal in the reviewed plan.
+- 2026-12-16: Recurring job approval is part of the plan digest and requires an explicitly supplied preview digest even with `--yes`. See [ADR-0055](0055-scheduled-jobs-and-occurrences.md).

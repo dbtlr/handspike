@@ -17,7 +17,7 @@ A backup can run while the Hub is unreachable. An installed schedule tells the o
 
 ### Declare a schedule
 
-A job is a lane under [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Put a map of names to jobs in `jobs.yaml` in the [usual scopes](../fleet-configuration.md#select-scopes-with-tags). A name identifies a job on one Node. Narrower declarations replace whole jobs. Conflicting peer tags need a Node choice. For example, this scope requests two jobs.
+A job is one declaration in the scheduled jobs lane under [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Put a map of names to jobs in `jobs.yaml` in the [usual scopes](../fleet-configuration.md#select-scopes-with-tags). A name identifies a job on one Node. Narrower declarations replace whole jobs. Conflicting peer tags need a Node choice. For example, this scope requests two jobs.
 
 ```yaml
 backup:
@@ -47,7 +47,11 @@ The Hub compares the effective declaration to observed installation and registra
 
 The default account is the managed account. The default availability, `session`, relies on the account's user environment. It makes no promise after logout. `unattended` requires operation without a login. Use launchd on macOS and systemd timers on Linux. Check the requested account and availability together. If the combination is unavailable, hold it rather than substituting another account or availability. For example, a Mac with no desktop session cannot load a login job. A job as root can use an unattended system schedule. Never enable a broader login policy silently.
 
+Every operation that installs, changes, reinstalls or removes a schedule is attended under [ADR-0004](0004-operations-are-routine-unless-marked-attended.md), including for the managed account. A report that continues an earlier apply holds it for a fresh operator apply. An approved change that never reached an offline Node needs another apply.
+
 Show the operator the exact job changes before apply. Use [one-run sudo](0050-authorize-sudo-for-one-apply-run.md) when installation or removal requires it. To create, change or reinstall a job as any other account, including root, additionally require `--approve-jobs` and the digest of the plan previewed with that choice. Bind the choice, effective account, command, arguments, log, availability, schedule and catch-up behavior to the reviewed plan under [ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md). A changed plan needs fresh review. A general sudo approval, a report or a retry cannot supply the opt-in. Keep existing grants. Never persist the password or give it to a scheduled process.
+
+This decision narrows three statements in ADR-0046 for privileged job approval. The digest includes the recurring job approval choice. An apply request with that choice must supply a matching digest even where a digest is otherwise optional. Neither apply command may use `--yes` to generate that approval from an unseen plan. The operator must supply `--digest` from the preview. Ordinary applies keep their existing rules.
 
 Approval installs the recurring command. Unchanged installations continue locally without further prompts. Protect privileged scheduler definitions and execution material from modification by the managed account. Never run the managed account's copy of the Agent as root. The selected account needs access to its command and log. A change to an installed job must retire the old schedule without allowing two copies to run.
 
@@ -63,7 +67,9 @@ Distinguish the Hub run that installs a schedule from an occurrence of the comma
 
 Use the [state-shift log](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md) and the [activity audit log](../activity.md) for durable ordered replay. Preserve distinct occurrences even when results match. A repeated report adds no duplicate. An occurrence grants no authority to start a Hub run. Keep job evidence separate from package versions and operator operation statuses.
 
-Expose current job status on the Hub alongside recorded activity. Use the last verified schedule and the Node's time zone to show a due occurrence as awaiting report. An Agent-confirmed absence of a start establishes a miss. Silence alone never does. Preserve started, completed, failed and overlap outcomes. If evidence was lost or an outcome cannot be established, show unknown. Reconcile a late result to its original occurrence. After a schedule change keep the earlier history separate. Handspike reports these facts. Alerting stays with [Heimdall](0012-handspike-changes-nodes-heimdall-watches-them.md).
+An occurrence has its own kind of evidence. The independent attempt rules in ADR-0043 and ADR-0044 apply to work the Agent starts itself. Native jobs survive an Agent restart. Neither startup nor a change of log identity interrupts them. Match late outcomes by occurrence identity across logs. Misses and skips for overlap enter the audit without a start.
+
+Expose current job status on the Hub alongside recorded activity. Use the last verified schedule and the Node's time zone to show a due occurrence as awaiting report. An Agent-confirmed absence of a start establishes a miss. Silence alone never does. Preserve started, completed, failed and overlap outcomes. If evidence was lost or an outcome cannot be established, show unknown. Reconcile a late result to its original occurrence. After a schedule change keep the earlier history separate. Handspike reports these facts. Alerting stays with [Heimdall](0012-handspike-changes-nodes-and-heimdall-watches-them.md).
 
 ## Consequences
 

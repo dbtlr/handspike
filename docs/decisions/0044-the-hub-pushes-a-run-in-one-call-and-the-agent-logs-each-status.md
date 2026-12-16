@@ -4,7 +4,7 @@ title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each sta
 description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each operation recorded as working before it starts."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-15
+modified: 2026-12-16
 ---
 
 # ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log
@@ -197,3 +197,4 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 - 2026-12-14: The run call and the withdrawal travel over the Agent connection, with the answers this record sets, and the Hub keeps no address for an Agent ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). A push never reached the Agent when the Hub held no connection open for calls for the Node. A Node whose Agent connection names another version than the Hub's gets no run.
 - 2026-12-15: Defined activity for pushed work and independent attempts, interruptions and holds.
 - 2026-12-15: Serialize delegated upgrades with acknowledged runs and record attempts locally.
+- 2026-12-16: An Agent restart or log change does not interrupt native scheduled occurrences. Match results by occurrence identity. See [ADR-0055](0055-scheduled-jobs-and-occurrences.md).
