@@ -166,8 +166,9 @@ function programs(world: World, calls: string[]) {
       if (/^launchctl print gui\/\d+$/u.test(call)) {
         return {};
       }
-      // Loom's install reads a started job twice and succeeds only on a running one.
-      if (call === `launchctl print ${guiTarget}`) {
+      // Loom's install reads a started job twice and succeeds only on a running one. The run's
+      // uid need not be the machine's, so the job matches in any gui domain.
+      if (/^launchctl print gui\/\d+\//u.test(call) && call.endsWith(`/${label}`)) {
         return world.guiLoaded === true
           ? { stdout: '\tstate = running\n\tpid = 43\n' }
           : { code: 113 };
