@@ -48,6 +48,8 @@ export function describePlanRefusal(refusal: PlanRefusal, node: string): string 
 
 const miseOverride = 'packages:mise:override:';
 const miseElsewhere = 'packages:mise:elsewhere:';
+const aptHold = 'packages:apt:hold:';
+const aptRemoves = 'packages:apt:removes:';
 
 /** The clause for a hold the package lane names, with the operator's next step; else undefined. */
 function describePackageHold(hold: string): string | undefined {
@@ -67,6 +69,26 @@ function describePackageHold(hold: string): string | undefined {
   }
   if (hold === 'an Agent that reports mise') {
     return 'the Agent does not report mise yet. Plan again once the Agent runs a version that manages mise.';
+  }
+  if (hold === 'packages:apt:not-present') {
+    return 'apt is not present on this Node. Handspike uses apt-get, apt-mark and dpkg-query from /usr/bin and never installs apt. Remove the apt items from the scopes this Node selects.';
+  }
+  if (hold === 'packages:apt:interrupted') {
+    return 'dpkg reports that an earlier run was interrupted, so Handspike holds every apt change. Run sudo dpkg --configure -a on the Node, then plan again.';
+  }
+  if (hold.startsWith(aptHold)) {
+    const name = hold.slice(aptHold.length);
+    return `${name} is held by apt-mark hold, and Handspike never changes a hold. Run sudo apt-mark unhold ${name} to release it, then plan again.`;
+  }
+  if (hold.startsWith(aptRemoves)) {
+    const others = hold.slice(aptRemoves.length).split(',').join(', ');
+    return `removing this package would also remove ${others}, which depend on it. Declare those absent too, or withdraw the absence, then plan again.`;
+  }
+  if (hold === 'packages:apt:removal-refused') {
+    return 'apt refuses to remove this package on its own, as for one the system needs. Withdraw the absence, or remove the package by hand, then plan again.';
+  }
+  if (hold === 'an Agent that reports apt') {
+    return 'the Agent does not report apt yet. Plan again once the Agent runs a version that manages apt.';
   }
   if (hold === 'a current inventory') {
     return "the Hub has no current inventory of the Node. Plan again after the Agent's next inspection.";

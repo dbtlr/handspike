@@ -179,3 +179,24 @@ test('each package hold tells the operator the next step', () => {
     "the Hub has no current inventory of the Node. Plan again after the Agent's next inspection.",
   );
 });
+
+test('each apt hold tells the operator the next step', () => {
+  expect(held('packages:apt:not-present')).toBe(
+    'apt is not present on this Node. Handspike uses apt-get, apt-mark and dpkg-query from /usr/bin and never installs apt. Remove the apt items from the scopes this Node selects.',
+  );
+  expect(held('packages:apt:interrupted')).toBe(
+    'dpkg reports that an earlier run was interrupted, so Handspike holds every apt change. Run sudo dpkg --configure -a on the Node, then plan again.',
+  );
+  expect(held('packages:apt:hold:openssl')).toBe(
+    'openssl is held by apt-mark hold, and Handspike never changes a hold. Run sudo apt-mark unhold openssl to release it, then plan again.',
+  );
+  expect(held('packages:apt:removes:wget,git')).toBe(
+    'removing this package would also remove wget, git, which depend on it. Declare those absent too, or withdraw the absence, then plan again.',
+  );
+  expect(held('packages:apt:removal-refused')).toBe(
+    'apt refuses to remove this package on its own, as for one the system needs. Withdraw the absence, or remove the package by hand, then plan again.',
+  );
+  expect(held('an Agent that reports apt')).toBe(
+    'the Agent does not report apt yet. Plan again once the Agent runs a version that manages apt.',
+  );
+});
