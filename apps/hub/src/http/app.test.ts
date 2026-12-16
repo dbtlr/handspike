@@ -826,3 +826,36 @@ describe('the build download', () => {
     expect(response.status).toBe(404);
   });
 });
+
+test('an older Hub refuses a newer Agent before accepting activity and current Hubs still record old reports', async () => {
+  const body = {
+    kind: 'activity' as const,
+    occurredAt: '2026-12-02T11:59:00.000Z',
+    payload: { event: 'started', reason: 'approved update', subject: 'packages.item:apt:tool' },
+    sequence: 1,
+  };
+  const entries = [{ ...body, digest: entryDigest(undefined, body) }];
+  const older = hubApp({ readiness: ready, version: '0.4.0' });
+  const response = await older.request('/api/v1/report', {
+    body: JSON.stringify(reportBody({ entries })),
+    headers: {
+      Authorization: authorizationHeader(agentCredential),
+      [versionHeader]: 'agent/0.5.2',
+    },
+    method: 'POST',
+  });
+  expect(response.status).toBe(426);
+  expect(stateShiftLog(database).list(nodeA)).toHaveLength(0);
+  expect((await sendReport(JSON.stringify(reportBody({ entries })), 'cli')).status).toBe(404);
+  const newer = hubApp({ readiness: ready, version: '0.5.2' });
+  const accepted = await newer.request('/api/v1/report', {
+    body: JSON.stringify(reportBody({ versions: { agent: '0.3.0' } })),
+    headers: {
+      Authorization: authorizationHeader(agentCredential),
+      [versionHeader]: 'agent/0.3.0',
+    },
+    method: 'POST',
+  });
+  expect(accepted.status).toBe(200);
+  expect(stateShiftLog(database).list(nodeA)).toMatchObject(agentLog(2));
+});

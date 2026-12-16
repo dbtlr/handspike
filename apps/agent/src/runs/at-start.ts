@@ -2,6 +2,7 @@ import type { RunIdentity } from '@handspike/api/identity.js';
 import { operationPayload, operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js';
 
 import type { LocalLog } from '../state/log.js';
+import { agentActivity } from './activity.js';
 
 // What the Agent does at every start with the runs its log holds as accepted and not ended
 // (ADR-0044, applying ADR-0040's rules for a start at a new version to every start). The
@@ -16,13 +17,22 @@ export const stoppedAtStartDetail =
   'The run stopped when the Agent started again, before the Agent tried the operation.';
 
 /**
- * Ends the operations of every run `log` holds as accepted and not ended, and gives those runs in
- * the order they were accepted, for their `ended` entries. An operation whose last entry is
+ * Interrupts any unfinished independent attempts. Ends the operations of every run `log` holds
+ * as accepted and not ended, and gives those runs in the order they were accepted, for their
+ * `ended` entries. An operation whose last entry is
  * `working` gets `failed`, marked `interrupted`; one with no entry gets `skipped`. One already
  * ended keeps its status. Each run's `ended` entry is left to the caller, which appends it once the
  * capture of the check-in at start has logged what it found.
  */
 export function settleRunsAtStart(log: LocalLog, occurredAt: string): readonly RunIdentity[] {
+  const local = agentActivity(log);
+  for (const { sequence } of log.unfinishedActivity()) {
+    local.finish(
+      { log: log.identity.identity, sequence },
+      { event: 'interrupted', reason: 'The Agent restarted without recording an outcome.' },
+      occurredAt,
+    );
+  }
   const runs: RunIdentity[] = [];
   for (const unended of log.unendedRuns()) {
     const entries = log.runEntries(unended);

@@ -1,3 +1,4 @@
+import { capturedVersions, knownVersions } from '@handspike/api/activity.js';
 import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { maxHeldRuns, operationPayload, runPayloadSchema } from '@handspike/api/run.js';
 import type {
@@ -14,6 +15,7 @@ import { authorizeSudo, discoveryExecutor } from '@handspike/engine/executor/sud
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { runOperations } from '@handspike/engine/formula/run.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
+import { keptPackage, packageFormula } from '@handspike/engine/formulas/packages.js';
 
 import type { CheckInLoop } from '../report/check-in.js';
 import type { scriptChecks } from '../report/scripts.js';
@@ -293,6 +295,9 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       }
       loop.reportNow();
     } else {
+      const versions = run.operations.some((op) => op.formula === packageFormula.name)
+        ? capturedVersions(log.latestObserved().get('packages')?.payload)
+        : undefined;
       try {
         await (options.runner ?? runOperations)(
           {
@@ -318,6 +323,10 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
               if (run.dropped) {
                 return;
               }
+              const to =
+                kept.kind === 'record' && kept.formula === packageFormula.name
+                  ? knownVersions(keptPackage({ ...kept, thing: operation })?.versions)
+                  : undefined;
               append(
                 log,
                 'operation',
@@ -327,6 +336,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
                     run: run.run,
                     status: result.status,
                     ...(result.reason ? { reason: result.reason } : {}),
+                    ...(to && result.status === 'completed' && { to }),
                   },
                   result.detail,
                 ),
@@ -348,6 +358,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
                   operation: run.operations[index]!.id,
                   run: run.run,
                   status: 'working',
+                  ...versions?.get(run.operations[index]!.id),
                 });
               } catch (error) {
                 // The runner would log this throw as the operation's failure, which the log cannot

@@ -325,3 +325,22 @@ describe('the Node facts and the capture scope', () => {
     expect(captureScopeSchema.parse(named)).toEqual(scope);
   });
 });
+
+test('activity travels in a report, never as a run, an instruction or a credential', () => {
+  const entry = chain(1)[0];
+  const accepts = (payload: unknown) =>
+    reportSchema.safeParse(report({ entries: [{ ...entry, kind: 'activity', payload }] })).success;
+  const hold = {
+    candidate: '19',
+    event: 'held',
+    from: ['18.1'],
+    reason: 'outside range',
+    subject: 'packages.item:apt:tool',
+  };
+  expect(accepts(hold)).toBe(true);
+  expect(accepts({ ...hold, run: attempt })).toBe(false);
+  expect(accepts({ ...hold, inputs: {} })).toBe(false);
+  expect(accepts({ ...hold, reason: 'TOKEN=plaintext' })).toBe(false);
+  expect(accepts({ ...hold, candidate: `hs_cli_${'a'.repeat(43)}` })).toBe(false);
+  expect(accepts({ ...hold, from: ['x'.repeat(2048)] })).toBe(false);
+});

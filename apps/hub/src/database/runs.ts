@@ -12,6 +12,7 @@ import { operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js'
 import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { recordOperationActivity, recordStoppedActivity } from './activity.js';
 import { readJson } from './stores.js';
 
 // The Hub's record of each run it pushes (ADR-0044): the run and the outcome of its call, each
@@ -218,15 +219,16 @@ function runStatements(database: Database) {
     "UPDATE run SET outcome = 'lost', settled_at = ?, ended_at = ? WHERE identity = ?",
   );
   const markEnded = database.query('UPDATE run SET ended_at = ? WHERE identity = ?');
-  const skipUndecided = database.query(
+  type Stopped = { operation: string; position: number };
+  const skip = database.query<Stopped, [string, string, string]>(
     `UPDATE run_operation
      SET status = 'skipped', detail = ?, status_at = ?, status_occurred_at = NULL
-     WHERE run = ? AND status IN ('pending', 'working')`,
+     WHERE run = ? AND status IN ('pending', 'working') RETURNING operation, position`,
   );
-  const failWorking = database.query(
+  const failWorking = database.query<Stopped, [string, string, string]>(
     `UPDATE run_operation
      SET status = 'failed', detail = ?, outcome_unknown = 1, status_at = ?, status_occurred_at = NULL
-     WHERE run = ? AND status = 'working'`,
+     WHERE run = ? AND status = 'working' RETURNING operation, position`,
   );
   const leftRuns = database.query<{ identity: string; accepted_log: string }, [string, string]>(
     `SELECT identity, accepted_log FROM run
@@ -245,16 +247,37 @@ function runStatements(database: Database) {
      ON CONFLICT (node, log, sequence, digest) DO NOTHING`,
   );
 
+  // Only the Hub sees a lost run or a refused or withdrawn push. Keep its decisions
+  // in the same transaction as the statuses, in operation order.
+  function stopOperations(
+    event: 'skipped' | 'interrupted',
+    detail: string,
+    at: string,
+    run: string,
+  ) {
+    const statement = event === 'skipped' ? skip : failWorking;
+    const stopped = statement.all(detail, at, run);
+    const node = nodeIdentitySchema.parse(findRun.get(run)!.node);
+    for (const { operation } of stopped.toSorted((a, b) => a.position - b.position)) {
+      recordStoppedActivity(database, node, run, operation, event, detail, at);
+    }
+  }
+
+  function skipUndecided(detail: string, at: string, run: string) {
+    stopOperations('skipped', detail, at, run);
+  }
+
   // Ends a run whose acceptance left the Node's log (ADR-0044), saying `why` in a clause: an
   // operation the Hub holds as working may have run, so it is failed with its outcome unknown;
   // every other undecided one never started.
   function lose(run: string, why: string, at: string): void {
-    failWorking.run(
+    stopOperations(
+      'interrupted',
       `The run was lost while this operation was working, before the Hub held how it ended: ${why}. Whether it changed the Node is unknown.`,
       at,
       run,
     );
-    skipUndecided.run(`The run was lost before this operation started: ${why}.`, at, run);
+    skipUndecided(`The run was lost before this operation started: ${why}.`, at, run);
     markLost.run(at, at, run);
   }
 
@@ -491,7 +514,7 @@ export function runStore(database: Database): RunStore {
       // "Never accepted" holds only for the log the push named; a later log is all the Agent searched.
       const detail =
         place === undefined || place.log !== row.log ? logChangedDetail : neverAcceptedDetail;
-      skipUndecided.run(detail, at, run);
+      skipUndecided(detail, at, run);
       return 'recorded';
     },
   );
@@ -503,7 +526,7 @@ export function runStore(database: Database): RunStore {
         return;
       }
       markOutcome.run('refused', refusal, at, run);
-      skipUndecided.run(detail, at, run);
+      skipUndecided(detail, at, run);
     },
   );
 
@@ -725,11 +748,7 @@ export function runFolder(database: Database): RunFolder {
         // The Agent logged the withdrawal before it answered, which may never arrive.
         if (row.outcome === 'unanswered') {
           markOutcome.run('withdrawn', null, at, payload.run);
-          skipUndecided.run(
-            log === row.log ? neverAcceptedDetail : logChangedDetail,
-            at,
-            payload.run,
-          );
+          skipUndecided(log === row.log ? neverAcceptedDetail : logChangedDetail, at, payload.run);
         }
         return;
       }
@@ -749,12 +768,14 @@ export function runFolder(database: Database): RunFolder {
       if (payload.status === 'working') {
         workingHere.add(operationKey(payload.run, payload.operation));
         markWorking.run(at, entry.occurredAt, payload.run, payload.operation);
+        recordOperationActivity(database, node, log, entry, at, payload);
         return;
       }
       const interrupted = payload.status === 'failed' && payload.interrupted === true;
       // An interrupted operation whose `working` entry arrives in the same report never had the
       // Hub's leave to start, since the Agent waits for an answer that shows the Hub holds it.
       const neverRan = interrupted && workingHere.has(operationKey(payload.run, payload.operation));
+      recordOperationActivity(database, node, log, entry, at, payload, neverRan);
       markEndedStatus.run(
         payload.status,
         payload.detail,

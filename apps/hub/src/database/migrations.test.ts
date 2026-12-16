@@ -6,9 +6,12 @@ import { migrate, userVersion } from '@handspike/service/migrations.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { nodeReporter } from '../apply/fixture.js';
+import { readActivity } from './activity.js';
 import { nodeCredentials } from './credentials.js';
 import { migrations } from './migrations.js';
 import { openDatabase } from './open.js';
+import { stateShiftLog } from './stores.js';
 
 let directory = '';
 let database: Database;
@@ -30,13 +33,14 @@ test('each migration number equals its position', () => {
 
 test('a fresh database migrates to the latest version', () => {
   expect(migrate(database, migrations)).toEqual([
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
   ]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
     .all();
   expect(tables).toEqual([
+    { name: 'activity' },
     { name: 'agent_connection' },
     { name: 'answered_place' },
     { name: 'credential' },
@@ -90,7 +94,7 @@ function databaseWithRowsAtMigration2(): void {
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
   expect(migrate(database, migrations)).toEqual([
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
   ]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
@@ -164,7 +168,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
     `INSERT INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
-  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+  expect(migrate(database, migrations)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
   ]);
@@ -258,7 +262,7 @@ function databaseWithABundlePairingAtMigration15(): void {
 
 test('migration 16 ends every pairing a bundle made, keeping each Node, its history, and the trust count', () => {
   databaseWithABundlePairingAtMigration15();
-  expect(migrate(database, migrations)).toEqual([16, 17]);
+  expect(migrate(database, migrations)).toEqual([16, 17, 18]);
   expect(database.query('SELECT * FROM credential').all()).toEqual([]);
   expect(database.query('SELECT name FROM store_entry ORDER BY name').all()).toEqual([
     { name: 'tls-anchor' },
@@ -293,7 +297,7 @@ function databaseWithNodesAtMigration16(): void {
 
 test('migration 17 drops the Agent address of every Node, keeping every row and every other column', () => {
   databaseWithNodesAtMigration16();
-  expect(migrate(database, migrations)).toEqual([17]);
+  expect(migrate(database, migrations)).toEqual([17, 18]);
   expect(
     database
       .query<{ name: string }, []>("SELECT name FROM pragma_table_info('node')")
@@ -321,7 +325,7 @@ test('the Hub opens a database that held Agent addresses, and reads each Node', 
   database.close();
   const opened = openDatabase(join(directory, 'hub.db'));
   try {
-    expect(userVersion(opened)).toBe(17);
+    expect(userVersion(opened)).toBe(18);
     expect(nodeCredentials(opened).node(nodeIdentitySchema.parse('node-a'))).toMatchObject({
       pairedAt: t(0),
       revokedAt: undefined,
@@ -356,4 +360,45 @@ test('after migration 16, an approved pairing request holds its hash and proof, 
   expect(() => insert('refused', null, null)).toThrow('CHECK');
   expect(() => insert('approved', t(1), 'd'.repeat(64))).not.toThrow();
   expect(() => insert('pending', null, null)).not.toThrow();
+});
+
+test('migration 18 preserves a reported log and resumes from its digest without inventing earlier activity', () => {
+  migrate(database, migrations.slice(0, 17));
+  const node = nodeIdentitySchema.parse('node-a');
+  const reporter = nodeReporter(database, node);
+  reporter.report();
+  const previous = stateShiftLog(database).list(node);
+  expect(previous.length).toBeGreaterThan(0);
+  expect(migrate(database, migrations)).toEqual([18]);
+  expect(stateShiftLog(database).list(node)).toEqual(previous);
+  expect(readActivity(database, node)).toEqual([]);
+  const { answer } = reporter.report({
+    extra: [
+      {
+        kind: 'activity',
+        payload: { event: 'held', reason: 'needs sudo', subject: 'packages.item:apt:tool' },
+      },
+    ],
+  });
+  expect(answer).toMatchObject({ last: { sequence: previous.length + 1 }, outcome: 'recorded' });
+  expect(readActivity(database, node)).toMatchObject([{ event: 'held', log: reporter.log }]);
+});
+
+test('the audit refuses updates, replacements and deletes like the state-shift log', () => {
+  migrate(database, migrations);
+  const node = nodeIdentitySchema.parse('node-a');
+  nodeReporter(database, node).report({
+    extra: [
+      {
+        kind: 'activity',
+        payload: { event: 'started', reason: 'approved update', subject: 'packages.item:apt:tool' },
+      },
+    ],
+  });
+  expect(() => database.run("UPDATE activity SET event = 'completed'")).toThrow('append-only');
+  expect(() => database.run('INSERT OR REPLACE INTO activity SELECT * FROM activity')).toThrow(
+    'append-only',
+  );
+  expect(() => database.run('DELETE FROM activity')).toThrow('append-only');
+  expect(readActivity(database, node)).toMatchObject([{ event: 'started' }]);
 });

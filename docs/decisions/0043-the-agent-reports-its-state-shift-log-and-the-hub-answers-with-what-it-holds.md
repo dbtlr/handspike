@@ -4,7 +4,7 @@ title: "ADR-0043 - The Agent reports its state-shift log, and the Hub answers wi
 description: "The Agent captures its Node on a schedule and appends one entry to its state-shift log for each capture source whose result changed. Every report sends the entries the Hub does not hold yet, with a digest that chains each entry to those before it, and the Hub answers with the last entry it holds. The Hub's time on each entry is authoritative, and the Agent's is kept beside it. The Hub's Node state is the log folded in order. A digest that differs is a conflict: the Agent starts a new log, and the Hub records a gap in the Node's history. Every report names the Node's home folder and platform, and the answer to a recorded report names the Node's capture scope and check-in interval when the Hub has them for it. A scheduled check-in also reports drift, with the things whose formula handspike retired named apart from it."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-13
+modified: 2026-12-15
 ---
 
 # ADR-0043 - The Agent reports its state-shift log, and the Hub answers with what it holds
@@ -32,6 +32,12 @@ The Agent keeps its log in its state folder under a log identity it picks when i
 - the Agent's completed update attempts, the whole list from its update record ([ADR-0041](0041-the-update-call-answers-at-once-and-a-step-succeeds-on-a-report-naming-its-attempt.md)).
 
 A report grows only by adding fields, and the Hub refuses a field it does not know, as it does in every request ([ADR-0040](0040-the-hub-brings-every-agent-and-cli-to-its-version.md)); a Hub knows every field of every version up to its own, which covers every Agent it accepts. Entry kinds only add, under the same rule. Each answer grows only by adding fields, and the Agent ignores a field it does not know.
+
+**Independent activity travels as entries.** The Agent uses the same chain for an `activity` entry as for an observation or a run status. Each carries a subject, an event and a redacted reason. A start or hold may name the observed versions and a candidate. An outcome may name verified versions. A subject is at most 1024 characters, a reason 2048, and each version 256, with at most 32 versions per list. No entry names a credential, operation inputs, a Node, a grant or a Hub run. Its source is always the Agent and its Node comes from the authenticated report.
+
+The Hub appends to the audit only when it first records the corresponding entry. A repeated report cannot duplicate activity. An independent outcome must name a still open start of the same subject in the same log to enter the audit. Activity advances the log sequence and contributes no observed state, drift, run status or authority to do work. The usual report can still finish an apply already owed.
+
+An older Agent sends the kinds it knows. An older Hub refuses a newer Agent under ADR-0040. A refusal, including an unrecognized kind, never acknowledges an entry. The Agent retries from the Hub's last confirmed position without changing or skipping entries. A downgrade that cannot read this log moves it aside under ADR-0044.
 
 **Every answer names the last entry the Hub holds.** Once a report has passed the version check and the credential check, the Hub answers it with the log identity and the sequence and digest of the last entry it holds from that log, or none, whatever else the answer says. A recorded report is answered 200. The Agent compares the digest the Hub names with its own entry at that sequence: when they differ, or the Hub names a sequence beyond the last one in its log, the Agent's log and the Hub's have forked, which is a conflict. Otherwise the Agent keeps the answer in memory and sends what follows it next. After it starts, and after a report that got no answer, the Agent's first report names no `after` and carries no entries, and learns where the Hub stands. That report is the Agent coming back ([ADR-0001](0001-one-hub-and-an-agent-on-every-node.md)). When more entries wait than one report carries, the Agent reports again at once until the Hub holds them all.
 
@@ -100,3 +106,4 @@ The Agent keeps the capture scope it was last given in its state folder, and eve
 - 2026-12-11: It stays proposed: nothing computes whether a Node is silent, and no Hub request shows a Node's history or gaps. A fleet writes no formulas, so a report names no bundle.
 - 2026-12-11: A capture source, not a provider, keys an `observed` entry and the Node state, and the entry's field keeps the name `provider`. The capture scope drops the workspace root, which the Hub still names as a fixed value for Agents inside its version window. The drift snapshot names the things whose formula was retired apart from drift, from [ADR-0032](0032-operations-are-carried-out-by-formulas.md).
 - 2026-12-13: The capture scope also names the checks a recipe needs for inventory. Inventory travels separately from the log. See [ADR-0049](0049-machine-inspection-and-node-inventory.md).
+- 2026-12-15: Added independent activity to the state-shift log and its replay rules.

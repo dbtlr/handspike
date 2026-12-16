@@ -414,6 +414,9 @@ test('an Agent that refuses the Hub’s credential at the hello fails step 1 at 
   const { database, links, runner, seen } = await roundTrip({
     hubCredentialHash: credentialHash(newCredential('hub')),
   });
+  // The opening and the report race. Without the report's build target the Hub
+  // cannot start step 1, regardless of what happened at the hello.
+  await untilReported(database);
   await until(() => links.refusedHello(node), 'the Agent refused the Hub’s hello');
   const outcome = await runner.bring(node, 'schedule');
   // The Hub holds no SSH route, so the Node is held for an operator.

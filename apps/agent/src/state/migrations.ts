@@ -203,6 +203,23 @@ export const migrations: readonly Migration[] = [
         WHERE kind IN ('run', 'operation');
     `,
   },
+  {
+    name: 'Independent attempts and hold transitions in the state-shift log',
+    number: 4,
+    // A downgrade moves this log aside before it encounters the new kind (ADR-0044).
+    sql: `
+      DROP TRIGGER log_entry_takes_a_known_kind;
+      CREATE TRIGGER log_entry_takes_a_known_kind BEFORE INSERT ON log_entry
+      WHEN NEW.kind NOT IN ('observed', 'run', 'operation', 'activity')
+      BEGIN
+        SELECT RAISE(ABORT, 'the state-shift log takes only the entry kinds its version knows');
+      END;
+      CREATE UNIQUE INDEX activity_outcome ON log_entry (CAST(json_extract(payload, '$.attempt') AS INTEGER))
+        WHERE kind = 'activity';
+      CREATE INDEX activity_by_subject ON log_entry (json_extract(payload, '$.subject'), sequence)
+        WHERE kind = 'activity' AND json_extract(payload, '$.event') IN ('held','hold-changed','cleared');
+    `,
+  },
 ];
 
 /** The number of the newest migration this Agent knows. */

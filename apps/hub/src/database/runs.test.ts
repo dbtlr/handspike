@@ -10,6 +10,7 @@ import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { readActivity } from './activity.js';
 import { hubRunStore } from './hub-runs.js';
 import { openDatabase } from './open.js';
 import { pairForTest } from './pairing-fixture.js';
@@ -728,4 +729,152 @@ test('the latest run end of a Node is its own, though a run the Hub carried out 
   const own = carriedOut(nodeA, t(5));
   carriedOut(nodeB, t(9));
   expect(runs.lastEnded(nodeA)).toMatchObject({ endedAt: t(5), run: own });
+});
+
+test('activity replays once per Node and log, independent of time, and cannot create a run', () => {
+  const subject = 'packages.item:mise:node';
+  const begin = {
+    candidate: '22.2',
+    event: 'started',
+    from: ['22.1'],
+    reason: 'approved upgrade',
+    subject,
+  };
+  agent.append('activity', begin, t(-900));
+  agent.append(
+    'activity',
+    { attempt: 1, event: 'completed', reason: 'verified', subject, to: ['22.2'] },
+    t(-800),
+  );
+  agent.append('activity', begin, t(-900));
+  agent.append(
+    'activity',
+    { attempt: 3, event: 'failed', reason: 'verification failed', subject },
+    t(-900),
+  );
+  hubTime = t(900);
+  agent.send(0);
+  agent.send(0);
+  database.close();
+  database = openDatabase(join(directory, 'hub.db'));
+  agent.send(0);
+  expect(readActivity(database, nodeA)).toMatchObject([
+    {
+      attempt: 1,
+      event: 'started',
+      log: logOne,
+      node: nodeA,
+      occurredAt: t(-900),
+      recordedAt: t(900),
+      source: 'agent',
+      subject,
+    },
+    { attempt: 1, event: 'completed', to: ['22.2'] },
+    { attempt: 3, event: 'started' },
+    { attempt: 3, event: 'failed', reason: 'verification failed' },
+  ]);
+  expect(readActivity(database, nodeB)).toEqual([]);
+  expect(runStore(database).list(nodeA)).toEqual([]);
+  expect(nodeStateStore(database).get(nodeA)?.state).toEqual({});
+});
+
+test('the audit takes pushed attempts from accepted statuses only and separates a failure, an interruption and a skip', () => {
+  const run = pushed();
+  agent.append('operation', working(newRunIdentity(), 'brew:a'));
+  agent.append('run', accepted(run));
+  agent.append('operation', working(run, 'brew:a'), t(-2200));
+  agent.send(0);
+  agent.append('operation', ended(run, 'brew:a', 'failed', 'verification failed\nTOKEN=plaintext'));
+  agent.append('operation', ended(run, 'brew:b', 'skipped', 'requires brew:a'));
+  agent.append('operation', working(run, 'brew:c'));
+  agent.append('operation', { ...ended(run, 'brew:c', 'failed'), interrupted: true });
+  agent.send(0);
+  agent.send(0);
+  const audit = readActivity(database, nodeA);
+  expect(audit).toMatchObject([
+    { event: 'working', occurredAt: t(-2200), run, source: 'operator', subject: 'brew:a' },
+    { event: 'failed', reason: expect.stringContaining('verification failed') },
+    { event: 'skipped', reason: 'requires brew:a', subject: 'brew:b' },
+    { event: 'working', subject: 'brew:c' },
+    { event: 'interrupted', reason: expect.stringContaining('never started') },
+  ]);
+  expect(JSON.stringify(audit)).not.toContain('plaintext');
+});
+
+test('a lost run interrupts work once and skips pending operations, as a refusal skips all', () => {
+  const lost = pushed();
+  agent.append('run', accepted(lost));
+  agent.append('operation', working(lost, 'brew:a'));
+  agent.send(0);
+  hubTime = t(600);
+  const replacement = new AgentLog(logTwo);
+  replacement.send(0);
+  replacement.send(0);
+  const refused = pushed(logTwo);
+  runs.recordRefused(refused, 'too_many_runs', 'No capacity.', t(900));
+  const audit = readActivity(database, nodeA);
+  expect(audit.filter((row) => row.run === lost)).toMatchObject([
+    { event: 'working', subject: 'brew:a' },
+    {
+      event: 'interrupted',
+      occurredAt: t(600),
+      reason: expect.stringContaining('lost'),
+      subject: 'brew:a',
+    },
+    { event: 'skipped', subject: 'brew:b' },
+    { event: 'skipped', subject: 'brew:c' },
+  ]);
+  expect(audit.filter((row) => row.run === refused)).toHaveLength(3);
+  expect(audit.at(-1)).toMatchObject({
+    event: 'skipped',
+    occurredAt: t(900),
+    reason: 'No capacity.',
+  });
+});
+
+test('a gap leaves a reported independent start interrupted, never completed by the new log', () => {
+  const change = {
+    event: 'started',
+    reason: 'approved upgrade',
+    subject: 'packages.item:apt:tool',
+  };
+  agent.append('activity', change);
+  agent.send(0);
+  const replacement = new AgentLog(logTwo);
+  replacement.append('activity', change);
+  replacement.append('activity', { ...change, attempt: 1, event: 'completed', reason: 'verified' });
+  replacement.send(0);
+  new AgentLog(logOne).send(0);
+  new AgentLog(logTwo).send(0);
+  expect(readActivity(database, nodeA)).toMatchObject([
+    { attempt: 1, event: 'started', log: logOne },
+    { attempt: 1, event: 'interrupted', log: logOne },
+    { attempt: 1, event: 'started', log: logTwo },
+    { attempt: 1, event: 'completed', log: logTwo },
+  ]);
+});
+
+test('pushed package versions survive projection and an old operation with no versions still replays', () => {
+  const run = newRunIdentity();
+  const subject = 'packages.item:apt:tool';
+  runs.recordPending(
+    nodeA,
+    run,
+    logOne,
+    [{ ...operation(subject), formula: 'packages.item' }, operation('other')],
+    hubTime,
+  );
+  agent.append('run', { event: 'accepted', operations: [subject, 'other'], run });
+  agent.append('operation', { ...working(run, subject), candidate: '18.2', from: ['18.1'] });
+  agent.send(0);
+  agent.append('operation', { ...ended(run, subject, 'completed'), to: ['18.2'] });
+  agent.append('operation', working(run, 'other'));
+  agent.send(0);
+  const audit = readActivity(database, nodeA);
+  expect(audit).toMatchObject([
+    { candidate: '18.2', event: 'working', from: ['18.1'] },
+    { event: 'completed', to: ['18.2'] },
+    { event: 'working', subject: 'other' },
+  ]);
+  expect(audit.at(-1)).not.toHaveProperty('from');
 });

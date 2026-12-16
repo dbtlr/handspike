@@ -295,3 +295,15 @@ test('entries written before migration 2 take their digests once each, in sequen
     old.close();
   }
 });
+
+test('recovery can look up each outcome by the integer start sequence', () => {
+  const plan = database
+    .query<{ detail: string }, []>(
+      `EXPLAIN QUERY PLAN SELECT sequence FROM log_entry AS start
+     WHERE kind = 'activity' AND NOT EXISTS (
+       SELECT 1 FROM log_entry AS outcome WHERE outcome.kind = 'activity'
+         AND CAST(json_extract(outcome.payload, '$.attempt') AS INTEGER) = start.sequence)`,
+    )
+    .all();
+  expect(plan.some(({ detail }) => /SEARCH outcome .*activity_outcome/u.test(detail))).toBe(true);
+});

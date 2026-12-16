@@ -4,7 +4,7 @@ title: "ADR-0003 - Observed state and history live in the Hub's database, not in
 description: "The repository holds settled configuration. Observed state, the release log, and the state-shift log live in a database on the Hub."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-02
+modified: 2026-12-15
 ---
 # ADR-0003 - Observed state and history live in the Hub's database, not in git
 
@@ -21,8 +21,13 @@ The repository holds settled configuration: what each Node should look like. Eve
 | Node state | The current observed state of each Node | Calculating drift against the configuration |
 | Release log | The exact consequence of every release: what changed, from what, to what | Debugging a problem; rolling back correctly |
 | State-shift log | An append-only record of every change to each Node's state | Knowing how each Node's state moved over time |
+| Activity audit log | Attempts, outcomes and hold transitions for each Node | Following an apply and independent Agent work across disconnections |
 
 Each Agent keeps its own state-shift log locally and can send it to the Hub at any time. After a lost connection the Agent replays what changed and when.
+
+The Hub appends to the [activity audit log](../activity.md) in the same transaction that records each operation status or independent activity entry. It also records the holds it finds while applying a plan, including a plan that sends nothing. It keeps the original event time beside the Hub's recording time. Each Node's entries read in Hub recording order, including when the Agent replays work from an earlier day.
+
+A hold belongs to one Node, source and subject. Its reason and any known versions distinguish a change from a repeated observation. A clearance names the previous reason. A read-only plan changes nothing. Existing logs and run records survive migration. The audit starts with new decisions and newly received entries.
 
 ## Considered options
 
@@ -35,3 +40,4 @@ Each Agent keeps its own state-shift log locally and can send it to the Hub at a
 
 ## Changelog
 - 2026-12-02: How the Agent reports and replays its log, how the Hub tells what it holds, and what the Hub records when an Agent's log is restored or started again are settled in [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
+- 2026-12-15: Added the activity audit log and the order in which the Hub reads it.

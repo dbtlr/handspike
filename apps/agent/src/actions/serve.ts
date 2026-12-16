@@ -102,7 +102,7 @@ import type { Updater } from '../update/updater.js';
  *     which every call to the Hub goes, never the global `fetch`. Then opens the desired state the
  *     Agent keeps for drift with `openKeptStore` (`../state/kept.ts`), which may move a store it
  *     cannot read aside, with a warning, and start it empty.
- * 12. When paired, ends the runs the log holds as accepted and not ended, with `settleRunsAtStart`
+ * 12. When paired, `settleRunsAtStart` interrupts unfinished independent attempts and ends held runs
  *     (ADR-0044): each operation whose last entry is `working` fails as interrupted, and each with
  *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at the
  *     check-in interval kept in `check-in-interval.json` (`../state/check-in-interval.ts`), or at

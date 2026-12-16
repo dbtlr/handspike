@@ -70,6 +70,8 @@ test('a 409 log_conflict answer is a conflict', async () => {
 });
 
 test.each([
+  ['a Hub at an older version', answering(426, { code: 'version_unsupported' }), /HTTP 426/u],
+  ['an unknown log entry kind', answering(400, { code: 'malformed' }), /HTTP 400/u],
   ['another status', answering(500, { log, outcome: 'recorded' }), /HTTP 500/u],
   ['a refused credential', answering(401, { code: 'unauthenticated' }), /HTTP 401/u],
   ['a body that is not JSON', answering(200, 'not json'), /did not parse/u],

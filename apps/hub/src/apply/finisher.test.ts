@@ -9,6 +9,7 @@ import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { readActivity } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
@@ -605,4 +606,30 @@ test('stop gives up on work that never ends once its bound passes', async () => 
   expect(pushes).toBe(0);
   release.resolve();
   await after;
+});
+
+test('report catch-up clears an earlier hold once when the configuration no longer needs it', async () => {
+  markBehind();
+  const waiting = finisher(nodeACheckout({ '.zshrc': 'a\n' }), sudoFiles);
+  await waiting.afterReport(nodeA, reportOf());
+  await waiting.afterReport(nodeA, reportOf());
+  clock = at(15);
+  const settled = finisher(nodeACheckout());
+  await settled.afterReport(nodeA, reportOf());
+  await settled.afterReport(nodeA, reportOf());
+  expect(readActivity(database, nodeA)).toMatchObject([
+    { event: 'held', occurredAt: at(10) },
+    { event: 'cleared', occurredAt: at(15) },
+  ]);
+  expect(pushes).toBe(0);
+});
+
+test('the first report after a run records new holds even during the wait to push again', async () => {
+  markBehind();
+  endedRun('failed');
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }), sudoFiles);
+  await f.afterReport(nodeA, reportOf());
+  await f.afterReport(nodeA, reportOf());
+  expect(readActivity(database, nodeA).filter((row) => row.event === 'held')).toHaveLength(1);
+  expect(pushes).toBe(0);
 });

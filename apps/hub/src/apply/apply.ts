@@ -1,5 +1,6 @@
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 
+import { recordApplyHolds } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
 import type { BehindReason } from '../database/behind.js';
 import { runStore } from '../database/runs.js';
@@ -154,6 +155,16 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
   return plan.run.some(({ needsFacts }) => missingFact(needsFacts) !== undefined);
 }
 
+/** A decision that marks the Node behind also records the holds the plan found. */
+export function markPlan(c: ApplyContext, plan: NodePlan, mark: () => void) {
+  c.database
+    .transaction(() => {
+      recordApplyHolds(c.database, plan, c.now());
+      mark();
+    })
+    .immediate();
+}
+
 /**
  * Applies `plan` under the Node's push lock, which the caller holds after `settleRuns` found no run
  * in progress. A plan of a state the Node has left changes nothing. Otherwise a plan with nothing
@@ -177,19 +188,30 @@ export async function applyLocked(
     };
   }
   if (nothingLeftToDo(plan)) {
-    return { behind: behind.clear(node, plan.plannedAt), kind: 'nothing-to-do' };
+    const cleared = c.database
+      .transaction(() => {
+        const result = behind.clear(node, plan.plannedAt);
+        if (result === 'cleared') {
+          recordApplyHolds(c.database, plan, c.now());
+        }
+        return result;
+      })
+      .immediate();
+    return { behind: cleared, kind: 'nothing-to-do' };
   }
   const needsSudo = plan.held.some((entry) => entry.needsSudo);
   if (plan.run.length === 0) {
-    behind.mark(
-      node,
-      'held',
-      needsSudo ? 'The Node needs sudo.' : heldDetail(plan.held),
-      // Keep the run whose one-run checks still cover this pending apply.
-      needsSudo ? behind.get(node)?.run : undefined,
-      c.now(),
-      needsSudo,
-    );
+    markPlan(c, plan, () => {
+      behind.mark(
+        node,
+        'held',
+        needsSudo ? 'The Node needs sudo.' : heldDetail(plan.held),
+        // Keep the run whose one-run checks still cover this pending apply.
+        needsSudo ? behind.get(node)?.run : undefined,
+        c.now(),
+        needsSudo,
+      );
+    });
     return { held: plan.held, kind: 'all-held' };
   }
   const carried = runStore(c.database).inProgress(node);
@@ -204,16 +226,18 @@ export async function applyLocked(
       ...(sudoPassword === undefined ? {} : { sudoPassword }),
       admit: () => c.admit?.() !== false && !stateMoved(c, plan),
       onRecording: (run) => {
-        behind.mark(
-          node,
-          'applying',
-          needsSudo
-            ? `The Node needs sudo. Pushing independent work in ${run}.`
-            : `Run ${run} is being pushed.`,
-          run,
-          c.now(),
-          needsSudo,
-        );
+        markPlan(c, plan, () => {
+          behind.mark(
+            node,
+            'applying',
+            needsSudo
+              ? `The Node needs sudo. Pushing independent work in ${run}.`
+              : `Run ${run} is being pushed.`,
+            run,
+            c.now(),
+            needsSudo,
+          );
+        });
       },
     },
   );

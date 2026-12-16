@@ -5,7 +5,7 @@ import type { Report } from '@handspike/api/report.js';
 import { behindStore } from '../database/behind.js';
 import { runStore } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
-import { applyLocked, settleRuns, stateMoved } from './apply.js';
+import { applyLocked, markPlan, settleRuns, stateMoved } from './apply.js';
 import type { ApplyContext } from './apply.js';
 import { nothingLeftToDo, planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
@@ -137,7 +137,7 @@ export function applyFinisher(c: FinisherContext): Finisher {
       return;
     }
     if (nothingLeftToDo(plan)) {
-      behind.clear(node, plan.plannedAt);
+      await applyLocked(c, plan);
       return;
     }
     const ended = inWait(node, report, heardAt);
@@ -146,11 +146,13 @@ export function applyFinisher(c: FinisherContext): Finisher {
         ended.lacking > 0
           ? `ended with ${String(ended.lacking)} operation(s) failed or skipped`
           : 'ended with every operation completed, and changes remain';
-      if (plan.held.some((entry) => entry.needsSudo)) {
-        behind.mark(node, 'held', 'The Node needs sudo.', ended.run, c.now(), true);
-      } else {
-        behind.mark(node, 'incomplete', `Run ${ended.run} ${left}.`, ended.run, c.now());
-      }
+      markPlan(c, plan, () => {
+        if (plan.held.some((entry) => entry.needsSudo)) {
+          behind.mark(node, 'held', 'The Node needs sudo.', ended.run, c.now(), true);
+        } else {
+          behind.mark(node, 'incomplete', `Run ${ended.run} ${left}.`, ended.run, c.now());
+        }
+      });
       return;
     }
     await applyLocked(c, plan);

@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { verifyChain } from '@handspike/api/report.js';
+import { entryDigest, verifyChain } from '@handspike/api/report.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
@@ -834,7 +834,8 @@ test('latestObserved keeps the newest observed entry of each provider over many 
   });
   expect(reopened.latestObserved().get('provider-3')).toEqual(later);
   expect(reopened.latestObserved().size).toBe(7);
-});
+  // Each of the 500 appends waits for a durable write.
+}, 30_000);
 
 test('a conflict moves the log aside and starts a new log identity whose origin names the folder', () => {
   const log = open();
@@ -902,4 +903,41 @@ test('the runs accepted and not ended read back in the order they were accepted'
   expect(log.unendedRuns()).toEqual([runB, runA]);
   log.append(runEntry({ event: 'ended', run: runB }));
   expect(log.unendedRuns()).toEqual([runA]);
+});
+
+test('an Agent upgrades a run log without replacing its identity, entries or digest chain', () => {
+  const folder = paths.logFolder;
+  const identity = writeLog(folder, 0);
+  const old = connect(join(folder, 'agent.db'));
+  const accepted = {
+    kind: 'run' as const,
+    occurredAt: at,
+    payload: { event: 'accepted', operations: ['a:1'], run: crypto.randomUUID() },
+    sequence: 1,
+  };
+  const digest = entryDigest(undefined, accepted);
+  try {
+    for (const migration of migrations.slice(1, 3)) {
+      old.run(migration.sql);
+    }
+    old.run('PRAGMA user_version = 3');
+    old
+      .query('INSERT INTO log_entry VALUES (1, ?, ?, ?, ?)')
+      .run(at, accepted.kind, JSON.stringify(accepted.payload), digest);
+    expect(() =>
+      old.query("INSERT INTO log_entry VALUES (2, ?, 'activity', '{}', ?)").run(at, digest),
+    ).toThrow();
+  } finally {
+    old.close();
+  }
+  const log = open();
+  expect(log.identity.identity).toBe(identity);
+  expect(log.runEntries(accepted.payload.run)).toEqual([{ ...accepted, digest }]);
+  log.append({
+    kind: 'activity',
+    occurredAt: now,
+    payload: { event: 'held', reason: 'needs sudo', subject: 'a:1' },
+  });
+  expect(verifyChain(undefined, log.readSince(0, 2))).toBeUndefined();
+  expect(log.unendedRuns()).toEqual([accepted.payload.run]);
 });

@@ -6,6 +6,7 @@ import type { RunOperation } from '@handspike/api/run.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { readActivity } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
@@ -482,4 +483,82 @@ test('a Node whose Agent connection names another version gets no push, and is b
   expect(calls).toEqual([]);
   expect(runStore(database).list(nodeA)).toEqual([]);
   expect(behind()).toMatchObject({ reason: 'not-at-hub-version' });
+});
+
+test('an apply records only transitions in the holds of a current plan, never its inputs or description', async () => {
+  const first = {
+    ...heldOp,
+    description: 'do not copy this description',
+    needsSudo: 'declared' as const,
+  };
+  const c = context();
+  const held = planOf([], [first]);
+  await applyPlan(c, held);
+  await applyPlan(c, held);
+  const changed: HeldOperation = {
+    ...heldOp,
+    reason: { kind: 'requires-held', operation: 'TOKEN=plaintext' },
+  };
+  await applyPlan(c, planOf([], [changed]));
+  await applyPlan(c, { ...planOf([]), basis: { log: reporter.log, sequence: 900 } });
+  expect(readActivity(database, nodeA)).toHaveLength(2);
+  await applyPlan(c, { ...planOf([]), plannedAt: at(11) });
+  await applyPlan(c, { ...planOf([]), plannedAt: at(12) });
+  expect(calls).toEqual([]);
+  const audit = readActivity(database, nodeA);
+  expect(audit).toMatchObject([
+    {
+      event: 'held',
+      occurredAt: held.plannedAt,
+      reason: 'needs sudo (declared)',
+      source: 'operator',
+      subject: first.id,
+    },
+    { event: 'hold-changed', reason: expect.stringContaining('<redacted '), subject: first.id },
+    { event: 'cleared', subject: first.id },
+  ]);
+  expect(JSON.stringify(audit)).not.toMatch(/description|plaintext/);
+});
+
+test('a different installed version changes the evidence of an otherwise identical package hold', async () => {
+  const held = { ...heldOp, id: 'packages.item:apt:tool', needsSudo: 'declared' as const };
+  for (const version of ['18.1', '18.1', '18.2']) {
+    reporter.report({
+      observed: {
+        packages: {
+          data: {
+            apt: {
+              installed: true,
+              interrupted: false,
+              refreshedAt: null,
+              rows: [
+                {
+                  architecture: 'amd64',
+                  declared: true,
+                  held: false,
+                  installedByHandspike: true,
+                  manager: 'apt',
+                  name: 'tool',
+                  reason: 'direct',
+                  versions: [version],
+                },
+              ],
+            },
+            installed: false,
+            otherOwner: false,
+            rows: [],
+            writable: false,
+          },
+          provider: 'packages',
+          status: 'captured',
+        },
+      },
+    });
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each apply sees the next report.
+    await applyPlan(context(), planOf([], [held]));
+  }
+  expect(readActivity(database, nodeA)).toMatchObject([
+    { event: 'held', from: ['18.1'] },
+    { event: 'hold-changed', from: ['18.2'] },
+  ]);
 });
