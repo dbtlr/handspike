@@ -867,6 +867,17 @@ test('a failed refresh fails the install it was part of, and the run never refre
   expect(m.changesSince()).toEqual(['apt-get update']);
 });
 
+test('a declared name no package has fails its install, never installing what it matches as a pattern', async () => {
+  const m = aptMachine();
+  m.state.published.set('figlet', '2.2.5-3+b2').set('toilet', '0.3-3');
+  expect(await m.run(deb({ name: 'fig.et' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt-get install --no-remove fig.et exited with code 100',
+  });
+  expect(m.state.packages.has('figlet')).toBe(false);
+  expect(m.previous.size).toBe(0);
+});
+
 test('an installed package without a version is adopted as it is, reading no index', async () => {
   const m = aptMachine();
   m.install('curl', '8.14.1-2+deb13u7');

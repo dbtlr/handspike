@@ -23,6 +23,12 @@ export const dpkgJournal = '/var/lib/dpkg/updates';
 export const dpkgFormat = `\${Package}\\t\${Architecture}\\t\${Version}\\t\${db:Status-Want}\\t\${db:Status-Status}\\n`;
 
 /**
+ * apt-get's options for every run that names a package: the name stands for the one package of
+ * that name, never for a regular expression apt falls back to when no package has it.
+ */
+const aptGetOptions = ['-o', 'APT::Cmd::Pattern-Only=true'];
+
+/**
  * What every change runs through sudo, before its own arguments: noninteractive, keeping a
  * configuration file the operator changed, and waiting up to two minutes for another apt or dpkg
  * to release its lock. It never lets apt change a held package.
@@ -34,6 +40,7 @@ export const aptGetPrefix = [
   aptTools.aptGet,
   '-y',
   '-q',
+  ...aptGetOptions,
   '-o',
   'Dpkg::Options::=--force-confdef',
   '-o',
@@ -365,7 +372,7 @@ export const aptAdapter = {
    * null when apt refuses to plan the removal.
    */
   async removes(executor: Executor, name: string, native: string): Promise<string[] | null> {
-    const ran = await executor.run(aptTools.aptGet, ['-s', 'remove', name], {
+    const ran = await executor.run(aptTools.aptGet, [...aptGetOptions, '-s', 'remove', name], {
       cwd: '/',
       env: { LC_ALL: 'C' },
       timeoutMs: readTimeout,

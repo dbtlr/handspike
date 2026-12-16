@@ -248,6 +248,18 @@ test('a simulated removal names the other packages apt would remove, or null whe
   ]);
 });
 
+test('a name no package has never stands for the packages it matches as a pattern', async () => {
+  const m = machine();
+  m.install('figlet', '2.2.5-3+b2');
+  m.state.index.set('figlet', '2.2.5-3+b2').set('libfiglet0', '2.2.5-3+b2');
+  expect(await aptAdapter.removes(m.executor, 'fig.et', 'arm64')).toBeNull();
+  expect(await aptAdapter.remove(m.executor, 'fig.et')).toMatchObject({ ok: false });
+  expect(await aptAdapter.install(m.executor, 'fig.et')).toMatchObject({ ok: false });
+  expect(await aptAdapter.upgrade(m.executor, 'fig.et')).toMatchObject({ ok: false });
+  expect(m.state.packages.get('figlet')?.status).toBe('installed');
+  expect(m.state.packages.has('libfiglet0')).toBe(false);
+});
+
 test('each change runs apt-get through sudo noninteractively, never letting apt remove or change a hold', async () => {
   const m = machine();
   m.state.index.set('curl', '8.14.1-2+deb13u7');
@@ -268,6 +280,8 @@ test('each change runs apt-get through sudo noninteractively, never letting apt 
     '/usr/bin/apt-get',
     '-y',
     '-q',
+    '-o',
+    'APT::Cmd::Pattern-Only=true',
     '-o',
     'Dpkg::Options::=--force-confdef',
     '-o',

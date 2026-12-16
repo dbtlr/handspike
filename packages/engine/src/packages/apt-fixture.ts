@@ -7,6 +7,22 @@ import { aptGetPrefix, aptTools, dpkgFormat, inspectScript } from './apt.js';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 const refused = (stderr: string): RunResult => ({ code: 100, stdout: '', stderr });
 
+/** apt-get's arguments with each `-o <option>=<value>` pair taken out into `options`. */
+function aptArguments(args: readonly string[]) {
+  const options = new Map<string, string>();
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const [option, value] = args[i] === '-o' ? (args[i + 1]?.split('=') ?? []) : [];
+    if (option !== undefined && value !== undefined) {
+      options.set(option, value);
+      i++;
+    } else {
+      rest.push(args[i]!);
+    }
+  }
+  return { options, rest };
+}
+
 /** One package dpkg knows, under its name for the native architecture or `name:arch`. */
 type Known = {
   architecture: string;
@@ -131,22 +147,39 @@ export function scriptedApt() {
         .join(''),
     );
   };
+  /**
+   * The packages apt takes `name` for: the one of that name or, when none has it and
+   * `APT::Cmd::Pattern-Only` is not set, every one whose name matches it as a regular expression.
+   */
+  const named = (name: string, known: Iterable<string>, patternOnly: boolean) => {
+    const all = [...new Set(known)];
+    if (all.includes(name)) {
+      return [name];
+    }
+    return patternOnly ? [] : all.filter((each) => new RegExp(name, 'u').test(each));
+  };
   /** The packages a removal of `name` takes with it, or undefined when apt refuses. */
-  const removal = (name: string) =>
-    state.protectedPackages.has(name)
-      ? undefined
-      : [name, ...(state.dependents.get(name) ?? [])].filter(installed);
+  const removal = (name: string, patternOnly: boolean) => {
+    const targets = named(name, state.packages.keys(), patternOnly);
+    if (targets.length === 0 || targets.some((each) => state.protectedPackages.has(each))) {
+      return undefined;
+    }
+    const removed = targets.flatMap((each) => [each, ...(state.dependents.get(each) ?? [])]);
+    return [...new Set(removed)].filter(installed);
+  };
   const aptGet: ScriptedProgram = (args) => {
-    const key = `apt-get ${args.join(' ')}`;
+    const { options, rest } = aptArguments(args);
+    // The key leaves out apt's options, as the key of a change leaves out sudo's prefix.
+    const key = `apt-get ${rest.join(' ')}`;
     state.runs.push(key);
     if (state.fail.has(key)) {
       return state.fail.get(key);
     }
-    const [flag, verb, name = ''] = args;
-    if (flag !== '-s' || verb !== 'remove' || args.length !== 3) {
+    const [flag, verb, name = ''] = rest;
+    if (flag !== '-s' || verb !== 'remove' || rest.length !== 3) {
       throw new Error(`unscripted ${key}`);
     }
-    const removed = removal(name);
+    const removed = removal(name, options.get('APT::Cmd::Pattern-Only') === 'true');
     if (removed === undefined) {
       return refused(
         'E: Error, pkgProblemResolver::Resolve generated breaks, this may be caused by held packages.\n',
@@ -156,10 +189,12 @@ export function scriptedApt() {
       `${simulationNote}${removed.map((each) => `Remv ${each} [${state.packages.get(each)!.version}]\n`).join('')}`,
     );
   };
-  const change = (args: readonly string[]): RunResult => {
+  /** One change: apt-get's arguments after sudo's prefix, and the options the whole run sets. */
+  const change = (args: readonly string[], options: ReadonlyMap<string, string>): RunResult => {
+    const patternOnly = options.get('APT::Cmd::Pattern-Only') === 'true';
     const [verb, ...rest] = args;
     const name = rest.at(-1) ?? '';
-    const options = rest.slice(0, -1).join(' ');
+    const flags = rest.slice(0, -1).join(' ');
     if (state.interrupted && verb !== 'update') {
       return refused(
         "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n",
@@ -178,36 +213,38 @@ export function scriptedApt() {
         'E: Held packages were changed and -y was used without --allow-change-held-packages.\n',
       );
     }
-    if (
-      verb === 'install' &&
-      (options === '--no-remove' || options === '--only-upgrade --no-remove')
-    ) {
+    if (verb === 'install' && (flags === '--no-remove' || flags === '--only-upgrade --no-remove')) {
       if (state.conflicts.has(name)) {
         return refused('E: Packages need to be removed but remove is disabled.\n');
       }
-      const candidate = state.refreshed === null ? undefined : state.index.get(name);
-      if (options === '--only-upgrade --no-remove') {
-        if (known?.status === 'installed' && candidate !== undefined) {
-          known.version = candidate;
-        }
-        return ok();
-      }
-      if (candidate === undefined) {
+      const offered = state.refreshed === null ? new Map<string, string>() : state.index;
+      const targets = named(name, [...offered.keys(), ...state.packages.keys()], patternOnly);
+      if (targets.length === 0) {
         return refused(`E: Unable to locate package ${name}\n`);
       }
-      if (known?.status !== 'installed') {
-        state.packages.set(name, {
-          architecture: name.includes(':') ? name.split(':')[1]! : state.native,
-          version: candidate,
-          status: 'installed',
-          want: 'install',
-          mark: 'manual',
-        });
+      for (const each of targets) {
+        const candidate = offered.get(each);
+        const present = state.packages.get(each);
+        if (flags === '--only-upgrade --no-remove') {
+          if (present?.status === 'installed' && candidate !== undefined) {
+            present.version = candidate;
+          }
+        } else if (candidate === undefined) {
+          return refused(`E: Unable to locate package ${name}\n`);
+        } else if (present?.status !== 'installed') {
+          state.packages.set(each, {
+            architecture: each.includes(':') ? each.split(':')[1]! : state.native,
+            version: candidate,
+            status: 'installed',
+            want: 'install',
+            mark: 'manual',
+          });
+        }
       }
       return ok();
     }
-    if (verb === 'remove' && options === '') {
-      const removed = removal(name);
+    if (verb === 'remove' && flags === '') {
+      const removed = removal(name, patternOnly);
       if (removed === undefined) {
         return refused('E: Error, pkgProblemResolver::Resolve generated breaks.\n');
       }
@@ -243,7 +280,7 @@ export function scriptedApt() {
       }
       return { code: 1, stdout: '', stderr: 'sudo: a password is required\n' };
     }
-    return change(rest);
+    return change(rest, aptArguments(args.slice(args.indexOf(aptTools.aptGet) + 1)).options);
   };
   const sh: ScriptedProgram = (args) => {
     if (
