@@ -50,7 +50,8 @@ export type LogEntryInput = {
   readonly occurredAt: string;
   /**
    * What kind of change it is: `observed`, one capture source's new capture result, or `run` and
-   * `operation`, a run's statuses (ADR-0044). The log refuses any kind its version does not know.
+   * `operation`, a run's statuses, or `activity`, an independent attempt or hold transition
+   * (ADR-0044). The log refuses any kind its version does not know.
    */
   readonly kind: EntryKind;
   readonly payload: JsonValue;
@@ -112,6 +113,10 @@ export type LocalLog = {
    * the run, so its cost does not grow with the log.
    */
   readonly runEntries: (run: string) => readonly LogEntry[];
+  /** The last independent hold transition for this subject, including clearance. */
+  readonly lastHold: (subject: string) => LogEntry | undefined;
+  /** Independent starts with no outcome in this log, in start order. */
+  readonly unfinishedActivity: () => readonly LogEntry[];
   /** The runs the log holds as accepted and not ended, in the order they were accepted. */
   readonly unendedRuns: () => readonly string[];
   /**
@@ -508,7 +513,31 @@ function openedLog(
   const selectUnended = database.query<{ run: string }, []>(
     `SELECT json_extract(payload, '$.run') AS run FROM log_entry WHERE kind = 'run' GROUP BY run HAVING SUM(json_extract(payload, '$.event') = 'accepted') > 0 AND SUM(json_extract(payload, '$.event') = 'ended') = 0 ORDER BY MIN(sequence)`,
   );
-  const statements = [last, insert, select, selectAt, selectObserved, selectRun, selectUnended];
+  const selectHold = database.query<EntryRow, [string]>(
+    `SELECT ${entryColumns} FROM log_entry
+      WHERE kind = 'activity' AND json_extract(payload, '$.event') IN ('held','hold-changed','cleared')
+        AND json_extract(payload, '$.subject') = ? ORDER BY sequence DESC LIMIT 1`,
+  );
+  // Match the integer affinity of sequence in the index and its lookup. A bare
+  // json_extract otherwise makes SQLite scan the outcomes once per start.
+  const unfinished = database.query<EntryRow, []>(
+    `SELECT ${entryColumns} FROM log_entry AS start
+      WHERE kind = 'activity' AND json_extract(payload, '$.event') = 'started'
+      AND NOT EXISTS (SELECT 1 FROM log_entry AS outcome WHERE outcome.kind = 'activity'
+        AND CAST(json_extract(outcome.payload, '$.attempt') AS INTEGER) = start.sequence)
+      ORDER BY sequence`,
+  );
+  const statements = [
+    unfinished,
+    selectHold,
+    last,
+    insert,
+    select,
+    selectAt,
+    selectObserved,
+    selectRun,
+    selectUnended,
+  ];
 
   // Reads the next sequence and the digest before it, and inserts, in one write transaction.
   const appendOne = database.transaction((input: LogEntryInput, payload: string): LogEntry => {
@@ -564,6 +593,10 @@ function openedLog(
       return row === null ? undefined : readEntry(row);
     },
     identity,
+    lastHold: (subject) => {
+      const row = reading(() => selectHold.get(subject));
+      return row === null ? undefined : readEntry(row);
+    },
     lastSequence: () => reading(() => last.get())?.sequence ?? 0,
     latestObserved: () => new Map(latest),
     readSince: (sequence, limit) => {
@@ -587,6 +620,7 @@ function openedLog(
     },
     runEntries: (run) => reading(() => selectRun.all(run)).map(readEntry),
     unendedRuns: () => reading(() => selectUnended.all()).map((row) => row.run),
+    unfinishedActivity: () => reading(() => unfinished.all()).map(readEntry),
   };
 }
 

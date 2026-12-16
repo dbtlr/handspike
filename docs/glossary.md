@@ -188,8 +188,14 @@ _Avoid_: Offline, down, dead
 Said of a Node whose planned changes have not all completed, because the Hub could not reach it, its run has not ended, or some of its operations did not complete or were held back. A Node whose Agent or CLI is not yet at the Hub's version of handspike is also behind.
 
 **State-shift log**:
-The append-only record of every change to a Node's state, and of the statuses the Agent gives each run's operations. Each Agent keeps its own log and replays it to the Hub, which keeps the log of every Node. A Node's history is what its log records; the log itself is not called a history.
+The append-only record of every change to a Node's state, the statuses the Agent gives each run's operations, and its independent activity. Each Agent keeps its own log and replays it to the Hub, which keeps the log of every Node. A Node's history is what its log records; the log itself is not called a history.
 _Avoid_: Event log, journal
+
+**Activity audit log**:
+The Hub's record of change attempts, outcomes and hold transitions on each Node, in the order the Hub recorded them. It covers operator applies and independent Agent work. An independent attempt is identified by its Node, log identity and the sequence of its start. A pushed operation is identified by its run and subject.
+
+**Hold**:
+A reason to leave a change waiting. A hold transition records when a hold starts, changes or clears for a subject and source. A restore hold concerns the whole Hub.
 
 **Log identity**:
 The random name an Agent gives its state-shift log each time it starts one from nothing, which tells one count of the log's entries from the next.
@@ -208,7 +214,7 @@ The random name the Hub gives one attempt to bring a Node to its version of hand
 _Avoid_: Update ID, job ID, request ID
 
 **Report**:
-An Agent's message to the Hub carrying its state-shift log: what it observed, the statuses of its runs, and where its Node has drifted. What an operation changed is reported in its status.
+An Agent's message to the Hub carrying its state-shift log: what it observed, the statuses of its runs, its independent activity, and where its Node has drifted. What an operation changed is reported in its status.
 
 ## Delivery
 

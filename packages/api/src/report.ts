@@ -4,6 +4,7 @@ import { packageScope } from '@handspike/engine/packages/schema.js';
 import { keyLocation } from '@handspike/engine/settings/schema.js';
 import { z } from 'zod';
 
+import { activityPayloadSchema } from './activity.js';
 import { driftSnapshotSchema } from './drift.js';
 import { attemptIdentitySchema, instanceIdentitySchema, logIdentitySchema } from './identity.js';
 import { instantSchema } from './instant.js';
@@ -83,7 +84,7 @@ export type LogOrigin = z.infer<typeof logOriginSchema>;
  * The kinds of log entry. Kinds only add; a Hub knows every kind up to its own version, and a version
  * that adds one migrates the Agent's log (ADR-0044). `run` and `operation` carry a run's statuses.
  */
-export const entryKinds = ['observed', 'run', 'operation'] as const;
+export const entryKinds = ['observed', 'run', 'operation', 'activity'] as const;
 
 export type EntryKind = (typeof entryKinds)[number];
 
@@ -147,6 +148,10 @@ export function verifyChain(
 
 // What each kind's payload must be, and what a report that breaks it is told.
 const payloadRules: Record<EntryKind, { message: string; schema: z.ZodType }> = {
+  activity: {
+    message: 'An activity entry names an independent attempt or hold transition on this Node.',
+    schema: activityPayloadSchema,
+  },
   observed: {
     message:
       'An observed entry names its capture source, in the form of a capture source id, and its status.',

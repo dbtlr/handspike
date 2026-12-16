@@ -728,6 +728,45 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE node DROP COLUMN agent_origin;
     `,
   },
+  {
+    name: 'Activity audit log',
+    number: 18,
+    // The Hub appends to this projection in the transaction that records each new entry.
+    // Positions also order holds found here, which have no Agent log entry.
+    sql: `
+      CREATE TABLE activity (
+        position INTEGER PRIMARY KEY CHECK (position BETWEEN 1 AND 9007199254740991),
+        node TEXT NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('operator', 'agent')),
+        subject TEXT NOT NULL,
+        event TEXT NOT NULL,
+        ${instant('occurred_at')},
+        ${instant('recorded_at')},
+        evidence TEXT NOT NULL CHECK(json_valid(evidence))
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TRIGGER activity_takes_next_position BEFORE INSERT ON activity
+      WHEN NEW.position IS NOT (SELECT COALESCE(MAX(position), 0) + 1 FROM activity)
+      BEGIN
+        SELECT RAISE(ABORT, 'the activity audit log is append-only');
+      END;
+      CREATE TRIGGER activity_refuses_update BEFORE UPDATE ON activity
+      BEGIN
+        SELECT RAISE(ABORT, 'the activity audit log is append-only');
+      END;
+      CREATE TRIGGER activity_refuses_delete BEFORE DELETE ON activity
+      BEGIN
+        SELECT RAISE(ABORT, 'the activity audit log is append-only');
+      END;
+
+      CREATE INDEX activity_by_node ON activity (node, position);
+      CREATE INDEX apply_hold ON activity (node, subject, position)
+        WHERE source = 'operator' AND event IN ('held','hold-changed','cleared');
+      CREATE INDEX independent_attempt ON activity
+        (node, json_extract(evidence, '$.log'), json_extract(evidence, '$.attempt'), position)
+        WHERE source = 'agent';
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

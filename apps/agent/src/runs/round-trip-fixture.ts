@@ -46,6 +46,7 @@ import {
 } from '../report/check-in.js';
 import type { CheckInLoop, Timers } from '../report/check-in.js';
 import { driftPass } from '../report/drift.js';
+import type { ReportOutcome } from '../report/hub-client.js';
 import { sendReport } from '../report/hub-client.js';
 import { scriptChecks } from '../report/scripts.js';
 import { holdCaptureScope } from '../state/capture-scope.js';
@@ -200,10 +201,10 @@ export type LiveHub = {
   readonly advanceClock: (ms: number) => void;
   readonly origin: string;
   /**
-   * The Hub answers every request but the Agent connection's 503 until `resumeRequests`, so a
-   * report gets no answer the Agent can read. Its Agent connections stay open and take calls.
+   * The Hub answers requests with 503 until `resumeRequests`. By default its Agent
+   * connections stay open for calls. Pass true to refuse new connections too.
    */
-  readonly pauseRequests: () => void;
+  readonly pauseRequests: (includeConnection?: boolean) => void;
   readonly resumeRequests: () => void;
   /** Cuts the Node's Agent connection from the Hub's side, as a broken network would. */
   readonly cutConnection: () => void;
@@ -231,6 +232,13 @@ export type RoundTrip = {
   readonly hub: LiveHub;
   /** The Agent as last started. */
   agent: LiveAgent;
+  /** A test can lose the reply to a real report or deliver an earlier batch again. */
+  onReport:
+    | ((
+        report: Report,
+        deliver: (batch: Report) => Promise<ReportOutcome>,
+      ) => Promise<ReportOutcome>)
+    | undefined;
   /**
    * Stands between the Agent's connection and the Agent's real handling of each call, when set:
    * it is given the call and the real handling, and answers in its place.
@@ -351,11 +359,12 @@ export async function startRoundTrip(
       version,
     });
     let paused = false;
+    let pauseConnection = false;
     // The Hub's side of the Node's newest Agent connection, which `cutConnection` cuts.
     let newest: Bun.ServerWebSocket<ConnectionData> | undefined;
     const hubServer = Bun.serve<ConnectionData>({
       fetch: (request, listener) => {
-        if (paused && new URL(request.url).pathname !== connectionPath) {
+        if (paused && (pauseConnection || new URL(request.url).pathname !== connectionPath)) {
           return new Response('paused', { status: 503 });
         }
         return hubServe.fetch(request, {
@@ -391,7 +400,8 @@ export async function startRoundTrip(
       links,
       now: hubNow,
       origin,
-      pauseRequests: () => {
+      pauseRequests: (includeConnection = false) => {
+        pauseConnection = includeConnection;
         paused = true;
       },
       push: async (operations) => {
@@ -421,6 +431,7 @@ export async function startRoundTrip(
 
     // Stands between the Agent's connection and its handling of each call, as `trip.onCall` sets.
     let onCall: RoundTrip['onCall'];
+    let onReport: RoundTrip['onReport'];
 
     // Starts the Agent on its state folder: a first start opens a new log, a later one the log it
     // left. It returns once its check-in at start has reported and its Agent connection is open
@@ -512,14 +523,16 @@ export async function startRoundTrip(
           random: () => 0.5,
           send: async (report, signal) => {
             sent.push(report);
-            return sendReport({
-              credential: issued.agentCredential,
-              fetch: peer.fetch,
-              hubOrigin: origin,
-              report,
-              signal,
-              version,
-            });
+            const deliver = (batch: Report) =>
+              sendReport({
+                credential: issued.agentCredential,
+                fetch: peer.fetch,
+                hubOrigin: origin,
+                report: batch,
+                signal,
+                version,
+              });
+            return onReport ? onReport(report, deliver) : deliver(report);
           },
           signal: controller.signal,
           timers,
@@ -616,6 +629,12 @@ export async function startRoundTrip(
       },
       set onCall(intercept) {
         onCall = intercept;
+      },
+      get onReport() {
+        return onReport;
+      },
+      set onReport(intercept) {
+        onReport = intercept;
       },
       restartAgent: async () => {
         agentRunning = true;

@@ -10,6 +10,7 @@ import { withSudo } from '@handspike/engine/executor/sudo.js';
 import type { Kept } from '@handspike/engine/formula/drift.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
+import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
@@ -1163,4 +1164,70 @@ test('an Agent that stops while it validates the sudo password, then starts and 
     [],
   );
   expect(stateHolding(password)).toEqual([]);
+});
+
+test('a pushed package reports the last observed versions and the verified installed versions, without copying the declaration', async () => {
+  const declaration = { manager: 'apt', name: 'tool', state: 'present', version: 'latest' };
+  const operation = {
+    ...step('tool'),
+    formula: packageFormula.name,
+    formulaVersion: packageFormula.version,
+    id: 'packages.item:apt:tool',
+    inputs: declaration,
+  };
+  const { loop: running, queue: runs } = start({
+    runner: keepingRunner((op) => ({
+      kept: {
+        formula: op.formula,
+        formulaVersion: op.formulaVersion,
+        kind: 'record',
+        recorded: { installedByHandspike: true, item: declaration, versions: ['2:18.2-1'] },
+      },
+      status: 'completed',
+    })),
+  });
+  await running.idle();
+  running.log().append({
+    kind: 'observed',
+    occurredAt: '2026-12-01T00:00:01.000Z',
+    payload: {
+      data: {
+        apt: {
+          installed: true,
+          interrupted: false,
+          refreshedAt: null,
+          rows: [
+            {
+              architecture: 'amd64',
+              declared: true,
+              held: false,
+              installedByHandspike: true,
+              manager: 'apt',
+              name: 'tool',
+              reason: 'direct',
+              versions: ['2:18.1-1'],
+            },
+          ],
+        },
+        installed: false,
+        otherOwner: false,
+        rows: [],
+        writable: false,
+      },
+      provider: 'packages',
+      status: 'captured',
+    },
+  });
+  const run = newRunIdentity();
+  push(running, runs, run, [operation]);
+  await runs.idle();
+  const entries = running
+    .log()
+    .runEntries(run)
+    .filter((entry) => entry.kind === 'operation');
+  expect(entries).toMatchObject([
+    { payload: { from: ['2:18.1-1'], status: 'working' } },
+    { payload: { status: 'completed', to: ['2:18.2-1'] } },
+  ]);
+  expect(JSON.stringify(entries)).not.toContain('latest');
 });

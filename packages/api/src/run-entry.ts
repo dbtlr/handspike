@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { activityVersions, candidateVersion } from './activity.js';
 import { runIdentitySchema } from './identity.js';
 import { canonicalJson } from './json.js';
 
@@ -44,6 +45,8 @@ export type RunPayload = z.infer<typeof runPayloadSchema>;
  */
 export const operationPayloadSchema = z.discriminatedUnion('status', [
   z.strictObject({
+    candidate: candidateVersion.optional(),
+    from: activityVersions.optional(),
     operation: operationIdentitySchema,
     run: runIdentitySchema,
     status: z.literal('working'),
@@ -53,6 +56,7 @@ export const operationPayloadSchema = z.discriminatedUnion('status', [
     operation: operationIdentitySchema,
     run: runIdentitySchema,
     status: z.literal('completed'),
+    to: activityVersions.optional(),
   }),
   z.strictObject({
     detail: z.string(),
@@ -88,6 +92,7 @@ type EndedFields = {
   readonly status: EndedStatus;
   readonly reason?: 'needs-sudo' | 'sudo-password-refused' | 'sudo-validation-failed';
   readonly interrupted?: true;
+  readonly to?: string[];
 };
 
 const bytes = (value: unknown): number => Buffer.byteLength(canonicalJson(value));

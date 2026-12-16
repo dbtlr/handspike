@@ -4,7 +4,7 @@ title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each sta
 description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each operation recorded as working before it starts."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-14
+modified: 2026-12-15
 ---
 
 # ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log
@@ -124,6 +124,16 @@ The Hub keeps its own time for each status, and the Agent's beside it, as for ev
 - An operation whose `working` entry the Hub holds, and that has no later status, is failed, its detail saying the run was lost. A declared action in that state has its outcome recorded as unknown.
 - Every other operation not yet decided is skipped, naming the lost run. Its `working` entry was never held, so it never started.
 
+## Activity and independent attempts
+
+The Hub records each pushed operation in the [activity audit log](../activity.md) as it folds the statuses of a run it accepted for that Node. The source is `operator` for an apply and its later continuation. The audit records no individual operator identity. A `working` status still precedes the gate. An interruption records when the Hub knows the Agent never had leave to start. The Hub also records the operations it skips on refusal, withdrawal or loss, and the ones a lost run interrupts. The run and subject identify the attempt. The optional `from` and `candidate` fields of a working package status give the last observation available when the run began. The optional `to` of a completed one gives versions verified and kept. These fields carry no declaration.
+
+A change the Agent attempts independently has no Hub run or pushed operation. The Agent appends a `started` activity entry before acting. It appends `completed` after verification and keeping the result, or `failed` on failure. Each outcome names the sequence of its start in this log. At startup the Agent appends `interrupted` for each start without an outcome, once. When the Hub learns the Node left that log, it marks any such start it still holds open as interrupted with unknown outcome.
+
+The Agent records a hold as `held`, a changed hold as `hold-changed`, and a confirmed clearance as `cleared`. It compares each observation with the last transition for that subject in the same log. Repeated or quiet checks append nothing. It can record these entries and attempts while disconnected.
+
+Recording is separate from authorizing or scheduling work. No activity entry can start an operation, grant independent work, settle a pushed run, or carry a sudo password or its authorization. The gate for a pushed operation applies even if the Agent has logged independent activity for that subject.
+
 ## A run the Hub carries out itself
 
 Some runs have no Agent to carry them out. Adoption, which makes a machine a Node ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)), runs before the machine has one. The Hub carries out such a run itself, through its SSH executor ([ADR-0045](0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md)). Until a run can mix the two, as the last part of this record leaves to later records, a run is carried out wholly by the Hub or wholly by an Agent.
@@ -183,3 +193,4 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 - 2026-12-13: The push can carry authorization that never enters the state-shift log. The outcome survives replay. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-14: Adoption no longer hands the Agent a pairing bundle. It runs the Agent's `pair --no-wait`, approves the pairing request with the pairing code it reads over the pinned SSH connection, and runs `pair` again to finish, so no credential crosses that connection ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)). A Node an operator pairs keeps the address `node approve --agent-url` gave, or none.
 - 2026-12-14: The run call and the withdrawal travel over the Agent connection, with the answers this record sets, and the Hub keeps no address for an Agent ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). A push never reached the Agent when the Hub held no connection open for calls for the Node. A Node whose Agent connection names another version than the Hub's gets no run.
+- 2026-12-15: Defined activity for pushed work and independent attempts, interruptions and holds.

@@ -8,6 +8,7 @@ import { observedPayloadSchema, verifyChain } from '@handspike/api/report.js';
 import type { HeldEntry, Report, ReportAnswer, ReportEntry } from '@handspike/api/report.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { interruptIndependentActivity, recordIndependentActivity } from './activity.js';
 import { runFolder } from './runs.js';
 import { readJsonObject } from './stores.js';
 
@@ -222,6 +223,7 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
     insertLog.run(node, identity, createdAt, originText, at);
     if (previous !== undefined) {
       const last = lastEntry.get(node, previous);
+      interruptIndependentActivity(database, node, previous, at);
       insertGap.run(node, at, previous, last?.sequence ?? null, identity, createdAt, originText);
     }
     writeState.run(node, identity, null, '{}');
@@ -287,6 +289,8 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       );
       if (entry.kind === 'observed') {
         state[sourceOf(entry)] = entry.payload;
+      } else if (entry.kind === 'activity') {
+        recordIndependentActivity(database, node, log, entry, at);
       } else {
         fold.fold(entry);
       }
