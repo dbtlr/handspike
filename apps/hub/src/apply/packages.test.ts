@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describePlan } from '@handspike/api/describe.js';
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import { sha256 } from '@handspike/engine/capture/files.js';
 import { scriptDigest } from '@handspike/engine/formulas/scripts.js';
@@ -15,6 +15,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { runStore } from '../database/runs.js';
 import { at, writeCheckout, nodeReporter } from './fixture.js';
 import { planNode, planView } from './plan.js';
 
@@ -78,14 +79,14 @@ function fleetNode(os: 'darwin' | 'debian', packages: string) {
     });
   }
   const fail = () => publish(agent, { inventory: null, sequence: ++sequence });
-  const plan = async (sudo = false) => {
-    const result = await planNode({ checkout, database, now: () => at(5) }, node, 'operator', sudo);
+  const plan = async (sudo = false, startedBy: 'operator' | 'report' = 'operator') => {
+    const result = await planNode({ checkout, database, now: () => at(5) }, node, startedBy, sudo);
     if (result.kind !== 'planned') {
       throw new Error(JSON.stringify(result));
     }
     return result.plan;
   };
-  return { checkout, fail, inspect, plan, reporter };
+  return { checkout, database, fail, inspect, node, plan, reporter };
 }
 
 test('a different owner warns, and only write access releases a package change even with sudo', async () => {
@@ -465,4 +466,138 @@ test('the mise setup step stays monitored after mise is found', async () => {
     },
   });
   expect(ids((await plan()).run)).toEqual(['packages.item:mise:node']);
+});
+
+const curl = { manager: 'apt', name: 'curl', state: 'present' };
+const aptRecipe = 'items: [{manager: apt, name: curl}]';
+
+/** The apt part of a package capture under the selection of `curl`, with curl not installed. */
+const aptReading = (installed = true) => ({
+  checks: [],
+  installed,
+  interrupted: false,
+  markers: [],
+  refreshedAt: installed ? at(0) : null,
+  removals: [],
+  rows: [],
+  selection: sha256(stableJson({ apt: [curl], inventory: true })),
+});
+
+const linuxAptReading = (apt?: ReturnType<typeof aptReading>) => ({
+  ...linuxReading(),
+  ...(apt ? { apt } : {}),
+});
+
+test('under the default apt.elevation an apt change is a declared need for sudo, held until authorized', async () => {
+  const { plan, reporter } = fleetNode('debian', aptRecipe);
+  reporter.report({ formulas, observed: captured(linuxAptReading(aptReading())) });
+  const held = await plan();
+  expect(held.run).toEqual([]);
+  expect(held.held).toEqual([
+    {
+      checkAs: 'user',
+      description: 'install apt curl',
+      elevation: 'sudo',
+      id: 'packages.item:apt:curl',
+      needsSudo: 'declared',
+      reason: { kind: 'attended' },
+    },
+  ]);
+  expect(planView(held).next).toBe('handspike apply --sudo-stdin --yes');
+  const authorized = await plan(true);
+  expect(authorized.held).toEqual([]);
+  expect(authorized.run).toMatchObject([
+    {
+      checkAs: 'user',
+      elevation: 'sudo',
+      needsSudo: 'declared',
+      operation: { attended: true, id: 'packages.item:apt:curl' },
+    },
+  ]);
+});
+
+test('with apt.elevation user an apt change needs no authorization, and a report sends it', async () => {
+  const { plan, reporter } = fleetNode('debian', `${aptRecipe}\napt: {elevation: user}`);
+  reporter.report({ formulas, observed: captured(linuxAptReading(aptReading())) });
+  const result = await plan(false, 'report');
+  expect(result.held).toEqual([]);
+  expect(result.run).toEqual([
+    {
+      again: undefined,
+      checkAs: 'user',
+      description: 'install apt curl',
+      elevation: 'user',
+      needsFacts: undefined,
+      needsSudo: undefined,
+      operation: expect.objectContaining({ attended: false, id: 'packages.item:apt:curl' }),
+    },
+  ]);
+});
+
+test('under apt.elevation user, a change that asked for a password is held as a discovered need', async () => {
+  const { database, node, plan, reporter } = fleetNode(
+    'debian',
+    `${aptRecipe}\napt: {elevation: user}`,
+  );
+  reporter.report({ formulas, observed: captured(linuxAptReading(aptReading())) });
+  const [sent] = (await plan()).run;
+  const run = newRunIdentity();
+  runStore(database).recordPending(node, run, reporter.log, [sent!.operation], at(1), false);
+  reporter.report({
+    extra: [
+      { kind: 'run', payload: { event: 'accepted', operations: [sent!.operation.id], run } },
+      { kind: 'operation', payload: { operation: sent!.operation.id, run, status: 'working' } },
+      {
+        kind: 'operation',
+        payload: {
+          detail: 'needs sudo',
+          operation: sent!.operation.id,
+          reason: 'needs-sudo',
+          run,
+          status: 'failed',
+        },
+      },
+      { kind: 'run', payload: { event: 'ended', run } },
+    ],
+    formulas,
+    observed: captured(linuxAptReading(aptReading())),
+  });
+  expect((await plan()).held).toMatchObject([
+    { elevation: 'user', id: 'packages.item:apt:curl', needsSudo: 'discovered' },
+  ]);
+});
+
+test('an Agent that reports no apt holds apt work, even with sudo', async () => {
+  const { plan, reporter } = fleetNode('debian', aptRecipe);
+  reporter.report({ formulas, observed: captured(linuxAptReading()) });
+  const result = await plan(true);
+  expect(result.run).toEqual([]);
+  expect(reasons(result.held)).toEqual([
+    {
+      id: 'packages.item:apt:curl',
+      reason: { kind: 'requires-held', operation: 'an Agent that reports apt' },
+    },
+  ]);
+  expect(describePlan(planView(result)).join('\n')).toContain('the Agent does not report apt yet');
+});
+
+test('on a Mac, apt items are held as apt not present, apart from Homebrew’s setup holds', async () => {
+  const { inspect, plan, reporter } = fleetNode(
+    'darwin',
+    'items: [{manager: brew, name: hello}, {manager: apt, name: curl}]',
+  );
+  inspect('no', 'no');
+  reporter.report({
+    formulas,
+    observed: captured({
+      ...reading,
+      apt: aptReading(false),
+      selection: sha256(stableJson({ inventory: true, items: [hello] })),
+    }),
+    platform: 'darwin',
+  });
+  const result = await plan(true);
+  const apt = result.held.find((entry) => entry.id === 'packages.item:apt:curl');
+  expect(apt?.reason).toEqual({ kind: 'requires-held', operation: 'packages:apt:not-present' });
+  expect(describePlan(planView(result)).join('\n')).toContain('apt is not present on this Node');
 });

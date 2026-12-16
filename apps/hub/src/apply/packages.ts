@@ -116,7 +116,29 @@ export function preparePackages(
   return groups;
 }
 
-const miseItemPrefix = `${packageFormula.name}:mise:`;
+const itemPrefix = (manager: 'brew' | 'mise' | 'apt') => `${packageFormula.name}:${manager}:`;
+
+/**
+ * The `apt.elevation` of each apt change among `operations` (docs/packages.md, "Authorize apt
+ * changes"): every one runs apt-get through sudo, and the setting chooses only when the Hub needs
+ * authorization for it. A retirement runs nothing, so it has none.
+ */
+export function aptElevations(
+  composed: Composed,
+  operations: readonly { id: string; formula: string; inputs: unknown }[],
+): Map<string, 'sudo' | 'user'> {
+  const elevation = composed.packages?.aptElevation ?? 'sudo';
+  return new Map(
+    operations
+      .filter(
+        (op) =>
+          op.formula === packageFormula.name &&
+          op.id.startsWith(itemPrefix('apt')) &&
+          !isRetirement(op),
+      )
+      .map((op) => [op.id, elevation] as const),
+  );
+}
 
 /**
  * Holds each manager's items, and its setup steps, with that manager's hold, and orders them:
@@ -141,8 +163,7 @@ export function connectSetup(changes: Change[], setup: ReturnType<typeof prepare
       const index = setupIds.indexOf(op.id);
       if (
         index === -1 &&
-        (op.formula !== packageFormula.name ||
-          op.id.startsWith(miseItemPrefix) !== (manager === 'mise'))
+        (op.formula !== packageFormula.name || !op.id.startsWith(itemPrefix(manager)))
       ) {
         continue;
       }

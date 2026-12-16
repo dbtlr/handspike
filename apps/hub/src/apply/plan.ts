@@ -25,7 +25,7 @@ import { discoveredNeeds, isRetirement } from '../database/runs.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
-import { preparePackages, connectSetup } from './packages.js';
+import { aptElevations, connectSetup, preparePackages } from './packages.js';
 
 // The Hub's plan for one Node (ADR-0031): what the Node's composed configuration changes on it, from
 // the state it last reported, and the run of operations that carries the changes out. A plan is
@@ -298,18 +298,29 @@ async function planFor(
       needs.set(scriptThing(step.name), 'declared');
     }
   }
+  // apt changes run through sudo; under `apt.elevation: sudo` that is a need known at planning.
+  const apt = aptElevations(composed, operations);
+  for (const [id, elevation] of apt) {
+    if (elevation === 'sudo') {
+      needs.set(id, 'declared');
+    }
+  }
   for (const id of needs.keys()) {
     attended.add(id);
   }
-  const choices = new Map(
-    [...composed.scripts.values()].map(
+  const choices = new Map<
+    string,
+    { checkAs: 'user' | 'root'; elevation: 'user' | 'sudo' | 'root' }
+  >([
+    ...[...composed.scripts.values()].map(
       (step) =>
         [
           scriptThing(step.name),
           { checkAs: checkAccount(step), elevation: step.elevation ?? 'user' },
         ] as const,
     ),
-  );
+    ...[...apt].map(([id, elevation]) => [id, { checkAs: 'user', elevation }] as const),
+  ]);
   const described = new Map(operations.map((op) => [op.id, describeOperation(formulas, op)]));
   const toSend = operations.map((op) =>
     runOperationSchema.parse({
