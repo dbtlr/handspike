@@ -344,3 +344,26 @@ test('activity travels in a report, never as a run, an instruction or a credenti
   expect(accepts({ ...hold, candidate: `hs_cli_${'a'.repeat(43)}` })).toBe(false);
   expect(accepts({ ...hold, from: ['x'.repeat(2048)] })).toBe(false);
 });
+
+test('an occurrence carries only structured job evidence with no output or run authority', () => {
+  const entry = chain(1)[0];
+  const accepts = (payload: unknown) =>
+    reportSchema.safeParse(report({ entries: [{ ...entry, kind: 'occurrence', payload }] }))
+      .success;
+  const missed = {
+    event: 'missed',
+    installation: 'first',
+    name: 'backup',
+    scheduledAt: '2026-12-02T10:00:00.000Z',
+  };
+  expect(accepts(missed)).toBe(true);
+  for (const extra of [
+    { run: attempt },
+    { stdout: 'details' },
+    { reason: 'details' },
+    { from: ['2'] },
+    { event: 'completed' },
+  ]) {
+    expect(accepts({ ...missed, ...extra })).toBe(false);
+  }
+});

@@ -81,7 +81,9 @@ function fleetNode(os: 'darwin' | 'debian', packages: string) {
   }
   const fail = () => publish(agent, { inventory: null, sequence: ++sequence });
   const plan = async (sudo = false, startedBy: 'operator' | 'report' = 'operator') => {
-    const result = await planNode({ checkout, database, now: () => at(5) }, node, startedBy, sudo);
+    const result = await planNode({ checkout, database, now: () => at(5) }, node, startedBy, {
+      sudo,
+    });
     if (result.kind !== 'planned') {
       throw new Error(JSON.stringify(result));
     }

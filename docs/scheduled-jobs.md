@@ -1,0 +1,107 @@
+# Schedule a command on a Node
+
+Put `jobs.yaml` in a [Fleet scope](fleet-configuration.md#select-scopes-with-tags).
+The scope selects the Nodes. A narrower declaration replaces the entire job,
+including its account and schedule. Resolve a disagreement between tags by
+declaring the job at Node scope.
+
+For example, this job records a local report every weekday at 08:15 and
+16:15. It uses the managed account while its user environment is available.
+
+```yaml
+report:
+  command: /usr/local/bin/report
+  args: ["--compact"]
+  schedule:
+    at: ["08:15", "16:15"]
+    weekdays: [mon, tue, wed, thu, fri]
+  log: ~/report.log
+```
+
+Use a lowercase letter first and up to 47 more lowercase letters, digits or
+hyphens. Give the absolute path of an installed program. Each item in `args`
+is a literal argument. No shell expands it. Keep secrets out of the command
+and arguments. They are visible in the plan and stored with the schedule.
+
+Both output streams append to the same local file. Its parent must exist
+and the selected account must be able to write there. Use an absolute path
+or, for the managed account, a path under `~/`. A new log is private to that
+account. The job fails if it cannot open the log. Provide local rotation
+when needed.
+
+## Choose when it runs
+
+Times use the Node's clock and time zone. Use distinct quoted 24-hour times.
+Omit `weekdays` for every day. The names run from `sun` to `sat`. A repeated
+minute at the end of daylight saving time counts once, at its first occurrence.
+The spring jump omits nonexistent times. Alternatively use
+`schedule: {everyMinutes: 15}` for minutes 00, 15, 30 and 45 of each hour.
+Use a positive whole number that divides 60.
+
+Handspike installs a native launchd job on macOS or a systemd service and
+timer on Debian. The scheduler invokes a local runner at minute intervals.
+The first invocation within a scheduled minute can start the command.
+The runner needs the system Perl. A lost Hub connection does not stop it.
+
+- A job starts tracking at installation. By default, the runner reports
+  missed times on return and waits for the next scheduled time.
+- Set `catchUp: true` to run once for the latest missed time. Older missed
+  times remain in history.
+- If a job is still running at its next scheduled time, that time is
+  skipped for overlap, even with catch-up enabled.
+
+## Choose the account and approve changes
+
+The default `availability: session` uses the managed account's login
+environment. On macOS this requires a desktop session. On Linux it requires
+a reachable systemd user manager. Handspike leaves lingering as configured.
+For execution without a login, set `availability: unattended`. Installing
+or removing this system schedule needs [one-run sudo](fleet-configuration.md#authorize-one-apply).
+The command still runs as the managed account unless you specify `account`.
+
+This example needs a separately approved recurring command as root.
+
+```yaml
+backup:
+  command: /usr/local/sbin/backup
+  args: ["--daily"]
+  availability: unattended
+  account: root
+  log: /var/log/backup.log
+  schedule: {at: ["02:00"]}
+  catchUp: true
+```
+
+A named account must exist on the Node and requires unattended availability.
+Wait for a check-in after declaring the job so the Agent can verify the
+account. Check that the selected account controls its program, inputs and
+log. Approval covers future invocations of the named program, including
+after another tool replaces it.
+
+1. Run `handspike plan --sudo --approve-jobs`. Review the account, command,
+   arguments, times, log and all other changes in the selected run.
+2. Pass the plan's digest to
+   `handspike apply --sudo-stdin --yes --approve-jobs --digest <digest>`.
+   Pipe the password privately to standard input. On the Hub use
+   `handspike-hub node plan node-a --fleet <checkout> --sudo --approve-jobs`
+   and `handspike-hub node apply node-a` with the same apply options.
+3. If the plan changes, review it again. Neither a password nor `--yes`
+   supplies approval for a recurring command. Creating, changing or
+   reinstalling a named-account job needs a fresh reviewed digest. The
+   scheduled process receives no sudo password.
+
+Every schedule change needs an operator apply, including a managed-account
+job. If the Node was away, apply again after reconnection. Check the
+[latest occurrence and activity history](activity.md#check-a-scheduled-job).
+The Hub waits for evidence before calling a time missed. It never receives
+command output.
+
+## Withdraw a job
+
+Remove it from the effective recipe and inspect the plan. Apply to stop
+future starts. System schedules need sudo for removal. Only Handspike's
+own schedules are removed. An invocation already running can finish. If
+removal reports that the job may still be active, apply again after it ends
+to finish unregistering the schedule. Check for verified absence on the Hub.
+Until then, assume the old schedule may still run. Logs and history survive
+withdrawal.

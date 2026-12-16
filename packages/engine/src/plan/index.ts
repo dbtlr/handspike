@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { Composed } from '../layers/compose.js';
 import { filesPlanner } from './files.js';
+import { jobsPlanner } from './jobs.js';
 import { keysPlanner } from './keys.js';
 import { packagesPlanner } from './packages.js';
 import { scriptsPlanner } from './scripts.js';
@@ -13,6 +14,7 @@ export const planners: readonly Planner[] = [
   keysPlanner,
   scriptsPlanner,
   packagesPlanner,
+  jobsPlanner,
 ];
 
 /**

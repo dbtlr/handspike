@@ -170,3 +170,16 @@ test('the mise example delegates Node.js alone and checks every six hours on the
     differences(want, await effectiveRecipes(other)).map((line) => line.split('\n')[0]),
   ).toEqual(['node-b: host differ']);
 });
+
+test('a change to a job schedule changes the effective recipe', async () => {
+  const checkout = copyOf('mac-pilot');
+  writeFileSync(
+    join(checkout, 'layers/base/jobs.yaml'),
+    'sync: {command: /bin/sync, log: "~/sync.log", schedule: {everyMinutes: 15}}\n',
+  );
+  const found = differences(
+    await effectiveRecipes(reference('mac-pilot')),
+    await effectiveRecipes(checkout),
+  );
+  expect(found[0]).toContain('jobs differ');
+});

@@ -345,3 +345,22 @@ One local run on Apple silicon with Bun 1.4.5 gave the following measurements. T
 | macOS 15 | 0.37 ms | 1,026 ms | 1,029 ms | 1,076 ms | 104 | 73.5 ms | 14.7 MiB |
 
 The first probe starts on an open connection. Recovery times run from interruption to reply, including retry delay and up to one polling interval (10 ms) to observe reconnection. The 32-second idle sample spans two heartbeats. Bytes count both directions on the same socket, excluding TCP headers and SSH. CPU time and resident memory cover the whole guest test process, including the runtime. These samples do not measure a production Agent or prove recovery of a run.
+
+## Scheduled jobs
+
+Start both disposable guests and run this file alone from the repository root.
+
+```sh
+(
+  cd packages/test-rig
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/jobs.rig.test.ts --reporter=verbose
+)
+```
+
+The compiled Agent and CLI pair with a scratch Hub. Each guest installs two
+unattended jobs with a reviewed plan. One prints the account name as root,
+the other fails as the managed account. The test disconnects the relay,
+checks both local logs, reconnects, verifies the Hub's structured results,
+then withdraws the schedules and checks the history. Use fresh guests for a
+repeat. The test leaves job logs and installation history on the guests.

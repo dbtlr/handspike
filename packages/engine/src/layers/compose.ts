@@ -5,6 +5,8 @@ import { sourceInfo } from '../fleet/disk.js';
 import { InvalidFleetFileError, rejectRoles } from '../fleet/repo.js';
 import { grantList } from '../fleet/schema.js';
 import type { Host, GrantName } from '../fleet/schema.js';
+import { jobDocument } from '../jobs/schema.js';
+import type { Job } from '../jobs/schema.js';
 import { addFiles, composeFiles, fileDeclarations } from './files.js';
 import type { FileParts, FileEntry, Content, Declaration, LayerFile } from './files.js';
 import { addKeys, composeKeys } from './keys.js';
@@ -66,6 +68,7 @@ export type Composed = {
   repo: string;
   host: Host;
   variables: Variables;
+  jobs?: Map<string, Job>;
   packages?: ReturnType<typeof composePackages>;
   keys?: ReturnType<typeof composeKeys>;
   grants: GrantName[];
@@ -93,7 +96,7 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
 function unreadPath(path: string): string {
   return path === 'workspaces.yaml'
     ? 'handspike no longer reads a workspace root, so nothing carries out this document: remove it (ADR-0047)'
-    : 'a scope can hold files/, files.yaml, keys.yaml, packages.yaml, scripts.yaml, variables.yaml and grants.yaml (ADR-0047)';
+    : 'a scope can hold files/, files.yaml, keys.yaml, jobs.yaml, packages.yaml, scripts.yaml, variables.yaml and grants.yaml (ADR-0047)';
 }
 
 async function walk(repo: string, dir: string): Promise<string[]> {
@@ -117,6 +120,7 @@ async function walk(repo: string, dir: string): Promise<string[]> {
 export async function compose(repo: string, host: Host): Promise<Composed> {
   const origins: Origin[] = [];
   const variableMaps: Scoped<unknown>[] = [];
+  const jobParts = new Map<string, Scoped<Job>[]>();
   const packageParts: Scoped<PackageDocument>[] = [];
   const keyParts: KeyParts = new Map();
   const parts: FileParts = new Map();
@@ -148,6 +152,13 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
           const choices = scriptParts.get(step.name) ?? [];
           choices.push({ scope: name, value: step.value });
           scriptParts.set(step.name, choices);
+        }
+      } else if (path === 'jobs.yaml') {
+        const jobs = await readDocument(repo, source, (raw) => jobDocument.parse(raw ?? {}));
+        for (const [id, value] of Object.entries(jobs)) {
+          const choices = jobParts.get(id) ?? [];
+          choices.push({ scope: name, value });
+          jobParts.set(id, choices);
         }
       } else if (path === 'packages.yaml') {
         const value = await readDocument(repo, source, (raw) => packageDocument.parse(raw ?? {}));
@@ -193,6 +204,15 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     host,
     grants,
     layers,
+    ...(jobParts.size
+      ? {
+          jobs: new Map(
+            [...jobParts.keys()]
+              .toSorted()
+              .map((id) => [id, selectValue(jobParts.get(id)!, ['jobs', id], origins)]),
+          ),
+        }
+      : {}),
     ...(packageParts.length ? { packages: composePackages(packageParts, origins) } : {}),
     scripts: composeScripts(scriptParts, variables, origins),
     ...composed,

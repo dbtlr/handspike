@@ -20,6 +20,7 @@ import { entryDigest, verifyChain } from '@handspike/api/report.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
+import { settleRunsAtStart } from '../runs/at-start.js';
 import type { AgentStatePaths } from './folder.js';
 import { prepareStateFolder } from './folder.js';
 import { isCorruption, moveAsideForConflict, openLocalLog } from './log.js';
@@ -940,4 +941,28 @@ test('an Agent upgrades a run log without replacing its identity, entries or dig
   });
   expect(verifyChain(undefined, log.readSince(0, 2))).toBeUndefined();
   expect(log.unendedRuns()).toEqual([accepted.payload.run]);
+});
+
+test('a native job survives startup and resumes evidence import for each installation', () => {
+  const log = open();
+  const payload = {
+    event: 'started',
+    installation: 'first',
+    name: 'backup',
+    scheduledAt: at,
+    startedAt: at,
+  };
+  log.append({ kind: 'occurrence', occurredAt: at, payload });
+  closeAll();
+  const resumed = open();
+  settleRunsAtStart(resumed, now);
+  expect(resumed.readSince(0, 10)).toMatchObject([{ kind: 'occurrence', payload }]);
+  resumed.append({
+    kind: 'occurrence',
+    occurredAt: now,
+    payload: { ...payload, event: 'completed', exitCode: 0, finishedAt: now },
+  });
+  expect(resumed.occurrenceCount('first')).toBe(2);
+  expect(resumed.occurrenceCount('second')).toBe(0);
+  expect(verifyChain(undefined, resumed.readSince(0, 10))).toBeUndefined();
 });

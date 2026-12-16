@@ -1,5 +1,5 @@
 import { planDigestSchema } from '@handspike/api/requests.js';
-import { sudoOption } from '@handspike/service/sudo.js';
+import { approveJobsOption, sudoOption } from '@handspike/service/sudo.js';
 import { Command } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 import { mcpCommand } from '@loomcli/plugins/mcp/extension';
@@ -23,5 +23,7 @@ export const applyCommand = new Command('apply', {
     type: 'string',
     validate: planDigestSchema,
   })
+  .option('approve-jobs', approveJobsOption)
+  .requires('approve-jobs', 'digest')
   .result<ApplyResult>({ views: { json: json() } })
   .action(applyOnHub);

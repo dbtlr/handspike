@@ -1,5 +1,6 @@
 import { declaredPath } from '@handspike/engine/executor/path.js';
 import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
+import { occurrenceSchema } from '@handspike/engine/jobs/schema.js';
 import { packageScope } from '@handspike/engine/packages/schema.js';
 import { keyLocation } from '@handspike/engine/settings/schema.js';
 import { z } from 'zod';
@@ -84,7 +85,7 @@ export type LogOrigin = z.infer<typeof logOriginSchema>;
  * The kinds of log entry. Kinds only add; a Hub knows every kind up to its own version, and a version
  * that adds one migrates the Agent's log (ADR-0044). `run` and `operation` carry a run's statuses.
  */
-export const entryKinds = ['observed', 'run', 'operation', 'activity'] as const;
+export const entryKinds = ['observed', 'run', 'operation', 'activity', 'occurrence'] as const;
 
 export type EntryKind = (typeof entryKinds)[number];
 
@@ -156,6 +157,10 @@ const payloadRules: Record<EntryKind, { message: string; schema: z.ZodType }> = 
     message:
       'An observed entry names its capture source, in the form of a capture source id, and its status.',
     schema: observedPayloadSchema,
+  },
+  occurrence: {
+    message: 'An occurrence entry names a scheduled job and its start or outcome.',
+    schema: occurrenceSchema,
   },
   operation: {
     message:
@@ -260,6 +265,10 @@ export const captureScopeSchema = z.object({
     )
     .max(maxCaptureScopeFiles)
     .refine((files) => new Set(files).size === files.length, 'A file is named more than once.'),
+  jobs: z
+    .array(z.string().regex(/^[a-z_][a-z0-9_-]{0,63}$/u))
+    .max(maxCaptureScopeFiles)
+    .optional(),
   keys: z
     .array(
       keyLocation

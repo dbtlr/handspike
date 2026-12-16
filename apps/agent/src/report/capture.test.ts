@@ -14,6 +14,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { Host } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { importJournal } from '../state/job-journal.js';
 import { openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
@@ -267,4 +268,67 @@ test('an opted-out Mac without declarations does not run Homebrew or report an e
     status: 'absent',
     summary: 'Package reporting disabled',
   });
+});
+
+test('job capture distinguishes login availability from a verified unattended account', async () => {
+  const home = makeScratchDirectory('job-capture');
+  const host = { cwd: home, env: {}, home, platform: 'darwin' } as Partial<Host> as Host;
+  const executor = scriptedExecutor(home, {
+    '/bin/launchctl': () => ({ code: 125, stderr: '', stdout: '' }),
+    '/usr/bin/id': (args) => ({
+      code: args.includes('missing') ? 1 : 0,
+      stderr: '',
+      stdout: args.includes('root') ? '0\n' : '501\n',
+    }),
+  });
+  const captures = await captureNode({
+    executor,
+    host,
+    name: 'node-a',
+    scope: { files: [], jobs: ['missing', 'root'] },
+    signal: new AbortController().signal,
+  });
+  expect(captures.find((o) => o.provider === 'jobs')).toMatchObject({
+    data: { accounts: ['root'], rows: [], session: false },
+    status: 'captured',
+  });
+});
+
+test('import only complete occurrence evidence, exactly once even across repeated captures', async () => {
+  const home = makeScratchDirectory('job-events');
+  const path = join(home, 'events.jsonl');
+
+  const entry = { event: 'missed', installation: 'abc', name: 'sync', scheduledAt: at };
+  const second = { ...entry, event: 'overlap', scheduledAt: later };
+  const collect = () => importJournal(log, path, 'abc', later, new AbortController().signal);
+  writeFileSync(path, `${JSON.stringify(entry)}\n{`);
+  await collect();
+  expect(log.occurrenceCount('abc')).toBe(1);
+  writeFileSync(path, [entry, second].map((e) => `${JSON.stringify(e)}\n`).join(''));
+  await collect();
+  await collect();
+  expect(log.readSince(0, 10).map((e) => e.payload)).toEqual([entry, second]);
+  writeFileSync(path, '');
+  await expect(collect()).rejects.toThrow(/lost/u);
+});
+
+test('a backlog of scheduled evidence drains in bounded batches without skipping the boundary', async () => {
+  const home = makeScratchDirectory('job-backlog');
+  const path = join(home, 'events.jsonl');
+
+  const lines = Array.from({ length: 600 }, (_, i) =>
+    JSON.stringify({
+      event: 'missed',
+      installation: 'long',
+      name: 'sync',
+      scheduledAt: new Date(Date.parse(at) + i * 60000).toISOString(),
+    }),
+  );
+  writeFileSync(path, `${lines.join('\n')}\n`);
+  const collect = () => importJournal(log, path, 'long', later, new AbortController().signal);
+  await collect();
+  expect(log.occurrenceCount('long')).toBe(512);
+  await collect();
+  expect(log.occurrenceCount('long')).toBe(600);
+  expect(log.readSince(511, 1)[0]?.payload).toEqual(JSON.parse(lines[511]!));
 });

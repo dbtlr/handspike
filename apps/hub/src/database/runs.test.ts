@@ -878,3 +878,54 @@ test('pushed package versions survive projection and an old operation with no ve
   ]);
   expect(audit.at(-1)).not.toHaveProperty('from');
 });
+
+test('job evidence survives gaps and replays once per Node, job, installation and scheduled time', () => {
+  const started = {
+    event: 'started',
+    installation: 'first',
+    name: 'backup',
+    scheduledAt: t(0),
+    startedAt: t(500),
+  };
+  agent.append('occurrence', started);
+  agent.send(0);
+  agent.send(0);
+  const replacement = new AgentLog(logTwo);
+  replacement.append('occurrence', started);
+  replacement.append('occurrence', {
+    ...started,
+    event: 'failed',
+    finishedAt: t(2000),
+    signal: 15,
+  });
+  const missed = { event: 'missed', installation: 'first', name: 'backup', scheduledAt: t(60_000) };
+  replacement.append('occurrence', missed);
+  replacement.append('occurrence', { ...missed, scheduledAt: t(120_000) });
+  replacement.append('occurrence', { ...missed, installation: 'second' });
+  replacement.append('occurrence', { ...missed, event: 'overlap', name: 'sync' });
+  replacement.send(0);
+  replacement.send(0);
+  expect(readActivity(database, nodeA)).toMatchObject([
+    {
+      event: 'started',
+      log: logOne,
+      occurrence: started,
+      source: 'job',
+      subject: 'jobs.schedule:backup',
+    },
+    {
+      event: 'failed',
+      log: logTwo,
+      occurrence: { finishedAt: t(2000), signal: 15, startedAt: t(500) },
+    },
+    { event: 'missed', occurrence: missed },
+    { event: 'missed', occurrence: { scheduledAt: t(120_000) } },
+    { event: 'missed', occurrence: { installation: 'second' } },
+    { event: 'overlap', subject: 'jobs.schedule:sync' },
+  ]);
+  const other = new AgentLog(logOne, nodeB);
+  other.append('occurrence', started);
+  other.send(0);
+  expect(readActivity(database, nodeB)).toMatchObject([{ event: 'started', node: nodeB }]);
+  expect(nodeStateStore(database).get(nodeA)?.state).toEqual({});
+});

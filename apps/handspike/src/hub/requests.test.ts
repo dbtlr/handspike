@@ -629,3 +629,27 @@ test('plan --sudo previews the authorized selection without a password or apply 
   expect(pushes).toEqual([]);
   expect(runStore(database).list(nodeA)).toEqual([]);
 });
+
+test('apply --yes cannot supply the digest for --approve-jobs', async () => {
+  writeFleet(['apply']);
+  const args = ['apply', '--approve-jobs', '--sudo-stdin', '--yes'];
+  const input = { stdin: 'example\n' };
+  const missing = await cli(args, input);
+  expect(missing.code).not.toBe(0);
+  expect(missing.mock.stderr.text).toContain('--digest');
+  const ordinary = await cli(['plan', '--sudo']);
+  const mismatch = await cli(
+    [...args, '--digest', JSON.parse(ordinary.mock.stdout.text).digest],
+    input,
+  );
+  expect(JSON.parse(mismatch.mock.stdout.text)).toMatchObject({ outcome: 'plan-changed' });
+  expect(pushes).toEqual([]);
+
+  const preview = await cli(['plan', '--sudo', '--approve-jobs']);
+  expect(preview.code, preview.mock.stderr.text).toBe(0);
+  const reviewed = JSON.parse(preview.mock.stdout.text);
+  expect(reviewed.plan).toMatchObject({ approveJobs: true, sudo: true });
+  const applied = await cli([...args, '--digest', reviewed.digest], input);
+  expect(applied.code, applied.mock.stderr.text).toBe(0);
+  expect(pushes).toHaveLength(1);
+});

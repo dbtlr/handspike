@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite';
 import type { DriftReason } from '@handspike/api/drift.js';
 import { logIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
-import type { HoldReason, PlanView } from '@handspike/api/requests.js';
+import type { HoldReason, PlanRequest, PlanView } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { currentCaptureSourceIds } from '@handspike/engine/capture/sources/index.js';
@@ -12,16 +12,19 @@ import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { jobFormula } from '@handspike/engine/formulas/jobs.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { checkAccount, scriptThing } from '@handspike/engine/formulas/scripts.js';
 import { policyId } from '@handspike/engine/formulas/updates.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
+import { jobState } from '@handspike/engine/jobs/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
 import { packageObservation } from '@handspike/engine/packages/schema.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import { observed as captured } from '@handspike/engine/plan/types.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
+import { cliNext, sudoCommand } from '@handspike/service/sudo.js';
 
 import { behindStore } from '../database/behind.js';
 import { readInventory } from '../database/inventory.js';
@@ -70,6 +73,7 @@ export type HeldOperation = Elevation & {
 };
 
 export type NodePlan = {
+  readonly approveJobs?: boolean;
   readonly sudo?: boolean;
   readonly node: NodeIdentity;
   readonly plannedAt: string;
@@ -193,13 +197,13 @@ const refused = (refusal: PlanRefusal): PlanOutcome => ({ kind: 'refused', refus
  * configuration does not declare, one that never reported or named no home, one whose platform is
  * not its declared operating system, one whose state lacks a capture source's result or cannot be read,
  * one whose latest capture of a source failed, and a configuration the planners cannot plan. Changes nothing. For a plan `startedBy` a report,
- * every attended operation is held; for an operator's, it is sent.
+ * every attended operation is held. An operator can authorize sudo and recurring commands separately.
  */
 export async function planNode(
   context: PlanContext,
   node: NodeIdentity,
   startedBy: StartedBy,
-  sudo = false,
+  request: PlanRequest = {},
 ): Promise<PlanOutcome> {
   const plannedAt = context.now();
   const formulas = context.formulas ?? builtInFormulas;
@@ -210,7 +214,7 @@ export async function planNode(
       node,
       startedBy,
       plannedAt,
-      startedBy === 'operator' && sudo,
+      startedBy === 'operator' ? request : {},
     );
   } catch (error) {
     return refused({
@@ -226,7 +230,7 @@ async function planFor(
   node: NodeIdentity,
   startedBy: StartedBy,
   plannedAt: string,
-  sudo: boolean,
+  { approveJobs = false, sudo = false }: PlanRequest,
 ): Promise<PlanOutcome> {
   let composed;
   try {
@@ -290,15 +294,31 @@ async function planFor(
     discovered,
   );
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
-  const again = await againChanges(composed, reported.home, found, lost.things);
+  const again = await againChanges(
+    composed,
+    reported.home,
+    found,
+    lost.things,
+    observed.observations,
+  );
   const changes = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
   connectSetup(changes, setup);
   const operations = planRun(changes);
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
   const needs = new Map<string, 'declared' | 'discovered'>();
+  const needsJobApproval = new Set<string>();
   for (const op of operations) {
     if (discovered.get(op.id) === op.formula && !isRetirement(op)) {
       needs.set(op.id, 'discovered');
+    }
+    if (op.formula === jobFormula.name) {
+      const { job, system } = jobFormula.inputs.parse(op.inputs);
+      if (system) {
+        needs.set(op.id, 'declared');
+      }
+      if (job?.account !== undefined) {
+        needsJobApproval.add(op.id);
+      }
     }
   }
   for (const step of composed.scripts.values()) {
@@ -390,6 +410,13 @@ async function planFor(
     if (op.formula === packageFormula.name && blocked.has(policyId)) {
       return { kind: 'requires-held', operation: policyId };
     }
+    if (!approveJobs && needsJobApproval.has(op.id)) {
+      return {
+        jobApproval: true,
+        kind: 'requires-held',
+        operation: 'approval to install a recurring command as another account',
+      };
+    }
     return (!sudo && needs.has(op.id)) || (startedBy === 'report' && op.attended)
       ? { kind: 'attended' }
       : undefined;
@@ -401,6 +428,7 @@ async function planFor(
   return {
     kind: 'planned',
     plan: {
+      approveJobs,
       basis: { log: logIdentitySchema.parse(stored.log), sequence: stored.sequence ?? 0 },
       cannotApply: changes.filter((change) => change.op === undefined).map(rowOf),
       changes: changes.filter(({ op }) => !op || !omitted.has(op.id)).map(rowOf),
@@ -493,10 +521,6 @@ function lostLeftOut(leftOut: number): Change[] {
       ];
 }
 
-// What planning from nothing observes: a planner plans each declared thing as not there when its
-// capture source has no capture.
-const nothingObserved: Observations = new Map<string, CaptureOutcome>();
-
 // The changes that plan again each of `lost` that `changes` does not already plan. A planner plans
 // only what differs from the observed state, so the changes come from planning against nothing
 // observed, and each keeps only its own operation: what the check of the operation finds is what
@@ -509,13 +533,20 @@ async function againChanges(
   home: string | undefined,
   changes: readonly Change[],
   lost: ReadonlyMap<string, string>,
+  observations: Observations,
 ): Promise<{ changes: Change[]; ids: Set<string> }> {
   const planned = new Set(changes.flatMap(({ op }) => (op === undefined ? [] : [op.id])));
   const wanted = [...lost.keys()].filter((id) => !planned.has(id));
   if (wanted.length === 0) {
     return { changes: [], ids: new Set() };
   }
-  const fromNothing = await plan(composed, nothingObserved, undefined, home);
+  // Replan as if nothing is installed. Keep the scheduler's account and session checks.
+  const missing = new Map<string, CaptureOutcome>();
+  const jobs = observations.get('jobs');
+  if (jobs?.status === 'captured') {
+    missing.set('jobs', { ...jobs, data: { ...jobState.parse(jobs.data), rows: [] } });
+  }
+  const fromNothing = await plan(composed, missing, undefined, home);
   const opOf = (id: string) => fromNothing.find(({ op }) => op?.id === id);
   const inRun = new Set([...planned, ...wanted.filter((id) => opOf(id) !== undefined)]);
   const again = wanted.map((id): Change => {
@@ -530,7 +561,7 @@ async function againChanges(
       };
     }
     const { op, provider } = found;
-    return {
+    const change: Change = {
       action: 'update',
       detail: 'planned again: its formula version is no longer held',
       item: id,
@@ -538,6 +569,10 @@ async function againChanges(
       provider,
       satisfied: op.requires.filter((each) => !inRun.has(each)),
     };
+    if (provider === 'jobs' && found.hold) {
+      change.hold = found.hold;
+    }
+    return change;
   });
   return {
     changes: again,
@@ -546,13 +581,12 @@ async function againChanges(
 }
 
 /** The plan without the inputs of its operations, as `node plan` and the plan request give it. */
-export function planView(
-  nodePlan: NodePlan,
-  next = 'handspike apply --sudo-stdin --yes',
-): PlanView {
+export function planView(nodePlan: NodePlan, next = cliNext): PlanView {
   return {
     ...nodePlan,
-    ...(!nodePlan.sudo && nodePlan.held.some((entry) => entry.needsSudo) ? { next } : {}),
+    ...(!nodePlan.sudo && nodePlan.held.some((entry) => entry.needsSudo)
+      ? { next: sudoCommand(nodePlan, next) }
+      : {}),
     run: nodePlan.run.map(
       ({
         again,

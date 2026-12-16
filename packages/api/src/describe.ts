@@ -110,6 +110,12 @@ export function describeHoldReason(reason: HoldReason): string {
       return `the Agent does not hold formula ${reason.formula} at version ${String(reason.version)}`;
     }
     case 'requires-held': {
+      if (reason.jobApproval) {
+        return 'Recurring commands as another account need explicit approval. Review the plan with --sudo --approve-jobs, then pipe the password to apply with --approve-jobs --digest <digest> --sudo-stdin --yes.';
+      }
+      if (reason.operation.startsWith('jobs:')) {
+        return reason.operation.slice('jobs:'.length);
+      }
       const packageHold = describePackageHold(reason.operation);
       if (packageHold !== undefined) {
         return packageHold;
@@ -314,7 +320,9 @@ export function describeRunEnding(record: RunRecord, node: string, held: number)
   }
   if (failed > 0 || skipped > 0) {
     lines.push(
-      `${node} is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.`,
+      record.operations.some((op) => op.attended && op.status !== 'completed')
+        ? `${node} is behind. Attended operations need another operator apply. A later report can resume routine work.`
+        : `${node} is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.`,
     );
     return {
       failure: {

@@ -47,6 +47,7 @@ function comparable(recipe: EffectiveRecipe) {
   return {
     host,
     grants: recipe.grants,
+    jobs: recipe.jobs,
     packages:
       packages === undefined ? undefined : { ...packages, items: packages.items?.toSorted(byJson) },
     keys: Object.values((recipe.keys ?? {}) as Record<string, unknown>).toSorted(byJson),

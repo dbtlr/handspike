@@ -489,3 +489,59 @@ test.each([
     ).toEqual([]);
   },
 );
+
+test('node apply --yes requires the digest from node plan --approve-jobs', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/jobs.yaml':
+      'backup: {command: /bin/sync, log: /var/log/sync.log, schedule: {everyMinutes: 15}, availability: unattended, account: root}',
+  });
+  const opened = openDatabase(database);
+  reporter = nodeReporter(opened, nodeA);
+  reporter.report({
+    formulas: [{ name: 'jobs.schedule', version: 1 }],
+    observed: {
+      jobs: {
+        data: { accounts: ['root'], rows: [], session: false, zone: 'UTC' },
+        provider: 'jobs',
+        status: 'captured',
+        summary: 'no jobs',
+      },
+    },
+    version: Package.version,
+  });
+  opened.close();
+  serving(checkout);
+  const args = ['node', 'apply', 'node-a', '--yes', '--sudo-stdin', '--approve-jobs'];
+  const input = { stdin: 'example\n' };
+  const missing = await run(args, input);
+  expect(missing.code).not.toBe(0);
+  expect(missing.mock.stderr.text).toContain('--digest');
+  expect(pushes).toBe(0);
+
+  const plan = ['node', 'plan', 'node-a', '--fleet', checkout, '--approve-jobs'];
+  const withoutSudo = JSON.parse((await run(plan)).mock.stdout.text);
+  expect(withoutSudo.plan.next).toContain('--approve-jobs --digest');
+  const held = await run([
+    'node',
+    'apply',
+    'node-a',
+    '--yes',
+    '--approve-jobs',
+    '--digest',
+    withoutSudo.digest,
+  ]);
+  expect(held.code).toBe(80);
+  expect(JSON.parse(held.mock.stdout.text).next).toBe(withoutSudo.plan.next);
+  const preview = await run([...plan, '--sudo']);
+  expect(preview.code, preview.mock.stderr.text).toBe(0);
+  const reviewed = JSON.parse(preview.mock.stdout.text);
+  expect(reviewed.plan).toMatchObject({
+    approveJobs: true,
+    run: [{ operation: { id: 'jobs.schedule:backup' } }],
+    sudo: true,
+  });
+  const applied = await run([...args, '--digest', reviewed.digest], input);
+  expect(applied.code, applied.mock.stderr.text).toBe(0);
+  expect(pushes).toBe(1);
+});

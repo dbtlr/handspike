@@ -5,13 +5,14 @@ import type { NodePlan } from './plan.js';
 /**
  * A plan's digest (ADR-0046): the SHA-256, in lowercase hexadecimal, of the canonical JSON of what
  * the push would carry and what it would leave out: the Node, the state the plan was made from,
- * each operation to send with its inputs in the order of the run, and each operation held back
+ * the sudo and recurring job choices, each operation to send with its inputs in run order, and each operation held back
  * with its reason. It leaves out what can differ between two plans of the same state and
  * configuration, such as when the plan was made, and what is derived, such as the descriptions and
  * the changes, so two such plans have one digest.
  */
 export function planDigest(plan: NodePlan): string {
   const covered = {
+    approveJobs: plan.approveJobs === true,
     basis: plan.basis,
     held: plan.held.map(({ id, reason, needsSudo, elevation, checkAs }) => ({
       checkAs: checkAs ?? null,

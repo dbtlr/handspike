@@ -7,7 +7,12 @@ import {
   planAnswerSchema,
   stoppingSchema,
 } from '@handspike/api/requests.js';
-import type { ApplyAnswer, PlanAnswer } from '@handspike/api/requests.js';
+import type {
+  ApplyAnswer,
+  ApplyRequest,
+  PlanAnswer,
+  PlanRequest,
+} from '@handspike/api/requests.js';
 import { formatParty, versionHeader, versionUnsupportedSchema } from '@handspike/api/version.js';
 import { EX_CONFIG, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 import type { z } from 'zod';
@@ -62,14 +67,14 @@ export class ServingWithoutFleetError extends FatalError {
 /** The serving Hub, as a command hands it its work for a Node. */
 export type LocalHub = {
   /** The plan of ADR-0046 for `node`, as the CLI's plan request answers it. */
-  readonly plan: (node: NodeIdentity, request: { readonly sudo?: boolean }) => Promise<PlanAnswer>;
+  readonly plan: (node: NodeIdentity, request: PlanRequest) => Promise<PlanAnswer>;
   /**
    * The apply of ADR-0046 for `node`, without the grant check. A sudo password goes in the body of
    * the message, and nowhere else.
    */
   readonly apply: (
     node: NodeIdentity,
-    request: { readonly digest: string; readonly sudoPassword?: string | undefined },
+    request: ApplyRequest & { readonly digest: string },
   ) => Promise<ApplyAnswer>;
   /** The steps of ADR-0040 for `node`, as an operator's ask; answers once they end. */
   readonly update: (node: NodeIdentity, signal?: AbortSignal) => Promise<OperatorUpdateAnswer>;
@@ -148,8 +153,7 @@ export function localHub(databasePath: string, version: string): LocalHub {
     apply: async (node, request) => send(node, 'apply', request, applyAnswerSchema),
     inventory: async (node, signal) =>
       send(node, 'inventory', {}, inventoryRefreshAnswerSchema, signal),
-    plan: async (node, request) =>
-      send(node, 'plan', request.sudo === true ? { sudo: true } : {}, planAnswerSchema),
+    plan: async (node, request) => send(node, 'plan', request, planAnswerSchema),
     update: async (node, signal) => send(node, 'update', {}, operatorUpdateAnswerSchema, signal),
   };
 }

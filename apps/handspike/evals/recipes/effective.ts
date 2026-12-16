@@ -11,6 +11,7 @@ export type EffectiveRecipe = {
   host: unknown;
   grants: unknown;
   packages: unknown;
+  jobs: unknown;
   keys: unknown;
   scripts: unknown;
   entries: unknown;
@@ -54,6 +55,7 @@ export async function effectiveRecipes(checkout: string): Promise<Record<string,
       host,
       grants: composed.grants,
       packages: composed.packages,
+      jobs: composed.jobs,
       keys: composed.keys,
       scripts: composed.scripts,
       entries: composed.entries,

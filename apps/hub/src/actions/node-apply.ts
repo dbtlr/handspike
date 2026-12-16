@@ -15,7 +15,13 @@ import type {
   PlanView,
   RunRecord,
 } from '@handspike/api/requests.js';
-import { passwordFrom, failForSudo, sudoOutcome, SudoInputError } from '@handspike/service/sudo.js';
+import {
+  passwordFrom,
+  failForSudo,
+  sudoCommand,
+  sudoOutcome,
+  SudoInputError,
+} from '@handspike/service/sudo.js';
 import { EX_DATAERR, EX_TEMPFAIL, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 import { confirm } from '@loomcli/prompts';
@@ -107,6 +113,7 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
   const { args, host, options, out, signal } = context;
   const node = args.node;
   const databasePath = databasePathFrom(host, options.database);
+  const approveJobs = options['approve-jobs'];
   const sudo = options['sudo-stdin'];
   const byName = context.provided.source === 'name';
   if (sudo && (byName || !options.yes)) {
@@ -119,9 +126,9 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
     const next = nextForNode(node, databasePath);
     // The plan as the serving Hub gives it, naming this command for a plan that needs sudo.
     const shown = (plan: PlanView): PlanView =>
-      plan.next === undefined ? plan : { ...plan, next };
+      plan.next === undefined ? plan : { ...plan, next: sudoCommand(plan, next) };
 
-    const planned = await hub.plan(node, { sudo });
+    const planned = await hub.plan(node, { approveJobs, sudo });
     if (planned.outcome === 'refused') {
       await out.results({
         behind: behindNow(),
@@ -154,7 +161,7 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
 
     // The abort signal is never given to the apply: an abort stops only the follower.
     const password = sudo ? await passwordFrom(host, byName, options.yes) : undefined;
-    const answer = await hub.apply(node, { digest, sudoPassword: password });
+    const answer = await hub.apply(node, { approveJobs, digest, sudoPassword: password });
     switch (answer.outcome) {
       case 'refused': {
         await out.results({
