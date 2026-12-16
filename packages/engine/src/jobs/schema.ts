@@ -84,6 +84,7 @@ export const installedJob = z.strictObject({
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
   system: z.boolean(),
   registered: z.boolean(),
+  enabled: z.boolean().optional(),
 });
 export type InstalledJob = z.infer<typeof installedJob>;
 export const jobState = z.strictObject({

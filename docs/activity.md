@@ -64,7 +64,9 @@ schedule and whether it found the expected registration. If a later capture
 failed or the Agent started a new log without a fresh capture,
 `observation: "unknown"` marks the earlier installation information. When
 there is no verified installation to show and the Hub cannot establish
-absence, the command fails. A verified empty schedule gives `[]`.
+absence, the command fails. A verified empty schedule gives `[]`. When `enabled` is false, installation
+did not finish or removal is underway. The Hub shows the job for recovery
+without assigning new due times.
 
 Treat every listed job as one that `mayStillRun`, even after deleting its
 declaration. Apply the removal and check for a fresh capture that no longer
@@ -76,7 +78,7 @@ Read `status` for that occurrence.
 
 | Status | Meaning |
 | --- | --- |
-| `pending` | No time has come due since installation. |
+| `pending` | No time has come due since activation, or the schedule is disabled. |
 | `awaiting-report` | The time has come due. The Hub has no evidence yet. |
 | `started` | The command started. Its outcome has yet to arrive. |
 | `completed` | The command exited successfully. |

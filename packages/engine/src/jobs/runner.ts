@@ -89,19 +89,60 @@ sub due {
  my $earlier=$prior+epoch($wall)-epoch(strftime('%Y-%m-%dT%H:%M:%S',localtime($prior)));
  return $earlier>=$time || strftime('%Y-%m-%dT%H:%M:%S',localtime($earlier)) ne $wall;
 }
+sub overlaps {
+ my ($from,$end)=@_;
+ for(my $t=($from-$from%60)+60;$t<=$end;$t+=60){
+   record($t,'overlap') if due($t);
+ }
+}
+# A stop can fall between any two synced records. Look back through the
+# trailing skips for the finish that proves which times were occupied.
+sub previous_finish {
+ my ($tail,$offset)=@_;
+ while(1){
+   my @lines=split(/\n/,$tail);
+   my $prefix=$offset ? shift(@lines) : '';
+   for my $line(reverse @lines){
+     next if $line =~ /"event":"overlap"/;
+     return $line =~ /"finishedAt":"([^"]+)"/ ? epoch($1) : undef;
+   }
+   return undef unless $offset;
+   my $length=$offset>2048?2048:$offset;
+   $offset-=$length;
+   sysseek($journal,$offset,0) or die "job history unavailable";
+   sysread($journal,my $chunk,$length)==$length or die "short job history";
+   $tail=$chunk.$prefix;
+ }
+}
 my $cursor=epoch($installed);
 my $size=-s $journal;
 if($size){
- # Each event is bounded. Only the last complete line is needed on the next tick.
+ # Each event is bounded. Read older blocks only for a long series of skips.
  my $offset=$size>2048?$size-2048:0;
  sysseek($journal,$offset,0) or die "job history unavailable";
  sysread($journal,my $tail,$size-$offset)==$size-$offset or die "short job history";
- my ($line)=$tail =~ /([^\n]+)\n\z/;
- die "incomplete job history" unless defined $line;
- my ($at)=$line =~ /"scheduledAt":"([^"]+)"/;
- $cursor=epoch($at);
- if($line =~ /"event":"started","startedAt":"([0-9T:.-]+Z)"/){
-   record($cursor,'unknown',startedAt=>$1);
+ # A short write cannot have committed a start. Only the incomplete suffix
+ # is discarded under the journal lock. A complete start still needs an outcome.
+ if(substr($tail,-1) ne "\n"){
+   my $keep=rindex($tail,"\n")+1;
+   die "invalid job history" if !$keep && $offset;
+   truncate($journal,$offset+$keep) && $journal->sync or die "cannot repair job history";
+   $tail=substr($tail,0,$keep);
+ }
+ if(length $tail){
+   my ($line)=$tail =~ /([^\n]+)\n\z/;
+   die "invalid job history" unless defined $line;
+   my ($at)=$line =~ /"scheduledAt":"([^"]+)"/;
+   $cursor=epoch($at);
+   if($line =~ /"event":"started","startedAt":"([0-9T:.-]+Z)"/){
+     record($cursor,'unknown',startedAt=>$1);
+   } else {
+     my $end=previous_finish($tail,$offset);
+     if(defined $end && $end>$cursor){
+       overlaps($cursor,$end);
+       $cursor=$end;
+     }
+   }
  }
 }
 my $now=time();
@@ -119,7 +160,6 @@ if(!$cfg->{catchUp} && $now-$pending>=60){
 exit 0 unless -f "$dir/enabled";
 my $started=stamp($now);
 record($pending,'started',startedAt=>$started);
-umask 0077;
 my $pid=fork();
 if(defined($pid) && !$pid){
  open STDIN,'<','/dev/null' or POSIX::_exit(126);
@@ -134,8 +174,6 @@ my $end=time();
 my $signal=$status&127;
 record($pending,$status?'failed':'completed',startedAt=>$started,finishedAt=>stamp($end),
    $signal?(signal=>$signal):(exitCode=>$status>>8));
-for(my $t=($now-$now%60)+60;$t<=$end;$t+=60){
- record($t,'overlap') if due($t);
-}
+overlaps($now,$end);
 `.replace('CONFIG_HEX', config);
 }

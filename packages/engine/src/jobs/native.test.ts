@@ -24,13 +24,16 @@ const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 
 function mac() {
   const home = makeScratchDirectory('native');
-  const state = { path: '', fail: false, busy: false };
+  const state = { path: '', fail: false, busy: false, refuseBootstrap: false };
   const executor = scriptedExecutor(home, {
     '/usr/bin/uname': () => ok('Darwin\n'),
     '/usr/bin/id': ([flag]) => ok(flag === '-u' ? '501\n' : 'user\n'),
     '/usr/bin/perl': () => ({ ...ok(), code: state.busy ? 2 : 0 }),
     '/bin/launchctl': ([verb, target, path]) => {
       if (verb === 'bootstrap') {
+        if (state.refuseBootstrap) {
+          return { ...ok(), code: 5 };
+        }
         expect(target).toBe('gui/501');
         state.path = path!;
       }
@@ -140,4 +143,13 @@ test('only an approved unattended job can ask for a system folder and it must re
   expect(executor.calls.some(([name]) => name === '/usr/bin/sudo')).toBe(false);
   root = true;
   await expect(changeJob(authorized, input)).rejects.toThrow(/folder|mkdir/);
+});
+
+test('a failed registration leaves a repairable job with no enabled schedule', async () => {
+  const { executor, state } = mac();
+  state.refuseBootstrap = true;
+  await expect(changeJob(executor, sync)).rejects.toThrow(/launchctl/);
+  expect(await readJobs(executor)).toMatchObject([
+    { name: 'sync', enabled: false, registered: false },
+  ]);
 });

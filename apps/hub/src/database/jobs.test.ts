@@ -127,3 +127,12 @@ test('late evidence repairs an unknown occurrence and replay cannot erase the re
   ]);
   expect(readActivity(database, node)).toMatchObject([{ event: 'unknown' }, { event: 'failed' }]);
 });
+
+test('a job that never reached activation has no expected occurrence', () => {
+  const reporter = nodeReporter(database, node, () => at(-60_000));
+  const incomplete = { ...installed, enabled: false, registered: false };
+  reporter.report({ observed: captured([incomplete]) });
+  const jobs = readJobs(database, node, at(120000));
+  expect(jobs).toMatchObject([{ name: 'backup', registered: false, status: 'pending' }]);
+  expect(jobs?.[0]).not.toHaveProperty('scheduledAt');
+});

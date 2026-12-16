@@ -109,6 +109,10 @@ export function readJobs(
         verifiedAt,
         zone,
       });
+      // Metadata also describes a failed installation or a job draining on withdrawal.
+      if (row.enabled === false) {
+        return job;
+      }
       const scheduledAt = dueAt(row, latest.zones, now);
       if (!scheduledAt) {
         return job;

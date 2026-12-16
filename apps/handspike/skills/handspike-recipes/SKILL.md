@@ -108,6 +108,6 @@ The first plan writes both files and holds the packages until the Agent reports 
 
 - **Destinations start with `~/`.** Files, links and keys live under the managed account's home folder.
 - **Quote modes.** Write `"0600"`, not `0600`: YAML reads an unquoted number.
-- **Removal is a declaration.** Use `state: absent` for explicit removal. Withdrawing a declaration stops handspike checking it and leaves files, links, packages and what script steps made in place. Withdrawing a job plans its removal on the next operator apply. A withdrawn key also has a removal rule. the Agent removes the value it added, if it can still verify it.
+- **Removal is a declaration.** Use `state: absent` for explicit removal. Withdrawing a declaration stops handspike checking it and leaves files, links, packages and what script steps made in place. Withdrawing a job plans its removal on the next operator apply. When a key is withdrawn, the Agent removes the value it added if it can still verify it.
 - **Keep secrets out.** Supply no password, token or key in the checkout. Choose names for script inputs, such as `TOOL_FILE` rather than `API_TOKEN_FILE`, that do not look like credentials. If they do, the Agent cannot monitor the step.
 - **Names stay literal.** `${variable}` works in values, but not in names, destination paths, tags or Bash source.

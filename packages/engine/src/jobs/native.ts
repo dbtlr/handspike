@@ -125,7 +125,12 @@ export async function readJobs(executor: Executor): Promise<InstalledJob[]> {
       registered &&= await matches(executor, file.path, sha256(file.text));
     }
     result.push(
-      installedJob.parse({ ...data.row, installedAt: enabled ?? data.row.installedAt, registered }),
+      installedJob.parse({
+        ...data.row,
+        enabled: enabled !== null,
+        installedAt: enabled ?? data.row.installedAt,
+        registered,
+      }),
     );
   }
   return result.toSorted((a, b) => a.name.localeCompare(b.name));
