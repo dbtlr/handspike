@@ -37,6 +37,8 @@ A script is the way out for what is specific to one fleet. It is never how a lan
 
 **Which operations need elevated privilege is discovered or declared.** The Node's effective recipe can request sudo for individual commands or root for a whole step, with a separate choice to keep its check under the managed account. Discovery records a need for sudo until an authorized run completes the operation. Only an explicit declaration starts a step as root ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)). No formula fixes this policy.
 
+**The package lane separates discovery from selection.** The fleet chooses an exact version, a range, `latest` or install-only by omission. The adapters expose the candidate and the reason an update is held. Debian comparisons follow dpkg ordering and ranges use only apt’s preferred candidate. For mise the item’s `options.minimumReleaseAge` overrides the scoped `mise.minimumReleaseAge` setting. With both omitted mise supplies the default. A zero delay still enforces the range. Selection uses mise’s age-filtered releases before handing it an exact target, since exact releases bypass its filter. See [Managing packages](../packages.md) for the declaration grammar.
+
 ## Considered options
 
 - **Recipes only, with no lanes.** The smallest core. Package managers differ in ways a short script handles badly, such as how each reports what is outdated and how taps and casks are named, and every fleet would map them again. Upkeep that every fleet needs belongs in the core, tested once.
@@ -56,3 +58,4 @@ A script is the way out for what is specific to one fleet. It is never how a lan
 
 - 2026-12-13: Recipes choose the account. Discovery affects scheduling and leaves that choice alone. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-15: A lane adapter runs through sudo the changes its tool cannot make without root, as apt's does; the declaration still chooses when the Hub needs authorization for them ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)).
+- 2026-12-15: Define how package declarations select eligible manager releases.

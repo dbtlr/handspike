@@ -200,3 +200,9 @@ test('each apt hold tells the operator the next step', () => {
     'the Agent does not report apt yet. Plan again once the Agent runs a version that manages apt.',
   );
 });
+
+test('a package policy hold says what blocked the update directly', () => {
+  expect(held('packages:update:apt candidate 19 is outside >=18 <19')).toBe(
+    'apt candidate 19 is outside >=18 <19.',
+  );
+});

@@ -51,6 +51,8 @@ type PackageRow = Readonly<{
   reason: string;
   outdated?: boolean | undefined;
   held?: boolean | undefined;
+  candidate?: string | undefined;
+  update?: NonNullable<StateAnswer['packages']>['rows'][number]['update'];
   declared: boolean;
   installedByHandspike: boolean;
 }>;
@@ -67,10 +69,21 @@ function packageLine(
   const labels = [row.declared ? 'declared' : 'undeclared', row.reason];
   if (row.outdated) {
     labels.push('outdated');
-  } else if (row.outdated === undefined && updates === 'unknown') {
+  } else if (row.outdated === undefined && updates === 'unknown' && !row.update) {
     labels.push('update unknown');
   }
-  if (row.held) {
+  if (row.candidate) {
+    labels.push(`candidate ${row.candidate}`);
+  }
+  const update = row.update;
+  if (update?.status === 'eligible') {
+    labels.push(
+      update.target && update.target !== row.candidate ? `eligible ${update.target}` : 'eligible',
+    );
+  } else if (update?.status === 'held' || update?.status === 'unknown') {
+    labels.push(update.status === 'held' ? 'held' : 'update unknown', update.reason);
+  }
+  if (row.held && update?.status !== 'held') {
     labels.push('held');
   }
   if (row.installedByHandspike) {

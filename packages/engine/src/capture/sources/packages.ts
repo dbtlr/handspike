@@ -1,5 +1,5 @@
 import { keptPackage, packageFormula } from '../../formulas/packages.js';
-import { aptAdapter, matchesApt, readApt } from '../../packages/apt.js';
+import { aptAdapter, aptUpdate, matchesApt, readApt } from '../../packages/apt.js';
 import { matchesPackage, readBrew } from '../../packages/brew.js';
 import { readMise } from '../../packages/mise.js';
 import { packageObservation } from '../../packages/schema.js';
@@ -51,13 +51,13 @@ async function brewPart(ctx: CaptureContext, scope: PackageScope) {
 /** mise's part, on every Node where it is in a known folder. */
 async function misePart(ctx: CaptureContext, scope: PackageScope) {
   const { checks, markers } = keptOf(ctx, 'mise');
-  const items = scope.mise ?? [];
+  const items = scope.miseRules ?? scope.mise ?? [];
   const selection = selectionDigest(scope, 'mise');
   if (!scope.inventory && !items.length) {
     return { selection, checks, markers, installed: false, writable: false, rows: [], tools: [] };
   }
   const names = [...new Set([...items, ...checks.map((check) => check.item)].map((i) => i.name))];
-  const reading = await readMise(ctx.executor, names);
+  const reading = await readMise(ctx.executor, names, items);
   const rows = reading.rows.flatMap((row) => {
     const declared = items.some((item) => item.name === row.name);
     if (!declared && !scope.inventory) {
@@ -82,7 +82,7 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
     item.manager === 'apt' ? [{ ...check, item }] : [],
   );
   const { markers } = kept;
-  const items = scope.apt ?? [];
+  const items = scope.aptRules ?? scope.apt ?? [];
   const selection = selectionDigest(scope, 'apt');
   const empty = {
     installed: false,
@@ -100,13 +100,22 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
     ctx.executor,
     scope.inventory ? undefined : (row) => watched.some((item) => matchesApt(row, item)),
   );
-  const rows = reading.rows.map((row) => ({
-    ...row,
-    declared: items.some((item) => matchesApt(row, item)),
-    installedByHandspike: checks.some(
-      (check) => check.installedByHandspike && matchesApt(row, check.item),
-    ),
-  }));
+  const rows = reading.rows.map((row) => {
+    const item = items.find((each) => matchesApt(row, each));
+    let update =
+      item?.state === 'present' ? aptUpdate(item, row.versions[0], row.candidate) : undefined;
+    if (update?.status === 'eligible' && (row.held || reading.interrupted)) {
+      update = { status: 'held', reason: row.held ? 'apt-mark hold' : 'dpkg was interrupted' };
+    }
+    return {
+      ...row,
+      ...(update ? { update } : {}),
+      declared: item !== undefined,
+      installedByHandspike: checks.some(
+        (check) => check.installedByHandspike && matchesApt(row, check.item),
+      ),
+    };
+  });
   const removals = [];
   for (const item of items) {
     const row = reading.rows.find((each) => matchesApt(each, item));
@@ -133,7 +142,12 @@ export const packages: CaptureSource = {
     const mise = await misePart(ctx, scope);
     const apt = await aptPart(ctx, scope);
     const nothing =
-      !scope.inventory && !scope.items.length && !scope.mise?.length && !scope.apt?.length;
+      !scope.inventory &&
+      !scope.items.length &&
+      !scope.mise?.length &&
+      !scope.apt?.length &&
+      !scope.miseRules?.length &&
+      !scope.aptRules?.length;
     const managers = ['brew', 'mise', 'apt'] as const;
     if (nothing && !managers.some((manager) => keptOf(ctx, manager).any)) {
       return { status: 'absent', summary: 'Package reporting disabled' };
@@ -146,7 +160,7 @@ export const packages: CaptureSource = {
     parts.push(mise.installed ? `${mise.rows.length} mise tools` : 'mise absent');
     if (apt.installed) {
       parts.push(`${apt.rows.length} apt packages`);
-    } else if (scope.apt?.length) {
+    } else if (scope.apt?.length || scope.aptRules?.length) {
       parts.push('apt absent');
     }
     return {

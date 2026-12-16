@@ -1,5 +1,6 @@
 import type { Executor } from '../executor/executor.js';
-import type { AptItem } from './schema.js';
+import type { AptItem, PackageUpdate } from './schema.js';
+import { comparisons, debianRelease, within } from './versions.js';
 
 /**
  * The apt adapter (docs/packages.md, "apt items"). It reads as the managed account, offline,
@@ -106,6 +107,7 @@ export type AptRow = {
   /** `direct` for `apt-mark showmanual`, `dependency` for `showauto`, else `unknown`. */
   reason: 'direct' | 'dependency' | 'unknown';
   /** Absent when the Node has no package index, so the update status is unknown. */
+  candidate?: string;
   outdated?: boolean;
   held: boolean;
 };
@@ -288,6 +290,50 @@ export function compareDebianVersions(a: string, b: string): number {
   );
 }
 
+export function aptSatisfies(item: AptItem, version: string) {
+  if (!item.version || item.version === 'latest') {
+    return true;
+  }
+  const range = comparisons(item.version, debianRelease);
+  return range
+    ? within(version, range, compareDebianVersions)
+    : compareDebianVersions(version, item.version) === 0;
+}
+
+/** Ranges only follow apt's choice. An explicit pin names its own target. */
+export function aptUpdate(
+  item: AptItem,
+  installed: string | undefined,
+  candidate: string | undefined,
+): PackageUpdate {
+  if (!candidate) {
+    return { status: 'unknown', reason: 'apt candidate unknown' };
+  }
+  const pin = item.version && debianRelease(item.version) ? item.version : undefined;
+  if (pin && installed && aptSatisfies(item, installed)) {
+    return compareDebianVersions(candidate, installed) > 0
+      ? { status: 'held', reason: `pinned at ${pin}` }
+      : { status: 'current' };
+  }
+  const target = pin ?? candidate;
+  if (!aptSatisfies(item, target)) {
+    return { status: 'held', reason: `apt candidate ${target} is outside ${item.version}` };
+  }
+  if (installed) {
+    const order = compareDebianVersions(target, installed);
+    if (order < 0) {
+      return { status: 'held', reason: `refusing to downgrade ${installed} to ${target}` };
+    }
+    if (order === 0) {
+      return { status: 'current' };
+    }
+    if (!item.version) {
+      return { status: 'held', reason: 'no version declared, install only' };
+    }
+  }
+  return { status: 'eligible', target };
+}
+
 /** True when the installed package is the one the item names: by architecture when it names one. */
 export function matchesApt(row: Pick<AptPackage, 'name' | 'architecture'>, item: AptItem) {
   const [base, architecture] = item.name.split(':');
@@ -369,19 +415,22 @@ export const aptAdapter = {
       auto: parseMarks(await read(executor, aptTools.aptMark, ['showauto'])),
     };
   },
-  /** The packages, by name, whose index candidate is newer than the installed version. */
-  async outdated(executor: Executor, names: readonly string[]): Promise<Set<string>> {
-    if (names.length === 0) {
-      return new Set();
+  /** Only the preferred candidate counts. A stale or incomplete answer grants no change. */
+  async candidates(executor: Executor, rows: readonly { name: string; version: string | null }[]) {
+    const result = new Map<string, string>();
+    if (!rows.length) {
+      return result;
     }
-    const policy = parsePolicy(await read(executor, aptTools.aptCache, ['policy', ...names]));
-    return new Set(
-      [...policy].flatMap(([name, { installed, candidate }]) =>
-        installed !== null && candidate !== null && compareDebianVersions(candidate, installed) > 0
-          ? [name]
-          : [],
-      ),
+    const policy = parsePolicy(
+      await read(executor, aptTools.aptCache, ['policy', ...rows.map((r) => r.name)]),
     );
+    for (const row of rows) {
+      const offer = policy.get(row.name);
+      if (offer?.installed === row.version && offer.candidate && debianRelease(offer.candidate)) {
+        result.set(row.name, offer.candidate);
+      }
+    }
+    return result;
   },
   /**
    * The other packages apt would remove with the named one, from an unprivileged simulation, or
@@ -442,27 +491,29 @@ export async function readApt(
   const listed = packages.filter(wanted);
   const { manual, auto } = await aptAdapter.marks(executor);
   const { refreshedAt, interrupted } = inspected;
-  const outdated =
+  const candidates =
     refreshedAt === null
       ? undefined
-      : await aptAdapter.outdated(
-          executor,
-          listed.map((row) => row.name),
-        );
+      : await aptAdapter.candidates(executor, listed).catch(() => undefined);
   return {
     installed: true,
     native,
     refreshedAt,
     interrupted,
-    rows: listed.map((row) => ({
-      manager: 'apt',
-      name: row.name,
-      architecture: row.architecture,
-      versions: [row.version],
-      reason: manual.has(row.name) ? 'direct' : auto.has(row.name) ? 'dependency' : 'unknown',
-      ...(outdated === undefined ? {} : { outdated: outdated.has(row.name) }),
-      held: row.held,
-    })),
+    rows: listed.map((row) => {
+      const candidate = candidates?.get(row.name);
+      return {
+        manager: 'apt',
+        name: row.name,
+        architecture: row.architecture,
+        versions: [row.version],
+        reason: manual.has(row.name) ? 'direct' : auto.has(row.name) ? 'dependency' : 'unknown',
+        ...(candidate === undefined
+          ? {}
+          : { candidate, outdated: compareDebianVersions(candidate, row.version) > 0 }),
+        held: row.held,
+      };
+    }),
     held: held.filter(wanted),
   };
 }

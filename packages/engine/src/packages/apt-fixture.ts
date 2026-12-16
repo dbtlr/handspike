@@ -200,7 +200,7 @@ export function scriptedApt() {
   const change = (args: readonly string[], options: ReadonlyMap<string, string>): RunResult => {
     const patternOnly = options.get('APT::Cmd::Pattern-Only') === 'true';
     const [verb, ...rest] = args;
-    const name = rest.at(-1) ?? '';
+    const [name = '', target] = (rest.at(-1) ?? '').split('=');
     const flags = rest.slice(0, -1).join(' ');
     if (state.interrupted && verb !== 'update') {
       return refused(
@@ -238,6 +238,9 @@ export function scriptedApt() {
       }
       for (const each of targets) {
         const candidate = offered.get(each);
+        if (target !== undefined && candidate !== target) {
+          return refused('Version not found');
+        }
         const present = state.packages.get(each);
         if (flags === '--only-upgrade --no-remove') {
           if (present?.status === 'installed' && candidate !== undefined) {

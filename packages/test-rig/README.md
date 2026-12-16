@@ -143,7 +143,7 @@ Use a new macOS rig for each case. Run the command below with
 `HANDSPIKE_BREW_RIG=existing`, remove the rig, then repeat on another new
 rig with `HANDSPIKE_BREW_RIG=fresh`. Both cases need network access. The
 existing case grants group write access inside the VM after checking the
-hold. The fresh case moves the base image's Homebrew aside and installs
+hold. It also upgrades the image’s older `python@3.14` within its named channel and checks the next plan. The fresh case moves the base image's Homebrew aside and installs
 Homebrew with the rig account's one-run authorization. Discard the VM
 afterward. Neither case restores the guest's installation.
 
@@ -233,8 +233,8 @@ The test sets up the Hub and the guest as the delivery test does, in `~/handspik
 On each test machine, the test checks that:
 
 1. For `node-a`, the plan puts the `packages.mise` setup step first, and each mise item requires it. The step runs as the managed account with no sudo, and installs the pinned mise release to `~/.local/bin/mise`. Then the items install.
-2. A pinned tool, `jq` at `"1.7"`, is written to `~/.config/mise/conf.d/handspike.toml` and installed, and a second plan needs no operation.
-3. For `node-b`, the plan has no setup step, and the apply leaves its `~/.local/bin/mise` unchanged.
+2. A short selector, `jq` at `"1.7"`, is written to `~/.config/mise/conf.d/handspike.toml` and installed, and a second plan needs no operation.
+3. For `node-b`, the plan has no setup step, and the apply leaves its `~/.local/bin/mise` unchanged. An inherited 100-year delay holds jq. A per-tool waiver allows 1.8.1 within `>=1.7 <1.8.2` and leaves 1.8.2 out.
 4. With the version omitted, the installed `jq` stays at its version under a `latest` entry, and `handspike state` reports it outdated. Declared `latest`, it is upgraded.
 5. With `jq` asked for in `~/.config/mise/config.toml`, the item is held, the hold names that file, and the apply leaves the file as it was.
 6. A withdrawn declaration retires its check, leaves the entry in `handspike.toml` and the tool installed, and `handspike state` reports the tool undeclared.
@@ -257,14 +257,14 @@ It takes about three minutes. The test prints the key lines of each proof, each 
 
 The test sets up the Hub and the guest as the delivery test does, in `~/handspike-apt` on the guest, and pairs one Node, `node-a`, by approval. Its Agent checks in every 20 seconds, so a change to a declaration or to a package on the guest reaches the Hub's plan within a check-in. apt is the machine's own, so the test changes the guest's packages. Before it starts, it removes its own rule file, `/etc/sudoers.d/handspike-apt-rig`, and `/etc/sudoers.d/90-apt`, a rule granting `apt-get` without a password that an earlier experiment on a rig may have left, so the default `apt.elevation` is tried with no such rule. It does not look for other rules. It stops Debian's `apt-daily` and `apt-daily-upgrade` timers, waits for a run of either to end, and starts the timers again at the end, so no unattended upgrade changes the packages during the test. It records what dpkg lists, and at the end it releases the hold it set, removes its sudo rule, purges each package it brought in, and checks that dpkg lists what it listed before.
 
-For the upgrade proof, the test picks the first of `dnsmasq-utils`, `libeot0` and `krb5-gss-samples` that is not installed and that the index offers in two versions, one from the Debian release and one from its security archive or point release. It installs the older version outside Handspike, so a `latest` item has an update to make. It does not upgrade a package of the base image, which it could not put back.
+For the upgrade proof, the test builds three empty Debian packages under `/var/local/handspike-apt-rig` in the guest and adds a local apt source for them. The first index advertises 18.1 and 18.2. The test publishes 19 only after planning an upgrade. Cleanup removes that source and the test repository.
 
 On the Linux test machine, the test checks that:
 
 1. Under the default `apt.elevation`, `sudo`, the plan holds each apt install as needing sudo, and `handspike plan` names `handspike apply --sudo-stdin --yes`. An ordinary `handspike apply --yes` pushes no run, leaves the packages as they were, and exits 80, as needing sudo.
 2. `handspike apply --sudo-stdin --yes`, with the account's password on its input, refreshes the package index and installs `hello` and `iperf3`. dpkg lists both installed, `handspike state` reports the newer refresh time, and a second plan needs no operation.
 3. A `latest` item for the upgrade package, installed at its older version and pinned with `apt-mark hold`, is held, and the hold names that package. `handspike state` reports it outdated and held, and the refresh time it reported before that install, which downloaded a package but refreshed nothing. An authorized apply exits 75, as held, and leaves its version as it was.
-4. Once the test runs `apt-mark unhold`, an authorized apply upgrades it to the index's newer version, `handspike state` reports it current, and a second plan needs no operation.
+4. After `apt-mark unhold`, a pin keeps 18.1. With `>=18 <19` approved and 18.2 planned, a refresh that reveals 19 stops the upgrade. The next apply reports a hold. Once apt prefers 18.2 again, an authorized apply installs exactly 18.2 and a second plan needs no operation.
 5. `state: absent` for `libiperf0` is held, because apt would also remove `iperf3`, and the hold names `iperf3`. `state: absent` for `iperf3` removes it, dpkg lists it with only its configuration files, `libiperf0` stays installed, and `handspike state` reports `libiperf0` as an undeclared dependency.
 6. A withdrawn declaration of `hello` retires its check and leaves the package installed, and `handspike state` reports it undeclared.
 7. `handspike state` shows the apt rows with their installed versions, the outdated packages of the base image, the undeclared packages with their reasons, and the time the index was last refreshed.

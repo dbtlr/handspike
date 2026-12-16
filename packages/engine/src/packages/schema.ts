@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+import { comparisons, debianRelease, numericRelease } from './versions.js';
+
+export const miseOptions = z.strictObject({
+  minimumReleaseAge: z.string().regex(/^\d{1,8}(?:s|m|h|d|w|y)$/u),
+});
 const component = /^[A-Za-z0-9_+][A-Za-z0-9_+.@-]*$/u;
 
 /** One declared Homebrew formula, cask, or tap. */
@@ -33,9 +38,8 @@ export type BrewItem = z.infer<typeof brewItem>;
 const oneArgument = (value: string) => value !== '' && !/[\0\r\n]/u.test(value);
 
 /**
- * One declared mise tool, named as `mise ls` lists it. The name and the pin reach mise as
- * written; only the two spellings mise lists under another name are refused, since Handspike
- * could never match them to what is installed.
+ * One declared mise tool, named as `mise ls` lists it. Version constraints belong to the
+ * version field. Embedding one in the name would let it compete with the selected release.
  */
 export const miseItem = z
   .strictObject({
@@ -43,6 +47,7 @@ export const miseItem = z
     name: z.string().max(512),
     state: z.enum(['present', 'absent']),
     version: z.string().max(256).optional(),
+    options: miseOptions.optional(),
   })
   .superRefine((item, ctx) => {
     if (!oneArgument(item.name)) {
@@ -52,6 +57,11 @@ export const miseItem = z
         code: 'custom',
         message: `mise lists ${item.name} as ${item.name.slice('core:'.length)}; declare it without core:`,
       });
+    } else if (item.name.startsWith('-') || /[^:]@/u.test(item.name)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'expected a mise tool name without a flag or version, put the selector in version',
+      });
     } else if (item.name.includes('[')) {
       ctx.addIssue({
         code: 'custom',
@@ -60,6 +70,19 @@ export const miseItem = z
     }
     if (item.version !== undefined && !oneArgument(item.version)) {
       ctx.addIssue({ code: 'custom', message: 'expected a mise version on one line' });
+    }
+    if (
+      item.version &&
+      /[<>=|\s]/u.test(item.version) &&
+      !comparisons(item.version, numericRelease)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'expected a numeric comparison range such as >=18 <19',
+      });
+    }
+    if (item.options && item.state === 'absent') {
+      ctx.addIssue({ code: 'custom', message: 'state: absent takes no options' });
     }
     if (item.version !== undefined && item.state === 'absent') {
       ctx.addIssue({ code: 'custom', message: 'state: absent takes no version' });
@@ -76,14 +99,21 @@ const aptPseudoArchitectures = new Set(['any', 'native', 'all']);
 /**
  * One declared apt package, named as `dpkg-query` lists it. A bare name means the package for the
  * Node's native architecture, or the architecture-independent one; `name:arch` names a foreign one.
- * An apt item takes no version but `latest`.
+ * Version comparisons use Debian ordering.
  */
 export const aptItem = z
   .strictObject({
     manager: z.literal('apt'),
     name: z.string().max(512),
     state: z.enum(['present', 'absent']),
-    version: z.literal('latest').optional(),
+    version: z
+      .string()
+      .max(256)
+      .refine(
+        (v) => v === 'latest' || debianRelease(v) || comparisons(v, debianRelease) !== undefined,
+        'expected latest, an exact Debian version or a comparison range',
+      )
+      .optional(),
   })
   .superRefine((item, ctx) => {
     if (!aptName.test(item.name)) {
@@ -99,7 +129,10 @@ export const aptItem = z
       });
     }
     if (item.version !== undefined && item.state === 'absent') {
-      ctx.addIssue({ code: 'custom', message: 'only a present apt item supports latest' });
+      ctx.addIssue({
+        code: 'custom',
+        message: 'only a present apt item supports latest, a pin or a range',
+      });
     }
   });
 export type AptItem = z.infer<typeof aptItem>;
@@ -145,6 +178,10 @@ export const packageScope = z.object({
   items: z.array(brewItem),
   mise: z.array(miseItem).optional(),
   apt: z.array(aptItem).optional(),
+  // Older Agents validate each item strictly. Move a whole selection they cannot
+  // read to an additive field, so their empty selection never matches its digest.
+  aptRules: z.array(aptItem).optional(),
+  miseRules: z.array(miseItem).optional(),
 });
 export type PackageScope = z.infer<typeof packageScope>;
 
@@ -154,11 +191,17 @@ type Selected = {
   items?: readonly PackageItem[] | undefined;
   mise?: readonly MiseItem[] | undefined;
   apt?: readonly AptItem[] | undefined;
+  aptRules?: readonly AptItem[] | undefined;
+  miseRules?: readonly MiseItem[] | undefined;
 };
 
 /** Every item a selection or a composition declares, of every manager. */
 export function selectedItems(config?: Selected): PackageItem[] {
-  return [...(config?.items ?? []), ...(config?.mise ?? []), ...(config?.apt ?? [])];
+  return [
+    ...(config?.items ?? []),
+    ...(config?.miseRules ?? config?.mise ?? []),
+    ...(config?.aptRules ?? config?.apt ?? []),
+  ];
 }
 
 /**
@@ -172,10 +215,21 @@ export function packageSelection(config?: Selected): PackageScope {
   return {
     inventory: config?.inventory ?? true,
     items: items.filter((item) => item.manager === 'brew'),
-    ...(mise.length ? { mise } : {}),
-    ...(apt.length ? { apt } : {}),
+    ...(mise.some((item) => item.options) ? { miseRules: mise } : mise.length ? { mise } : {}),
+    ...(apt.some((item) => item.version && item.version !== 'latest')
+      ? { aptRules: apt }
+      : apt.length
+        ? { apt }
+        : {}),
   };
 }
+
+export const packageUpdate = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('current') }),
+  z.object({ status: z.literal('eligible'), target: z.string().optional() }),
+  z.object({ status: z.enum(['held', 'unknown']), reason: z.string() }),
+]);
+export type PackageUpdate = z.infer<typeof packageUpdate>;
 
 const packageRow = z.object({
   manager: z.literal('brew'),
@@ -184,17 +238,21 @@ const packageRow = z.object({
   versions: z.array(z.string()),
   reason: z.enum(['direct', 'dependency', 'unknown']),
   outdated: z.boolean(),
+  candidate: z.string().optional(),
+  update: packageUpdate.optional(),
   declared: z.boolean(),
   installedByHandspike: z.boolean(),
 });
 
-/** One installed mise tool. `outdated` is present only for a tool a global mise file asks for. */
+/** One installed mise tool. Availability is optional when the lookup is inconclusive. */
 const miseRow = z.object({
   manager: z.literal('mise'),
   name: z.string().min(1),
   versions: z.array(z.string()),
   reason: z.enum(['direct', 'unknown']),
   outdated: z.boolean().optional(),
+  candidate: z.string().optional(),
+  update: packageUpdate.optional(),
   declared: z.boolean(),
   installedByHandspike: z.boolean(),
 });
@@ -219,6 +277,8 @@ const aptRow = z.object({
   outdated: z.boolean().optional(),
   /** `apt-mark hold` keeps the package as it is. */
   held: z.boolean(),
+  candidate: z.string().optional(),
+  update: packageUpdate.optional(),
   declared: z.boolean(),
   installedByHandspike: z.boolean(),
 });
@@ -261,6 +321,7 @@ export const miseTool = z.object({
   requested: z.string().nullable(),
   /** The entry of `handspike.toml` resolves to an installed version. */
   met: z.boolean(),
+  resolved: z.string().optional(),
   /** The installed versions of the tool that `mise prune` would remove. */
   prunable: z.array(z.string()),
 });

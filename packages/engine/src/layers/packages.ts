@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { aptItem, brewItem, miseItem, packageKey } from '../packages/schema.js';
+import { aptItem, brewItem, miseItem, miseOptions, packageKey } from '../packages/schema.js';
 import type { PackageItem } from '../packages/schema.js';
 import { scriptDefaults, scriptInputs } from './scripts.js';
 import type { Script } from './scripts.js';
@@ -27,17 +27,17 @@ const brewDeclaration = z
   }))
   .pipe(brewItem);
 
-// A mise item has no kind and no options; the strict object refuses them.
 const miseDeclaration = z
   .strictObject({
     manager: z.literal('mise'),
     name: z.string(),
     state: z.enum(['present', 'absent']).default('present'),
     version: z.string().optional(),
+    options: miseOptions.optional(),
   })
   .pipe(miseItem);
 
-// An apt item has no kind and no options either.
+// An apt item has no kind and no options.
 const aptDeclaration = z
   .strictObject({
     manager: z.literal('apt'),
@@ -82,6 +82,7 @@ export const packageDocument = z
   .strictObject({
     items: z.array(item).default([]),
     inventory: z.boolean().optional(),
+    mise: miseOptions.partial().optional(),
     apt: z.strictObject({ elevation: aptElevation.optional() }).optional(),
     setup: z
       .strictObject({
@@ -109,6 +110,10 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
     }
   }
   const reports = scopedField(parts, (doc) => doc.inventory);
+  const ages = scopedField(parts, (doc) => doc.mise?.minimumReleaseAge);
+  const minimumReleaseAge = ages.length
+    ? selectValue(ages, ['packages', 'mise', 'minimumReleaseAge'], origins)
+    : undefined;
   const elevations = scopedField(parts, (doc) => doc.apt?.elevation);
   const setup: Partial<Record<'xcode' | 'homebrew' | 'mise', Script>> = {};
   for (const key of ['xcode', 'homebrew', 'mise'] as const) {
@@ -124,8 +129,14 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
     aptElevation: elevations.length
       ? selectValue(elevations, ['packages', 'apt', 'elevation'], origins)
       : defaultAptElevation,
-    items: [...declarations].map(([key, choices]) =>
-      selectValue(choices, ['packages', key], origins),
-    ),
+    items: [...declarations].map(([key, choices]) => {
+      const selected = selectValue(choices, ['packages', key], origins);
+      return selected.manager === 'mise' &&
+        selected.state === 'present' &&
+        !selected.options &&
+        minimumReleaseAge !== undefined
+        ? { ...selected, options: { minimumReleaseAge } }
+        : selected;
+    }),
   };
 }

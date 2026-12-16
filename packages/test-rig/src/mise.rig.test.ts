@@ -436,7 +436,7 @@ for (const kind of ['linux', 'macos'] as const) {
       expect(tools.just).toHaveLength(1);
     });
 
-    test('a pin is written to handspike.toml and installed', async () => {
+    test('a short selector follows the newest patch and stays in handspike.toml', async () => {
       const written = await homeText(fresh, handspikeToml);
       say(`node-a handspike.toml:\n${written ?? '(none)'}`);
       expect(written).toMatch(/^jq = "1\.7"$/mu);
@@ -475,6 +475,32 @@ for (const kind of ['linux', 'macos'] as const) {
       expect(tools.jq?.[0]).toMatch(/^1\.7(\.|$)/u);
       expect(await homeText(adopted, handspikeToml)).toMatch(/^jq = "1\.7"$/mu);
       await untilSettled(adopted);
+    });
+
+    test('an inherited release age holds the next patch and a per-tool waiver still obeys the range', async () => {
+      const range = '>=1.7 <1.8.2';
+      const write = (waive: boolean) =>
+        writeIn(
+          checkout,
+          `layers/host-${adopted}/packages.yaml`,
+          `mise: {minimumReleaseAge: "100y"}\nitems:\n  - manager: mise\n    name: jq\n    version: "${range}"\n${waive ? '    options: {minimumReleaseAge: "0s"}\n' : ''}`,
+        );
+      write(false);
+      const held = await untilState(adopted, 'reports the age hold', (seen) => {
+        const update = rowOf(seen, 'jq')?.update;
+        return update?.status === 'held' && update.reason.includes('100y');
+      });
+      say(`age hold: ${JSON.stringify(rowOf(held, 'jq'))}`);
+      expect((await installed(adopted)).jq).toEqual(['1.7.1']);
+      write(true);
+      await untilPlans(adopted, 'plans the in-range release', [itemOf('jq')]);
+      await applied(adopted);
+      await untilSettled(adopted);
+      expect(await homeText(adopted, handspikeToml)).toMatch(/^jq = "1\.8\.1"$/mu);
+      const tools = await installed(adopted);
+      say(`after waiver within ${range}: ${JSON.stringify(tools)}`);
+      expect(tools.jq).toContain('1.8.1');
+      expect(tools.jq).not.toContain('1.8.2');
     });
 
     test('latest upgrades a tool when mise reports an update', async () => {

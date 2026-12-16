@@ -57,7 +57,7 @@ The installed `references/commands/` holds the reference for `plan`, `apply` and
 
 ## A worked example
 
-This Mac has a standard account and a Homebrew installation that account can write to. It keeps `jq` installed, keeps `ripgrep` current, keeps Node.js 22 through mise, and supplies a private `~/.gitconfig` and a shell profile. Its own CLI may apply its plan.
+This Mac has a standard account and a Homebrew installation that account can write to. It keeps `jq` installed, keeps `ripgrep` current, follows Node.js 22.x on apply through mise, and supplies a private `~/.gitconfig` and a shell profile. Its own CLI may apply its plan.
 
 `fleet/hosts/node-b.yaml`:
 ```yaml

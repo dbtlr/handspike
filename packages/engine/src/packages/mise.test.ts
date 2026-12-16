@@ -166,6 +166,7 @@ test('every installed tool is a row with its versions, a direct reason when a gl
       files: [handspikeMiseFile],
       source: handspikeMiseFile,
       requested: '22',
+      resolved: '22.4.1',
       met: true,
       prunable: ['20.1.0'],
     },
@@ -174,6 +175,7 @@ test('every installed tool is a row with its versions, a direct reason when a gl
       files: [handspikeMiseFile],
       source: handspikeMiseFile,
       requested: 'latest',
+      resolved: '1.7.1',
       met: true,
       prunable: [],
     },
@@ -215,6 +217,7 @@ test('an outranking global file overrides the entry in handspike.toml, and the r
     files: ['~/.config/mise/config.toml', handspikeMiseFile],
     source: '~/.config/mise/config.toml',
     requested: null,
+    resolved: '20.1.0',
     met: false,
     prunable: ['20.1.0'],
   });
@@ -265,16 +268,6 @@ test.each([
   ['a listing that fails', { 'ls --installed --json': { code: 1, stdout: '', stderr: 'boom' } }],
   ['a listing that cannot start', { 'ls --installed --json': undefined }],
   ['a listing in an unknown shape', { 'ls --json': ok('{"node": "22"}') }],
-  ['an update check that fails', { 'outdated --json': { code: 1, stdout: '', stderr: '' } }],
-  [
-    'an update check that could not reach its sources',
-    {
-      'outdated --json': ok(
-        '{}',
-        'mise WARN  Remote versions cannot be fetched for jqlang/jq: error sending request\n',
-      ),
-    },
-  ],
 ])('%s fails the reading without quoting mise', async (_name, broken) => {
   const { executor } = machine((home) => ({ ...settled(home), ...broken }));
   const reading = readMise(executor, ['node']);
@@ -286,7 +279,11 @@ test('changes write only handspike.toml, by its absolute path, and never quote m
   const { executor, runs, home } = machine((at) => ({
     [`use --fuzzy --path ${at}/${conf} node@22`]: ok(),
     [`use --fuzzy --path ${at}/${conf} jq`]: ok(),
-    'upgrade npm:prettier': { code: 1, stdout: '', stderr: 'https://user:tok3n@example.com' },
+    [`use --pin --path ${at}/${conf} --minimum-release-age 7d npm:prettier@3.3.3`]: {
+      code: 1,
+      stdout: '',
+      stderr: 'https://user:tok3n@example.com',
+    },
     [`unuse --no-prune --path ${at}/${conf} ripgrep`]: ok(),
     'prune --tools ripgrep': ok(),
   }));
@@ -299,9 +296,17 @@ test('changes write only handspike.toml, by its absolute path, and never quote m
     detail: `ran mise use --fuzzy --path ${home}/${conf} node@22`,
   });
   await miseAdapter.use(executor, install, item({ name: 'jq' }), true);
-  expect(await miseAdapter.upgrade(executor, install, item({ name: 'npm:prettier' }))).toEqual({
+  expect(
+    await miseAdapter.use(
+      executor,
+      install,
+      item({ name: 'npm:prettier', version: '3.3.3', options: { minimumReleaseAge: '7d' } }),
+      false,
+      true,
+    ),
+  ).toEqual({
     ok: false,
-    detail: 'mise upgrade npm:prettier exited with code 1',
+    detail: `mise use --pin --path ${home}/${conf} --minimum-release-age 7d npm:prettier@3.3.3 exited with code 1`,
   });
   const ripgrep = item({ name: 'ripgrep', state: 'absent' });
   await miseAdapter.unuse(executor, install, ripgrep);
@@ -443,6 +448,7 @@ test.skipIf(realMise === null && !process.env.CI)(
       files: [handspikeMiseFile],
       source: handspikeMiseFile,
       requested: '22',
+      resolved: '22.4.1',
       met: true,
     });
     write(globalConfig, '[tools]\nnode = "20"\n');
@@ -517,6 +523,7 @@ test.skipIf(realMise === null && !process.env.CI)(
     expect((await miseAdapter.configured(executor, install)).get('node')).toMatchObject({
       source: handspikeMiseFile,
       requested: 'latest',
+      resolved: '22.4.1',
       met: true,
     });
     expect((await miseAdapter.unuse(executor, install, { ...node, state: 'absent' })).ok).toBe(
@@ -556,3 +563,103 @@ test('a lower file that mise resolves overrides only once handspike.toml also as
   );
   expect(miseOverride({ files: [handspikeMiseFile], source: handspikeMiseFile })).toBeNull();
 });
+
+test('mise chooses the newest numeric release in a range from the age-filtered list only', async () => {
+  const all = [
+    { version: '18.10.0' },
+    { version: '18.2.0' },
+    { version: '19.0.0' },
+    { version: '19.1.0-beta.1' },
+  ];
+  const { executor, runs } = machine(() => ({
+    'ls-remote --json --minimum-release-age 0s node': ok(JSON.stringify(all)),
+    'ls-remote --json --minimum-release-age 7d node': ok(JSON.stringify(all.slice(1))),
+    'ls-remote --json node': ok(JSON.stringify(all.slice(1))),
+  }));
+  const install = (await miseAdapter.locate(executor))!;
+  const item = miseItem.parse({
+    manager: 'mise',
+    name: 'node',
+    state: 'present',
+    version: '>=18 <19',
+  });
+  expect(
+    await miseAdapter.offer(
+      executor,
+      install,
+      { ...item, options: { minimumReleaseAge: '7d' } },
+      '18.1.0',
+    ),
+  ).toEqual({
+    outdated: true,
+    candidate: '19.0.0',
+    update: { status: 'eligible', target: '18.2.0' },
+  });
+  expect(
+    await miseAdapter.offer(
+      executor,
+      install,
+      { ...item, options: { minimumReleaseAge: '0s' } },
+      '18.1.0',
+    ),
+  ).toMatchObject({ update: { status: 'eligible', target: '18.10.0' } });
+  expect(await miseAdapter.offer(executor, install, item, '18.2.0')).toMatchObject({
+    outdated: true,
+    update: { status: 'held', reason: expect.stringContaining('age') },
+  });
+  expect(runs.at(-1)?.args).toBe('ls-remote --json node');
+});
+
+test('mise refuses to infer current from an empty or failed discovery', async () => {
+  const { executor } = machine(() => ({
+    'ls-remote --json --minimum-release-age 0s node': ok('[]'),
+  }));
+  const install = (await miseAdapter.locate(executor))!;
+  expect(
+    await miseAdapter.offer(
+      executor,
+      install,
+      miseItem.parse({ manager: 'mise', name: 'node', version: '22', state: 'present' }),
+      '22.1.0',
+    ),
+  ).toEqual({ update: { status: 'unknown', reason: expect.any(String) } });
+});
+
+test.each([
+  ['an update check that fails', { 'outdated --json': { code: 1, stdout: '', stderr: '' } }],
+  [
+    'an update check that could not reach its sources',
+    {
+      'outdated --json': ok(
+        '{}',
+        'mise WARN  Remote versions cannot be fetched for jqlang/jq: error sending request\n',
+      ),
+    },
+  ],
+])('%s leaves installed tools visible and availability unknown', async (_name, broken) => {
+  const { executor } = machine((home) => ({ ...settled(home), ...broken }));
+  expect((await readMise(executor, ['node'])).rows[0]).toMatchObject({
+    name: 'jq',
+    update: { status: 'unknown' },
+  });
+});
+
+test.each(['1.8', 'latest'])(
+  'an active release excluded by the inherited age is held for %s',
+  async (version) => {
+    const { executor } = machine(() => ({
+      'ls-remote --json --minimum-release-age 0s jq': ok(
+        '[{"version":"1.8.1"},{"version":"1.8.2"}]',
+      ),
+      'ls-remote --json jq': ok('[{"version":"1.8.1"}]'),
+      'latest --minimum-release-age 0s jq': ok('1.8.2'),
+      'latest jq': ok('1.8.1'),
+    }));
+    const install = (await miseAdapter.locate(executor))!;
+    const item = miseItem.parse({ manager: 'mise', name: 'jq', version, state: 'present' });
+    expect(await miseAdapter.offer(executor, install, item, '1.8.2')).toMatchObject({
+      candidate: '1.8.2',
+      update: { status: 'held', reason: expect.stringContaining('age') },
+    });
+  },
+);

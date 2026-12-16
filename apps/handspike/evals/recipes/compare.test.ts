@@ -94,7 +94,10 @@ test('mise tools declared per Node agree, and another pin or a Homebrew item on 
   const moved = copyOf('mise-tools');
   rmSync(join(moved, 'layers/os-darwin'), { recursive: true });
   for (const node of ['node-a', 'node-b']) {
-    const mac = node === 'node-a' ? '  - {manager: brew, name: jq}\n' : '';
+    const mac =
+      node === 'node-a'
+        ? '  - {manager: brew, name: python@3.13, version: latest}\n  - {manager: brew, name: jq}\n'
+        : '';
     mkdirSync(join(moved, `layers/host-${node}`));
     writeFileSync(
       join(moved, `layers/host-${node}/packages.yaml`),
@@ -103,7 +106,7 @@ test('mise tools declared per Node agree, and another pin or a Homebrew item on 
   }
   writeFileSync(
     join(moved, 'layers/base/packages.yaml'),
-    'items:\n  - {manager: mise, name: npm:prettier, version: latest}\n  - {manager: mise, name: node, version: "22"}\n',
+    'items:\n  - {manager: mise, name: npm:prettier, version: latest, options: {minimumReleaseAge: "7d"}}\n  - {manager: mise, name: node, version: "22", options: {minimumReleaseAge: "0s"}}\n',
   );
   expect(differences(want, await effectiveRecipes(moved))).toEqual([]);
 
@@ -125,7 +128,7 @@ test('apt packages declared per Node agree, and another elevation or an apt item
   const moved = copyOf('apt-packages');
   rmSync(join(moved, 'layers/os-debian'), { recursive: true });
   const apt =
-    '  - {manager: apt, name: telnet, state: absent}\n  - {manager: apt, name: htop}\n  - {manager: apt, name: curl, version: latest}\n';
+    '  - {manager: apt, name: example-tool, version: "1:2.0-2~deb13"}\n  - {manager: apt, name: git, version: ">=1:2.40 <1:3"}\n  - {manager: apt, name: telnet, state: absent}\n  - {manager: apt, name: htop}\n  - {manager: apt, name: curl, version: latest}\n';
   mkdirSync(join(moved, 'layers/host-node-b'));
   writeFileSync(
     join(moved, 'layers/host-node-b/packages.yaml'),

@@ -2,14 +2,35 @@ import { z } from 'zod';
 
 import type { KeptThing } from '../formula/drift.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
-import { aptAdapter, matchesApt } from '../packages/apt.js';
+import {
+  aptAdapter,
+  aptSatisfies,
+  aptUpdate,
+  canonicalAptName,
+  matchesApt,
+} from '../packages/apt.js';
 import type { AptPackage } from '../packages/apt.js';
-import { brewAdapter, isOutdated, matchesPackage, namesake } from '../packages/brew.js';
+import { brewAdapter, brewOffer, matchesPackage, namesake } from '../packages/brew.js';
 import type { BrewInstall, BrewRow } from '../packages/brew.js';
 import { handspikeMiseFile, miseAdapter, miseOverride } from '../packages/mise.js';
 import type { MiseConfigured, MiseInstall } from '../packages/mise.js';
 import { packageItem, packageKey } from '../packages/schema.js';
-import type { AptItem, BrewItem, MiseItem, PackageItem } from '../packages/schema.js';
+import type {
+  AptItem,
+  BrewItem,
+  MiseItem,
+  PackageItem,
+  PackageUpdate,
+} from '../packages/schema.js';
+import {
+  compareNumeric,
+  currentMise,
+  debianRelease,
+  followsMise,
+  miseSatisfies,
+  numericRelease,
+  shortMise,
+} from '../packages/versions.js';
 
 /** A withdrawn declaration: its check retires and the item stays as it is. */
 const retireInputs = z.strictObject({ retire: z.literal(true), item: packageItem });
@@ -29,8 +50,8 @@ export type MiseToolState = MiseConfigured & {
   versions: string[];
   /** Installed versions `mise prune` would remove; read only for an absence. */
   prunable: string[];
-  /** mise reports an update; asked only for a settled `latest`. */
-  outdated: boolean;
+  /** The approved release, if this run needs to install or select it. */
+  target?: string;
 };
 
 type MiseFound = {
@@ -46,11 +67,7 @@ export type AptPackageState = {
   row: AptPackage | null;
   /** The name of the package the item names when `apt-mark hold` keeps it, installed or not. */
   held: string | null;
-  /**
-   * Whether the index offers a newer version: `unknown` when the Node has no index. Asked only for
-   * an installed package declared `latest`.
-   */
-  outdated: boolean | 'unknown';
+  update?: PackageUpdate;
   /** dpkg reports that an earlier run was interrupted. */
   interrupted: boolean;
   /** The Node's native architecture. */
@@ -74,10 +91,11 @@ const packageRecorded = z.strictObject({
 type PackageRecorded = z.infer<typeof packageRecorded>;
 
 /** What `apply` hands its verification after a verified install command. */
+const targetWritten = z.object({ target: z.string() });
 const installWritten = z.object({ installed: z.literal(true) });
 
 const name = 'packages.item';
-const version = 1;
+const version = 2;
 
 const label = (item: PackageItem) =>
   item.manager === 'brew' ? `brew ${item.kind} ${item.name}` : `${item.manager} ${item.name}`;
@@ -176,7 +194,10 @@ async function probeBrew(ctx: FormulaContext, item: BrewItem): Promise<Probed<Pa
   }
   if (row !== null && item.version === 'latest') {
     try {
-      row = { ...row, outdated: isOutdated(row, await outdated(ctx, install, item, row)) };
+      row = brewOffer(row, await outdated(ctx, install, item, row), item);
+      if (row.update?.status === 'held') {
+        return unknown(item, row.update.reason);
+      }
     } catch (error) {
       return unknown(item, messageOf(error));
     }
@@ -201,15 +222,35 @@ async function probeBrew(ctx: FormulaContext, item: BrewItem): Promise<Probed<Pa
 export const miseRequest = (item: MiseItem) => item.version ?? 'latest';
 
 /** The tool's entry in `handspike.toml` is the one mise resolves, as declared, and it is met. */
-export const miseEntryHolds = (item: MiseItem, tool: MiseConfigured) =>
-  tool.source === handspikeMiseFile && tool.requested === miseRequest(item) && tool.met;
+export function miseEntryHolds(item: MiseItem, tool: MiseConfigured) {
+  if (tool.source !== handspikeMiseFile || !tool.met || !tool.requested) {
+    return false;
+  }
+  const selector = miseRequest(item);
+  if (
+    !item.version ||
+    (selector === 'latest' && tool.requested === 'latest') ||
+    (!numericRelease(selector) && !followsMise(selector))
+  ) {
+    return tool.requested === selector;
+  }
+  if (!tool.resolved) {
+    return shortMise(selector) && tool.requested === selector;
+  }
+  return (
+    miseSatisfies(selector, tool.resolved) &&
+    (tool.requested === selector || tool.requested === tool.resolved)
+  );
+}
 
 /** True when the declaration asks for a change to what mise reports. */
 function miseNeedsChange(item: MiseItem, tool: MiseToolState) {
   if (item.state === 'absent') {
     return tool.files.includes(handspikeMiseFile) || tool.prunable.length > 0;
   }
-  return !miseEntryHolds(item, tool) || (item.version === 'latest' && tool.outdated);
+  return (
+    !miseEntryHolds(item, tool) || (tool.target !== undefined && tool.resolved !== tool.target)
+  );
 }
 
 const noTool: MiseConfigured = { files: [], source: null, requested: null, met: false };
@@ -221,7 +262,7 @@ const noTool: MiseConfigured = { files: [], source: null, requested: null, met: 
 async function observeMise(ctx: FormulaContext, item: MiseItem, absent: boolean) {
   const install = await ctx.memo('packages:mise:locate', () => miseAdapter.locate(ctx.executor));
   if (install === null) {
-    return { install, mise: { ...noTool, versions: [], prunable: [], outdated: false } };
+    return { install, mise: { ...noTool, versions: [], prunable: [] } };
   }
   const installed = await ctx.memo('packages:mise:installed', () =>
     miseAdapter.installed(ctx.executor, install),
@@ -238,7 +279,6 @@ async function observeMise(ctx: FormulaContext, item: MiseItem, absent: boolean)
       ...(configured.get(item.name) ?? noTool),
       versions: installed.get(item.name) ?? [],
       prunable: prunable.get(item.name) ?? [],
-      outdated: false,
     },
   };
 }
@@ -251,7 +291,7 @@ async function probeMise(ctx: FormulaContext, item: MiseItem): Promise<Probed<Pa
   } catch (error) {
     return unknown(item, messageOf(error, 'mise'));
   }
-  const { install, mise } = seen;
+  const { install, mise }: { install: MiseInstall | null; mise: MiseToolState } = seen;
   if (install === null) {
     return absent
       ? { known: true, found: { install, mise, installedByHandspike: false } }
@@ -269,14 +309,31 @@ async function probeMise(ctx: FormulaContext, item: MiseItem): Promise<Probed<Pa
       `${other} asks for ${item.name} and Handspike leaves it alone; change that file, then plan again`,
     );
   }
-  if (!absent && item.version === 'latest' && miseEntryHolds(item, mise)) {
-    try {
-      const updates = await ctx.memo('packages:mise:outdated', () =>
-        miseAdapter.outdated(ctx.executor, install),
-      );
-      mise.outdated = updates.has(item.name);
-    } catch (error) {
-      return unknown(item, messageOf(error, 'mise'));
+  const written = targetWritten.safeParse(ctx.written);
+  const current = currentMise(item.version, mise.resolved, mise.versions);
+  if (written.success) {
+    if (mise.resolved !== written.data.target || !mise.versions.includes(written.data.target)) {
+      return unknown(item, `mise did not activate ${written.data.target}`);
+    }
+  } else if (
+    item.version &&
+    numericRelease(item.version) &&
+    !followsMise(item.version) &&
+    current === item.version
+  ) {
+    // A satisfied pin needs no network reading, including on adoption.
+    mise.target = current;
+  } else if (item.version && (followsMise(item.version) || numericRelease(item.version))) {
+    const { update } = await miseAdapter.offer(ctx.executor, install, item, current);
+    if (update.status === 'unknown') {
+      return unknown(item, update.reason);
+    }
+    if (update.status === 'eligible' && update.target) {
+      mise.target = update.target;
+    } else if (current && miseSatisfies(item.version, current)) {
+      mise.target = current;
+    } else {
+      return unknown(item, update.status === 'held' ? update.reason : 'no eligible mise release');
     }
   }
   if (miseNeedsChange(item, mise) && !install.writable) {
@@ -293,6 +350,29 @@ async function probeMise(ctx: FormulaContext, item: MiseItem): Promise<Probed<Pa
       installedByHandspike: installedByHandspike(ctx, item, mise.versions.length > 0),
     },
   };
+}
+
+async function canRestoreSelector(
+  ctx: FormulaContext,
+  install: MiseInstall,
+  item: MiseItem,
+  target: string,
+) {
+  const selector = item.version;
+  if (!selector || !numericRelease(target) || (selector !== 'latest' && !shortMise(selector))) {
+    return false;
+  }
+  // Another project may have installed a matching release while mise fetched the target.
+  const installed = (await miseAdapter.installed(ctx.executor, install)).get(item.name);
+  if (!installed?.includes(target)) {
+    return false;
+  }
+  return installed.every(
+    (release) =>
+      numericRelease(release) &&
+      release !== selector &&
+      (!miseSatisfies(selector, release) || compareNumeric(release, target) <= 0),
+  );
 }
 
 async function applyMise(ctx: FormulaContext, item: MiseItem, found: MiseFound) {
@@ -312,18 +392,12 @@ async function applyMise(ctx: FormulaContext, item: MiseItem, found: MiseFound) 
     const pruned = await miseAdapter.prune(ctx.executor, install, item);
     return { ok: pruned.ok, detail: [...steps, pruned.detail].join('; ') };
   }
-  if (miseEntryHolds(item, mise)) {
-    return miseAdapter.upgrade(ctx.executor, install, item);
-  }
-  // Offline, an omitted version writes `latest` and keeps the installed version.
   const fresh = mise.versions.length === 0;
   const before = await handspikeEntries(ctx, install);
-  const used = await miseAdapter.use(
-    ctx.executor,
-    install,
-    item,
-    item.version === undefined && !fresh,
-  );
+  const { target } = mise;
+  let used = target
+    ? await miseAdapter.use(ctx.executor, install, { ...item, version: target }, false, true)
+    : await miseAdapter.use(ctx.executor, install, item, !item.version && !fresh);
   if (!used.ok) {
     return used;
   }
@@ -338,7 +412,21 @@ async function applyMise(ctx: FormulaContext, item: MiseItem, found: MiseFound) 
     const listed = added.length > 0 ? added.join(', ') : 'another name';
     return { ok: false, detail: `mise lists ${item.name} as ${listed}; declare ${listed}` };
   }
-  return fresh ? { ...used, written: new Map([[0, { installed: true }]]) } : used;
+  // An installed literal 1.7 shadows 1.7.1 for jq@1.7. A project may also
+  // have installed a release too young for the global request. Only restore
+  // the shorthand offline when neither can displace the approved target.
+  if (target && (await canRestoreSelector(ctx, install, item, target))) {
+    used = await miseAdapter.use(
+      ctx.executor,
+      install,
+      item.version === 'latest' ? { ...item, version: undefined } : item,
+      true,
+    );
+    if (!used.ok) {
+      return used;
+    }
+  }
+  return { ...used, written: new Map([[0, { installed: fresh, target }]]) };
 }
 
 /** The tools `handspike.toml` asks for, read offline. */
@@ -367,18 +455,26 @@ async function observeApt(
   );
   const row = packages.find((each) => matchesApt(each, item)) ?? null;
   const hold = held.find((each) => matchesApt(each, item))?.name ?? null;
-  let update: boolean | 'unknown' = false;
-  if (updates && row !== null) {
-    update =
+  let update: PackageUpdate | undefined;
+  if (
+    updates &&
+    row &&
+    item.version &&
+    !(debianRelease(item.version) && aptSatisfies(item, row.version))
+  ) {
+    const candidate =
       inspected.refreshedAt === null
-        ? 'unknown'
-        : (
-            await ctx.memo(`packages:apt:outdated:${row.name}`, () =>
-              aptAdapter.outdated(ctx.executor, [row.name]),
-            )
-          ).has(row.name);
+        ? undefined
+        : (await aptAdapter.candidates(ctx.executor, [row])).get(row.name);
+    update = aptUpdate(item, row.version, candidate);
   }
-  return { row, held: hold, outdated: update, interrupted: inspected.interrupted, native };
+  return {
+    row,
+    held: hold,
+    ...(update ? { update } : {}),
+    interrupted: inspected.interrupted,
+    native,
+  };
 }
 
 /** True when the declaration asks for a change to what dpkg lists. An unknown update is one. */
@@ -386,13 +482,24 @@ function aptNeedsChange(item: AptItem, apt: AptPackageState) {
   if (item.state === 'absent') {
     return apt.row !== null;
   }
-  return apt.row === null || (item.version === 'latest' && apt.outdated !== false);
+  return (
+    apt.row === null ||
+    !aptSatisfies(item, apt.row.version) ||
+    (apt.update !== undefined && apt.update.status !== 'current')
+  );
 }
 
 async function probeApt(ctx: FormulaContext, item: AptItem): Promise<Probed<PackageFound>> {
   let apt;
   try {
-    apt = await observeApt(ctx, item, item.state === 'present' && item.version === 'latest');
+    const written = targetWritten.safeParse(ctx.written);
+    apt = await observeApt(ctx, item, item.state === 'present' && !written.success);
+    if (written.success && apt?.row?.version !== written.data.target) {
+      return unknown(item, `apt did not install ${written.data.target}`);
+    }
+    if (apt?.update?.status === 'held') {
+      return unknown(item, apt.update.reason);
+    }
   } catch (error) {
     return unknown(item, messageOf(error, 'apt'));
   }
@@ -451,11 +558,45 @@ async function applyApt(ctx: FormulaContext, item: AptItem, found: AptFound) {
   if (!refreshed.ok) {
     return refreshed;
   }
-  if (apt.row !== null) {
-    return aptAdapter.upgrade(ctx.executor, item.name);
+  if (!item.version) {
+    const installed = await aptAdapter.install(ctx.executor, item.name);
+    return installed.ok
+      ? { ...installed, written: new Map([[0, { installed: true }]]) }
+      : installed;
   }
-  const installed = await aptAdapter.install(ctx.executor, item.name);
-  return installed.ok ? { ...installed, written: new Map([[0, { installed: true }]]) } : installed;
+  // Ignore pre-refresh memos. The version in the command closes the gap after this lookup.
+  const { packages, held, native } = await aptAdapter.packages(ctx.executor);
+  const row = packages.find((each) => matchesApt(each, item));
+  if (held.some((each) => matchesApt(each, item))) {
+    return { ok: false, detail: `${item.name} is held by apt-mark hold` };
+  }
+  if (apt.row && !row) {
+    return { ok: false, detail: `${item.name} disappeared during refresh` };
+  }
+  const key = canonicalAptName(item.name, native);
+  const candidates = await aptAdapter.candidates(ctx.executor, [
+    { name: key, version: row?.version ?? null },
+  ]);
+  const update = aptUpdate(item, row?.version, candidates.get(key));
+  if (update.status === 'current') {
+    return {
+      ok: true,
+      detail: 'already current after refresh',
+      written: new Map([[0, { target: row?.version }]]),
+    };
+  }
+  if (update.status !== 'eligible') {
+    return { ok: false, detail: update.reason };
+  }
+  const target = update.target;
+  if (!target) {
+    return { ok: false, detail: 'apt candidate unknown' };
+  }
+  const argument = `${item.name}=${target}`;
+  const result = row
+    ? await aptAdapter.upgrade(ctx.executor, argument)
+    : await aptAdapter.install(ctx.executor, argument);
+  return result.ok ? { ...result, written: new Map([[0, { installed: !row, target }]]) } : result;
 }
 
 async function applyBrew(ctx: FormulaContext, item: BrewItem, found: BrewFound) {
@@ -478,9 +619,9 @@ const isApt = (found: PackageFound): found is AptFound => 'apt' in found;
 const isBrew = (found: PackageFound): found is BrewFound => 'row' in found;
 
 /**
- * One declared package (docs/packages.md), of either manager. Without a version, a missing item is
- * installed and an installed one is left at its version. `latest` also upgrades an item the
- * manager reports outdated. `absent` removes the item. A retired declaration completes without
+ * One declared package (docs/packages.md). Without a version, a missing item is
+ * installed and an installed one is left at its version. Ranges and `latest` advance to
+ * an eligible release. `absent` removes the item. A retired declaration completes without
  * reading or changing anything. Every change acts on the one named item, and is held when the
  * managed account cannot write to the manager.
  *
@@ -490,8 +631,8 @@ const isBrew = (found: PackageFound): found is BrewFound => 'row' in found;
  * configuration mise tracks still needs. A tool another global mise file asks for is held.
  *
  * For apt, every change runs apt-get through sudo, never letting apt remove another package; a run
- * refreshes the index once, before its first install or upgrade. Without an index, `latest`
- * upgrades. An absence removes the package alone, keeping its configuration files, and fails when
+ * refreshes the index once, before its first install or upgrade. After refresh the preferred
+ * candidate must still meet the range. An absence removes the package alone, keeping its configuration files, and fails when
  * apt would remove anything else. A held package, or an interrupted dpkg, holds a change.
  */
 export const packageFormula: Formula<PackageInputs, PackageFound> = {
@@ -507,7 +648,7 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
     if (inputs.state === 'absent') {
       return `remove ${label(inputs)}`;
     }
-    if (inputs.manager === 'mise' && inputs.version !== undefined && inputs.version !== 'latest') {
+    if (inputs.manager !== 'brew' && inputs.version !== undefined && inputs.version !== 'latest') {
       return `install ${label(inputs)} at ${inputs.version}`;
     }
     return `${inputs.version === 'latest' ? 'install or upgrade' : 'install'} ${label(inputs)}`;
@@ -608,16 +749,19 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
         found: { install, row, installedByHandspike: recorded.installedByHandspike },
       };
     },
-    // A mise item drifts when its entry leaves handspike.toml, another file overrides it, or no
-    // installed version meets its pin; another installed version that meets it is not drift.
+    // Drift checks only what is installed and active, never the upstream offer.
     holds(recorded, found) {
       const { item } = recorded;
       if (item.manager === 'mise') {
         return isMise(found) && found.install !== null && miseEntryHolds(item, found.mise);
       }
-      // An apt item drifts when its package is no longer installed; a newer version is not drift.
       if (item.manager === 'apt') {
-        return isApt(found) && (found.apt?.row ?? null) !== null;
+        return (
+          isApt(found) &&
+          found.apt !== null &&
+          found.apt.row !== null &&
+          aptSatisfies(item, found.apt.row.version)
+        );
       }
       return (
         isBrew(found) &&

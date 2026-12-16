@@ -4,7 +4,7 @@ title: "ADR-0039 - A native tool gets the declared value as written, and a path 
 description: "Handspike hands a native tool exactly what is declared, with no guard, rewrite, or refusal that takes a choice from the tool. To decide whether an item is settled, the declared value and the value found on the Node are both put in the form captured state is kept in, with the Node's home written as ~/, so a ~/ path and its full form are one value."
 status: proposed
 created: 2026-11-30
-modified: 2026-12-12
+modified: 2026-12-15
 ---
 
 # ADR-0039 - A native tool gets the declared value as written, and a path compares in one form
@@ -25,6 +25,8 @@ A declared `~/work` can also reach the Node as the full path under the home fold
 
 Handspike does not learn how each tool rewrites what it stores. How to compare a value that a tool stores in some other way is decided when such a tool is found, and the option below of recording what the tool wrote is the first to weigh for it.
 
+**A package range is a constraint on the operation.** The manager still receives the declared item name. The approved version is the intersection of the declaration and the manager’s offer. Passing a comparison expression through unchanged could install an unsupported version. The Agent therefore passes the checked version explicitly to apt-get or mise. Homebrew receives the named channel. A short mise selector stays in the file when it resolves safely to the selected release, otherwise the file names the exact release. The recorded declaration retains the range. Native selectors outside the comparison grammar retain their native meaning.
+
 ## Considered options
 
 - **Recording what the tool wrote.** After an apply, the Agent would record the declaration it applied with what the tool stored, and later runs would compare against that. It covers any rewrite, but no tool has been seen to rewrite a value other than a path. It can be added for one tool if one does.
@@ -40,3 +42,4 @@ Handspike does not learn how each tool rewrites what it stores. How to compare a
 ## Changelog
 
 - 2026-12-12: Compare symbolic link targets by their stored text against the expanded declaration. The filesystem does not expand `~` inside a link.
+- 2026-12-15: Constrain package targets before installation to enforce the declared range.

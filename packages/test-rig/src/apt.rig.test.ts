@@ -9,7 +9,6 @@ import {
   stateAnswerSchema,
 } from '@handspike/api/requests.js';
 import type { PlanView, StateAnswer } from '@handspike/api/requests.js';
-import { compareDebianVersions } from '@handspike/engine/packages/apt.js';
 import { scratchRoot } from '@handspike/testing/scratch.js';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
 import { z } from 'zod';
@@ -62,12 +61,34 @@ const heldExit = 75;
 
 const node = nodeIdentitySchema.parse('node-a');
 
-/**
- * Small packages, not installed on the base image, whose index offers two versions, so the test
- * can install the older one outside Handspike and prove `latest` upgrades it. The first that
- * qualifies at test time is used; the index of a stable release changes only at point releases.
- */
-const upgradeCandidates = ['dnsmasq-utils', 'libeot0', 'krb5-gss-samples'];
+// A private, guest-only repository makes the preferred candidate reproducible even on
+// an image with no index. No package has files, dependencies or installation scripts.
+const upgraded = 'handspike-rig-example';
+const older = '18.1';
+const candidate = '18.2';
+const buildRepository = `set -e
+mkdir /var/local/handspike-apt-rig
+cd /var/local/handspike-apt-rig
+mkdir -p pkg/DEBIAN
+for version in 18.1 18.2 19; do
+  cat > pkg/DEBIAN/control <<END
+Package: ${upgraded}
+Version: $version
+Architecture: all
+Maintainer: Example <test@example.com>
+Description: empty package for the disposable rig
+END
+  dpkg-deb --build pkg "$version.deb"
+  {
+    cat pkg/DEBIAN/control
+    echo "Filename: ./$version.deb"
+    echo "Size: $(stat -c %s "$version.deb")"
+    echo "SHA256: $(sha256sum "$version.deb" | cut -d' ' -f1)"
+    echo
+  } > "$version.index"
+done
+cat 18.1.index 18.2.index > Packages
+echo 'deb [trusted=yes] file:/var/local/handspike-apt-rig ./' > /etc/apt/sources.list.d/handspike-apt-rig.list`;
 
 const itemOf = (name: string) => `packages.item:apt:${name}`;
 const holdOf = (name: string) => `packages:apt:hold:${name}`;
@@ -130,12 +151,12 @@ const hostFile = [
 ].join('\n');
 
 /** An apt item as `packages.yaml` declares it, in YAML's flow form. */
-type Declared = { name: string; version?: 'latest'; state?: 'absent' };
+type Declared = { name: string; version?: string; state?: 'absent' };
 const packagesFile = (items: readonly Declared[], elevation?: 'user' | 'sudo') =>
   `items:\n${items
     .map(
       ({ name, state, version }) =>
-        `  - {manager: apt, name: ${name}${version === undefined ? '' : `, version: ${version}`}${state === undefined ? '' : `, state: ${state}`}}\n`,
+        `  - {manager: apt, name: ${name}${version === undefined ? '' : `, version: ${JSON.stringify(version)}`}${state === undefined ? '' : `, state: ${state}`}}\n`,
     )
     .join('')}${elevation === undefined ? '' : `apt:\n  elevation: ${elevation}\n`}`;
 
@@ -170,10 +191,7 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
   };
   /** What dpkg listed before the test changed anything, by `name:arch`. */
   let before: Map<string, Listed> | undefined;
-  /** The package the upgrade proof installs at an older version, and that version. */
-  let upgraded = '';
-  let older = '';
-  let candidate = '';
+  let repository = false;
   /** The refresh time `handspike state` reported after the authorized apply refreshed the index. */
   let refreshedAt: string | undefined;
 
@@ -337,30 +355,10 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
       expect(before.get(`${name}:arm64`)?.status ?? 'not-installed', name).not.toBe('installed');
     }
 
-    // The upgrade proof's package: not installed, with an older version the index still offers.
-    for (const name of upgradeCandidates) {
-      if (before.get(`${name}:arm64`)?.status === 'installed') {
-        continue;
-      }
-      // oxlint-disable-next-line eslint/no-await-in-loop -- the first that qualifies.
-      const madison = await guest.run(`apt-cache madison ${shellWord(name)}`);
-      const versions = [
-        ...new Set(
-          madison.stdout
-            .split('\n')
-            .filter((line) => line.endsWith(' arm64 Packages') || line.endsWith(' all Packages'))
-            .map((line) => line.split('|')[1]?.trim() ?? ''),
-        ),
-      ].toSorted(compareDebianVersions);
-      if (versions.length >= 2) {
-        upgraded = name;
-        older = versions[0] ?? '';
-        candidate = versions.at(-1) ?? '';
-        break;
-      }
-    }
-    expect(upgraded, `none of ${upgradeCandidates.join(', ')} has two versions`).not.toBe('');
-    say(`upgrade proof: ${upgraded} from ${older} to ${candidate}`);
+    expect(await dpkg(upgraded)).toBe('unknown');
+    const prepared = await asRoot(buildRepository);
+    expect(prepared.code, prepared.stderr).toBe(0);
+    repository = true;
 
     const address = gatewayOf(machine);
     const serving = hubServing(database, address, onEnd);
@@ -422,10 +420,16 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
         }
       }
       if (guest !== undefined) {
+        if (repository) {
+          const removed = await asRoot(
+            'rm /etc/apt/sources.list.d/handspike-apt-rig.list && rm -r /var/local/handspike-apt-rig',
+          );
+          expect(removed.code, removed.stderr).toBe(0);
+        }
         // Puts the guest's packages back as dpkg listed them before the test: a package the test
         // brought in is purged, or removed again when only its configuration files were there.
         const released = await asRoot(
-          `rm -f ${sudoersFile}; ${upgraded === '' ? 'true' : `/usr/bin/apt-mark unhold ${shellWord(upgraded)} >/dev/null 2>&1 || true`}; systemctl start ${aptTimers}`,
+          `rm -f ${sudoersFile}; /usr/bin/apt-mark unhold ${upgraded} >/dev/null 2>&1 || true; systemctl start ${aptTimers}`,
         );
         say(`released the sudo rule and the hold: exit ${String(released.code)}`);
         if (before !== undefined) {
@@ -592,7 +596,48 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     expect(unheld.code, unheld.stderr).toBe(0);
   });
 
-  test('latest upgrades a package whose index offers a newer version', async () => {
+  test('a Debian pin stays fixed and a range holds the preferred candidate even with its older version listed', async () => {
+    const declareVersion = (version: string) =>
+      declare([{ name: 'hello' }, { name: 'iperf3' }, { name: upgraded, version }]);
+    declareVersion(older);
+    await untilAuthorizedPlans('records the exact pin', [itemOf(upgraded)]);
+    await appliedWithSudo();
+    await untilSettled();
+    expect(await dpkg(upgraded)).toBe(`ii ${older}`);
+    declareVersion('>=18 <19');
+    await untilAuthorizedPlans('plans 18.2', [itemOf(upgraded)]);
+    const publish = await asRoot('cd /var/local/handspike-apt-rig && cat 19.index >> Packages');
+    expect(publish.code, publish.stderr).toBe(0);
+    const changed = await apply(true);
+    expect(changed.operations).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining('19 is outside'),
+        id: itemOf(upgraded),
+        status: 'failed',
+      }),
+    );
+    expect(await dpkg(upgraded)).toBe('ii 18.1');
+    const held = await untilState(
+      'shows the range hold',
+      (seen) =>
+        rowOf(seen, upgraded)?.update?.status === 'held' &&
+        JSON.stringify(rowOf(seen, upgraded)?.update).includes('outside'),
+    );
+    say(`range hold: ${JSON.stringify(rowOf(held, upgraded))}`);
+    expect(rowOf(held, upgraded)).toMatchObject({
+      candidate: '19',
+      outdated: true,
+      versions: [older],
+    });
+    expect((await apply(true)).code).toBe(heldExit);
+    expect(await dpkg(upgraded)).toBe(`ii ${older}`);
+  });
+
+  test('the same range upgrades once apt prefers 18.2 again', async () => {
+    const restored = await asRoot(
+      'cd /var/local/handspike-apt-rig && cat 18.1.index 18.2.index > Packages && apt-get update --error-on=any',
+    );
+    expect(restored.code, restored.stderr).toBe(0);
     const planned = await untilAuthorizedPlans('plans the upgrade', [itemOf(upgraded)]);
     say(`plan: ${planned.run.map(({ description }) => description).join('; ')}`);
     await appliedWithSudo();
@@ -605,6 +650,10 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
       (seen) => rowOf(seen, upgraded)?.outdated === false,
     );
     expect(rowOf(current, upgraded)).toMatchObject({ held: false, versions: [candidate] });
+    declare([{ name: 'hello' }, { name: 'iperf3' }, { name: upgraded, version: 'latest' }]);
+    await untilAuthorizedPlans('records latest', [itemOf(upgraded)]);
+    await appliedWithSudo();
+    await untilSettled();
   });
 
   test('state: absent removes a package and keeps its configuration files', async () => {

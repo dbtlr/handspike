@@ -197,7 +197,7 @@ test('packages.item is a user formula named for the package key', () => {
   expect(op.id).toBe('packages.item:brew:formula:example/tap/tools');
   expect([packageFormula.name, packageFormula.version, packageFormula.privilege]).toEqual([
     'packages.item',
-    1,
+    2,
     'user',
   ]);
   expect(operation(packageFormula, { retire: true, item: item({ name: 'hello' }) }).id).toBe(
@@ -457,13 +457,13 @@ test('keptPackage reads only a packages.item record of the version held', () => 
   const thing = (fields: Partial<KeptThing>): KeptThing => ({
     thing: 'packages.item:brew:formula:hello',
     formula: 'packages.item',
-    formulaVersion: 1,
+    formulaVersion: packageFormula.version,
     recorded: recordedForm,
     ...fields,
   });
   expect(keptPackage(thing({}))).toEqual(recordedForm);
   expect(keptPackage(thing({ formula: 'files.file' }))).toBeUndefined();
-  expect(keptPackage(thing({ formulaVersion: 2 }))).toBeUndefined();
+  expect(keptPackage(thing({ formulaVersion: 1 }))).toBeUndefined();
   expect(keptPackage(thing({ recorded: null, unchecked: 'lost' }))).toBeUndefined();
   expect(keptPackage(thing({ recorded: { ...recordedForm, extra: 1 } }))).toBeUndefined();
 });
@@ -544,7 +544,10 @@ test('a missing tool is written into handspike.toml online, installed, and recor
   expect(await m.run(tool({ name: 'node', version: '22' }))).toMatchObject({
     status: 'completed',
   });
-  expect(m.writesSince()).toEqual([`change use --fuzzy --path ${m.handspikePath} node@22`]);
+  expect(m.writesSince()).toEqual([
+    `change use --pin --path ${m.handspikePath} node@22.0.0`,
+    `change-offline use --fuzzy --path ${m.handspikePath} node@22`,
+  ]);
   expect(kept(m)).toEqual([
     {
       item: tool({ name: 'node', version: '22' }),
@@ -587,12 +590,12 @@ test('an omitted version takes an installed tool under management offline, keepi
   expect(m.state.runs.some((run) => run.startsWith('check'))).toBe(false);
 });
 
-test('a pin that an installed version meets never upgrades', async () => {
+test('an exact pin that an installed version meets never upgrades', async () => {
   const m = miseMachine();
   m.state.installed.set('node', ['22.4.1']);
-  m.state.handspike.set('node', '22');
+  m.state.handspike.set('node', '22.4.1');
   m.state.outdated.add('node');
-  expect(await m.run(tool({ name: 'node', version: '22' }))).toMatchObject({
+  expect(await m.run(tool({ name: 'node', version: '22.4.1' }))).toMatchObject({
     detail: 'already holds',
   });
   expect(m.writesSince()).toEqual([]);
@@ -609,12 +612,8 @@ test('latest upgrades only a tool mise reports outdated, online', async () => {
   expect(await m.run(tool({ name: 'jq', version: 'latest' }))).toMatchObject({
     status: 'completed',
   });
-  expect(m.writesSince()).toEqual(['change upgrade jq']);
-  expect(m.state.runs.filter((run) => run.includes('outdated'))).toEqual([
-    'check outdated --json',
-    'check outdated --json',
-    'check outdated --json',
-  ]);
+  expect(m.state.installed.get('jq')).toContain('9.0.0');
+  expect(m.state.handspike.get('jq')).toBe('latest');
 });
 
 test('a global file that outranks handspike.toml holds the item and is named, and nothing is written', async () => {
@@ -720,12 +719,13 @@ test('a failed read or change of mise fails the item without mise output', async
   expect(m.previous.size).toBe(0);
 });
 
-test('a recheck reads offline: an entry that leaves, an override, or an unmet pin drifts; another version that meets the pin does not', async () => {
+test('a recheck reads offline: an entry that leaves, an override, or an unmet range drifts; another version in the range does not', async () => {
   const m = miseMachine();
   await m.run(tool({ name: 'node', version: '22' }));
+  m.state.runs.length = 0;
   m.state.outdated.add('node');
   expect((await m.check()).map((r) => r.outcome)).toEqual(['holds']);
-  // Another installed version that still meets the pin.
+  // Another installed version within the range.
   m.state.installed.set('node', ['22.0.0', '22.9.0']);
   expect((await m.check()).map((r) => r.outcome)).toEqual(['holds']);
   m.state.installed.set('node', ['20.1.0']);
@@ -850,7 +850,7 @@ test('a run refreshes the index once, before its first install or upgrade, and a
     'apt-get update --error-on=any',
     'apt-get install --no-remove curl',
     'apt-get install --no-remove libc6:i386',
-    'apt-get install --only-upgrade --no-remove openssl',
+    'apt-get install --only-upgrade --no-remove openssl=3.5.10-1~deb13u1',
   ]);
   // The next run refreshes again.
   m.state.packages.delete('curl');
@@ -924,7 +924,7 @@ test('latest upgrades only a package the index offers a newer version of', async
   });
   expect(m.changesSince()).toEqual([
     'apt-get update --error-on=any',
-    'apt-get install --only-upgrade --no-remove curl',
+    'apt-get install --only-upgrade --no-remove curl=8.14.1-2+deb13u8',
   ]);
   expect(keptApt(m)[0]).toMatchObject({
     versions: ['8.14.1-2+deb13u8'],
@@ -942,7 +942,7 @@ test('without an index, latest refreshes and upgrades rather than reading the pa
   });
   expect(m.changesSince()).toEqual([
     'apt-get update --error-on=any',
-    'apt-get install --only-upgrade --no-remove curl',
+    'apt-get install --only-upgrade --no-remove curl=8.14.1-2+deb13u8',
   ]);
   expect(m.state.packages.get('curl')?.version).toBe('8.14.1-2+deb13u8');
 });
@@ -1114,4 +1114,359 @@ test('withdrawal of an apt item retires its check and runs no apt', async () => 
   });
   expect(m.state.runs.length).toBe(before);
   expect(m.previous.size).toBe(0);
+});
+
+test('a Debian range upgrades to the preferred version, verifies and keeps it for local drift', async () => {
+  const m = aptMachine();
+  const declaration = deb({ name: 'example-tool', version: '>=18 <19' });
+  m.install(declaration.name, '18.1');
+  m.state.index.set(declaration.name, '18.2');
+  expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+  expect(m.changesSince()).toEqual([
+    'apt-get update --error-on=any',
+    'apt-get install --only-upgrade --no-remove example-tool=18.2',
+  ]);
+  expect(keptApt(m)[0]).toMatchObject({ item: declaration, versions: ['18.2'] });
+  expect(await m.run(declaration)).toMatchObject({ detail: 'already holds' });
+  m.state.index.set(declaration.name, '19');
+  m.state.runs.length = 0;
+  expect((await m.check())[0]?.outcome).toBe('holds');
+  m.install(declaration.name, '19');
+  expect((await m.check())[0]?.outcome).toBe('drifted');
+  expect(m.state.runs.some((r) => r.startsWith('apt-cache'))).toBe(false);
+});
+
+test.each([false, true])(
+  'an apt range stops a preferred major before install, including after refresh (installed %s)',
+  async (installed) => {
+    const m = aptMachine();
+    const declaration = deb({ name: 'example-tool', version: '>=18 <19' });
+    if (installed) {
+      m.install(declaration.name, '18.1');
+    }
+    m.state.index.set(declaration.name, '18.2');
+    m.state.published.set(declaration.name, '19');
+    expect(await m.run(declaration)).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining('19 is outside >=18 <19'),
+    });
+    expect(m.changesSince()).toEqual(['apt-get update --error-on=any']);
+    expect(m.state.packages.get(declaration.name)?.version).toBe(installed ? '18.1' : undefined);
+    expect(keptApt(m)).toEqual([]);
+  },
+);
+
+test('a Debian pin names its exact target, holds against downgrade, and verifies the installed result', async () => {
+  const m = aptMachine();
+  const declaration = deb({ name: 'example-tool', version: '1:2.0-2~deb13' });
+  m.install(declaration.name, '2:1.0');
+  m.state.index.set(declaration.name, declaration.version!);
+  expect(await m.run(declaration)).toMatchObject({
+    status: 'failed',
+    detail: expect.stringMatching(/downgrade/u),
+  });
+  expect(m.changesSince()).toEqual([]);
+  m.install(declaration.name, '1:2.0-1');
+  const command = 'sudo apt-get install --only-upgrade --no-remove example-tool=1:2.0-2~deb13';
+  m.state.fail.set(command, { code: 0, stdout: '', stderr: '' });
+  expect(await m.run(declaration)).toMatchObject({ status: 'failed' });
+  expect(keptApt(m)).toEqual([]);
+  m.state.fail.delete(command);
+  expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+  m.state.index.set(declaration.name, '2:1.0');
+  expect(await m.run(declaration)).toMatchObject({ detail: 'already holds' });
+  expect(m.state.packages.get(declaration.name)?.version).toBe(declaration.version);
+});
+
+test.each([
+  ['22', '22.10.0', '22'],
+  ['22.4', '22.4.2', '22.4'],
+  ['>=22 <22.5', '22.4.2', '22.4.2'],
+])(
+  'mise upgrades %s within its range, keeping the selector and verifying the resolved tool',
+  async (version, target, request) => {
+    const m = miseMachine();
+    m.state.installed.set('node', ['22.4.1']);
+    m.state.handspike.set('node', version.startsWith('>') ? '22.4.1' : version);
+    m.state.releases = ['22.4.1', '22.4.2', '22.10.0', '23.0.0'];
+    const declaration = tool({ name: 'node', version, options: { minimumReleaseAge: '0s' } });
+    expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+    expect(m.state.installed.get('node')).toEqual(['22.4.1', target]);
+    expect(m.state.handspike.get('node')).toBe(request);
+    expect(kept(m)[0]).toMatchObject({ item: declaration, versions: ['22.4.1', target] });
+    expect(await m.run(declaration)).toMatchObject({ detail: 'already holds' });
+    m.state.runs.length = 0;
+    expect((await m.check())[0]?.outcome).toBe('holds');
+    expect(m.state.runs.every((run) => run.startsWith('read'))).toBe(true);
+  },
+);
+
+test('release age excludes a new in-range target even when mise would install the exact version', async () => {
+  const m = miseMachine();
+  const declaration = tool({
+    name: 'jq',
+    version: '>=1.7 <1.8',
+    options: { minimumReleaseAge: '7d' },
+  });
+  m.state.releases = ['1.7.1', '1.8.2'];
+  m.state.fail.set('ls-remote --json --minimum-release-age 7d jq', {
+    code: 0,
+    stdout: '[{"version":"1.8.2"}]',
+    stderr: '',
+  });
+  expect(await m.run(declaration)).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('age'),
+  });
+  expect(m.writesSince()).toEqual([]);
+  expect(await m.run({ ...declaration, options: { minimumReleaseAge: '0s' } })).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.state.installed.get('jq')).toEqual(['1.7.1']);
+});
+
+test('failed mise discovery never authorizes a write or leaks the lookup error', async () => {
+  const m = miseMachine();
+  m.state.fail.set('ls-remote --json node', failed());
+  const result = await m.run(tool({ name: 'node', version: '22' }));
+  expect(result.status).toBe('failed');
+  expect(result.detail).not.toContain('tok3n');
+  expect(m.writesSince()).toEqual([]);
+});
+
+test('a literal installed short release must not shadow a newer patch, and a second apply keeps the range', async () => {
+  const m = miseMachine();
+  m.state.installed.set('jq', ['1.7']);
+  m.state.handspike.set('jq', '1.7');
+  m.state.releases = ['1.7', '1.7.1', '1.8.2'];
+  const declaration = tool({ name: 'jq', version: '1.7' });
+  expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+  expect(m.state.handspike.get('jq')).toBe('1.7.1');
+  expect(kept(m)[0]?.item).toEqual(declaration);
+  expect(await m.run(declaration)).toMatchObject({ detail: 'already holds' });
+});
+
+test('an unknown preferred candidate after refresh cannot authorize an apt range install', async () => {
+  const m = aptMachine();
+  m.state.fail.set('apt-cache policy example-tool', {
+    code: 0,
+    stdout: String.raw`example-tool:\n  Installed: (none)\n  Candidate: (none)\n`,
+    stderr: '',
+  });
+  expect(await m.run(deb({ name: 'example-tool', version: '>=18 <19' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('candidate unknown'),
+  });
+  expect(m.changesSince()).toEqual(['apt-get update --error-on=any']);
+});
+
+test('a mise request that carries its own version cannot override a range in the tool name', () => {
+  expect(
+    miseItem.safeParse({ manager: 'mise', name: 'node@23', state: 'present', version: '22' })
+      .success,
+  ).toBe(false);
+  expect(
+    miseItem.safeParse({
+      manager: 'mise',
+      name: 'npm:@scope/tool',
+      state: 'present',
+      version: '22',
+    }).success,
+  ).toBe(true);
+});
+
+// From the disposable Mac's brew outdated --formula --json=v2. A listed item can be a rollback.
+test.each([
+  [['3.6.4'], '3.5.10'],
+  [['3.4.0', '3.6.4_1'], '3.5.10'],
+  [['3.6.4_2'], '3.6.4_1'],
+] as const)(
+  'a numeric Homebrew rollback from %j to %s invokes no upgrade',
+  async (versions, candidate) => {
+    const m = machine();
+    const name = 'openssl@3';
+    m.state.formulae.set(name, { versions: [...versions], reason: 'direct' });
+    m.state.fail.set(
+      'outdated --json=v2',
+      ok(
+        JSON.stringify({
+          formulae: [
+            {
+              name,
+              installed_versions: versions,
+              current_version: candidate,
+              pinned: false,
+              pinned_version: null,
+            },
+          ],
+          casks: [],
+        }),
+      ),
+    );
+    expect(await m.run(item({ name, version: 'latest' }))).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining('downgrade'),
+    });
+    expect(m.writesSince()).toEqual([]);
+    expect(m.state.formulae.get(name)?.versions).toEqual(versions);
+  },
+);
+
+test('a formula revision bump with multiple kegs remains eligible within the named channel', async () => {
+  const m = machine();
+  const name = 'openssl@3';
+  m.state.formulae.set(name, { versions: ['3.6.4_1', '3.5.10'], reason: 'direct' });
+  m.state.fail.set(
+    'outdated --json=v2',
+    ok(
+      JSON.stringify({
+        formulae: [
+          {
+            name,
+            installed_versions: ['3.6.4_1', '3.5.10'],
+            current_version: '3.6.4_2',
+            pinned: false,
+          },
+        ],
+        casks: [],
+      }),
+    ),
+  );
+  m.state.fail.set('upgrade --formula openssl@3', failed(2));
+  expect(await m.run(item({ name, version: 'latest' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('exited with code 2'),
+  });
+  expect(m.writesSince()).toEqual(['upgrade --formula openssl@3']);
+});
+
+test('an unlisted pin cannot fall back to a mise prefix match', async () => {
+  const m = miseMachine();
+  m.state.releases = ['22.4.10', '22.5.0'];
+  expect(await m.run(tool({ name: 'node', version: '22.4.1' }))).toMatchObject({
+    status: 'failed',
+  });
+  expect(m.writesSince()).toEqual([]);
+});
+
+test('the native exact pin age exemption applies to an explicit pin', async () => {
+  const m = miseMachine();
+  m.state.releases = ['22.4.1', '23.0.0'];
+  m.state.fail.set('ls-remote --json --minimum-release-age 7d node', ok('[]'));
+  expect(
+    await m.run(tool({ name: 'node', version: '22.4.1', options: { minimumReleaseAge: '7d' } })),
+  ).toMatchObject({ status: 'completed' });
+  expect(m.state.installed.get('node')).toEqual(['22.4.1']);
+});
+
+test.each(['22', 'latest'])(
+  'restoring %s cannot select a younger installed project tool over the age-filtered target',
+  async (version) => {
+    const m = miseMachine();
+    m.state.installed.set('node', ['22.4.1', '22.9.0']);
+    m.state.handspike.set('node', '22.4.1');
+    m.state.releases = ['22.4.1', '22.4.2', '22.9.0'];
+    m.state.fail.set(
+      'ls-remote --json --minimum-release-age 7d node',
+      ok('[{"version":"22.4.2"}]'),
+    );
+    m.state.fail.set('latest --minimum-release-age 7d node', ok('22.4.2'));
+    const declaration = tool({ name: 'node', version, options: { minimumReleaseAge: '7d' } });
+    expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+    expect(m.state.handspike.get('node')).toBe('22.4.2');
+    expect(await m.run(declaration)).toMatchObject({ detail: 'already holds' });
+  },
+);
+
+test.each([
+  ['18.1.0', '18.1.0'],
+  ['>=18 <19', '18.2.0'],
+  ['18', '18'],
+])(
+  'a newer project installation leaves global mise adoption of %s available',
+  async (version, request) => {
+    const m = miseMachine();
+    m.state.installed.set('node', ['18.1.0', '20.11.0']);
+    m.state.releases = ['18.1.0', '18.2.0', '20.11.0', '22.0.0'];
+    const declaration = tool({ name: 'node', version, options: { minimumReleaseAge: '0s' } });
+    expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+    expect(m.state.handspike.get('node')).toBe(request);
+    expect(m.state.installed.get('node')).toContain('20.11.0');
+    expect(await m.run(declaration)).toMatchObject({ detail: 'already holds' });
+  },
+);
+
+test('mise adoption never activates a project release excluded by the global release age', async () => {
+  const m = miseMachine();
+  m.state.installed.set('jq', ['1.8.2']);
+  m.state.releases = ['1.7.1', '1.8.2'];
+  const lookup = 'latest --minimum-release-age 7d jq';
+  const declaration = tool({ name: 'jq', version: 'latest', options: { minimumReleaseAge: '7d' } });
+  m.state.fail.set(lookup, ok(''));
+  expect(await m.run(declaration)).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('age'),
+  });
+  expect(m.writesSince()).toEqual([]);
+  m.state.fail.set(lookup, ok('1.7.1'));
+  expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+  expect(m.state.handspike.get('jq')).toBe('1.7.1');
+  expect(m.state.installed.get('jq')).toContain('1.8.2');
+});
+
+test.each([
+  ['02.09.02.63,20261125120000', '02.09.02.62,20261124164959'],
+  ['2.1,105', '2.1,99'],
+])('a cask rollback from %s to %s is held before brew changes it', async (installed, candidate) => {
+  const m = machine();
+  const name = 'example@beta';
+  m.state.casks.set(name, [installed]);
+  m.state.fail.set(
+    'outdated --json=v2',
+    ok(
+      JSON.stringify({
+        formulae: [],
+        casks: [{ name, installed_versions: [installed], current_version: candidate }],
+      }),
+    ),
+  );
+  expect(await m.run(item({ kind: 'cask', name, version: 'latest' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('downgrade'),
+  });
+  expect(m.writesSince()).toEqual([]);
+  expect(m.state.casks.get(name)).toEqual([installed]);
+});
+
+test('mise latest uses the native Java release with build metadata and respects its age', async () => {
+  const m = miseMachine();
+  const declaration = tool({
+    name: 'java',
+    version: 'latest',
+    options: { minimumReleaseAge: '7d' },
+  });
+  m.state.releases = ['26.0.2+10', '27.0.1.1+4', '28.0.0+1'];
+  m.state.fail.set('latest --minimum-release-age 7d java', ok('27.0.1.1+4\n'));
+  expect(await m.run(declaration)).toMatchObject({ status: 'completed' });
+  expect(m.state.installed.get('java')).toEqual(['27.0.1.1+4']);
+  expect(await m.run(declaration)).toMatchObject({ detail: 'already holds' });
+  expect((await m.check())[0]?.outcome).toBe('holds');
+  expect(await m.run({ ...declaration, options: { minimumReleaseAge: '0s' } })).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.state.installed.get('java')).toEqual(['27.0.1.1+4', '28.0.0+1']);
+});
+
+test('mise latest cannot select a release from a failed lookup with a successful exit', async () => {
+  const m = miseMachine();
+  m.state.fail.set('latest --minimum-release-age 0s java', {
+    code: 0,
+    stdout: '27.0.1.1+4\n',
+    stderr: 'mise WARN failed to fetch java\n',
+  });
+  expect(await m.run(tool({ name: 'java', version: 'latest' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('inconclusive'),
+  });
+  expect(m.writesSince()).toEqual([]);
 });
