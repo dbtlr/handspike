@@ -350,3 +350,41 @@ test('apt reports its preferred candidate, leaves failed and inconclusive lookup
 function okPolicy(stdout: string) {
   return { code: 0, stdout, stderr: '' };
 }
+
+test('an install alongside a pin requires a verified single-package plan and preserves the automatic mark', async () => {
+  const m = machine();
+  m.install('libexample', '18.1', { mark: 'auto' });
+  m.state.index.set('example-cli', '18.2');
+  const args = 'install --no-remove --trivial-only example-cli=18.2';
+  const key = `apt-get -s ${args}`;
+  const run = () => aptAdapter.install(m.executor, 'example-cli=18.2', ['libexample']);
+  m.state.fail.set(
+    key,
+    okPolicy(
+      'Inst example-cli (18.2 localhost [arm64])\nInst libexample [18.1] (19 localhost [arm64])\n',
+    ),
+  );
+  expect(await run()).toMatchObject({ ok: false });
+  m.state.fail.set(key, okPolicy(''));
+  expect(await run()).toMatchObject({ ok: false });
+  expect(m.changesSince()).toEqual([]);
+  m.state.fail.clear();
+  expect(await run()).toMatchObject({ ok: true });
+  expect(m.changesSince()).toEqual([`apt-get ${args}`]);
+  expect(m.state.packages.get('libexample')).toMatchObject({ version: '18.1', mark: 'auto' });
+});
+
+test('an apt pin absent from the Node cannot be installed by a different upgrade', async () => {
+  const m = machine();
+  m.install('client', '18.1');
+  m.state.index.set('client', '18.2');
+  m.state.fail.set(
+    'apt-get -s install --only-upgrade --no-remove --trivial-only client=18.2',
+    okPolicy('Inst client [18.1] (18.2 localhost [arm64])\nInst library (19 localhost [arm64])\n'),
+  );
+  expect(await aptAdapter.upgrade(m.executor, 'client=18.2', ['library'])).toMatchObject({
+    ok: false,
+  });
+  expect(m.changesSince()).toEqual([]);
+  expect(m.state.packages.has('library')).toBe(false);
+});

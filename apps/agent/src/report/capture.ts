@@ -6,10 +6,15 @@ import { capture, captureContext } from '@handspike/engine/capture/run.js';
 import { captureSources } from '@handspike/engine/capture/sources/index.js';
 import { packages } from '@handspike/engine/capture/sources/packages.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
+import type { Executor } from '@handspike/engine/executor/executor.js';
 import type { Host as NodeHost } from '@handspike/engine/fleet/schema.js';
 import type { KeptThing } from '@handspike/engine/formula/drift.js';
+import { appliedPolicy, dailySeconds, policyDigest } from '@handspike/engine/formulas/updates.js';
+import { packageObservation } from '@handspike/engine/packages/schema.js';
 import type { Host } from '@loomcli/core';
+import { z } from 'zod';
 
+import type { KeptStore } from '../state/kept.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 
 // What the Agent's check-in captures and logs (ADR-0043): every capture source's result, compared
@@ -37,20 +42,46 @@ export function nodeHost(name: string, platform: string): NodeHost {
  */
 export async function captureNode({
   host,
+  updates,
+  executor,
   name,
   kept,
   scope,
   signal,
 }: {
   readonly host: Host;
+  readonly updates?: { store: KeptStore; log: LocalLog; now: Date; refresh?: boolean } | undefined;
+  readonly executor?: Executor | undefined;
   readonly name: string;
   readonly kept?: readonly KeptThing[] | undefined;
   readonly scope?: CaptureScope | undefined;
   readonly signal: AbortSignal;
 }): Promise<CaptureOutcome[]> {
+  let packageCache;
+  if (updates && scope?.packages) {
+    const { log, store, now, refresh } = updates;
+    const policy = appliedPolicy(kept ?? []);
+    const last = store.checkedAt('availability');
+    const due =
+      !last || now.getTime() - Date.parse(last) >= (policy?.intervalSeconds ?? dailySeconds) * 1000;
+    if (!refresh && !due) {
+      const cached = z
+        .object({ data: packageObservation, status: z.literal('captured') })
+        .safeParse(log.latestObserved().get('packages')?.payload).data?.data;
+      if (cached?.updatePolicy === (policy && policyDigest(policy))) {
+        packageCache = cached;
+      }
+    }
+    if (!packageCache) {
+      store.checked('availability', now.toISOString());
+    }
+  }
   return capture(scope?.packages ? [...captureSources, packages] : captureSources, {
     ...captureContext(host, nodeHost(name, host.platform), signal, scope),
+    ...(executor && { executor, run: executor.run.bind(executor) }),
     kept,
+    packageCache,
+    packageNeeds: updates?.store.packageNeeds(),
   });
 }
 

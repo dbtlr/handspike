@@ -1470,3 +1470,26 @@ test('mise latest cannot select a release from a failed lookup with a successful
   });
   expect(m.writesSince()).toEqual([]);
 });
+
+test('apt keeps peer pins in the actual solver request and refuses a conflicting dependency before writing', async () => {
+  const m = aptMachine();
+  m.install('example-cli', '18.1');
+  m.install('libexample', '18.1', { mark: 'auto' });
+  m.state.index.set('example-cli', '18.2');
+  m.state.index.set('libexample', '19');
+  const declaration = deb({ name: 'example-cli', version: '>=18 <19' });
+  const input = { ...declaration, aptPins: ['libexample'] };
+  const args = 'install --only-upgrade --no-remove example-cli=18.2 libexample=18.1';
+  m.state.fail.set(`apt-get -s ${args}`, failed(100));
+  expect(await m.run(input)).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('libexample'),
+  });
+  expect(m.changesSince()).toEqual(['apt-get update --error-on=any']);
+  expect(m.state.packages.get('example-cli')?.version).toBe('18.1');
+  m.state.fail.clear();
+  expect(await m.run(input)).toMatchObject({ status: 'completed' });
+  expect(m.changesSince()).toEqual(['apt-get update --error-on=any', `apt-get ${args}`]);
+  expect(m.state.packages.get('libexample')).toMatchObject({ version: '18.1', mark: 'auto' });
+  expect(keptApt(m)[0]?.item).toEqual(declaration);
+});

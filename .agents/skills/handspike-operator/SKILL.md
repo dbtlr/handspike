@@ -135,6 +135,14 @@ and `handspike-hub node apply node-a`. The serving Hub plans the apply from
 its own checkout and must be running. A push to an absent Node can mark it
 behind for later work.
 
+Review the complete `packages.updates:policy` replacement before approving
+automatic upgrades. Confirm its completion separately from package changes.
+If the Node was unreachable, review and apply the policy again when it
+returns. Until then the old permission remains active. For fresh package
+availability, request `handspike-hub node inventory node-a --refresh`, then
+read `handspike state`. Check `handspike-hub node activity node-a` for
+independent upgrades and holds after reconnection.
+
 Check the run ID with `handspike state --run "$run"` on the Node. Verify
 the expected operations completed and inspect the actual result. Check
 `handspike state` and plan again after the report. A clean result has no

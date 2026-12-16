@@ -459,3 +459,54 @@ test('a release installed by a project is not the global baseline for a mise ran
       ?.rows[0],
   ).toMatchObject({ versions: ['23.0.0'], update: { status: 'eligible', target: '22.4.2' } });
 });
+
+test('between checks an undeclared global tool uses its last availability, and a changed selection cannot reuse it', async () => {
+  const { ctx, mise } = context('debian', { inventory: true, items: [] });
+  mise.state.installed.set('node', ['18.1']);
+  mise.state.handspike.set('node', '18');
+  mise.state.outdated.add('node');
+  const first = await packages.capture(ctx);
+  const prior = packageObservation.parse(first.status === 'captured' ? first.data : undefined);
+  expect(prior.mise?.rows[0]?.outdated).toBe(true);
+  mise.state.runs = [];
+  const again = await packages.capture({ ...ctx, packageCache: prior });
+  expect(again).toEqual(first);
+  expect(mise.state.runs.filter((run) => run.startsWith('check '))).toEqual([]);
+  mise.state.releases = ['18.1', '19'];
+  const changed = await packages.capture({
+    ...ctx,
+    packageCache: prior,
+    packages: { inventory: true, items: [], mise: [{ ...node, version: '18' }] },
+  });
+  expect(changed).toMatchObject({
+    data: { mise: { rows: [{ candidate: '19', update: { status: 'held' } }] } },
+  });
+});
+
+test('the next capture retries failed apt and mise lookups without waiting for the daily check', async () => {
+  const { ctx, apt, mise } = context(
+    'debian',
+    packageSelection({ inventory: false, items: [node, curl] }),
+  );
+  apt.state.present = true;
+  apt.install('curl', '18.1');
+  apt.state.index.set('curl', '18.2');
+  mise.state.handspike.set('node', '22');
+  mise.state.installed.set('node', ['22.4.1']);
+  mise.state.releases = ['22.4.1', '22.5.0'];
+  const failure = { code: 1, stdout: '', stderr: 'unavailable' };
+  apt.state.fail.set('apt-cache policy curl', failure);
+  mise.state.fail.set('ls-remote --json node', failure);
+  const first = await packages.capture(ctx);
+  const prior = packageObservation.parse(first.status === 'captured' ? first.data : undefined);
+  expect(prior.apt?.rows[0]?.update?.status).toBe('unknown');
+  expect(prior.mise?.rows[0]?.update?.status).toBe('unknown');
+  apt.state.fail.clear();
+  mise.state.fail.clear();
+  expect(await packages.capture({ ...ctx, packageCache: prior })).toMatchObject({
+    data: {
+      apt: { rows: [{ candidate: '18.2', update: { status: 'eligible' } }] },
+      mise: { rows: [{ candidate: '22.5.0', update: { status: 'eligible' } }] },
+    },
+  });
+});

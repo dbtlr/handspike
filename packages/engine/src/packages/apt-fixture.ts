@@ -183,6 +183,13 @@ export function scriptedApt() {
       return state.fail.get(key);
     }
     const [flag, verb, name = ''] = rest;
+    if (flag === '-s' && verb === 'install') {
+      const requested = rest.find((arg, index) => index > 1 && !arg.startsWith('-'))!;
+      const [pkg, target] = requested.split('=');
+      return ok(
+        `${simulationNote}Inst ${pkg} (${target ?? state.index.get(pkg!)} localhost [${state.native}])\n`,
+      );
+    }
     if (flag !== '-s' || verb !== 'remove' || rest.length !== 3) {
       throw new Error(`unscripted ${key}`);
     }
@@ -200,8 +207,9 @@ export function scriptedApt() {
   const change = (args: readonly string[], options: ReadonlyMap<string, string>): RunResult => {
     const patternOnly = options.get('APT::Cmd::Pattern-Only') === 'true';
     const [verb, ...rest] = args;
-    const [name = '', target] = (rest.at(-1) ?? '').split('=');
-    const flags = rest.slice(0, -1).join(' ');
+    const operands = rest.filter((arg) => !arg.startsWith('-'));
+    const [name = '', target] = (operands[0] ?? '').split('=');
+    const flags = rest.filter((arg) => arg.startsWith('-') && arg !== '--trivial-only').join(' ');
     if (state.interrupted && verb !== 'update') {
       return refused(
         "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n",
@@ -228,6 +236,12 @@ export function scriptedApt() {
       );
     }
     if (verb === 'install' && (flags === '--no-remove' || flags === '--only-upgrade --no-remove')) {
+      for (const constraint of operands.slice(1)) {
+        const [peer, version] = constraint.split('=');
+        if (!peer || !version || state.packages.get(peer)?.version !== version) {
+          return refused('E: Unmet dependencies');
+        }
+      }
       if (state.conflicts.has(name)) {
         return refused('E: Packages need to be removed but remove is disabled.\n');
       }

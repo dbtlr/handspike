@@ -98,6 +98,8 @@ export type DriftCheck = {
 export type ReportFacts = Pick<Report, 'formulas' | 'instance' | 'node' | 'versions'>;
 
 export type CheckInOptions = {
+  /** At start and when the interval fires, before capture. Prompt reports and scope changes do not run it. */
+  readonly scheduled?: () => Promise<void> | undefined;
   /** The open log. A conflict closes it, and `log()` then gives the one that replaced it. */
   readonly log: LocalLog;
   /** Moves `log` aside for a conflict and gives the new log, as `moveAsideForConflict` does. */
@@ -106,7 +108,7 @@ export type CheckInOptions = {
    * Captures the Node. Its signal aborts when the loop stops or the capture passes its bound, and
    * each capture source it then cuts off ends `failed`.
    */
-  readonly capture: (signal: AbortSignal) => Promise<readonly CaptureOutcome[]>;
+  readonly capture: (signal: AbortSignal, refresh: boolean) => Promise<readonly CaptureOutcome[]>;
   /** How long a capture runs before the Agent stops it; `defaultCaptureBoundMs` when absent. */
   readonly captureBoundMs?: number;
   readonly send: (report: Report, signal: AbortSignal) => Promise<ReportOutcome>;
@@ -158,7 +160,7 @@ export type CheckInLoop = {
    * start. Rejects when the log is moved aside before that capture starts, or when the capture
    * throws or the loop stops or ends.
    */
-  readonly checkInLogged: () => Promise<void>;
+  readonly checkInLogged: (scheduled?: boolean) => Promise<void>;
   /**
    * Calls `listener` each time the loop moves its log aside, before the new log's capture, and
    * after every wait on `untilHeld` or `checkInLogged` has been rejected.
@@ -169,6 +171,8 @@ export type CheckInLoop = {
    * calls it as it accepts a run, which may change what the pass found.
    */
   readonly dropDrift: () => void;
+  /** An explicit inventory call needs new package evidence held by the Hub. */
+  readonly refreshPackages: () => Promise<boolean>;
   /** The open log, which a conflict replaces. */
   readonly log: () => LocalLog;
   /** Resolves when no check-in or report runs or waits to start. */
@@ -231,6 +235,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   let log = options.log;
   let stand: HubStand = { kind: 'unknown' };
   let failures = 0;
+  let scheduled = true;
   let wantCheckIn = false;
   let wantReport = false;
   let cancelCheckIn: (() => void) | undefined;
@@ -241,7 +246,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   const { promise: failure, resolve: fail } = Promise.withResolvers<Error>();
   // Waits on the gate, and on the capture of a check-in not yet started.
   let heldWaiters: HeldWaiter[] = [];
-  const captureWaiters: Settler[] = [];
+  const captureWaiters: (Settler & { refresh?: boolean })[] = [];
   const movedAsideListeners: (() => void)[] = [];
   // The snapshot the reports of the check-in in progress carry, until one carrying it is recorded.
   let drift: DriftSnapshot | undefined;
@@ -295,6 +300,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     cancelCheckIn?.();
     cancelCheckIn = timers.set(jittered(intervalMs(), options.random), () => {
       cancelCheckIn = undefined;
+      scheduled = true;
       request('check-in');
     });
   };
@@ -342,7 +348,16 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
 
   async function takeCheckIn(): Promise<void> {
     wantCheckIn = false;
-    scheduleCheckIn();
+    if (scheduled) {
+      scheduleCheckIn();
+      scheduled = false;
+      if (options.scheduled) {
+        await options.scheduled();
+      }
+      if (stopped()) {
+        return;
+      }
+    }
     await checkIn();
   }
 
@@ -351,22 +366,26 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   async function captureIntoLog(): Promise<void> {
     const waiting = captureWaiters.splice(0);
     try {
-      await captureAndLog();
+      const captured = await captureAndLog(waiting.some((w) => w.refresh));
+      for (const waiter of waiting) {
+        if (waiter.refresh && !captured) {
+          waiter.reject(new Error('The Agent did not capture packages.'));
+        } else {
+          waiter.resolve();
+        }
+      }
     } catch (error) {
       for (const waiter of waiting) {
         waiter.reject(error);
       }
       throw error;
     }
-    for (const waiter of waiting) {
-      waiter.resolve();
-    }
   }
 
   // Captures under a signal that aborts at the bound or when the loop stops, and logs what changed.
   // A capture that has not returned `captureGraceMs` past its bound, or by the time the loop stops,
   // is left behind, and nothing of it is logged.
-  async function captureAndLog(): Promise<void> {
+  async function captureAndLog(refresh: boolean): Promise<boolean> {
     const boundMs = options.captureBoundMs ?? defaultCaptureBoundMs;
     const bound = new AbortController();
     const { promise: leftBehind, resolve: leaveBehind } = Promise.withResolvers<undefined>();
@@ -383,7 +402,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     let outcomes: readonly CaptureOutcome[] | undefined;
     try {
       outcomes = await Promise.race([
-        options.capture(AbortSignal.any([signal, bound.signal])),
+        options.capture(AbortSignal.any([signal, bound.signal]), refresh),
         leftBehind,
       ]);
     } finally {
@@ -395,12 +414,15 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       options.warn(
         `The capture did not return within ${(boundMs + captureGraceMs) / 1000} s, so the Agent logs nothing from it and reports without it.`,
       );
-      return;
+      return false;
     }
     record(outcomes);
     if (options.drift && options.drift.runsHeld() > 0) {
       observeScripts('run');
     }
+    return outcomes.some(
+      (o) => o.provider === 'packages' && (o.status === 'captured' || o.status === 'absent'),
+    );
   }
 
   function record(outcomes: readonly CaptureOutcome[]) {
@@ -673,7 +695,8 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   request('check-in');
 
   return {
-    checkInLogged: async () => {
+    checkInLogged: async (deferred = false) => {
+      scheduled ||= deferred;
       if (stopped()) {
         throw stoppedReason();
       }
@@ -694,6 +717,40 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     log: () => log,
     onMovedAside: (listener) => {
       movedAsideListeners.push(listener);
+    },
+    refreshPackages: async () => {
+      if (stopped()) {
+        return false;
+      }
+      const started = log;
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      captureWaiters.push({ refresh: true, reject, resolve });
+      request('check-in');
+      try {
+        await promise;
+      } catch {
+        return false;
+      }
+      if (stopped() || started !== log) {
+        return false;
+      }
+      const entry = log.latestObserved().get('packages');
+      if (
+        !entry ||
+        entry.payload === null ||
+        typeof entry.payload !== 'object' ||
+        !('status' in entry.payload) ||
+        entry.payload.status === 'failed'
+      ) {
+        return false;
+      }
+      if (cancelRetry) {
+        request('report');
+      }
+      await draining;
+      return (
+        log === started && stand.kind === 'known' && (stand.last?.sequence ?? 0) >= entry.sequence
+      );
     },
     reportNow: () => {
       request('report');

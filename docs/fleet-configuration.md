@@ -122,6 +122,11 @@ manager's setup from inspection and the Agent's package observations, and
 uses those observations to plan changes. Run `handspike state` to see
 installed versions, available updates and undeclared items.
 
+To [schedule package upgrades](packages.md#schedule-package-upgrades),
+apply `autoUpdate: true` on each eligible item. A Node may set
+`packageUpdateInterval` in its own file in whole seconds. The default
+is one day. Apply any change to the interval or permission list.
+
 ## Manage a shared setting
 
 Use `keys.yaml` for keys in JSON, TOML and YAML files. Each declaration has a

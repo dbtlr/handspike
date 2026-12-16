@@ -39,6 +39,8 @@ A script is the way out for what is specific to one fleet. It is never how a lan
 
 **The package lane separates discovery from selection.** The fleet chooses an exact version, a range, `latest` or install-only by omission. The adapters expose the candidate and the reason an update is held. Debian comparisons follow dpkg ordering and ranges use only apt’s preferred candidate. For mise the item’s `options.minimumReleaseAge` overrides the scoped `mise.minimumReleaseAge` setting. With both omitted mise supplies the default. A zero delay still enforces the range. Selection uses mise’s age-filtered releases before handing it an exact target, since exact releases bypass its filter. See [Managing packages](../packages.md) for the declaration grammar.
 
+The fleet chooses which installed packages may advance between applies, through `autoUpdate: true` on a range or `latest`. A narrower item replaces that choice with the declaration. The Node file selects `packageUpdateInterval` in seconds. The package lane implements this bounded check at check-in without introducing a general scheduled jobs lane.
+
 ## Considered options
 
 - **Recipes only, with no lanes.** The smallest core. Package managers differ in ways a short script handles badly, such as how each reports what is outdated and how taps and casks are named, and every fleet would map them again. Upkeep that every fleet needs belongs in the core, tested once.
@@ -59,3 +61,4 @@ A script is the way out for what is specific to one fleet. It is never how a lan
 - 2026-12-13: Recipes choose the account. Discovery affects scheduling and leaves that choice alone. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-15: A lane adapter runs through sudo the changes its tool cannot make without root, as apt's does; the declaration still chooses when the Hub needs authorization for them ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)).
 - 2026-12-15: Define how package declarations select eligible manager releases.
+- 2026-12-15: Keep the opt-in and update interval in the Fleet configuration.

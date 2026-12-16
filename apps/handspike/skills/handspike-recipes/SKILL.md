@@ -36,6 +36,7 @@ A Node file names the Node and its scopes. `name` must match the file name.
 | `name` | The Node's name: lowercase letters, digits and inner hyphens. |
 | `os` | `darwin` or `debian`. |
 | `access` | `user` when the managed account is a standard account, or `admin`, the default. It records the account's rights. Whether a step uses sudo comes from the step itself. |
+| `packageUpdateInterval` | Positive whole seconds between package checks, daily by default. An operator applies this setting and the [automatic upgrade permissions](references/packages.md). |
 | `tags` | Tag names. Each selects `layers/tag-<tag>/`. Order does not matter. |
 | `grants` | `[apply]` lets the Node's own CLI apply its plan. Without it, that CLI can still plan and read state. |
 

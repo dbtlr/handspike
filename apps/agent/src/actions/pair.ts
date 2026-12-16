@@ -8,6 +8,7 @@ import {
   sameSignature,
 } from '@handspike/api/pairing.js';
 import type { PairingRequestAnswer } from '@handspike/api/pairing.js';
+import { policyId } from '@handspike/engine/formulas/updates.js';
 import { defaultCliCredentialPath } from '@handspike/service/cli-credential.js';
 import { removeFileDurably } from '@handspike/service/durable.js';
 import { anchorSha256, verifiedHub } from '@handspike/service/verified-hub.js';
@@ -27,8 +28,10 @@ import { postPairingRequest, readPairingRequest, takeAnchor } from '../pairing/e
 import type { AcceptedVersions, PairingRequestOutcome } from '../pairing/exchange.js';
 import { writeCliCredentialFile } from '../state/cli-credential.js';
 import { readCredentials, withPairing, writeCredentials } from '../state/credentials.js';
+import { occupied } from '../state/file-system.js';
 import type { AgentStatePaths } from '../state/folder.js';
 import { stateFolderFrom } from '../state/folder.js';
+import { openKeptStore } from '../state/kept.js';
 import {
   readPairingRequestFile,
   removePairingRequestFile,
@@ -515,6 +518,17 @@ async function finishOrEnd(
     hubOrigin: file.hubOrigin,
     node: file.node,
   });
+  // A different pairing can never exercise the previous Hub's delegated permission,
+  // even if the Agent stops just after the credential store changes.
+  if (occupied(paths.kept)) {
+    const now = new Date().toISOString();
+    const kept = openKeptStore({ now, paths, platform, warn: pairing.warn });
+    try {
+      kept.apply(policyId, { kind: 'retire' }, now);
+    } finally {
+      kept.close();
+    }
+  }
   writeCredentials(paths.credentials, store, platform);
   writeCliCredentialFile(
     pairing.cliCredentialPath,

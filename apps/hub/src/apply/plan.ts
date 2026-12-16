@@ -12,11 +12,15 @@ import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { checkAccount, scriptThing } from '@handspike/engine/formulas/scripts.js';
+import { policyId } from '@handspike/engine/formulas/updates.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
+import { packageObservation } from '@handspike/engine/packages/schema.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
+import { observed as captured } from '@handspike/engine/plan/types.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
 
 import { behindStore } from '../database/behind.js';
@@ -266,6 +270,10 @@ async function planFor(
   }
   const finishingRun = startedBy === 'report' ? behindStore(database).get(node)?.run : undefined;
   const discovered = discoveredNeeds(database, node);
+  const packages = packageObservation.safeParse(captured(observed.observations, 'packages')).data;
+  for (const subject of packages?.needsSudo ?? []) {
+    discovered.set(subject, packageFormula.name);
+  }
   const inspection = composed.packages?.items.length ? readInventory(database, node) : undefined;
   const setup = preparePackages(
     composed,
@@ -344,6 +352,24 @@ async function planFor(
     if (!heldFormulas.has(`${op.formula}\n${op.formulaVersion}`)) {
       return { formula: op.formula, kind: 'formula-not-held', version: op.formulaVersion };
     }
+    if (op.id === policyId && startedBy === 'report') {
+      return {
+        kind: 'requires-held',
+        operation:
+          'packages:update:the previous policy stays in effect until an operator can apply again',
+      };
+    }
+    if (
+      op.id === policyId &&
+      composed.packages?.items.some((item) => item.autoUpdate) &&
+      !heldFormulas.has(`${packageFormula.name}\n${packageFormula.version}`)
+    ) {
+      return {
+        formula: packageFormula.name,
+        kind: 'formula-not-held',
+        version: packageFormula.version,
+      };
+    }
     const hold = holds.get(op.id);
     if (hold) {
       return { kind: 'requires-held', operation: hold };
@@ -359,6 +385,10 @@ async function planFor(
     const reason = blocked.get(op.id);
     if (reason) {
       return reason;
+    }
+    // The previous permission could undo a new pin before its withdrawal reaches the Agent.
+    if (op.formula === packageFormula.name && blocked.has(policyId)) {
+      return { kind: 'requires-held', operation: policyId };
     }
     return (!sudo && needs.has(op.id)) || (startedBy === 'report' && op.attended)
       ? { kind: 'attended' }

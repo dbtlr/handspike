@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { describePlan } from '@handspike/api/describe.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import {
   planAnswerSchema,
@@ -70,7 +71,7 @@ const buildRepository = `set -e
 mkdir /var/local/handspike-apt-rig
 cd /var/local/handspike-apt-rig
 mkdir -p pkg/DEBIAN
-for version in 18.1 18.2 19; do
+for version in 18.1 18.2 18.3 19; do
   cat > pkg/DEBIAN/control <<END
 Package: ${upgraded}
 Version: $version
@@ -184,6 +185,7 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
   let database = '';
   let checkout = '';
   let guest: Guest | undefined;
+  let relay: Awaited<ReturnType<typeof relayTo>>;
   let agent: GuestProgram | undefined;
   const ends: (() => Promise<void> | void)[] = [];
   const onEnd: OnEnd = (stop) => {
@@ -363,7 +365,7 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     const address = gatewayOf(machine);
     const serving = hubServing(database, address, onEnd);
     await serving.start(['bun', hubMain], ['--fleet', checkout]);
-    const relay = await relayTo(address, serving.port, onEnd);
+    relay = await relayTo(address, serving.port, onEnd);
 
     const builds = join(scratch, 'builds');
     mkdirSync(builds);
@@ -478,6 +480,269 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
       }
     }
   });
+
+  test.runIf(process.env.HANDSPIKE_AUTO_RIG === '1')(
+    'apt peer pins survive native aliases and disconnected dependency resolution',
+    async () => {
+      const library = 'handspike-rig-library';
+      const client = 'handspike-rig-client';
+      const index = 'cd /var/local/handspike-apt-rig';
+      const prepared = await asRoot(`set -e
+        ${index}
+        build() {
+          {
+            echo "Package: $1"
+            echo "Version: $2"
+            echo "Architecture: $(dpkg --print-architecture)"
+            echo "Maintainer: Example <test@example.com>"
+            echo "Description: disposable dependency check"
+            if [ -n "$3" ]; then echo "Depends: ${library} (= $3)"; fi
+          } > pkg/DEBIAN/control
+          deb="$1-$2.deb"
+          dpkg-deb --build pkg "$deb"
+          {
+            cat pkg/DEBIAN/control
+            echo "Filename: ./$deb"
+            echo "Size: $(stat -c %s "$deb")"
+            echo "SHA256: $(sha256sum "$deb" | cut -d' ' -f1)"
+            echo
+          } > "$1-$2.index"
+        }
+        build ${library} 18.1
+        build ${library} 19
+        build ${client} 18.1 18.1
+        build ${client} 18.2 19
+        build ${client} 18.3 18.1
+        cat *-18.1.index > Packages
+        apt-get update --error-on=any
+        apt-get -y install ${client}=18.1
+        umask 0337
+        printf '%s\\n' ${shellWord(sudoersRule)} > ${sudoersFile}
+        /usr/sbin/visudo -cqf ${sudoersFile}`);
+      expect(prepared.code, prepared.stderr).toBe(0);
+      const arch = (await guestOrFail().run('dpkg --print-architecture')).stdout.trim();
+      const layer = `layers/host-${node}/packages.yaml`;
+      writeIn(checkout, `fleet/hosts/${node}.yaml`, `${hostFile}packageUpdateInterval: 15\n`);
+      writeIn(
+        checkout,
+        'layers/base/packages.yaml',
+        `items: [{manager: apt, name: ${library}, version: latest, autoUpdate: true}]`,
+      );
+      writeIn(
+        checkout,
+        layer,
+        packagesFile([{ name: `${library}:${arch}`, version: '18.1' }], 'user'),
+      );
+      const conflict = await untilPlan(
+        'reports both names of the same package',
+        (p) => describePlan(p).join(' ').includes('declare only one') && p.held.length === 2,
+      );
+      expect(operationsOf(conflict)).toEqual(['packages.updates:policy']);
+      expect(describePlan(conflict).join(' ')).toContain('withdraw all automatic upgrades');
+
+      writeIn(checkout, 'layers/base/packages.yaml', 'items: []\n');
+      writeIn(
+        checkout,
+        layer,
+        `inventory: false\napt: {elevation: user}\nitems:
+  - {manager: apt, name: ${library}, version: "18.1"}
+  - {manager: apt, name: ${client}, version: ">=18 <19", autoUpdate: true}
+`,
+      );
+      await untilAuthorizedPlans('grants the client upgrade with a pinned library', [
+        'packages.updates:policy',
+        itemOf(client),
+        itemOf(library),
+      ]);
+      const grant = await apply(false);
+      expect(grant.code, grant.stderr).toBe(0);
+      await untilSettled();
+      const publish = async (files: string) => {
+        const ran = await asRoot(`${index} && cat ${files} >> Packages`);
+        expect(ran.code, ran.stderr).toBe(0);
+      };
+      const audit = async () =>
+        parsed(
+          z.array(z.looseObject({ event: z.string(), reason: z.string(), source: z.string() })),
+          await hubCommand(['node', 'activity', node]),
+        ).filter((row) => row.source === 'agent');
+      relay.hold(true);
+      try {
+        await publish(`${library}-19.index ${client}-18.2.index`);
+        await until(
+          'the Agent refreshed the candidate',
+          () => guestOrFail().run(`apt-cache policy ${client}`),
+          (ran) => ran.stdout.includes('Candidate: 18.2'),
+        );
+        const unguarded = await guestOrFail().run(
+          `LC_ALL=C apt-get -s install --only-upgrade --no-remove ${client}=18.2`,
+        );
+        expect(unguarded.stdout).toContain(`Inst ${library} [18.1] (19`);
+        expect(await dpkg(library)).toBe('ii 18.1');
+      } finally {
+        relay.hold(false);
+      }
+      const held = await until('the pin hold replays', audit, (rows) =>
+        rows.some((row) => row.event === 'held'),
+      );
+      expect(held).toMatchObject([{ event: 'held', reason: expect.stringContaining(library) }]);
+      expect(await dpkg(client)).toBe('ii 18.1');
+      expect(await dpkg(library)).toBe('ii 18.1');
+      say('native alias conflicted and 18.2 was held because it required library 19');
+      relay.hold(true);
+      try {
+        await publish(`${client}-18.3.index`);
+        await until(
+          'a compatible upgrade runs offline',
+          () => dpkg(client),
+          (seen) => seen === 'ii 18.3',
+        );
+        expect(await dpkg(library)).toBe('ii 18.1');
+        expect((await guestOrFail().run(`apt-mark showauto ${library}`)).stdout.trim()).toBe(
+          library,
+        );
+      } finally {
+        relay.hold(false);
+      }
+      await untilSettled();
+      expect((await audit()).map((row) => row.event)).toEqual([
+        'held',
+        'cleared',
+        'started',
+        'completed',
+      ]);
+      say('18.3 completed offline with the library still automatic at 18.1');
+    },
+  );
+
+  test.runIf(process.env.HANDSPIKE_AUTO_RIG === '1')(
+    'automatic apt upgrades while disconnected',
+    async () => {
+      const index = 'cd /var/local/handspike-apt-rig';
+      const prepared = await asRoot(`set -e
+      ${index}
+      cat 18.1.index > Packages
+      apt-get update --error-on=any
+      apt-get -y install ${upgraded}=18.1
+      umask 0337
+      printf '%s\\n' ${shellWord(sudoersRule)} > ${sudoersFile}
+      /usr/sbin/visudo -cqf ${sudoersFile}`);
+      expect(prepared.code, prepared.stderr).toBe(0);
+      expect(await dpkg(upgraded)).toBe('ii 18.1');
+      writeIn(checkout, `fleet/hosts/${node}.yaml`, `${hostFile}packageUpdateInterval: 15\n`);
+      const policy = 'packages.updates:policy';
+      const recipe = `inventory: false\napt: {elevation: user}\nitems: [{manager: apt, name: ${upgraded}, version: ">=18 <19", autoUpdate: true}]\n`;
+      writeIn(checkout, `layers/host-${node}/packages.yaml`, recipe);
+      await untilAuthorizedPlans('offers the bounded upgrade policy', [policy, itemOf(upgraded)]);
+      const granted = await apply(false);
+      expect(granted.code, granted.stderr).toBe(0);
+      await untilSettled();
+      const audit = async () =>
+        parsed(
+          z.array(z.looseObject({ event: z.string(), occurredAt: z.string(), source: z.string() })),
+          await hubCommand(['node', 'activity', node]),
+        ).filter((row) => row.source === 'agent');
+      relay.hold(true);
+      try {
+        expect((await asRoot(`${index} && cat 18.2.index >> Packages`)).code).toBe(0);
+        const after = await until(
+          'the disconnected Agent upgrades',
+          () => dpkg(upgraded),
+          (seen) => seen === 'ii 18.2',
+        );
+        say(`disconnected dpkg 18.1 -> ${after}`);
+        expect(await audit()).toEqual([]);
+      } finally {
+        relay.hold(false);
+      }
+      await until('reconnection', listedState, (rows) =>
+        rows.some((r) => r.node === node && r.state === 'ready'),
+      );
+      await untilSettled();
+      const completed = (await audit()).find((entry) => entry.event === 'completed')!;
+      const verified = await untilState(
+        'the Agent verifies 18.2 and rechecks locally',
+        (seen) =>
+          rowOf(seen, upgraded)?.versions[0] === '18.2' &&
+          seen.drift?.things.length === 0 &&
+          seen.drift.checkedAt >= completed.occurredAt,
+      );
+      say(
+        `after reconnect ${JSON.stringify(rowOf(verified, upgraded))}, drift ${JSON.stringify(verified.drift)}`,
+      );
+      relay.hold(true);
+      try {
+        expect((await asRoot(`${index} && cat 19.index >> Packages`)).code).toBe(0);
+        await until(
+          'the guest sees preferred 19',
+          () => guestOrFail().run(`apt-cache policy ${upgraded}`),
+          (ran) => ran.stdout.includes('Candidate: 19'),
+        );
+        expect(await dpkg(upgraded)).toBe('ii 18.2');
+      } finally {
+        relay.hold(false);
+      }
+      await until('reconnection', listedState, (rows) =>
+        rows.some((r) => r.node === node && r.state === 'ready'),
+      );
+      await untilPlan(
+        'holds preferred 19',
+        (seen) => heldOf(seen, upgraded)?.reason.kind === 'requires-held',
+      );
+      const activity = await until(
+        'one attempt and the hold replayed',
+        audit,
+        (rows) => rows.length >= 3,
+      );
+      say(`activity ${JSON.stringify(activity)}`);
+      expect(activity).toMatchObject([
+        { candidate: '18.2', event: 'started', from: ['18.1'] },
+        { event: 'completed', to: ['18.2'] },
+        { candidate: '19', event: 'held' },
+      ]);
+      writeIn(
+        checkout,
+        `layers/host-${node}/packages.yaml`,
+        recipe.replace('autoUpdate: true', 'autoUpdate: false'),
+      );
+      const withdrawn = await apply(false);
+      expect(withdrawn.operations).toMatchObject([{ id: policy, status: 'completed' }]);
+      await untilPlan(
+        'no outstanding permission change',
+        (seen) => !operationsOf(seen).includes(policy),
+      );
+      const settledAudit = await audit();
+      expect(settledAudit.at(-1)?.event).toBe('cleared');
+      expect(settledAudit.filter((row) => row.event === 'started')).toHaveLength(1);
+      expect(await dpkg(upgraded)).toBe('ii 18.2');
+      // Settle the ordinary apply that still owes the held item before offering a new version.
+      const restore = await asRoot(
+        `${index} && cat 18.1.index 18.2.index > Packages && apt-get update --error-on=any`,
+      );
+      expect(restore.code, restore.stderr).toBe(0);
+      expect((await hubCommand(['node', 'inventory', node, '--refresh'])).code).toBe(0);
+      await untilSettled();
+      await untilState('the Hub finishes the outstanding apply', (seen) => !seen.behind);
+      const next = await asRoot(
+        `${index} && cat 18.1.index 18.2.index 18.3.index > Packages && apt-get update --error-on=any`,
+      );
+      expect(next.code, next.stderr).toBe(0);
+      const refreshed = await hubCommand(['node', 'inventory', node, '--refresh']);
+      expect(refreshed.code, refreshed.stderr).toBe(0);
+      const eligible = await state();
+      expect(rowOf(eligible, upgraded)?.candidate).toBe('18.3');
+      const deadline = Date.parse(eligible.drift!.checkedAt) + 20000;
+      await untilState(
+        'another scheduled check passes after opt-out',
+        (seen) => seen.drift !== undefined && Date.parse(seen.drift.checkedAt) >= deadline,
+      );
+      expect(await dpkg(upgraded)).toBe('ii 18.2');
+      expect(await audit()).toEqual(settledAudit);
+      say(
+        'opt-out cleared the hold, inventory --refresh exposed eligible 18.3, dpkg still lists 18.2',
+      );
+    },
+  );
 
   test('under the default elevation, apt changes wait for an authorized apply', async () => {
     declare([{ name: 'hello' }, { name: 'iperf3' }]);

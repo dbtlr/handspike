@@ -1,5 +1,5 @@
 import type { Executor } from '../executor/executor.js';
-import type { AptItem, PackageUpdate } from './schema.js';
+import type { AptItem, AptObservation, PackageUpdate } from './schema.js';
 import { comparisons, debianRelease, within } from './versions.js';
 
 /**
@@ -374,6 +374,76 @@ async function change(executor: Executor, args: string[], timeoutMs: number): Pr
     : { ok: false, detail: `${command} exited with code ${ran.code}` };
 }
 
+type Transaction = { args: string[] } | { hold: string };
+
+/**
+ * Keep other pins at their installed versions in apt's solver, including on the real write.
+ * Only-upgrade preserves their auto marks. On a fresh install, naming a peer would mark it
+ * manual, and naming a missing pin could install it. In those cases let apt change only the
+ * requested package. The simulation explains the hold before an independent attempt starts.
+ */
+async function transaction(
+  executor: Executor,
+  argument: string,
+  upgrade: boolean,
+  pins: readonly string[] = [],
+): Promise<Transaction> {
+  const args = ['install', ...(upgrade ? ['--only-upgrade'] : []), '--no-remove'];
+  if (!pins.length) {
+    return { args: [...args, argument] };
+  }
+  const { packages, native } = await aptAdapter.packages(executor);
+  const target = canonicalAptName(argument.split('=')[0]!, native);
+  const protectedNames = new Set(pins.map((name) => canonicalAptName(name, native)));
+  const hold = `apt cannot change ${target} while protecting pinned packages ${pins.join(', ')}`;
+  if (protectedNames.has(target)) {
+    return { hold };
+  }
+  const peers = packages.filter((row) => protectedNames.has(row.name));
+  const single = !upgrade || peers.length !== protectedNames.size;
+  if (single) {
+    args.push('--trivial-only');
+  }
+  args.push(argument);
+  if (!single) {
+    for (const peer of peers) {
+      if (!debianRelease(peer.version)) {
+        return { hold };
+      }
+      args.push(`${peer.name}=${peer.version}`);
+    }
+  }
+  const result = await executor.run(aptTools.aptGet, [...aptGetOptions, '-s', ...args], {
+    cwd: '/',
+    env: { LC_ALL: 'C' },
+    timeoutMs: readTimeout,
+  });
+  if (result?.code !== 0) {
+    return { hold };
+  }
+  let selected = false;
+  for (const match of result.stdout.matchAll(/^Inst (\S+)/gmu)) {
+    const name = canonicalAptName(match[1]!, native);
+    if (protectedNames.has(name) || (single && name !== target)) {
+      return { hold };
+    }
+    selected ||= name === target;
+  }
+  return selected ? { args } : { hold };
+}
+
+async function install(
+  executor: Executor,
+  argument: string,
+  upgrade: boolean,
+  pins?: readonly string[],
+) {
+  const plan = await transaction(executor, argument, upgrade, pins);
+  return 'hold' in plan
+    ? { ok: false, detail: plan.hold }
+    : change(executor, plan.args, changeTimeout);
+}
+
 export const aptAdapter = {
   manager: 'apt' as const,
   /**
@@ -456,11 +526,12 @@ export const aptAdapter = {
   /** Refreshes the package index through sudo, failing when any source fails to download. */
   refresh: (executor: Executor) => change(executor, ['update', '--error-on=any'], refreshTimeout),
   /** Installs the package, failing rather than removing any other. */
-  install: (executor: Executor, name: string) =>
-    change(executor, ['install', '--no-remove', name], changeTimeout),
+  install: (executor: Executor, name: string, pins?: readonly string[]) =>
+    install(executor, name, false, pins),
   /** Upgrades the installed package alone, failing rather than removing any other. */
-  upgrade: (executor: Executor, name: string) =>
-    change(executor, ['install', '--only-upgrade', '--no-remove', name], changeTimeout),
+  upgrade: (executor: Executor, name: string, pins?: readonly string[]) =>
+    install(executor, name, true, pins),
+  transaction,
   /** Removes the package, keeping its configuration files and its dependencies. */
   remove: (executor: Executor, name: string) => change(executor, ['remove', name], changeTimeout),
 };
@@ -475,6 +546,7 @@ export const aptAdapter = {
 export async function readApt(
   executor: Executor,
   wanted: (row: AptHeld) => boolean = () => true,
+  previous?: AptObservation,
 ): Promise<AptReading & { native: string | null }> {
   const inspected = await aptAdapter.inspect(executor);
   if (!inspected.present) {
@@ -491,17 +563,25 @@ export async function readApt(
   const listed = packages.filter(wanted);
   const { manual, auto } = await aptAdapter.marks(executor);
   const { refreshedAt, interrupted } = inspected;
+  const cache = new Map(
+    previous?.refreshedAt === refreshedAt
+      ? previous.rows.filter((row) => row.candidate !== undefined).map((row) => [row.name, row])
+      : [],
+  );
+  const changed = listed.filter((row) => cache.get(row.name)?.versions[0] !== row.version);
   const candidates =
-    refreshedAt === null
+    refreshedAt === null || !changed.length
       ? undefined
-      : await aptAdapter.candidates(executor, listed).catch(() => undefined);
+      : await aptAdapter.candidates(executor, changed).catch(() => undefined);
   return {
     installed: true,
     native,
     refreshedAt,
     interrupted,
     rows: listed.map((row) => {
-      const candidate = candidates?.get(row.name);
+      const prior = cache.get(row.name);
+      const candidate =
+        prior?.versions[0] === row.version ? prior.candidate : candidates?.get(row.name);
       return {
         manager: 'apt',
         name: row.name,

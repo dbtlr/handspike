@@ -1,4 +1,5 @@
 import { keptPackage, packageFormula } from '../../formulas/packages.js';
+import { appliedPolicy, policyDigest } from '../../formulas/updates.js';
 import { aptAdapter, aptUpdate, matchesApt, readApt } from '../../packages/apt.js';
 import { matchesPackage, readBrew } from '../../packages/brew.js';
 import { readMise } from '../../packages/mise.js';
@@ -31,7 +32,11 @@ async function brewPart(ctx: CaptureContext, scope: PackageScope) {
   if (ctx.host.os !== 'darwin' || (!scope.inventory && !scope.items.length)) {
     return { selection, checks, markers, ...empty };
   }
-  const reading = await readBrew(ctx.executor, scope.items);
+  const reading = await readBrew(
+    ctx.executor,
+    scope.items,
+    ctx.packageCache?.selection === selection ? ctx.packageCache.rows : undefined,
+  );
   const rows = reading.rows.flatMap((row) => {
     const declared = scope.items.some((item) => matchesPackage(row, item));
     if (!declared && !scope.inventory) {
@@ -57,7 +62,12 @@ async function misePart(ctx: CaptureContext, scope: PackageScope) {
     return { selection, checks, markers, installed: false, writable: false, rows: [], tools: [] };
   }
   const names = [...new Set([...items, ...checks.map((check) => check.item)].map((i) => i.name))];
-  const reading = await readMise(ctx.executor, names, items);
+  const reading = await readMise(
+    ctx.executor,
+    names,
+    items,
+    ctx.packageCache?.mise?.selection === selection ? ctx.packageCache.mise : undefined,
+  );
   const rows = reading.rows.flatMap((row) => {
     const declared = items.some((item) => item.name === row.name);
     if (!declared && !scope.inventory) {
@@ -99,6 +109,7 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
   const { native, ...reading } = await readApt(
     ctx.executor,
     scope.inventory ? undefined : (row) => watched.some((item) => matchesApt(row, item)),
+    ctx.packageCache?.apt?.selection === selection ? ctx.packageCache.apt : undefined,
   );
   const rows = reading.rows.map((row) => {
     const item = items.find((each) => matchesApt(row, each));
@@ -126,7 +137,7 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
       });
     }
   }
-  return { ...reading, selection, rows, removals, checks, markers };
+  return { ...reading, ...(native && { native }), selection, rows, removals, checks, markers };
 }
 
 export const packages: CaptureSource = {
@@ -149,10 +160,18 @@ export const packages: CaptureSource = {
       !scope.miseRules?.length &&
       !scope.aptRules?.length;
     const managers = ['brew', 'mise', 'apt'] as const;
-    if (nothing && !managers.some((manager) => keptOf(ctx, manager).any)) {
+    const policy = appliedPolicy(ctx.kept ?? []);
+    const updatePolicy = policy && policyDigest(policy);
+    if (!updatePolicy && nothing && !managers.some((manager) => keptOf(ctx, manager).any)) {
       return { status: 'absent', summary: 'Package reporting disabled' };
     }
-    const data = packageObservation.parse({ ...brew, mise, apt });
+    const data = packageObservation.parse({
+      ...brew,
+      mise,
+      apt,
+      ...(updatePolicy && { updatePolicy }),
+      ...(ctx.packageNeeds?.length && { needsSudo: ctx.packageNeeds }),
+    });
     const parts = [];
     if (ctx.host.os === 'darwin') {
       parts.push(brew.installed ? `${brew.rows.length} Homebrew items` : 'Homebrew absent');

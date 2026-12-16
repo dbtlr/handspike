@@ -469,3 +469,19 @@ test('a named formula with an older numeric current_version in brew outdated is 
     update: { status: 'held', reason: expect.stringContaining('downgrade') },
   });
 });
+
+test('a failed Homebrew lookup is retried while installed versions stay the same', async () => {
+  const answers = { ...listing, 'outdated --json=v2': ok('not json') };
+  const { executor } = fixture(answers);
+  const items = [item({ name: 'hello', version: 'latest' })];
+  const first = await readBrew(executor, items);
+  const prior = first.rows.map((row) => ({
+    ...row,
+    declared: row.name === 'hello',
+    installedByHandspike: false,
+  }));
+  expect(prior[0]?.update?.status).toBe('unknown');
+  answers['outdated --json=v2'] = ok(outdatedJson(['hello'], []));
+  const next = await readBrew(executor, items, prior);
+  expect(next.rows[0]).toMatchObject({ candidate: '3.5.0', update: { status: 'eligible' } });
+});

@@ -5,6 +5,7 @@ import { describePlan } from '@handspike/api/describe.js';
 import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import { sha256 } from '@handspike/engine/capture/files.js';
+import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { scriptDigest } from '@handspike/engine/formulas/scripts.js';
 import { defaultSetup } from '@handspike/engine/packages/setup.js';
 import { stableJson } from '@handspike/engine/settings/values.js';
@@ -614,4 +615,112 @@ test('a peer with package formula 1 cannot receive new package work even with su
   expect(view.held).toMatchObject([
     { id: 'packages.item:apt:curl', reason: { kind: 'formula-not-held', version: 2 } },
   ]);
+});
+
+test('an operator can replace the schedule and opt in while package work waits, but a report cannot', async () => {
+  const { plan, reporter, checkout } = fleetNode(
+    'debian',
+    'mise: {minimumReleaseAge: 7d}\nitems: [{manager: mise, name: node, version: "22", autoUpdate: true}]',
+  );
+  writeFileSync(
+    join(checkout, 'fleet/hosts/node-a.yaml'),
+    'name: node-a\nos: debian\npackageUpdateInterval: 3600\n',
+  );
+  const seen = {
+    observed: {
+      packages: { data: reading, provider: 'packages', status: 'captured', summary: '' },
+    },
+    platform: 'linux',
+  } as const;
+  reporter.report({ ...seen, formulas });
+  expect((await plan()).held).toContainEqual(
+    expect.objectContaining({
+      id: 'packages.updates:policy',
+      reason: { formula: 'packages.updates', kind: 'formula-not-held', version: 1 },
+    }),
+  );
+  reporter.report({
+    ...seen,
+    formulas: [
+      { name: 'packages.item', version: 1 },
+      { name: 'packages.updates', version: 1 },
+    ],
+  });
+  expect((await plan()).held).toContainEqual(
+    expect.objectContaining({
+      id: 'packages.updates:policy',
+      reason: { formula: 'packages.item', kind: 'formula-not-held', version: 2 },
+    }),
+  );
+  reporter.report({ ...seen, formulas: [...formulas, { name: 'packages.updates', version: 1 }] });
+  const proposed = await plan();
+  expect(proposed.run.map((r) => r.operation.inputs)).toEqual([
+    {
+      aptElevation: 'sudo',
+      intervalSeconds: 3600,
+      itemFormulaVersion: packageFormula.version,
+      items: [
+        {
+          autoUpdate: true,
+          manager: 'mise',
+          name: 'node',
+          options: { minimumReleaseAge: '7d' },
+          state: 'present',
+          version: '22',
+        },
+      ],
+    },
+  ]);
+  expect(describePlan(planView(proposed)).join(' ')).toMatch(/automatic.*node.*22.*7d/);
+  const catchup = await plan(false, 'report');
+  expect(catchup.run).toEqual([]);
+  expect(describePlan(planView(catchup)).join(' ')).toContain('apply again');
+
+  // An older package adapter cannot use the new grant, but must still be able to revoke it.
+  writeFileSync(join(checkout, 'layers/base/packages.yaml'), 'inventory: false\n');
+  reporter.report({
+    ...seen,
+    formulas: [{ name: 'packages.updates', version: 1 }],
+    observed: {
+      packages: { ...seen.observed.packages, data: { ...reading, updatePolicy: 'a'.repeat(64) } },
+    },
+  });
+  expect((await plan()).run).toMatchObject([
+    { operation: { id: 'packages.updates:policy', inputs: { items: [] } } },
+  ]);
+});
+
+test('catch-up holds a new pin with its undelivered policy but still sends unrelated work', async () => {
+  const pin = { manager: 'mise', name: 'node', state: 'present', version: '18.1.0' };
+  const { checkout, inspect, plan, reporter } = fleetNode(
+    'debian',
+    'items: [{manager: mise, name: node, version: "18.1.0"}]',
+  );
+  writeFileSync(join(checkout, 'layers/base/files.yaml'), '"~/link": {link: "~/target"}');
+  inspect('no');
+  const mise = {
+    ...miseReading(true),
+    selection: sha256(stableJson({ inventory: true, mise: [pin] })),
+  };
+  const supported = [...formulas, { name: 'packages.updates', version: 1 }];
+  reporter.report({
+    formulas: supported,
+    observed: captured({ ...linuxReading(mise), updatePolicy: 'a'.repeat(64) }),
+  });
+  expect(ids((await plan()).run)).toEqual([
+    'packages.updates:policy',
+    'files.link:~/link',
+    'packages.item:mise:node',
+  ]);
+  const report = await plan(false, 'report');
+  expect(ids(report.run)).toEqual(['files.link:~/link']);
+  expect(report.held).toContainEqual(
+    expect.objectContaining({
+      id: 'packages.item:mise:node',
+      reason: { kind: 'requires-held', operation: 'packages.updates:policy' },
+    }),
+  );
+
+  reporter.report({ formulas: supported, observed: captured(linuxReading(mise)) });
+  expect(ids((await plan(false, 'report')).run)).toContain('packages.item:mise:node');
 });

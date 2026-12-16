@@ -44,6 +44,13 @@ service to record the result. It requires a serving Hub and a Node whose Agent
 connection is open for calls. A failed refresh exits unsuccessfully. Omit `--refresh`
 to see the previous result. Neither command starts an apply.
 
+With a package selection, a supporting Agent also refreshes [package
+availability](packages.md#check-before-the-next-interval) on an explicit
+request. It waits for the Hub to hold the package observation before
+answering success. Read it in `handspike state`. Unavailable candidates
+remain unknown. A package capture failure or timeout can fail the request
+even if inspection succeeded. Ordinary inventory publications run separately.
+
 The Agent also publishes at startup and at check-ins. The answer wraps
 `inventory` with the Hub's `receivedAt` and a `sequence` that orders publications
 within this pairing. Compare `inventory.collectedAt` (the collection time) with

@@ -152,6 +152,7 @@ for (const kind of ['linux', 'macos'] as const) {
     let scratch = '';
     let database = '';
     let checkout = '';
+    let relay: Awaited<ReturnType<typeof relayTo>>;
     let guest: Guest;
     const agents = new Map<NodeName, GuestProgram>();
     const ends: (() => Promise<void> | void)[] = [];
@@ -304,7 +305,7 @@ for (const kind of ['linux', 'macos'] as const) {
       const address = gatewayOf(machine);
       const serving = hubServing(database, address, onEnd);
       await serving.start(['bun', hubMain], ['--fleet', checkout]);
-      const relay = await relayTo(address, serving.port, onEnd);
+      relay = await relayTo(address, serving.port, onEnd);
 
       guest = guestOf(machine, rig.knownHostsFile, guestFolder, onEnd);
       expect((await guest.reset()).code).toBe(0);
@@ -399,6 +400,178 @@ for (const kind of ['linux', 'macos'] as const) {
         }
       }
     });
+
+    // Use the second paired account's independent state folder and the base image's own keg.
+    test.runIf(kind === 'macos' && process.env.HANDSPIKE_AUTO_RIG === '1')(
+      'automatic Homebrew upgrades while disconnected',
+      async () => {
+        const channel = 'python@3.14';
+        const policy = 'packages.updates:policy';
+        const file = `layers/host-${fresh}/packages.yaml`;
+        const recipe = `inventory: false\nitems: [{manager: brew, name: ${channel}, version: latest, autoUpdate: true}]\n`;
+        writeIn(
+          checkout,
+          `fleet/hosts/${fresh}.yaml`,
+          `${hostFile(fresh, machine)}packageUpdateInterval: 15\n`,
+        );
+        writeIn(checkout, file, recipe);
+        const planned = await untilPlan(fresh, 'holds the channel for write access', (seen) =>
+          seen.held.some(
+            (h) =>
+              h.reason.kind === 'requires-held' &&
+              h.reason.operation === 'packages:brew:write-access',
+          ),
+        );
+        expect(operationsOf(planned)).toEqual([policy]);
+        const channelOf = (seen: StateAnswer) =>
+          seen.packages?.rows.find((r) => r.name === channel);
+        const first = channelOf(await state(fresh));
+        expect(first?.candidate).toMatch(/^3\.14\./u);
+        const grant = await hubCommand(['node', 'apply', fresh, '--yes']);
+        expect(parsed(applyResultSchema, grant).run?.operations, grant.stdout).toMatchObject([
+          { id: policy, status: 'completed' },
+        ]);
+        relay.hold(true);
+        try {
+          const access = await sudo('sudo -S -p "" chmod -R g+rwX /opt/homebrew');
+          expect(access.code, access.stderr).toBe(0);
+          const after = await until(
+            'the disconnected Agent upgrades the named channel',
+            () => guest.run('/opt/homebrew/bin/brew list --versions python@3.14'),
+            (ran) => ran.stdout.split(/\s+/u).includes(first!.candidate!),
+            6 * minute,
+          );
+          say(`disconnected Homebrew ${first?.versions.join(', ')} -> ${after.stdout.trim()}`);
+        } finally {
+          relay.hold(false);
+        }
+        await until('reconnection', listedState, (rows) =>
+          rows.some((row) => row.node === fresh && row.state === 'ready'),
+        );
+        await untilSettled(fresh);
+        const activity = parsed(
+          z.array(z.looseObject({ event: z.string(), occurredAt: z.string(), source: z.string() })),
+          await hubCommand(['node', 'activity', fresh]),
+        ).filter((row) => row.source === 'agent');
+        say(`activity ${JSON.stringify(activity)}`);
+        const attempts = activity.filter((e) => e.event === 'started' || e.event === 'completed');
+        expect(attempts).toMatchObject([
+          { candidate: first?.candidate, event: 'started', from: first?.versions },
+          { event: 'completed', to: expect.arrayContaining([first?.candidate]) },
+        ]);
+        const verified = await untilState(
+          fresh,
+          'fresh drift after the Homebrew upgrade',
+          (s) => s.drift !== undefined && s.drift.checkedAt >= attempts[1]!.occurredAt,
+        );
+        expect(verified.drift?.things).toEqual([]);
+        say(
+          `after reconnect ${JSON.stringify(channelOf(verified))}, drift ${JSON.stringify(verified.drift)}`,
+        );
+        writeIn(checkout, file, 'inventory: false\nitems: []\n');
+        await untilPlans(fresh, 'withdraws the declaration', [
+          policy,
+          `packages.item:brew:formula:${channel}`,
+        ]);
+        await applied(fresh);
+        await untilSettled(fresh);
+      },
+    );
+
+    test.runIf(process.env.HANDSPIKE_AUTO_RIG === '1')(
+      'automatic mise upgrades while disconnected',
+      async () => {
+        const file = `layers/host-${adopted}/packages.yaml`;
+        const policy = 'packages.updates:policy';
+        const configure = (version: string, automatic: boolean) =>
+          writeIn(
+            checkout,
+            file,
+            `inventory: false\nmise: {minimumReleaseAge: "100y"}\nitems: [{manager: mise, name: jq, version: "${version}", autoUpdate: ${automatic}, options: {minimumReleaseAge: "0s"}}]\n`,
+          );
+        configure('1.7', false);
+        await untilPlans(adopted, 'tracks jq 1.7', [itemOf('jq')]);
+        await applied(adopted);
+        await untilSettled(adopted);
+        expect((await installed(adopted)).jq).toEqual(['1.7.1']);
+        const writable = async (mode: string) => {
+          const ran = await guest.run(`chmod ${mode} ${homeOf(adopted)}/.config/mise/conf.d`);
+          expect(ran.code, ran.stderr).toBe(0);
+        };
+        await writable('u-w');
+        writeIn(
+          checkout,
+          `fleet/hosts/${adopted}.yaml`,
+          `${hostFile(adopted, machine)}packageUpdateInterval: 15\n`,
+        );
+        configure('>=1.7 <1.8.2', true);
+        const canApprove = await untilPlan(
+          adopted,
+          'can approve a policy for a held tool',
+          (seen) =>
+            operationsOf(seen).includes(policy) &&
+            seen.held.some(
+              (h) =>
+                h.reason.kind === 'requires-held' &&
+                h.reason.operation === 'packages:mise:write-access',
+            ),
+        );
+        expect(operationsOf(canApprove)).toEqual([policy]);
+        const grant = await hubCommand(['node', 'apply', adopted, '--yes']);
+        expect(parsed(applyResultSchema, grant).run?.operations, grant.stdout).toMatchObject([
+          { id: policy, status: 'completed' },
+        ]);
+        const audit = async () =>
+          parsed(
+            z.array(
+              z.looseObject({ event: z.string(), occurredAt: z.string(), source: z.string() }),
+            ),
+            await hubCommand(['node', 'activity', adopted]),
+          ).filter((row) => row.source === 'agent');
+        relay.hold(true);
+        try {
+          await writable('u+w');
+          const tools = await until(
+            'the disconnected Agent upgrades jq',
+            () => installed(adopted),
+            (entries) => entries.jq?.includes('1.8.1') === true,
+          );
+          say(`disconnected jq: ${JSON.stringify(tools)}`);
+          expect(tools.jq).not.toContain('1.8.2');
+          expect((await audit()).some((entry) => entry.event === 'completed')).toBe(false);
+        } finally {
+          relay.hold(false);
+        }
+        await until('reconnection', listedState, (rows) =>
+          rows.some((row) => row.node === adopted && row.state === 'ready'),
+        );
+        await untilSettled(adopted);
+        const events = await until('the completion reaches the Hub', audit, (rows) =>
+          rows.some((row) => row.event === 'completed'),
+        );
+        const attempts = events.filter(
+          (entry) => entry.event === 'started' || entry.event === 'completed',
+        );
+        say(`activity ${JSON.stringify(events)}`);
+        expect(attempts).toMatchObject([
+          { candidate: '1.8.1', event: 'started', from: ['1.7.1'] },
+          { event: 'completed', to: expect.arrayContaining(['1.8.1']) },
+        ]);
+        const verified = await untilState(
+          adopted,
+          'fresh local drift check',
+          (s) => s.drift !== undefined && s.drift.checkedAt >= attempts[1]!.occurredAt,
+        );
+        expect(verified.drift?.things).toEqual([]);
+        say(
+          `after reconnect ${JSON.stringify(rowOf(verified, 'jq'))}, drift ${JSON.stringify(verified.drift)}`,
+        );
+        expect(await homeText(adopted, handspikeToml)).toMatch(/^jq = "1\.8\.1"$/mu);
+        configure('>=1.7 <1.8.2', false);
+        expect((await applied(adopted)).map((op) => op.id)).toEqual([policy]);
+        await untilSettled(adopted);
+      },
+    );
 
     test('fresh setup installs mise without sudo before the items', async () => {
       declare(fresh, [{ name: 'jq', version: '1.7' }, { name: 'just' }]);

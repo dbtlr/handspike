@@ -271,6 +271,50 @@ On the Linux test machine, the test checks that:
 8. With `apt.elevation: user` and the sudo rule `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` in `/etc/sudoers.d`, the plan sends an install with ordinary work, and an ordinary apply installs `tree` with no password. With the rule removed, an ordinary apply of `figlet` ends with that operation failed as needing sudo and exits 80. The next plan holds it as a discovered need, and an authorized apply installs it.
 9. A second plan after the applies settle needs no operation.
 
+### Prove automatic upgrades while disconnected
+
+Run these cases separately, **each on a fresh guest**. Start the rig as
+[above](#run-a-hub-test), adding `--only linux` or `--only macos` to
+`rig:up`. Check `bun run rig:status`. Remove your guest and close the tmux
+session after each case. Set both variables only on the test command.
+These cases change the starting state the ordinary adapter suites expect,
+so keep the test name filter.
+
+For the Debian guest run
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_AUTO_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/apt.rig.test.ts -t 'automatic apt' \
+    --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+On a fresh Debian guest, run the same command with `-t 'apt peer pins'`
+to check native name conflicts and pinned dependencies. The local source
+offers a client upgrade that would also upgrade a pinned library, then
+one that works with the installed library. The Agent must hold the first,
+install the second while disconnected and preserve the library's version
+and automatic mark. The activity log must show one attempt after replay.
+
+For each of the two macOS guests use the same command with
+`src/mise.rig.test.ts -t 'macos guest.*automatic mise'` and then
+`src/mise.rig.test.ts -t 'macos guest.*automatic Homebrew'`. The two
+cases share the mise suite's pairing and relay setup. The Homebrew
+case grants group write access to the disposable guest's Homebrew prefix.
+Discard that VM afterward.
+
+The relay cuts only the Hub connection. Each Agent uses the applied list
+and checks at the first check-in after 15 seconds. The tests read the real
+manager on the guest before allowing reconnect. They then check the
+activity audit log, a drift snapshot taken after the change and the
+next plan. Debian uses the guest-only apt source above to upgrade 18.1
+to 18.2, hold preferred 19 and leave an eligible 18.3 alone after opt-out.
+The mise case makes the configuration folder writable after disconnecting,
+so jq advances inside its range. The Homebrew case advances the image's
+older `python@3.14` and withdraws its declaration after reconnecting.
+
 ### Prove the encrypted Agent connection
 
 The pairing test above proves the Agent connection and the CLI's verified requests with the shipped programs, including recovery after a cut link and a Hub restart. The connection proof below runs a proof program and a proof Hub instead, and stays for what only it covers on the test machines: a Hub that replaces its listener to renew its serving certificate, and the idle cost of a connection, which it measures.

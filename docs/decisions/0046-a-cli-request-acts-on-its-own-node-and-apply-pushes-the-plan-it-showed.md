@@ -54,6 +54,8 @@ A plan the Hub refuses to make is an answer, not an error: `plan` and `apply` an
 
 **The Hub's own `node plan` and `node apply` stay.** They are for an operator on the Hub's machine, who holds its database, and they reach any paired Node. They call the same functions of the Hub as the requests, without a grant check, so the work has one path.
 
+**The plan shows delegated permission.** Plan and apply cover the whole replacement list, its effective version selectors, release delays, cask choices, apt elevation and check interval. The operation inputs participate in the plan digest. The normal apply grant and confirmation rules cover this operation. Merely requesting a plan or refreshing inventory gives the Agent no permission.
+
 ## Considered options
 
 - **Apply sends back only the state the plan was made from,** as the Hub's `node apply` checks it. A change to the Hub's checkout between the plan and the apply would push operations the operator never saw.
@@ -80,3 +82,4 @@ A plan the Hub refuses to make is an answer, not an error: `plan` and `apply` an
 - 2026-12-11: Accepted: the four requests, the grant check, the plan digest, and the CLI's and MCP's use of them are enforced by the code in `apps/hub/src/requests/` and `apps/handspike`.
 - 2026-12-13: Bind the plan digest to the authorization choice and the execution choices of the operations under [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-15: The Hub operator can also read the [activity audit log](../activity.md) with `handspike-hub node activity <node>`. Like an inventory read without refresh, it uses the Hub database directly. It adds no network request or grant. Both apply commands keep the same checks. A plan read or a rejected digest records no hold. An apply and its continuation record new, changed and cleared holds when they decide what to send.
+- 2026-12-15: Include package permission and withdrawal in the reviewed plan.

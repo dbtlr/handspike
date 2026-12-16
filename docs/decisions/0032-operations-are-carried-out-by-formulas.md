@@ -44,6 +44,8 @@ A program that fails while applying, or a verify that does not pass, fails the o
 
 **Package checks keep the declaration and verified installed versions.** Before a change the formula resolves a permitted target from a live manager reading. It repeats that check after an index refresh and constrains installation to the approved release or Homebrew channel. An unknown target that the manager cannot constrain stops the change. Verification checks the installed result before replacing the recorded state. Drift tests the local declaration, including the configured mise request, without checking for releases. A held update can coexist with a passing drift check.
 
+**An independent upgrade uses the package formula.** Its first probe requires the installed item and a fresh eligible offer. It uses the same constrained write, verification and local recorded form as a pushed change. A missing tool, inconclusive lookup or failed verification leaves the previous check in place. The policy itself is a separate kept record so a held package cannot block a withdrawal.
+
 ## Considered options
 
 - **Formulas as data files that the Agent interprets.** New behavior would ship as configuration, and the file format would grow into a programming language of its own, which is how general-purpose configuration tools became hard to reason about. Determinism would depend on the format, not on code that can be tested.
@@ -71,3 +73,4 @@ A program that fails while applying, or a verify that does not pass, fails the o
 - 2026-12-12: A guarded write refused after a concurrent save fails the operations that shared the write, even when the saved values match the declaration.
 - 2026-12-13: A recipe can keep a root step's check under the managed account, including at later check-ins. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
 - 2026-12-15: Require package target checks before installation and local checks after installation.
+- 2026-12-15: Keep update permission separately from the verified package state.

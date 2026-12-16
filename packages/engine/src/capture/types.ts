@@ -1,7 +1,7 @@
 import type { Executor, RunOptions, RunResult } from '../executor/executor.js';
 import type { Host } from '../fleet/schema.js';
 import type { KeptThing } from '../formula/drift.js';
-import type { PackageScope } from '../packages/schema.js';
+import type { PackageScope, PackageObservation } from '../packages/schema.js';
 import type { KeyLocation } from '../settings/schema.js';
 
 export type { RunResult } from '../executor/executor.js';
@@ -16,6 +16,9 @@ export type CaptureScope = {
 
 /** Everything a capture source may read while it captures. A capture source never writes. */
 export type CaptureContext = {
+  /** Prior availability only. Every capture lists local installations afresh. */
+  packageCache?: PackageObservation | undefined;
+  packageNeeds?: readonly string[] | undefined;
   packages?: PackageScope | undefined;
   keys?: readonly KeyLocation[] | undefined;
   kept?: readonly KeptThing[] | undefined;

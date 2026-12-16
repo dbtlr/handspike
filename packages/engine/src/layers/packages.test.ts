@@ -271,3 +271,49 @@ test.each([
 ])('invalid package policy %j is refused', (fields) => {
   expect(packageDocument.safeParse({ items: [{ name: 'tool', ...fields }] }).success).toBe(false);
 });
+
+test('only a present range or latest may opt in, and a narrower declaration replaces permission', () => {
+  const base = { name: 'node', manager: 'mise', autoUpdate: true };
+  for (const item of [
+    base,
+    { ...base, state: 'absent' },
+    { ...base, version: '22.4.1' },
+    { ...base, version: '=22.4.1' },
+    { ...base, version: 'lts' },
+    { ...base, manager: 'apt', version: '18' },
+    { ...base, manager: 'brew' },
+    { ...base, version: '22', autoUpdate: 'true' },
+  ]) {
+    expect(packageDocument.safeParse({ items: [item] }).success).toBe(false);
+  }
+  const items = [
+    { ...base, version: '22' },
+    { ...base, manager: 'brew', version: 'latest' },
+    { ...base, manager: 'apt', version: '>=18 <19' },
+  ];
+  const composed = composePackages(
+    [
+      { scope: 'base', value: doc({ items }) },
+      {
+        scope: 'host-node-a',
+        value: doc({ items: [{ manager: 'brew', name: 'node', version: 'latest' }] }),
+      },
+    ],
+    [],
+  );
+  expect(composed.items).toMatchObject([items[0], { manager: 'brew' }, items[2]]);
+  expect(composed.items[1]).not.toHaveProperty('autoUpdate');
+});
+
+test.each(['mise', 'apt'])(
+  '%s accepts inclusive bounds but never delegates an equality term',
+  (manager) => {
+    const parse = (version: string, autoUpdate = true) =>
+      packageDocument.safeParse({ items: [{ manager, name: 'example', version, autoUpdate }] })
+        .success;
+    expect(parse('>=18 <=18.9')).toBe(true);
+    expect(parse('=18.1')).toBe(false);
+    expect(parse('>=18 =18.1 <19')).toBe(false);
+    expect(parse('>=18 =18.1 <19', false)).toBe(true);
+  },
+);
