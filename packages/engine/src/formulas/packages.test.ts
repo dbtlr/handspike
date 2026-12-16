@@ -972,6 +972,24 @@ test('a removal that would take other packages with it fails without changing an
   expect(m.changesSince()).toEqual([]);
 });
 
+test('with apt configured to purge, a removal still sees what else it takes and keeps configuration files', async () => {
+  const m = aptMachine();
+  m.state.purge = true;
+  m.install('libcurl4t64', '8.14.1-2', { mark: 'auto' });
+  m.install('curl', '8.14.1-2');
+  m.install('iperf3', '3.18-2+deb13u2');
+  m.state.dependents.set('libcurl4t64', ['curl']);
+  expect(await m.run(deb({ name: 'libcurl4t64', state: 'absent' }))).toMatchObject({
+    status: 'failed',
+    detail: 'apt would also remove curl, so nothing was removed',
+  });
+  expect(await m.run(deb({ name: 'iperf3', state: 'absent' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.state.packages.get('iperf3')?.status).toBe('config-files');
+  expect(m.state.packages.get('curl')?.status).toBe('installed');
+});
+
 test('a held package that needs a change fails naming the hold, and one that already holds is fine', async () => {
   const m = aptMachine();
   m.install('openssl', '3.5.7-1~deb13u3', { want: 'hold' });

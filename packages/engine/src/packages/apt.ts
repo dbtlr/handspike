@@ -24,9 +24,10 @@ export const dpkgFormat = `\${Package}\\t\${Architecture}\\t\${Version}\\t\${db:
 
 /**
  * apt-get's options for every run that names a package: the name stands for the one package of
- * that name, never for a regular expression apt falls back to when no package has it.
+ * that name, never for a regular expression apt falls back to when no package has it, and a
+ * removal keeps configuration files whatever apt's configuration says.
  */
-const aptGetOptions = ['-o', 'APT::Cmd::Pattern-Only=true'];
+const aptGetOptions = ['-o', 'APT::Cmd::Pattern-Only=true', '-o', 'APT::Get::Purge=false'];
 
 /**
  * What every change runs through sudo, before its own arguments: noninteractive, keeping a
@@ -204,10 +205,10 @@ export function parsePolicy(
   return result;
 }
 
-/** The packages a simulated `apt-get -s` run removes, each as its `Remv` line names it. */
+/** The packages a simulated `apt-get -s` run removes, each as its `Remv` or `Purg` line names it. */
 export const parseRemovals = (text: string): string[] =>
   text.split('\n').flatMap((line) => {
-    const removed = /^Remv (\S+)/u.exec(line);
+    const removed = /^(?:Remv|Purg) (\S+)/u.exec(line);
     return removed ? [removed[1]!] : [];
   });
 

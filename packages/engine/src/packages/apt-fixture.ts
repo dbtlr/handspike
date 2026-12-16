@@ -77,6 +77,8 @@ export function scriptedApt() {
     protectedPackages: new Set<string>(),
     /** Installs that apt can only complete by removing another package. */
     conflicts: new Set<string>(),
+    /** apt's configuration sets `APT::Get::Purge "true";`, so a removal purges. */
+    purge: false,
     /**
      * sudo asks the password helper for a password for apt-get, as when no rule grants it without
      * one, and runs the helper the run gives it.
@@ -167,6 +169,9 @@ export function scriptedApt() {
     const removed = targets.flatMap((each) => [each, ...(state.dependents.get(each) ?? [])]);
     return [...new Set(removed)].filter(installed);
   };
+  /** Whether a run with these options purges: an option given overrides apt's configuration. */
+  const purges = (options: ReadonlyMap<string, string>) =>
+    (options.get('APT::Get::Purge') ?? String(state.purge)) === 'true';
   const aptGet: ScriptedProgram = (args) => {
     const { options, rest } = aptArguments(args);
     // The key leaves out apt's options, as the key of a change leaves out sudo's prefix.
@@ -186,7 +191,7 @@ export function scriptedApt() {
       );
     }
     return ok(
-      `${simulationNote}${removed.map((each) => `Remv ${each} [${state.packages.get(each)!.version}]\n`).join('')}`,
+      `${simulationNote}${removed.map((each) => `${purges(options) ? 'Purg' : 'Remv'} ${each} [${state.packages.get(each)!.version}]\n`).join('')}`,
     );
   };
   /** One change: apt-get's arguments after sudo's prefix, and the options the whole run sets. */
@@ -249,11 +254,15 @@ export function scriptedApt() {
         return refused('E: Error, pkgProblemResolver::Resolve generated breaks.\n');
       }
       for (const each of removed) {
-        state.packages.set(each, {
-          ...state.packages.get(each)!,
-          status: 'config-files',
-          want: 'deinstall',
-        });
+        if (purges(options)) {
+          state.packages.delete(each);
+        } else {
+          state.packages.set(each, {
+            ...state.packages.get(each)!,
+            status: 'config-files',
+            want: 'deinstall',
+          });
+        }
       }
       return ok();
     }

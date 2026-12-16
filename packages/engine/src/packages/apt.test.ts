@@ -128,6 +128,11 @@ test('apt-cache policy gives each package’s installed and candidate versions',
 test('a simulated removal names every package apt would remove', () => {
   expect(parseRemovals(removal)).toEqual(['curl', 'libcurl4t64']);
   expect(parseRemovals('Remv libzstd1:armhf [1.5.7+dfsg-1+deb13u1]\n')).toEqual(['libzstd1:armhf']);
+  // A removal apt purges, as when its configuration sets APT::Get::Purge, is a removal too.
+  expect(parseRemovals('Purg toilet [0.3-3]\nPurg toilet-fonts [0.3-3]\n')).toEqual([
+    'toilet',
+    'toilet-fonts',
+  ]);
 });
 
 test.each([
@@ -288,6 +293,8 @@ test('each change runs apt-get through sudo noninteractively, never letting apt 
     '-q',
     '-o',
     'APT::Cmd::Pattern-Only=true',
+    '-o',
+    'APT::Get::Purge=false',
     '-o',
     'Dpkg::Options::=--force-confdef',
     '-o',
