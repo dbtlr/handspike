@@ -278,6 +278,8 @@ export type MiseObservation = z.infer<typeof miseObservation>;
 
 const aptObservation = aptState.extend({
   selection: selectionDigestSchema,
+  /** Every watched package `apt-mark hold` keeps, installed or not. */
+  held: z.array(z.object({ name: z.string(), architecture: z.string() })),
   /**
    * For each `state: absent` item whose package is installed, the other packages apt would remove
    * with it, or null when apt refuses to plan the removal.

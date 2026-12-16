@@ -263,6 +263,7 @@ function planApt(
     monitored.delete(item.name);
     const op = operation(packageFormula, item);
     const row = apt?.rows.find((each) => matchesApt(each, item));
+    const held = apt?.held.find((each) => matchesApt(each, item));
     const absent = item.state === 'absent';
     // A newer installed version is not drift; an update the index cannot tell is one to make.
     const settled = absent
@@ -290,8 +291,8 @@ function planApt(
       hold = aptHolds.notPresent;
     } else if (write && apt.interrupted) {
       hold = aptHolds.interrupted;
-    } else if (write && row?.held) {
-      hold = aptHolds.held(row.name);
+    } else if (write && held) {
+      hold = aptHolds.held(held.name);
     } else if (absent && others === null) {
       hold = aptHolds.removalRefused;
     } else if (absent && others?.length) {

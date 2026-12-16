@@ -842,6 +842,7 @@ test("state reports apt's packages, index and dpkg state, without its kept check
           apt: {
             ...apt,
             checks: [],
+            held: [],
             markers: ['packages.item:apt:jq'],
             removals: [{ name: 'wget', others: ['git'] }],
             selection: 'c'.repeat(64),

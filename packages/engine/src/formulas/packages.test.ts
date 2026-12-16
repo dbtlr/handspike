@@ -989,6 +989,21 @@ test('a held package that needs a change fails naming the hold, and one that alr
   expect(m.changesSince()).toEqual([]);
 });
 
+test('a hold on a package dpkg lists as not installed holds its install, naming the hold', async () => {
+  const m = aptMachine();
+  m.install('openssl', '3.5.7-1~deb13u3', { status: 'config-files', want: 'hold' });
+  m.state.index.set('openssl', '3.5.10-1~deb13u1');
+  expect(await m.run(deb({ name: 'openssl' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('openssl is held by apt-mark hold'),
+  });
+  // An absence it already meets needs no change, so the hold holds nothing.
+  expect(await m.run(deb({ name: 'openssl', state: 'absent' }))).toMatchObject({
+    detail: 'already holds',
+  });
+  expect(m.changesSince()).toEqual([]);
+});
+
 test('an interrupted dpkg fails every change, telling the operator to run dpkg --configure -a', async () => {
   const m = aptMachine();
   m.install('curl', '8.14.1-2');

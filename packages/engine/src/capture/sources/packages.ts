@@ -84,7 +84,14 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
   const { markers } = kept;
   const items = scope.apt ?? [];
   const selection = selectionDigest(scope, 'apt');
-  const empty = { installed: false, refreshedAt: null, interrupted: false, rows: [], removals: [] };
+  const empty = {
+    installed: false,
+    refreshedAt: null,
+    interrupted: false,
+    rows: [],
+    held: [],
+    removals: [],
+  };
   if (!scope.inventory && !items.length) {
     return { selection, checks, markers, ...empty };
   }

@@ -82,6 +82,9 @@ export type AptInspection =
   | { present: false }
   | { present: true; interrupted: boolean; refreshedAt: string | null };
 
+/** A package `apt-mark hold` keeps, in whatever state dpkg lists it. */
+export type AptHeld = Pick<AptPackage, 'name' | 'architecture'>;
+
 /** One package dpkg lists in a state other than not installed or only configuration files kept. */
 export type AptPackage = {
   /** Bare for the native architecture or `all`, else `name:arch`, as apt prints it. */
@@ -113,6 +116,8 @@ export type AptReading = {
   /** dpkg reports that an earlier run was interrupted. */
   interrupted: boolean;
   rows: AptRow[];
+  /** Every package `apt-mark hold` keeps, installed or not. */
+  held: AptHeld[];
 };
 
 /** The outcome of one change. The detail names the command, never what apt printed. */
@@ -129,9 +134,15 @@ export function canonicalAptName(name: string, native: string): string {
 
 /**
  * The packages `dpkg-query -W -f <dpkgFormat>` lists, other than those not installed or of which
- * only configuration files remain, and the native architecture, which is the `dpkg` package's.
+ * only configuration files remain; every package held, in any state, since a hold on a package
+ * that is not installed still stops apt from installing it; and the native architecture, which is
+ * the `dpkg` package's.
  */
-export function parseDpkgList(text: string): { native: string; packages: AptPackage[] } {
+export function parseDpkgList(text: string): {
+  native: string;
+  packages: AptPackage[];
+  held: AptHeld[];
+} {
   const lines = text
     .split('\n')
     .filter((line) => line !== '')
@@ -143,19 +154,18 @@ export function parseDpkgList(text: string): { native: string; packages: AptPack
   if (native === undefined || native === '') {
     throw new Error("dpkg-query did not list dpkg, so the Node's architecture is unknown");
   }
-  const packages = lines.flatMap(([name = '', architecture = '', version = '', want, status]) =>
-    gone.has(status ?? '')
-      ? []
-      : [
-          {
-            name: canonicalAptName(`${name}:${architecture}`, native),
-            architecture,
-            version,
-            held: want === 'hold',
-          },
-        ],
-  );
-  return { native, packages };
+  const rows = lines.map(([name = '', architecture = '', version = '', want, status]) => ({
+    name: canonicalAptName(`${name}:${architecture}`, native),
+    architecture,
+    version,
+    held: want === 'hold',
+    gone: gone.has(status ?? ''),
+  }));
+  return {
+    native,
+    packages: rows.flatMap(({ gone: isGone, ...row }) => (isGone ? [] : [row])),
+    held: rows.flatMap(({ name, architecture, held }) => (held ? [{ name, architecture }] : [])),
+  };
 }
 
 /** The names `apt-mark showmanual` or `showauto` prints, one a line. */
@@ -402,19 +412,26 @@ export const aptAdapter = {
 
 /**
  * Every installed package with its version, why it was installed, whether it is held, and, when
- * the Node has a package index, whether the index offers a newer version, read as the managed
- * account. `wanted` limits the rows read, such as to the declared packages when the inventory is
+ * the Node has a package index, whether the index offers a newer version, with every held
+ * package, read as the managed account. `wanted` limits the rows read, such as to the declared packages when the inventory is
  * off. A reading that fails rejects, so it never stands for an empty inventory.
  */
 export async function readApt(
   executor: Executor,
-  wanted: (row: AptPackage) => boolean = () => true,
+  wanted: (row: AptHeld) => boolean = () => true,
 ): Promise<AptReading & { native: string | null }> {
   const inspected = await aptAdapter.inspect(executor);
   if (!inspected.present) {
-    return { installed: false, native: null, refreshedAt: null, interrupted: false, rows: [] };
+    return {
+      installed: false,
+      native: null,
+      refreshedAt: null,
+      interrupted: false,
+      rows: [],
+      held: [],
+    };
   }
-  const { native, packages } = await aptAdapter.packages(executor);
+  const { native, packages, held } = await aptAdapter.packages(executor);
   const listed = packages.filter(wanted);
   const { manual, auto } = await aptAdapter.marks(executor);
   const { refreshedAt, interrupted } = inspected;
@@ -439,5 +456,6 @@ export async function readApt(
       ...(outdated === undefined ? {} : { outdated: outdated.has(row.name) }),
       held: row.held,
     })),
+    held: held.filter(wanted),
   };
 }

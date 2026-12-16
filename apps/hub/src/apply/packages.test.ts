@@ -474,6 +474,7 @@ const aptRecipe = 'items: [{manager: apt, name: curl}]';
 /** The apt part of a package capture under the selection of `curl`, with curl not installed. */
 const aptReading = (installed = true) => ({
   checks: [],
+  held: [],
   installed,
   interrupted: false,
   markers: [],

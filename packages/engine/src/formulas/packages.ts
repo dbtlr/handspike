@@ -44,6 +44,8 @@ type MiseFound = {
 export type AptPackageState = {
   /** The installed package the item names, or null. */
   row: AptPackage | null;
+  /** The name of the package the item names when `apt-mark hold` keeps it, installed or not. */
+  held: string | null;
   /**
    * Whether the index offers a newer version: `unknown` when the Node has no index. Asked only for
    * an installed package declared `latest`.
@@ -360,10 +362,11 @@ async function observeApt(
   if (!inspected.present) {
     return null;
   }
-  const { native, packages } = await ctx.memo('packages:apt:packages', () =>
+  const { native, packages, held } = await ctx.memo('packages:apt:packages', () =>
     aptAdapter.packages(ctx.executor),
   );
   const row = packages.find((each) => matchesApt(each, item)) ?? null;
+  const hold = held.find((each) => matchesApt(each, item))?.name ?? null;
   let update: boolean | 'unknown' = false;
   if (updates && row !== null) {
     update =
@@ -375,7 +378,7 @@ async function observeApt(
             )
           ).has(row.name);
   }
-  return { row, outdated: update, interrupted: inspected.interrupted, native };
+  return { row, held: hold, outdated: update, interrupted: inspected.interrupted, native };
 }
 
 /** True when the declaration asks for a change to what dpkg lists. An unknown update is one. */
@@ -407,10 +410,10 @@ async function probeApt(ctx: FormulaContext, item: AptItem): Promise<Probed<Pack
       'dpkg reports that an earlier run was interrupted; run sudo dpkg --configure -a on the Node, then plan again',
     );
   }
-  if (aptNeedsChange(item, apt) && apt.row?.held) {
+  if (aptNeedsChange(item, apt) && apt.held !== null) {
     return unknown(
       item,
-      `${apt.row.name} is held by apt-mark hold, and Handspike never changes a hold; run apt-mark unhold ${apt.row.name} to release it, then plan again`,
+      `${apt.held} is held by apt-mark hold, and Handspike never changes a hold; run apt-mark unhold ${apt.held} to release it, then plan again`,
     );
   }
   return {

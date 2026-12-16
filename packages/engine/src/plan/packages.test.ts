@@ -288,6 +288,7 @@ function aptObservation(items: PackageItem[], apt: Partial<AptData> | null = {})
       refreshedAt: '2026-12-15T23:48:40.000Z',
       interrupted: false,
       rows: [aptRow('curl')],
+      held: [],
       removals: [],
       selection: selectionDigest({ inventory: true, items }, 'apt'),
       checks: [{ item: curl, versions: ['1.0-1'], installedByHandspike: false }],
@@ -387,11 +388,22 @@ test('an absence removes an installed package, and holds one whose removal takes
 test('a held package is held when its item needs a change, naming the hold, and left alone otherwise', async () => {
   const latest = deb({ name: 'curl', version: 'latest' });
   const rows = [aptRow('curl', { held: true, outdated: true })];
+  const held = [{ name: 'curl', architecture: 'arm64' }];
   expect(
-    planned(await plan('debian', [latest], aptObservation([latest], { rows, checks: [] }))),
+    planned(await plan('debian', [latest], aptObservation([latest], { rows, held, checks: [] }))),
   ).toEqual([['packages.item:apt:curl', 'update', aptHolds.held('curl')]]);
   expect(aptHolds.held('curl')).toBe('packages:apt:hold:curl');
-  expect(await plan('debian', [curl], aptObservation([curl], { rows }))).toEqual([]);
+  expect(await plan('debian', [curl], aptObservation([curl], { rows, held }))).toEqual([]);
+});
+
+test('a hold on a package dpkg lists as not installed holds its install, naming the hold', async () => {
+  const jq = deb({ name: 'jq' });
+  const held = [{ name: 'jq', architecture: 'arm64' }];
+  expect(planned(await plan('debian', [jq], aptObservation([jq], { held, checks: [] })))).toEqual([
+    ['packages.item:apt:jq', 'install', aptHolds.held('jq')],
+  ]);
+  const gone = deb({ name: 'jq', state: 'absent' });
+  expect(await plan('debian', [gone], aptObservation([gone], { held, checks: [] }))).toEqual([]);
 });
 
 test('an interrupted dpkg holds every apt change', async () => {

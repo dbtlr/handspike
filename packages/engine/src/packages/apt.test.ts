@@ -17,8 +17,8 @@ import {
 import { aptItem } from './schema.js';
 
 // Output the rig's Debian 13 guest (arm64, apt 3.0.4, dpkg 1.22.22) printed, trimmed to a few
-// packages: armhf added as a foreign architecture, openssl held, and iperf3 removed with its
-// configuration files kept.
+// packages: armhf added as a foreign architecture, openssl held, iperf3 removed with its
+// configuration files kept, and sl held without ever being installed.
 const dpkgList = [
   'adduser\tall\t3.152\tinstall\tinstalled',
   'curl\tarm64\t8.14.1-2+deb13u7\tinstall\tinstalled',
@@ -29,6 +29,7 @@ const dpkgList = [
   'libzstd1\tarm64\t1.5.7+dfsg-1+deb13u1\tinstall\tinstalled',
   'libzstd1\tarmhf\t1.5.7+dfsg-1+deb13u1\tinstall\tinstalled',
   'openssl\tarm64\t3.5.7-1~deb13u3\thold\tinstalled',
+  'sl\tarm64\t\thold\tnot-installed',
   '',
 ].join('\n');
 
@@ -85,8 +86,8 @@ Remv curl [8.14.1-2+deb13u7]
 Remv libcurl4t64 [8.14.1-2+deb13u7]
 `;
 
-test('dpkg-query lists present packages by the names apt prints, with the native architecture', () => {
-  const { native, packages } = parseDpkgList(dpkgList);
+test('dpkg-query lists present packages by the names apt prints, with the native architecture and every hold', () => {
+  const { native, packages, held } = parseDpkgList(dpkgList);
   expect(native).toBe('arm64');
   expect(packages.map((row) => [row.name, row.architecture, row.version, row.held])).toEqual([
     ['adduser', 'all', '3.152', false],
@@ -97,6 +98,10 @@ test('dpkg-query lists present packages by the names apt prints, with the native
     ['libzstd1', 'arm64', '1.5.7+dfsg-1+deb13u1', false],
     ['libzstd1:armhf', 'armhf', '1.5.7+dfsg-1+deb13u1', false],
     ['openssl', 'arm64', '3.5.7-1~deb13u3', true],
+  ]);
+  expect(held).toEqual([
+    { name: 'openssl', architecture: 'arm64' },
+    { name: 'sl', architecture: 'arm64' },
   ]);
   expect(() => parseDpkgList('curl arm64 8.14.1\n')).toThrow('shape');
   expect(() => parseDpkgList('curl\tarm64\t1\tinstall\tinstalled\n')).toThrow('architecture');
@@ -215,6 +220,7 @@ test('a Node without apt in /usr/bin reads as apt not installed, running nothing
     refreshedAt: null,
     interrupted: false,
     rows: [],
+    held: [],
   });
   expect(m.state.runs).toEqual(['inspect']);
 });

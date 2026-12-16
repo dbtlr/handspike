@@ -220,6 +220,7 @@ test('on Linux the source reports apt: installed packages, reasons, holds, updat
   apt.install('curl', '8.14.1-2');
   apt.install('libcurl4t64', '8.14.1-2', { mark: 'auto' });
   apt.install('openssl', '3.5.7-1~deb13u3', { want: 'hold' });
+  apt.install('sl', '5.02-1+b1', { status: 'config-files', want: 'hold' });
   apt.state.index.set('curl', '8.14.1-3');
   const outcome = await packages.capture(ctx);
   expect(outcome).toMatchObject({ status: 'captured', summary: '0 mise tools, 4 apt packages' });
@@ -232,6 +233,11 @@ test('on Linux the source reports apt: installed packages, reasons, holds, updat
     removals: [],
     checks: [{ item: curl, versions: ['8.14.1-2'], installedByHandspike: true }],
     markers: ['packages.item:apt:jq'],
+    // A hold on a package that is not installed is reported too: it stops apt installing it.
+    held: [
+      { name: 'openssl', architecture: 'arm64' },
+      { name: 'sl', architecture: 'arm64' },
+    ],
   });
   expect(
     data.apt?.rows.map((row) => [
@@ -256,10 +262,11 @@ test('with reporting off, undeclared apt packages are left out and never asked a
   const { ctx, apt } = context('debian', { inventory: false, items: [], apt: [curl] });
   apt.state.present = true;
   apt.install('curl', '8.14.1-2');
-  apt.install('jq', '1.7.1-6');
+  apt.install('jq', '1.7.1-6', { want: 'hold' });
   const outcome = await packages.capture(ctx);
   const data = packageObservation.parse(outcome.status === 'captured' ? outcome.data : undefined);
   expect(data.apt?.rows.map((row) => row.name)).toEqual(['curl']);
+  expect(data.apt?.held).toEqual([]);
   expect(apt.state.runs).toContain('apt-cache policy curl');
 });
 
