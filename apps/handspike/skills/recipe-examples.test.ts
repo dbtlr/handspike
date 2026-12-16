@@ -66,6 +66,7 @@ test('the skill holds examples in every file but the command references', () => 
     'SKILL.md',
     'references/composition.md',
     'references/files.md',
+    'references/jobs.md',
     'references/keys.md',
     'references/packages.md',
     'references/scripts.md',

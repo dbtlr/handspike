@@ -1,0 +1,279 @@
+import { randomUUID } from 'node:crypto';
+
+import { z } from 'zod';
+
+import { sha256 } from '../capture/files.js';
+import { readText } from '../executor/executor.js';
+import type { Executor } from '../executor/executor.js';
+import { childPath } from '../executor/path.js';
+import { NeedsSudoError } from '../executor/sudo.js';
+import { systemName } from '../formulas/adoption/shared.js';
+import { installationFiles, systemFolders } from './installation.js';
+import { renderRunner } from './runner.js';
+import { scheduler } from './scheduler.js';
+import { installedJob, jobDigest } from './schema.js';
+import type { JobInput, InstalledJob } from './schema.js';
+
+const roots = {
+  linux: '/var/lib/handspike-jobs',
+  macos: '/var/db/handspike-jobs',
+};
+const sessionRoot = (executor: Executor) => childPath(executor.home, '.local/state/handspike/jobs');
+
+const record = z.strictObject({
+  row: installedJob,
+  account: z.string().regex(/^[a-z_][a-z0-9_-]{0,63}$/u),
+  uid: z.string().regex(/^\d+$/u),
+  os: systemName,
+  runnerHash: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+type RecordOnDisk = z.infer<typeof record>;
+
+function paths(directory: string) {
+  return {
+    directory,
+    metadata: childPath(directory, 'installation.json'),
+    runner: childPath(directory, 'runner.pl'),
+    enabled: childPath(directory, 'enabled'),
+    retired: childPath(directory, 'retired'),
+    events: childPath(directory, 'events.jsonl'),
+  };
+}
+
+function manager(executor: Executor, data: RecordOnDisk, directory: string) {
+  const { row, os, account, uid } = data;
+  return scheduler(
+    executor,
+    os,
+    row.system,
+    uid,
+    `dev.handspike.job.${row.name}.${row.installation}`,
+    paths(directory).runner,
+    account,
+  );
+}
+
+async function installations(executor: Executor) {
+  const found = [];
+  for (const root of [sessionRoot(executor), roots.linux, roots.macos]) {
+    const info = await executor.stat(root);
+    if (!info) {
+      continue;
+    }
+    if (info.type !== 'directory') {
+      throw new Error('cannot inspect the jobs folder');
+    }
+    const entries = await executor.list(root);
+    if (!entries) {
+      throw new Error('the jobs folder changed during inspection');
+    }
+    for (const id of entries) {
+      if (!z.uuidv4().safeParse(id).success) {
+        continue;
+      }
+      const files = paths(childPath(root, id));
+      if ((await executor.stat(files.directory))?.type !== 'directory') {
+        throw new Error('cannot inspect the job installation');
+      }
+      const raw = await readText(executor, files.metadata);
+      if (raw === null) {
+        if (await executor.stat(files.enabled)) {
+          throw new Error('missing job installation record');
+        }
+        continue;
+      }
+      const data = record.parse(JSON.parse(raw));
+      if (
+        data.row.installation !== id ||
+        root !== (data.row.system ? roots[data.os] : sessionRoot(executor))
+      ) {
+        throw new Error('inconsistent job installation record');
+      }
+      const retired = (await executor.stat(files.retired)) !== null;
+      if (data.row.system && !retired) {
+        await systemFolders(executor, data.os, root, files.directory, false);
+      }
+      found.push({ data, files, retired });
+    }
+  }
+  return found;
+}
+
+async function matches(executor: Executor, path: string, digest: string) {
+  const info = await executor.stat(path);
+  if (info?.type !== 'file' || (info.mode & 0o022) !== 0) {
+    return false;
+  }
+  const bytes = await executor.readFile(path);
+  return bytes !== null && sha256(bytes) === digest;
+}
+
+/** Keep the installed identity even when the user scheduler cannot confirm registration. */
+export async function readJobs(
+  executor: Executor,
+  { session = true, name }: { session?: boolean; name?: string } = {},
+): Promise<InstalledJob[]> {
+  const result: InstalledJob[] = [];
+  for (const { data, files, retired } of await installations(executor)) {
+    if (retired || (name !== undefined && data.row.name !== name)) {
+      continue;
+    }
+    const native = manager(executor, data, files.directory);
+    const enabled = await readText(executor, files.enabled);
+    let registered =
+      (data.row.system || session) &&
+      (await native.state()) === 'active' &&
+      enabled !== null &&
+      (await matches(executor, files.runner, data.runnerHash)) &&
+      (await executor.stat(files.events))?.type === 'file';
+    for (const file of native.files) {
+      registered &&= await matches(executor, file.path, sha256(file.text));
+    }
+    result.push(
+      installedJob.parse({
+        ...data.row,
+        enabled: enabled !== null,
+        installedAt: enabled ?? data.row.installedAt,
+        registered,
+      }),
+    );
+  }
+  return result.toSorted((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function evidenceFiles(executor: Executor): Promise<string[]> {
+  const result: string[] = [];
+  for (const { files } of await installations(executor)) {
+    if ((await executor.stat(files.events))?.type === 'file') {
+      result.push(files.events);
+    }
+  }
+  return result;
+}
+
+async function output(executor: Executor, program: string, args: string[]) {
+  const result = await executor.run(program, args);
+  if (result?.code !== 0) {
+    throw new Error(`could not inspect the Node with ${program}`);
+  }
+  return result.stdout.trim();
+}
+
+// Once enabled is gone, a runner taking the lock cannot start work. A runner
+// already past the check must release the lock before launchd can unload it.
+const idle = String.raw`
+use Fcntl qw(:DEFAULT :flock);
+sysopen my $events,$ARGV[0],O_RDONLY|O_NOFOLLOW|O_NONBLOCK or exit 1;
+-f $events or exit 1;
+flock($events, LOCK_EX | LOCK_NB) or exit 2;
+`;
+
+async function retire(executor: Executor, input: JobInput) {
+  for (const { data, files, retired } of await installations(executor)) {
+    if (retired || data.row.name !== input.name) {
+      continue;
+    }
+    if (data.row.system && (!input.system || !executor.sudoAuthorized)) {
+      throw new NeedsSudoError();
+    }
+    const native = manager(executor, data, files.directory);
+    const publisher = installationFiles(executor, data.row.system);
+    const enabled = await readText(executor, files.enabled);
+    if (enabled !== null) {
+      await publisher.remove(files.enabled, enabled);
+    }
+    if (await executor.stat(files.events)) {
+      const lock = await executor.run('/usr/bin/perl', ['-e', idle, '--', files.events]);
+      if (lock?.code !== 0) {
+        throw new Error('the job may still be active, apply again when it finishes');
+      }
+    }
+    for (const file of native.files) {
+      if (
+        (await executor.stat(file.path)) &&
+        !(await matches(executor, file.path, sha256(file.text)))
+      ) {
+        throw new Error('another scheduler definition is in place');
+      }
+    }
+    await native.stop();
+    for (const file of native.files) {
+      if (await executor.stat(file.path)) {
+        await publisher.remove(file.path, file.text);
+      }
+    }
+    await native.reload();
+    if ((await native.state()) !== 'absent') {
+      throw new Error('the schedule is still registered');
+    }
+    await publisher.create(files.retired, '');
+  }
+}
+
+export async function changeJob(executor: Executor, input: JobInput): Promise<void> {
+  if (input.system && !executor.sudoAuthorized) {
+    throw new NeedsSudoError();
+  }
+  const { job, name } = input;
+  if (!job) {
+    await retire(executor, input);
+    return;
+  }
+  const kernel = await output(executor, '/usr/bin/uname', ['-s']);
+  const os = systemName.parse(kernel === 'Darwin' ? 'macos' : kernel.toLowerCase());
+  const uid = await output(executor, '/usr/bin/id', ['-u']);
+  const user = await output(executor, '/usr/bin/id', ['-un']);
+  const account = job.account ?? user;
+  const system = job.availability === 'unattended';
+  if (system && !input.system) {
+    throw new NeedsSudoError();
+  }
+  if (!system && account !== user) {
+    throw new Error('unsupported job account');
+  }
+  if (account !== user) {
+    await output(executor, '/usr/bin/id', ['-u', account]);
+  }
+  if (os === 'macos' && !system) {
+    await output(executor, '/bin/launchctl', ['print', `gui/${uid}`]);
+  }
+  const installation = randomUUID();
+  const root = system ? roots[os] : sessionRoot(executor);
+  const files = paths(childPath(root, installation));
+  const runner = renderRunner(input, installation, files.directory, executor.home);
+  const data = record.parse({
+    row: {
+      name,
+      installation,
+      installedAt: new Date().toISOString(),
+      schedule: job.schedule,
+      digest: jobDigest(job),
+      system,
+      registered: false,
+    },
+    account,
+    uid,
+    os,
+    runnerHash: sha256(runner),
+  });
+  const native = manager(executor, data, files.directory);
+  if ((await native.state()) !== 'absent') {
+    throw new Error('another scheduler entry already exists');
+  }
+  if (system) {
+    await systemFolders(executor, os, root, files.directory, true);
+  }
+  await retire(executor, input);
+  const { create: write } = installationFiles(executor, system);
+  await write(files.metadata, JSON.stringify(data));
+  await write(files.events, '', { account });
+  await write(files.runner, runner);
+  for (const file of native.files) {
+    await write(file.path, file.text, { definition: true });
+  }
+  await native.start();
+  if ((await native.state()) !== 'active') {
+    throw new Error('the schedule did not register');
+  }
+  await write(files.enabled, new Date().toISOString());
+}

@@ -32,6 +32,7 @@ wrong, so follow `position` even when the times go backwards.
 | --- | --- | --- |
 | `operator` | Node, `run` and `subject` | The Hub pushed an apply or continued one after a report. The Agent logs `working` before waiting for the Hub's acknowledgment. It can only start the operation after that acknowledgment. |
 | `agent` | Node, `log` and `attempt` | The Agent logged `started` locally. The start's sequence in its state-shift log identifies the attempt. It has no Hub run. |
+| `job` | Node and the `name`, `installation` and `scheduledAt` in `occurrence` | The Node's scheduler handled a due time. Follow the occurrence across Agent restarts and log changes. |
 
 `completed` means the check passed. The desired state may already have held.
 `failed` means the operation did not complete. A failure may follow a partial
@@ -47,6 +48,52 @@ observation and the verified version. A pushed operation uses the last package
 capture available before the run. A `candidate` is a release the manager
 reported. It may differ from what was installed. Missing fields mean the
 versions were unknown or could not be reported within the bounds.
+
+## Check a scheduled job
+
+On the Hub, read the last verified job installations and the latest due time
+for each, even while the Node is disconnected.
+
+```sh
+handspike-hub node jobs node-a
+```
+
+Use the same `--database` as for `node activity`. The command prints a JSON
+array. Check `verifiedAt` and `registered` for when the Agent checked the
+schedule and whether it found the expected registration. If a later capture
+failed or the Agent started a new log without a fresh capture,
+`observation: "unknown"` marks the earlier installation information. When
+there is no verified installation to show and the Hub cannot establish
+absence, the command fails. A verified empty schedule gives `[]`. When `enabled` is false, installation
+did not finish or removal is underway. The Hub shows the job for recovery
+without assigning new due times.
+
+Treat every listed job as one that `mayStillRun`, even after deleting its
+declaration. Apply the removal to prevent future starts. If a command is
+still running, let it finish and apply again to unregister the schedule.
+Then check that a fresh capture no longer lists the installation.
+
+The Hub uses the Node's last reported time zone to find the latest
+`scheduledAt`. A zone change applies from the first observation in that zone.
+Read `status` for that occurrence.
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | No time has come due since activation, or the schedule is disabled. |
+| `awaiting-report` | The time has come due. The Hub has no evidence yet. |
+| `started` | The command started. Its outcome has yet to arrive. |
+| `completed` | The command exited successfully. |
+| `failed` | The command failed. Check `exitCode` or `signal` in `occurrence`. |
+| `missed` | The Agent confirmed the scheduled start was missed. |
+| `overlap` | The previous invocation was still running, so this one was skipped. |
+| `unknown` | A gap or the Agent's evidence leaves the outcome uncertain. A late result can settle it. |
+
+Read `node activity` for previous occurrences, including earlier installations
+of the same job. For a subject such as `jobs.schedule:backup`, the operator
+entry covers the change to the schedule. A `job` entry covers one occurrence.
+Compare `scheduledAt` to `startedAt` and `finishedAt` in `occurrence` for
+the actual times. A miss or overlap has no start. Command output stays in
+the declared log on the Node.
 
 ## Follow a hold
 
@@ -65,7 +112,8 @@ New entries from older Agents can lack package versions. A retry after a lost
 reply reuses the same log sequences, so the Hub records the batch once.
 An Agent whose log is lost or moved aside can no longer replay what the Hub
 never received. The Hub records a gap and interrupts open attempts from that
-log. Keep the Hub database with its [backups](hub-store.md).
+log. Native jobs can continue through that gap. Keep the Hub database with
+its [backups](hub-store.md).
 
 This command reads the Hub database locally. It grants no access to another
 Node through a CLI credential. Reasons follow [the redaction rules](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md).

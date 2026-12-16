@@ -4,7 +4,7 @@ import type { Change } from './types.js';
 
 /**
  * The order of a run, by formula: replace update permission before any package work or failure, then files and links, so programs see their new configuration, then
- * handspike's own binary, keys in shared settings files script steps and then packages.
+ * handspike's own binary, keys in shared settings files, script steps, packages and finally scheduled jobs.
  */
 const runOrder: readonly string[] = [
   'packages.updates',
@@ -14,6 +14,7 @@ const runOrder: readonly string[] = [
   'settings.key',
   'scripts.step',
   'packages.item',
+  'jobs.schedule',
 ];
 
 /**

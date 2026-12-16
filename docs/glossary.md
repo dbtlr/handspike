@@ -204,7 +204,7 @@ The append-only record of every change to a Node's state, the statuses the Agent
 _Avoid_: Event log, journal
 
 **Activity audit log**:
-The Hub's record of change attempts, outcomes and hold transitions on each Node, in the order the Hub recorded them. It covers operator applies and independent Agent work. An independent attempt is identified by its Node, log identity and the sequence of its start. A pushed operation is identified by its run and subject.
+The Hub's record of change attempts, outcomes, job occurrences and hold transitions on each Node, in the order the Hub recorded them. An independent Agent attempt is identified by its Node, log identity and the sequence of its start. A pushed operation is identified by its run and subject.
 
 **Hold**:
 A reason to leave a change waiting. A hold transition records when a hold starts, changes or clears for a subject and source. A restore hold concerns the whole Hub.
@@ -316,6 +316,12 @@ _Avoid_: Provider, plugin
 **Lane adapter**:
 The part of a lane that drives one tool, such as one package manager, and reports what that tool says.
 _Avoid_: Driver, extension
+
+**Job**:
+A named command and schedule maintained on one Node. A run can install or remove the schedule. The Node's native scheduler triggers the job locally.
+
+**Occurrence**:
+One due time of a job, identified by the Node, job name, installation and scheduled time. A missed time or a skip for overlap is an occurrence even though no command started.
 
 **Recipe**:
 What a fleet writes in its Fleet configuration to say how something is set up: declarations of primitives and lanes, composed with tags and variables, with script steps where those fall short.

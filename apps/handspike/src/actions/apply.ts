@@ -170,11 +170,12 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
   const { client, invokedBy } = provided.hub;
   const byName = invokedBy === 'name';
 
+  const approveJobs = options['approve-jobs'];
   const sudo = options['sudo-stdin'];
   if (sudo && (byName || !options.yes)) {
     throw new SudoInputError('Use --sudo-stdin --yes only on the command line.');
   }
-  const planned = await client.plan({ sudo });
+  const planned = await client.plan({ approveJobs, sudo });
   if (planned.outcome === 'refused') {
     await out.results({
       behind: planned.behind,
@@ -223,10 +224,10 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
       }
     }
     // The request's signal is not given: an operator who stops waiting does not stop the push.
-    answer = await client.apply(
-      options.digest ?? shown.digest,
-      sudo ? { sudoPassword: await passwordFrom(context.host, byName, options.yes) } : {},
-    );
+    answer = await client.apply(options.digest ?? shown.digest, {
+      approveJobs,
+      sudoPassword: sudo ? await passwordFrom(context.host, byName, options.yes) : undefined,
+    });
     if (answer.outcome !== 'plan-changed') {
       break;
     }

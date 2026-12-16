@@ -8,6 +8,7 @@ import type { RunOperation } from '@handspike/api/run.js';
 import { sha256 } from '@handspike/engine/capture/files.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { jobDigest } from '@handspike/engine/jobs/schema.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
@@ -636,7 +637,9 @@ wait:
   expect(ordinary.run).toEqual([]);
   expect(ordinary.held[0]).toMatchObject({ needsSudo: 'declared', reason: { kind: 'attended' } });
   expect(ordinary.held[1]?.reason.kind).toBe('requires-held');
-  const result = await planNode({ checkout, database, now: () => at(0) }, nodeA, 'operator', true);
+  const result = await planNode({ checkout, database, now: () => at(0) }, nodeA, 'operator', {
+    sudo: true,
+  });
   if (result.kind !== 'planned') {
     throw new Error('no plan');
   }
@@ -687,15 +690,89 @@ test('replayed discovery holds only that subject until an authorized completion'
     id: first.id,
     needsSudo: 'discovered',
   });
-  const approved = await planNode(
-    { checkout, database, now: () => at(3) },
-    nodeA,
-    'operator',
-    true,
-  );
+  const approved = await planNode({ checkout, database, now: () => at(3) }, nodeA, 'operator', {
+    sudo: true,
+  });
   expect(approved).toMatchObject({
     plan: { run: [{ operation: { attended: true } }, { operation: { attended: false } }] },
   });
   record('completed', true);
   expect((await planned(checkout)).held).toEqual([]);
+});
+
+const sync = {
+  args: [],
+  availability: 'session' as const,
+  catchUp: false,
+  command: '/bin/sync',
+  log: '~/.local/state/sync.log',
+  schedule: { everyMinutes: 15 },
+};
+const syncObservation = (system: boolean, session: boolean) => ({
+  jobs: {
+    data: {
+      rows: [
+        {
+          digest: jobDigest(sync),
+          installation: 'first',
+          installedAt: at(0),
+          name: 'sync',
+          registered: true,
+          schedule: sync.schedule,
+          system,
+        },
+      ],
+      session,
+      zone: 'UTC',
+    },
+    provider: 'jobs',
+    status: 'captured',
+    summary: 'one job',
+  },
+});
+const jobFormulas = [{ name: 'jobs.schedule', version: 1 }];
+
+test('replanning a lost job formula still checks the scheduler session', async () => {
+  const reporter = nodeReporter(database, nodeA);
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/jobs.yaml': JSON.stringify({ sync }),
+  });
+  const report = (session: boolean) =>
+    reporter.report({
+      drift: lostSnapshot([versionLost('jobs.schedule:sync')]),
+      formulas: jobFormulas,
+      observed: syncObservation(false, session),
+    });
+  report(false);
+  const held = await planned(checkout);
+  expect(held.run).toEqual([]);
+  expect(describePlan(planView(held)).join('\n')).toContain('session');
+  report(true);
+  const ready = await planned(checkout);
+  expect(ready.run).toMatchObject([
+    {
+      again: 'formula-version-lost',
+      operation: { attended: true, id: 'jobs.schedule:sync' },
+    },
+  ]);
+});
+
+test('a system schedule removal requires one-run sudo alone and warns until verified', async () => {
+  nodeReporter(database, nodeA).report({
+    formulas: jobFormulas,
+    observed: syncObservation(true, false),
+  });
+  const checkout = nodeACheckout();
+  const ordinary = await planned(checkout);
+  expect(ordinary.held).toMatchObject([{ id: 'jobs.schedule:sync', needsSudo: 'declared' }]);
+  expect(describePlan(planView(ordinary)).join('\n')).toContain('may still run');
+  const request = { sudo: true };
+  const context = { checkout, database, now: () => at(5) };
+  expect(await planNode(context, nodeA, 'operator', request)).toMatchObject({
+    plan: { run: [{ operation: { attended: true, inputs: { job: null, system: true } } }] },
+  });
+  expect(await planNode(context, nodeA, 'report', request)).toMatchObject({
+    plan: { run: [], sudo: false },
+  });
 });

@@ -1,0 +1,76 @@
+---
+type: adr
+title: "ADR-0055 - Native schedulers run declared jobs and the Agent reports each occurrence"
+description: "A job is a maintained schedule. Its occurrences are local work whose results reach the Hub through the Agent's log."
+status: proposed
+created: 2026-12-16
+modified: 2026-12-16
+---
+
+# ADR-0055 - Native schedulers run declared jobs and the Agent reports each occurrence
+
+## Context
+
+A backup can run while the Hub is unreachable. An installed schedule tells the operator nothing about whether last night's backup ran. Reapplying a recipe on every due date would also make the job depend on connectivity.
+
+## Decision
+
+### Declare a schedule
+
+A job is one declaration in the scheduled jobs lane under [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Put a map of names to jobs in `jobs.yaml` in the [usual scopes](../fleet-configuration.md#select-scopes-with-tags). A name identifies a job on one Node. Narrower declarations replace whole jobs. Conflicting peer tags need a Node choice. For example, this scope requests two jobs.
+
+```yaml
+backup:
+  command: /usr/local/bin/backup
+  args: ["--daily"]
+  schedule:
+    at: ["02:00", "14:00"]
+    weekdays: [mon, wed, fri]
+  availability: unattended
+  catchUp: true
+  log: /var/log/backup.log
+  account: root
+sync:
+  command: /usr/local/bin/sync-cache
+  schedule:
+    everyMinutes: 15
+  log: ~/.local/state/sync-cache.log
+```
+
+Use an absolute executable and a list of literal arguments (empty by default). The scheduler does no shell expansion. Use an absolute log path or a home-relative one for the managed account. Keep private data out of declarations. Reject malformed names, paths, unknown fields and ambiguous schedules.
+
+Use the Node's local clock. Choose distinct HH:MM times on all days or the named weekdays, or a positive whole number of minutes dividing 60, aligned to minute zero each hour. Count a repeated local minute once at its first occurrence and omit a nonexistent minute. A change of time zone applies going forward. Start tracking when installation succeeds. Never backfill the time before installation.
+
+### Plan, authorize and apply
+
+The Hub compares the effective declaration to observed installation and registration. The Agent verifies the native state after changes and checks drift. An unreadable observation cannot prove absence. A failed command does not mean its schedule needs reinstalling. Respect the existing formula and protocol version checks. Hold work the Node cannot support and say why. A job cannot take over an unrelated scheduler entry.
+
+The default account is the managed account. The default availability, `session`, relies on the account's user environment. It makes no promise after logout. `unattended` requires operation without a login. Use launchd on macOS and systemd timers on Linux. Check the requested account and availability together. If the combination is unavailable, hold it rather than substituting another account or availability. For example, a Mac with no desktop session cannot load a login job. A job as root can use an unattended system schedule. Never enable a broader login policy silently.
+
+Every operation that installs, changes, reinstalls or removes a schedule is attended under [ADR-0004](0004-operations-are-routine-unless-marked-attended.md), including for the managed account. A report that continues an earlier apply holds it for a fresh operator apply. An approved change that never reached an offline Node needs another apply.
+
+Show the operator the exact job changes before apply. Use [one-run sudo](0050-authorize-sudo-for-one-apply-run.md) when installation or removal requires it. To create, change or reinstall a job as any other account, including root, additionally require `--approve-jobs` and the digest of the plan previewed with that choice. Bind the choice, effective account, command, arguments, log, availability, schedule and catch-up behavior to the reviewed plan under [ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md). A changed plan needs fresh review. A general sudo approval, a report or a retry cannot supply the opt-in. Keep existing grants. Never persist the password or give it to a scheduled process.
+
+This decision narrows three statements in ADR-0046 for privileged job approval. The digest includes the recurring job approval choice. An apply request with that choice must supply a matching digest even where a digest is otherwise optional. Neither apply command may use `--yes` to generate that approval from an unseen plan. The operator must supply `--digest` from the preview. Ordinary applies keep their existing rules.
+
+Approval installs the recurring command. Unchanged installations continue locally without further prompts. Protect privileged scheduler definitions and execution material from modification by the managed account. Never run the managed account's copy of the Agent as root. The selected account needs access to its command and log. A change to an installed job must retire the old schedule without allowing two copies to run.
+
+Plan removal when a job drops out of the composed recipe. Only remove schedules Handspike installed. On apply, prevent future starts, allow the active invocation to finish and preserve logs and history. Until removal is verified, show that the old job may still run, including when approval or connectivity is missing. A configuration edit alone never stops work on a Node.
+
+### Account for each occurrence
+
+Distinguish the Hub run that installs a schedule from an occurrence of the command. The native scheduler triggers work locally. Identify an occurrence by Node, job, installation and scheduled time. A repeated trigger cannot start the same occurrence twice. An unavailable Hub has no effect on local execution.
+
+- Run at most one invocation per Node and job. A due time during an active invocation is skipped for overlap, even with catch-up enabled. Never queue it.
+- On returning after sleep or another interruption, skip and report missed times by default. With `catchUp: true`, run once for the latest missed time and preserve the earlier misses. Record the original due time separately from actual start and finish.
+- Keep both output streams at the declared destination on the Node. Report only structured evidence including identity, times, outcome, exit code or signal when known and a bounded Handspike reason. Do not copy command output into reports, diagnostics or the activity audit log.
+
+Use the [state-shift log](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md) and the [activity audit log](../activity.md) for durable ordered replay. Preserve distinct occurrences even when results match. A repeated report adds no duplicate. An occurrence grants no authority to start a Hub run. Keep job evidence separate from package versions and operator operation statuses.
+
+An occurrence has its own kind of evidence. The independent attempt rules in ADR-0043 and ADR-0044 apply to work the Agent starts itself. Native jobs survive an Agent restart. Neither startup nor a change of log identity interrupts them. Match late outcomes by occurrence identity across logs. Misses and skips for overlap enter the audit without a start.
+
+Expose current job status on the Hub alongside recorded activity. Use the last verified schedule and the Node's time zone to show a due occurrence as awaiting report. An Agent-confirmed absence of a start establishes a miss. Silence alone never does. Preserve started, completed, failed and overlap outcomes. If evidence was lost or an outcome cannot be established, show unknown. Reconcile a late result to its original occurrence. After a schedule change keep the earlier history separate. Handspike reports these facts. Alerting stays with [Heimdall](0012-handspike-changes-nodes-and-heimdall-watches-them.md).
+
+## Consequences
+
+An operator can check a disconnected Node's last known schedule and results, but must wait for evidence to know what happened while it was away. A local log is needed for detailed diagnosis. A late backup is a choice the fleet makes per job. No burst of queued invocations follows a long sleep.

@@ -32,16 +32,24 @@ export type WireOf<Schema extends z.ZodType> = Wire<z.output<Schema>>;
 export const planDigestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 
 /** A plan states only the operator's intent. */
-export const planRequestSchema = z.strictObject({ sudo: z.boolean().optional() });
+export const planRequestSchema = z.strictObject({
+  approveJobs: z.boolean().optional(),
+  sudo: z.boolean().optional(),
+});
 
-/** The apply request's body: the digest of the plan the operator saw, when there is one. */
+export type PlanRequest = WireOf<typeof planRequestSchema>;
 
+/** Either authorization requires the digest of the plan the operator reviewed. */
 export const applyRequestSchema = z
   .strictObject({
+    approveJobs: z.boolean().optional(),
     digest: planDigestSchema.optional(),
     sudoPassword: sudoPasswordSchema.optional(),
   })
-  .refine((request) => request.sudoPassword === undefined || request.digest !== undefined);
+  .refine(
+    (request) =>
+      request.digest !== undefined || (!request.approveJobs && request.sudoPassword === undefined),
+  );
 
 export type ApplyRequest = z.infer<typeof applyRequestSchema>;
 
@@ -86,9 +94,10 @@ export const holdReasonSchema = z.discriminatedUnion('kind', [
     kind: z.literal('formula-not-held'),
     version: z.number().int(),
   }),
-  // An inventory prerequisite has a readable name for older CLIs that ignore fact.
+  // Keep a readable prerequisite for older CLIs that ignore fact or jobApproval.
   z.object({
     fact: z.string().optional(),
+    jobApproval: z.literal(true).optional(),
     kind: z.literal('requires-held'),
     operation: z.string(),
   }),
@@ -129,6 +138,7 @@ export const plannedOperationSchema = z.object({
 
 /** A plan as `node plan` shows it and the plan request answers it: no operation carries inputs. */
 export const planViewSchema = z.object({
+  approveJobs: z.boolean().optional(),
   /** The Node's state the plan was made from: its current log and the last sequence folded in. */
   basis: z.object({ log: logIdentitySchema, sequence: z.number().int() }),
   /** The changes that have no operation: the Hub reports them and cannot apply them. */

@@ -17,6 +17,7 @@ import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/lea
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { applyFinisher } from '../apply/finisher.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
@@ -998,4 +999,168 @@ test('work the Hub pushes again after an authorized push went unanswered carries
   expect(pushedPasswords).toEqual([password, undefined]);
   expect(textsHolding([first.body, again.body], password)).toEqual([]);
   expect(await hubHolding(app, password)).toEqual({ files: [], reads: [] });
+});
+
+function approvalRequests(app: ReturnType<typeof appFor>) {
+  const preview = async (body: object) => {
+    const response = await send(app, 'POST', planPath, { body });
+    expect(response.status).toBe(200);
+    const answer = planAnswerSchema.parse(await response.json());
+    if (answer.outcome !== 'planned') {
+      throw new Error(answer.refusal.kind);
+    }
+    return answer;
+  };
+  const apply = async (body: object) =>
+    applyAnswerSchema.parse(await (await send(app, 'POST', applyPath, { body })).json());
+  return { apply, preview };
+}
+
+test('recurring job approval requires a matching digest even when the run is otherwise identical', async () => {
+  const app = appFor(checkoutWith(['apply']));
+  const optIn = { approveJobs: true };
+  const { preview, apply } = approvalRequests(app);
+  const ordinary = await preview({});
+  const approved = await preview(optIn);
+  expect(approved.plan.approveJobs).toBe(true);
+  expect(approved.digest).not.toBe(ordinary.digest);
+  expect((await send(app, 'POST', applyPath, { body: optIn })).status).toBe(400);
+  expect(await apply({ ...optIn, digest: ordinary.digest })).toMatchObject({
+    outcome: 'plan-changed',
+  });
+  expect(await apply({ digest: approved.digest })).toMatchObject({ outcome: 'plan-changed' });
+  expect(pushes).toBe(0);
+  expect(await apply({ ...optIn, digest: approved.digest })).toMatchObject({ outcome: 'pushed' });
+  expect(pushes).toBe(1);
+});
+
+test.each(['root', 'backup'])(
+  'a recurring command as %s needs its reviewed plan and one-run sudo',
+  async (account) => {
+    agentSudo = true;
+    reporter.report({
+      formulas: [{ name: 'jobs.schedule', version: 1 }],
+      observed: {
+        jobs: {
+          data: { accounts: [account], rows: [], session: true, zone: 'UTC' },
+          provider: 'jobs',
+          status: 'captured',
+          summary: 'no jobs',
+        },
+      },
+      version,
+    });
+    const job = {
+      account,
+      args: ['--daily', 'two words'],
+      availability: 'unattended',
+      catchUp: true,
+      command: '/usr/local/bin/backup',
+      log: '/var/log/backup.log',
+      schedule: { everyMinutes: 15 },
+    };
+    const checkout = writeCheckout({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ngrants: [apply]\n',
+      'layers/base/jobs.yaml': JSON.stringify({ backup: job }),
+    });
+    const app = appFor(checkout);
+    const { preview, apply } = approvalRequests(app);
+    expect((await send(app, 'POST', applyPath, { body: { approveJobs: true } })).status).toBe(400);
+    const sudoPassword = 'example';
+    const ordinary = await preview({ sudo: true });
+    expect(await apply({ digest: ordinary.digest, sudoPassword })).toMatchObject({
+      held: [{ id: 'jobs.schedule:backup', reason: { jobApproval: true } }],
+      outcome: 'held',
+    });
+    const alone = await preview({ approveJobs: true });
+    expect(await apply({ approveJobs: true, digest: alone.digest })).toMatchObject({
+      held: [{ id: 'jobs.schedule:backup', needsSudo: 'declared' }],
+      outcome: 'held',
+    });
+    const previewed = await preview({ approveJobs: true, sudo: true });
+    expect(previewed.plan.run).toMatchObject([
+      {
+        needsSudo: 'declared',
+        operation: { attended: true, id: 'jobs.schedule:backup' },
+      },
+    ]);
+    for (const value of [
+      account,
+      '--daily',
+      'two words',
+      job.command,
+      job.log,
+      'unattended',
+      'everyMinutes',
+      'catchUp',
+    ]) {
+      expect(previewed.plan.run[0]?.description).toContain(value);
+    }
+    const request = { approveJobs: true, digest: previewed.digest, sudoPassword };
+    const change = (args: string[]) =>
+      writeFileSync(
+        join(checkout, 'layers/base/jobs.yaml'),
+        JSON.stringify({ backup: { ...job, args } }),
+      );
+    change(['--weekly']);
+    expect(await apply(request)).toMatchObject({ outcome: 'plan-changed' });
+    expect(pushes).toBe(0);
+    change(job.args);
+    expect(await apply(request)).toMatchObject({ outcome: 'pushed' });
+    expect(pushedPasswords).toEqual([sudoPassword]);
+  },
+);
+
+test('a report after an unreached approved push cannot install even a managed-account job', async () => {
+  agentSudo = true;
+  const report = () =>
+    reporter.report({
+      formulas: [{ name: 'jobs.schedule', version: 1 }],
+      observed: {
+        jobs: {
+          data: { accounts: ['root'], rows: [], session: true, zone: 'UTC' },
+          provider: 'jobs',
+          status: 'captured',
+          summary: 'no jobs',
+        },
+      },
+      version,
+    }).sent;
+  report();
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ngrants: [apply]\n',
+    'layers/base/jobs.yaml': `
+sync: {command: /bin/sync, log: ~/.local/state/sync.log, schedule: {everyMinutes: 15}}
+backup: {command: /usr/local/bin/backup, log: /var/log/backup.log, schedule: {everyMinutes: 30}, availability: unattended, account: root}
+`,
+  });
+  const { preview, apply } = approvalRequests(appFor(checkout));
+  const authorized = await preview({ approveJobs: true, sudo: true });
+  expect(authorized.plan.run).toHaveLength(2);
+  pushAnswer = async () => ({ kind: 'not-reached', reason: 'The connection closed.' });
+  expect(
+    await apply({ approveJobs: true, digest: authorized.digest, sudoPassword: 'example' }),
+  ).toMatchObject({
+    outcome: 'not-pushed',
+  });
+  expect(behindStore(database).get(nodeA)?.reason).toBe('unreached');
+  const finisher = applyFinisher({
+    checkout,
+    database,
+    now,
+    pushLocks: join(folder, 'push'),
+    pusher: pusherFor(),
+    version,
+    warn: (message) => warnings.push(message),
+  });
+  await finisher.afterReport(nodeA, report());
+  expect(warnings).toEqual([]);
+  expect(behindStore(database).get(nodeA)?.reason).toBe('held');
+  expect(pushes).toBe(1);
+  expect(await apply({})).toMatchObject({
+    held: [{ id: 'jobs.schedule:backup', reason: { jobApproval: true } }],
+    outcome: 'pushed',
+    plan: { run: [{ operation: { attended: true, id: 'jobs.schedule:sync' } }] },
+  });
+  expect(pushedPasswords).toEqual(['example', undefined]);
 });

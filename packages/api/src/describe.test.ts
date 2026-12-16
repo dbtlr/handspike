@@ -206,3 +206,25 @@ test('a package policy hold says what blocked the update directly', () => {
     'apt candidate 19 is outside >=18 <19.',
   );
 });
+
+test('a failed attended operation needs another operator apply', () => {
+  const failure = op('failed', {
+    attended: true,
+    formula: 'jobs.schedule',
+    id: 'jobs.schedule:backup',
+  });
+  const { lines } = describeRunEnding(ended([failure]), nodeA, 0);
+  expect(lines.at(-1)).toContain('another operator apply');
+  expect(lines.at(-1)).not.toContain('pushes these again');
+});
+
+test('a job hold names the missing approval or the unsupported condition', () => {
+  const approval = describeHoldReason({
+    jobApproval: true,
+    kind: 'requires-held',
+    operation: 'approval to install a recurring command as another account',
+  });
+  expect(approval).toContain('--sudo --approve-jobs');
+  expect(approval).toContain('--approve-jobs --digest');
+  expect(held('jobs:No desktop session is available.')).toBe('No desktop session is available.');
+});

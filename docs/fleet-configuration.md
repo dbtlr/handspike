@@ -112,6 +112,12 @@ grant takes effect on the next request. Invalid configuration never grants acces
 See [ADR-0015](decisions/0015-grants-set-what-a-node-may-ask.md) and
 [ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md).
 
+## Schedule jobs
+
+Declare recurring commands in [jobs.yaml](scheduled-jobs.md). Apply changes
+explicitly, including removal after withdrawal. Check [job status and history](activity.md#check-a-scheduled-job)
+on the Hub.
+
 ## Manage packages
 
 Use [packages.yaml](packages.md) to manage Homebrew formulae, casks and taps

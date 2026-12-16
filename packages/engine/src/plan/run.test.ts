@@ -27,6 +27,7 @@ const runOrder = [
   'settings.key',
   'scripts.step',
   'packages.item',
+  'jobs.schedule',
 ];
 
 /** An operation of a formula, by hand: planning reads only its formula, id, and requirements. */

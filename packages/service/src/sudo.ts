@@ -9,6 +9,12 @@ export const previewSudoOption = {
   type: 'boolean',
 } as const;
 
+export const approveJobsOption = {
+  description:
+    'Approve recurring commands as another account. Preview with --sudo --approve-jobs, then apply with --approve-jobs --digest <digest> --sudo-stdin --yes.',
+  type: 'boolean',
+} as const;
+
 export const sudoOption = {
   description: 'Read one sudo password from a pipe for this run. Requires --yes.',
   extensions: [mcpInput({ exclude: true })],
@@ -76,6 +82,13 @@ export async function passwordFrom(host: Host, byName: boolean, yes: boolean | u
 
 export const cliNext = 'handspike apply --sudo-stdin --yes';
 
+// The plan without sudo has a different digest. Never suggest reusing it.
+export function sudoCommand(plan: Pick<PlanView, 'approveJobs'>, next: string) {
+  return plan.approveJobs
+    ? `${next} --approve-jobs --digest '<digest from plan --sudo --approve-jobs>'`
+    : next;
+}
+
 export function sudoOutcome(plan: PlanView, record?: RunRecord, next = cliNext) {
   if (record?.operations.some((op) => op.reason === 'sudo-password-refused')) {
     return { reason: 'sudo-password-refused' as const };
@@ -84,7 +97,7 @@ export function sudoOutcome(plan: PlanView, record?: RunRecord, next = cliNext) 
     (!plan.sudo && plan.held.some((op) => op.needsSudo)) ||
     record?.operations.some((op) => op.reason === 'needs-sudo')
   ) {
-    return { next, reason: 'needs-sudo' as const };
+    return { next: sudoCommand(plan, next), reason: 'needs-sudo' as const };
   }
   return {};
 }

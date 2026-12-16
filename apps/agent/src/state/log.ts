@@ -51,7 +51,8 @@ export type LogEntryInput = {
   /**
    * What kind of change it is: `observed`, one capture source's new capture result, or `run` and
    * `operation`, a run's statuses, or `activity`, an independent attempt or hold transition
-   * (ADR-0044). The log refuses any kind its version does not know.
+   * (ADR-0044), or `occurrence`, evidence of scheduled work (ADR-0055).
+   * The log refuses any kind its version does not know.
    */
   readonly kind: EntryKind;
   readonly payload: JsonValue;
@@ -115,6 +116,8 @@ export type LocalLog = {
   readonly runEntries: (run: string) => readonly LogEntry[];
   /** The last independent hold transition for this subject, including clearance. */
   readonly lastHold: (subject: string) => LogEntry | undefined;
+  /** Entries imported from this installation's append-only evidence file into this log. */
+  readonly occurrenceCount: (installation: string) => number;
   /** Independent starts with no outcome in this log, in start order. */
   readonly unfinishedActivity: () => readonly LogEntry[];
   /** The runs the log holds as accepted and not ended, in the order they were accepted. */
@@ -527,7 +530,12 @@ function openedLog(
         AND CAST(json_extract(outcome.payload, '$.attempt') AS INTEGER) = start.sequence)
       ORDER BY sequence`,
   );
+  const imported = database.query<{ count: number }, [string]>(
+    `SELECT COUNT(*) AS count FROM log_entry
+     WHERE kind = 'occurrence' AND json_extract(payload, '$.installation') = ?`,
+  );
   const statements = [
+    imported,
     unfinished,
     selectHold,
     last,
@@ -599,6 +607,7 @@ function openedLog(
     },
     lastSequence: () => reading(() => last.get())?.sequence ?? 0,
     latestObserved: () => new Map(latest),
+    occurrenceCount: (installation) => reading(() => imported.get(installation))?.count ?? 0,
     readSince: (sequence, limit) => {
       if (!Number.isSafeInteger(sequence) || sequence < 0) {
         throw new RangeError(`sequence must be a safe integer from 0, not ${sequence}.`);

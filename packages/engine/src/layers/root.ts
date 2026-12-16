@@ -10,6 +10,15 @@ export const captureScope = (composed: Composed): CaptureScope => {
   return {
     ...(checks.size ? { needsFacts: [...checks].toSorted() } : {}),
     files: ownedFilePaths(composed),
+    ...(composed.jobs?.size
+      ? {
+          jobs: [
+            ...new Set(
+              [...composed.jobs.values()].flatMap((job) => (job.account ? [job.account] : [])),
+            ),
+          ].toSorted(),
+        }
+      : {}),
     // Every Node reports its package managers: Homebrew on macOS, and mise wherever it is.
     packages: packageSelection(composed.packages),
     ...(composed.keys?.size

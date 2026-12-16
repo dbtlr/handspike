@@ -4,7 +4,7 @@ title: "ADR-0043 - The Agent reports its state-shift log, and the Hub answers wi
 description: "The Agent captures its Node on a schedule and appends one entry to its state-shift log for each capture source whose result changed. Every report sends the entries the Hub does not hold yet, with a digest that chains each entry to those before it, and the Hub answers with the last entry it holds. The Hub's time on each entry is authoritative, and the Agent's is kept beside it. The Hub's Node state is the log folded in order. A digest that differs is a conflict: the Agent starts a new log, and the Hub records a gap in the Node's history. Every report names the Node's home folder and platform, and the answer to a recorded report names the Node's capture scope and check-in interval when the Hub has them for it. A scheduled check-in also reports drift, with the things whose formula handspike retired named apart from it."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-15
+modified: 2026-12-16
 ---
 
 # ADR-0043 - The Agent reports its state-shift log, and the Hub answers with what it holds
@@ -110,3 +110,4 @@ The Agent keeps the capture scope it was last given in its state folder, and eve
 - 2026-12-13: The capture scope also names the checks a recipe needs for inventory. Inventory travels separately from the log. See [ADR-0049](0049-machine-inspection-and-node-inventory.md).
 - 2026-12-15: Added independent activity to the state-shift log and its replay rules.
 - 2026-12-15: Schedule bounded package checks and separate observation from permission.
+- 2026-12-16: Scheduled occurrence evidence has its own identity across logs. Misses and overlap skips need no start. See [ADR-0055](0055-scheduled-jobs-and-occurrences.md).

@@ -16,6 +16,7 @@ import { z } from 'zod';
 
 import type { KeptStore } from '../state/kept.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
+import { scheduledJobs, collectJobs } from './jobs.js';
 
 // What the Agent's check-in captures and logs (ADR-0043): every capture source's result, compared
 // with the latest `observed` entry for that source, and one new entry for each that differs.
@@ -76,13 +77,42 @@ export async function captureNode({
       store.checked('availability', now.toISOString());
     }
   }
-  return capture(scope?.packages ? [...captureSources, packages] : captureSources, {
+  const sources = [...captureSources];
+  if (scope?.packages) {
+    sources.push(packages);
+  }
+  if (
+    scope?.jobs ||
+    kept?.some((entry) => entry.formula === 'jobs.schedule') ||
+    updates?.log.latestObserved().has('jobs')
+  ) {
+    sources.push(scheduledJobs(scope?.jobs ?? []));
+  }
+  const context = {
     ...captureContext(host, nodeHost(name, host.platform), signal, scope),
     ...(executor && { executor, run: executor.run.bind(executor) }),
     kept,
     packageCache,
     packageNeeds: updates?.store.packageNeeds(),
-  });
+  };
+  const results = await capture(sources, context);
+  if (updates && sources.some((source) => source.id === 'jobs') && !signal.aborted) {
+    try {
+      await collectJobs(context.executor, updates.log, updates.now, signal);
+    } catch {
+      return results.map((result) =>
+        result.provider === 'jobs'
+          ? {
+              provider: 'jobs',
+              status: 'failed',
+              summary:
+                'Job history is incomplete or unreadable. Check the local schedule and its journal.',
+            }
+          : result,
+      );
+    }
+  }
+  return results;
 }
 
 /**

@@ -7,6 +7,7 @@ import { applyRequestSchema, planRequestSchema, stateRunsLimit } from '@handspik
 import type {
   ApplyAnswer,
   PlanAnswer,
+  PlanRequest,
   RunRecord,
   StateAnswer,
   Stopping,
@@ -159,7 +160,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
   const behindOf = (node: NodeIdentity) => behindStore(database).get(node) ?? null;
 
   // Plans for `node`, which the caller has checked the Hub can plan for.
-  const planFor = async (node: NodeIdentity, from: string, sudo = false) => {
+  const planFor = async (node: NodeIdentity, from: string, request: PlanRequest) => {
     const planned = await planNode(
       {
         checkout: from,
@@ -169,7 +170,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       },
       node,
       'operator',
-      sudo,
+      request,
     );
     if (planned.kind === 'refused' && planned.refusal.kind === 'planning-failed') {
       settings.warn(`The Hub could not plan for ${node}: ${planned.refusal.detail}`);
@@ -196,8 +197,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     if (body.kind === 'malformed') {
       return malformed(body.detail);
     }
-    const { sudoPassword } = body.value;
-    const planned = await planFor(node, checkout, sudoPassword !== undefined);
+    const { approveJobs, sudoPassword } = body.value;
+    const request = { approveJobs, sudo: sudoPassword !== undefined };
+    const planned = await planFor(node, checkout, request);
     if (planned.kind === 'refused') {
       return Response.json({
         behind: behindOf(node),
@@ -234,7 +236,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     if (result.kind === 'not-pushed' && result.refusal.kind === 'state-moved') {
       // A report landed after the digest check, so the plan compared is no longer the Node's: the
       // caller is shown the new one, as for a digest that differs, and nothing was pushed.
-      const again = await planFor(node, checkout, sudoPassword !== undefined);
+      const again = await planFor(node, checkout, request);
       return Response.json(
         again.kind === 'refused'
           ? ({ behind, node, outcome: 'refused', refusal: again.refusal } satisfies ApplyAnswer)
@@ -308,7 +310,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     if (body.kind === 'malformed') {
       return malformed(body.detail);
     }
-    const planned = await planFor(node, checkout, body.value.sudo);
+    const planned = await planFor(node, checkout, body.value);
     const behind = behindOf(node);
     return Response.json(
       planned.kind === 'refused'

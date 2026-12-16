@@ -6,6 +6,7 @@ import { nodeApplyCommand } from './node-apply.js';
 import { nodeApproveCommand } from './node-approve.js';
 import { nodeInspectCommand } from './node-inspect.js';
 import { nodeInventoryCommand } from './node-inventory.js';
+import { nodeJobsCommand } from './node-jobs.js';
 import { nodeListCommand } from './node-list.js';
 import { nodePlanCommand } from './node-plan.js';
 import { nodeRefuseCommand } from './node-refuse.js';
@@ -26,6 +27,7 @@ export const nodeCommand = new Command('node', {
   .command(nodeApproveCommand)
   .command(nodeInspectCommand)
   .command(nodeInventoryCommand)
+  .command(nodeJobsCommand)
   .command(nodeListCommand)
   .command(nodePlanCommand)
   .command(nodeRefuseCommand)

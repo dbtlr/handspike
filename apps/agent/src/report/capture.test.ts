@@ -14,6 +14,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { Host } from '@loomcli/core';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
+import { importJournal } from '../state/job-journal.js';
 import { openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
@@ -266,5 +267,148 @@ test('an opted-out Mac without declarations does not run Homebrew or report an e
     provider: 'packages',
     status: 'absent',
     summary: 'Package reporting disabled',
+  });
+});
+
+test('job capture distinguishes login availability from a verified unattended account', async () => {
+  const home = makeScratchDirectory('job-capture');
+  const host = { cwd: home, env: {}, home, platform: 'darwin' } as Partial<Host> as Host;
+  const executor = scriptedExecutor(home, {
+    '/bin/launchctl': () => ({ code: 125, stderr: '', stdout: '' }),
+    '/usr/bin/id': (args) => ({
+      code: args.includes('missing') ? 1 : 0,
+      stderr: '',
+      stdout: args.includes('root') ? '0\n' : '501\n',
+    }),
+  });
+  const captures = await captureNode({
+    executor,
+    host,
+    name: 'node-a',
+    scope: { files: [], jobs: ['missing', 'root'] },
+    signal: new AbortController().signal,
+  });
+  expect(captures.find((o) => o.provider === 'jobs')).toMatchObject({
+    data: { accounts: ['root'], rows: [], session: false },
+    status: 'captured',
+  });
+});
+
+test('import only complete occurrence evidence, exactly once even across repeated captures', async () => {
+  const home = makeScratchDirectory('job-events');
+  const path = join(home, 'events.jsonl');
+
+  const entry = { event: 'missed', installation: 'abc', name: 'sync', scheduledAt: at };
+  const second = { ...entry, event: 'overlap', scheduledAt: later };
+  const collect = () => importJournal(log, path, 'abc', later, new AbortController().signal);
+  writeFileSync(path, `${JSON.stringify(entry)}\n{`);
+  await collect();
+  expect(log.occurrenceCount('abc')).toBe(1);
+  writeFileSync(path, [entry, second].map((e) => `${JSON.stringify(e)}\n`).join(''));
+  await collect();
+  await collect();
+  expect(log.readSince(0, 10).map((e) => e.payload)).toEqual([entry, second]);
+  writeFileSync(path, '');
+  await expect(collect()).rejects.toThrow(/lost/u);
+});
+
+test('a backlog of scheduled evidence drains in bounded batches without skipping the boundary', async () => {
+  const home = makeScratchDirectory('job-backlog');
+  const path = join(home, 'events.jsonl');
+
+  const lines = Array.from({ length: 600 }, (_, i) =>
+    JSON.stringify({
+      event: 'missed',
+      installation: 'long',
+      name: 'sync',
+      scheduledAt: new Date(Date.parse(at) + i * 60000).toISOString(),
+    }),
+  );
+  writeFileSync(path, `${lines.join('\n')}\n`);
+  const collect = () => importJournal(log, path, 'long', later, new AbortController().signal);
+  await collect();
+  expect(log.occurrenceCount('long')).toBe(512);
+  await collect();
+  expect(log.occurrenceCount('long')).toBe(600);
+  expect(log.readSince(511, 1)[0]?.payload).toEqual(JSON.parse(lines[511]!));
+});
+
+test('a logged-out user manager keeps session installations visible without claiming registration', async () => {
+  const home = makeScratchDirectory('job-logout');
+  const host = { cwd: home, env: {}, home, platform: 'linux' } as Partial<Host> as Host;
+  const installation = crypto.randomUUID();
+  const dir = join(home, '.local/state/handspike/jobs', installation);
+  const row = {
+    digest: 'a'.repeat(64),
+    installation,
+    installedAt: at,
+    name: 'sync',
+    registered: false,
+    schedule: { everyMinutes: 15 },
+    system: false,
+  };
+  let available = false;
+  let manager: string | undefined = 'inactive';
+  const executor = scriptedExecutor(home, {
+    '/usr/bin/id': () => ({ code: 0, stderr: '', stdout: '501\n' }),
+    '/usr/bin/systemctl': (args) => {
+      if (args[0] === '--system') {
+        expect(args).toEqual([
+          '--system',
+          'show',
+          '--property=ActiveState',
+          '--value',
+          'user@501.service',
+        ]);
+        return manager === undefined ? undefined : { code: 0, stderr: '', stdout: `${manager}\n` };
+      }
+      return available && args.includes('--property=Version')
+        ? { code: 0, stderr: '', stdout: 'Version=257\n' }
+        : {
+            code: 1,
+            stderr: available
+              ? 'inspection failed'
+              : 'Failed to connect to user scope bus via local transport: No medium found',
+            stdout: '',
+          };
+    },
+  });
+  await executor.writeFile(
+    join(dir, 'installation.json'),
+    JSON.stringify({ account: 'user', os: 'linux', row, runnerHash: 'a'.repeat(64), uid: '501' }),
+    0o600,
+  );
+  await executor.writeFile(join(dir, 'enabled'), at, 0o600);
+  const inspect = async () =>
+    (
+      await captureNode({
+        executor,
+        host,
+        name: 'node-a',
+        scope: { files: [], jobs: [] },
+        signal: new AbortController().signal,
+      })
+    ).find((o) => o.provider === 'jobs');
+  expect(await inspect()).toMatchObject({
+    data: {
+      rows: [{ enabled: true, installation, name: 'sync', registered: false }],
+      session: false,
+    },
+    status: 'captured',
+  });
+  manager = 'active';
+  expect(await inspect()).toMatchObject({
+    status: 'failed',
+    summary: expect.stringContaining('user manager'),
+  });
+  manager = undefined;
+  expect(await inspect()).toMatchObject({
+    status: 'failed',
+    summary: expect.stringContaining('user manager'),
+  });
+  available = true;
+  expect(await inspect()).toMatchObject({
+    status: 'failed',
+    summary: expect.stringContaining('could not inspect'),
   });
 });

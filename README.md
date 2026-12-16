@@ -76,7 +76,7 @@ and dotfiles on a test Node. Change the configuration and plan again to see
 which operations the second run needs.
 
 To adapt the example, see how to [inspect a machine](docs/machine-inspection.md),
-[manage files and links](docs/files-and-links.md) and [choose packages](docs/packages.md).
+[manage files and links](docs/files-and-links.md), [choose packages](docs/packages.md) and [schedule jobs](docs/scheduled-jobs.md).
 Before a Hub holds Nodes you care about, read how to
 [keep and recover its store](docs/hub-store.md).
 

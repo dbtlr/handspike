@@ -1,6 +1,6 @@
 ---
 name: handspike-recipes
-description: Use when writing or changing a handspike Fleet configuration, the checkout holding fleet/hosts and layers/, to declare what a Node should have, such as packages, dotfiles, settings in a JSON, TOML or YAML file, or Bash steps, or when a handspike plan refuses or holds a declaration.
+description: Use when writing or changing a handspike Fleet configuration, the checkout holding fleet/hosts and layers/, to declare what a Node should have, such as packages, scheduled jobs, dotfiles, settings in a JSON, TOML or YAML file, or Bash steps, or when a handspike plan refuses or holds a declaration.
 ---
 
 # Write handspike recipes
@@ -11,13 +11,13 @@ A **recipe** says how a Node is set up. It is data in the Fleet configuration, a
 
 Take the first that fits. Declare the state that should hold, and let handspike work out the change.
 
-1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md).
+1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md). Use [scheduled jobs](references/jobs.md) for recurring commands on macOS and Debian.
 2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
 3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md).
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 
-Handspike has no lane yet for scheduled jobs, services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
+Handspike has no lane yet for services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
 
 ## Lay out the checkout
 
@@ -40,7 +40,7 @@ A Node file names the Node and its scopes. `name` must match the file name.
 | `tags` | Tag names. Each selects `layers/tag-<tag>/`. Order does not matter. |
 | `grants` | `[apply]` lets the Node's own CLI apply its plan. Without it, that CLI can still plan and read state. |
 
-A scope folder can hold `files/`, `files.yaml`, `keys.yaml`, `packages.yaml`, `scripts.yaml`, `variables.yaml` and `grants.yaml`. The Hub skips `README.md`, `.gitkeep` and `.DS_Store` and refuses any other file there, and a scope folder that does not exist contributes nothing. Narrower scopes win: base, then the operating system, then the tags, then the Node. Tags are peers, so when two tags set one value differently, settle it at Node scope. [Composition](references/composition.md) covers scopes, tags, variables and grants.
+A scope folder can hold `files/`, `files.yaml`, `keys.yaml`, `jobs.yaml`, `packages.yaml`, `scripts.yaml`, `variables.yaml` and `grants.yaml`. The Hub skips `README.md`, `.gitkeep` and `.DS_Store` and refuses any other file there, and a scope folder that does not exist contributes nothing. Narrower scopes win: base, then the operating system, then the tags, then the Node. Tags are peers, so when two tags set one value differently, settle it at Node scope. [Composition](references/composition.md) covers scopes, tags, variables and grants.
 
 ## Work the loop
 
@@ -108,6 +108,6 @@ The first plan writes both files and holds the packages until the Agent reports 
 
 - **Destinations start with `~/`.** Files, links and keys live under the managed account's home folder.
 - **Quote modes.** Write `"0600"`, not `0600`: YAML reads an unquoted number.
-- **Removal is a declaration.** Leaving something out of the checkout never deletes it. `state: absent` does. Withdrawing a declaration stops handspike checking it and leaves files, links, packages and what script steps made in place. A withdrawn key is the exception: the Agent removes the value it added, if it can still verify it.
+- **Removal is a declaration.** Use `state: absent` for explicit removal. Withdrawing a declaration stops handspike checking it and leaves files, links, packages and what script steps made in place. Withdrawing a job plans its removal on the next operator apply. When a key is withdrawn, the Agent removes the value it added if it can still verify it.
 - **Keep secrets out.** Supply no password, token or key in the checkout. Choose names for script inputs, such as `TOOL_FILE` rather than `API_TOKEN_FILE`, that do not look like credentials. If they do, the Agent cannot monitor the step.
 - **Names stay literal.** `${variable}` works in values, but not in names, destination paths, tags or Bash source.

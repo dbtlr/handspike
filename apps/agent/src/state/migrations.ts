@@ -220,6 +220,20 @@ export const migrations: readonly Migration[] = [
         WHERE kind = 'activity' AND json_extract(payload, '$.event') IN ('held','hold-changed','cleared');
     `,
   },
+  {
+    name: 'Scheduled job occurrences in the state-shift log',
+    number: 5,
+    sql: `
+      DROP TRIGGER log_entry_takes_a_known_kind;
+      CREATE TRIGGER log_entry_takes_a_known_kind BEFORE INSERT ON log_entry
+      WHEN NEW.kind NOT IN ('observed', 'run', 'operation', 'activity', 'occurrence')
+      BEGIN
+        SELECT RAISE(ABORT, 'the state-shift log takes only the entry kinds its version knows');
+      END;
+      CREATE INDEX occurrence_installation ON log_entry (json_extract(payload, '$.installation'))
+        WHERE kind = 'occurrence';
+    `,
+  },
 ];
 
 /** The number of the newest migration this Agent knows. */

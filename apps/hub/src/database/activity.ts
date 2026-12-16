@@ -15,6 +15,8 @@ import type { ReportEntry } from '@handspike/api/report.js';
 import type { PlanView } from '@handspike/api/requests.js';
 import type { OperationPayload } from '@handspike/api/run-entry.js';
 import { redactText } from '@handspike/engine/capture/redact.js';
+import { occurrenceSchema } from '@handspike/engine/jobs/schema.js';
+import type { Occurrence } from '@handspike/engine/jobs/schema.js';
 import { z } from 'zod';
 
 import { nodeStateStore } from './stores.js';
@@ -24,6 +26,7 @@ const evidenceSchema = z.object({
   candidate: candidateVersion.optional(),
   from: activityVersions.optional(),
   log: z.string().optional(),
+  occurrence: occurrenceSchema.optional(),
   reason: z.string(),
   run: z.string().optional(),
   sequence: z.int().positive().optional(),
@@ -32,9 +35,9 @@ const evidenceSchema = z.object({
 
 type Activity = z.infer<typeof evidenceSchema> & {
   node: NodeIdentity;
-  source: 'agent' | 'operator';
+  source: 'agent' | 'operator' | 'job';
   subject: string;
-  event: ActivityPayload['event'] | 'working' | 'skipped';
+  event: ActivityPayload['event'] | Occurrence['event'] | 'working' | 'skipped';
   occurredAt: string;
   recordedAt: string;
 };
@@ -80,6 +83,65 @@ export function recordIndependentActivity(
     sequence: entry.sequence,
     source: 'agent',
     ...(payload.event === 'started' && { attempt: entry.sequence }),
+  });
+}
+
+const jobReasons: Record<Occurrence['event'], string> = {
+  completed: 'The scheduled command exited successfully.',
+  failed: 'The scheduled command failed.',
+  missed: 'The Agent confirmed the scheduled start was missed.',
+  overlap: 'An earlier invocation was still running.',
+  started: 'The scheduled command started.',
+  unknown: 'The outcome could not be established.',
+};
+
+/** A job survives Agent restarts. Match its outcome even if it arrives in another log. */
+export function latestOccurrence(
+  database: Database,
+  node: NodeIdentity,
+  { name, installation, scheduledAt }: Pick<Occurrence, 'name' | 'installation' | 'scheduledAt'>,
+) {
+  const row = database
+    .query<{ evidence: string }, [string, string, string, string]>(
+      `SELECT evidence FROM activity WHERE source = 'job' AND node = ? AND subject = ?
+       AND json_extract(evidence, '$.occurrence.installation') = ?
+       AND json_extract(evidence, '$.occurrence.scheduledAt') = ?
+       ORDER BY position DESC LIMIT 1`,
+    )
+    .get(node, `jobs.schedule:${name}`, installation, scheduledAt);
+  return row && evidenceSchema.parse(JSON.parse(row.evidence));
+}
+
+export function recordOccurrence(
+  database: Database,
+  node: NodeIdentity,
+  log: string,
+  entry: ReportEntry,
+  recordedAt: string,
+) {
+  const occurrence = occurrenceSchema.parse(entry.payload);
+  const { name, event } = occurrence;
+  const previous = latestOccurrence(database, node, occurrence)?.occurrence;
+  // A replacement log may replay the entire file. A definitive outcome stands.
+  if (
+    previous &&
+    (event === 'started' ||
+      event === previous.event ||
+      (previous.event !== 'started' && previous.event !== 'unknown'))
+  ) {
+    return;
+  }
+  append(database, {
+    event,
+    log,
+    node,
+    occurredAt: entry.occurredAt,
+    occurrence,
+    reason: jobReasons[event],
+    recordedAt,
+    sequence: entry.sequence,
+    source: 'job',
+    subject: `jobs.schedule:${name}`,
   });
 }
 

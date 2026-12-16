@@ -1,6 +1,7 @@
 import type { Formula } from '../formula/formula.js';
 import { filesFile, filesLink } from './files.js';
 import { handspikeBinary } from './handspike.js';
+import { jobFormula } from './jobs.js';
 import { packageFormula } from './packages.js';
 import { scriptStep } from './scripts.js';
 import { settingsKey } from './settings.js';
@@ -15,6 +16,7 @@ export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
     settingsKey,
     scriptStep,
     packageFormula,
+    jobFormula,
     updateFormula,
   ].map((f): [string, Formula] => [f.name, f as Formula]),
 );
