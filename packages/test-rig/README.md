@@ -241,6 +241,36 @@ On each test machine, the test checks that:
 7. `state: absent` removes the entry from `handspike.toml` and the tool's versions, and a second plan needs no operation.
 8. `handspike state` shows the mise rows with their installed versions.
 
+### Prove the apt adapter
+
+The apt test, `src/apt.rig.test.ts`, proves the apt package adapter of [Managing packages](../../docs/packages.md) with the shipped programs on the Linux test machine. apt does not exist on the macOS test machine, so the test has no macOS case. It needs a running rig and network access, because every authorized install refreshes the package index and downloads packages. Run the file alone, as the pairing test:
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/apt.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+It takes about three minutes. The test prints the key lines of each proof, each on a line that starts with `[apt`.
+
+The test sets up the Hub and the guest as the delivery test does, in `~/handspike-apt` on the guest, and pairs one Node, `node-a`, by approval. Its Agent checks in every 20 seconds, so a change to a declaration or to a package on the guest reaches the Hub's plan within a check-in. apt is the machine's own, so the test changes the guest's packages. Before it starts, it removes its own rule file, `/etc/sudoers.d/handspike-apt-rig`, and `/etc/sudoers.d/90-apt`, a rule granting `apt-get` without a password that an earlier experiment on a rig may have left, so the default `apt.elevation` is tried with no such rule. It does not look for other rules. It records what dpkg lists, and at the end it releases the hold it set, removes its sudo rule, purges each package it brought in, and checks that dpkg lists what it listed before.
+
+For the upgrade proof, the test picks the first of `dnsmasq-utils`, `libeot0` and `krb5-gss-samples` that is not installed and that the index offers in two versions, one from the Debian release and one from its security archive or point release. It installs the older version outside Handspike, so a `latest` item has an update to make. It does not upgrade a package of the base image, which it could not put back.
+
+On the Linux test machine, the test checks that:
+
+1. Under the default `apt.elevation`, `sudo`, the plan holds each apt install as needing sudo, and `handspike plan` names `handspike apply --sudo-stdin --yes`. An ordinary `handspike apply --yes` pushes no run, leaves the packages as they were, and exits 80, as needing sudo.
+2. `handspike apply --sudo-stdin --yes`, with the account's password on its input, refreshes the package index and installs `hello`, and reinstalls `iperf3` from its configuration-files-only state. dpkg lists both installed, `handspike state` reports the newer refresh time, and a second plan needs no operation.
+3. A `latest` item for the upgrade package, installed at its older version and pinned with `apt-mark hold`, is held, and the hold names that package. `handspike state` reports it outdated and held. An authorized apply exits 75, as held, and leaves its version as it was.
+4. Once the test runs `apt-mark unhold`, an authorized apply upgrades it to the index's newer version, `handspike state` reports it current, and a second plan needs no operation.
+5. `state: absent` for `libiperf0` is held, because apt would also remove `iperf3`, and the hold names `iperf3`. `state: absent` for `iperf3` removes it, dpkg lists it with only its configuration files, `libiperf0` stays installed, and `handspike state` reports `libiperf0` as an undeclared dependency.
+6. A withdrawn declaration of `hello` retires its check and leaves the package installed, and `handspike state` reports it undeclared.
+7. `handspike state` shows the apt rows with their installed versions, the outdated packages of the base image, the undeclared packages with their reasons, and the time the index was last refreshed.
+8. With `apt.elevation: user` and the sudo rule `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` in `/etc/sudoers.d`, the plan sends an install with ordinary work, and an ordinary apply installs `tree` with no password. With the rule removed, an ordinary apply of `figlet` ends with that operation failed as needing sudo and exits 80. The next plan holds it as a discovered need, and an authorized apply installs it.
+9. A second plan after the applies settle needs no operation.
+
 ### Prove the encrypted Agent connection
 
 The pairing test above proves the Agent connection and the CLI's verified requests with the shipped programs, including recovery after a cut link and a Hub restart. The connection proof below runs a proof program and a proof Hub instead, and stays for what only it covers on the test machines: a Hub that replaces its listener to renew its serving certificate, and the idle cost of a connection, which it measures.
