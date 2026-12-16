@@ -56,9 +56,10 @@ const changeTimeout = 3_600_000;
 /**
  * Checks for apt's tools, given as arguments, without running them, then prints `absent`, or
  * `present <interrupted> <index>`: `yes` when dpkg's journal holds an entry, as apt itself checks,
- * and the newest modification time in the lists folder, or `none` when it holds no package list.
+ * and the time of the last refresh, or `none` when the lists folder holds no package list.
  * `apt-get update` stamps each list with the mirror's time but touches the `partial` folder on
- * every refresh, so the newest time there is the last refresh.
+ * every refresh, so the newest of those is the last refresh. Nothing else in the folder counts:
+ * an install that downloads a package rewrites `auxfiles` on a `mirror+file:` source.
  */
 export const inspectScript = `
 for tool in "$@"; do
@@ -71,7 +72,7 @@ done
 index=none
 for list in ${aptLists}/*_Packages*; do
   if [ -f "$list" ]; then
-    index=$(/usr/bin/stat -c %Y ${aptLists}/* | /usr/bin/sort -n | /usr/bin/tail -n 1)
+    index=$(/usr/bin/stat -c %Y ${aptLists}/partial ${aptLists}/*_Packages* ${aptLists}/*Release 2>/dev/null | /usr/bin/sort -n | /usr/bin/tail -n 1)
     break
   fi
 done

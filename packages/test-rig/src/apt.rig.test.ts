@@ -174,6 +174,8 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
   let upgraded = '';
   let older = '';
   let candidate = '';
+  /** The refresh time `handspike state` reported after the authorized apply refreshed the index. */
+  let refreshedAt: string | undefined;
 
   const guestOrFail = (): Guest => {
     if (guest === undefined) {
@@ -219,9 +221,11 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     );
     return ran.code === 0 ? ran.stdout.trim() : 'unknown';
   };
-  /** The newest modification time in apt's lists folder, as the adapter reads the last refresh. */
+  /** The time of the last refresh of apt's index, read as the adapter reads it. */
   const indexTime = async (): Promise<number> => {
-    const ran = await guestOrFail().run('stat -c %Y /var/lib/apt/lists/* | sort -n | tail -n 1');
+    const ran = await guestOrFail().run(
+      'stat -c %Y /var/lib/apt/lists/partial /var/lib/apt/lists/*_Packages* /var/lib/apt/lists/*Release 2>/dev/null | sort -n | tail -n 1',
+    );
     expect(ran.code, ran.stderr).toBe(0);
     return Number(ran.stdout.trim());
   };
@@ -522,7 +526,8 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
         ['hello', 'iperf3'].every((name) => rowOf(seen, name)?.declared === true) &&
         seen.packages?.apt?.refreshedAt !== known,
     );
-    say(`index refreshed at: ${known ?? '(none)'} -> ${reported.packages?.apt?.refreshedAt ?? ''}`);
+    refreshedAt = reported.packages?.apt?.refreshedAt ?? undefined;
+    say(`index refreshed at: ${known ?? '(none)'} -> ${refreshedAt ?? ''}`);
     expect(rowOf(reported, 'hello')).toMatchObject({
       declared: true,
       installedByHandspike: true,
@@ -557,6 +562,9 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
       Boolean(rowOf(seen, upgraded)?.outdated && rowOf(seen, upgraded)?.held),
     );
     say(`state: ${JSON.stringify(rowOf(outdated, upgraded))}`);
+    // The install outside Handspike downloaded a package but refreshed nothing.
+    say(`index refreshed at, after that install: ${outdated.packages?.apt?.refreshedAt ?? ''}`);
+    expect(outdated.packages?.apt?.refreshedAt).toBe(refreshedAt);
     expect(rowOf(outdated, upgraded)).toMatchObject({
       declared: true,
       installedByHandspike: false,
