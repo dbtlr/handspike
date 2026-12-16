@@ -10,10 +10,10 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 - `bun run check`: run the format check, lint, and type check.
 - `bun run fix`: format, and apply the safe lint fixes.
 - `bun run test`: run the `test` script of every package.
-- `bun run skills:loom`: install Loom's `loom` and `loom-changelog` skills for agents. Run it after every Loom update.
+- `bun run skills:loom`: install Loom's `loom-typescript` and `loom-changelog` skills for agents. Run it after every Loom update.
 - `bun run rig:up`, `bun run rig:status`, `bun run rig:down`: start, show, and remove the test rig, throwaway Linux and macOS virtual machines to try Hub and Agent work on before it touches a real Node. They need a Mac with Tart. `packages/test-rig/README.md` describes the rig.
 
-`loom init` cannot yet install a skill at a repository root. So `skills:loom` lets it write the skills into `apps/handspike/.agents/skills/`, then copies them to `.agents/skills/` at the root, which `.claude/skills/` links to. The `loom-changelog` skill describes the `.changes/` folder of `apps/handspike`.
+`skills:loom` runs `loom init` in `apps/handspike`, whose `loom.config.json` names the repository root as the skill root, so Loom writes the skills to `.agents/skills/` there and links each from `.claude/skills/`. The `loom-changelog` skill applies to `apps/handspike`, the one package with a `.changes/` folder.
 
 Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for every package in `apps/` and `packages/`. `packages/test-rig` turns `host-bypass` off, because the rig is a plain Bun script, not a Loom application. The plugin requires the exact `@loomcli/core` version it was released with, so a Loom update moves it to the same version as the `@loomcli/*` packages, which every package that uses Loom pins at one version.
 
@@ -52,5 +52,5 @@ Test the executor, formulas, and lane adapters in a real scratch folder. Script 
 
 - The decision records in `docs/decisions/` and the glossary in `docs/glossary.md` bind every change. Check a plan against the records, and use the glossary's terms in code, documentation, and records: a managed machine is a Node, not a System or a host.
 - A decision record is `proposed` until the code that enforces it lands.
-- Handspike is built on Loom. When Loom lacks a feature handspike needs, request it from the Loom project. Work around it here only when that is agreed, and say so where the workaround lives, as the `skills:loom` entry does.
+- Handspike is built on Loom. When Loom lacks a feature handspike needs, request it from the Loom project. Work around it here only when that is agreed, and say so where the workaround lives.
 - The repository may be published. Source, tests, fixtures, and documentation name no person, private machine, address, or secret. Use neutral placeholders such as `node-a`, `user`, and `example.com`.
