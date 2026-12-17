@@ -3,6 +3,7 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { Report } from '@handspike/api/report.js';
 
 import { behindStore } from '../database/behind.js';
+import { networkHold } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import { applyLocked, markPlan, settleRuns, stateMoved } from './apply.js';
@@ -161,7 +162,7 @@ export function applyFinisher(c: FinisherContext): Finisher {
   async function finish(node: NodeIdentity, report: Report): Promise<void> {
     try {
       const heardAt = Date.parse(c.now());
-      if (behind.get(node) === undefined) {
+      if (networkHold(c.database, node) || behind.get(node) === undefined) {
         // Read before the lock, so a report from a Node that is not behind never holds it.
         return;
       }

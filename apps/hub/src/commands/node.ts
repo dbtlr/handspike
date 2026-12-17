@@ -14,6 +14,7 @@ import { nodeRefuseCommand } from './node-refuse.js';
 import { nodeRequestsCommand } from './node-requests.js';
 import { nodeRevokeCommand } from './node-revoke.js';
 import { nodeUpdateCommand } from './node-update.js';
+import { verifyNetworkCommand } from './node-verify-network.js';
 
 /**
  * Approving and refusing pairing requests, and revocation, determine whom the Hub trusts
@@ -35,4 +36,5 @@ export const nodeCommand = new Command('node', {
   .command(nodeRefuseCommand)
   .command(nodeRequestsCommand)
   .command(nodeRevokeCommand)
-  .command(nodeUpdateCommand);
+  .command(nodeUpdateCommand)
+  .command(verifyNetworkCommand);

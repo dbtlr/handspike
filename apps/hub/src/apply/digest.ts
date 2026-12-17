@@ -13,8 +13,18 @@ import type { NodePlan } from './plan.js';
 export function planDigest(plan: NodePlan): string {
   const covered = {
     approveJobs: plan.approveJobs === true,
+    ...(plan.identity && { identity: true }),
     basis: plan.basis,
-    held: plan.held.map(({ id, reason, needsSudo, elevation, checkAs }) => ({
+    ...(plan.recovery && {
+      recovery: {
+        checks: plan.recovery.checks,
+        operation: plan.recovery.operation,
+        proof: plan.recovery.proof ?? null,
+        run: plan.recovery.run,
+      },
+    }),
+    held: plan.held.map(({ id, reason, needsSudo, elevation, checkAs, network }) => ({
+      ...(network && { network }),
       checkAs: checkAs ?? null,
       elevation: elevation ?? null,
       id,

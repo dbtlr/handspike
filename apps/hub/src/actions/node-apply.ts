@@ -7,6 +7,7 @@ import {
 } from '@handspike/api/describe.js';
 import { followRun } from '@handspike/api/follow.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
+import { needsNetworkApproval } from '@handspike/api/requests.js';
 import type {
   ApplyAnswer,
   ApplyRefusal,
@@ -32,6 +33,7 @@ import { behindStore } from '../database/behind.js';
 import { openExistingDatabase } from '../database/open.js';
 import { runStore } from '../database/runs.js';
 import { localHub } from '../local/client.js';
+import { localIdentity } from '../network/ssh.js';
 import { PlanRefusedError } from './node-plan.js';
 import { databasePathFrom } from './serve.js';
 import { nextForNode } from './sudo.js';
@@ -128,7 +130,12 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
     const shown = (plan: PlanView): PlanView =>
       plan.next === undefined ? plan : { ...plan, next: sudoCommand(plan, next) };
 
-    const planned = await hub.plan(node, { approveJobs, sudo });
+    const identity = await localIdentity(host.cwd, options['identity-file']);
+    const planned = await hub.plan(node, {
+      approveJobs,
+      identity: identity !== undefined,
+      sudo,
+    });
     if (planned.outcome === 'refused') {
       await out.results({
         behind: behindNow(),
@@ -146,10 +153,20 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
       throw new ApplyNotPushedError('The plan changed. Review the new plan before applying.');
     }
 
-    if (view.run.length > 0) {
+    if (needsNetworkApproval(view) && options.digest === undefined) {
+      await out.results({ behind: behindNow(), digest, node, outcome: 'held', plan: view });
+      throw new ApplyHeldError('Review the network plan and supply --digest before applying.');
+    }
+    if (view.recovery && !view.recovery.proof) {
+      await out.results({ behind: behindNow(), digest, node, outcome: 'held', plan: view });
+      throw new ApplyHeldError(view.recovery.detail);
+    }
+    if (view.run.length > 0 || view.recovery) {
       const go = await confirm(context, {
         default: false,
-        message: `Push ${String(view.run.length)} operation(s) to ${node}?`,
+        message: view.recovery
+          ? `Release the network hold and apply this plan to ${node}?`
+          : `Push ${String(view.run.length)} operation(s) to ${node}?`,
         option: 'yes',
       });
       if (!go) {
@@ -161,7 +178,21 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
 
     // The abort signal is never given to the apply: an abort stops only the follower.
     const password = sudo ? await passwordFrom(host, byName, options.yes) : undefined;
-    const answer = await hub.apply(node, { approveJobs, digest, sudoPassword: password });
+    const answer = await hub.apply(node, {
+      approveJobs,
+      approveNetwork: needsNetworkApproval(view) ? true : undefined,
+      digest,
+      identity,
+      sudoPassword: password,
+    });
+    if (
+      (answer.outcome === 'nothing-to-do' ||
+        answer.outcome === 'pushed' ||
+        answer.outcome === 'held') &&
+      answer.plan.recovery?.proof
+    ) {
+      await out.info(`Network hold released on ${node}.`);
+    }
     switch (answer.outcome) {
       case 'refused': {
         await out.results({

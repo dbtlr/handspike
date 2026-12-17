@@ -26,6 +26,9 @@ export type RunContext = {
    * operation, and the run carries on.
    */
   starting(id: string, description: string, index: number): Promise<void>;
+  /** A network barrier surrounds the write and its verification, never an already satisfied probe. */
+  beforeChange?(index: number): Promise<void>;
+  afterChange?(index: number): Promise<void>;
   /**
    * Called with each operation's result and its index in the list given as soon as it is decided,
    * once per operation, in the order the run decided them, so a status reaches whoever watches
@@ -225,6 +228,7 @@ export async function runOperations(
           );
           continue;
         }
+        await ctx.beforeChange?.(index);
         if (f.applyMany === undefined) {
           let applied;
           try {
@@ -237,15 +241,15 @@ export async function runOperations(
             continue;
           }
           try {
-            resolve(
-              index,
+            const result = await verify(
+              { ...formulaCtx, written: applied.written?.get(0) },
               prepared,
-              ...(await verify(
-                { ...formulaCtx, written: applied.written?.get(0) },
-                prepared,
-                applied.detail,
-              )),
+              applied.detail,
             );
+            if (result[0] === 'completed') {
+              await ctx.afterChange?.(index);
+            }
+            resolve(index, prepared, ...result);
           } catch (error) {
             resolve(
               index,
@@ -288,15 +292,15 @@ export async function runOperations(
         }
         const detail = applied.details?.[position] ?? applied.detail;
         try {
-          resolve(
-            index,
+          const result = await verify(
+            { ...formulaCtx, written: applied.written?.get(position) },
             prepared,
-            ...(await verify(
-              { ...formulaCtx, written: applied.written?.get(position) },
-              prepared,
-              detail,
-            )),
+            detail,
           );
+          if (result[0] === 'completed') {
+            await ctx.afterChange?.(index);
+          }
+          resolve(index, prepared, ...result);
         } catch (error) {
           resolve(index, prepared, 'failed', `${messageOf(error)}; ${detail}`, undefined, error);
         }

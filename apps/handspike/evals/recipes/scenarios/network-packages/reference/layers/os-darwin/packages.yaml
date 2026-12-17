@@ -1,0 +1,3 @@
+items:
+  - { manager: brew, name: tunnelblick, version: latest, options: { kind: cask } }
+  - { manager: brew, name: jq, version: latest, autoUpdate: true }

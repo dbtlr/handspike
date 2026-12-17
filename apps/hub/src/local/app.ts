@@ -6,8 +6,10 @@ import type { VersionPolicy } from '@handspike/api/version.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { z } from 'zod';
 
 import type { InventoryRefreshAnswer } from '../inventory/refresh.js';
+import type { Recovery } from '../network/recovery.js';
 import type { OperatorRequests } from '../requests/requests.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
 import { localRoute } from './paths.js';
@@ -17,6 +19,7 @@ import { localRoute } from './paths.js';
 
 /** The work the local socket hands the serving Hub. */
 export type LocalAppSettings = {
+  readonly verify?: Recovery['verify'] | undefined;
   /** The Hub's own version: the socket serves only a command of the same version. */
   readonly version: string;
   /** The plan and the apply of ADR-0046 for the Node a command names, without the grant check. */
@@ -104,6 +107,22 @@ export function localApp(settings: LocalAppSettings): Hono {
     localRoute('inventory'),
     forNode(async (node, context) => context.json(await settings.inventory(node))),
   );
+  if (settings.verify) {
+    const verify = settings.verify;
+    app.post(
+      localRoute('verify-network'),
+      limited,
+      forNode(async (node, context) => {
+        const body = z
+          .strictObject({ identity: z.string().startsWith('/').optional() })
+          .safeParse(await context.req.json().catch(() => null));
+        if (!body.success) {
+          return context.json({ code: 'malformed' }, 400);
+        }
+        return context.json(await verify(node, body.data.identity));
+      }),
+    );
+  }
   app.notFound(notFound);
   return app;
 }

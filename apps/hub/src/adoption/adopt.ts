@@ -22,6 +22,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import type { NodeCredentials, PairingHashes } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
+import { networkBlock } from '../database/network-hold.js';
 import { pairingRequests } from '../database/pairing-requests.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
@@ -111,6 +112,10 @@ export async function adopt(
   declaration: Declaration,
   run: RunIdentity = newRunIdentity(),
 ): Promise<AdoptionRecord> {
+  const blocked = networkBlock(context.database, declaration.node);
+  if (blocked) {
+    throw new AdoptionRefusedError(blocked);
+  }
   if (storedTrustAnchor(context.database) === undefined) {
     // An Agent pairs only with a Hub that serves TLS under its anchor (ADR-0053).
     throw new AdoptionRefusedError(

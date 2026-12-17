@@ -418,7 +418,9 @@ export const packagesPlanner: Planner = {
     const policy = updatePolicy.parse({
       intervalSeconds: host.packageUpdateInterval ?? dailySeconds,
       itemFormulaVersion: packageFormula.version,
-      items: optedIn.map((item) => (item.manager === 'apt' ? protectPins(item, pins) : item)),
+      items: optedIn.map(({ changesNetwork: _network, ...item }) =>
+        item.manager === 'apt' ? protectPins(item, pins) : item,
+      ),
       aptElevation: optedIn.some((item) => item.manager === 'apt')
         ? (packages?.aptElevation ?? 'sudo')
         : 'sudo',

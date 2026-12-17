@@ -2,6 +2,7 @@ import type { Exchange, Unanswered } from '@handspike/api/connection.js';
 import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import {
   logChangedSchema,
+  networkHeldSchema,
   runAcceptedSchema,
   runPushStatuses,
   runWithdrawnRefusalSchema,
@@ -25,7 +26,10 @@ import type { AgentCalls } from '@handspike/service/hub-connections.js';
 /** How a push ended. */
 export type PushCallOutcome =
   | { readonly kind: 'accepted'; readonly entry: EntryPosition }
-  | { readonly kind: 'refused'; readonly code: 'log_changed' | 'withdrawn' | 'too_many_runs' }
+  | {
+      readonly kind: 'refused';
+      readonly code: 'log_changed' | 'withdrawn' | 'too_many_runs' | 'network_held';
+    }
   | Unanswered;
 
 /** How a withdrawal ended. */
@@ -95,6 +99,9 @@ export async function pushToAgent(
       : unreadable(status);
   }
   if (status === 409) {
+    if (networkHeldSchema.safeParse(body).success) {
+      return { code: 'network_held', kind: 'refused' };
+    }
     if (logChangedSchema.safeParse(body).success) {
       return { code: 'log_changed', kind: 'refused' };
     }

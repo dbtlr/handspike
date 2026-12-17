@@ -726,3 +726,54 @@ test('catch-up holds a new pin with its undelivered policy but still sends unrel
   reporter.report({ formulas: supported, observed: captured(linuxReading(mise)) });
   expect(ids((await plan(false, 'report')).run)).toContain('packages.item:mise:node');
 });
+
+test('a fleet can mark a package change, even when apt has standing permission', async () => {
+  const { plan, reporter } = fleetNode(
+    'debian',
+    'items: [{manager: apt, name: curl, changesNetwork: true}]\napt: {elevation: user}',
+  );
+  reporter.report({ formulas, observed: captured(linuxAptReading(aptReading())) });
+  expect((await plan()).run[0]?.operation).toMatchObject({
+    attended: true,
+    barrier: true,
+    network: 'agent',
+  });
+  expect((await plan(false, 'report')).held[0]).toMatchObject({
+    network: 'agent',
+    reason: { kind: 'attended' },
+  });
+});
+
+test('a named apt firewall requires network checks even with standing sudo and an explicit false marker', async () => {
+  const { plan, reporter } = fleetNode(
+    'debian',
+    'items: [{manager: apt, name: ufw, changesNetwork: false}]\napt: {elevation: user}',
+  );
+  const selection = sha256(stableJson({ apt: [{ ...curl, name: 'ufw' }], inventory: true }));
+  reporter.report({
+    formulas,
+    observed: captured(linuxAptReading({ ...aptReading(), selection })),
+  });
+  expect((await plan()).run[0]?.operation).toMatchObject({
+    attended: true,
+    barrier: true,
+    network: 'agent',
+  });
+  expect((await plan(false, 'report')).held[0]?.reason).toEqual({ kind: 'attended' });
+});
+
+test('a Homebrew VPN cask without a recipe marker requires fresh network checks', async () => {
+  const { inspect, plan, reporter } = fleetNode(
+    'darwin',
+    'items: [{manager: brew, name: tunnelblick, options: {kind: cask}}]',
+  );
+  inspect('yes');
+  const item = { ...hello, kind: 'cask', name: 'tunnelblick' };
+  const selection = sha256(stableJson({ inventory: true, items: [item] }));
+  reporter.report({ formulas, observed: captured({ ...reading, selection }), platform: 'darwin' });
+  expect((await plan()).run[0]?.operation).toMatchObject({
+    attended: true,
+    barrier: true,
+    network: 'agent',
+  });
+});

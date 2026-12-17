@@ -99,6 +99,11 @@ the declared log on the Node.
 
 ## Follow a hold
 
+The Hub records the Node-wide [network hold](network-recovery.md) under
+`network:recovery` with source `operator`. A successful recovery check
+changes its reason. After a failure, only the Agent's acknowledgement of
+a newly approved release clears it.
+
 An apply or its continuation records a hold when it leaves an operation out.
 The Agent can also record a hold on independent work. Follow each source and
 subject separately. `held` opens the hold. A change of reason, observed

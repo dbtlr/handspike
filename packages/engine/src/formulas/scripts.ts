@@ -191,6 +191,7 @@ export const scriptStep: Formula<ScriptOperation, number> = {
   version: 1,
   privilege: 'user',
   inputs: scriptOperation,
+  changesNetwork: (step) => !('retire' in step) && step.changesNetwork === true,
   subject: (step) => step.name,
   describe: (step) => {
     if ('retire' in step) {

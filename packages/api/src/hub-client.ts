@@ -172,6 +172,7 @@ export function hubClient({
         applyPath,
         {
           approveJobs: options?.approveJobs || undefined,
+          approveNetwork: options?.approveNetwork,
           digest,
           sudoPassword: options?.sudoPassword,
         },

@@ -3,7 +3,12 @@ import type { Database } from 'bun:sqlite';
 import { runIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { readBody } from '@handspike/api/read-body.js';
-import { applyRequestSchema, planRequestSchema, stateRunsLimit } from '@handspike/api/requests.js';
+import {
+  needsNetworkApproval,
+  applyRequestSchema,
+  planRequestSchema,
+  stateRunsLimit,
+} from '@handspike/api/requests.js';
 import type {
   ApplyAnswer,
   PlanAnswer,
@@ -43,6 +48,7 @@ const capturedPackages = z.object({
 
 /** What the Hub's requests act through: the same database, checkout, and pusher as `node apply`. */
 export type RequestSettings = {
+  readonly recovery?: ApplyContext['recovery'];
   readonly database: Database;
   /** The Hub's checkout of the Fleet configuration, or `undefined` when it serves without one. */
   readonly checkout: string | undefined;
@@ -99,6 +105,10 @@ export const notDeclaredDetail = 'no file under fleet/hosts declares it.';
  */
 export const planningFailedDetail = "the Hub failed to make it; the Hub's log says why.";
 
+const localPlanRequestSchema = planRequestSchema.extend({ identity: z.boolean().optional() });
+const localApplyRequestSchema = applyRequestSchema.safeExtend({
+  identity: z.string().startsWith('/').optional(),
+});
 const noFleetConfiguration = () =>
   Response.json({ code: 'no_fleet_configuration' }, { status: 503 });
 
@@ -193,12 +203,25 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     if (granted && !grants.includes('apply')) {
       return notGranted('apply');
     }
-    const body = readBody(text === '' ? '{}' : text, applyRequestSchema, 'The request', 'the Hub');
+    const body = readBody(
+      text === '' ? '{}' : text,
+      granted ? applyRequestSchema : localApplyRequestSchema,
+      'The request',
+      'the Hub',
+    );
     if (body.kind === 'malformed') {
       return malformed(body.detail);
     }
     const { approveJobs, sudoPassword } = body.value;
-    const request = { approveJobs, sudo: sudoPassword !== undefined };
+    const identity =
+      !granted && 'identity' in body.value && typeof body.value.identity === 'string'
+        ? body.value.identity
+        : undefined;
+    const request = {
+      approveJobs,
+      identity: identity !== undefined,
+      sudo: sudoPassword !== undefined,
+    };
     const planned = await planFor(node, checkout, request);
     if (planned.kind === 'refused') {
       return Response.json({
@@ -218,17 +241,32 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
         outcome: 'plan-changed',
       } satisfies ApplyAnswer);
     }
+    if (needsNetworkApproval(plan) && !body.value.approveNetwork) {
+      return Response.json({
+        ...shown,
+        behind: behindOf(node),
+        outcome: 'not-pushed',
+        refusal: {
+          detail:
+            'Use a current client and explicitly approve the reviewed network plan with --digest.',
+          kind: 'malformed',
+        },
+      } satisfies ApplyAnswer);
+    }
     if (stopped) {
       return stopping();
     }
     const context: ApplyContext = {
       // Asked again just before the push: `stop` may come while the Hub withdraws an unanswered run.
       admit: () => !stopped,
+      approveNetwork: body.value.approveNetwork,
       checkout,
       database,
+      identity,
       now,
       pushLocks,
       pusher,
+      recovery: settings.recovery,
       ...(settings.formulas === undefined ? {} : { formulas: settings.formulas }),
     };
     const result = await applyPlan(context, plan, sudoPassword);
@@ -301,12 +339,17 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
     }
   };
 
-  const plan = async (node: NodeIdentity, text: string): Promise<Response> => {
+  const plan = async (node: NodeIdentity, text: string, local = false): Promise<Response> => {
     const grants = await readGrants(node, checkout, settings.warn);
     if (checkout === undefined || grants === undefined) {
       return noFleetConfiguration();
     }
-    const body = readBody(text === '' ? '{}' : text, planRequestSchema, 'The request', 'the Hub');
+    const body = readBody(
+      text === '' ? '{}' : text,
+      local ? localPlanRequestSchema : planRequestSchema,
+      'The request',
+      'the Hub',
+    );
     if (body.kind === 'malformed') {
       return malformed(body.detail);
     }
@@ -330,7 +373,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
 
     operator: {
       apply: async (node, text) => tracked(apply(node, text, false)),
-      plan,
+      plan: async (node, text) => plan(node, text, true),
     },
 
     plan,

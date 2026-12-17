@@ -25,6 +25,8 @@ import { runStore } from '@handspike/hub/src/database/runs.js';
 import type { RunRecord } from '@handspike/hub/src/database/runs.js';
 import { fleetAnswerSource } from '@handspike/hub/src/fleet-answer.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
+import type { CheckSsh } from '@handspike/hub/src/network/recovery.js';
+import { networkRecovery } from '@handspike/hub/src/network/recovery.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
 import { agentLinks } from '@handspike/hub/src/runs/links.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
@@ -187,6 +189,8 @@ export type AgentAnswer = Awaited<ReturnType<AgentHandlers['serve']>>;
  * whose requests it can stop answering while its Agent connections stay.
  */
 export type LiveHub = {
+  readonly recovery: ReturnType<typeof networkRecovery>;
+  checkSsh: CheckSsh;
   readonly database: Database;
   readonly pusher: RunPusher;
   /** The Hub's Agent connections, as `serve` builds them. */
@@ -333,6 +337,16 @@ export async function startRoundTrip(
       ...(withdrawAttempts === undefined ? {} : { withdrawAttempts }),
     });
     const pushLocks = pushLockFolder(join(scratch, 'hub.db'));
+    const stopRecovery = new AbortController();
+    closers.push(() => stopRecovery.abort());
+    const recovery = networkRecovery({
+      checkSsh: (...args) => hub.checkSsh(...args),
+      database,
+      links,
+      now: hubNow,
+      pushLocks,
+      signal: stopRecovery.signal,
+    });
     const finisher =
       fleet === undefined
         ? undefined
@@ -353,8 +367,9 @@ export async function startRoundTrip(
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => undefined,
       recordReport: reportRecorder(database, hubNow),
-      reportRecorded: (reported, report) => {
+      reportRecorded: async (reported, report) => {
         hub.afterReport?.();
+        await recovery.afterReport(reported);
         if (finisher !== undefined) {
           void finisher.afterReport(reported, report);
         }
@@ -365,6 +380,7 @@ export async function startRoundTrip(
         now: hubNow,
         pushLocks,
         pusher,
+        recovery,
         warn: () => {},
       }),
       ...(source === undefined ? {} : { fleetAnswerFor: source }),
@@ -403,6 +419,9 @@ export async function startRoundTrip(
         hubSkewMs += ms;
       },
       afterReport: undefined,
+      checkSsh: async () => {
+        throw new Error('No SSH login');
+      },
       cli: () =>
         hubClient({ credential: issued.cliCredential, fetch: peer.fetch, origin, version }),
       cutConnection: () => {
@@ -432,10 +451,14 @@ export async function startRoundTrip(
         }
         return record;
       },
+      recovery,
       resumeRequests: () => {
         paused = false;
       },
-      stop: async () => hubServer.stop(true),
+      stop: async () => {
+        stopRecovery.abort();
+        await hubServer.stop(true);
+      },
     };
 
     const home = join(scratch, 'home');
@@ -556,6 +579,12 @@ export async function startRoundTrip(
         });
         openLog = () => loop.log();
         const queue = startRunQueue({
+          network: {
+            path: paths.networkHold,
+            platform,
+            refresh: loop.refreshState,
+            timeoutMs: 5000,
+          },
           ...(authorize ? { authorize } : {}),
           backupDir: () => mkdtempSync(join(scratch, 'backups-')),
           clock: agentClock,

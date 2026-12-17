@@ -7,6 +7,7 @@ import { expect, test } from 'vite-plus/test';
 import { hubKey } from '../adoption/hub-key.js';
 import { accessRoute } from '../database/access-routes.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { failedNetworkChange } from '../network/fixture.js';
 import { SudoRefusedError } from '../ssh/errors.js';
 import { manageAccess } from './access.js';
 import { accessFixture } from './fixture.js';
@@ -234,3 +235,10 @@ test.each([{ administrator: 'operator2' }, { agent_state: '~/moved' }, { port: 2
     expect(world.opened).toBe(opened);
   },
 );
+
+test('a network hold blocks SSH access work before opening any connection', async () => {
+  const { context, node, run, world } = await scenario();
+  failedNetworkChange(context.database, node, context.now());
+  expect((await run()).servers[0]?.detail).toContain('verify-network');
+  expect(world.opened).toBe(0);
+});

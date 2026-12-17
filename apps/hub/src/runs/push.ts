@@ -8,6 +8,7 @@ import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
+import { networkDetail, networkHold } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import type { RunOutcome } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
@@ -249,6 +250,10 @@ export function runPusher({
     operations: readonly RunOperation[],
     sudoPassword?: string,
   ): { push: RunPush } | PushRefusal {
+    const hold = networkHold(database, node);
+    if (hold) {
+      return { detail: networkDetail(hold), kind: 'malformed' };
+    }
     const reported = reports.get(node)?.versions.agent;
     const connected = calls.agentVersion(node);
     const log = logOf(node);
@@ -284,6 +289,10 @@ export function runPusher({
 
   return {
     pushRun: async (node, operations, options = {}) => {
+      const hold = networkHold(database, node);
+      if (hold) {
+        return { kind: 'not-pushed', reason: { detail: networkDetail(hold), kind: 'malformed' } };
+      }
       const reachable = targetFor(node);
       if ('kind' in reachable) {
         return { kind: 'not-pushed', reason: reachable };

@@ -256,6 +256,32 @@ and verifies that the retained key still works. It also checks exact lists,
 stale approvals and loss of administrator access before last-key removal.
 Remove both disposable guests after the test.
 
+### Verify recovery after a network change
+
+Start fresh Debian and macOS guests together. Run this file alone from
+the repository root. Allow several minutes for the scheduled jobs and
+the 60-second verification deadline on each guest.
+
+```sh
+(
+  cd packages/test-rig
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    mise exec -- bun --bun vp test --run src/network.rig.test.ts --reporter=verbose
+)
+```
+
+The guest forwards the encrypted Agent connection through either of two
+private relays. The test switches paths, breaks connectivity, restarts the
+Agent and Hub and restores the original working path. It checks that an
+installed job keeps running and that a new plan needs explicit approval
+after [network recovery](../../docs/network-recovery.md).
+
+On Debian the test also uses an empty package in a guest-local apt
+repository to compare ordinary offline upgrades with the pause during a
+network hold. A separate administrator login lets the test interrupt SSH
+alone while the Agent remains reachable. Remove the disposable guests
+after the suite.
+
 ### Prove the mise adapter
 
 The mise test, `src/mise.rig.test.ts`, proves the mise package adapter of [Managing packages](../../docs/packages.md) with the shipped programs on each test machine. It needs a running rig and network access, because the setup step downloads mise and mise downloads each tool. Run the file alone, as the pairing test:

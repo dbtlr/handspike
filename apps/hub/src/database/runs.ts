@@ -13,6 +13,7 @@ import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
 import { recordOperationActivity, recordStoppedActivity } from './activity.js';
+import { recordBarrier, settleBarrier } from './network-hold.js';
 import { readJson } from './stores.js';
 
 // The Hub's record of each run it pushes (ADR-0044): the run and the outcome of its call, each
@@ -177,6 +178,7 @@ type OperationRow = {
   requires: string;
   attended: number;
   barrier: number;
+  network: RunOperation['network'] | null;
   status: OperationStatus;
   detail: string | null;
   outcome_unknown: number;
@@ -319,6 +321,7 @@ function readOperation(row: OperationRow): RecordedOperation {
   return {
     attended: row.attended === 1,
     barrier: row.barrier === 1,
+    ...(row.network && { network: row.network }),
     detail: row.detail ?? undefined,
     ...(row.reason ? { reason: row.reason } : {}),
     formula: row.formula,
@@ -368,8 +371,8 @@ export function runStore(database: Database): RunStore {
   );
   const insertOperation = database.query(
     `INSERT INTO run_operation (run, position, operation, formula, formula_version, requires,
-       attended, barrier, authorized,status, detail, status_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
+       attended, barrier, network, authorized,status, detail, status_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
   );
   const pendingToUnanswered = database.query(
     "UPDATE run SET outcome = 'unanswered', settled_at = ? WHERE node = ? AND outcome = 'pending'",
@@ -452,6 +455,7 @@ export function runStore(database: Database): RunStore {
           canonicalJson(operation.requires, 'requires'),
           operation.attended ? 1 : 0,
           operation.barrier ? 1 : 0,
+          operation.network ?? null,
           authorized && !isRetirement(operation) ? 1 : 0,
           at,
         );
@@ -744,6 +748,12 @@ export function runFolder(database: Database): RunFolder {
         }
         return;
       }
+      if (payload.event === 'network') {
+        if (acceptedRunOf(payload.run)?.ended_at === null) {
+          recordBarrier(database, node, payload, at);
+        }
+        return;
+      }
       if (payload.event === 'withdrawn') {
         // The Agent logged the withdrawal before it answered, which may never arrive.
         if (row.outcome === 'unanswered') {
@@ -771,6 +781,7 @@ export function runFolder(database: Database): RunFolder {
         recordOperationActivity(database, node, log, entry, at, payload);
         return;
       }
+      settleBarrier(database, node, payload, at);
       const interrupted = payload.status === 'failed' && payload.interrupted === true;
       // An interrupted operation whose `working` entry arrives in the same report never had the
       // Hub's leave to start, since the Agent waits for an answer that shows the Hub holds it.

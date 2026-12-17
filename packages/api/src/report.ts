@@ -170,7 +170,7 @@ const payloadRules: Record<EntryKind, { message: string; schema: z.ZodType }> = 
   },
   run: {
     message:
-      'A run entry names its run and its event: accepted, with its operations, withdrawn, or ended.',
+      'A run entry names its run and event, including the operation and phase at a network barrier.',
     schema: runPayloadSchema,
   },
 };

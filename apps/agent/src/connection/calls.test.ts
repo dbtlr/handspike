@@ -208,3 +208,19 @@ test('a handler whose work throws answers 500 rather than rejecting', async () =
   const answer = await ask(serve, 'inventory');
   expect(answer).toEqual({ status: 500 });
 });
+
+test('a held Agent accepts a forward repair and refuses a hold-losing downgrade', async () => {
+  const { serve, seen } = handler({
+    runs: {
+      networkHeld: () => true,
+      push: () => ({ body: { code: 'too_many_runs' }, status: 503 }),
+      withdraw: () => ({ body: { code: 'log_changed' }, status: 409 }),
+    },
+  });
+  expect(await ask(serve, 'update', {}, 'hub/0.4.0')).toMatchObject({
+    body: { reason: 'version_mismatch' },
+    status: 422,
+  });
+  await ask(serve, 'update', {}, 'hub/0.6.0');
+  expect(seen.updates.map((entry) => entry.sender)).toEqual(['0.6.0']);
+});

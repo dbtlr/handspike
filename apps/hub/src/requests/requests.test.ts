@@ -1164,3 +1164,28 @@ backup: {command: /usr/local/bin/backup, log: /var/log/backup.log, schedule: {ev
   });
   expect(pushedPasswords).toEqual(['example', undefined]);
 });
+
+test('a network barrier requires a reviewed digest and explicit support even for an in-window CLI', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ngrants: [apply]\n',
+    'layers/base/scripts.yaml': "route: {changesNetwork: true, check: 'false', apply: 'true'}",
+  });
+  reporter.report({ formulas: [{ name: 'scripts.step', version: 1 }], version });
+  const app = appFor(checkout);
+  const party = 'cli/0.3.0';
+  const { digest } = JSON.parse((await answered(app, 'POST', planPath, { party })).body);
+  for (const body of [{}, { digest }]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- check both legacy requests before approval.
+    const reply = await answered(app, 'POST', applyPath, { body, party });
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body).outcome).not.toBe('pushed');
+  }
+  expect(
+    (await answered(app, 'POST', applyPath, { body: { digest, identity: '/key' } })).status,
+  ).toBe(400);
+  expect(pushes).toBe(0);
+  const approved = await answered(app, 'POST', applyPath, {
+    body: { approveNetwork: true, digest },
+  });
+  expect(JSON.parse(approved.body).outcome).toBe('pushed');
+});

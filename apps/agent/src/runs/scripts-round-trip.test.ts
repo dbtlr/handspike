@@ -8,6 +8,7 @@ import { behindStore } from '@handspike/hub/src/database/behind.js';
 import { nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { inventoryRecorder } from '@handspike/hub/src/database/inventory.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
+import { sshRoutes } from '@handspike/hub/src/database/ssh-routes.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
@@ -69,7 +70,13 @@ async function fixture(scripts: string, authorize?: RunQueueOptions['authorize']
     return answer;
   };
   const apply = async () => {
-    const answer = await cli.apply((await plan()).digest);
+    const preview = await plan();
+    const answer = await cli.apply(
+      preview.digest,
+      preview.plan.recovery || preview.plan.run.some(({ operation }) => operation.network)
+        ? { approveNetwork: true }
+        : {},
+    );
     if (answer.outcome !== 'pushed') {
       throw new Error(JSON.stringify(answer));
     }
@@ -94,6 +101,11 @@ async function fixture(scripts: string, authorize?: RunQueueOptions['authorize']
     behind,
     cli,
     edit: (text: string) => writeFileSync(join(fleet, 'layers/tag-dev/scripts.yaml'), text),
+    grant: (enabled: boolean) =>
+      writeFileSync(
+        join(fleet, 'fleet/hosts/node-a.yaml'),
+        `name: node-a\nos: debian\ntags: [dev]\ngrants: [${enabled ? 'apply' : ''}]`,
+      ),
     hub,
     plan,
     runs,
@@ -763,3 +775,113 @@ other:
     'private argument',
   );
 }, 15000);
+
+const networkRecipe = `
+route:
+  changesNetwork: true
+  check: 'test -f "$HOME/route"'
+  apply: 'touch "$HOME/route"'
+later:
+  check: 'test -f "$HOME/later"'
+  apply: 'touch "$HOME/later"'
+`;
+
+test('a network barrier waits for a call on a new authenticated connection before independent work', async () => {
+  const { agent, hub, trip, apply } = await fixture(networkRecipe);
+  const old = hub.links.connectionFor(node);
+  const calls: string[] = [];
+  trip.onCall = async (call, serve) => {
+    if (call.name === 'network') {
+      expect(existsSync(join(agent.home, 'later'))).toBe(false);
+      expect(hub.links.connectionFor(node)).not.toBe(old);
+      calls.push((call.body as { action: string }).action);
+    }
+    return serve(call);
+  };
+  expect((await apply()).map((op) => op.status)).toEqual(['completed', 'completed']);
+  expect(calls).toEqual(['check', 'continue']);
+  expect(agent.queue.networkHeld()).toBe(false);
+}, 15000);
+
+test('a failed call holds after a revert and restart until new checks and approval of the new state', async () => {
+  const { agent, hub, trip, apply, plan, cli, edit, runs } = await fixture(networkRecipe);
+  const old = await plan();
+  trip.onCall = async (call, serve) =>
+    call.name === 'network' && (call.body as { action: string }).action === 'check'
+      ? { body: { ...(call.body as object), node: 'another-node' }, status: 200 }
+      : serve(call);
+  expect((await apply()).map((op) => op.status)).toEqual(['failed', 'skipped']);
+  expect(existsSync(join(agent.home, 'later'))).toBe(false);
+  unlinkSync(join(agent.home, 'route'));
+  await trip.stopAgent();
+  trip.onCall = undefined;
+  await trip.restartAgent();
+  hub.advanceClock(3600000);
+  await trip.agent.loop.checkInLogged();
+  await trip.agent.loop.idle();
+  expect(trip.agent.queue.networkHeld()).toBe(true);
+  const unchecked = await plan();
+  expect((await cli.apply(unchecked.digest)).outcome).toBe('not-pushed');
+  expect((await hub.recovery.verify(node)).outcome).toBe('verified');
+  const checked = await plan();
+  expect(checked.plan.recovery?.proof).toBeDefined();
+  expect(checked.plan.run.map((item) => item.operation.id)).toContain('scripts.step:route');
+  expect((await cli.apply(old.digest)).outcome).toBe('plan-changed');
+  expect((await cli.apply(unchecked.digest)).outcome).toBe('plan-changed');
+  expect(trip.agent.queue.networkHeld()).toBe(true);
+  expect(runs()).toHaveLength(1);
+  edit(networkRecipe.slice(networkRecipe.indexOf('later:')));
+  expect((await cli.apply(checked.digest)).outcome).toBe('plan-changed');
+  expect((await apply()).every((op) => op.status === 'completed')).toBe(true);
+  expect(existsSync(join(agent.home, 'route'))).toBe(false);
+  expect(existsSync(join(agent.home, 'later'))).toBe(true);
+  expect(trip.agent.queue.networkHeld()).toBe(false);
+}, 20000);
+
+test('SSH failure alone holds a working Agent, and a verified empty plan still requires fresh approval', async () => {
+  const { agent, hub, trip, apply, plan, cli, edit, runs, grant } = await fixture(networkRecipe);
+  let repaired = false;
+  const checks: string[] = [];
+  hub.checkSsh = async (name) => {
+    checks.push(name);
+    if (!repaired) {
+      throw new Error('SSH unavailable');
+    }
+  };
+  sshRoutes(hub.database).record(
+    node,
+    { account: 'user', address: 'node.example.com', port: 22 },
+    hub.now(),
+  );
+  sshRoutes(hub.database).recordManagedAccount(node, 'user');
+  const result = await apply();
+  expect(result[0]?.detail).toContain('fresh SSH login');
+  expect(hub.links.openForCalls(node)).toBe(true);
+  expect(agent.queue.networkHeld()).toBe(true);
+  expect((await hub.recovery.verify(node)).outcome).toBe('held');
+  expect(existsSync(join(agent.home, 'later'))).toBe(false);
+  edit('{}');
+  repaired = true;
+  expect((await hub.recovery.verify(node)).outcome).toBe('verified');
+  expect(checks).toEqual([node, node, node]);
+  const first = await plan();
+  expect(first.plan.run).toHaveLength(0);
+  expect((await cli.apply(first.digest)).outcome).toBe('not-pushed');
+  await trip.stopAgent();
+  await trip.restartAgent();
+  expect((await cli.apply(first.digest, { approveNetwork: true })).outcome).toBe('plan-changed');
+  expect((await cli.state()).behind?.detail).toContain('verify-network');
+  expect(trip.agent.queue.networkHeld()).toBe(true);
+  expect((await hub.recovery.verify(node)).outcome).toBe('verified');
+  const second = await plan();
+  expect(second.digest).not.toBe(first.digest);
+  grant(false);
+  await expect(cli.apply(second.digest, { approveNetwork: true })).rejects.toMatchObject({
+    problem: { kind: 'not-granted' },
+  });
+  expect(trip.agent.queue.networkHeld()).toBe(true);
+  grant(true);
+  expect((await cli.apply(second.digest, { approveNetwork: true })).outcome).toBe('nothing-to-do');
+  expect(trip.agent.queue.networkHeld()).toBe(false);
+  expect(runs()).toHaveLength(1);
+}, 30000);

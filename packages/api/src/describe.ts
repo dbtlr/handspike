@@ -162,6 +162,12 @@ export function describePlan(plan: PlanView): string[] {
     applied.length === 0
       ? [`${plan.node} matches its configuration; there is nothing to do.`]
       : [`${plan.node}: ${String(applied.length)} change(s) to apply.`, ...applied];
+  if (plan.recovery) {
+    if (applied.length === 0) {
+      lines[0] = 'No operations are planned. Releasing the hold still requires a reviewed digest.';
+    }
+    lines.unshift(`Network hold for ${plan.recovery.operation}. ${plan.recovery.detail}`);
+  }
   if (plan.cannotApply.length > 0) {
     lines.push(
       `Reported, not applied (${String(plan.cannotApply.length)}):`,
@@ -320,6 +326,10 @@ export function describeRunEnding(record: RunRecord, node: string, held: number)
       },
       lines,
     };
+  }
+  if (record.operations.some((op) => op.network && op.status === 'failed')) {
+    const message = `A network operation failed on ${node}. Check node activity. If held, repair or revert the change, run handspike-hub node verify-network ${node} and approve a fresh plan with --digest.`;
+    return { failure: { kind: 'not-completed', message }, lines };
   }
   if (failed > 0 || skipped > 0) {
     lines.push(

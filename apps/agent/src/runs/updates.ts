@@ -56,6 +56,14 @@ export async function checkPackages({
       return;
     }
     const subject = `${packageFormula.name}:${packageKey(item)}`;
+    if (formulas.get(packageFormula.name)?.changesNetwork?.(item)) {
+      activity.observeHold(
+        subject,
+        { reason: 'A network change needs a reviewed plan and an attended apply.' },
+        now(),
+      );
+      continue;
+    }
     const requiresApproval = kept.packageNeeds().includes(subject);
     // oxlint-disable-next-line eslint/no-await-in-loop -- one manager command at a time.
     const offer = await readUpgrade(pass, item, policy.aptElevation, requiresApproval);

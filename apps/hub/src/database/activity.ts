@@ -274,6 +274,26 @@ export function interruptIndependentActivity(
   }
 }
 
+export function recordNetworkHold(
+  database: Database,
+  node: NodeIdentity,
+  run: string,
+  event: 'held' | 'hold-changed' | 'cleared',
+  reason: string,
+  at: string,
+) {
+  append(database, {
+    event,
+    node,
+    occurredAt: at,
+    reason: activityReason(reason),
+    recordedAt: at,
+    run,
+    source: 'operator',
+    subject: 'network:recovery',
+  });
+}
+
 type HoldPlan = Pick<PlanView, 'held' | 'node' | 'plannedAt'>;
 
 function holdReason({ reason, needsSudo }: HoldPlan['held'][number]) {
@@ -292,7 +312,7 @@ export function recordApplyHolds(database: Database, plan: HoldPlan, recordedAt:
   const previous = database
     .query<{ subject: string; evidence: string; reason: string }, [string]>(
       `SELECT subject, evidence, json_extract(evidence, '$.reason') AS reason, MAX(position)
-     FROM activity WHERE source = 'operator' AND node = ? AND event IN ('held','hold-changed','cleared')
+     FROM activity WHERE source = 'operator' AND node = ? AND subject <> 'network:recovery' AND event IN ('held','hold-changed','cleared')
      GROUP BY subject HAVING event <> 'cleared'`,
     )
     .all(node);

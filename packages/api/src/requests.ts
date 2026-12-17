@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { driftReasonSchema, nodeDriftSchema } from './drift.js';
 import { logIdentitySchema, nodeIdentitySchema, runIdentitySchema } from './identity.js';
-import { entryPositionSchema } from './run.js';
+import { entryPositionSchema, networkChecks } from './run.js';
 import { sudoPasswordSchema } from './sudo.js';
 
 // The CLI's requests to the Hub (ADR-0046): plan, apply, the run read, and state, each for the Node
@@ -43,12 +43,14 @@ export type PlanRequest = WireOf<typeof planRequestSchema>;
 export const applyRequestSchema = z
   .strictObject({
     approveJobs: z.boolean().optional(),
+    approveNetwork: z.literal(true).optional(),
     digest: planDigestSchema.optional(),
     sudoPassword: sudoPasswordSchema.optional(),
   })
   .refine(
     (request) =>
-      request.digest !== undefined || (!request.approveJobs && request.sudoPassword === undefined),
+      request.digest !== undefined ||
+      (!request.approveNetwork && !request.approveJobs && request.sudoPassword === undefined),
   );
 
 export type ApplyRequest = z.infer<typeof applyRequestSchema>;
@@ -113,6 +115,7 @@ export const operationViewSchema = z.object({
   formula: z.string(),
   formulaVersion: z.number().int(),
   id: z.string(),
+  network: networkChecks.optional(),
   requires: names,
 });
 
@@ -124,6 +127,7 @@ const choices = {
 export const heldOperationSchema = z.object({
   description: z.string(),
   id: z.string(),
+  network: networkChecks.optional(),
   ...choices,
   reason: holdReasonSchema,
 });
@@ -146,14 +150,31 @@ export const planViewSchema = z.object({
   cannotApply: z.array(planRowSchema),
   changes: z.array(planRowSchema),
   held: z.array(heldOperationSchema),
+  identity: z.literal(true).optional(),
   next: z.string().optional(),
   node: nodeIdentitySchema,
   plannedAt: z.string(),
+  recovery: z
+    .object({
+      checks: networkChecks,
+      detail: z.string(),
+      operation: z.string(),
+      proof: z.uuid().optional(),
+      run: runIdentitySchema,
+    })
+    .optional(),
   run: z.array(plannedOperationSchema),
   sudo: z.boolean().optional(),
 });
 
 export type PlanView = WireOf<typeof planViewSchema>;
+
+/** Legacy clients cannot approve a barrier or release merely by echoing the plan digest. */
+export function needsNetworkApproval(plan: Pick<PlanView, 'recovery' | 'run'>) {
+  return (
+    Boolean(plan.recovery) || plan.run.some(({ operation }) => operation.network !== undefined)
+  );
+}
 
 /** Why the Hub makes no plan for a Node. */
 export const planRefusalSchema = z.discriminatedUnion('kind', [

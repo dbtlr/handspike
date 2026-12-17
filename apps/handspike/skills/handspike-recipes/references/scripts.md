@@ -2,6 +2,9 @@
 
 Read this when no lane or primitive holds the state you need, and you write a Bash `check` and `apply`.
 
+For a change to connectivity, use `changesNetwork: true` and follow
+[the network approval and recovery steps](../SKILL.md#mark-changes-to-connectivity).
+
 ## Declare a step
 
 `scripts.yaml` maps a step name to its declaration. A narrower scope that declares the same name replaces the whole step, so a field it leaves out reverts to the default.

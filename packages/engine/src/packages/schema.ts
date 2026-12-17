@@ -193,6 +193,40 @@ export function packageKey(
   return [item.manager, item.kind, canonicalPackageName(item.kind, item.name)].join(':');
 }
 
+// These packages can change the route even when a recipe omits the marker.
+// Share the list with the Agent so a policy saved by an older release cannot bypass review.
+const networkPackages = new Set([
+  'apt:firewalld',
+  'apt:iptables',
+  'apt:iptables-persistent',
+  'apt:netfilter-persistent',
+  'apt:nftables',
+  'apt:openconnect',
+  'apt:openvpn',
+  'apt:strongswan',
+  'apt:tailscale',
+  'apt:ufw',
+  'apt:wireguard',
+  'apt:wireguard-tools',
+  'brew:formula:openconnect',
+  'brew:formula:openvpn',
+  'brew:formula:strongswan',
+  'brew:formula:tailscale',
+  'brew:formula:wireguard-go',
+  'brew:formula:wireguard-tools',
+  'brew:cask:little-snitch',
+  'brew:cask:lulu',
+  'brew:cask:mullvad-vpn',
+  'brew:cask:tailscale',
+  'brew:cask:tailscale-app',
+  'brew:cask:tunnelblick',
+]);
+
+export function networkPackage(item: PackageItem): boolean {
+  const key = item.manager === 'apt' ? `apt:${item.name.split(':', 1)[0]}` : packageKey(item);
+  return networkPackages.has(key);
+}
+
 /**
  * The package selection the Hub sends in a capture scope. `items` holds Homebrew items only: an
  * Agent from before mise parses them with a Homebrew-only schema, and drops the `mise` and `apt`
@@ -214,7 +248,12 @@ export type PackageScope = z.infer<typeof packageScope>;
 /** Declarations of every manager, as the layers compose them or as a scope carries them. */
 type Selected = {
   inventory?: boolean | undefined;
-  items?: readonly (PackageItem & { autoUpdate?: boolean | undefined })[] | undefined;
+  items?:
+    | readonly (PackageItem & {
+        changesNetwork?: boolean | undefined;
+        autoUpdate?: boolean | undefined;
+      })[]
+    | undefined;
   mise?: readonly MiseItem[] | undefined;
   apt?: readonly AptItem[] | undefined;
   aptRules?: readonly AptItem[] | undefined;
@@ -224,7 +263,9 @@ type Selected = {
 /** Every item a selection or a composition declares, of every manager. */
 export function selectedItems(config?: Selected): PackageItem[] {
   return [
-    ...(config?.items ?? []).map(({ autoUpdate: _permission, ...item }) => item),
+    ...(config?.items ?? []).map(
+      ({ autoUpdate: _permission, changesNetwork: _network, ...item }) => item,
+    ),
     ...(config?.miseRules ?? config?.mise ?? []),
     ...(config?.aptRules ?? config?.apt ?? []),
   ];

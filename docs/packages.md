@@ -14,6 +14,34 @@ Linux. apt manages Debian packages on a Linux Node that has apt.
 Put `packages.yaml` in a [scope](fleet-configuration.md#select-scopes-with-tags).
 Each item names its `manager`. One file can declare items for every manager.
 
+Use `changesNetwork: true` on an item or a custom setup step when the change
+affects connectivity. The operation requires a reviewed digest and
+[fresh connection checks](network-recovery.md). Omit `autoUpdate: true`
+on that item. A network hold pauses all delegated upgrades on the Node
+until recovery.
+
+The Hub automatically flags these VPN and firewall packages for an attended
+apply on install, upgrade and removal. This also applies when the service
+is idle or the recipe specifies `changesNetwork: false`.
+
+| Manager and kind | Packages that require network checks |
+| --- | --- |
+| apt | `firewalld`, `iptables`, `iptables-persistent`, `netfilter-persistent`, `nftables`, `openconnect`, `openvpn`, `strongswan`, `tailscale`, `ufw`, `wireguard`, `wireguard-tools` |
+| Homebrew formula | `openconnect`, `openvpn`, `strongswan`, `tailscale`, `wireguard-go`, `wireguard-tools` |
+| Homebrew cask | `little-snitch`, `lulu`, `mullvad-vpn`, `tailscale`, `tailscale-app`, `tunnelblick` |
+
+The list matches exact names, including apt architecture qualifiers and
+Homebrew’s official qualified names. For example, `wireguard-tools:amd64`
+and `homebrew/core/openvpn` match. A third-party tap, a mise tool or
+a package such as `openvpn-doc` needs an explicit marker if it can change
+the route. Removing a declaration only retires its check.
+
+Remove `autoUpdate: true` from listed items before planning. An updated
+Agent skips those items even under a previously applied policy and
+records the hold in activity. Other eligible packages can still upgrade.
+Older Agents need the updated policy or Agent before this protection
+takes effect.
+
 ```yaml
 mise:
   minimumReleaseAge: "7d"

@@ -192,6 +192,8 @@ export type AgentStatePaths = {
   readonly kept: string;
   /** The capture scope the Hub last gave the Agent (`capture-scope.ts`). */
   readonly captureScope: string;
+  /** The network barrier survives replacement of either database. */
+  readonly networkHold: string;
   /** The check-in interval the Hub last gave the Agent (`check-in-interval.ts`). */
   readonly checkInInterval: string;
   /** The last inventory sequence reserved before publication (ADR-0049). */
@@ -234,6 +236,7 @@ export function agentStatePaths(folder: string): AgentStatePaths {
     log: join(logFolder, 'agent.db'),
     logFolder,
     movedAside: join(folder, 'moved-aside'),
+    networkHold: join(folder, 'network-hold.json'),
     nextLogFolder: join(folder, 'log.next'),
     pairingRequest: join(folder, 'pairing-request.json'),
     staged: join(folder, 'staged'),
@@ -437,6 +440,7 @@ export function removeLeftovers(paths: AgentStatePaths): void {
     paths.pairingRequest,
     paths.update,
     paths.captureScope,
+    paths.networkHold,
     paths.checkInInterval,
     paths.inventorySequence,
   ].map((path) => `${basename(path)}${temporarySuffix}`);

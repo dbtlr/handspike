@@ -26,7 +26,7 @@ const miseItem = {
   state: 'present',
   version: '18',
 };
-function fixture(apt?: ReturnType<typeof scriptedApt>) {
+function fixture(apt?: ReturnType<typeof scriptedApt>, formulas = builtInFormulas) {
   const paths = makeScratchState(process.getuid?.() ?? 0, platform);
   const open = () => openKeptStore({ now, paths, platform, warn: () => {} });
   let kept = open();
@@ -55,7 +55,7 @@ function fixture(apt?: ReturnType<typeof scriptedApt>) {
       backupDir: () => paths.folder,
       clock: clock(seconds),
       executor,
-      formulas: builtInFormulas,
+      formulas,
       kept,
       log,
       stopping: () => false,
@@ -283,4 +283,40 @@ test('a scheduled apt dependency conflict is held, not attempted, and survives r
   ]);
   expect(apt.changesSince()).toEqual(['apt-get update --error-on=any']);
   expect(apt.state.packages.get('libexample')?.version).toBe('18.1');
+});
+
+test('an adapter reporting a known network effect prevents an unattended upgrade under an old policy', async () => {
+  const apt = scriptedApt();
+  const formulas = new Map(builtInFormulas);
+  formulas.set(packageFormula.name, { ...packageFormula, changesNetwork: () => true });
+  const { approve, check, entries } = fixture(apt, formulas);
+  apt.install('example', '18.1');
+  apt.state.published.set('example', '18.2');
+  approve([aptItem], 60, 'user');
+  await check(60);
+  expect(apt.changesSince()).toEqual([]);
+  expect(entries().at(-1)?.payload).toMatchObject({
+    event: 'held',
+    reason: expect.stringContaining('network'),
+  });
+});
+
+test('a previously delegated VPN upgrade stays held on restart while unrelated upgrades run', async () => {
+  const apt = scriptedApt();
+  const { approve, check, entries, restart } = fixture(apt);
+  apt.install('tailscale', '18.1');
+  apt.install('example', '18.1');
+  apt.state.published.set('tailscale', '18.2').set('example', '18.2');
+  approve([{ ...aptItem, name: 'tailscale' }, aptItem], 60, 'user');
+  restart();
+  await check(60);
+  expect(apt.state.packages.get('tailscale')?.version).toBe('18.1');
+  expect(apt.state.packages.get('example')?.version).toBe('18.2');
+  expect(entries().map((entry) => entry.payload)).toContainEqual(
+    expect.objectContaining({
+      event: 'held',
+      reason: expect.stringContaining('network'),
+      subject: 'packages.item:apt:tailscale',
+    }),
+  );
 });

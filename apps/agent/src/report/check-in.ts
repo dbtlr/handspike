@@ -173,6 +173,8 @@ export type CheckInLoop = {
   readonly dropDrift: () => void;
   /** An explicit inventory call needs new package evidence held by the Hub. */
   readonly refreshPackages: () => Promise<boolean>;
+  /** Wait for a fresh capture, script checks and acknowledgement of the complete log. */
+  readonly refreshState: () => Promise<boolean>;
   /** The open log, which a conflict replaces. */
   readonly log: () => LocalLog;
   /** Resolves when no check-in or report runs or waits to start. */
@@ -694,6 +696,46 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   );
   request('check-in');
 
+  // Both explicit checks request fresh package evidence. Recovery must also
+  // wait for drift and script checks and every entry produced during the pass.
+  async function refreshAndReport(purpose: 'packages' | 'network') {
+    if (stopped()) {
+      return false;
+    }
+    const started = log;
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    captureWaiters.push({ refresh: true, reject, resolve });
+    request('check-in');
+    try {
+      await promise;
+    } catch {
+      return false;
+    }
+    if (stopped() || started !== log) {
+      return false;
+    }
+    const entry = log.latestObserved().get('packages');
+    if (
+      !entry ||
+      entry.payload === null ||
+      typeof entry.payload !== 'object' ||
+      !('status' in entry.payload) ||
+      entry.payload.status === 'failed'
+    ) {
+      return false;
+    }
+    if (cancelRetry) {
+      request('report');
+    }
+    await draining;
+    if (log !== started || stopped() || stand.kind !== 'known') {
+      return false;
+    }
+    return purpose === 'network'
+      ? stand.last?.sequence === log.lastSequence()
+      : (stand.last?.sequence ?? 0) >= entry.sequence;
+  }
+
   return {
     checkInLogged: async (deferred = false) => {
       scheduled ||= deferred;
@@ -718,40 +760,8 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
     onMovedAside: (listener) => {
       movedAsideListeners.push(listener);
     },
-    refreshPackages: async () => {
-      if (stopped()) {
-        return false;
-      }
-      const started = log;
-      const { promise, resolve, reject } = Promise.withResolvers<void>();
-      captureWaiters.push({ refresh: true, reject, resolve });
-      request('check-in');
-      try {
-        await promise;
-      } catch {
-        return false;
-      }
-      if (stopped() || started !== log) {
-        return false;
-      }
-      const entry = log.latestObserved().get('packages');
-      if (
-        !entry ||
-        entry.payload === null ||
-        typeof entry.payload !== 'object' ||
-        !('status' in entry.payload) ||
-        entry.payload.status === 'failed'
-      ) {
-        return false;
-      }
-      if (cancelRetry) {
-        request('report');
-      }
-      await draining;
-      return (
-        log === started && stand.kind === 'known' && (stand.last?.sequence ?? 0) >= entry.sequence
-      );
-    },
+    refreshPackages: async () => refreshAndReport('packages'),
+    refreshState: async () => refreshAndReport('network'),
     reportNow: () => {
       request('report');
     },

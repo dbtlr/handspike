@@ -65,6 +65,7 @@ const fields = z.strictObject({
   state: z.enum(['present', 'absent']),
   elevation: z.enum(['user', 'sudo', 'root']).optional(),
   checkAs: z.literal('user').optional(),
+  changesNetwork: z.boolean().optional(),
   passwordlessSudo: passwordlessSudoSchema.optional(),
   check: body,
   apply: body.optional(),
