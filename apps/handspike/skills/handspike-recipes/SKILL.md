@@ -9,6 +9,14 @@ A **recipe** says how a Node is set up. It is data in the Fleet configuration, a
 
 ## Choose the declaration
 
+For an additional login or a device’s SSH public key, use the Hub’s separate
+`handspike-hub node access` recipe. See `docs/server-access.md` in the
+Handspike repository for the JSON format and approval steps. Keep accounts
+and SSH trust out of Agent scripts and managed files. The operator provides
+the administrator login or handles setup directly where SSH is unavailable.
+Use a different public key per device. The default adds keys and preserves
+unlisted ones. Revocation is explicit unless the account uses an exact list.
+
 Take the first that fits. Declare the state that should hold, and let handspike work out the change.
 
 1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md). Use [scheduled jobs](references/jobs.md) for recurring commands on macOS and Debian.

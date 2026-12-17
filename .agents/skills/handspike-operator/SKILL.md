@@ -1,6 +1,6 @@
 ---
 name: handspike-operator
-description: Bring a machine under Handspike management, approve or replace a pairing, apply an existing recipe, or recover a Node that stopped reporting.
+description: Bring a machine under Handspike management, approve or replace a pairing, manage additional server accounts and SSH device keys, apply an existing recipe, or recover a Node that stopped reporting.
 ---
 
 # Operate a Handspike Node
@@ -147,6 +147,52 @@ Check the run ID with `handspike state --run "$run"` on the Node. Verify
 the expected operations completed and inspect the actual result. Check
 `handspike state` and plan again after the report. A clean result has no
 outstanding changes, held work or failed operations and the Node is current.
+
+## Manage optional server access
+
+Use only an explicitly selected server access recipe and operator-provided
+SSH. Ordinary pairing and Agent applies leave this work alone. Keep the
+operator's own recovery route open. If SSH is unavailable, leave account
+preparation and recovery to the operator.
+
+1. Confirm the Node pairing and managed account. Independently verify
+   the address and host public keys. Check that the server accepts
+   `~/.ssh/authorized_keys` and that local policy permits the account.
+   On Debian check public-key login for a password-locked account. On
+   macOS check Remote Login and its access group. For existing accounts
+   the operator must supply a safe home and any required membership.
+2. Use a separate non-root administrator, the Hub's matching builds
+   folder and a non-interactive SSH identity generated on the Hub.
+   Verify a fresh key-only login and uncached sudo to root and the
+   managed and additional accounts. Do not change the Agent's sudo
+   rules. Use a different key pair on every connecting device. Put
+   only the public halves in the recipe. Keep all private keys on
+   their originating machines.
+3. Run `handspike-hub node access --recipe "$recipe" --identity-file "$identity"`
+   on the Hub. Use the same database and builds paths as the serving
+   Hub. This probes real SSH and sudo and checks the current pairing.
+   Review the proposed route pin, host and administrator fingerprints,
+   account, additions, removals and warnings on each Node. The Hub
+   may install its checked helper during planning. A missing account
+   holds the keys until prepared or explicitly declared with
+   `"create": true`. Review the new plan before creation.
+4. To withdraw a device, declare its public key with `"revoke": true`
+   across the selected servers. Omitting a key keeps it in additive
+   mode. Exact mode removes unlisted keys. Never use `node revoke`
+   to withdraw one SSH key.
+5. Repeat the command with `--approve "$digest"` for each approved
+   Node. A last-key warning requires explicit approval to add
+   `--approve-last-key` and a successful independent administrator
+   recovery check. Review changed plans again. The Hub verifies a
+   fresh administrator login and sudo after each change.
+6. Check every result, including each `revoked` list. Confirm fresh
+   logins from the retained devices and refusal from the withdrawn
+   device, each using only its own key. An unconfirmed change may
+   already have taken effect. Inspect the actual account from the
+   recovery route and plan again. A clean repeat has no changes.
+
+See [Additional accounts and SSH device keys](../../../docs/server-access.md)
+for recipe examples and platform differences.
 
 ## Recover access
 

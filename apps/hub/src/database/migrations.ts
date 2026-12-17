@@ -817,6 +817,19 @@ export const migrations: readonly Migration[] = [
         WHERE kind = 'observed' AND json_extract(payload, '$.provider') = 'jobs';
     `,
   },
+  {
+    name: 'Operator-approved SSH access routes',
+    number: 20,
+    // Separate from ssh_route. Only adoption grants the Hub a route for automatic reinstall.
+    sql: `
+      CREATE TABLE access_route (
+        node TEXT PRIMARY KEY,
+        ssh TEXT NOT NULL CHECK (json_valid(ssh))
+      ) STRICT, WITHOUT ROWID;
+      CREATE UNIQUE INDEX access_machine ON access_route
+        (json_extract(ssh, '$.address'), json_extract(ssh, '$.port'));
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

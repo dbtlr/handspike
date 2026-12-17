@@ -26,7 +26,8 @@ export class ExecutorSessionError extends FatalError {
  * Serves the local executor of the account the command runs as, over the remote executor protocol
  * (ADR-0045): calls on stdin, one per line, and `hello` and the answers on stdout, which carries
  * nothing else. The Hub starts it over SSH, as the login account, through `sudo -u`, or through
- * `sudo`. It reads no credential and no state folder.
+ * `sudo`. Only an explicit pairing proof asks it to inspect the managed
+ * account's pairing locally. The answer contains only a challenge digest or null.
  *
  * When stdin ends, the programs the executor started are ended, as cancelling a run ends them,
  * every pending call is answered, and the command exits 0. A cancelled run of the command itself

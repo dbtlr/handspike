@@ -1,5 +1,6 @@
 import type { buildTargets } from '@handspike/api/update.js';
 import type { Executor } from '@handspike/engine/executor/executor.js';
+import type { RemoteExecutor } from '@handspike/engine/executor/remote/client.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
 
 // The Hub's SSH executor (ADR-0045): a connection to one machine over OpenSSH, and executors on
@@ -92,7 +93,7 @@ export type SshConnection = {
    * with `ElevationRefusedError` for any account but the login when the copy is the login
    * account's own.
    */
-  executor: (as: SshAccount) => Promise<Executor>;
+  executor: (as: SshAccount) => Promise<Executor & Partial<Pick<RemoteExecutor, 'pairingProof'>>>;
   /**
    * Ends each executor's input, waits for each to end its programs and answer its pending calls,
    * then ends the connection and removes the connection's folder. A cancelled run resolves with

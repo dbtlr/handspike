@@ -145,6 +145,7 @@ export default defineConfig({
           'apps/hub/src/actions/store.ts',
           'apps/hub/src/actions/store.test.ts',
           'apps/hub/src/actions/adopt.ts',
+          'apps/hub/src/actions/node-access.ts',
           'apps/hub/src/actions/adopt.test.ts',
           'apps/hub/src/actions/node-inspect.ts',
           'apps/hub/src/actions/node-inspect.test.ts',
@@ -168,6 +169,7 @@ export default defineConfig({
           'apps/hub/src/apply/push-lock.ts',
           'apps/hub/src/fleet-node.test.ts',
           'apps/hub/src/actions/node-plan.test.ts',
+          'apps/hub/src/actions/node-access.test.ts',
           'apps/hub/src/actions/node-apply.test.ts',
         ],
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
@@ -193,10 +195,9 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off' },
       },
       {
-        // Adoption makes the Hub's key and the folders its connections and lock live in, hashes the
-        // Agent builds it installs, and reads the declaration file, with the platform's fs, path,
-        // and crypto modules.
-        files: ['apps/hub/src/adoption/**'],
+        // Adoption and access use the platform's file, path and crypto modules for the Hub's
+        // SSH keys, connections, locks and builds.
+        files: ['apps/hub/src/adoption/**', 'apps/hub/src/access/**'],
         rules: { 'import/no-nodejs-modules': 'off' },
       },
       {
@@ -207,6 +208,8 @@ export default defineConfig({
           'apps/hub/src/ssh/rig.ts',
           'apps/hub/src/ssh/*.test.ts',
           'apps/hub/src/adoption/*.test.ts',
+          'apps/hub/src/access/*.test.ts',
+          'apps/hub/src/access/fixture.ts',
         ],
         rules: { 'node/no-sync': 'off' },
       },

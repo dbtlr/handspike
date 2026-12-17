@@ -17,6 +17,7 @@ import { mustRun } from '@handspike/engine/formulas/adoption/shared.js';
 import { agentStateUnderHome } from '@handspike/service/state-folder.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
+import { AccessPinError, checkAccessPins } from '../database/access-routes.js';
 import { nodeCredentials } from '../database/credentials.js';
 import type { NodeCredentials, PairingHashes } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
@@ -139,6 +140,18 @@ export async function adopt(
   // One machine by another name: its host keys are pinned already, under another Node's route.
   const pinned = await readKnownHosts(context.knownHostsFile);
   const declared = new Set(declaration.hostKeys.map(normalHostKey));
+  try {
+    checkAccessPins(context.database, declaration.node, {
+      address,
+      host_keys: [...declared],
+      managed_account: declaration.account,
+      port: declaration.port,
+    });
+  } catch (error) {
+    throw new AdoptionRefusedError(
+      error instanceof AccessPinError ? error.message : 'Could not verify the approved SSH routes.',
+    );
+  }
   for (const each of routes.all()) {
     const keys = pinnedKeys(pinned, knownHostsName(each.address, each.port));
     if (each.node !== declaration.node && keys.some((key) => declared.has(key))) {
