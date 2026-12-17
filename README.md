@@ -71,13 +71,17 @@ restore a lost connection. To use it in a harness outside this checkout,
 copy the `handspike-operator` folder into the harness’s skills directory.
 The [pairing guide](docs/pairing.md) explains each refusal.
 
-## Try it on a disposable Mac
+## Try it on a disposable Node
 
 Follow the [Mac walkthrough](docs/mac-pilot.md) to install Homebrew packages
 and dotfiles on a test Node. Change the configuration and plan again to see
 which operations the second run needs.
 
-To adapt the example, see how to [inspect a machine](docs/machine-inspection.md),
+The [Debian server pilot](docs/server-pilot.md) runs a user service with
+Node.js and a scheduled backup. It checks recovery when a connection drops
+before delivery or after a restart.
+
+To adapt the examples, see how to [inspect a machine](docs/machine-inspection.md),
 [manage files and links](docs/files-and-links.md), [choose packages](docs/packages.md) and [schedule jobs](docs/scheduled-jobs.md).
 If the operator provides SSH access, the Hub can also
 [manage additional accounts and device keys](docs/server-access.md).
