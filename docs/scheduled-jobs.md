@@ -56,9 +56,15 @@ runner cannot tell whether the command was still active at 09:15. With
 `catchUp: true` it runs once for 09:15. Otherwise it reports 09:15 as
 missed and waits for 09:30. Enable catch-up only if repeating work is safe.
 
-Keep the Node's time zone fixed when using catch-up. A change of zone can
-make an earlier time appear due under the new clock and trigger an
-unexpected invocation.
+The new time zone takes effect in the minute the runner first sees it.
+If the Node sleeps through a change, the previous zone still determines
+which times came due before that minute. Catch-up can run the latest
+of those times. Moving the clock forward by changing zones cannot create
+a missed start under the new clock.
+
+After upgrading, review the plan and apply it to replace older runners.
+Keep the zone fixed until the reinstall succeeds. Older runners can start
+a job retroactively when the zone changes. The Hub keeps their history.
 
 ## Choose the account and approve changes
 

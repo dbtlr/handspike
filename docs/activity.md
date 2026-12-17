@@ -73,9 +73,11 @@ declaration. Apply the removal to prevent future starts. If a command is
 still running, let it finish and apply again to unregister the schedule.
 Then check that a fresh capture no longer lists the installation.
 
-The Hub uses the Node's last reported time zone to find the latest
-`scheduledAt`. A zone change applies from the first observation in that zone.
-Read `status` for that occurrence.
+The Hub uses the zone history reported for each installation to find the
+latest `scheduledAt`. A change takes effect in the minute the runner first
+sees it. Until the next report the Hub assumes the last known zone still
+applies. Older runners supply no zone history, so the Hub uses the Agent's
+first observation of each change instead. Read `status` for that occurrence.
 
 | Status | Meaning |
 | --- | --- |
