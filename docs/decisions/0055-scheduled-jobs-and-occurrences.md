@@ -41,6 +41,18 @@ Use an absolute executable and a list of literal arguments (empty by default). T
 
 Use the Node's local clock. Choose distinct HH:MM times on all days or the named weekdays, or a positive whole number of minutes dividing 60, aligned to minute zero each hour. Count a repeated local minute once at its first occurrence and omit a nonexistent minute. A change of time zone applies going forward. Start tracking when installation succeeds. Never backfill the time before installation.
 
+### Keep the clock of each installation
+
+Save the Node's named time zone when enabling the schedule. Under the journal lock, the runner samples the zone before checking due times and again when a command finishes. A different zone takes effect at the start of the first UTC minute the runner observes it in that is still open. A minute is closed once the runner has checked it in this invocation, recorded a zone change in it or recorded an occurrence, start or finish through it. If a command starts and finishes in the same minute, a change seen at finish waits until the runner observes a later open minute. Never move a recorded boundary backwards.
+
+Use the previous zone up to that boundary, including through sleep. Apply the usual catch-up and overlap rules across the whole interval. For example, a 10:00 job enabled at 09:00 UTC in Los Angeles in December has no occurrence when the runner first sees UTC at 13:00 UTC. If it first sees UTC at 19:00 UTC instead, 18:00 UTC was due under Los Angeles time. Daylight saving changes within a zone follow that zone's calendar and create no boundary.
+
+Keep a separate append-only zone history for each installation. Save a change durably before recording any occurrence that depends on it, even when nothing is due. Only the job account writes changes. Recover an incomplete final write under the same lock. Never guess a missing initial zone or use a damaged history to start work.
+
+The Agent includes the initial zone and ordered changes (UTC minute and zone name) with the installed schedule in the jobs capture. The Hub uses this history for that installation, including after a delayed report or a change of Agent log. Between reports it projects the last known zone forward. A zone change alone produces no occurrence or activity entry.
+
+Keep reading older installations and their evidence. Until replaced, use the earlier Hub rule for those installations, applying each zone from the first Agent observation and the earliest known zone back to installation. Plan an attended reinstall even for an unchanged declaration. The new installation starts its own history and keeps the old evidence separate.
+
 ### Plan, authorize and apply
 
 The Hub compares the effective declaration to observed installation and registration. The Agent verifies the native state after changes and checks drift. An unreadable observation cannot prove absence. A failed command does not mean its schedule needs reinstalling. Respect the existing formula and protocol version checks. Hold work the Node cannot support and say why. A job cannot take over an unrelated scheduler entry.
@@ -69,7 +81,7 @@ Use the [state-shift log](0043-the-agent-reports-its-state-shift-log-and-the-hub
 
 An occurrence has its own kind of evidence. The independent attempt rules in ADR-0043 and ADR-0044 apply to work the Agent starts itself. Native jobs survive an Agent restart. Neither startup nor a change of log identity interrupts them. Match late outcomes by occurrence identity across logs. Misses and skips for overlap enter the audit without a start.
 
-Expose current job status on the Hub alongside recorded activity. Use the last verified schedule and the Node's time zone to show a due occurrence as awaiting report. An Agent-confirmed absence of a start establishes a miss. Silence alone never does. Preserve started, completed, failed and overlap outcomes. If evidence was lost or an outcome cannot be established, show unknown. Reconcile a late result to its original occurrence. After a schedule change keep the earlier history separate. Handspike reports these facts. Alerting stays with [Heimdall](0012-handspike-changes-nodes-and-heimdall-watches-them.md).
+Expose current job status on the Hub alongside recorded activity. Use the last verified schedule and its installation’s zone history, falling back to Agent observations for older installations, to show a due occurrence as awaiting report. An Agent-confirmed absence of a start establishes a miss. Silence alone never does. Preserve started, completed, failed and overlap outcomes. If evidence was lost or an outcome cannot be established, show unknown. Reconcile a late result to its original occurrence. After a schedule change keep the earlier history separate. Handspike reports these facts. Alerting stays with [Heimdall](0012-handspike-changes-nodes-and-heimdall-watches-them.md).
 
 ## Consequences
 

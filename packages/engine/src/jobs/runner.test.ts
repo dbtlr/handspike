@@ -9,7 +9,13 @@ import { localExecutor } from '../executor/local.js';
 import { renderRunner } from './runner.js';
 import { jobSchema, occurrenceSchema } from './schema.js';
 
-function fixture(catchUp: boolean, installedMinute = 0) {
+function fixture(
+  catchUp: boolean,
+  installedMinute = 0,
+  zone = 'UTC',
+  at?: string[],
+  date = '2026-12-16T09:00:00Z',
+) {
   const dir = makeScratchDirectory('job-runner');
   const path = (s: string) => join(dir, s);
   const executor = localExecutor(programHost(dir), new AbortController().signal);
@@ -18,20 +24,26 @@ function fixture(catchUp: boolean, installedMinute = 0) {
     args: ['-c', 'echo "$1"; echo diagnostic >&2; exit 23', 'sh', "private $arg ' hello"],
     log: '~/output',
     catchUp,
-    schedule: { everyMinutes: 15 },
+    schedule: at ? { at } : { everyMinutes: 15 },
   });
   const source = renderRunner({ name: 'sync', system: false, job }, 'abc', dir, dir);
-  const start = Date.parse('2026-12-16T09:00:00Z') / 1000;
+  const start = Date.parse(date) / 1000;
   writeFileSync(path('enabled'), new Date((start + installedMinute * 60) * 1000).toISOString());
   writeFileSync(path('events.jsonl'), '');
+  writeFileSync(path('zones'), `0 ${zone}\n`);
+  async function invoke(minute: number, finished: number, currentZone: string, finishZone: string) {
+    const stub = `BEGIN { my @times = (${start + minute * 60},${start + finished * 60}); *CORE::GLOBAL::time = sub () { if (@times > 1) { return shift @times } $ENV{TZ} = "$ENV{FINISH_ZONE}"; return $times[0] }; }\n`;
+    writeFileSync(path('runner.pl'), stub + source);
+    return executor.run('/usr/bin/perl', [path('runner.pl')], {
+      env: { TZ: currentZone, FINISH_ZONE: finishZone },
+    });
+  }
   return {
+    invoke,
     journal: path('events.jsonl'),
-    async tick(minute: number, finished = minute) {
-      const stub = `BEGIN { my @times = (${start + minute * 60},${start + finished * 60}); *CORE::GLOBAL::time = sub () { @times > 1 ? shift @times : $times[0] }; }\n`;
-      writeFileSync(path('runner.pl'), stub + source);
-      const result = await executor.run('/usr/bin/perl', [path('runner.pl')], {
-        env: { TZ: 'UTC' },
-      });
+    zones: path('zones'),
+    async tick(minute: number, finished = minute, currentZone = zone, finishZone = currentZone) {
+      const result = await invoke(minute, finished, currentZone, finishZone);
       expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
       const raw = readFileSync(path('events.jsonl'), 'utf8');
       expect(raw).not.toMatch(/private|diagnostic/u);
@@ -110,6 +122,7 @@ test('the scheduler umask applies to job files while the runner log stays privat
   });
   writeFileSync(join(home, 'enabled'), '2026-12-16T09:00:00.000Z');
   writeFileSync(join(home, 'events.jsonl'), '');
+  writeFileSync(join(home, 'zones'), '0 UTC\n');
   const runner = join(home, 'runner.pl');
   const time = Date.parse('2026-12-16T09:01:00Z') / 1000;
   writeFileSync(
@@ -157,3 +170,101 @@ test.each([true, false])(
     expect(f.output()).toBe("private $arg ' hello\ndiagnostic\n".repeat(catchUp ? 2 : 1));
   },
 );
+
+test.each([true, false])(
+  'a zone change cannot create a past start or miss with catchUp=%s',
+  async (catchUp) => {
+    const f = fixture(catchUp, 0, 'America/Los_Angeles', ['10:00']);
+    expect(await f.tick(239)).toEqual([]);
+    expect(await f.tick(240, 240, 'UTC')).toEqual([]);
+    expect(await f.tick(541, 541, 'UTC')).toEqual([]);
+    expect(await f.tick(1500, 1500, 'UTC')).toMatchObject([
+      { event: 'started', scheduledAt: '2026-12-17T10:00:00.000Z' },
+      { event: 'failed' },
+    ]);
+  },
+);
+
+test('the installation clock covers sleep before the first tick and only the latest miss runs', async () => {
+  const f = fixture(true, 0, 'America/Los_Angeles', ['09:00', '10:00']);
+  const events = await f.tick(600, 600, 'UTC');
+  expect(events).toMatchObject([
+    { event: 'missed', scheduledAt: '2026-12-16T17:00:00.000Z' },
+    {
+      event: 'started',
+      scheduledAt: '2026-12-16T18:00:00.000Z',
+      startedAt: '2026-12-16T19:00:00.000Z',
+    },
+    { event: 'failed' },
+  ]);
+  expect(await f.tick(601, 601, 'UTC')).toEqual(events);
+});
+
+test('a change at finish applies to the last overlap and survives interrupted reporting', async () => {
+  const f = fixture(true, 0, 'America/Los_Angeles', ['10:00', '10:01', '18:02']);
+  const events = await f.tick(540, 542, 'America/Los_Angeles', 'UTC');
+  expect(events).toMatchObject([
+    { event: 'started' },
+    { event: 'failed' },
+    { event: 'overlap', scheduledAt: '2026-12-16T18:01:00.000Z' },
+    { event: 'overlap', scheduledAt: '2026-12-16T18:02:00.000Z' },
+  ]);
+  writeFileSync(
+    f.journal,
+    events
+      .slice(0, 2)
+      .map((e) => `${JSON.stringify(e)}\n`)
+      .join(''),
+  );
+  expect(await f.tick(543)).toEqual(events);
+});
+
+test('neither a same-minute finish nor a repeated trigger rewrites a failed start', async () => {
+  const f = fixture(true, 0, 'UTC', ['10:00']);
+  const events = await f.tick(60, 60, 'UTC', 'America/Los_Angeles');
+  expect(events).toMatchObject([{ event: 'started' }, { event: 'failed' }]);
+  expect(await f.tick(60, 60, 'America/Los_Angeles')).toEqual(events);
+  expect(readFileSync(f.zones, 'utf8')).toBe('0 UTC\n');
+  expect(await f.tick(61, 61, 'America/Los_Angeles')).toEqual(events);
+  expect(readFileSync(f.zones, 'utf8')).toContain('America/Los_Angeles');
+});
+
+test('an interrupted catch-up start closes the minute it ran in', async () => {
+  const f = fixture(true, 0, 'UTC', ['09:30', '02:00']);
+  const [start] = await f.tick(60);
+  writeFileSync(f.journal, `${JSON.stringify(start)}\n`);
+  expect(await f.tick(60, 60, 'America/Los_Angeles')).toMatchObject([
+    { event: 'started' },
+    { event: 'unknown' },
+  ]);
+  expect(await f.tick(60, 60, 'America/Los_Angeles')).toHaveLength(2);
+});
+
+test('daylight saving skips a missing minute and counts a repeated minute only once', async () => {
+  const spring = fixture(true, 0, 'America/New_York', ['02:30'], '2026-03-08T05:00:00Z');
+  expect(await spring.tick(240)).toEqual([]);
+  const fall = fixture(true, 0, 'America/New_York', ['01:30'], '2026-11-01T04:00:00Z');
+  expect(await fall.tick(180)).toMatchObject([
+    { event: 'started', scheduledAt: '2026-11-01T05:30:00.000Z' },
+    { event: 'failed' },
+  ]);
+});
+
+test('a short zone write cannot drop earlier changes on restart', async () => {
+  const f = fixture(true, 0, 'UTC', ['10:00']);
+  await f.tick(30, 30, 'America/Los_Angeles');
+  writeFileSync(f.zones, '1797426000 Amer', { flag: 'a' });
+  expect(await f.tick(240, 240, 'UTC')).toEqual([]);
+  expect(await f.tick(245, 245, 'UTC')).toEqual([]);
+});
+
+test('a zoneinfo name the Agent cannot read never enters the history', async () => {
+  const f = fixture(true);
+  const result = await f.invoke(15, 15, 'EST5EDT', 'EST5EDT');
+  expect(result?.stderr).toContain('unknown job zone');
+  expect(readFileSync(f.zones, 'utf8')).toBe('0 UTC\n');
+  expect(await f.tick(16)).toMatchObject([
+    { event: 'started', scheduledAt: '2026-12-16T09:15:00.000Z' },
+    { event: 'failed' },
+  ]);
+});

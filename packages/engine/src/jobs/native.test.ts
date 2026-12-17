@@ -1,7 +1,9 @@
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { programHost } from '../executor/contract-suite.js';
 import { readText } from '../executor/executor.js';
+import { localExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
@@ -28,11 +30,20 @@ const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 
 function mac() {
   const home = makeScratchDirectory('native');
-  const state = { path: '', fail: false, busy: false, refuseBootstrap: false };
+  const state = {
+    path: '',
+    zone: 'America/Los_Angeles',
+    fail: false,
+    busy: false,
+    refuseBootstrap: false,
+  };
   const executor = scriptedExecutor(home, {
     '/usr/bin/uname': () => ok('Darwin\n'),
     '/usr/bin/id': ([flag]) => ok(flag === '-u' ? '501\n' : 'user\n'),
-    '/usr/bin/perl': () => ({ ...ok(), code: state.busy ? 2 : 0 }),
+    '/usr/bin/perl': ([, script]) =>
+      script?.includes('print current_zone')
+        ? ok(state.zone)
+        : { ...ok(), code: state.busy ? 2 : 0 },
     '/bin/launchctl': ([verb, target, path]) => {
       if (verb === 'bootstrap') {
         if (state.refuseBootstrap) {
@@ -174,4 +185,53 @@ test('a system removal verifies without querying an unrelated broken session', a
     [operation(jobFormula, { name: 'report', job: null, system: true })],
   );
   expect(results).toMatchObject([{ status: 'completed' }]);
+});
+
+test('capture carries the activation clock and complete changes even without occurrences', async () => {
+  const { executor } = mac();
+  await changeJob(executor, sync);
+  const [row] = await readJobs(executor);
+  const since = row!.installedAt;
+  const initial = { zone: 'America/Los_Angeles', since };
+  expect(row).toMatchObject({ zones: [initial] });
+  const zones = childPath(executor.home, `.local/state/handspike/jobs/${row!.installation}/zones`);
+  const change = Math.floor(Date.parse(since) / 60000) * 60 + 60;
+  const content = await readText(executor, zones);
+  await executor.writeFile(zones, `${content}${change} UTC\n${change + 60} Asia/`, 0o600);
+  expect(await readJobs(executor)).toMatchObject([
+    { zones: [initial, { since: new Date(change * 1000).toISOString(), zone: 'UTC' }] },
+  ]);
+  await executor.writeFile(zones, `${content}${change} UTC\n${change} Europe/London\n`, 0o600);
+  await expect(readJobs(executor)).rejects.toThrow();
+  await executor.unlink(zones);
+  await expect(readJobs(executor)).rejects.toThrow();
+});
+
+test('a Node without a readable named zone keeps its existing schedule', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  const before = await readJobs(executor);
+  state.zone = '';
+  await expect(changeJob(executor, sync)).rejects.toThrow();
+  expect(await readJobs(executor)).toEqual(before);
+});
+
+test('an Agent-only TZ cannot enable a job when the scheduler has no named Node clock', async () => {
+  const { executor } = mac();
+  const real = localExecutor(programHost(executor.home), new AbortController().signal);
+  const install = {
+    ...executor,
+    run: async (program: string, args: readonly string[]) => {
+      if (program === '/usr/bin/perl') {
+        return real.run(
+          program,
+          ['-e', `BEGIN { *CORE::GLOBAL::readlink = sub { undef }; }\n${args[1]}`],
+          { env: { TZ: 'Europe/Berlin' } },
+        );
+      }
+      return executor.run(program, args);
+    },
+  };
+  await expect(changeJob(install, sync)).rejects.toThrow(/named time zone/);
+  expect(await readJobs(executor)).toEqual([]);
 });

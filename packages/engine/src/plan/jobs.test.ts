@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { sha256 } from '../capture/files.js';
 import { hostSchema } from '../fleet/schema.js';
 import { jobDigest, jobSchema } from '../jobs/schema.js';
 import { compose } from '../layers/compose.js';
+import { stableJson } from '../settings/values.js';
 import { plan } from './index.js';
 import { planRun } from './run.js';
 import type { Observations } from './types.js';
@@ -28,7 +30,7 @@ function setup() {
     },
   };
 }
-function state(registered?: boolean, session = true): Observations {
+function state(registered?: boolean, session = true, digest = jobDigest(sync)): Observations {
   const rows =
     registered === undefined
       ? []
@@ -38,7 +40,7 @@ function state(registered?: boolean, session = true): Observations {
             installation: 'abc',
             installedAt: '2026-12-16T01:00:00.000Z',
             schedule: sync.schedule,
-            digest: jobDigest(sync),
+            digest,
             registered,
             system: false,
           },
@@ -97,4 +99,15 @@ test('without a user manager, hold a session removal or conversion but allow a d
   expect(changed.find((c) => c.item === 'sync')?.hold).toMatch(/session/u);
   expect(changed.find((c) => c.item === 'report')).toMatchObject({ action: 'install' });
   expect(changed.find((c) => c.item === 'report')?.hold).toBeUndefined();
+});
+
+test('an unchanged job needs one attended reinstall to replace a runner without zone history', async () => {
+  const { read, write } = setup();
+  write('base', sync);
+  const repo = await read();
+  const legacy = sha256(stableJson(sync));
+  const changes = await plan(repo, state(true, true, legacy), ['jobs'], undefined);
+  expect(changes).toMatchObject([{ action: 'update' }]);
+  expect(planRun(changes)).toMatchObject([{ id: 'jobs.schedule:sync', attended: true }]);
+  expect(await plan(repo, state(true), ['jobs'], undefined)).toEqual([]);
 });

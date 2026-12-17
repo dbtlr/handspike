@@ -1,0 +1,1 @@
+- Prevent time zone changes from creating past scheduled starts or false misses. Review and apply the plan to replace older runners and keep their occurrence history.

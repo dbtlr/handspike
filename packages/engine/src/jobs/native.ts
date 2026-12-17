@@ -9,9 +9,9 @@ import { childPath } from '../executor/path.js';
 import { NeedsSudoError } from '../executor/sudo.js';
 import { systemName } from '../formulas/adoption/shared.js';
 import { installationFiles, systemFolders } from './installation.js';
-import { renderRunner } from './runner.js';
+import { renderRunner, zoneReader } from './runner.js';
 import { scheduler } from './scheduler.js';
-import { installedJob, jobDigest } from './schema.js';
+import { installedJob, jobDigest, timeZone } from './schema.js';
 import type { JobInput, InstalledJob } from './schema.js';
 
 const roots = {
@@ -25,6 +25,7 @@ const record = z.strictObject({
   account: z.string().regex(/^[a-z_][a-z0-9_-]{0,63}$/u),
   uid: z.string().regex(/^\d+$/u),
   os: systemName,
+  zoneHistory: z.literal(true).optional(),
   runnerHash: z.string().regex(/^[a-f0-9]{64}$/u),
 });
 type RecordOnDisk = z.infer<typeof record>;
@@ -36,6 +37,7 @@ function paths(directory: string) {
     runner: childPath(directory, 'runner.pl'),
     enabled: childPath(directory, 'enabled'),
     retired: childPath(directory, 'retired'),
+    zones: childPath(directory, 'zones'),
     events: childPath(directory, 'events.jsonl'),
   };
 }
@@ -108,6 +110,25 @@ async function matches(executor: Executor, path: string, digest: string) {
   return bytes !== null && sha256(bytes) === digest;
 }
 
+// A runner can be appending the last line while the Agent captures the schedule.
+async function readZones(executor: Executor, path: string, installedAt: string) {
+  if ((await executor.stat(path))?.type !== 'file') {
+    throw new Error('Missing job zone history');
+  }
+  const lines = ((await readText(executor, path)) ?? '').split('\n');
+  lines.pop();
+  return lines.map((line, i) => {
+    const match = /^(0|[1-9][0-9]{0,11}) ([A-Za-z0-9_+/-]+)$/u.exec(line);
+    if (!match || (i === 0) !== (match[1] === '0')) {
+      throw new Error('Invalid job zone history');
+    }
+    return {
+      since: i === 0 ? installedAt : new Date(Number(match[1]) * 1000).toISOString(),
+      zone: match[2]!,
+    };
+  });
+}
+
 /** Keep the installed identity even when the user scheduler cannot confirm registration. */
 export async function readJobs(
   executor: Executor,
@@ -134,6 +155,9 @@ export async function readJobs(
         ...data.row,
         enabled: enabled !== null,
         installedAt: enabled ?? data.row.installedAt,
+        ...(data.zoneHistory && enabled !== null
+          ? { zones: await readZones(executor, files.zones, enabled) }
+          : {}),
         registered,
       }),
     );
@@ -210,6 +234,19 @@ async function retire(executor: Executor, input: JobInput) {
   }
 }
 
+async function currentZone(executor: Executor) {
+  // The scheduler does not inherit the Agent's TZ.
+  const result = await executor.run('/usr/bin/perl', [
+    '-e',
+    `${zoneReader} delete $ENV{TZ}; print current_zone();`,
+  ]);
+  const zone = timeZone.safeParse(result?.stdout.trim());
+  if (result?.code !== 0 || !zone.success) {
+    throw new Error('Set a named time zone on the Node before installing scheduled jobs');
+  }
+  return zone.data;
+}
+
 export async function changeJob(executor: Executor, input: JobInput): Promise<void> {
   if (input.system && !executor.sudoAuthorized) {
     throw new NeedsSudoError();
@@ -254,6 +291,7 @@ export async function changeJob(executor: Executor, input: JobInput): Promise<vo
     account,
     uid,
     os,
+    zoneHistory: true,
     runnerHash: sha256(runner),
   });
   const native = manager(executor, data, files.directory);
@@ -263,6 +301,8 @@ export async function changeJob(executor: Executor, input: JobInput): Promise<vo
   if (system) {
     await systemFolders(executor, os, root, files.directory, true);
   }
+  // Verify the prerequisite before retiring a working runner. Sample again at activation.
+  await currentZone(executor);
   await retire(executor, input);
   const { create: write } = installationFiles(executor, system);
   await write(files.metadata, JSON.stringify(data));
@@ -275,5 +315,7 @@ export async function changeJob(executor: Executor, input: JobInput): Promise<vo
   if ((await native.state()) !== 'active') {
     throw new Error('the schedule did not register');
   }
+  const zone = await currentZone(executor);
+  await write(files.zones, `0 ${zone}\n`, { account });
   await write(files.enabled, new Date().toISOString());
 }

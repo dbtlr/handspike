@@ -41,7 +41,9 @@ Use a positive whole number that divides 60.
 Handspike installs a native launchd job on macOS or a systemd service and
 timer on Debian. The scheduler invokes a local runner at minute intervals.
 The first invocation within a scheduled minute can start the command.
-The runner needs the system Perl. A lost Hub connection does not stop it.
+The runner needs the system Perl and a named time zone. Use a zoneinfo
+link for `/etc/localtime`. The scheduler does not inherit the Agent’s
+`TZ` setting. A lost Hub connection does not stop it.
 
 - A job starts tracking at installation. By default, the runner reports
   missed times on return and waits for the next scheduled time.
@@ -56,9 +58,16 @@ runner cannot tell whether the command was still active at 09:15. With
 `catchUp: true` it runs once for 09:15. Otherwise it reports 09:15 as
 missed and waits for 09:30. Enable catch-up only if repeating work is safe.
 
-Keep the Node's time zone fixed when using catch-up. A change of zone can
-make an earlier time appear due under the new clock and trigger an
-unexpected invocation.
+The new time zone applies from the first undecided minute the runner
+observes it. A change during a command cannot rewrite its start.
+If the Node sleeps through a change, the previous zone still determines
+which times came due before that minute. Catch-up can run the latest
+of those times. Moving the clock forward by changing zones cannot create
+a missed start under the new clock.
+
+After upgrading, review the plan and apply it to replace older runners.
+Keep the zone fixed until the reinstall succeeds. Older runners can start
+a job retroactively when the zone changes. The Hub keeps their history.
 
 ## Choose the account and approve changes
 
