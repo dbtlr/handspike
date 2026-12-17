@@ -830,6 +830,24 @@ export const migrations: readonly Migration[] = [
         (json_extract(ssh, '$.address'), json_extract(ssh, '$.port'));
     `,
   },
+  {
+    name: 'Network barriers and recovery approvals',
+    number: 21,
+    sql: `
+      ALTER TABLE run_operation ADD COLUMN network TEXT CHECK (network IN ('agent','access','adoption'));
+      CREATE TABLE network_hold (
+        node TEXT PRIMARY KEY REFERENCES node(identity),
+        run TEXT NOT NULL REFERENCES run(identity),
+        operation TEXT NOT NULL,
+        checks TEXT NOT NULL CHECK (checks IN ('agent','access','adoption')),
+        phase TEXT NOT NULL CHECK (phase IN ('changing','checking','verifying','passed','failed','verified')),
+        detail TEXT NOT NULL,
+        proof TEXT,
+        connection TEXT,
+        CHECK ((phase = 'verified') = (proof IS NOT NULL AND connection IS NOT NULL))
+      ) STRICT, WITHOUT ROWID;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

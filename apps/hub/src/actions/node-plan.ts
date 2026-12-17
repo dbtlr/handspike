@@ -11,6 +11,7 @@ import type { nodePlanCommand } from '../commands/node-plan.js';
 import { behindStore } from '../database/behind.js';
 import type { BehindRecord } from '../database/behind.js';
 import { openExistingDatabase } from '../database/open.js';
+import { localIdentity } from '../network/ssh.js';
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 import { nextForNode } from './sudo.js';
 
@@ -59,7 +60,11 @@ export const planForNode: ActionHandler<typeof nodePlanCommand> = async ({
       { checkout, database, now: () => new Date().toISOString() },
       args.node,
       'operator',
-      { approveJobs: options['approve-jobs'], sudo: options.sudo },
+      {
+        approveJobs: options['approve-jobs'],
+        identity: Boolean(await localIdentity(host.cwd, options['identity-file'])),
+        sudo: options.sudo,
+      },
     );
     const behind = behindStore(database).get(args.node) ?? null;
     const behindLine = behind === null ? [] : [describeBehind(behind)];

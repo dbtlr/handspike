@@ -5,6 +5,7 @@ import {
   brewItem,
   miseItem,
   miseOptions,
+  networkPackage,
   packageKey,
   canAutoUpdate,
 } from '../packages/schema.js';
@@ -13,7 +14,7 @@ import type { Script } from './scripts.js';
 import { selectValue, scopedField } from './values.js';
 import type { Origin, Scoped } from './values.js';
 
-const permission = { autoUpdate: z.boolean().optional() };
+const permission = { changesNetwork: z.boolean().optional(), autoUpdate: z.boolean().optional() };
 
 const brewDeclaration = z
   .strictObject({
@@ -63,6 +64,10 @@ const item = z
   .refine(
     (entry) => !entry.autoUpdate || canAutoUpdate(entry),
     'autoUpdate: true requires latest or a version range',
+  )
+  .refine(
+    (entry) => !entry.autoUpdate || !(entry.changesNetwork || networkPackage(entry)),
+    'Network changes require an attended apply. Remove autoUpdate from this item.',
   );
 
 /** How apt changes reach sudo (docs/packages.md, "Authorize apt changes"). */
@@ -78,6 +83,7 @@ function setupStep(name: string) {
   return z
     .strictObject({
       check,
+      changesNetwork: scriptInputs.shape.changesNetwork,
       apply: apply.unwrap(),
       elevation,
       checkAs,

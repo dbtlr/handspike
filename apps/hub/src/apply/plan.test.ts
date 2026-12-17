@@ -17,6 +17,7 @@ import { inventoryRecorder } from '../database/inventory.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
+import { sshRoutes } from '../database/ssh-routes.js';
 import { stateMoved } from './apply.js';
 import { planDigest } from './digest.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
@@ -894,3 +895,57 @@ test.each([
     expect(message).not.toContain('refresh inventory');
   },
 );
+
+test('only marked steps are network barriers and approval covers the fresh checks', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': `
+route: {changesNetwork: true, check: 'false', apply: 'true'}
+ordinary: {check: 'false', apply: 'true'}
+`,
+  });
+  const result = await planned(checkout);
+  expect(result.run.map(({ operation }) => operation)).toMatchObject([
+    { attended: true, barrier: true, network: 'agent' },
+    { attended: false, barrier: false },
+  ]);
+  expect(describePlan(planView(result)).join('\n')).toContain('fresh Agent connection');
+  expect(describePlan(planView(result)).join('\n')).not.toContain('SSH');
+  expect((await planned(checkout, 'report')).run.map(({ operation }) => operation.id)).toEqual([
+    'scripts.step:ordinary',
+  ]);
+  sshRoutes(database).record(
+    nodeA,
+    { account: 'user', address: 'node-a.example.com', port: 22 },
+    at(6),
+  );
+  const incomplete = await planned(checkout);
+  expect(incomplete.run.map(({ operation }) => operation.id)).toEqual(['scripts.step:ordinary']);
+  expect(incomplete.held).toMatchObject([
+    { id: 'scripts.step:route', network: 'adoption', reason: { kind: 'requires-held' } },
+  ]);
+  expect(describePlan(planView(incomplete)).join('\n')).toContain('adopt it again to record it');
+  sshRoutes(database).recordManagedAccount(nodeA, 'user');
+  const adopted = await planned(checkout);
+  expect(adopted.run[0]?.operation.network).toBe('adoption');
+  expect(describePlan(planView(adopted)).join('\n')).toContain('fresh SSH login');
+  expect(planDigest(adopted)).not.toBe(planDigest(result));
+  expect(stateMoved({ database }, result)).toBe(true);
+});
+
+test('the planner adds checks for an adapter that reports a known network effect', async () => {
+  nodeReporter(database, nodeA).report();
+  const formulas = new Map(builtInFormulas);
+  const file = formulas.get('files.file')!;
+  // A representative adapter with direct knowledge of a specific operation.
+  formulas.set(file.name, {
+    ...file,
+    changesNetwork: (inputs) => file.subject(inputs) === '~/route',
+  });
+  const result = await planned(nodeACheckout({ ordinary: 'b', route: 'a' }), 'operator', formulas);
+  expect(result.run.map(({ operation }) => operation)).toMatchObject([
+    { attended: false, barrier: false, id: 'files.file:~/ordinary' },
+    { attended: true, barrier: true, id: 'files.file:~/route', network: 'agent' },
+  ]);
+});

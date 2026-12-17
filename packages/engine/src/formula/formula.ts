@@ -159,6 +159,8 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /** Raised whenever what the formula does changes, so the Hub sends it only to Agents that hold it. */
   version: number;
   privilege: Privilege;
+  /** An adapter declares a known change to connectivity from the operation it performs. */
+  changesNetwork?(inputs: Inputs): boolean;
   /**
    * The schema of the desired state the operation carries. Its input and output are the same
    * type, and parsing inputs it has already parsed gives them back unchanged, so the inputs a

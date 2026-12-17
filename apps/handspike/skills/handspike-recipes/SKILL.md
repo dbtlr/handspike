@@ -50,6 +50,30 @@ A Node file names the Node and its scopes. `name` must match the file name.
 
 A scope folder can hold `files/`, `files.yaml`, `keys.yaml`, `jobs.yaml`, `packages.yaml`, `scripts.yaml`, `variables.yaml` and `grants.yaml`. The Hub skips `README.md`, `.gitkeep` and `.DS_Store` and refuses any other file there, and a scope folder that does not exist contributes nothing. Narrower scopes win: base, then the operating system, then the tags, then the Node. Tags are peers, so when two tags set one value differently, settle it at Node scope. [Composition](references/composition.md) covers scopes, tags, variables and grants.
 
+## Mark changes to connectivity
+
+Put `changesNetwork: true` on each script, custom package setup step or
+package item whose change affects the route. Keep checks read-only. The Hub also flags
+[selected VPN and firewall packages](references/packages.md#declare-packages)
+by name. Omit `autoUpdate: true` for any marked or listed item. Keep a way to repair the route
+outside Handspike. A private network still requires the encrypted Agent
+connection. No particular VPN or SSH login is required for pairing.
+
+For a network change or release, always have the operator review the plan
+and supply its digest with `--digest`. Neither `--yes` nor MCP confirmation
+supplies it. The Hub checks a new Agent connection and call after a
+change, plus a fresh SSH login wherever it manages SSH. For an approved
+administrator route, use the Hub's `node plan` and `node apply` with
+`--identity-file FILE` on both. Never put an identity in the recipe.
+
+If a check fails, installed jobs continue and automatic upgrades pause.
+Repair or revert from outside Handspike, fix the recipe and have the Hub
+operator run `handspike-hub node verify-network node-a` with the administrator
+identity option when required. Then review the fresh plan, even when empty.
+The Hub operator or Node CLI with the apply grant can release by explicitly
+approving that digest. Recheck after a reconnect. Never reuse the previous
+approval or password.
+
 ## Work the loop
 
 The Hub plans from the checkout that `handspike-hub serve --fleet` names. Editing that checkout starts no run. Your edit shows up in the next plan.

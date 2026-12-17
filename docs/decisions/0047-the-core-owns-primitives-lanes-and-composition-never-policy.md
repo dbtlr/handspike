@@ -4,7 +4,7 @@ title: "ADR-0047 - The core owns primitives, lanes, and how they compose, never 
 description: "Handspike's core is the machinery that moves a change and the small set of primitives and lanes a fleet composes. How a fleet is set up is the fleet's recipes, written in the Fleet configuration. Mechanism and faithful adapters may be built in; policy never is. Making a machine a Node is placing and pairing an Agent in one account."
 status: proposed
 created: 2026-12-11
-modified: 2026-12-15
+modified: 2026-12-17
 ---
 # ADR-0047 - The core owns primitives, lanes, and how they compose, never policy
 
@@ -62,3 +62,4 @@ The fleet chooses which installed packages may advance between applies, through 
 - 2026-12-15: A lane adapter runs through sudo the changes its tool cannot make without root, as apt's does; the declaration still chooses when the Hub needs authorization for them ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)).
 - 2026-12-15: Define how package declarations select eligible manager releases.
 - 2026-12-15: Keep the opt-in and update interval in the Fleet configuration.
+- 2026-12-17: [ADR-0056](0056-network-recovery.md) requires attended changes for selected VPN and firewall packages. A fleet may mark further network effects. The list does not select packages for installation.

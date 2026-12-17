@@ -23,7 +23,7 @@ export const serveLockFile = (folder: string): string => join(folder, 'serve.loc
 export const serveSocketFile = (folder: string): string => join(folder, 'hub.sock');
 
 /** The work a Hub command hands the serving Hub for a Node. */
-export type LocalWork = 'plan' | 'apply' | 'update' | 'inventory';
+export type LocalWork = 'plan' | 'apply' | 'update' | 'inventory' | 'verify-network';
 
 /** The route of each work, with the Node as its `node` parameter. */
 export const localRoute = (work: LocalWork): string => `/nodes/:node/${work}`;

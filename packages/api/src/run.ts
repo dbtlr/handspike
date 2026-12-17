@@ -26,6 +26,9 @@ export const maxRunBytes = 4 * 1024 * 1024;
 /** The most runs an Agent holds at once, counting the one it works. */
 export const maxHeldRuns = 8;
 
+export const networkChecks = z.enum(['agent', 'access', 'adoption']);
+export type NetworkChecks = z.infer<typeof networkChecks>;
+
 /** One operation of a pushed run (ADR-0032): what it reaches, with what, after what. */
 export const runOperationSchema = z.strictObject({
   /** Whether the planner marked it attended (ADR-0004); a failed one stops the run. */
@@ -37,6 +40,7 @@ export const runOperationSchema = z.strictObject({
   id: operationIdentitySchema,
   /** The desired state, in the shape the formula's own schema reads; that schema checks it. */
   inputs: z.json(),
+  network: networkChecks.optional(),
   /** The operations of the run that must complete first. One the run does not hold fails it. */
   requires: z.array(operationIdentitySchema),
 });
@@ -54,6 +58,13 @@ export const runPushSchema = z
   .superRefine((push, context) => {
     const seen = new Set<string>();
     for (const [index, operation] of push.operations.entries()) {
+      if (operation.network && !(operation.attended && operation.barrier)) {
+        context.addIssue({
+          code: 'custom',
+          message: 'A network change must be an attended barrier.',
+          path: ['operations', index, 'network'],
+        });
+      }
       if (seen.has(operation.id)) {
         context.addIssue({
           code: 'custom',
@@ -120,7 +131,9 @@ export type AgentEnding = z.infer<typeof agentEndingSchema>;
 export const runPushStatuses = { accepted: 202 } as const;
 
 /** Every answer to a push; anything else is no answer. */
+export const networkHeldSchema = z.object({ code: z.literal('network_held') });
 export const runPushAnswerSchema = z.union([
+  networkHeldSchema,
   runAcceptedSchema,
   logChangedSchema,
   runWithdrawnRefusalSchema,

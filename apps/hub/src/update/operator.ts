@@ -52,6 +52,12 @@ const notStarted = (node: NodeIdentity, outcome: BringOutcome): string | undefin
     return undefined;
   }
   switch (outcome.reason) {
+    case 'network-downgrade': {
+      return `A downgrade could lose the network hold on ${node}. Restore a matching Hub or install a compatible Agent manually, preserving its state folder. Then verify again.`;
+    }
+    case 'network-held': {
+      return `Network work holds ${node}. Only an operator can repair a version mismatch over a live Agent connection. Check node activity and run node verify-network after repair.`;
+    }
     case 'not-paired': {
       return `${node} is not paired, or its pairing was revoked: pairing it brings it to the Hub's version.`;
     }

@@ -5,6 +5,7 @@ import Package from '../../package.json' with { type: 'json' };
 import { pushLockFolder } from '../apply/push-lock.js';
 import { openDatabase } from '../database/open.js';
 import { inventoryRefresher } from '../inventory/refresh.js';
+import type { Recovery } from '../network/recovery.js';
 import { requestHandlers } from '../requests/requests.js';
 import type { ServedRequests } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
@@ -37,6 +38,8 @@ const now = (): string => new Date().toISOString();
 export function serveLocallyForTest(
   databasePath: string,
   settings: {
+    readonly recovery?: Recovery;
+    readonly verify?: Recovery['verify'];
     readonly checkout?: string;
     readonly runner?: Pick<UpdateRunner, 'bring'>;
     readonly calls?: AgentCalls;
@@ -63,6 +66,7 @@ export function serveLocallyForTest(
     now,
     pushLocks: pushLockFolder(databasePath),
     pusher: runPusher({ calls, database, now, version }),
+    recovery: settings.recovery,
     warn,
   });
   const runner = settings.runner ?? {
@@ -74,6 +78,7 @@ export function serveLocallyForTest(
       inventory: inventoryRefresher(database, calls),
       requests: requests.operator,
       update: operatorUpdate(database, runner, version),
+      verify: settings.verify,
       version,
       warn,
     }).fetch,

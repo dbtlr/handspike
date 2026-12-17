@@ -194,7 +194,36 @@ preparation and recovery to the operator.
 See [Additional accounts and SSH device keys](../../../docs/server-access.md)
 for recipe examples and platform differences.
 
+## Verify a network change
+
+The Hub treats selected apt and Homebrew VPN and firewall packages as
+network changes by name. See the list in `docs/packages.md` in the
+Handspike checkout. Remove automatic upgrade requests for those packages.
+For an attended network change, arrange an independent repair route.
+Review the plan and supply `--digest "$digest"` explicitly. For an approved
+administrator route, plan and apply on the Hub with
+`--identity-file "$identity"` on each command. Never send the key or path
+from a Node. Adoption alone uses the Hub's own key. Without managed SSH
+the fresh Agent connection and Hub call suffice.
+
+If a network change fails, inspect `handspike-hub node activity node-a`
+for `network:recovery`. Scheduled jobs continue. Automatic upgrades,
+retries and later work wait. Repair or revert through the independent route
+and correct the recipe. Restore any pinned SSH route. Keep the pairing
+and state. For a version mismatch only, the Hub operator can request
+`handspike-hub node update node-a` over the Agent connection.
+
+After the failed run ends, run `handspike-hub node verify-network node-a`,
+adding the administrator identity option where applicable. Review a new
+plan, including held work. Even for an empty plan, release only with its
+explicitly approved digest through Hub apply or the Node CLI with the
+apply grant. Supply new one-run authorization when needed. Reconnection
+alone never clears this hold. See [network recovery](../../../docs/network-recovery.md).
+
 ## Recover access
+
+For a network hold, follow [Verify a network change](#verify-a-network-change)
+above. For an ordinary outage, use the steps below.
 
 1. Record the last report time, state, behind flag and relevant run ID.
    Check the Hub service, the route from the machine, the origin and

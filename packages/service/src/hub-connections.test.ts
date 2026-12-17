@@ -652,3 +652,20 @@ test('a check drops a connection whose Agent stopped reading large frames', asyn
     expect(exchange).toMatchObject({ kind: 'no-answer' });
   }
 });
+
+test('a network check discards an authenticated connection and cannot use it or its replacement for a stale release', async () => {
+  const { agent, links, opened } = await hub();
+  agent(echo);
+  expect(await links.whenOpenForCalls(nodeA, 3000)).toBe(true);
+  const old = links.connectionFor(nodeA)!;
+  const fresh = await links.reconnect(nodeA, 3000);
+  expect(fresh).toBeDefined();
+  expect(fresh).not.toBe(old);
+  expect(opened).toHaveLength(2);
+  expect((await links.call(nodeA, 'network', {}, { connection: old, timeoutMs: 500 })).kind).toBe(
+    'not-reached',
+  );
+  expect(
+    (await links.call(nodeA, 'network', {}, { connection: fresh!, timeoutMs: 500 })).kind,
+  ).toBe('answer');
+});

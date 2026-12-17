@@ -52,6 +52,8 @@ Operations to send (1):
 In the terminal, `handspike apply` shows the plan and asks before sending
 the write. The Node needs the [apply grant](docs/fleet-configuration.md#grant-apply).
 To apply only a plan you reviewed earlier, pass its digest with `--digest`.
+[Network changes and recovery](docs/network-recovery.md) require an
+explicitly reviewed digest, even when releasing a hold with an empty plan.
 If the plan has changed, the Hub sends nothing.
 
 Each run leaves a record. Use the run ID from `handspike apply` with

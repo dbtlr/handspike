@@ -1,0 +1,2 @@
+items:
+  - { manager: apt, name: ufw, version: latest }

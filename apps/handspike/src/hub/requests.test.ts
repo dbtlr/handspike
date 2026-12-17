@@ -653,3 +653,32 @@ test('apply --yes cannot supply the digest for --approve-jobs', async () => {
   expect(applied.code, applied.mock.stderr.text).toBe(0);
   expect(pushes).toHaveLength(1);
 });
+
+test('a network change needs an explicit digest even with --yes or MCP confirmation', async () => {
+  writeFleet(['apply']);
+  reportRootStep();
+  writeFileSync(
+    join(checkout, 'layers/base/scripts.yaml'),
+    "route: {changesNetwork: true, check: 'false', apply: 'true'}",
+  );
+  reports = 'none';
+  const process = mockProcess({ env: { HOME: home } });
+  const implicit = await handspike.invoke(
+    ['apply'],
+    { options: { yes: true } },
+    { process, view: 'json' },
+  );
+  expect(implicit.status).toBe('failed');
+  const command = await cli(['apply', '--yes']);
+  expect(command.code).not.toBe(0);
+  expect(command.mock.stderr.text).toContain('--digest');
+  expect(pushes).toEqual([]);
+  const { digest } = JSON.parse((await cli(['plan'])).mock.stdout.text);
+  const explicit = await handspike.invoke(
+    ['apply'],
+    { options: { yes: true, digest } },
+    { process, view: 'json' },
+  );
+  expect(explicit.status).toBe('completed');
+  expect(pushes).toHaveLength(1);
+});

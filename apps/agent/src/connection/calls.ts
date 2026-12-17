@@ -1,4 +1,5 @@
 import type { InstanceIdentity, NodeIdentity } from '@handspike/api/identity.js';
+import { networkCall } from '@handspike/api/network.js';
 import { readBody } from '@handspike/api/read-body.js';
 import { runPushSchema, runWithdrawSchema } from '@handspike/api/run.js';
 import type { AgentStatus } from '@handspike/api/status.js';
@@ -23,7 +24,8 @@ export type CallSettings = {
   /** The Node the Agent was paired as. */
   readonly node: NodeIdentity;
   /** What answers a push and a withdrawal (ADR-0044). */
-  readonly runs: Pick<RunQueue, 'push' | 'withdraw'>;
+  readonly runs: Pick<RunQueue, 'push' | 'withdraw'> &
+    Partial<Pick<RunQueue, 'network' | 'networkHeld'>>;
   /** Publishes a fresh inventory and gives its sequence, or `undefined` when it publishes none. */
   readonly refreshInventory: () => Promise<number | undefined>;
   /** What answers the update call (ADR-0041, ADR-0054). */
@@ -105,6 +107,7 @@ function runCall<Request, Body>(
  *
  * - `run` and `withdraw`: what the run queue's `push` or `withdraw` answers, or 400 `malformed`
  *   for a body its schema refuses. Both are synchronous, so one is served at a time.
+ * - `network`: 200 when the matching barrier or recovery check accepts the action, else 409.
  * - `status`: 200 with the Agent's status.
  * - `inventory`: 200 with the `sequence` the refresh published, or 503 `inventory_unavailable`.
  * - `update`: what the Updater's `connectionCall` answers, with the version the hello named.
@@ -146,7 +149,29 @@ export function agentCalls(settings: CallSettings): AgentHandlers['serve'] {
           ? { body: { code: 'inventory_unavailable' }, status: 503 }
           : { body: { sequence }, status: 200 };
       }
+      case 'network': {
+        const parsed = networkCall.safeParse(body);
+        if (!parsed.success) {
+          return { body: { code: 'malformed' }, status: 400 };
+        }
+        const { action, operation, run } = parsed.data;
+        return (await runs.network?.(parsed.data))
+          ? { body: { action, node, operation, run }, status: 200 }
+          : { body: { code: 'network_held' }, status: 409 };
+      }
       case 'update': {
+        if (runs.networkHeld?.() && Bun.semver.order(decision.sender.version, version) < 0) {
+          return {
+            body: {
+              detail:
+                'A downgrade could lose the network hold. Restore a matching Hub or install a compatible Agent manually, preserving the state folder.',
+              instance,
+              outcome: 'refused',
+              reason: 'version_mismatch',
+            },
+            status: 422,
+          };
+        }
         return settings.update.connectionCall(body, decision.sender.version, signal);
       }
       default: {

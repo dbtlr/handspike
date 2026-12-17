@@ -317,3 +317,31 @@ test.each(['mise', 'apt'])(
     expect(parse('>=18 =18.1 <19', false)).toBe(true);
   },
 );
+
+test('network marks control attendance independently of package name and manager setup', () => {
+  const item = { manager: 'apt', name: 'example-vpn', version: 'latest', autoUpdate: true };
+  expect(packageDocument.safeParse({ items: [item] }).success).toBe(true);
+  const bad = packageDocument.safeParse({ items: [{ ...item, changesNetwork: true }] });
+  expect(bad.error?.issues[0]?.message).toContain('attended apply');
+  const setup = doc({ setup: { mise: { changesNetwork: true, check: 'false', apply: 'true' } } });
+  expect(setup.setup?.mise?.changesNetwork).toBe(true);
+});
+
+test.each([
+  { manager: 'apt', name: 'wireguard-tools:amd64' },
+  { manager: 'apt', name: 'nftables' },
+  { manager: 'brew', name: 'Homebrew/core/openvpn' },
+  { manager: 'brew', name: 'homebrew/cask/little-snitch', options: { kind: 'cask' } },
+])('automatic upgrades cannot bypass the network check for $name', (entry) => {
+  const item = { ...entry, changesNetwork: false, autoUpdate: true, version: 'latest' };
+  expect(() => packageDocument.parse({ items: [item] })).toThrow(/attended apply/u);
+});
+
+test.each([
+  { manager: 'apt', name: 'openvpn-doc' },
+  { manager: 'brew', name: 'example/tools/openvpn' },
+  { manager: 'mise', name: 'tailscale' },
+])('only selected manager-specific names require network checks for $name', (entry) => {
+  const item = { ...entry, autoUpdate: true, version: 'latest' };
+  expect(packageDocument.parse({ items: [item] }).items[0]?.autoUpdate).toBe(true);
+});

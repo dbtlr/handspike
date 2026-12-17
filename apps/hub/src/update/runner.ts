@@ -13,6 +13,7 @@ import { takePushLock } from '../apply/push-lock.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
+import { advanceBarrier, networkBlock, networkHold } from '../database/network-hold.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
@@ -106,6 +107,9 @@ export type SkipReason =
   | 'to-pair-again'
   /** The last report names both programs at the Hub's version, and the connection no other. */
   | 'at-version'
+  /** Network recovery permits only an explicit forward repair. */
+  | 'network-held'
+  | 'network-downgrade'
   /** Both steps failed at this version: step 3 waits for the operator. */
   | 'held'
   /** Another runner holds the Node's update lock. */
@@ -254,6 +258,25 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     }
   };
 
+  function networkRestriction(node: NodeIdentity, cause: UpdateCause): SkipReason | undefined {
+    if (!networkBlock(database, node)) {
+      return undefined;
+    }
+    const connected = calls.agentVersion(node);
+    if (cause !== 'operator' || !connected || !calls.openForCalls(node)) {
+      return 'network-held';
+    }
+    const cli = reports.get(node)?.versions.cli;
+    const order = Bun.semver.order(connected, version);
+    if (order > 0 || (cli && Bun.semver.order(cli, version) > 0)) {
+      return 'network-downgrade';
+    }
+    if (order === 0 && (!cli || cli === version)) {
+      return 'network-held';
+    }
+    return undefined;
+  }
+
   // Records step 1 as under way under the Node's push lock, so no push is under way as it starts
   // and none starts after it: a push checks the record under the same lock.
   const startFirstStep = async (
@@ -266,6 +289,19 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       const lock = takePushLock(settings.pushLocks, node);
       if (lock !== undefined) {
         try {
+          if (networkRestriction(node, cause)) {
+            return false;
+          }
+          const hold = networkHold(database, node);
+          if (hold?.phase === 'verified') {
+            advanceBarrier(
+              database,
+              hold,
+              'failed',
+              'The version changed. Check the new Agent connection again.',
+              now(),
+            );
+          }
           updates.startStep(node, version, 1, attempt, cause, now());
           return true;
         } finally {
@@ -524,9 +560,13 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
   const runSteps = async (node: NodeIdentity, cause: UpdateCause): Promise<BringOutcome> => {
     const first = newAttemptIdentity();
     if (!(await startFirstStep(node, first, cause))) {
-      return { kind: 'skipped', reason: 'push-under-way' };
+      return {
+        kind: 'skipped',
+        reason: networkRestriction(node, cause) ?? 'push-under-way',
+      };
     }
     refreshBehind(node);
+    const onlyCall = Boolean(networkBlock(database, node));
     const one = await updateCallStep(node, first);
     if (one.outcome === 'succeeded') {
       updates.endStep(node, 'succeeded', one.detail, 'current', now());
@@ -538,8 +578,18 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     // after pairing starts over.
     const out = leftOut(node);
     if (out !== undefined) {
-      updates.endStep(node, one.outcome, one.detail, undefined, now());
+      updates.endStep(node, one.outcome, one.detail, onlyCall ? 'operator' : undefined, now());
       return { kind: 'skipped', reason: out };
+    }
+    if (onlyCall || networkBlock(database, node)) {
+      updates.endStep(node, one.outcome, one.detail, 'operator', now());
+      return {
+        failures: [
+          one.detail,
+          'Network recovery forbids SSH reinstall. Restore a matching Hub or install a compatible Agent manually, preserving its state folder. Then verify again.',
+        ],
+        kind: 'operator',
+      };
     }
     // Step 2 runs only for a Node the Hub holds an SSH route to. Without one it does not reach the
     // Node, which is no failure: a Node step 1 did not reach is offline, and one whose step 1 failed
@@ -597,9 +647,13 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
             node,
             'stopped',
             'The Hub stopped before the step ended.',
-            undefined,
+            networkBlock(database, node) ? 'operator' : undefined,
             now(),
           );
+        }
+        const reason = networkRestriction(node, cause);
+        if (reason) {
+          return { kind: 'skipped', reason };
         }
         if (cause !== 'operator' && !left) {
           if (held?.version === version && held.state === 'operator') {
@@ -619,7 +673,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
             node,
             'stopped',
             'The Hub stopped before the step ended.',
-            undefined,
+            networkBlock(database, node) ? 'operator' : undefined,
             now(),
           );
         }

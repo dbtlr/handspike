@@ -4,7 +4,7 @@ title: "ADR-0040 - The Hub brings every Agent and CLI to its own version, and se
 description: "The CLI, the Hub, and the Agent share one handspike version. The Hub accepts an Agent or a CLI up to two minor versions older than itself, refuses any other, and brings each Node's Agent and CLI to its own version: through an update call whose shape never changes, then by reinstalling the Agent over SSH, then by an operator. An operation names its formula's version, and the Agent carries it out only with that exact version."
 status: proposed
 created: 2026-11-30
-modified: 2026-12-15
+modified: 2026-12-17
 ---
 
 # ADR-0040 - The Hub brings every Agent and CLI to its own version, and serves them two minor versions back
@@ -118,3 +118,4 @@ The desired state an Agent keeps for finding drift ([ADR-0032](0032-operations-a
 - 2026-12-14: Pairing no longer installs the Hub's version first ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)). An Agent an operator installed is at the version the operator installed: its pairing request is answered 426 when it is outside the Hub's window, and its operator installs a build inside the window before running `pair` again. Adoption still places the Hub's own build before it pairs.
 - 2026-12-14: The update call travels over the Agent connection and names the binaries, which the Agent downloads from the Hub. An Agent outside the window can open the connection and be brought to the Hub's version with no SSH. Step 2 runs only for a Node the Hub holds an SSH route to, and a Node to pair again gets no step ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
 - 2026-12-15: Version package delegation independently of ordinary package changes.
+- 2026-12-17: A network hold survives a version change. Only an operator-requested update call can repair a version mismatch while held. See [ADR-0056](0056-network-recovery.md).

@@ -14,7 +14,7 @@ import { brewAdapter, brewOffer, matchesPackage, namesake } from '../packages/br
 import type { BrewInstall, BrewRow } from '../packages/brew.js';
 import { handspikeMiseFile, miseAdapter, miseOverride } from '../packages/mise.js';
 import type { MiseConfigured, MiseInstall } from '../packages/mise.js';
-import { aptOperation, packageItem, packageKey } from '../packages/schema.js';
+import { aptOperation, networkPackage, packageItem, packageKey } from '../packages/schema.js';
 import type {
   AptItem,
   AptOperation,
@@ -648,6 +648,7 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
   version,
   privilege: 'user',
   inputs: packageInputs,
+  changesNetwork: (inputs) => !('retire' in inputs) && networkPackage(inputs),
   subject: (inputs) => packageKey('retire' in inputs ? inputs.item : inputs),
   describe(inputs) {
     if ('retire' in inputs) {

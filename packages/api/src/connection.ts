@@ -15,7 +15,7 @@ export const agentFrameLimit = maxRunBytes + 4096;
 export const hubFrameLimit = 64 * 1024;
 
 /** The calls the Hub makes to an Agent over the connection (ADR-0054). */
-export const callNames = ['run', 'withdraw', 'status', 'inventory', 'update'] as const;
+export const callNames = ['run', 'withdraw', 'status', 'inventory', 'update', 'network'] as const;
 
 export type CallName = (typeof callNames)[number];
 

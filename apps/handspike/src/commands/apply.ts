@@ -10,7 +10,7 @@ import { hubSession } from '../hub/session.js';
 
 export const applyCommand = new Command('apply', {
   description:
-    "Apply the Hub's plan to this Node: show the plan, ask, have the Hub push it to this Node's Agent, and follow the run until it ends. It needs the apply grant. The Hub pushes only the plan that was shown, or the one --digest names, and answers a plan that changed meanwhile without pushing anything. Stopping the command stops only the following: the run goes on. As an MCP tool, without yes it answers the plan and its digest and pushes nothing, and with yes it answers as soon as the run is pushed, naming it, to follow with state.",
+    "Apply the Hub's plan to this Node: show the plan, ask, have the Hub push it to this Node's Agent, and follow the run until it ends. It needs the apply grant. The Hub pushes only the plan that was shown, or the one --digest names, and answers a plan that changed meanwhile without pushing anything. Network changes and recovery require a reviewed --digest even with --yes or MCP confirmation. Stopping the command stops only the following: the run goes on. As an MCP tool, without yes it answers the plan and its digest and pushes nothing, and with yes it answers as soon as the run is pushed, naming it, to follow with state.",
   extensions: [
     mcpCommand({ annotations: { destructive: true, idempotent: false, openWorld: true } }),
   ],

@@ -32,6 +32,12 @@ export const runPayloadSchema = z.discriminatedUnion('event', [
     operations: z.array(operationIdentitySchema).min(1),
     run: runIdentitySchema,
   }),
+  z.strictObject({
+    event: z.literal('network'),
+    operation: operationIdentitySchema,
+    phase: z.enum(['changing', 'checking']),
+    run: runIdentitySchema,
+  }),
   z.strictObject({ event: z.literal('withdrawn'), run: runIdentitySchema }),
   z.strictObject({ event: z.literal('ended'), run: runIdentitySchema }),
 ]);

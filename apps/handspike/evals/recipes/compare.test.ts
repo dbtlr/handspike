@@ -196,3 +196,13 @@ test('the grader detects a changed argument boundary in a standing sudo check', 
     expect.stringContaining('node-a: scripts differ'),
   ]);
 });
+
+test('the grader detects a missing network barrier on a script step', async () => {
+  const want = await effectiveRecipes(reference('network-change'));
+  const candidate = copyOf('network-change');
+  const scripts = join(candidate, 'layers/base/scripts.yaml');
+  writeFileSync(scripts, readFileSync(scripts, 'utf8').replace('  changesNetwork: true\n', ''));
+  expect(differences(want, await effectiveRecipes(candidate))).toEqual([
+    expect.stringContaining('node-a: scripts differ'),
+  ]);
+});

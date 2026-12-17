@@ -153,6 +153,8 @@ const step = (
 
 // `runsLoop` gives the queue its view of the loop, so a test can act between the loop and the queue.
 function start({
+  networkTimeoutMs = 1000,
+  refresh = async () => true,
   authorize = undefined as RunQueueOptions['authorize'],
   endAtStart = [] as RunIdentity[],
   kept = undefined as KeptWriter | undefined,
@@ -199,6 +201,7 @@ function start({
     warn: (message) => warnings.push(message),
   });
   queue = startRunQueue({
+    network: { path: paths.networkHold, platform, refresh, timeoutMs: networkTimeoutMs },
     ...(authorize ? { authorize } : {}),
     backupDir: () => `${paths.folder}/backups`,
     clock,
@@ -1374,4 +1377,206 @@ test('an incoming run waits behind an independent write, and the next due pass w
     await checking.idle();
     kept.close();
   }
+});
+
+const networkStep = {
+  ...step('network'),
+  attended: true,
+  barrier: true,
+  network: 'agent' as const,
+};
+
+test('waits at an actual network change, rejects stale checks, and bypasses the barrier for a satisfied probe', async () => {
+  const { loop: running, queue: runs, steps, hub } = start();
+  const run = newRunIdentity();
+  const release = steps.hold('network');
+  push(running, runs, run, [networkStep, step('after')]);
+  await expect.poll(() => steps.applied).toEqual(['network']);
+  expect(
+    hub.held.get(currentLog(running))?.findLast((e) => e.kind === 'run')?.payload,
+  ).toMatchObject({ event: 'network', phase: 'changing' });
+  const id = { operation: networkStep.id, run };
+  expect(await runs.network({ ...id, action: 'check' })).toBe(false);
+  release();
+  await expect.poll(() => story(running.log())).toContain('run network');
+  await expect
+    .poll(() => hub.held.get(currentLog(running))?.findLast((e) => e.kind === 'run')?.payload)
+    .toMatchObject({ phase: 'checking' });
+  expect(await runs.network({ ...id, action: 'continue', run: newRunIdentity() })).toBe(false);
+  expect(await runs.network({ ...id, action: 'check' })).toBe(true);
+  expect(steps.applied).toEqual(['network']);
+  expect(await runs.network({ ...id, action: 'continue' })).toBe(true);
+  await runs.idle();
+  expect(steps.applied).toEqual(['network', 'after']);
+  expect(await runs.network({ ...id, action: 'continue' })).toBe(false);
+  const again = newRunIdentity();
+  push(running, runs, again, [networkStep, step('other')]);
+  await runs.idle();
+  expect(story(running.log(), again)).not.toContain('run network');
+  expect(steps.applied).toEqual(['network', 'after', 'other']);
+});
+
+test('a disconnected barrier times out locally, blocks the queue and survives restart', async () => {
+  const { loop: running, queue: runs, steps, hub } = start({ networkTimeoutMs: 100 });
+  const run = newRunIdentity();
+  const release = steps.hold('network');
+  push(running, runs, run, [networkStep, step('after')]);
+  await expect.poll(() => steps.applied).toEqual(['network']);
+  hub.offline = true;
+  release();
+  await runs.idle();
+  expect(story(running.log(), run)).toContain('test.step:network failed');
+  expect(story(running.log(), run)).toContain('test.step:after skipped');
+  expect(push(running, runs, newRunIdentity(), [step('later')]).status).toBe(409);
+  expect(steps.applied).toEqual(['network']);
+  controller.abort();
+  await running.idle();
+  running.log().close();
+  controller = new AbortController();
+  const restarted = start();
+  await restarted.loop.idle();
+  expect(push(restarted.loop, restarted.queue, newRunIdentity(), [step('new')]).status).toBe(409);
+  expect(
+    await restarted.queue.network({ action: 'continue', operation: networkStep.id, run }),
+  ).toBe(false);
+});
+
+test('a previously delegated upgrade stays paused offline across restart until release', async () => {
+  const at = '2026-11-30T00:00:00.000Z';
+  const kept = openKeptStore({ now: at, paths, platform, warn: () => {} });
+  const apt = scriptedApt();
+  apt.install('example', '18.1');
+  const executor = scriptedExecutor(paths.folder, apt.programs);
+  const settings = {
+    executor,
+    formulas: [updateFormula, packageFormula],
+    kept,
+    networkTimeoutMs: 60,
+  };
+  let authorized: AbortSignal | undefined;
+  const first = start({
+    ...settings,
+    authorize: async (base, password, signal) => {
+      authorized = signal;
+      return { executor: withSudo(base, password, signal) };
+    },
+  });
+  try {
+    await first.loop.idle();
+    kept.apply(
+      policyId,
+      {
+        formula: updateFormula.name,
+        formulaVersion: updateFormula.version,
+        kind: 'record',
+        recorded: {
+          aptElevation: 'user',
+          intervalSeconds: 1,
+          itemFormulaVersion: packageFormula.version,
+          items: [
+            {
+              autoUpdate: true,
+              manager: 'apt',
+              name: 'example',
+              state: 'present',
+              version: '>=18 <19',
+            },
+          ],
+        },
+      },
+      at,
+    );
+    const run = newRunIdentity();
+    const release = first.steps.hold('network');
+    first.queue.push({
+      log: currentLog(first.loop),
+      operations: [networkStep, step('later')],
+      run,
+      sudoPassword: 'once',
+    });
+    await expect.poll(() => first.steps.applied).toContain('network');
+    first.hub.offline = true;
+    apt.state.index.set('example', '18.2');
+    release();
+    await first.queue.idle();
+    expect(authorized?.aborted).toBe(true);
+    await first.queue.scheduled();
+    expect(apt.changesSince()).toEqual([]);
+    controller.abort();
+    await first.loop.idle();
+    first.loop.log().close();
+    controller = new AbortController();
+    const second = start(settings);
+    second.hub.offline = true;
+    await second.loop.idle();
+    await second.queue.scheduled();
+    expect(apt.changesSince()).toEqual([]);
+    second.hub.offline = false;
+    second.loop.reportNow();
+    await second.loop.idle();
+    const proof = crypto.randomUUID();
+    const id = { operation: networkStep.id, proof, run };
+    expect(await second.queue.network({ ...id, action: 'recover' })).toBe(true);
+    await second.queue.scheduled();
+    expect(apt.changesSince()).toEqual([]);
+    const basis = {
+      action: 'release' as const,
+      log: currentLog(second.loop),
+      sequence: second.loop.log().lastSequence(),
+    };
+    expect(await second.queue.network({ ...id, ...basis, proof: crypto.randomUUID() })).toBe(false);
+    expect(await second.queue.network({ ...id, ...basis })).toBe(true);
+    second.hub.offline = true;
+    await second.queue.scheduled();
+    expect(apt.state.packages.get('example')?.version).toBe('18.2');
+    expect(authorized?.aborted).toBe(true);
+  } finally {
+    kept.close();
+  }
+});
+
+test('losing the acknowledgement to changing suspends local work before any mutation', async () => {
+  const run = newRunIdentity();
+  const started = start({
+    runsLoop: (running) => ({
+      ...running,
+      untilHeld: async (id, seq) => {
+        await running.untilHeld(id, seq);
+        if (story(running.log()).includes('run network')) {
+          throw new Error('acknowledgement lost');
+        }
+      },
+    }),
+  });
+  push(started.loop, started.queue, run, [networkStep, step('later')]);
+  await started.queue.idle();
+  expect(started.steps.applied).toEqual([]);
+  expect(started.queue.networkHeld()).toBe(true);
+  expect(story(started.loop.log())).toContain('test.step:later skipped');
+});
+
+test('startup reconciles a changing entry interrupted before its hold file or first report', async () => {
+  const now = '2026-12-01T00:00:00.000Z';
+  const run = newRunIdentity();
+  const log = openLocalLog({ now, paths, platform });
+  log.append({
+    kind: 'run',
+    occurredAt: now,
+    payload: { event: 'accepted', operations: [networkStep.id], run },
+  });
+  log.append({
+    kind: 'operation',
+    occurredAt: now,
+    payload: { operation: networkStep.id, run, status: 'working' },
+  });
+  log.append({
+    kind: 'run',
+    occurredAt: now,
+    payload: { event: 'network', operation: networkStep.id, phase: 'changing', run },
+  });
+  const started = start({ endAtStart: [...settleRunsAtStart(log, now)], log });
+  await started.queue.idle();
+  expect(story(log)).toContain('test.step:network failed');
+  expect(started.queue.networkHeld()).toBe(true);
+  expect(push(started.loop, started.queue, newRunIdentity(), [step('later')]).status).toBe(409);
 });

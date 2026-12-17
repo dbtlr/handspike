@@ -234,9 +234,14 @@ view:
 
 Editing the checkout alone starts no run. If an earlier apply left the Node
 behind, the Hub plans again from the current checkout when it finishes that
-apply. New or edited steps can run then without another apply request
+apply. New or edited routine steps can run then without another apply request
 ([ADR-0031](decisions/0031-the-hub-plans-and-pushes-runs-of-operations.md),
 [ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
+
+Set `changesNetwork: true` on a step whose apply or down affects connectivity.
+The Hub shows the checks and requires a reviewed digest. See
+[network changes and recovery](network-recovery.md) before applying.
+A failed network check suspends later work until verification and fresh approval.
 
 The Agent runs each step's check, apply and optional down with non-login Bash
 by default as the managed account, from its home directory, with the Agent's `PATH` and

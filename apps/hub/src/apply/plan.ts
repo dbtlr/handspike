@@ -25,16 +25,19 @@ import type { Inventory } from '@handspike/engine/inventory/schema.js';
 import { jobState } from '@handspike/engine/jobs/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
-import { packageObservation } from '@handspike/engine/packages/schema.js';
+import { packageKey, packageObservation } from '@handspike/engine/packages/schema.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import { observed as captured } from '@handspike/engine/plan/types.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
 import { cliNext, sudoCommand } from '@handspike/service/sudo.js';
 
+import { accessRoute } from '../database/access-routes.js';
 import { behindStore } from '../database/behind.js';
 import { readInventory } from '../database/inventory.js';
+import { plannedRecovery } from '../database/network-hold.js';
 import { discoveredNeeds, isRetirement } from '../database/runs.js';
+import { sshRoutes } from '../database/ssh-routes.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
@@ -74,12 +77,17 @@ export type PlannedOperation = Elevation & {
 export type { HoldReason } from '@handspike/api/requests.js';
 
 export type HeldOperation = Elevation & {
+  readonly network?: RunOperation['network'];
   readonly id: string;
   readonly description: string;
   readonly reason: HoldReason;
 };
 
+export type LocalPlanRequest = PlanRequest & { readonly identity?: boolean | undefined };
+
 export type NodePlan = {
+  readonly identity?: true;
+  readonly recovery?: PlanView['recovery'];
   readonly approveJobs?: boolean;
   readonly sudo?: boolean;
   readonly node: NodeIdentity;
@@ -169,6 +177,13 @@ export function inventoryCheck(database: Database, node: NodeIdentity) {
   };
 }
 
+export function networkChecksFor(database: Database, node: NodeIdentity) {
+  if (accessRoute(database, node)) {
+    return 'access';
+  }
+  return sshRoutes(database).get(node) ? 'adoption' : 'agent';
+}
+
 /** Whether an operation needs a person: its formula wants more than the user account, or it says so. */
 export function isAttended(op: Operation, formulas: ReadonlyMap<string, Formula>): boolean {
   const privilege = formulas.get(op.formula)?.privilege;
@@ -227,7 +242,7 @@ export async function planNode(
   context: PlanContext,
   node: NodeIdentity,
   startedBy: StartedBy,
-  request: PlanRequest = {},
+  request: LocalPlanRequest = {},
 ): Promise<PlanOutcome> {
   const plannedAt = context.now();
   const formulas = context.formulas ?? builtInFormulas;
@@ -254,7 +269,7 @@ async function planFor(
   node: NodeIdentity,
   startedBy: StartedBy,
   plannedAt: string,
-  { approveJobs = false, sudo = false }: PlanRequest,
+  { approveJobs = false, identity = false, sudo = false }: LocalPlanRequest,
 ): Promise<PlanOutcome> {
   let composed;
   try {
@@ -329,6 +344,21 @@ async function planFor(
   connectSetup(changes, setup);
   const operations = planRun(changes);
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
+  const packagesChangingNetwork = new Set(
+    composed.packages?.items
+      .filter((item) => item.changesNetwork)
+      .map((item) => `${packageFormula.name}:${packageKey(item)}`),
+  );
+  const network = new Map<string, RunOperation['network']>();
+  for (const op of operations) {
+    if (
+      !isRetirement(op) &&
+      (packagesChangingNetwork.has(op.id) || formulas.get(op.formula)?.changesNetwork?.(op.inputs))
+    ) {
+      network.set(op.id, networkChecksFor(database, node));
+      attended.add(op.id);
+    }
+  }
   const needs = new Map<string, 'declared' | 'discovered'>();
   const needsJobApproval = new Set<string>();
   for (const op of operations) {
@@ -373,12 +403,30 @@ async function planFor(
     ),
     ...[...apt].map(([id, elevation]) => [id, { checkAs: 'user', elevation }] as const),
   ]);
-  const described = new Map(operations.map((op) => [op.id, describeOperation(formulas, op)]));
+  const described = new Map(
+    operations.map((op) => {
+      const checks = network.get(op.id);
+      const detail = describeOperation(formulas, op);
+      if (!checks) {
+        return [op.id, detail] as const;
+      }
+      const ssh = {
+        access: ' and a fresh SSH login (use handspike-hub node apply --identity-file FILE)',
+        adoption: ' and a fresh SSH login',
+        agent: '',
+      }[checks];
+      return [
+        op.id,
+        `${detail}. Review the plan and supply --digest. After a change, wait for a fresh Agent connection and a successful Hub call${ssh}.`,
+      ] as const;
+    }),
+  );
   const toSend = operations.map((op) =>
     runOperationSchema.parse({
       ...op,
       attended: attended.has(op.id),
-      barrier: op.barrier === true,
+      barrier: network.has(op.id) || op.barrier === true,
+      ...(network.has(op.id) && { network: network.get(op.id) }),
     }),
   );
   const heldFormulas = new Set(reported.formulas.map(({ name, version }) => `${name}\n${version}`));
@@ -405,6 +453,18 @@ async function planFor(
   const prerequisites = holdBack(toSend, (op): HoldReason | undefined => {
     if (!heldFormulas.has(`${op.formula}\n${op.formulaVersion}`)) {
       return { formula: op.formula, kind: 'formula-not-held', version: op.formulaVersion };
+    }
+    if (op.network === 'access' && !identity) {
+      return {
+        kind: 'requires-held',
+        operation: `a readable administrator identity file. Use handspike-hub node plan ${node} --identity-file FILE and node apply with the same option and --digest`,
+      };
+    }
+    if (op.network === 'adoption' && sshRoutes(database).get(node)?.managedAccount === undefined) {
+      return {
+        kind: 'requires-held',
+        operation: `the missing managed account for SSH verification on ${node} (adopt it again to record it)`,
+      };
     }
     if (op.id === policyId && startedBy === 'report') {
       return {
@@ -471,12 +531,14 @@ async function planFor(
   return {
     kind: 'planned',
     plan: {
+      ...(identity && { identity: true as const }),
       approveJobs,
       basis: { log: logIdentitySchema.parse(stored.log), sequence: stored.sequence ?? 0 },
       cannotApply: changes.filter((change) => change.op === undefined).map(rowOf),
       changes: changes.filter(({ op }) => !op || !omitted.has(op.id)).map(rowOf),
       held: split.held.map(({ id, reason }) => ({
         ...choices.get(id),
+        ...(network.has(id) && { network: network.get(id) }),
         description: descriptionOf(id),
         id,
         needsSudo: reason.kind === 'attended' ? needs.get(id) : undefined,
@@ -484,6 +546,7 @@ async function planFor(
       })),
       node,
       plannedAt,
+      recovery: plannedRecovery(database, node),
       run: split.run
         .filter(({ id }) => !omitted.has(id))
         .map((operation) => ({

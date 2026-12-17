@@ -5,6 +5,7 @@ import { carryOutHubRun } from '../adoption/carry-out.js';
 import type { HubRunStep } from '../adoption/carry-out.js';
 import { recordAccessRoute } from '../database/access-routes.js';
 import { hubRunStore } from '../database/hub-runs.js';
+import { networkBlock } from '../database/network-hold.js';
 import { AccessHoldError, verifyAdministrator, withAdministrator } from './administrator.js';
 import type { Administrator } from './administrator.js';
 import { accessFormulas } from './formulas.js';
@@ -96,6 +97,10 @@ export async function applyAccess(
     });
   }
   await admin.checkPairing();
+  const blocked = networkBlock(database, node);
+  if (blocked) {
+    throw new AccessHoldError(blocked);
+  }
   recordAccessRoute(database, node, ssh);
   store.endStopped(node, now());
   if (steps.length === 0) {

@@ -29,9 +29,12 @@ import { inventoryRefresher } from '../inventory/refresh.js';
 import { localApp } from '../local/app.js';
 import { claimServeFolder, listenLocally } from '../local/listener.js';
 import type { LocalListener } from '../local/listener.js';
+import { networkRecovery } from '../network/recovery.js';
+import { recoveryLogin } from '../network/ssh.js';
 import { requestHandlers } from '../requests/requests.js';
 import { afterOpenForCalls, agentLinks } from '../runs/links.js';
 import { runPusher } from '../runs/push.js';
+import { sshConnect } from '../ssh/connect.js';
 import { hubTrustAnchor, opensslThrough } from '../store/trust-anchor.js';
 import { buildsFolderFrom, hubBuilds } from '../update/builds.js';
 import { hubUpdateRunner } from '../update/hub-runner.js';
@@ -331,12 +334,29 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     openedForCalls.handle = (node) => {
       void afterOpened(node);
     };
+    const sshFolder = join(dirname(databasePath), 'ssh');
+    const recovery = networkRecovery({
+      checkSsh: recoveryLogin({
+        builds,
+        connect: sshConnect(host),
+        connectionsFolder: join(sshFolder, 'c'),
+        database,
+        knownHostsFile: join(sshFolder, 'known_hosts'),
+        version: Package.version,
+      }),
+      database,
+      links,
+      now,
+      pushLocks,
+      signal,
+    });
     const requests = requestHandlers({
       checkout,
       database,
       now,
       pushLocks,
       pusher,
+      recovery,
       warn: (message) => {
         void out.warn(message);
       },
@@ -353,6 +373,18 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       recordInventory: inventoryRecorder(database, now),
       recordReport: reportRecorder(database, now),
       reportRecorded: async (node, report) => {
+        try {
+          await recovery.afterReport(node);
+        } catch {
+          if (!signal.aborted) {
+            void out.warn(
+              `Could not verify network recovery for ${node}. Check node activity and verify again.`,
+            );
+          }
+        }
+        if (signal.aborted) {
+          return;
+        }
         updates.afterReport(node, report);
         await finisher?.afterReport(node, report);
       },
@@ -381,6 +413,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         inventory: inventoryRefresher(database, links),
         requests: requests.operator,
         update: operatorUpdate(database, runner, Package.version),
+        verify: recovery.verify,
         version: Package.version,
         warn: (message) => {
           void out.warn(message);

@@ -6,6 +6,7 @@ import { resolvePath } from '@handspike/engine/executor/executor.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 
 import { adoptionLockFolder, machineLockName } from '../adoption/adopt.js';
+import { networkBlock } from '../database/network-hold.js';
 import {
   HostKeyRefusedError,
   LoginRefusedError,
@@ -35,6 +36,10 @@ async function manageServer(
   { node, ssh }: Server,
   approval?: Approval,
 ): Promise<ServerResult> {
+  const blocked = networkBlock(context.database, node);
+  if (blocked) {
+    throw new AccessHoldError(blocked);
+  }
   if (!ssh) {
     throw new AccessHoldError(
       'No operator SSH route was supplied. Prepare access with the operator’s tools.',

@@ -2,7 +2,21 @@
 
 Read this when you install, keep current or remove software through a package manager. The packages lane has three adapters. Homebrew manages formulae, casks and taps on macOS Nodes. mise manages global tools on macOS and Linux Nodes. apt manages Debian packages on Linux Nodes that have apt. A Node with another `os` that receives a Homebrew item fails its plan, so keep Homebrew items in `layers/os-darwin/` or in a scope that only Macs reach. A mise item can sit in any scope. A Mac that receives an apt item holds it as apt not present, so keep apt items in `layers/os-debian/`.
 
+For a change to connectivity, use `changesNetwork: true` and follow
+[the network approval and recovery steps](../SKILL.md#mark-changes-to-connectivity).
+
 ## Declare packages
+
+These exact names always require an attended change and fresh connection
+checks. Leave off `autoUpdate: true`. The rule includes apt architecture
+qualifiers and official Homebrew names, even with `changesNetwork: false`.
+Mark other affected items explicitly, including those from third-party taps.
+
+| Manager and kind | Packages that require network checks |
+| --- | --- |
+| apt | `firewalld`, `iptables`, `iptables-persistent`, `netfilter-persistent`, `nftables`, `openconnect`, `openvpn`, `strongswan`, `tailscale`, `ufw`, `wireguard`, `wireguard-tools` |
+| Homebrew formula | `openconnect`, `openvpn`, `strongswan`, `tailscale`, `wireguard-go`, `wireguard-tools` |
+| Homebrew cask | `little-snitch`, `lulu`, `mullvad-vpn`, `tailscale`, `tailscale-app`, `tunnelblick` |
 
 `packages.yaml` holds an `items` list. Each item names its `manager`, and one file can hold items of every manager.
 

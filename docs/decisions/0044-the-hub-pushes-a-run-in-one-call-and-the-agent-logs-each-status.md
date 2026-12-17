@@ -4,7 +4,7 @@ title: "ADR-0044 - The Hub pushes a run in one call, and the Agent logs each sta
 description: "The Hub pushes a run once, naming the log it holds as the Node's current one, and the Agent accepts it by logging it before it answers. The Agent works its runs one at a time and logs each change of an operation's status as an entry, and it starts an operation only once the Hub holds the entry that says so. It captures its Node when a run ends, and at every start it ends the runs it held. A push that got no answer is withdrawn. The Hub folds the entries into its record of each run, and records a run whose log the Node left as lost. A run the Hub carries out itself over SSH, such as adoption, is recorded apart, with each operation recorded as working before it starts."
 status: proposed
 created: 2026-12-02
-modified: 2026-12-16
+modified: 2026-12-17
 ---
 
 # ADR-0044 - The Hub pushes a run in one call, and the Agent logs each status in its state-shift log
@@ -156,11 +156,10 @@ Some runs have no Agent to carry them out. Adoption, which makes a machine a Nod
 
 This record settles runs that the Agent carries out with its built-in formulas, and runs the Hub carries out itself. It leaves the rest of [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md) to the work that first needs it:
 
-- A barrier that the Hub verifies holds the rest of the run until the Hub releases it.
 - Operations the Hub carries out itself over SSH sit in the same run as operations an Agent carries out.
 - The Hub redacts all detail again, against the secret values it holds, before recording it ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)).
 
-Until those land, the Hub pushes no run that holds a barrier it must verify, so a barrier in a run only stops it when it fails. Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secrets named by declarations in a run it pushes. The one-run password of [ADR-0050](0050-authorize-sudo-for-one-apply-run.md) travels separately from those inputs. The executor must exclude it from detail before recording or reporting anything, even if a program echoes it. Adoption, a run the Hub carries out itself, pairs the Agent through the exchange of [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md), so no credential crosses its SSH connection. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records a pushed run's detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas.
+The Hub can push a network barrier and verify it during the run under [ADR-0056](0056-network-recovery.md). Until the store of [ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) exists, the Hub delivers no secrets named by declarations in a run it pushes. The one-run password of [ADR-0050](0050-authorize-sudo-for-one-apply-run.md) travels separately from those inputs. The executor must exclude it from detail before recording or reporting anything, even if a program echoes it. Adoption, a run the Hub carries out itself, pairs the Agent through the exchange of [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md), so no credential crosses its SSH connection. Of the secrets it holds, its SSH key never reaches a Node, and a Hub credential reaches only its own Agent, which checks it by its hash and never writes it or hands it to a formula, so no detail from an Agent can carry them; the Hub records a pushed run's detail as the Agent redacted it. Every run the Hub pushes uses the Agent's built-in formulas.
 
 ## Considered options
 
@@ -198,3 +197,4 @@ Until those land, the Hub pushes no run that holds a barrier it must verify, so 
 - 2026-12-15: Defined activity for pushed work and independent attempts, interruptions and holds.
 - 2026-12-15: Serialize delegated upgrades with acknowledged runs and record attempts locally.
 - 2026-12-16: An Agent restart or log change does not interrupt native scheduled occurrences. Match results by occurrence identity. See [ADR-0055](0055-scheduled-jobs-and-occurrences.md).
+- 2026-12-17: A pushed run may include a network barrier. The Agent logs changing and checking before the Hub releases the rest. See [ADR-0056](0056-network-recovery.md).

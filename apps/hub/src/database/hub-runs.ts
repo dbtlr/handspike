@@ -4,6 +4,7 @@ import { nodeIdentitySchema, runIdentitySchema } from '@handspike/api/identity.j
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { networkBlock } from './network-hold.js';
 import type { OperationStatus } from './runs.js';
 import { readJson } from './stores.js';
 
@@ -236,6 +237,10 @@ export function hubRunStore(database: Database): HubRunStore {
       assertInstant('at', at);
       database
         .transaction(() => {
+          const blocked = networkBlock(database, node);
+          if (blocked) {
+            throw new Error(blocked);
+          }
           insertRun.run(run, node, at);
           operations.forEach((each, position) => {
             insertOperation.run(

@@ -28,7 +28,7 @@ const id = '0b6f3c2e-8f4d-4a7b-9c1d-2e3f4a5b6c7d';
 test('the limits hold the largest run call and every answer, and the refusal is 1008', () => {
   expect(agentFrameLimit).toBe(maxRunBytes + 4096);
   expect(hubFrameLimit).toBe(64 * 1024);
-  expect(callNames).toEqual(['run', 'withdraw', 'status', 'inventory', 'update']);
+  expect(callNames).toEqual(['run', 'withdraw', 'status', 'inventory', 'update', 'network']);
   expect([unauthenticatedCloseCode, unauthenticatedCloseReason]).toEqual([1008, 'unauthenticated']);
 });
 

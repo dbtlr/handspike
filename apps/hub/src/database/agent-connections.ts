@@ -3,6 +3,8 @@ import type { Database } from 'bun:sqlite';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { invalidateProof } from './network-hold.js';
+
 // The serving Hub's record of its Agent connections (ADR-0053): when each opened, when it answered
 // the probe the Hub sent at its opening, and when it closed. `node list` reads it to say which
 // Nodes are ready. A Hub that stops without closing its connections leaves them recorded as open
@@ -44,11 +46,21 @@ export function agentConnections(database: Database): AgentConnections {
   return {
     closeAll: (now) => {
       assertInstant('now', now);
-      closeAll.run(now);
+      database
+        .transaction(() => {
+          closeAll.run(now);
+          invalidateProof(database, now);
+        })
+        .immediate();
     },
     closed: (connection, now) => {
       assertInstant('now', now);
-      markClosed.run(now, connection);
+      database
+        .transaction(() => {
+          markClosed.run(now, connection);
+          invalidateProof(database, now, connection);
+        })
+        .immediate();
     },
     opened: (connection, node, now) => {
       assertInstant('now', now);

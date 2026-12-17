@@ -1,0 +1,4 @@
+route:
+  changesNetwork: true
+  check: /usr/local/bin/example-route check
+  apply: /usr/local/bin/example-route enable

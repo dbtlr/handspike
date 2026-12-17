@@ -20,6 +20,7 @@ import type { z } from 'zod';
 import { NoHubDatabaseError } from '../database/open.js';
 import { inventoryRefreshAnswerSchema } from '../inventory/refresh.js';
 import type { InventoryRefreshAnswer } from '../inventory/refresh.js';
+import { verifyAnswer } from '../network/recovery.js';
 import { operatorUpdateAnswerSchema } from '../update/operator.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
 import { localPath, serveFolder, serveSocketFile } from './paths.js';
@@ -66,15 +67,23 @@ export class ServingWithoutFleetError extends FatalError {
 
 /** The serving Hub, as a command hands it its work for a Node. */
 export type LocalHub = {
+  readonly verify: (
+    node: NodeIdentity,
+    identity: string | undefined,
+    signal?: AbortSignal,
+  ) => Promise<z.output<typeof verifyAnswer>>;
   /** The plan of ADR-0046 for `node`, as the CLI's plan request answers it. */
-  readonly plan: (node: NodeIdentity, request: PlanRequest) => Promise<PlanAnswer>;
+  readonly plan: (
+    node: NodeIdentity,
+    request: PlanRequest & { identity?: boolean },
+  ) => Promise<PlanAnswer>;
   /**
    * The apply of ADR-0046 for `node`, without the grant check. A sudo password goes in the body of
    * the message, and nowhere else.
    */
   readonly apply: (
     node: NodeIdentity,
-    request: ApplyRequest & { readonly digest: string },
+    request: ApplyRequest & { readonly identity?: string | undefined; readonly digest: string },
   ) => Promise<ApplyAnswer>;
   /** The steps of ADR-0040 for `node`, as an operator's ask; answers once they end. */
   readonly update: (node: NodeIdentity, signal?: AbortSignal) => Promise<OperatorUpdateAnswer>;
@@ -155,5 +164,7 @@ export function localHub(databasePath: string, version: string): LocalHub {
       send(node, 'inventory', {}, inventoryRefreshAnswerSchema, signal),
     plan: async (node, request) => send(node, 'plan', request, planAnswerSchema),
     update: async (node, signal) => send(node, 'update', {}, operatorUpdateAnswerSchema, signal),
+    verify: async (node, identity, signal) =>
+      send(node, 'verify-network', { identity }, verifyAnswer, signal),
   };
 }

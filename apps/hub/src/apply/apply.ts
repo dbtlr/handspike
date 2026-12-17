@@ -3,11 +3,14 @@ import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { recordApplyHolds } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
 import type { BehindReason } from '../database/behind.js';
+import { networkDetail, networkHold } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
+import type { Recovery } from '../network/recovery.js';
+import { localIdentity } from '../network/ssh.js';
 import type { PushRefusal, RunPusher } from '../runs/push.js';
 import { notAtVersionDetail } from '../update/describe.js';
-import { inventoryCheck, nothingLeftToDo } from './plan.js';
+import { inventoryCheck, networkChecksFor, nothingLeftToDo } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
@@ -16,6 +19,9 @@ import { takePushLock } from './push-lock.js';
 // Every write to the Node's behind record happens under its push lock, after that check.
 
 export type ApplyContext = PlanContext & {
+  readonly recovery?: Recovery | undefined;
+  readonly identity?: string | undefined;
+  readonly approveNetwork?: boolean | undefined;
   readonly pusher: RunPusher;
   /** The folder of the Nodes' push locks. */
   readonly pushLocks: string;
@@ -97,9 +103,39 @@ export async function applyPlan(
     };
   }
   try {
+    const blocked = (detail: string): ApplyResult => ({
+      behind: behindStore(c.database).get(node) !== undefined,
+      kind: 'not-pushed',
+      refusal: { detail, kind: 'malformed' },
+    });
+    if (
+      plan.run.some(({ operation }) => operation.network === 'access') &&
+      (!c.identity || !c.recovery || !(await localIdentity('/', c.identity)))
+    ) {
+      return blocked(
+        `Use handspike-hub node apply ${node} --identity-file FILE for the fresh administrator SSH login.`,
+      );
+    }
+    const hold = networkHold(c.database, node);
+    if (hold && (!plan.recovery?.proof || !c.recovery || !c.approveNetwork)) {
+      return blocked(networkDetail(hold));
+    }
     const unsettled = await settleRuns(c, node);
     if (unsettled !== undefined) {
       return notPushed(c, node, unsettled, unsettled.kind, unsettled.run);
+    }
+    if (plan.recovery) {
+      if (
+        !hold ||
+        stateMoved(c, plan) ||
+        c.admit?.() === false ||
+        (plan.sudo === true) !== (sudoPassword !== undefined) ||
+        !(await c.recovery?.release(plan))
+      ) {
+        return blocked(
+          'The recovery proof or state changed. Run node verify-network again and review the new plan.',
+        );
+      }
     }
     return await applyLocked(c, plan, sudoPassword);
   } finally {
@@ -151,6 +187,14 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
   if (state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence) {
     return true;
   }
+  if (
+    plan.run.some(
+      ({ operation }) =>
+        operation.network && networkChecksFor(c.database, plan.node) !== operation.network,
+    )
+  ) {
+    return true;
+  }
   const inventoryHold = inventoryCheck(c.database, plan.node);
   return plan.run.some((entry) => inventoryHold(entry) !== undefined);
 }
@@ -180,6 +224,14 @@ export async function applyLocked(
 ): Promise<ApplyResult> {
   const { node } = plan;
   const behind = behindStore(c.database);
+  const hold = networkHold(c.database, node);
+  if (hold) {
+    return {
+      behind: true,
+      kind: 'not-pushed',
+      refusal: { detail: networkDetail(hold), kind: 'malformed' },
+    };
+  }
   if ((plan.sudo === true) !== (sudoPassword !== undefined) || stateMoved(c, plan)) {
     return {
       behind: behind.get(node) !== undefined,
@@ -226,6 +278,9 @@ export async function applyLocked(
       ...(sudoPassword === undefined ? {} : { sudoPassword }),
       admit: () => c.admit?.() !== false && !stateMoved(c, plan),
       onRecording: (run) => {
+        if (c.identity && plan.run.some((entry) => entry.operation.network === 'access')) {
+          c.recovery?.remember(run, c.identity);
+        }
         markPlan(c, plan, () => {
           behind.mark(
             node,
@@ -255,6 +310,9 @@ export async function applyLocked(
     return refusedPush(c, node, result.reason);
   }
   const { outcome, run } = result;
+  if (outcome === 'refused' || outcome === 'withdrawn') {
+    c.recovery?.forget(run);
+  }
   if (outcome === 'refused') {
     const refusal = runStore(c.database).get(run)?.refusal ?? 'refused';
     return notPushed(c, node, { kind: 'agent-refused', refusal, run }, 'unreached', run);

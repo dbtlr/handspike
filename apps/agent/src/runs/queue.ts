@@ -1,5 +1,6 @@
 import { capturedVersions, knownVersions } from '@handspike/api/activity.js';
 import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
+import type { NetworkCall } from '@handspike/api/network.js';
 import { maxHeldRuns, operationPayload, runPayloadSchema } from '@handspike/api/run.js';
 import type {
   AgentEnding,
@@ -25,6 +26,8 @@ import type { scriptChecks } from '../report/scripts.js';
 import type { KeptStore } from '../state/kept.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 import { agentActivity } from './activity.js';
+import { networkGate } from './network.js';
+import type { NetworkOptions } from './network.js';
 import { checkPackages } from './updates.js';
 
 // The runs the Agent holds (ADR-0044). The Hub pushes a run once; the Agent accepts it by logging
@@ -71,6 +74,7 @@ export type RunAnswer<Body> = {
 };
 
 export type RunQueueOptions = {
+  readonly network?: NetworkOptions;
   readonly authorize?: typeof authorizeSudo;
   readonly loop: RunsLoop;
   /** The formulas the Agent carries operations out with: its built-in ones. */
@@ -102,6 +106,8 @@ export type RunQueueOptions = {
 };
 
 export type RunQueue = {
+  readonly network: (request: NetworkCall) => Promise<boolean>;
+  readonly networkHeld: () => boolean;
   /** The check-in loop waits on independent work only. A Hub run may itself be waiting on the loop. */
   readonly scheduled: () => Promise<void>;
   /** Answers a push in ADR-0044's fixed order, accepting the run when nothing refuses it. */
@@ -179,6 +185,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
   const isEnding = (): boolean => ending;
 
   const now = (): string => options.clock().toISOString();
+  const gate = options.network && networkGate(options.network, loop, signal, now);
   const append = (log: LocalLog, kind: 'operation' | 'run', payload: LogEntry['payload']) =>
     log.append({ kind, occurredAt: now(), payload });
 
@@ -274,6 +281,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     if (
       signal.aborted ||
       ending ||
+      gate?.held() ||
       !all ||
       !checked ||
       !checkedAt ||
@@ -352,7 +360,27 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       try {
         await (options.runner ?? runOperations)(
           {
+            async afterChange(index) {
+              const op = run.operations[index]!;
+              if (op.network) {
+                await gate!.after(run.run, op.id, run.access.signal);
+              }
+            },
             backupDir: options.backupDir(),
+            async beforeChange(index) {
+              const op = run.operations[index]!;
+              if (!op.network && options.formulas.get(op.formula)?.changesNetwork?.(op.inputs)) {
+                throw new Error(
+                  'Missing network checks for this change. Update the Hub and review a new plan.',
+                );
+              }
+              if (op.network) {
+                if (!gate) {
+                  throw new Error('This Agent cannot verify network changes.');
+                }
+                await gate.before(run.run, op.id, run.access.signal);
+              }
+            },
             // The runner redacts the identities it reports, so each is named by its index instead.
             ended: (result, index, kept) => {
               // An operation whose gate did not open never started.
@@ -501,6 +529,8 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       await updating;
       await working;
     },
+    network: async (request) => gate?.call(request, held.length === 0) ?? false,
+    networkHeld: () => gate?.held() ?? false,
     push: (push) => {
       // An Agent that is ending starts and logs nothing more, so it accepts no run.
       if (ending || signal.aborted) {
@@ -520,6 +550,9 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       }
       if (events.has('withdrawn')) {
         return { body: { code: 'withdrawn' }, status: 409 };
+      }
+      if (gate?.held() || held.some((record) => record.operations.some((op) => op.network))) {
+        return { body: { code: 'network_held' }, status: 409 };
       }
       if (held.length >= maxHeldRuns) {
         return { body: { code: 'too_many_runs' }, status: 503 };

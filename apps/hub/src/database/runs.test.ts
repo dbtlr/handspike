@@ -11,6 +11,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { readActivity } from './activity.js';
+import { behindStore } from './behind.js';
 import { hubRunStore } from './hub-runs.js';
 import { openDatabase } from './open.js';
 import { pairForTest } from './pairing-fixture.js';
@@ -928,4 +929,39 @@ test('job evidence survives gaps and replays once per Node, job, installation an
   other.send(0);
   expect(readActivity(database, nodeB)).toMatchObject([{ event: 'started', node: nodeB }]);
   expect(nodeStateStore(database).get(nodeA)?.state).toEqual({});
+});
+
+test('the changing entry holds its Node through replay, a restart and interruption', () => {
+  const run = newRunIdentity();
+  runs.recordPending(
+    nodeA,
+    run,
+    logOne,
+    [{ ...operation('brew:a'), attended: true, barrier: true, network: 'agent' }],
+    hubTime,
+  );
+  agent.append('run', { ...accepted(run), operations: ['brew:a'] });
+  agent.append('operation', working(run, 'brew:a'));
+  agent.append('run', { event: 'network', operation: 'brew:a', phase: 'changing', run });
+  agent.send(0);
+  expect(behindStore(database).get(nodeA)).toMatchObject({
+    detail: expect.stringContaining('verify-network'),
+    reason: 'held',
+    run,
+  });
+  agent.send(0);
+  database.close();
+  database = openDatabase(join(directory, 'hub.db'));
+  runs = runStore(database);
+  agent.append('operation', { ...ended(run, 'brew:a', 'failed'), interrupted: true });
+  agent.append('run', { event: 'ended', run });
+  agent.send(0);
+  expect(behindStore(database).get(nodeA)?.detail).toContain('Repair or revert');
+  expect(runs.get(run)?.operations[0]?.network).toBe('agent');
+  expect(
+    readActivity(database, nodeA)
+      .filter((row) => row.subject === 'network:recovery')
+      .map((row) => row.event),
+  ).toEqual(['held', 'hold-changed']);
+  expect(behindStore(database).get(nodeB)).toBeUndefined();
 });

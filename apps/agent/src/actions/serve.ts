@@ -316,6 +316,12 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         formulas: builtInFormulas,
         kept: store,
         loop: checkIns,
+        network: {
+          node: pairing.node,
+          path: paths.networkHold,
+          platform,
+          refresh: checkIns.refreshState,
+        },
         scripts,
         signal: running,
       });

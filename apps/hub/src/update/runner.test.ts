@@ -26,6 +26,7 @@ import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
+import { failedNetworkChange } from '../network/fixture.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 import type { ScriptedCalls } from '../runs/scripted-calls.js';
@@ -709,4 +710,78 @@ test('an update call the connection could not take does not starve the Hub of it
   // A 20 ms timer runs long before the step's 600 ms bound when the step yields between calls.
   expect(timerAfterMs).toBeLessThan(300);
   expect(updateCalls().length).toBeLessThan(40);
+});
+
+test('a network hold stops both scheduled and requested updates, including SSH reinstall', async () => {
+  failedNetworkChange(database, nodeA, at(0));
+  route();
+  const updates = runner();
+  expect(await updates.bring(nodeA, 'schedule')).toEqual({
+    kind: 'skipped',
+    reason: 'network-held',
+  });
+  expect(await updates.bring(nodeA, 'operator')).toEqual({
+    kind: 'skipped',
+    reason: 'network-held',
+  });
+  expect(calls).toEqual([]);
+});
+
+test('an operator can repair a version mismatch under a hold using only the update call', async () => {
+  failedNetworkChange(database, nodeA, at(0));
+  route();
+  connectionVersion = oldVersion;
+  const updates = runner({ reinstall: placed });
+  expect(await updates.bring(nodeA, 'schedule')).toMatchObject({ reason: 'network-held' });
+  replyTo = () => refused('wrong_platform');
+  expect(await updates.bring(nodeA, 'operator')).toMatchObject({ kind: 'operator' });
+  expect(updateCalls()).toHaveLength(1);
+  expect(attemptsOf().map((a) => a.step)).toEqual([1]);
+  expect(behindStore(database).get(nodeA)?.detail).toContain('verify-network');
+  connectionVersion = '0.6.0';
+  expect(await updates.bring(nodeA, 'operator')).toMatchObject({ reason: 'network-downgrade' });
+  expect(updateCalls()).toHaveLength(1);
+});
+
+test('a successful explicit repair keeps the network hold after the Agent restarts at the Hub version', async () => {
+  failedNetworkChange(database, nodeA, at(0));
+  connectionVersion = oldVersion;
+  let attempt: AttemptIdentity | undefined;
+  replyTo = (call) => {
+    if (call.name === 'status') {
+      return statusOk;
+    }
+    attempt = call.manifest?.attempt;
+    return accepted(call, ['agent', 'cli']);
+  };
+  duringWait = () => {
+    if (attempt) {
+      connectionVersion = hubVersion;
+      report({ agent: hubVersion, cli: hubVersion }, [attempt]);
+    }
+  };
+  expect(await runner().bring(nodeA, 'operator')).toEqual({ kind: 'current', step: 1 });
+  expect(behindStore(database).get(nodeA)?.detail).toContain('verify-network');
+  expect(await runner().bring(nodeA, 'operator')).toEqual({
+    kind: 'skipped',
+    reason: 'network-held',
+  });
+  expect(updateCalls()).toHaveLength(1);
+});
+
+test('a Hub restart settles an interrupted version repair without retrying it or blocking a later network release', async () => {
+  failedNetworkChange(database, nodeA, at(0));
+  const updates = updateStore(database);
+  updates.startStep(
+    nodeA,
+    hubVersion,
+    1,
+    attemptIdentitySchema.parse(crypto.randomUUID()),
+    'operator',
+    at(1),
+  );
+  expect(await runner().bring(nodeA, 'schedule')).toMatchObject({ reason: 'network-held' });
+  expect(attemptsOf()[0]?.ended?.outcome).toBe('stopped');
+  expect(updates.get(nodeA)?.state).not.toBe('step-1');
+  expect(calls).toHaveLength(0);
 });

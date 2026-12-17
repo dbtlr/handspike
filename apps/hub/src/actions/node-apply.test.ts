@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { networkCall } from '@handspike/api/network.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { EX_CONFIG, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
@@ -10,13 +11,19 @@ import type { MockFields } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import Package from '../../package.json' with { type: 'json' };
+import { accessFixture } from '../access/fixture.js';
 import { hub } from '../application.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from '../apply/fixture.js';
+import { pushLockFolder } from '../apply/push-lock.js';
+import { recordAccessRoute } from '../database/access-routes.js';
+import { agentConnections } from '../database/agent-connections.js';
 import { behindStore } from '../database/behind.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { serveLocallyForTest } from '../local/fixture.js';
+import { failedNetworkChange } from '../network/fixture.js';
+import { networkRecovery } from '../network/recovery.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 
 // `handspike-hub node apply`: the Hub's database, the serving Hub's local socket over it with the
@@ -544,4 +551,117 @@ test('node apply --yes requires the digest from node plan --approve-jobs', async
   const applied = await run([...args, '--digest', reviewed.digest], input);
   expect(applied.code, applied.mock.stderr.text).toBe(0);
   expect(pushes).toBe(1);
+});
+
+test('node verify-network hands only the local service the selected administrator identity', async () => {
+  let received: string | undefined;
+  serveLocallyForTest(database, {
+    verify: async (node, identity) => {
+      expect(node).toBe(nodeA);
+      received = identity;
+      return { detail: 'Fresh SSH login failed.', outcome: 'held' };
+    },
+  });
+  const { code, mock } = await run(
+    ['node', 'verify-network', 'node-a', '--identity-file', 'keys/admin'],
+    { cwd: '/fixture' },
+  );
+  expect(received).toBe('/fixture/keys/admin');
+  expect(code).not.toBe(0);
+  expect(mock.stderr.text).toContain('Fresh SSH login failed.');
+  expect(mock.stdout.text).not.toContain('keys/admin');
+});
+
+test('the Hub operator can release an empty plan only by approving its post-check digest', async () => {
+  const checkout = nodeACheckout();
+  const opened = openDatabase(database);
+  try {
+    failedNetworkChange(opened, nodeA, at(4));
+    const connection = crypto.randomUUID();
+    const links = agentConnections(opened);
+    let releases = 0;
+    const recovery = networkRecovery({
+      checkSsh: async () => {
+        throw new Error('No SSH route');
+      },
+      database: opened,
+      links: {
+        call: async (node, _name, body) => {
+          const request = networkCall.parse(body);
+          if (request.action === 'release') {
+            releases += 1;
+          }
+          return { body: { ...request, node }, kind: 'answer', status: 200 };
+        },
+        connectionFor: () => connection,
+        reconnect: async () => {
+          links.opened(connection, nodeA, at(5));
+          links.ready(connection, at(6));
+          return connection;
+        },
+      },
+      now: () => at(8),
+      pushLocks: pushLockFolder(database),
+    });
+    serveLocallyForTest(database, { checkout, recovery, verify: recovery.verify });
+    const preview = async () =>
+      JSON.parse((await run(['node', 'plan', 'node-a', '--fleet', checkout])).mock.stdout.text);
+    const original = await preview();
+    expect((await run(['node', 'verify-network', 'node-a'])).code).toBe(0);
+    const verified = await preview();
+    expect(verified.plan.recovery.proof).toBeDefined();
+    const applyArgs = ['node', 'apply', 'node-a', '--yes'];
+    expect((await run(applyArgs)).code).not.toBe(0);
+    expect((await run([...applyArgs, '--digest', original.digest])).code).not.toBe(0);
+    expect(releases).toBe(0);
+    const accepted = await run([...applyArgs, '--digest', verified.digest]);
+    expect(accepted.code, accepted.mock.stderr.text).toBe(0);
+    expect(releases).toBe(1);
+    expect(accepted.mock.stderr.text).toContain('Network hold released');
+    expect(behind()).toBeUndefined();
+    expect(pushes).toBe(0);
+  } finally {
+    opened.close();
+  }
+});
+
+test('an absent Hub identity file holds an access barrier before push and is never printed', async () => {
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': "route: {changesNetwork: true, check: 'true',apply: 'true'}",
+  });
+  const opened = openDatabase(database);
+  const {
+    ssh,
+    context: { keyFile },
+  } = await accessFixture();
+  try {
+    recordAccessRoute(opened, nodeA, ssh);
+    nodeReporter(opened, nodeA).report({
+      formulas: [{ name: 'scripts.step', version: 1 }],
+      version: Package.version,
+    });
+  } finally {
+    opened.close();
+  }
+  const approved = await run([
+    'node',
+    'plan',
+    'node-a',
+    '--fleet',
+    checkout,
+    '--identity-file',
+    keyFile,
+  ]);
+  expect(JSON.parse(approved.mock.stdout.text).plan.run[0]?.operation.network).toBe('access');
+  expect(approved.mock.stdout.text + approved.mock.stderr.text).not.toContain(keyFile);
+  const args = ['--identity-file', 'missing-identity'];
+  const preview = await run(['node', 'plan', 'node-a', '--fleet', checkout, ...args]);
+  expect(preview.code, preview.mock.stderr.text).toBe(0);
+  const detail = JSON.parse(preview.mock.stdout.text);
+  expect(detail.plan.held).toMatchObject([{ id: 'scripts.step:route' }]);
+  const applied = await apply(checkout, '--yes', '--digest', detail.digest, ...args);
+  expect(applied.code).not.toBe(0);
+  expect(applied.mock.stderr.text + applied.mock.stdout.text).not.toContain('missing-identity');
+  expect(pushes).toBe(0);
 });

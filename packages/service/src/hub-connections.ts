@@ -46,6 +46,8 @@ export type ConnectionRecord = {
 
 /** How long the Hub waits for one call's answer, and whether it gives up on the connection then. */
 export type CallOptions = {
+  /** Limit a network check or release to the connection that justified it. */
+  readonly connection?: string;
   readonly timeoutMs: number;
   /**
    * Close the connection when no answer comes in time, which ends every other call outstanding
@@ -325,7 +327,7 @@ export function hubConnections({
   ): Promise<Exchange> {
     // A newer connection can replace the one waited on while its own opening probe is outstanding.
     let opening = links.get(node)?.opening;
-    while (opening !== undefined) {
+    while (opening !== undefined && options.connection === undefined) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- each wait is for the current connection.
       await opening;
       opening = links.get(node)?.opening;
@@ -333,6 +335,9 @@ export function hubConnections({
     const link = links.get(node);
     if (link === undefined) {
       return { kind: 'not-reached', reason: 'The Node has no Agent connection.' };
+    }
+    if (options.connection !== undefined && options.connection !== link.connection) {
+      return { kind: 'not-reached', reason: 'The verified Agent connection was replaced.' };
     }
     if (!link.open) {
       return { kind: 'not-reached', reason: "The Node's Agent connection is not open for calls." };
@@ -411,13 +416,30 @@ export function hubConnections({
   function openForCalls(node: NodeIdentity): boolean {
     return links.get(node)?.open === true;
   }
+  function connectionFor(node: NodeIdentity) {
+    const link = links.get(node);
+    return link?.open && stillAccepted(link.socket) ? link.connection : undefined;
+  }
+  // Drop even an opening connection. The replacement must complete its own hello and probe.
+  async function reconnect(node: NodeIdentity, timeoutMs: number, signal?: AbortSignal) {
+    const old = links.get(node);
+    if (old) {
+      terminate(old.socket);
+    }
+    if (!(await whenOpenForCalls(node, timeoutMs, signal))) {
+      return undefined;
+    }
+    return connectionFor(node);
+  }
   return {
     /** The version the Node's current connection names, or `undefined` when it has none. */
     agentVersion: (node: NodeIdentity): string | undefined => links.get(node)?.socket.data.version,
     call,
     connected: (node: NodeIdentity) => links.has(node),
+    connectionFor,
     openForCalls,
     probe,
+    reconnect,
     /**
      * Whether the Node's Agent refused the Hub's credential: it closed a connection at the
      * `hello`, no connection of the Node opened for calls since, and the Hub still holds the Hub

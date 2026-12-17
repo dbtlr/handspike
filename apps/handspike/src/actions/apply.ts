@@ -20,6 +20,7 @@ import type {
   PlanView,
   RunRecord,
 } from '@handspike/api/requests.js';
+import { needsNetworkApproval } from '@handspike/api/requests.js';
 import { failForSudo, passwordFrom, sudoOutcome, SudoInputError } from '@handspike/service/sudo.js';
 import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
@@ -211,10 +212,20 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
   let answer: ApplyAnswer;
   for (;;) {
     const node = shown.node;
-    if (shown.plan.run.length > 0 && !options.yes) {
+    if (needsNetworkApproval(shown.plan) && options.digest === undefined) {
+      await out.results({ ...shownOf(shown), outcome: 'held' });
+      throw new ApplyHeldError('Review the network plan and supply --digest before applying.');
+    }
+    if (shown.plan.recovery && !shown.plan.recovery.proof) {
+      await out.results({ ...shownOf(shown), outcome: 'held' });
+      throw new ApplyHeldError(shown.plan.recovery.detail);
+    }
+    if ((shown.plan.run.length > 0 || shown.plan.recovery) && !options.yes) {
       const go = await confirm(context, {
         default: false,
-        message: `Push ${String(shown.plan.run.length)} operation(s) to ${node}?`,
+        message: shown.plan.recovery
+          ? `Release the network hold and apply this plan to ${node}?`
+          : `Push ${String(shown.plan.run.length)} operation(s) to ${node}?`,
         option: 'yes',
       });
       if (!go) {
@@ -225,6 +236,7 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
     }
     // The request's signal is not given: an operator who stops waiting does not stop the push.
     answer = await client.apply(options.digest ?? shown.digest, {
+      approveNetwork: needsNetworkApproval(shown.plan) ? true : undefined,
       approveJobs,
       sudoPassword: sudo ? await passwordFrom(context.host, byName, options.yes) : undefined,
     });
@@ -257,6 +269,14 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
     throw new PlanRefusedError(describePlanRefusal(answer.refusal, node));
   }
   const result = shownOf(answer);
+  if (
+    (answer.outcome === 'nothing-to-do' ||
+      answer.outcome === 'pushed' ||
+      answer.outcome === 'held') &&
+    answer.plan.recovery?.proof
+  ) {
+    await out.info(`Network hold released on ${node}.`);
+  }
   switch (answer.outcome) {
     case 'nothing-to-do': {
       await out.info(
