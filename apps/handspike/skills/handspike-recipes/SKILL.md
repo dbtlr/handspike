@@ -52,6 +52,8 @@ The Hub plans from the checkout that `handspike-hub serve --fleet` names. Editin
 4. **Apply.** Run `handspike apply --yes` on a Node that has the `apply` grant, or `handspike-hub node apply <node> --yes` on the Hub. Each plans again and pushes the result. To push only the plan you reviewed, pass the digest from that plan with `--digest`. If the plan has changed since, nothing is pushed.
 5. **Confirm.** Plan again. A settled Node plans no changes, holds nothing, and has nothing it cannot apply. `handspike state` shows that Node's captures, its runs, drift and installed packages.
 
+The operator sets the Agent’s standing sudo rules. For an existing passwordless command, see [the exact permission check](references/scripts.md#check-a-standing-permission) in `scripts.yaml`. Pairing and verification grant no privilege.
+
 A run that needs sudo exits 80 and names the work. Only a person can authorize it: they pipe their password to `apply --sudo-stdin --yes`, once, for that run. Hand that step to the operator. Never ask for the password, and never put it in the checkout.
 
 The installed `references/commands/` holds the reference for `plan`, `apply` and `state`, generated from this version of the CLI.

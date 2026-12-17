@@ -1,4 +1,5 @@
 import { declaredPath } from '@handspike/engine/executor/path.js';
+import { passwordlessSudoSchema } from '@handspike/engine/inventory/permissions.js';
 import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
 import { occurrenceSchema } from '@handspike/engine/jobs/schema.js';
 import { packageScope } from '@handspike/engine/packages/schema.js';
@@ -281,6 +282,7 @@ export const captureScopeSchema = z.object({
   packages: packageScope
     .extend({ items: packageScope.shape.items.max(maxCaptureScopeFiles) })
     .optional(),
+  passwordlessSudo: passwordlessSudoSchema.optional(),
 });
 
 export type CaptureScope = z.infer<typeof captureScopeSchema>;

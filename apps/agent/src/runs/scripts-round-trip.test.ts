@@ -2,8 +2,11 @@ import { readdirSync, unlinkSync, existsSync, readFileSync, writeFileSync } from
 import { join } from 'node:path';
 
 import { withSudo } from '@handspike/engine/executor/sudo.js';
+import { permissionKey } from '@handspike/engine/inventory/permissions.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { behindStore } from '@handspike/hub/src/database/behind.js';
+import { nodeCredentials } from '@handspike/hub/src/database/credentials.js';
+import { inventoryRecorder } from '@handspike/hub/src/database/inventory.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import { backUpDatabase, scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -649,4 +652,114 @@ test('an Agent stopped while it validates the password, which starts again and r
     ),
   ).toEqual([]);
   expect(filesHolding(scratch, hub.database, password)).toEqual([]);
+}, 15000);
+
+test('a missing standing permission holds the consumer without rerunning a settled producer', async () => {
+  const producer = `producer:
+  outputs: [LOC]
+  check: 'echo here > "$HANDSPIKE_OUTPUTS/LOC"'
+  apply: 'exit 4'
+`;
+  const { apply, settled, edit, plan } = await fixture(producer);
+  await apply();
+  await settled();
+  edit(`${producer}
+consumer:
+  inputs: {LOC: {step: producer, output: LOC}}
+  passwordlessSudo: [{command: /usr/bin/example, args: [refresh]}]
+  check: 'exit 1'
+  apply: 'exit 4'
+`);
+  const waiting = await plan();
+  expect(waiting.plan.held).toMatchObject([
+    { id: 'scripts.step:consumer', reason: { sudoPermission: 'missing' } },
+  ]);
+  expect(waiting.plan.run).toEqual([]);
+}, 15000);
+
+test('revocation after approval fails the declared operation, skips its consumer and reports no arguments', async () => {
+  const scratch = makeScratchDirectory('permission-trip');
+  const fleet = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ngrants: [apply]',
+    'layers/base/scripts.yaml': `
+refresh:
+  passwordlessSudo: [{command: /usr/bin/example, args: ["private argument"]}]
+  outputs: [location]
+  check: 'exit 1'
+  apply: 'exit 4'
+view:
+  inputs: {SOURCE: {step: refresh, output: location}}
+  check: 'exit 1'
+  apply: 'exit 4'
+other:
+  check: 'true'
+  apply: 'exit 4'
+`,
+  });
+  let probes = 0;
+  const trip = await startRoundTrip(scratch, {
+    drift: true,
+    fleet,
+    programs: {
+      '/bin/bash': () => ({ code: 0, stderr: '', stdout: '' }),
+      '/usr/bin/sudo': (args) => {
+        if (args.includes('-V')) {
+          return { code: 0, stderr: '', stdout: 'Sudo version 1.9.16p2\n' };
+        }
+        probes++;
+        return { code: 1, stderr: '', stdout: '' };
+      },
+    },
+  });
+  onTestFinished(async () => stopRoundTrip(trip));
+  const { agent, hub } = trip;
+  const credential = nodeCredentials(hub.database).pairingHashes(node)!.agentCredentialSha256;
+  const key = permissionKey({ args: ['private argument'], command: '/usr/bin/example' });
+  const collectedAt = '2026-12-17T12:00:00.000Z';
+  inventoryRecorder(hub.database, () => collectedAt)(credential, {
+    inventory: {
+      account: 'user',
+      architecture: 'arm64',
+      collectedAt,
+      cores: 2,
+      cpu: 'arm64',
+      disks: [],
+      facts: {},
+      groups: ['staff'],
+      issues: [],
+      locations: [],
+      memoryBytes: 2048,
+      passwordlessSudo: { [key]: 'allowed' },
+      platform: 'Linux',
+      release: '13',
+      software: [],
+    },
+    sequence: 1,
+  });
+  const cli = hub.cli();
+  const planned = await cli.plan();
+  if (planned.outcome !== 'planned') {
+    throw new Error('no plan');
+  }
+  expect(planned.plan.held).toEqual([]);
+  expect(probes).toBe(0);
+  const pushed = await cli.apply(planned.digest);
+  if (pushed.outcome !== 'pushed') {
+    throw new Error(pushed.outcome);
+  }
+  await until(() => hub.record(pushed.run).endedAt !== undefined, 'permission run ended');
+  const record = await cli.run(pushed.run);
+  expect(record.operations).toMatchObject([
+    {
+      detail: expect.stringMatching(/passwordless sudo.*denied.*Check.*policy/u),
+      id: 'scripts.step:refresh',
+      status: 'failed',
+    },
+    { id: 'scripts.step:view', status: 'skipped' },
+    { id: 'scripts.step:other', status: 'completed' },
+  ]);
+  expect(probes).toBe(1);
+  expect(JSON.stringify([agent.sent, agent.kept?.all(), record, planned, pushed])).not.toContain(
+    'private argument',
+  );
 }, 15000);

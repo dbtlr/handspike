@@ -110,6 +110,9 @@ export function describeHoldReason(reason: HoldReason): string {
       return `the Agent does not hold formula ${reason.formula} at version ${String(reason.version)}`;
     }
     case 'requires-held': {
+      if (reason.sudoPermission) {
+        return reason.operation;
+      }
       if (reason.jobApproval) {
         return 'Recurring commands as another account need explicit approval. Review the plan with --sudo --approve-jobs, then pipe the password to apply with --approve-jobs --digest <digest> --sudo-stdin --yes.';
       }

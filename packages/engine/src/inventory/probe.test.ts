@@ -291,3 +291,100 @@ test('a broken link outside PATH cannot hold a recipe asking about PATH', async 
   expect(result.facts['program:tool']?.status).toBe('no');
   expect(result.issues.some((issue) => issue.includes('/tool'))).toBe(true);
 });
+
+test('legacy sudo must confirm the exact command and a matching passwordless entry', async () => {
+  const calls = [
+    { command: '/usr/bin/example', args: ['reload', 'a'] },
+    { command: '/usr/bin/example', args: ['reload a'] },
+    { command: '/usr/bin/example', args: ['reload', 'b'] },
+    { command: '/usr/bin/example', args: ['reload', 'c'] },
+    { command: '/usr/bin/example', args: ['reload', 'd'] },
+  ];
+  const list = `User user may run the following commands on node-a:
+
+Sudoers entry:
+    RunAsUsers: root
+    Options: !authenticate
+    Commands:
+\t/usr/bin/example reload a
+\t/usr/bin/example reload c
+
+Sudoers entry:
+    RunAsUsers: root
+    Options: authenticate
+    Commands:
+\t/usr/bin/example reload c
+`;
+  const executor = scriptedExecutor(makeScratchDirectory('sudo-inventory'), {
+    '/bin/sh': () => ({ code: 0, stdout: output(), stderr: '' }),
+    '/usr/bin/sudo': (args) => {
+      if (args.includes('-V')) {
+        return { code: 0, stdout: 'Sudo version 1.9.13p3\n', stderr: '' };
+      }
+      if (!args.includes('--')) {
+        return { code: 0, stdout: list, stderr: '' };
+      }
+      return args.at(-1) === 'b'
+        ? { code: 1, stdout: '', stderr: '' }
+        : { code: 0, stdout: `${args.slice(6).join(' ')}\n`, stderr: '' };
+    },
+  });
+  const inventory = await inspectLocally(executor, [], calls);
+  expect(Object.values(inventory.passwordlessSudo ?? {})).toEqual([
+    'allowed',
+    'allowed',
+    'denied',
+    'password-required',
+    'unknown',
+  ]);
+  expect(JSON.stringify(inventory)).not.toContain('reload');
+  expect(
+    executor.calls
+      .slice(1)
+      .filter((call) => !call.includes('-V'))
+      .every(
+        (call) =>
+          call[0] === '/usr/bin/sudo' &&
+          call.includes('-ll') &&
+          call.includes('-n') &&
+          call.includes('-k'),
+      ),
+  ).toBe(true);
+});
+
+test('sudo 1.9.13p2 uses the literal rule list because its command lookup includes the program in the arguments', async () => {
+  const executor = scriptedExecutor(makeScratchDirectory('old-sudo'), {
+    '/bin/sh': () => ({ code: 0, stdout: output(), stderr: '' }),
+    '/usr/bin/sudo': (args) => {
+      if (args.includes('-V')) {
+        return { code: 0, stdout: 'Sudo version 1.9.13p2\n', stderr: '' };
+      }
+      if (args.includes('--')) {
+        return { code: 1, stdout: '', stderr: '' };
+      }
+      return {
+        code: 0,
+        stdout: `User user may run the following commands on node-a:
+
+Sudoers entry:
+    RunAsUsers: root
+    Options: !authenticate
+    Commands:
+\t/usr/bin/example reload a
+\t/usr/bin/other ""
+`,
+        stderr: '',
+      };
+    },
+  });
+  const inventory = await inspectLocally(
+    executor,
+    [],
+    [
+      { command: '/usr/bin/example', args: ['reload', 'a'] },
+      { command: '/usr/bin/example', args: ['reload', 'b'] },
+      { command: '/usr/bin/other', args: [] },
+    ],
+  );
+  expect(Object.values(inventory.passwordlessSudo ?? {})).toEqual(['allowed', 'denied', 'allowed']);
+});

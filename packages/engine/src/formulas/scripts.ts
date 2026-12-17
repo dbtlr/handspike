@@ -3,6 +3,7 @@ import { redactText } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
 import { NeedsSudoError } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
+import { checkPermission, permissionIssue } from '../inventory/permissions.js';
 import { dependencies, recordedScript, scriptOperation } from '../layers/scripts.js';
 import type { Script, ScriptOperation, RecordedScript } from '../layers/scripts.js';
 import { environment, readOutputs } from './script-outputs.js';
@@ -31,6 +32,19 @@ case $? in
   *) exit 125;;
 esac
 `;
+
+const failureAdvice =
+  'Check the script in scripts.yaml or package setup, its inputs and the managed account’s local sudo policy.';
+
+async function requirePermissions(executor: Executor, step: Script) {
+  for (const [index, call] of (step.passwordlessSudo ?? []).entries()) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- stop on the first missing permission.
+    const answer = await checkPermission(executor, call);
+    if (answer !== 'allowed') {
+      throw new Error(permissionIssue(index, answer));
+    }
+  }
+}
 
 async function bash(
   executor: Executor,
@@ -74,7 +88,7 @@ async function bash(
         },
       );
       if (!result || result.code < 90 || result.code > 92) {
-        throw new Error(`root ${action} failed`);
+        throw new Error(`root ${action} failed. ${failureAdvice}`);
       }
       return result.code - 90;
     }
@@ -113,7 +127,7 @@ async function probe(ctx: FormulaContext, step: Script | RecordedScript): Promis
       checkAccount(step),
     );
     if (code !== 0 && code !== 1 && code !== 2) {
-      throw new Error(`check exited ${code}`);
+      throw new Error(`check exited ${code}. ${failureAdvice}`);
     }
     if (code === 0 || ('state' in step && step.state === 'absent' && code === 2)) {
       outputs = await readOutputs(executor, directory, step.outputs);
@@ -178,10 +192,16 @@ export const scriptStep: Formula<ScriptOperation, number> = {
   privilege: 'user',
   inputs: scriptOperation,
   subject: (step) => step.name,
-  describe: (step) =>
-    'retire' in step
-      ? `stop monitoring ${step.name}`
-      : `check ${step.name} and run ${step.state === 'absent' ? 'down' : 'apply'} if needed (${step.elevation ?? 'user'}, check as ${checkAccount(step)})`,
+  describe: (step) => {
+    if ('retire' in step) {
+      return `stop monitoring ${step.name}`;
+    }
+    const count = step.passwordlessSudo?.length;
+    const permissions = count
+      ? `, verify ${String(count)} passwordless sudo command${count === 1 ? '' : 's'}`
+      : '';
+    return `check ${step.name} and run ${step.state === 'absent' ? 'down' : 'apply'} if needed (${step.elevation ?? 'user'}, check as ${checkAccount(step)}${permissions})`;
+  },
   probe: async (ctx, step) => {
     if ('retire' in step) {
       return { known: true, found: 0 };
@@ -189,6 +209,7 @@ export const scriptStep: Formula<ScriptOperation, number> = {
     if (step.elevation && step.elevation !== 'user' && !ctx.executor.sudoAuthorized) {
       throw new NeedsSudoError();
     }
+    await requirePermissions(ctx.executor, step);
     return probe(ctx, step);
   },
   check: (step, code) => 'retire' in step || code === (step.state === 'absent' ? 1 : 0),
@@ -196,6 +217,7 @@ export const scriptStep: Formula<ScriptOperation, number> = {
     if ('retire' in step) {
       return { ok: true, detail: 'stop monitoring' };
     }
+    await requirePermissions(ctx.executor, step);
     const action = step.state === 'absent' ? 'down' : 'apply';
     const code = await bash(
       ctx.executor,
@@ -205,7 +227,10 @@ export const scriptStep: Formula<ScriptOperation, number> = {
       action,
       step.elevation === 'root' ? 'root' : 'user',
     );
-    return { ok: code === 0, detail: `${action} exited ${code}` };
+    return {
+      ok: code === 0,
+      detail: `${action} exited ${code}${code ? `. ${failureAdvice}` : ''}`,
+    };
   },
   drift,
 };

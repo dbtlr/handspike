@@ -4,7 +4,7 @@ title: "ADR-0050 - An operator authorizes sudo for one apply run"
 description: "A recipe declares how a step runs. A program can also reveal a need for sudo. The Hub holds that work until an operator supplies authorization for one run, and keeps only the outcome."
 status: proposed
 created: 2026-12-13
-modified: 2026-12-15
+modified: 2026-12-17
 ---
 
 # ADR-0050 - An operator authorizes sudo for one apply run
@@ -32,6 +32,16 @@ Compose the Node's recipe across scopes under [ADR-0005](0005-tags-are-the-only-
 The check inherits the step's account. A root step can explicitly run its check as the managed account. This choice applies to the initial probe, verification after apply or down, and later monitoring. A managed-account check leaves the change itself subject to the declared mode. Reject unknown modes and invalid overrides. A change to either choice changes what must be planned and verified.
 
 Keep the check's account with the recorded check under [ADR-0032](0032-operations-are-carried-out-by-formulas.md). A scheduled check has no run authorization. If it lacks permission, report the thing as **unchecked**. Do not substitute another account, infer absence or drift, or prompt. A consumer that cannot obtain a required fresh output also lacks a result. The existing rules for verification, redaction, retirement and dependency order still apply. Forgetting a withdrawn step's check executes no script and needs no elevation.
+
+### Check the managed account’s standing permissions
+
+For the server pilot, the operator alone sets the Agent account’s standing sudo policy on the Node. Pairing neither requires nor changes that policy. The Hub and Agent install no rules for the Agent. SSH access, including accounts, keys, sudo rules and the SSH service, stays outside the Agent’s authority ([ADR-0033](0033-the-hub-makes-a-machine-a-node-over-ssh.md)). A CLI grant controls a request to the Hub independently of local policy.
+
+A script can declare `passwordlessSudo`, a list of absolute commands with explicit, literal argument lists that must already be permitted as root without a password. Use non-secret values only. The declaration is a prerequisite for the operation. It never changes the account, grants permission or runs the command. Dynamic commands can still rely on script-owned checks and discovery.
+
+Use the paired Agent’s current inventory ([ADR-0049](0049-machine-inspection-and-node-inventory.md)) when planning and before pushing. Hold the operation and its dependents when an answer is missing, inconclusive, denied or requires a password. Keep these reasons distinct. Authorization releases none of those holds. Include the exact declarations in operation inputs and therefore in the approval and script digests. Keep ordinary inputs and recorded checks compatible with version 1. An older Agent cannot supply affirmative evidence and its strict input schema rejects the new field.
+
+At apply the Agent repeats the permission check before each script body, including verification. Ask sudo to list the rule as the managed account with cached authorization ignored and prompting disabled. Listing a command successfully does not prove it is passwordless. Require affirmative evidence from the matching rule. Where sudo cannot show that rule directly, accept only an unambiguous literal entry for root. Never infer a permission from a diagnostic or an unrelated rule. Fail a mismatch with the step, declaration number, expected permission, observation and a corrective action. Omit arguments and program output. The script must still handle failures from sudo itself, which enforces local policy on every invocation. See [operator preparation](../fleet-configuration.md#check-existing-passwordless-sudo-permissions).
 
 ### Approve the run that will be sent
 
@@ -89,3 +99,4 @@ An operator authorizes the selected run, including programs whose need for sudo 
 - 2026-12-15: A lane adapter runs through sudo the changes its tool cannot make without root, and the manager's setting in `packages.yaml` chooses when the Hub needs authorization for them. apt's `apt.elevation` defaults to `sudo`, a need known at planning.
 - 2026-12-15: Keep sudo approval independent of package version eligibility.
 - 2026-12-15: Keep one-run authorization out of independent upgrades.
+- 2026-12-17: Verify operator-provided standing permissions independently of one-run authorization.

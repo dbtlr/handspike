@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { declaredPath } from '../executor/path.js';
+import { permissionSchema } from './permissions.js';
 
 const text = z.string().refine((value) => value.isWellFormed() && !value.includes('\0'));
 export const factNameSchema = text.refine((name) => {
@@ -57,6 +58,7 @@ export const inventorySchema = z.strictObject({
   software: z.array(
     z.strictObject({ path: text.min(1), kind: z.enum(['executable', 'application', 'directory']) }),
   ),
+  passwordlessSudo: z.record(z.string().regex(/^[a-f0-9]{64}$/u), permissionSchema).optional(),
   facts: z.record(factNameSchema, answer),
   issues: z.array(text),
 });

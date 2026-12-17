@@ -300,6 +300,72 @@ forgets its check without sudo. If a scheduled root check cannot run, the
 next ordinary plan still shows the step as needing sudo. Use `checkAs: user`
 when the managed account can verify the result on its own.
 
+### Check existing passwordless sudo permissions
+
+An Agent runs as the managed account. Pairing works without sudo, leaves
+local privileges unchanged and adds no CLI grants. An operator prepares
+any standing permissions separately on the Node. Neither the Agent nor the
+Hub installs rules for the Agent. Keep accounts, keys, SSH service changes
+and sudo policy under the operator's control and outside the Agent’s rules.
+Use a trusted, root-owned executable with fixed arguments and no writable
+code or configuration that could turn the command into a general shell.
+
+Server-pattern `node adopt` refuses any passwordless (`NOPASSWD`) rule for the managed account, so the operator must remove those rules before adopting that Node again.
+
+A step may require one or more existing passwordless commands. For example,
+an operator who already permits the managed account to refresh the public
+index as root can declare that requirement on a user step.
+
+```yaml
+public-index:
+  passwordlessSudo:
+    - command: /usr/local/sbin/refresh-index
+      args: [--index, public]
+  check: test -f /var/lib/example/public.ready
+  apply: /usr/bin/sudo -k -n -u root -- /usr/local/sbin/refresh-index --index public
+```
+
+Use an absolute command path and an explicit list of literal string arguments
+in order. Write `args: []` for none. Variables, globs and shell syntax do not
+expand here. Use only public single-line values. They travel in the Agent's
+capture scope and can appear in local process listings and sudo logs.
+A step can list up to 16 commands and 16 KiB of JSON. If the combined list
+of distinct checks for a Node exceeds either limit, the Hub warns and
+withdraws those checks while continuing ordinary inventory.
+
+The paired Agent asks system sudo to list policy without a prompt or cached
+authorization. Listing never executes the named command. The Hub plans
+offline from the latest inventory. A changed command or argument needs a
+matching observation. The plan holds the step and its consumers when the
+rule denies the command, requires a password, cannot be verified, or has
+no current answer. Independent work can continue. The reason identifies
+the step and the declaration by position, starting at 1.
+
+Compare the declaration with the command in the script and the rule for
+the managed account. As that account, inspect the matching rule with
+`sudo -k -n -ll -u root -- /usr/local/sbin/refresh-index --index public`.
+A successful listing alone does not prove passwordless access. Look for
+`!authenticate` on the matching entry. Older sudo may print only the command
+or misread its arguments. In that case inspect `sudo -k -n -ll`. Handspike
+recognizes simple literal root rules there and leaves ambiguous cases
+unverified. If listing itself needs a password or sudo is unavailable,
+investigate locally. After correcting a mismatch, let the Agent receive
+the new scope at check-in, run `handspike-hub node inventory node-a --refresh`
+and plan again.
+
+The Agent checks again before the initial check, the change and verification.
+A revoked or unverifiable rule fails the operation before that body runs.
+The declaration neither executes a command nor limits what a trusted script
+can ask sudo to do. Local policy decides every call. Use `-k -n` in the body
+for a passwordless command. A standing rule never releases an independent
+`elevation: sudo` or `root` hold, and a one-run authorization cannot satisfy
+a missing standing rule.
+
+For a dynamic command, omit the declaration and check inside the script.
+Use `sudo -k -A` to let the helper report a need for authorization. Translate
+other unexpected failures to an explicit error exit, especially in a check.
+Handspike reports the phase and exit without copying script output.
+
 ### Authorize one apply
 
 Review the plan and the programs it can run. Authorization covers the entire

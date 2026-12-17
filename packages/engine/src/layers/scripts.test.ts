@@ -109,3 +109,37 @@ test('removing the last step leaves an empty script document with no operation',
   write('base', '# no steps left\n');
   expect((await read()).scripts.size).toBe(0);
 });
+
+test('a script names literal passwordless sudo calls without changing its account', async () => {
+  const { read, write } = checkout();
+  write(
+    'base',
+    `refresh:
+  passwordlessSudo:
+    - command: /usr/bin/example
+      args: ["one word", "-v", "$HOME"]
+  check: "exit 1"
+  apply: "exit 0"`,
+  );
+  const step = (await read()).scripts.get('refresh');
+  expect(step?.passwordlessSudo).toEqual([
+    { command: '/usr/bin/example', args: ['one word', '-v', '$HOME'] },
+  ]);
+  expect(step?.elevation).toBeUndefined();
+});
+
+test.each([
+  '[]',
+  '[{command: example, args: []}]',
+  '[{command: /usr/../example, args: []}]',
+  '[{command: /usr/bin/example}]',
+  '[{command: /usr/bin/example, args: "a b"}]',
+  '[{command: /usr/bin/example, args: [false]}]',
+  '[{command: /usr/bin/example, args: [], grant: true}]',
+  String.raw`[{command: /usr/bin/example, args: ["a\nb"]}]`,
+  '[{command: /usr/bin/example, args: [ghp_abcdefghijklmnopqrstuvwxyz]}]',
+])('refuses malformed or sensitive permission checks (%s)', async (value) => {
+  const { read, write } = checkout();
+  write('base', `tool: {check: "exit 1", apply: "exit 4", passwordlessSudo: ${value}}`);
+  await expect(read()).rejects.toThrow(/passwordlessSudo/u);
+});

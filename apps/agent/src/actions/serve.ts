@@ -245,8 +245,14 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       };
       inventory = inventoryPublisher({
         ...hubOf(pairing, hub),
-        inspect: async (stop) =>
-          inspectLocally(localExecutor(host, stop), scope.current()?.needsFacts ?? []),
+        inspect: async (stop) => {
+          const checks = scope.current();
+          return inspectLocally(
+            localExecutor(host, stop),
+            checks?.needsFacts ?? [],
+            checks?.passwordlessSudo,
+          );
+        },
         path: paths.inventorySequence,
         platform,
         signal: running,

@@ -51,6 +51,7 @@ tool:
 | `outputs` | Names the check writes, one file each, into `$HANDSPIKE_OUTPUTS`. | none |
 | `elevation` | `user`, `sudo` or `root`. See below. | `user` |
 | `checkAs` | `user`, so a `root` step checks as the managed account. | |
+| `passwordlessSudo` | Exact commands the managed account must already be able to run as root without a password. | none |
 | `needsFacts` | Inventory checks that must answer first. See below. | none |
 | `checkTimeoutSeconds` | The limit on each check, in whole seconds. | 30 |
 | `changeTimeoutSeconds` | The limit on each apply or down. | 600 |
@@ -84,7 +85,29 @@ A step's `down` also receives the step's own outputs, from the check that exited
 | `sudo` | The managed account, which calls `sudo -k -A` for single commands | The managed account |
 | `root` | Root | Root, or the managed account with `checkAs: user` |
 
-Use `sudo` when the program needs the account's own files and only some commands need privilege. Use `root` only when the whole step does. Give a `root` step `checkAs: user` whenever the account can read the result, because a root check cannot run at a scheduled check-in. Any step that needs sudo waits for a person to authorize one apply. Its work is held until then.
+Use `sudo` when the program needs the account's own files and only some commands need privilege. Use `root` only when the whole step does. Give a `root` step `checkAs: user` whenever the account can read the result, because a root check cannot run at a scheduled check-in. A `sudo` or `root` step always waits for a person to authorize one apply.
+
+## Check a standing permission
+
+The operator manages sudo rules on the Node. Pairing grants none. Never write a step to expand the Agent's access or change accounts, SSH keys, sudo rules or the SSH service.
+
+Server-pattern `node adopt` refuses any passwordless (`NOPASSWD`) rule for the managed account, so the operator must remove those rules before adopting that Node again.
+
+When the operator permits a specific command without a password, use a user step. List the exact absolute path and literal string arguments in order under `passwordlessSudo`. Give `args: []` for no arguments. Use the same path and arguments with `sudo -k -n -u root --` in the body. Values must be public and single-line. The Agent keeps these checks in its capture scope and local sudo may log them. Keep the distinct list across all selected steps within 16 commands and 16 KiB of JSON.
+
+`layers/tag-server/scripts.yaml`:
+```yaml
+refresh:
+  passwordlessSudo:
+    - command: /usr/local/sbin/refresh-example
+      args: [--scope, shared]
+  check: test -f /var/lib/example/shared.ready
+  apply: /usr/bin/sudo -k -n -u root -- /usr/local/sbin/refresh-example --scope shared
+```
+
+The Agent lists policy without executing the command. A denial, a password requirement, an inconclusive listing or a missing answer holds the step and its consumers. Compare the numbered declaration with local policy, wait for the new capture scope at check-in and refresh with `handspike-hub node inventory node-a --refresh`. Plan again. The Agent checks again at apply. One-run approval cannot replace a standing rule, and a standing rule never releases a separate elevation hold.
+
+When the command is dynamic, omit the list and let the script check. Use `sudo -k -A` for a command that may need a password and handle errors explicitly.
 
 ## Require a fact
 

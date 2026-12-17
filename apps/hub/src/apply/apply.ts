@@ -151,8 +151,8 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
   if (state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence) {
     return true;
   }
-  const missingFact = inventoryCheck(c.database, plan.node);
-  return plan.run.some(({ needsFacts }) => missingFact(needsFacts) !== undefined);
+  const inventoryHold = inventoryCheck(c.database, plan.node);
+  return plan.run.some((entry) => inventoryHold(entry) !== undefined);
 }
 
 /** A decision that marks the Node behind also records the holds the plan found. */

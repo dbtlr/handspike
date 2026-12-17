@@ -20,8 +20,8 @@ Run an eval after a change to the skill or to the recipe format.
 
 The grader composes both checkouts as the Hub does and compares what each
 Node gets. Scopes, tags and declaration names may differ. Script steps are
-compared by shape: state, account, facts, how many outputs and step inputs,
-the text inputs and time limits. The grader prints each candidate step so you
+compared by state, account, facts, exact passwordless sudo commands and
+arguments, number of outputs and step inputs, text inputs and time limits. The grader prints each candidate step so you
 can read its Bash. It exits 1 when the checkouts differ.
 
 `compare.test.ts` keeps each reference checkout valid as the recipe format

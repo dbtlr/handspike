@@ -380,3 +380,117 @@ test('an ordinary check keeps the original version 1 record for rollback', async
   });
   expect(row).not.toHaveProperty('recorded.account');
 });
+
+const permissionStep = {
+  name: 'refresh',
+  check: 'exit 0',
+  apply: 'exit 4',
+  passwordlessSudo: [{ command: '/usr/bin/example', args: ['reload', 'private argument'] }],
+};
+const matchingRule = `Sudoers entry: /etc/sudoers
+    RunAsUsers: root
+    Options: !authenticate
+    Commands:
+\t/usr/bin/example reload private argument
+    Matched: /usr/bin/example reload private argument
+`;
+
+test.each([
+  [1, '', '', /denied/u],
+  [1, '', 'sudo: a password is required', /could not verify/u],
+  [0, matchingRule.replace('!authenticate', 'authenticate'), '', /requires a password/u],
+  [
+    0,
+    matchingRule.replace('Matched: /usr/bin/example', 'Matched: /usr/bin/other'),
+    '',
+    /could not verify/u,
+  ],
+  [
+    0,
+    matchingRule + matchingRule.replace('!authenticate', 'authenticate'),
+    '',
+    /could not verify/u,
+  ],
+  [
+    0,
+    matchingRule.replace('    Commands:', '    Options: authenticate\n    Commands:'),
+    '',
+    /could not verify/u,
+  ],
+  [0, 'private diagnostic', '', /could not verify/u],
+  [127, '', 'private diagnostic', /could not verify/u],
+] as const)(
+  'rechecks standing sudo before any Bash even with authorization (%i %s %s)',
+  async (code, stdout, stderr, expected) => {
+    const { run, home } = fixture();
+    const executor = scriptedExecutor(home, {
+      '/usr/bin/sudo': (args) =>
+        args.includes('-V')
+          ? { code: 0, stdout: 'Sudo version 1.9.16p2\n', stderr: '' }
+          : { code, stdout, stderr },
+    });
+    const [result] = await run([permissionStep], { ...executor, sudoAuthorized: true });
+    expect(result).toMatchObject({
+      id: 'scripts.step:refresh',
+      status: 'failed',
+      detail: expect.stringMatching(expected),
+    });
+    expect(result?.detail).toMatch(/passwordless sudo.*#1.*Check.*policy/u);
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(executor.calls.filter((args) => !args.includes('-V'))).toEqual([
+      [
+        '/usr/bin/sudo',
+        '-k',
+        '-n',
+        '-ll',
+        '-u',
+        'root',
+        '--',
+        '/usr/bin/example',
+        'reload',
+        'private argument',
+      ],
+    ]);
+  },
+);
+
+test('a matched NOPASSWD rule only permits the script to start, and is never itself executed', async () => {
+  const { run, home } = fixture();
+  const executor = scriptedExecutor(home, {
+    '/usr/bin/sudo': () => ({ code: 0, stdout: matchingRule, stderr: '' }),
+    '/bin/bash': () => ({ code: 0, stdout: '', stderr: '' }),
+  });
+  expect(await run([permissionStep], executor)).toMatchObject([{ status: 'completed' }]);
+  expect(executor.calls.map(([program]) => program)).toEqual([
+    '/usr/bin/sudo',
+    '/bin/bash',
+    '/bin/bash',
+  ]);
+});
+
+test('a permission withdrawn during the check prevents the change', async () => {
+  const { run, home } = fixture();
+  let probes = 0;
+  const executor = scriptedExecutor(home, {
+    '/usr/bin/sudo': () => ({
+      code: 0,
+      stdout: ++probes === 1 ? matchingRule : matchingRule.replace('!authenticate', 'authenticate'),
+      stderr: '',
+    }),
+    '/bin/bash': (args) => ({ code: args.includes('-n') ? 0 : 1, stdout: '', stderr: '' }),
+  });
+  expect(await run([permissionStep], executor)).toMatchObject([
+    { status: 'failed', detail: expect.stringContaining('requires a password') },
+  ]);
+  expect(executor.calls.flat()).not.toContain('exit 4');
+});
+
+test('a dynamic failure gives a next step without guessing that an exit means sudo or printing output', async () => {
+  const { run } = fixture();
+  const [result] = await run([
+    { name: 'dynamic', check: 'exit 1', apply: 'echo private >&2; exit 17' },
+  ]);
+  expect(result?.detail).toMatch(/apply exited 17.*Check.*scripts.yaml.*policy/u);
+  expect(result?.detail).not.toContain('private');
+  expect(result?.reason).toBeUndefined();
+});

@@ -214,6 +214,27 @@ On each test machine, the test checks that:
 8. A Hub restarted as the compiled next version, `0.0.1`, brings the Agent and the CLI to it through the update call and the build download. Then a Hub at `0.3.0` does the same for that Agent, which is outside the Hub's version window. Each update succeeds at step 1, and an apply then completes.
 9. The Hub's output and database, and the Agent's output and log, hold neither the Agent credential nor the Hub credential.
 
+### Verify standing sudo permissions and one-run approval
+
+Start both disposable guests. Run this file alone from the repository root.
+
+```sh
+(
+  cd packages/test-rig
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/permissions.rig.test.ts --reporter=verbose
+)
+```
+
+The rig administrator creates a standard account on each guest and controls
+its temporary sudo rules. On macOS it also admits the account to Remote Login
+before pairing. Pairing leaves the account’s permissions unchanged.
+The test checks that independent work can proceed while a command lacks a
+verified grant, revokes a grant between plan and apply, then restores it.
+It also checks that authorizing one run cannot override local policy or
+authorize a later run. The test removes the guest account, marker directory
+and temporary rules on exit. Use fresh guests after an interrupted test.
+
 ### Prove the mise adapter
 
 The mise test, `src/mise.rig.test.ts`, proves the mise package adapter of [Managing packages](../../docs/packages.md) with the shipped programs on each test machine. It needs a running rig and network access, because the setup step downloads mise and mise downloads each tool. Run the file alone, as the pairing test:
