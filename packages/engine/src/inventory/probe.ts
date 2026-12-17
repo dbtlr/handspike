@@ -1,5 +1,7 @@
 import type { Executor } from '../executor/executor.js';
 import { inspection } from './inspection.js';
+import { checkPermission, permissionKey } from './permissions.js';
+import type { SudoCommand } from './permissions.js';
 import { inventorySchema, maxInventoryBytes, needsFactsSchema } from './schema.js';
 import type { Inventory } from './schema.js';
 
@@ -213,6 +215,7 @@ function observations(
 export async function inspectLocally(
   executor: Executor,
   needsFacts: readonly string[],
+  commands: readonly SudoCommand[] = [],
 ): Promise<Inventory> {
   const collectedAt = new Date().toISOString();
   const result = await executor.run('/bin/sh', inspectionArgs(needsFacts), {
@@ -221,5 +224,14 @@ export async function inspectLocally(
   if (result?.code !== 0) {
     throw new Error('Could not run inspection.');
   }
-  return parseInspection(result.stdout, needsFacts, collectedAt);
+  const inventory = parseInspection(result.stdout, needsFacts, collectedAt);
+  if (commands.length) {
+    const answers = await Promise.all(
+      commands.map(
+        async (call) => [permissionKey(call), await checkPermission(executor, call)] as const,
+      ),
+    );
+    inventory.passwordlessSudo = Object.fromEntries(answers);
+  }
+  return inventory;
 }

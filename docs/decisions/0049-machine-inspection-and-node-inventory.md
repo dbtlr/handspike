@@ -4,7 +4,7 @@ title: "ADR-0049 - Inspect before adoption and refresh inventory after pairing"
 description: "The Hub inspects a machine over SSH without installing anything. A paired Agent keeps the Hub's inventory current. A missing observation holds only the work that requires it."
 status: proposed
 created: 2026-12-13
-modified: 2026-12-15
+modified: 2026-12-17
 ---
 
 # ADR-0049 - Inspect before adoption and refresh inventory after pairing
@@ -33,6 +33,10 @@ Inventory is kept outside Node state, alongside the state-shift log ([ADR-0043](
 
 An unknown or missing answer holds that step and its dependents in the plan. A known negative answer allows the step's own check and installer to run. A fact grants no permission and makes no change by itself. An unrelated change can proceed. Historical values cannot release a hold. This rule concerns only inventory. Failure of any capture source still refuses planning under [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md). Existing plan approval, grants and catch-up rules still apply.
 
+**Only a paired Agent checks existing sudo permissions.** The capture scope may also carry the distinct public command paths and literal argument lists of `passwordlessSudo` declarations ([ADR-0050](0050-authorize-sudo-for-one-apply-run.md)). These checks ask the system sudo to list rules as the managed account. Neither SSH inspection nor pairing performs them. An Agent that ignores the optional field supplies no evidence.
+
+For each check the Agent publishes only an outcome under the SHA-256 of the JSON array of the path followed by each argument. Preserve argument boundaries and order. The outcomes are `allowed`, `denied`, `password-required` and `unknown`. A failed inspection, absent entry or changed declaration gives the planner no current answer. Only a current `allowed` can satisfy this prerequisite. Do not carry old permission evidence forward.
+
 An explicit inventory refresh also asks a supporting Agent with a package selection to refresh package availability. The inventory still has its own sequence. Package evidence travels in the ordinary report, and the Agent waits for the Hub to hold it before answering success. A failed capture or delivery can therefore fail the request even when the inspection was published. Scheduled inventory publication remains separate.
 
 ## Considered options
@@ -50,3 +54,4 @@ Inspection gives recipes facts to plan from. Setup, package policy and one-off S
 - 2026-12-14: `node inspect` takes the bootstrap password on standard input, and refuses a declaration that holds `bootstrap.password` ([ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md)).
 - 2026-12-14: The Hub asks for a refresh with the inventory call on the Agent connection, and `node inventory --refresh` hands that ask to the serving Hub ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
 - 2026-12-15: Refresh package observations on explicit inspection requests.
+- 2026-12-17: Record command-specific passwordless sudo evidence from the paired Agent.

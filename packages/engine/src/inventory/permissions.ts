@@ -1,0 +1,162 @@
+import { z } from 'zod';
+
+import { sha256 } from '../capture/files.js';
+import { redactText } from '../capture/redact.js';
+import type { Executor } from '../executor/executor.js';
+import { executorPath } from '../executor/path.js';
+
+// Only public, literal arguments can appear in the capture scope and sudo's own logs.
+const literal = z
+  .string()
+  .refine(
+    (value) => value.isWellFormed() && !/[\0\r\n]/u.test(value) && redactText(value) === value,
+    'expected a single line of non-secret text',
+  );
+const sudoCommand = z.strictObject({
+  command: literal.refine((value) => {
+    try {
+      return value !== '/' && executorPath(value) === value;
+    } catch {
+      return false;
+    }
+  }, 'expected an absolute command path'),
+  args: z.array(literal),
+});
+export type SudoCommand = z.infer<typeof sudoCommand>;
+
+export const passwordlessSudoSchema = z
+  .array(sudoCommand)
+  .min(1)
+  .max(16)
+  .refine(
+    (calls) => Buffer.byteLength(JSON.stringify(calls)) <= 16384,
+    'sudo checks exceed 16 KiB',
+  );
+
+// The lookup key preserves argument boundaries. Inventory never carries command text.
+export function permissionKey({ command, args }: SudoCommand) {
+  return sha256(JSON.stringify([command, ...args]));
+}
+
+export const permissionSchema = z.enum(['allowed', 'denied', 'password-required', 'unknown']);
+export type Permission = z.infer<typeof permissionSchema>;
+
+export function permissionIssue(index: number, answer: Exclude<Permission, 'allowed'> | undefined) {
+  const observed = {
+    denied: 'local policy denied the command',
+    'password-required': 'the matching rule requires a password',
+    unknown: 'the Agent could not verify the rule without a password',
+    missing: 'there is no current inventory answer',
+  }[answer ?? 'missing'];
+  return `Expected passwordless sudo for declaration #${String(index + 1)}, but ${observed}. Check the managed account’s sudo policy and the exact command and arguments in scripts.yaml, then refresh inventory and plan again.`;
+}
+
+// Listing may succeed because a different command is passwordless. Only the
+// authentication option on sudo's own matching rule establishes this answer.
+export async function checkPermission(executor: Executor, call: SudoCommand): Promise<Permission> {
+  const args = [call.command, ...call.args];
+  const options = { env: { LC_ALL: 'C' }, timeoutMs: 2000 };
+  try {
+    const result = await executor.run(
+      '/usr/bin/sudo',
+      ['-k', '-n', '-ll', '-u', 'root', '--', ...args],
+      options,
+    );
+    if (!result || result.stderr) {
+      return 'unknown';
+    }
+    const refused = result.code === 1 && !result.stdout;
+    if (refused) {
+      // sudo 1.9.13 through p2 (including macOS) checks the path twice
+      // in list mode with arguments. Its exit 1 cannot establish denial.
+      const version = await executor.run('/usr/bin/sudo', ['-V'], options);
+      if (!version || version.code !== 0 || !/^Sudo version [0-9]/u.test(version.stdout)) {
+        return 'unknown';
+      }
+      if (!/^Sudo version 1\.9\.13(?:p[12])?\s/u.test(version.stdout)) {
+        return 'denied';
+      }
+    }
+    if (refused || (result.code === 0 && result.stdout === `${args.join(' ')}\n`)) {
+      // Older sudo on macOS prints only the command. Get its rule separately.
+      const listing = await executor.run('/usr/bin/sudo', ['-k', '-n', '-ll'], options);
+      return listing?.code === 0 && !listing.stderr
+        ? listedPermission(listing.stdout, call, refused)
+        : 'unknown';
+    }
+    if (result.code !== 0) {
+      return 'unknown';
+    }
+    const lines = result.stdout.split('\n');
+    const commands = lines.indexOf('    Commands:');
+    if (
+      !lines[0]?.startsWith('Sudoers entry:') ||
+      !lines[1]?.startsWith('    RunAsUsers: ') ||
+      commands < 2 ||
+      !lines[commands + 1]?.startsWith('\t') ||
+      !lines.slice(commands + 1, -2).every((line) => line.startsWith('\t')) ||
+      lines.at(-2) !== `    Matched: ${args.join(' ')}` ||
+      lines.at(-1) !== ''
+    ) {
+      return 'unknown';
+    }
+    return authentication(lines.slice(0, commands));
+  } catch {
+    return 'unknown';
+  }
+}
+
+function authentication(lines: string[]): Permission {
+  const prefix = '    Options: ';
+  const flags = lines
+    .filter((line) => line.startsWith(prefix))
+    .flatMap((line) => line.slice(prefix.length).split(', '))
+    .filter((flag) => flag === 'authenticate' || flag === '!authenticate');
+  if (flags.length !== 1) {
+    return 'unknown';
+  }
+  return flags[0] === '!authenticate' ? 'allowed' : 'password-required';
+}
+
+// sudoers takes the last matching rule. Recognize only unconditional, literal
+// root entries here. Stop at an ambiguous later rule rather than interpreting
+// wildcards, aliases, timestamps or other sudoers policy ourselves.
+function listedPermission(listing: string, call: SudoCommand, refused: boolean): Permission {
+  const target = [call.command, ...call.args].join(' ');
+  const entries = listing.split('\nSudoers entry:\n').slice(1);
+  for (const entry of entries.toReversed()) {
+    const lines = entry.replace(/\n+$/u, '').split('\n');
+    const start = lines.indexOf('    Commands:');
+    if (
+      lines[0] !== '    RunAsUsers: root' ||
+      !(start === 1 || (start === 2 && lines[1]?.startsWith('    Options: ')))
+    ) {
+      return 'unknown';
+    }
+    for (const row of lines.slice(start + 1).toReversed()) {
+      if (row.endsWith(' ""')) {
+        if (!call.args.length && row === `\t${target} ""`) {
+          return authentication(lines);
+        }
+        if (call.args.length && call.args.join(' ')) {
+          continue;
+        }
+        return 'unknown';
+      }
+      const command = row.slice(1);
+      if (!/^\t\/[a-zA-Z0-9_+./@ -]+$/u.test(row) || command.endsWith('/')) {
+        return 'unknown';
+      }
+      if (command === target) {
+        return authentication(lines);
+      }
+      // An unqualified path can also allow arguments. Alternate paths
+      // can name the same executable, so only skip disjoint arguments.
+      const space = command.indexOf(' ');
+      if (space === -1 || command.slice(space + 1) === call.args.join(' ')) {
+        return 'unknown';
+      }
+    }
+  }
+  return entries.length && refused ? 'denied' : 'unknown';
+}

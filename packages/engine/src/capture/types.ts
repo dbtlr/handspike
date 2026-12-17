@@ -1,6 +1,7 @@
 import type { Executor, RunOptions, RunResult } from '../executor/executor.js';
 import type { Host } from '../fleet/schema.js';
 import type { KeptThing } from '../formula/drift.js';
+import type { SudoCommand } from '../inventory/permissions.js';
 import type { PackageScope, PackageObservation } from '../packages/schema.js';
 import type { KeyLocation } from '../settings/schema.js';
 
@@ -9,6 +10,7 @@ export type { RunResult } from '../executor/executor.js';
 /** What the layers tell capture to look at on the host. The controller composes it and passes it in. */
 export type CaptureScope = {
   jobs?: readonly string[] | undefined;
+  passwordlessSudo?: readonly SudoCommand[] | undefined;
   needsFacts?: readonly string[] | undefined;
   packages?: PackageScope | undefined;
   keys?: readonly KeyLocation[] | undefined;

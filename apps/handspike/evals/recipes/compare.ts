@@ -7,6 +7,7 @@ type Step = {
   elevation?: string;
   checkAs?: string;
   needsFacts?: string[];
+  passwordlessSudo?: { command: string; args: string[] }[];
   inputs?: Record<string, unknown>;
   outputs?: string[];
   checkTimeoutSeconds?: number;
@@ -24,6 +25,7 @@ function stepShape(step: Step) {
     elevation: step.elevation ?? 'user',
     checkAs: step.checkAs,
     needsFacts: [...(step.needsFacts ?? [])].toSorted(),
+    passwordlessSudo: step.passwordlessSudo?.toSorted(byJson),
     outputs: step.outputs?.length ?? 0,
     stepInputs: inputs.filter((input) => typeof input === 'object').length,
     textInputs: inputs.filter((input) => typeof input === 'string').toSorted(),

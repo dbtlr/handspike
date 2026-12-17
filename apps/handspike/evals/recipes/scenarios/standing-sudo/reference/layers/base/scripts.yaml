@@ -1,0 +1,9 @@
+public-index:
+  passwordlessSudo:
+    - command: /usr/local/sbin/refresh-index
+      args: [--index, public]
+  check: test -f /var/lib/example/public.ready
+  apply: /usr/bin/sudo -k -n -u root -- /usr/local/sbin/refresh-index --index public
+exports:
+  check: test -d "$HOME/exports"
+  apply: mkdir -p "$HOME/exports"

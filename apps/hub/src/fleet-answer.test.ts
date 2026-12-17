@@ -310,3 +310,49 @@ test('a Mac captures Homebrew before any declaration and receives package select
     items: [{ greedy: true, kind: 'cask', manager: 'brew', name: 'editor', state: 'present' }],
   });
 });
+
+test('only selected, distinct sudo checks reach the paired Agent with no script bodies', async () => {
+  const calls = [
+    { args: ['one word'], command: '/usr/bin/example' },
+    { args: ['one', 'word'], command: '/usr/bin/example' },
+  ];
+  const step = (passwordlessSudo: typeof calls) => ({
+    apply: 'private',
+    check: 'exit 1',
+    passwordlessSudo,
+  });
+  const dir = checkout({
+    ...nodeA,
+    'layers/base/scripts.yaml': JSON.stringify({
+      replaced: step([{ args: [], command: '/other' }]),
+      second: step(calls),
+    }),
+    'layers/host-node-a/scripts.yaml': JSON.stringify({ replaced: step(calls.slice(0, 1)) }),
+  });
+  expect((await nodeFleetAnswer('node-a', dir)).captureScope).toEqual({
+    ...defaultScope,
+    passwordlessSudo: calls,
+  });
+});
+
+test('excess sudo checks leave the rest of the capture scope intact', async () => {
+  const count = 9;
+  const step = (start: number) => ({
+    apply: 'private',
+    check: 'exit 1',
+    needsFacts: ['git'],
+    passwordlessSudo: Array.from({ length: count }, (_, i) => ({
+      args: [String(start + i)],
+      command: '/example',
+    })),
+  });
+  const answer = await nodeFleetAnswer(
+    'node-a',
+    checkout({
+      ...nodeA,
+      'layers/base/scripts.yaml': JSON.stringify({ first: step(0), second: step(count) }),
+    }),
+  );
+  expect(answer.captureScope).toEqual({ ...defaultScope, needsFacts: ['git'] });
+  expect(answer.reasons.passwordlessSudo).toBeDefined();
+});

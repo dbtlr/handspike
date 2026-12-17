@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { passwordlessSudoSchema } from '../inventory/permissions.js';
 import { needsFactsSchema } from '../inventory/schema.js';
 import { isMap, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
@@ -64,6 +65,7 @@ const fields = z.strictObject({
   state: z.enum(['present', 'absent']),
   elevation: z.enum(['user', 'sudo', 'root']).optional(),
   checkAs: z.literal('user').optional(),
+  passwordlessSudo: passwordlessSudoSchema.optional(),
   check: body,
   apply: body.optional(),
   down: body.optional(),

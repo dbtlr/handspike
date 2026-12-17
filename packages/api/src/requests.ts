@@ -100,6 +100,7 @@ export const holdReasonSchema = z.discriminatedUnion('kind', [
     jobApproval: z.literal(true).optional(),
     kind: z.literal('requires-held'),
     operation: z.string(),
+    sudoPermission: z.enum(['denied', 'password-required', 'unknown', 'missing']).optional(),
   }),
 ]);
 

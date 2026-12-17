@@ -18,6 +18,7 @@ import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
 import { stateMoved } from './apply.js';
+import { planDigest } from './digest.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
 import { holdBack, isAttended, nothingLeftToDo, planNode, planView } from './plan.js';
 import type { HoldReason, NodePlan, PlanOutcome } from './plan.js';
@@ -776,3 +777,120 @@ test('a system schedule removal requires one-run sudo alone and warns until veri
     plan: { run: [], sudo: false },
   });
 });
+
+test('standing permission checks use current evidence for the exact arguments and survive one-run approval', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const agent = nodeCredentials(database).pairingHashes(nodeA)!.agentCredentialSha256;
+  const publish = inventoryRecorder(database, () => at(4));
+  const call = { args: ['reload', 'private argument'], command: '/usr/bin/example' };
+  const alternative = { ...call, args: ['reload private', 'argument'] };
+  const checkout = (command = call) =>
+    writeCheckout({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+      'layers/base/files/.profile': 'true',
+      'layers/base/scripts.yaml': JSON.stringify({
+        setup: { apply: 'true', check: 'true', outputs: ['path'], passwordlessSudo: [command] },
+        use: { apply: 'true', check: 'true', inputs: { BIN: { output: 'path', step: 'setup' } } },
+      }),
+    });
+  const dir = checkout();
+  const missing = await planned(dir);
+  expect(missing.held[0]?.reason).toMatchObject({ sudoPermission: 'missing' });
+  const key = sha256(JSON.stringify(['/usr/bin/example', 'reload', 'private argument']));
+  const alternate = sha256(JSON.stringify(['/usr/bin/example', 'reload private', 'argument']));
+  const inventory = {
+    account: 'user',
+    architecture: 'arm64',
+    collectedAt: at(1),
+    cores: 2,
+    cpu: 'arm64',
+    disks: [],
+    facts: {},
+    groups: ['staff'],
+    issues: [],
+    locations: [],
+    memoryBytes: 2048,
+    platform: 'Linux',
+    release: '13',
+    software: [],
+  };
+  publish(agent, {
+    inventory: { ...inventory, passwordlessSudo: { [key]: 'allowed' } },
+    sequence: 1,
+  });
+  const ready = await planned(dir);
+  expect(ready.held).toEqual([]);
+  expect(ready.run[1]?.operation).toMatchObject({
+    attended: false,
+    inputs: { passwordlessSudo: [call] },
+  });
+  expect(stateMoved({ database }, ready)).toBe(false);
+  expect(JSON.stringify(planView(ready))).not.toContain('private');
+  expect(describePlan(planView(ready)).join('\n')).toContain('verify 1 passwordless sudo command');
+  expect((await planned(checkout(alternative))).held[0]?.reason).toMatchObject({
+    sudoPermission: 'missing',
+  });
+  publish(agent, {
+    inventory: { ...inventory, passwordlessSudo: { [alternate]: 'allowed', [key]: 'allowed' } },
+    sequence: 2,
+  });
+  expect(planDigest(await planned(checkout(alternative)))).not.toBe(planDigest(ready));
+  publish(agent, {
+    inventory: { ...inventory, passwordlessSudo: { [key]: 'denied' } },
+    sequence: 3,
+  });
+  expect(stateMoved({ database }, ready)).toBe(true);
+  const denied = await planNode({ checkout: dir, database, now: () => at(5) }, nodeA, 'operator', {
+    sudo: true,
+  });
+  if (denied.kind !== 'planned') {
+    throw new Error('no plan');
+  }
+  expect(denied.plan.run.map(({ operation }) => operation.formula)).toEqual(['files.file']);
+  expect(denied.plan.held[0]?.reason).toMatchObject({ sudoPermission: 'denied' });
+  expect(denied.plan.held[1]?.reason).toEqual({
+    kind: 'requires-held',
+    operation: 'scripts.step:setup',
+  });
+  const shown = describePlan(planView(denied.plan)).join('\n');
+  expect(shown).toMatch(/setup.*passwordless sudo.*#1.*denied.*Check.*policy/u);
+  expect(shown).not.toContain('private');
+  publish(agent, {
+    inventory: { ...inventory, passwordlessSudo: { [key]: 'unknown' } },
+    sequence: 4,
+  });
+  const unknown = await planned(dir, 'report');
+  expect(unknown.held[0]?.reason).toMatchObject({ sudoPermission: 'unknown' });
+  expect(describePlan(planView(unknown)).join('\n')).toContain('could not verify');
+  publish(agent, { inventory: null, sequence: 5 });
+  expect((await planned(dir)).held[0]?.reason).toMatchObject({ sudoPermission: 'missing' });
+});
+
+test.each([
+  { count: 9, width: 1 },
+  { count: 1, width: 8300 },
+])(
+  'explain a Node-wide sudo check limit while sending independent work ($count × $width)',
+  async ({ count, width }) => {
+    nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+    const step = (label: string) => ({
+      apply: 'true',
+      check: 'exit 1',
+      passwordlessSudo: Array.from({ length: count }, (_, index) => ({
+        args: [label.repeat(width), String(index)],
+        command: '/usr/local/bin/example',
+      })),
+    });
+    const dir = writeCheckout({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+      'layers/base/files/.profile': 'true',
+      'layers/base/scripts.yaml': JSON.stringify({ first: step('a'), second: step('b') }),
+    });
+    const outcome = await planned(dir);
+    expect(outcome.run.map((row) => row.operation.formula)).toEqual(['files.file']);
+    expect(outcome.held).toHaveLength(2);
+    const message = describePlan(planView(outcome)).join('\n');
+    expect(message).toMatch(/16 distinct commands.*16 KiB/u);
+    expect(message).not.toContain('refresh inventory');
+  },
+);

@@ -16,9 +16,15 @@ import { jobFormula } from '@handspike/engine/formulas/jobs.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { checkAccount, scriptThing } from '@handspike/engine/formulas/scripts.js';
 import { policyId } from '@handspike/engine/formulas/updates.js';
+import {
+  passwordlessSudoSchema,
+  permissionIssue,
+  permissionKey,
+} from '@handspike/engine/inventory/permissions.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
 import { jobState } from '@handspike/engine/jobs/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
+import { captureScope } from '@handspike/engine/layers/root.js';
 import { packageObservation } from '@handspike/engine/packages/schema.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
@@ -59,6 +65,7 @@ export type PlannedOperation = Elevation & {
   readonly again?: DriftReason | undefined;
   /** Hub-only prerequisites for the last check before pushing. */
   readonly needsFacts?: readonly string[] | undefined;
+  readonly permissionKeys?: readonly string[] | undefined;
   readonly operation: RunOperation;
   /** What the formula says the operation does, redacted. */
   readonly description: string;
@@ -129,19 +136,36 @@ const rowOf = ({ action, detail, item, provider }: Change): PlanRow => ({
 /** Use the same prerequisites at plan time and immediately before pushing.
  * Only read inventory for work that needs it. Historical answers never release a hold. */
 export function inventoryCheck(database: Database, node: NodeIdentity) {
-  let facts: Inventory['facts'] | undefined;
-  return (required: readonly string[] | undefined): string | undefined => {
-    if (!required?.length) {
+  let inventory: Inventory | null | undefined;
+  return ({
+    needsFacts,
+    permissionKeys,
+  }: Pick<PlannedOperation, 'needsFacts' | 'permissionKeys'> = {}): HoldReason | undefined => {
+    if (!needsFacts?.length && !permissionKeys?.length) {
       return undefined;
     }
-    if (facts === undefined) {
+    if (inventory === undefined) {
       const stored = readInventory(database, node);
-      facts = stored && !stored.failedAt ? stored.inventory.facts : {};
+      inventory = stored && !stored.failedAt ? stored.inventory : null;
     }
-    return required.find((name) => {
-      const answer = facts?.[name];
+    const missing = needsFacts?.find((name) => {
+      const answer = inventory?.facts[name];
       return !answer || answer.status === 'unknown';
     });
+    if (missing) {
+      return { fact: missing, kind: 'requires-held', operation: `inventory:${missing}` };
+    }
+    for (const [index, key] of (permissionKeys ?? []).entries()) {
+      const answer = inventory?.passwordlessSudo?.[key];
+      if (answer !== 'allowed') {
+        return {
+          kind: 'requires-held',
+          operation: permissionIssue(index, answer),
+          sudoPermission: answer ?? 'missing',
+        };
+      }
+    }
+    return undefined;
   };
 }
 
@@ -360,13 +384,23 @@ async function planFor(
   const heldFormulas = new Set(reported.formulas.map(({ name, version }) => `${name}\n${version}`));
   const requirements = new Map(
     [...composed.scripts.values()].map(
-      (step) => [scriptThing(step.name), step.needsFacts] as const,
+      (step) =>
+        [
+          scriptThing(step.name),
+          {
+            needsFacts: step.needsFacts,
+            permissionKeys: step.passwordlessSudo?.map(permissionKey),
+          },
+        ] as const,
     ),
   );
   const holds = new Map(
     changes.flatMap(({ op, hold }) => (op && hold ? [[op.id, hold] as const] : [])),
   );
-  const missingFact = inventoryCheck(database, node);
+  const inventoryHold = inventoryCheck(database, node);
+  // The Agent receives no standing checks if the combined selection exceeds the wire limit.
+  const checks = captureScope(composed).passwordlessSudo;
+  const overLimit = checks && !passwordlessSudoSchema.safeParse(checks).success;
   // Propagate missing prerequisites first. Authorization cannot release those holds.
   const prerequisites = holdBack(toSend, (op): HoldReason | undefined => {
     if (!heldFormulas.has(`${op.formula}\n${op.formulaVersion}`)) {
@@ -394,11 +428,16 @@ async function planFor(
     if (hold) {
       return { kind: 'requires-held', operation: hold };
     }
-    const missing = missingFact(requirements.get(op.id));
-    if (missing) {
-      return { fact: missing, kind: 'requires-held', operation: `inventory:${missing}` };
+    const required = requirements.get(op.id);
+    if (overLimit && required?.permissionKeys?.length) {
+      return {
+        kind: 'requires-held',
+        operation:
+          'Reduce passwordlessSudo across this Node’s selected steps to at most 16 distinct commands and 16 KiB of JSON, then plan again.',
+        sudoPermission: 'missing',
+      };
     }
-    return undefined;
+    return inventoryHold(required);
   });
   const blocked = new Map(prerequisites.held.map(({ id, reason }) => [id, reason]));
   const split = holdBack(toSend, (op) => {
@@ -421,7 +460,11 @@ async function planFor(
       ? { kind: 'attended' }
       : undefined;
   });
-  const omitted = split.held.some(({ id, reason }) => reason.kind === 'attended' && needs.has(id))
+  const omitted = split.held.some(
+    ({ id, reason }) =>
+      (reason.kind === 'attended' && needs.has(id)) ||
+      (reason.kind === 'requires-held' && reason.sudoPermission !== undefined),
+  )
     ? unusedChecks(changes, split.run)
     : new Set<string>();
   const descriptionOf = (id: string): string => described.get(id) ?? id;
@@ -448,9 +491,10 @@ async function planFor(
           checkAs: choices.get(operation.id)?.checkAs,
           description: descriptionOf(operation.id),
           elevation: choices.get(operation.id)?.elevation,
-          needsFacts: requirements.get(operation.id),
+          needsFacts: requirements.get(operation.id)?.needsFacts,
           needsSudo: needs.get(operation.id),
           operation,
+          permissionKeys: requirements.get(operation.id)?.permissionKeys,
         })),
       sudo,
     },

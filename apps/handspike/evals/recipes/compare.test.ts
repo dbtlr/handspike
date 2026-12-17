@@ -183,3 +183,16 @@ test('a change to a job schedule changes the effective recipe', async () => {
   );
   expect(found[0]).toContain('jobs differ');
 });
+
+test('the grader detects a changed argument boundary in a standing sudo check', async () => {
+  const want = await effectiveRecipes(reference('standing-sudo'));
+  const candidate = copyOf('standing-sudo');
+  const scripts = join(candidate, 'layers/base/scripts.yaml');
+  writeFileSync(
+    scripts,
+    readFileSync(scripts, 'utf8').replace('[--index, public]', '["--index public"]'),
+  );
+  expect(differences(want, await effectiveRecipes(candidate))).toEqual([
+    expect.stringContaining('node-a: scripts differ'),
+  ]);
+});
