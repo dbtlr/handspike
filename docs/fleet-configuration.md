@@ -7,6 +7,10 @@ An agent that writes the configuration can learn the recipe format from the
 `handspike-recipes` skill. Run `handspike skills install --project` in the
 checkout to install it for Claude Code and for agents that read `.agents/skills/`.
 
+Keep [additional accounts and SSH device keys](server-access.md) in a separate
+server recipe. The Hub reads it only when an operator selects it with
+`handspike-hub node access`. Ordinary applies never distribute these keys.
+
 ## Select scopes with tags
 
 A Node declares its tags in `fleet/hosts/<name>.yaml`. For example, this Node

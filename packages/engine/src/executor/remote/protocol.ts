@@ -72,6 +72,12 @@ export const callSchema = z.discriminatedUnion('method', [
     path: z.string(),
     options: z.strictObject({ maxBytes: z.number().int().nonnegative().optional() }).optional(),
   }),
+  z.strictObject({
+    id,
+    method: z.literal('pairingProof'),
+    state: z.string(),
+    challenge: z.string().regex(/^[0-9a-f]{64}$/u),
+  }),
   z.strictObject({ id, method: z.literal('stat'), path: z.string(), options: followSchema }),
   z.strictObject({ id, method: z.literal('temporaryDirectory') }),
   z.strictObject({ id, method: z.literal('list'), path: z.string() }),
@@ -133,6 +139,10 @@ export const valueSchemas = {
   // One line holds at most `lineLimit` bytes (lines.ts), so a file read or written in one call is
   // at most about 190 MiB.
   readFile: z.object({ base64: z.base64() }).nullable(),
+  pairingProof: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/u)
+    .nullable(),
   stat: fileInfoSchema.nullable(),
   temporaryDirectory: z.string(),
   list: z.array(z.string()).nullable(),

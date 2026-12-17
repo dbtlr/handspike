@@ -1,12 +1,20 @@
 ---
 type: adr
 title: "ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itself"
-description: "When the Hub installs an Agent over SSH it writes the credentials that the Agent, the Hub, and the Node's CLI use with each other. The Hub alone manages SSH trust: its own key, pinned host keys, and the keys of people and devices."
+description: "Operator-approved pairing needs no SSH. The Hub alone manages SSH trust, pins host keys and distributes additional accounts’ device public keys over operator-provided SSH."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-14
+modified: 2026-12-17
 ---
 # ADR-0010 - The Hub pairs an Agent over SSH, and keeps SSH trust to itself
+
+## Current scope
+
+[Operator-approved pairing](0053-an-operator-approves-an-agents-pairing-request.md)
+supersedes the original SSH pairing sequence below. Pairing never needs
+SSH. A Hub with an operator-provided route can manage additional SSH
+access separately through the [server access recipe](../server-access.md).
+Only the Hub handles that recipe. No Agent receives an access operation.
 
 ## Context
 
@@ -50,3 +58,4 @@ The side that checks a credential stores only what it needs to check it, never t
 - 2026-12-12: On a Node that is one account, the Hub's key is one line among that account's authorized keys: adoption adds it after the account's own keys, which it leaves as they are, and checks a new login with it before it goes on. The Hub's own account under the server pattern still holds its authorized keys whole.
 - 2026-12-14: [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md) changes who makes the credentials and how they reach the Node. The Agent makes its own credential and the CLI's, and sends the Hub only their hashes in a pairing request, which an operator approves on the Hub with the pairing code the Agent shows. The Hub makes only its own credential. No credential travels over SSH or in a bundle, and `node pair` and the pairing bundle are removed. SSH trust stays the Hub's alone.
 - 2026-12-14: The Hub uses its credential for an Agent to call it over the Agent connection, not at an API the Agent serves ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
+- 2026-12-17: Each connecting device holds a distinct private key. The Hub distributes only public keys to additional accounts, preserving other keys and restrictions by default. An explicit revocation removes all lines for the selected key across the chosen servers. An exact list removes unlisted identities. Each Node reports its own outcome. The Hub pins an operator-provided SSH route only on approval, separately from the route adoption grants for automatic reinstall. Both honor existing pins. The operator supplies the Hub's private identity file at invocation. The access route stores neither that file nor its path.

@@ -55,10 +55,15 @@ export class InvalidCallError extends TypeError {
   }
 }
 
+export type RemoteExecutor = Executor & {
+  /** The managed account proves the current pairing without sending the credential store. */
+  pairingProof: (state: string, challenge: string) => Promise<string | null>;
+};
+
 /** One session with an `executor` command. */
 export type RemoteExecutorSession = {
   /** The executor the session serves, with the home `hello` named. */
-  executor: Executor;
+  executor: RemoteExecutor;
   /**
    * Ends what the client sends, which asks the command to end its programs and answer every
    * pending call, then resolves once the command's output has ended. A cancelled run resolves
@@ -267,7 +272,9 @@ export async function openRemoteExecutor(
     return promise;
   }
 
-  const executor: Executor = {
+  const executor: RemoteExecutor = {
+    pairingProof: async (state, challenge) =>
+      request({ method: 'pairingProof', state, challenge }, valueSchemas.pairingProof),
     home: hello.home,
     temporaryDirectory: async () =>
       request({ method: 'temporaryDirectory' }, valueSchemas.temporaryDirectory),

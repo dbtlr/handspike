@@ -8,6 +8,16 @@ modified: 2026-12-17
 ---
 # ADR-0033 - The Hub makes a machine a Node over SSH, and the Agent has the least privilege that works
 
+## Current scope
+
+An operator can prepare the managed account, install the Agent and
+[pair it](0053-an-operator-approves-an-agents-pairing-request.md)
+without adoption, SSH or any automatic access change. The server
+sequence below describes an opt-in arrangement. Additional accounts
+and device keys use an independently selected
+[server access recipe](../server-access.md). The operator provides
+the initial access and handles setup where SSH is unavailable.
+
 ## Context
 
 A machine the fleet has just been given usually has SSH with a password or a provider's key, and nothing else: no Agent, no key for the Hub, no hardening. In `fleet`, bringing such a machine in was a sequence of commands an operator ran in order, each checked before the next: connect with the provider's credential, create accounts and install keys, verify the new keys, turn off password and root login, set a recovery password, join the tailnet, and close the public firewall. Getting the order wrong can lock everyone out.
@@ -81,3 +91,4 @@ The privilege an operation needs is discovered or declared ([ADR-0032](0032-oper
 - 2026-12-14: Adoption's pairing step runs the exchange of [ADR-0053](0053-an-operator-approves-an-agents-pairing-request.md) over the pinned SSH connection: the Hub runs the Agent's `pair --no-wait`, approves the pairing request with the code it reads, with replacement when the Node is paired, and runs `pair` again to finish. The bootstrap password reaches `node adopt` and `node inspect` on standard input, and a declaration that holds `bootstrap.password` is refused. The declaration's `hub_url` is the Hub's HTTPS origin, one of the names `serve` issues its certificate for. The Agent and the CLI reach the Hub only over TLS, verified by its trust anchor; the Hub still calls the Agent's listener at the declared address over plain HTTP.
 - 2026-12-14: The Hub reaches an adopted Node's Agent over the Agent connection, and adoption records no address for the Agent. The address a declaration names is where SSH reaches the machine ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
 - 2026-12-17: The operator owns standing permissions for the managed account. A script can require a permission under [ADR-0050](0050-authorize-sudo-for-one-apply-run.md). The Hub’s own SSH account and the checks during adoption are unchanged.
+- 2026-12-17: `node access` is attended Hub work over operator-provided SSH. It inspects each Node and checks the pairing through the managed account's local executor helper. Only a challenge digest or an inconclusive answer travels back. The Hub plans again under the Node and machine locks. Approval covers that Node's route, pairing, administrator identity, account and key changes. Keys alone never create an account. Explicit creation reuses adoption's platform preparation without changing existing accounts. The Hub records each change as a barrier and checks a new administrator login, sudo and the resulting state before reporting completion. Removing the last key requires a warned plan, separate explicit approval and a fresh, independent login that verifies recovery access to the account before removal. A changed plan or inconclusive recovery check holds the change.

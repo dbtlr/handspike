@@ -235,6 +235,27 @@ It also checks that authorizing one run cannot override local policy or
 authorize a later run. The test removes the guest account, marker directory
 and temporary rules on exit. Use fresh guests after an interrupted test.
 
+### Verify additional accounts and SSH keys
+
+Start fresh Debian and macOS guests together. From the repository root, run
+this file alone.
+
+```sh
+(
+  cd packages/test-rig
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/access.rig.test.ts --reporter=verbose
+)
+```
+
+The test prepares a separate administrator on each guest. It checks that
+pairing leaves SSH access alone, creates an additional account by explicit
+request and verifies logins with disposable device keys. It interrupts the
+route to one guest during revocation, checks which server confirmed removal
+and verifies that the retained key still works. It also checks exact lists,
+stale approvals and loss of administrator access before last-key removal.
+Remove both disposable guests after the test.
+
 ### Prove the mise adapter
 
 The mise test, `src/mise.rig.test.ts`, proves the mise package adapter of [Managing packages](../../docs/packages.md) with the shipped programs on each test machine. It needs a running rig and network access, because the setup step downloads mise and mise downloads each tool. Run the file alone, as the pairing test:

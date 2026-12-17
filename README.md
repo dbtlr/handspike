@@ -77,6 +77,8 @@ which operations the second run needs.
 
 To adapt the example, see how to [inspect a machine](docs/machine-inspection.md),
 [manage files and links](docs/files-and-links.md), [choose packages](docs/packages.md) and [schedule jobs](docs/scheduled-jobs.md).
+If the operator provides SSH access, the Hub can also
+[manage additional accounts and device keys](docs/server-access.md).
 Before a Hub holds Nodes you care about, read how to
 [keep and recover its store](docs/hub-store.md).
 

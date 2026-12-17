@@ -1,0 +1,1 @@
+- Manage additional accounts and per-device SSH public keys with `handspike-hub node access`. Review each server’s plan, explicitly revoke devices or enforce an exact list, and verify independent administrator recovery before removing the last key.

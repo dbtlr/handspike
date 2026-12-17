@@ -45,6 +45,17 @@ export type AgentStore =
       readonly hubCredentialSha256: string;
     };
 
+/** A fresh answer bound to both halves of one pairing. Neither hash travels over SSH. */
+export function pairingProof(
+  challenge: string,
+  node: string,
+  hashes: { readonly agentCredentialSha256: string; readonly hubCredentialSha256: string },
+): string {
+  return sha256(
+    JSON.stringify([challenge, node, hashes.agentCredentialSha256, hashes.hubCredentialSha256]),
+  );
+}
+
 /** What the formula found: the store's pairing, or none. */
 export type PairingFound = Exclude<AgentStore, { kind: 'unknown' }>;
 

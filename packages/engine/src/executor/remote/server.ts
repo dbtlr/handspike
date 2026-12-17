@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 
+import { pairingProof, readAgentStore } from '../../formulas/adoption/pairing.js';
 import type { Executor, RunOptions } from '../executor.js';
 import { lineLimit } from './lines.js';
 import { callSchema } from './protocol.js';
@@ -83,6 +84,15 @@ async function perform(executor: Executor, call: Call): Promise<Value> {
       return result === undefined
         ? null
         : { code: result.code, stdout: result.stdout, stderr: result.stderr };
+    }
+    case 'pairingProof': {
+      // The SSH helper reads locally. Never return a store, its diagnostic or either credential.
+      try {
+        const store = await readAgentStore(executor, call.state);
+        return store.kind === 'paired' ? pairingProof(call.challenge, store.node, store) : null;
+      } catch {
+        return null;
+      }
     }
     case 'readFile': {
       const bytes = await executor.readFile(call.path, call.options);

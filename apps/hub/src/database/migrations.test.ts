@@ -33,13 +33,14 @@ test('each migration number equals its position', () => {
 
 test('a fresh database migrates to the latest version', () => {
   expect(migrate(database, migrations)).toEqual([
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
   ]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
     .query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
     .all();
   expect(tables).toEqual([
+    { name: 'access_route' },
     { name: 'activity' },
     { name: 'agent_connection' },
     { name: 'answered_place' },
@@ -94,7 +95,7 @@ function databaseWithRowsAtMigration2(): void {
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
   expect(migrate(database, migrations)).toEqual([
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
   ]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
@@ -169,7 +170,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
   expect(migrate(database, migrations)).toEqual([
-    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
   ]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
@@ -264,7 +265,7 @@ function databaseWithABundlePairingAtMigration15(): void {
 
 test('migration 16 ends every pairing a bundle made, keeping each Node, its history, and the trust count', () => {
   databaseWithABundlePairingAtMigration15();
-  expect(migrate(database, migrations)).toEqual([16, 17, 18, 19]);
+  expect(migrate(database, migrations)).toEqual([16, 17, 18, 19, 20]);
   expect(database.query('SELECT * FROM credential').all()).toEqual([]);
   expect(database.query('SELECT name FROM store_entry ORDER BY name').all()).toEqual([
     { name: 'tls-anchor' },
@@ -299,7 +300,7 @@ function databaseWithNodesAtMigration16(): void {
 
 test('migration 17 drops the Agent address of every Node, keeping every row and every other column', () => {
   databaseWithNodesAtMigration16();
-  expect(migrate(database, migrations)).toEqual([17, 18, 19]);
+  expect(migrate(database, migrations)).toEqual([17, 18, 19, 20]);
   expect(
     database
       .query<{ name: string }, []>("SELECT name FROM pragma_table_info('node')")
@@ -327,7 +328,7 @@ test('the Hub opens a database that held Agent addresses, and reads each Node', 
   database.close();
   const opened = openDatabase(join(directory, 'hub.db'));
   try {
-    expect(userVersion(opened)).toBe(19);
+    expect(userVersion(opened)).toBe(20);
     expect(nodeCredentials(opened).node(nodeIdentitySchema.parse('node-a'))).toMatchObject({
       pairedAt: t(0),
       revokedAt: undefined,
@@ -371,7 +372,7 @@ test('migration 18 preserves a reported log and resumes from its digest without 
   reporter.report();
   const previous = stateShiftLog(database).list(node);
   expect(previous.length).toBeGreaterThan(0);
-  expect(migrate(database, migrations)).toEqual([18, 19]);
+  expect(migrate(database, migrations)).toEqual([18, 19, 20]);
   expect(stateShiftLog(database).list(node)).toEqual(previous);
   expect(readActivity(database, node)).toEqual([]);
   const { answer } = reporter.report({
@@ -418,7 +419,7 @@ test('migration 19 keeps audit positions and appends job evidence after existing
     ],
   });
   const prior = readActivity(database, node);
-  expect(migrate(database, migrations)).toEqual([19]);
+  expect(migrate(database, migrations)).toEqual([19, 20]);
   reporter.report({
     extra: [
       {

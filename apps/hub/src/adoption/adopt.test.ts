@@ -20,6 +20,7 @@ import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { recordAccessRoute } from '../database/access-routes.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
@@ -1031,4 +1032,36 @@ test('an adoption the Hub stops part way, whose connection then drops, and the a
   } finally {
     restarted.close();
   }
+});
+
+test('adoption refuses an alias for a machine already pinned for another Node by operator-approved access', async () => {
+  const h = await harness();
+  const declared = h.declaration();
+  recordAccessRoute(h.database, nodeB, {
+    address: 'alias.example.com',
+    administrator: 'operator',
+    agent_state: '~/state',
+    host_keys: [...declared.hostKeys],
+    managed_account: 'user',
+    port: 22,
+  });
+  await expect(adopt(h.context, declared)).rejects.toThrow(/Another Node holds/u);
+  expect(h.world.opened).toBe(0);
+});
+
+test('re-adoption explains why it cannot change the managed account on an approved access route', async () => {
+  const h = await harness();
+  const declared = h.declaration();
+  recordAccessRoute(h.database, nodeA, {
+    address: '192.0.2.10',
+    administrator: 'operator',
+    agent_state: '~/state',
+    host_keys: [...declared.hostKeys],
+    managed_account: 'user',
+    port: 22,
+  });
+  await expect(adopt(h.context, { ...declared, account: 'user2' })).rejects.toThrow(
+    /approved SSH route is fixed.*cannot change/u,
+  );
+  expect(h.world.opened).toBe(0);
 });

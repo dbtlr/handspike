@@ -1,5 +1,6 @@
 import { Command } from '@loomcli/core';
 
+import { nodeAccessCommand } from './node-access.js';
 import { nodeActivityCommand } from './node-activity.js';
 import { nodeAdoptCommand } from './node-adopt.js';
 import { nodeApplyCommand } from './node-apply.js';
@@ -21,6 +22,7 @@ import { nodeUpdateCommand } from './node-update.js';
 export const nodeCommand = new Command('node', {
   description: 'List and manage the Nodes the Fleet configuration declares or the Hub has paired.',
 })
+  .command(nodeAccessCommand)
   .command(nodeActivityCommand)
   .command(nodeAdoptCommand)
   .command(nodeApplyCommand)
