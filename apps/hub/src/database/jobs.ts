@@ -59,7 +59,7 @@ function lastVerified(database: Database, node: NodeIdentity, currentLog: string
     } else {
       zones.push({ since: row.verifiedAt, zone });
     }
-    if (row.verifiedAt <= earliest) {
+    if (latest.rows.every((job) => job.zones) || row.verifiedAt <= earliest) {
       break;
     }
   }
@@ -101,19 +101,19 @@ export function readJobs(
       return undefined;
     }
     const { rows, zone, verifiedAt, observation } = latest;
-    return rows.map((row) => {
+    return rows.map(({ zones, ...row }) => {
       const job: JobStatus = Object.assign(row, {
         mayStillRun: true,
         observation,
         status: 'pending' as const,
         verifiedAt,
-        zone,
+        zone: zones?.at(-1)?.zone ?? zone,
       });
       // Metadata also describes a failed installation or a job draining on withdrawal.
       if (row.enabled === false) {
         return job;
       }
-      const scheduledAt = dueAt(row, latest.zones, now);
+      const scheduledAt = dueAt(row, zones?.toReversed() ?? latest.zones, now);
       if (!scheduledAt) {
         return job;
       }

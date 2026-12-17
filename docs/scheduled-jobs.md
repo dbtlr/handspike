@@ -41,7 +41,8 @@ Use a positive whole number that divides 60.
 Handspike installs a native launchd job on macOS or a systemd service and
 timer on Debian. The scheduler invokes a local runner at minute intervals.
 The first invocation within a scheduled minute can start the command.
-The runner needs the system Perl. A lost Hub connection does not stop it.
+The runner needs the system Perl and a named time zone. Use a zoneinfo
+link for `/etc/localtime` or a named zone in `TZ`. A lost Hub connection does not stop it.
 
 - A job starts tracking at installation. By default, the runner reports
   missed times on return and waits for the next scheduled time.

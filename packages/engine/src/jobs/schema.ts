@@ -71,11 +71,31 @@ export const jobInput = z
   );
 export type JobInput = z.infer<typeof jobInput>;
 export function jobDigest(job: Job) {
-  return sha256(stableJson(job));
+  // An older runner needs an attended reinstall even for the same declaration.
+  return sha256(stableJson({ job, zoneHistory: true }));
 }
 
 const installation = z.string().regex(/^[a-zA-Z0-9-]{1,64}$/u);
 const instant = z.iso.datetime({ precision: 3 });
+export const timeZone = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((zone) => {
+    try {
+      return Boolean(new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone);
+    } catch {
+      return false;
+    }
+  });
+const zoneHistory = z
+  .array(z.strictObject({ since: instant, zone: timeZone }))
+  .nonempty()
+  .refine((periods) =>
+    periods.every(
+      ({ since }, i) => i === 0 || (since.endsWith(':00.000Z') && since > periods[i - 1]!.since),
+    ),
+  );
 export const installedJob = z.strictObject({
   name,
   installation,
@@ -85,23 +105,12 @@ export const installedJob = z.strictObject({
   system: z.boolean(),
   registered: z.boolean(),
   enabled: z.boolean().optional(),
+  zones: zoneHistory.optional(),
 });
 export type InstalledJob = z.infer<typeof installedJob>;
 export const jobState = z.strictObject({
   accounts: z.array(z.string()).optional(),
-  zone: z
-    .string()
-    .min(1)
-    .max(128)
-    .refine((zone) => {
-      try {
-        return Boolean(
-          new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone,
-        );
-      } catch {
-        return false;
-      }
-    }),
+  zone: timeZone,
   session: z.boolean(),
   rows: z.array(installedJob),
 });

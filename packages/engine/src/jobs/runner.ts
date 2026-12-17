@@ -1,6 +1,22 @@
 import { childPath } from '../executor/path.js';
 import type { JobInput } from './schema.js';
 
+// Use the same named clock at activation and in every native invocation.
+export const zoneReader = String.raw`my $name=qr{[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*};
+sub valid_zone {
+ my ($zone)=@_;
+ return $zone =~ /\A$name\z/ && length($zone)<=128 && -f "/usr/share/zoneinfo/$zone";
+}
+sub current_zone {
+ my $zone=$ENV{TZ};
+ if(!defined $zone){
+   my $link=readlink('/etc/localtime') // '';
+   ($zone)=$link =~ m{/zoneinfo/($name)\z};
+ }
+ die "unknown job zone" unless defined $zone && valid_zone($zone);
+ return $zone;
+}`;
+
 // The scheduler has no Agent process or credentials. Ship the small supervisor as data
 // with each installation. Perl and its core modules are available on both supported OSes.
 export function renderRunner(
@@ -73,7 +89,45 @@ my $schedule=$cfg->{schedule};
 my %at=map {$_=>1} @{$schedule->{at} // []};
 my %days=map {$_=>1} @{$schedule->{weekdays} // []};
 my @week=qw(sun mon tue wed thu fri sat);
+# The journal lock covers both files. A boundary is durable before the first
+# event under that clock, including when there was nothing due at the switch.
+sysopen my $zones, "$dir/zones", O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK or die "job zones unavailable";
+-f $zones or die "invalid job zones";
+my @periods;
+${zoneReader}
+seek($zones,0,0) or die "cannot read job zones";
+while(my $line=<$zones>){
+ if(!chomp $line){
+   truncate($zones,tell($zones)-length($line)) && $zones->sync or die "cannot repair job zones";
+   last;
+ }
+ my ($since,$zone)=$line =~ /\A(0|[1-9][0-9]{0,11}) ($name)\z/;
+ die "invalid job zones" unless defined $zone && valid_zone($zone) && !($since%60)
+     && (@periods ? $since>$periods[-1][0] : $since==0);
+ push @periods,[$since,$zone];
+}
+die "missing job zone" unless @periods;
+sub observe_zone {
+ my ($now,$closed)=@_;
+ my $minute=$now-$now%60;
+ return if $minute<=$closed || $minute<=$periods[-1][0];
+ my $zone=current_zone();
+ return if $zone eq $periods[-1][1];
+ my $line="$minute $zone\n";
+ syswrite($zones,$line)==length($line) && $zones->sync or die "cannot record job zone";
+ push @periods,[$minute,$zone];
+}
 sub due {
+ my $time=shift;
+ for my $period(reverse @periods){
+   next if $period->[0]>$time;
+   local $ENV{TZ}=$period->[1];
+   tzset();
+   return wall_due($time);
+ }
+ return 0;
+}
+sub wall_due {
  my $time=shift;
  my @t=localtime($time);
  if(my $interval=$schedule->{everyMinutes}){
@@ -134,8 +188,11 @@ if($size){
    die "invalid job history" unless defined $line;
    my ($at)=$line =~ /"scheduledAt":"([^"]+)"/;
    $cursor=epoch($at);
-   if($line =~ /"event":"started","startedAt":"([0-9T:.-]+Z)"/){
-     record($cursor,'unknown',startedAt=>$1);
+   if($line =~ /"event":"(started|unknown)","startedAt":"([0-9T:.-]+Z)"/){
+     my ($event,$start)=($1,$2);
+     record($cursor,'unknown',startedAt=>$start) if $event eq 'started';
+     # A catch-up start already checked every minute through its actual start.
+     $cursor=epoch($start);
    } else {
      my $end=previous_finish($tail,$offset);
      if(defined $end && $end>$cursor){
@@ -146,6 +203,7 @@ if($size){
  }
 }
 my $now=time();
+observe_zone($now,$cursor);
 my $pending;
 for(my $t=($cursor-$cursor%60)+60;$t<=$now;$t+=60){
  next unless due($t);
@@ -171,6 +229,7 @@ if(defined($pid) && !$pid){
 }
 my $status=defined($pid) && waitpid($pid,0)==$pid ? $? : 126<<8;
 my $end=time();
+observe_zone($end,$now);
 my $signal=$status&127;
 record($pending,$status?'failed':'completed',startedAt=>$started,finishedAt=>stamp($end),
    $signal?(signal=>$signal):(exitCode=>$status>>8));

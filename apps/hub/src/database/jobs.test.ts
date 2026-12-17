@@ -136,3 +136,52 @@ test('a job that never reached activation has no expected occurrence', () => {
   expect(jobs).toMatchObject([{ name: 'backup', registered: false, status: 'pending' }]);
   expect(jobs?.[0]).not.toHaveProperty('scheduledAt');
 });
+
+test('a delayed capture uses every runner boundary even when the Agent missed a zone', () => {
+  const day = '2026-12-16T';
+  const time = (clock: string) => `${day + clock}:00.000Z`;
+  const row = {
+    ...installed,
+    installedAt: time('09:00'),
+    schedule: { at: ['10:00'] },
+    zones: [
+      { since: time('09:00'), zone: 'America/Los_Angeles' },
+      { since: time('13:00'), zone: 'UTC' },
+      { since: time('14:00'), zone: 'America/New_York' },
+    ],
+  };
+  const reporter = nodeReporter(database, node, () => time('14:30'));
+  reporter.report({ observed: captured([row], 'UTC') });
+  expect(readJobs(database, node, time('14:30'))).toMatchObject([
+    { status: 'pending', zone: 'America/New_York' },
+  ]);
+  expect(readActivity(database, node)).toEqual([]);
+  expect(readJobs(database, node, time('15:00'))).toMatchObject([
+    { scheduledAt: time('15:00'), status: 'awaiting-report' },
+  ]);
+});
+
+test('a later zone report keeps the real failure visible across a log change', () => {
+  const since = at(-60_000);
+  const row = {
+    ...installed,
+    zones: [
+      { since, zone: 'America/New_York' },
+      { since: at(60_000), zone: 'UTC' },
+    ],
+  };
+  const occurrence = {
+    event: 'failed',
+    exitCode: 1,
+    finishedAt: at(40000),
+    installation: 'first',
+    name: 'backup',
+    scheduledAt: at(0),
+    startedAt: at(5000),
+  };
+  nodeReporter(database, node).report({ extra: [{ kind: 'occurrence', payload: occurrence }] });
+  nodeReporter(database, node, () => at(120_000)).report({ observed: captured([row], 'UTC') });
+  expect(readJobs(database, node, at(120_000))).toMatchObject([
+    { occurrence, scheduledAt: at(0), status: 'failed' },
+  ]);
+});
