@@ -1,0 +1,12 @@
+register:
+  inputs:
+    ENDPOINT:
+      step: web
+      output: endpoint
+    REGISTRY: http://127.0.0.1:18081/services/pilot
+  check: |
+    registered=$(curl -fsS --max-time 2 "$REGISTRY") || exit 40
+    test -n "$registered" || exit 1
+    test "$registered" = "$ENDPOINT" || exit 41
+  apply: |
+    curl -fsS --max-time 2 --data-binary "$ENDPOINT" "$REGISTRY" || exit 42

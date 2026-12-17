@@ -1,0 +1,28 @@
+web:
+  needsFacts: ['program:systemctl', 'program:curl']
+  inputs:
+    RELEASE: '${release}'
+  outputs: [endpoint]
+  check: |
+    export XDG_RUNTIME_DIR="/run/user/$UID"
+    url=http://127.0.0.1:18080
+    command -v curl && command -v systemctl || exit 20
+    test "$(cat pilot/version)" = "$RELEASE" || exit 21
+    state=$(systemctl --user show pilot.service --property=ActiveState --value) || exit 22
+    test "$state" = active || exit 1
+    systemctl --user is-enabled --quiet pilot.service || exit 2
+    live=$(curl -fsS --max-time 2 "$url") || exit 23
+    test "$live" = "$RELEASE" || exit 2
+    printf '%s' "$url" > "$HANDSPIKE_OUTPUTS/endpoint" || exit 24
+  apply: |
+    export XDG_RUNTIME_DIR="/run/user/$UID"
+    systemctl --user daemon-reload || exit 30
+    systemctl --user enable pilot.service || exit 31
+    systemctl --user restart pilot.service || exit 32
+    for attempt in {1..40}; do
+      if live=$(curl -fsS --max-time 1 http://127.0.0.1:18080) && test "$live" = "$RELEASE"; then
+        exit 0
+      fi
+      sleep 0.25
+    done
+    exit 33

@@ -1,0 +1,12 @@
+[Unit]
+Description=Pilot HTTP service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/pilot
+Environment=MISE_OFFLINE=1 MISE_AUTO_INSTALL=0
+ExecStartPre=/bin/sh -c 'cat version >> starts'
+ExecStart=%h/.local/bin/mise exec -- node server.mjs 18080
+
+[Install]
+WantedBy=default.target
