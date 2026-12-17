@@ -1,7 +1,9 @@
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { programHost } from '../executor/contract-suite.js';
 import { readText } from '../executor/executor.js';
+import { localExecutor } from '../executor/local.js';
 import { childPath } from '../executor/path.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { operation } from '../formula/formula.js';
@@ -212,4 +214,24 @@ test('a Node without a readable named zone keeps its existing schedule', async (
   state.zone = '';
   await expect(changeJob(executor, sync)).rejects.toThrow();
   expect(await readJobs(executor)).toEqual(before);
+});
+
+test('an Agent-only TZ cannot enable a job when the scheduler has no named Node clock', async () => {
+  const { executor } = mac();
+  const real = localExecutor(programHost(executor.home), new AbortController().signal);
+  const install = {
+    ...executor,
+    run: async (program: string, args: readonly string[]) => {
+      if (program === '/usr/bin/perl') {
+        return real.run(
+          program,
+          ['-e', `BEGIN { *CORE::GLOBAL::readlink = sub { undef }; }\n${args[1]}`],
+          { env: { TZ: 'Europe/Berlin' } },
+        );
+      }
+      return executor.run(program, args);
+    },
+  };
+  await expect(changeJob(install, sync)).rejects.toThrow(/named time zone/);
+  expect(await readJobs(executor)).toEqual([]);
 });

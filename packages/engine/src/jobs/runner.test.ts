@@ -31,15 +31,19 @@ function fixture(
   writeFileSync(path('enabled'), new Date((start + installedMinute * 60) * 1000).toISOString());
   writeFileSync(path('events.jsonl'), '');
   writeFileSync(path('zones'), `0 ${zone}\n`);
+  async function invoke(minute: number, finished: number, currentZone: string, finishZone: string) {
+    const stub = `BEGIN { my @times = (${start + minute * 60},${start + finished * 60}); *CORE::GLOBAL::time = sub () { if (@times > 1) { return shift @times } $ENV{TZ} = "$ENV{FINISH_ZONE}"; return $times[0] }; }\n`;
+    writeFileSync(path('runner.pl'), stub + source);
+    return executor.run('/usr/bin/perl', [path('runner.pl')], {
+      env: { TZ: currentZone, FINISH_ZONE: finishZone },
+    });
+  }
   return {
+    invoke,
     journal: path('events.jsonl'),
     zones: path('zones'),
     async tick(minute: number, finished = minute, currentZone = zone, finishZone = currentZone) {
-      const stub = `BEGIN { my @times = (${start + minute * 60},${start + finished * 60}); *CORE::GLOBAL::time = sub () { if (@times > 1) { return shift @times } $ENV{TZ} = "$ENV{FINISH_ZONE}"; return $times[0] }; }\n`;
-      writeFileSync(path('runner.pl'), stub + source);
-      const result = await executor.run('/usr/bin/perl', [path('runner.pl')], {
-        env: { TZ: currentZone, FINISH_ZONE: finishZone },
-      });
+      const result = await invoke(minute, finished, currentZone, finishZone);
       expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
       const raw = readFileSync(path('events.jsonl'), 'utf8');
       expect(raw).not.toMatch(/private|diagnostic/u);
@@ -252,4 +256,15 @@ test('a short zone write cannot drop earlier changes on restart', async () => {
   writeFileSync(f.zones, '1797426000 Amer', { flag: 'a' });
   expect(await f.tick(240, 240, 'UTC')).toEqual([]);
   expect(await f.tick(245, 245, 'UTC')).toEqual([]);
+});
+
+test('a zoneinfo name the Agent cannot read never enters the history', async () => {
+  const f = fixture(true);
+  const result = await f.invoke(15, 15, 'EST5EDT', 'EST5EDT');
+  expect(result?.stderr).toContain('unknown job zone');
+  expect(readFileSync(f.zones, 'utf8')).toBe('0 UTC\n');
+  expect(await f.tick(16)).toMatchObject([
+    { event: 'started', scheduledAt: '2026-12-16T09:15:00.000Z' },
+    { event: 'failed' },
+  ]);
 });

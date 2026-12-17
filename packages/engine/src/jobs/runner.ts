@@ -5,6 +5,9 @@ import type { JobInput } from './schema.js';
 export const zoneReader = String.raw`my $name=qr{[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*};
 sub valid_zone {
  my ($zone)=@_;
+ # zoneinfo also ships alternate trees, metadata and legacy POSIX rules
+ # that the Agent and Hub cannot use as named clocks.
+ return 0 if $zone =~ m{\A(?:(?:posix|right|SystemV)/|(?:EST5EDT|CST6CDT|MST7MDT|PST8PDT|Factory|posixrules|localtime|leapseconds|\+VERSION)\z)};
  return $zone =~ /\A$name\z/ && length($zone)<=128 && -f "/usr/share/zoneinfo/$zone";
 }
 sub current_zone {

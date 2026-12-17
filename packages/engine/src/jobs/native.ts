@@ -235,7 +235,11 @@ async function retire(executor: Executor, input: JobInput) {
 }
 
 async function currentZone(executor: Executor) {
-  const result = await executor.run('/usr/bin/perl', ['-e', `${zoneReader} print current_zone();`]);
+  // The scheduler does not inherit the Agent's TZ.
+  const result = await executor.run('/usr/bin/perl', [
+    '-e',
+    `${zoneReader} delete $ENV{TZ}; print current_zone();`,
+  ]);
   const zone = timeZone.safeParse(result?.stdout.trim());
   if (result?.code !== 0 || !zone.success) {
     throw new Error('Set a named time zone on the Node before installing scheduled jobs');
