@@ -56,7 +56,8 @@ runner cannot tell whether the command was still active at 09:15. With
 `catchUp: true` it runs once for 09:15. Otherwise it reports 09:15 as
 missed and waits for 09:30. Enable catch-up only if repeating work is safe.
 
-The new time zone takes effect in the minute the runner first sees it.
+The new time zone applies from the first undecided minute the runner
+observes it. A change during a command cannot rewrite its start.
 If the Node sleeps through a change, the previous zone still determines
 which times came due before that minute. Catch-up can run the latest
 of those times. Moving the clock forward by changing zones cannot create

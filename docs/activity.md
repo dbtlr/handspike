@@ -74,8 +74,8 @@ still running, let it finish and apply again to unregister the schedule.
 Then check that a fresh capture no longer lists the installation.
 
 The Hub uses the zone history reported for each installation to find the
-latest `scheduledAt`. A change takes effect in the minute the runner first
-sees it. Until the next report the Hub assumes the last known zone still
+latest `scheduledAt`. A change takes effect in the first undecided minute the runner
+observes it. A change during a command cannot rewrite its start. Until the next report the Hub assumes the last known zone still
 applies. Older runners supply no zone history, so the Hub uses the Agent's
 first observation of each change instead. Read `status` for that occurrence.
 
