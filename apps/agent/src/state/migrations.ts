@@ -5,7 +5,7 @@
 // helper come from the same module, so both programs keep one copy.
 //
 // The Agent differs from the Hub in one case: a log at a later version than `latestMigration` is
-// not refused but moved aside, and the Agent starts a new log (ADR-0040). The caller checks
+// not refused but moved aside, and the Agent starts a new log. The caller checks
 // `user_version` before it runs the migrations, so the runner's refusal never fires for the Agent.
 //
 // A migration is never edited once released: a change to the schema is a new migration with the
@@ -34,7 +34,7 @@ export const migrations: readonly Migration[] = [
     // `INSERT OR REPLACE` included, since the BEFORE INSERT trigger fires before the conflict is
     // resolved), every update, and every delete.
     //
-    // `log_entry` is the Agent's own state-shift log (ADR-0003). `sequence` counts from 1 in the
+    // `log_entry` is the Agent's own state-shift log. `sequence` counts from 1 in the
     // order the Agent recorded entries, and the writer gives each insert the next one, one above
     // the largest held. The table has no rowid, so no sequence is ever handed out by SQLite, and no
     // `sqlite_sequence` row exists to reset. Triggers refuse an insert whose sequence is not the
@@ -101,7 +101,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Entry digests and the conflict origin',
     number: 2,
-    // ADR-0043. `log_identity` takes a fourth origin, `moved-aside-conflict`: the Agent's log and
+    // `log_identity` takes a fourth origin, `moved-aside-conflict`: the Agent's log and
     // the Hub's had forked, and the old log went to the folder `moved_aside` names. SQLite cannot
     // change a CHECK, so the table is rebuilt with its row and its triggers as they were. The
     // implicit delete of DROP TABLE fires no trigger.
@@ -184,7 +184,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'The entry kinds this version knows, and entries by run',
     number: 3,
-    // ADR-0044. The log takes an entry only of a kind this version knows: `observed`, and the `run`
+    // The log takes an entry only of a kind this version knows: `observed`, and the `run`
     // and `operation` entries of a run. A trigger refuses any other kind, so a version that adds a
     // kind adds a migration, and an older Agent moves that log aside as `moved-aside-newer`. Entries
     // written before this migration are all `observed`. The update trigger of migration 2 already
@@ -206,7 +206,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Independent attempts and hold transitions in the state-shift log',
     number: 4,
-    // A downgrade moves this log aside before it encounters the new kind (ADR-0044).
+    // A downgrade moves this log aside before it encounters the new kind.
     sql: `
       DROP TRIGGER log_entry_takes_a_known_kind;
       CREATE TRIGGER log_entry_takes_a_known_kind BEFORE INSERT ON log_entry

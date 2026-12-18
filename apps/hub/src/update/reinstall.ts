@@ -44,8 +44,8 @@ import { knownHostsName, pinnedKeys, readKnownHosts } from '../ssh/known-hosts.j
 import type { Builds } from './builds.js';
 import type { Reinstall, ReinstallResult } from './runner.js';
 
-// Step 2 of ADR-0040: the Hub reinstalls the Agent over its own SSH key. It is the install part of
-// adoption without pairing (ADR-0033), carried out as a run the Hub carries out itself, with the
+// Step 2: the Hub reinstalls the Agent over its own SSH key. It is the install part of
+// adoption without pairing, carried out as a run the Hub carries out itself, with the
 // same formulas: it puts the Agent's and the CLI's binaries at the Hub's version in place, stops the
 // Agent's service, records the step's attempt with the newly placed Agent's `expect-attempt`, and
 // starts the service or leaves it for the next desktop login. The binaries go in place before the
@@ -53,7 +53,7 @@ import type { Reinstall, ReinstallResult } from './runner.js';
 // The service keeps the listen address it has: the reinstall reads it from the installed service
 // file on the machine, as `service status` reads it, and names the Agent's default listen address
 // when it can read none. An address that is not loopback, which the Agent refuses, becomes the
-// loopback address at the same port (ADR-0054).
+// loopback address at the same port.
 
 /** The Agent's own default listen address, which the reinstall names when it reads none. */
 export const defaultAgentListen = `127.0.0.1:${String(defaultAgentPort)}`;
@@ -96,16 +96,16 @@ export function sshReinstall(context: ReinstallContext): Reinstall {
     }
     const paired = nodeCredentials(context.database).node(node);
     if (paired?.revokedAt !== undefined) {
-      // ADR-0053: the Hub starts no step that brings a revoked Node to its version.
+      // The Hub starts no step that brings a revoked Node to its version.
       return failed(`${node} was revoked: the Hub reinstalls it only once it is paired again.`);
     }
     if (hubCredentials(context.database).get(node) === undefined) {
-      // ADR-0054: a Node to pair again is left out of the Hub's work, as a revoked one is.
+      // A Node to pair again is left out of the Hub's work, as a revoked one is.
       return failed(
         `The Hub holds no Hub credential for ${node}: it reinstalls it only once it is paired again.`,
       );
     }
-    // One run at a time on a machine (ADR-0044): the reinstall takes the locks `node adopt` takes,
+    // One run at a time on a machine: the reinstall takes the locks `node adopt` takes,
     // for the Node and for its machine, so neither ends the other's run as one the Hub stopped.
     await mkdir(context.adoptionLocks, { mode: 0o700, recursive: true });
     const lock = takeExclusiveLock(join(context.adoptionLocks, `${node}.lock`));
@@ -150,8 +150,8 @@ async function reinstallOver(
   }
   await mkdir(context.connectionsFolder, { mode: 0o700, recursive: true });
   // A Node that is one account is reached as that account, which runs only its own copy of the
-  // executor; under the server pattern the Hub logs in as its own account and runs root's
-  // (ADR-0045). Adoption records which account the Hub logs in as.
+  // executor; under the server pattern the Hub logs in as its own account and runs root's.
+  // Adoption records which account the Hub logs in as.
   const copy = route.account === account ? 'login' : 'root';
   let connection: SshConnection;
   try {
@@ -188,7 +188,7 @@ const failed = (detail: string): ReinstallResult => ({ detail, kind: 'failed' })
 // The listen address the reinstall installs for one an installed unit names: the same one when the
 // Agent accepts it, a loopback `<host>:<port>` with a port from 1 to 65535; the loopback address at
 // the same port for another host, which a unit installed before the Agent took only a loopback
-// address names and the Agent now refuses (ADR-0054); else `defaultAgentListen`.
+// address names and the Agent now refuses; else `defaultAgentListen`.
 function reinstalledListen(value: string): string {
   let address: { hostname: string; port: number };
   try {

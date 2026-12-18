@@ -62,7 +62,7 @@ afterEach(async () => {
 // Timers that only fire by hand; the tests here never fire them, so no check-in is scheduled in.
 const stillTimers: Timers = { set: () => () => {} };
 
-// A Hub that keeps what it is sent, as ADR-0043 says, unless it is offline or a test scripts the
+// A Hub that keeps what it is sent, unless it is offline or a test scripts the
 // next answers.
 function fakeHub() {
   const held = new Map<string, ReportEntry[]>();
@@ -1034,7 +1034,7 @@ test('a refused password skips the entire accepted run and a duplicate starts no
   expect(entries).not.toContain('secret');
 });
 
-// The one-run sudo password in the Agent (HSPK-68): it reaches the validation and the elevated
+// The one-run sudo password in the Agent: it reaches the validation and the elevated
 // programs, and nothing the Agent keeps in its state folder, its log database and the log's own
 // files, nor anything it reports to the Hub, when a program writes it back and when the Agent
 // stops while it holds the password and replays its log after it starts again. Each value is a

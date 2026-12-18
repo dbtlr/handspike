@@ -46,7 +46,7 @@ import { pairingOf, readCredentials } from '../state/credentials.js';
 import { agentStatePaths } from '../state/folder.js';
 import { readPairingRequestFile } from '../state/pairing-request.js';
 
-// The pairing of ADR-0053 with the real programs running together: the Hub's `serve` over TLS on
+// The pairing with the real programs running together: the Hub's `serve` over TLS on
 // the loopback with a scratch database and the real openssl, the Agent's `pair` and `serve`, each
 // Agent with a state folder and a home of its own, and the Hub's own commands as an operator runs
 // them. The test plays the operator, who reads the pairing code from what the Agent shows.
@@ -263,7 +263,7 @@ async function expectAccepted(origin: string, { agentCredential, cliCredential }
   }
 }
 
-/** Expects the Hub to refuse both credentials with the fixed 401 (ADR-0053, carrying ADR-0042). */
+/** Expects the Hub to refuse both credentials with the fixed 401. */
 async function expectRefused(origin: string, { agentCredential, cliCredential }: Credentials) {
   for (const [credential, program] of [
     [agentCredential, 'agent'],

@@ -24,7 +24,7 @@ import { assertInstant } from '@handspike/service/migrations.js';
 import { hubCredentialEntry } from '../store/store.js';
 import { pairingWriter } from './credentials.js';
 
-// The pairing requests the Hub holds (ADR-0053). A pairing request holds a Node identity, the hashes
+// The pairing requests the Hub holds. A pairing request holds a Node identity, the hashes
 // of the credentials its Agent made, and its signature, and grants nothing: it is kept apart from
 // the credentials the Hub accepts until an operator approves it with the code the Agent shows. The
 // Hub never stores a code, only the digest of each one it spent, and nothing here returns or logs
@@ -60,7 +60,7 @@ export type Approval = {
 };
 
 /**
- * How an approval ended, one case for each row of ADR-0053's table:
+ * Possible outcomes of approving a pairing request.
  * - `approved`: the pairing is made; `replaced` when it ended a working pairing.
  * - `spent`: the Hub keeps the code's digest, because it was given before. It stays spent.
  * - `ended`: the code makes the signature of a pairing request that ended. It is now spent.
@@ -89,7 +89,7 @@ export type PairingRequests = {
   read: (signature: string, now: string) => PairingRequestAnswer | undefined;
   /** The pending pairing requests at `now`, in the order they arrived. */
   pending: (now: string) => PendingPairingRequest[];
-  /** Approves as ADR-0053's table says, in one transaction. */
+  /** Approves a pairing request in one transaction. */
   approve: (approval: Approval) => ApprovalOutcome;
   /** Refuses the pending pairing request `number`, which ends it. */
   refuse: (number: number, now: string) => RefusalOutcome;

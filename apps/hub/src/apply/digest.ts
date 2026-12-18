@@ -3,7 +3,7 @@ import { canonicalJson } from '@handspike/api/json.js';
 import type { NodePlan } from './plan.js';
 
 /**
- * A plan's digest (ADR-0046): the SHA-256, in lowercase hexadecimal, of the canonical JSON of what
+ * A plan's digest: the SHA-256, in lowercase hexadecimal, of the canonical JSON of what
  * the push would carry and what it would leave out: the Node, the state the plan was made from,
  * the sudo and recurring job choices, each operation to send with its inputs in run order, and each operation held back
  * with its reason. It leaves out what can differ between two plans of the same state and

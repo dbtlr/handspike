@@ -459,7 +459,7 @@ use:
   },
 );
 
-// The one-run sudo password through `node apply --sudo-stdin` (HSPK-68): it reaches the Agent's
+// The one-run sudo password through `node apply --sudo-stdin`: it reaches the Agent's
 // push, and nothing the command prints nor any file the Hub keeps, its database, the database's
 // log, and a `VACUUM INTO` copy of it, whether sudo accepts it or refuses it. Each value is a
 // phrase of plain words, which no redaction by shape removes.

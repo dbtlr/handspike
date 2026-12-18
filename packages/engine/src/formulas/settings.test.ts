@@ -401,7 +401,7 @@ test('a value written in full and one written with ~/ are one value, inside list
   expect(holds({ dir: '~/a' }, { dir: '/home/user/a' })).toBe(true);
   // Map keys are kept as written, so a key in full is not a key with ~/.
   expect(holds({ '/home/user/a': 1 }, { '~/a': 1 })).toBe(false);
-  // Another folder, or another case, is another value (ADR-0034).
+  // Another folder, or another case, is another value.
   expect(holds('/home/other/a', '~/a')).toBe(false);
   expect(holds('/HOME/USER/a', '~/a')).toBe(false);
 });
@@ -412,7 +412,7 @@ test('a ~/ value written for a home of / holds after the write', () => {
   expect(settingsKey.check(inputs, { present: true, value: '//a' }, '/')).toBe(true);
 });
 
-// --- drift (ADR-0032) ---------------------------------------------------------------------------
+// --- drift ---------------------------------------------------------------------------
 
 test('settings.key keeps a secret value only as its fingerprint, and the re-check compares fingerprints', async () => {
   const dir = home();
@@ -450,7 +450,7 @@ test('settings.key: a plain value holds as written, and a hand change is drift',
   expect((await recheckOf(settingsKey, executor, of('mode', 'fast'))).outcome).toBe('drifted');
 });
 
-test('settings.key: a secret-named value written as a home path in full holds after its run (ADR-0039)', async () => {
+test('settings.key: a secret-named value written as a home path in full holds after its run', async () => {
   const dir = home();
   seed(dir, '{}\n');
   const executor = scriptedExecutor(dir);

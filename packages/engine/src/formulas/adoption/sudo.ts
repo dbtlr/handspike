@@ -38,7 +38,7 @@ function includes(sudoers: string, folder: string): boolean {
 
 /**
  * The account's sudo rule, which lets it run every command as root without a password, as the
- * Hub's account needs for its SSH executor (ADR-0033, ADR-0045): the file `<account>` in the
+ * Hub's account needs for its SSH executor: the file `<account>` in the
  * sudoers folder (`/etc/sudoers.d` on Linux, `/private/etc/sudoers.d` on macOS), owned by root at
  * mode 0440, holding exactly that rule. Carried out as root.
  *

@@ -4,7 +4,7 @@ export function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-/** A declared path and the hash of its original bytes when read in full (ADR-0048). */
+/** A declared path and the hash of its original bytes when read in full. */
 export type CapturedFile = {
   path: string;
   exists: boolean;

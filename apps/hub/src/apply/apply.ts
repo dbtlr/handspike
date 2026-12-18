@@ -14,7 +14,7 @@ import { inventoryCheck, networkChecksFor, nothingLeftToDo } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
-// Pushing a plan to a Node (ADR-0031): one pusher at a time, the Node recorded as behind before
+// Pushing a plan to a Node: one pusher at a time, the Node recorded as behind before
 // any run of the apply is recorded, and a run pushed only when no run of the Node is in progress.
 // Every write to the Node's behind record happens under its push lock, after that check.
 
@@ -64,7 +64,7 @@ export type ApplyResult =
  * Settles the runs of `node` under its push lock, which the caller holds, and gives the run that
  * keeps the Hub from pushing, or `undefined` when there is none. Every pusher holds the lock while
  * its run is pending, so a pending run found now was left by a pusher that died: it is held as
- * unanswered, and every unanswered run is withdrawn (ADR-0044). A run whose withdrawal got no
+ * unanswered, and every unanswered run is withdrawn. A run whose withdrawal got no
  * answer is still a run in progress.
  */
 export async function settleRuns(

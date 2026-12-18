@@ -18,7 +18,7 @@ import type { KeptStore } from '../state/kept.js';
 import type { LocalLog, LogEntry } from '../state/log.js';
 import { scheduledJobs, collectJobs } from './jobs.js';
 
-// What the Agent's check-in captures and logs (ADR-0043): every capture source's result, compared
+// What the Agent's check-in captures and logs: every capture source's result, compared
 // with the latest `observed` entry for that source, and one new entry for each that differs.
 
 /**

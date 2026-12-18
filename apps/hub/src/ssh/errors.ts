@@ -6,7 +6,7 @@ import {
   FatalError,
 } from '@loomcli/core';
 
-// The failures of the Hub's SSH connection (ADR-0045). No message ever holds a password: a message
+// The failures of the Hub's SSH connection. No message ever holds a password: a message
 // names the machine, and at most the last line `ssh` wrote, which never holds one.
 
 /** The machine offered a host key that is not pinned, or its declared keys differ from the pin. */
@@ -81,7 +81,7 @@ export class SudoRefusedError extends FatalError {
 
 /**
  * An executor was asked to act as another account than the login, where the installed copy is the
- * login account's own (ADR-0045): a copy that account can change never runs elevated.
+ * login account's own: a copy that account can change never runs elevated.
  */
 export class ElevationRefusedError extends FatalError {
   static override readonly code = 'elevation-refused';

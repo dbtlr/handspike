@@ -9,7 +9,7 @@ import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 
 /**
  * One row of `node list`, in identity order: whether the Fleet configuration declares it, its state
- * as ADR-0053 names them, or `unpaired` when the Hub holds nothing under it, whether a pending
+ * or `unpaired` when the Hub holds nothing under it, whether a pending
  * pairing request names it, when the Hub last received a report, and whether it is behind.
  */
 export type ListedNode = {

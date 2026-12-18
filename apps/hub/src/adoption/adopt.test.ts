@@ -44,7 +44,7 @@ import { adoptionFormulas } from './formulas.js';
 // and install formulas made to hold at once, so what is tested is how the Hub pairs the Agent, and
 // how it records the machine's route: the real `agent.stopped` and `agent.pairing` run against a
 // scripted Agent, whose `pair` sends its pairing request to the Hub's own store and finishes it as
-// the Agent's does (ADR-0053), and `agent.service` only starts it.
+// the Agent's does, and `agent.service` only starts it.
 
 const nodeA = nodeIdentitySchema.parse('node-a');
 const nodeB = nodeIdentitySchema.parse('node-b');
@@ -877,7 +877,7 @@ test('the bootstrap login inspects once before any executor and a failed inspect
 });
 
 // The bootstrap password must stay out of every record and backup the Hub keeps, and out of the
-// machine's files, whatever becomes of the run (HSPK-68). Each value is a phrase of plain words,
+// machine's files, whatever becomes of the run. Each value is a phrase of plain words,
 // which no redaction by shape removes, so only its removal by value can keep it out.
 
 /** Records each password the connections are handed, so a test can tell it travelled. */

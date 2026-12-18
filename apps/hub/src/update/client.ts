@@ -5,7 +5,7 @@ import type { BinaryName, UpdateManifest } from '@handspike/api/update.js';
 import { versionUnsupportedSchema } from '@handspike/api/version.js';
 import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
-// The Hub's side of the update call (ADR-0041, ADR-0054): a call on the Node's Agent connection
+// The Hub's side of the update call: a call on the Node's Agent connection
 // whose body is the manifest alone. The Agent downloads each binary it stages from the Hub's build
 // download, so the call carries none.
 
@@ -23,13 +23,13 @@ export type UpdateCallOutcome =
       readonly detail: string;
       readonly instance: InstanceIdentity;
     }
-  /** The Agent refused the Hub's version, with 426 (ADR-0040). */
+  /** The Agent refused the Hub's version, with 426. */
   | { readonly kind: 'version-refused'; readonly detail: string }
   | Unanswered;
 
 /**
  * Makes the update call once to `node` over its Agent connection, with `manifest` as its body,
- * waiting `timeoutMs` for the answer, and reads it (ADR-0041): only a 200, 202, or 422 carries one,
+ * waiting `timeoutMs` for the answer, and reads it: only a 200, 202, or 422 carries one,
  * and the outcome is read from its body; an `accepted` or `current` answer for another attempt or
  * version is no answer. A 426 is a refusal outside that shape, which fails step 1 at once. Anything
  * else is no answer, and a call the connection could not carry never reached the Agent. Never

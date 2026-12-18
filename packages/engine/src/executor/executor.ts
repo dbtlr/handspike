@@ -1,19 +1,19 @@
 import { declaredPath, executorPath } from './path.js';
 
 /**
- * What a formula runs its probes and programs through (ADR-0032). An Agent hands formulas a local
+ * What a formula runs its probes and programs through. An Agent hands formulas a local
  * executor; the Hub will hand them one that works over SSH. Formulas never start a program or
  * touch a file themselves, so the same formula describes a change wherever it runs, and a test
  * runs a formula on a temporary folder with scripted programs.
  *
  * An executor acts as one account, with that account's own permissions: the account the formula's
- * stated privilege selects (ADR-0032), which is usually the one whose state the formula manages.
+ * stated privilege selects, which is usually the one whose state the formula manages.
  * A formula turns a home-relative `~/` path into an absolute one with `resolvePath`, against the
  * executor's home. A formula that acts as root to manage another account's state, as the Hub's
- * SSH executor does for SSH access (ADR-0045), is given that account's home as an input and
+ * SSH executor does for SSH access, is given that account's home as an input and
  * builds its paths under it, never resolving `~/` against root's home.
  *
- * Every path a file method takes goes through `executorPath` first (ADR-0034), which reads only
+ * Every path a file method takes goes through `executorPath` first, which reads only
  * the path's text: the path must start with `/`, be well-formed Unicode, and hold no NUL; a `..`
  * part rejects; and empty parts and `.` parts are dropped, so `/a//b`, `/a/./b`, `/a/b/`, and
  * `/a/b/.` all name `/a/b`. A path that fails the rule rejects before the method reads or changes
@@ -24,8 +24,8 @@ import { declaredPath, executorPath } from './path.js';
  * Code that builds a path that reaches an executor builds a path under another with `childPath`,
  * which takes only names, one or several separated by single slashes, and so rejects an empty
  * name and a `.` or `..` part. It never uses a function that normalizes text, such as
- * `path.join`, and it concatenates only to name an entry beside a path, by adding a suffix
- * (ADR-0034). A planner, which has no home to resolve against, builds and keeps a home-relative
+ * `path.join`, and it concatenates only to name an entry beside a path, by adding a suffix.
+ * A planner, which has no home to resolve against, builds and keeps a home-relative
  * path the same way: `declaredPath` takes `~`, or a path that starts `~/`, applies the rule to
  * what comes after the `~`, and gives `~` for the home and `~/` and the rest for any other, and
  * `childPath` builds under either.
@@ -54,7 +54,7 @@ export type Executor = {
   temporaryDirectory(): Promise<string>;
   /**
    * Runs one program with its arguments, which reach it exactly as given, and no shell interprets
-   * them (ADR-0017): an executor that has to pass through a shell, as SSH does, quotes each
+   * them: an executor that has to pass through a shell, as SSH does, quotes each
    * argument so the program receives it verbatim. The program sees the account's environment
    * plus `options.env`. Its `HOME` is `home` unless `options.env` sets one, so the program and
    * the executor name the home the same way. Its `PATH` is `~/.local/bin`, where programs installed
@@ -229,7 +229,7 @@ export type FileInfo = {
 /**
  * The path every executor method would act on: a home-relative path, `~` or one starting `~/`,
  * is made absolute by putting the executor's home and the rest together as text, and the result,
- * like any other path given, goes through `executorPath` (ADR-0034). So a `..` rejects in a
+ * like any other path given, goes through `executorPath`. So a `..` rejects in a
  * home-relative path as in an absolute one, and so does a path that is neither, such as `a/b` or
  * `~user/a`. Only this makes a home-relative path absolute: `declaredPath` and `childPath` keep
  * one home-relative.

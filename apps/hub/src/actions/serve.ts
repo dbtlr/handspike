@@ -67,7 +67,7 @@ export function databasePathFrom(
 }
 
 /**
- * What `serve` warns at start for the Nodes it holds no Hub credential for (ADR-0052): each was
+ * What `serve` warns at start for the Nodes it holds no Hub credential for: each was
  * paired before the store existed, or the store was reset since.
  */
 export function pairAgainWarning(nodes: readonly string[]): string {
@@ -111,7 +111,7 @@ export class ServingNameRequiredError extends FatalError {
 const wildcardHosts = new Set(['0.0.0.0', '::', '0:0:0:0:0:0:0:0']);
 
 /**
- * The names the Hub's serving certificate carries (ADR-0053): those `given`, else the listen host
+ * The names the Hub's serving certificate carries: those `given`, else the listen host
  * when it is a specific name or address, in lower case. Throws `ServingNameRequiredError` for a
  * wildcard listen host with no name given.
  */
@@ -195,32 +195,32 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 
 /**
  * Opens the database, which migrates it, and then takes the lock of the `serve` folder beside it,
- * so a second Hub on the same database fails naming the lock before it listens (ADR-0054). It
+ * so a second Hub on the same database fails naming the lock before it listens. It
  * holds as unanswered each pending run, one whose push has no recorded
  * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
- * the run's signal aborts. It serves only TLS (ADR-0053): it makes the Hub's trust anchor the first
+ * the run's signal aborts. It serves only TLS: it makes the Hub's trust anchor the first
  * time it serves and keeps it in the store, and serves a certificate the anchor signed for the
- * names of `--name`, or the listen host, renewing it before it runs short (ADR-0051). It serves the
+ * names of `--name`, or the listen host, renewing it before it runs short. It serves the
  * pairing exchange, the Agent connection, which it opens to an Agent at any version, and the build
  * download of `--builds`, records each connection as it opens, answers its first probe and closes,
  * and records every connection as closed when it starts and stops. Every call it makes to an Agent,
  * the run call, the withdrawal, the status call, the inventory refresh and the update call, travels
- * over that Agent's connection (ADR-0054), and it sends no request to an Agent's listener. Once a
+ * over that Agent's connection, and it sends no request to an Agent's listener. Once a
  * Node's connection is open for calls, it withdraws the Node's unanswered runs, then starts the
- * steps of ADR-0040 for it when it is not at the Hub's version. A relative `--database` or `--fleet` is read from the run's working
- * folder. With `--fleet`, the Hub names each Node its capture scope and check-in interval from that checkout of the Fleet
- * configuration, and finishes the apply of a Node that is behind when the Node's next report is
+ * update steps if its version differs. Relative `--database` and `--fleet` paths start in the
+ * working folder. With `--fleet`, the Hub supplies each Node’s capture scope and check-in
+ * interval from the Fleet configuration, and finishes the apply of a Node that is behind when the Node's next report is
  * recorded, and fails at start when the folder holds no `fleet/hosts`, before it opens the
  * database. Without it the Hub names neither and finishes no apply. It serves the CLI's requests
- * (ADR-0046) over the same database, checkout, push locks, and pusher; without a checkout it
+ * over the same database, checkout, push locks, and pusher; without a checkout it
  * answers plan and apply that it has no Fleet configuration. It brings each paired Node's Agent and
- * CLI to its own version through the steps of ADR-0040, with the builds of `--builds` and the
+ * CLI to its own version through the update steps, with the builds of `--builds` and the
  * bounds of `--update-call-bound` and `--reinstall-bound`: for a Node whose recorded report shows
  * either program at another version, or whose connection names another version, and, for every
  * Node not known to be at its version, at start, on an interval, and when its connection becomes
  * open for calls. It serves the work of `node apply`, `node update`, and `node inventory
- * --refresh` on a Unix socket in the `serve` folder (ADR-0054): the operator's plan and apply, the
- * steps of ADR-0040 as the operator's ask on the same update runner, and the inventory refresh.
+ * --refresh` on a Unix socket in the `serve` folder: the operator's plan and apply, the
+ * update steps as the operator's ask on the same update runner, and the inventory refresh.
  * Stopping takes no new connection, on either listener, and
  * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, letting open
  * connections finish meanwhile and for 50 ms more, then closes the rest and the database, so a
@@ -238,7 +238,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   const databasePath = databasePathFrom(host, options.database);
   const checkout = await fleetCheckoutFrom(host, options.fleet);
   const database = openDatabase(databasePath);
-  // One Hub serves a database (ADR-0054): the lock is taken before the Hub listens anywhere, and
+  // One Hub serves a database: the lock is taken before the Hub listens anywhere, and
   // held until the database is closed. Opening the database above has already migrated it.
   let claimed;
   try {
@@ -259,14 +259,14 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       await out.warn(pairAgainWarning(unpushable));
     }
     // A run recorded before a push that never recorded its outcome may have reached the Agent, so
-    // the Hub holds it as unanswered and withdraws it before it next pushes to that Node (ADR-0044).
+    // the Hub holds it as unanswered and withdraws it before it next pushes to that Node.
     // A Node whose push lock is held has a live pusher, which records its own answer.
     const pushLocks = pushLockFolder(databasePath);
     holdStalePending(database, pushLocks, now());
     // A Hub that stopped without closing its Agent connections left them recorded as open.
     const connections = agentConnections(database);
     connections.closeAll(now());
-    // Every call the Hub makes to an Agent travels over that Agent's connection (ADR-0054), so the
+    // Every call the Hub makes to an Agent travels over that Agent's connection, so the
     // connections come before everything that calls one.
     // What the Hub does once a Node's connection is open for calls, set once the pusher and the
     // update scheduler exist; until then it does nothing.
@@ -279,7 +279,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
     });
     const pusher = runPusher({ calls: links, database, now, version: Package.version });
     // With the Fleet configuration, the Hub finishes the apply of a Node that is behind at the
-    // Node's next report (ADR-0031).
+    // Node's next report.
     const finisher =
       checkout === undefined
         ? undefined
@@ -294,7 +294,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
               void out.warn(message);
             },
           });
-    // The Hub brings each Node's Agent and CLI to its own version on its own (ADR-0040): upgrading
+    // The Hub brings each Node's Agent and CLI to its own version on its own: upgrading
     // the Hub is the operator's command.
     // The Hub's builds at its own version, which adoption, the steps and the build download read.
     const builds = hubBuilds(buildsFolderFrom(host, options.builds, databasePath), Package.version);
@@ -319,7 +319,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       },
     });
     // Once a Node's connection is open for calls, the Hub withdraws its unanswered runs and then
-    // starts its steps when it is not at the Hub's version (ADR-0054). Nothing of it throws into the
+    // starts its steps when it is not at the Hub's version. Nothing of it throws into the
     // connection.
     const afterOpened = afterOpenForCalls({
       database,
@@ -361,8 +361,8 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         void out.warn(message);
       },
     });
-    // The trust anchor, made the first time the Hub serves and kept in its store (ADR-0051), signs
-    // every serving certificate. Pairing requests are signed over its hash (ADR-0053).
+    // The trust anchor, made the first time the Hub serves and kept in its store, signs
+    // every serving certificate. Pairing requests are signed over its hash.
     const openssl = opensslThrough(host);
     const anchor = await hubTrustAnchor(database, openssl);
     const credentials = nodeCredentials(database);
@@ -406,7 +406,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       },
       version: Package.version,
     });
-    // A Hub command hands the serving Hub its work over the local socket (ADR-0054).
+    // A Hub command hands the serving Hub its work over the local socket.
     const local: LocalListener = listenLocally(
       claimed.socket,
       localApp({

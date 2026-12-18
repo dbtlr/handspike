@@ -115,7 +115,7 @@ async function daemonLoaded(executor: Executor): Promise<boolean> {
 /**
  * The Agent's service is not running, when `stopped` asks for it: the Hub stops the Agent before it
  * pairs it again, since the Agent's `pair` refuses while the Agent holds its state folder, and
- * `agent.service` then starts it with the new pairing (ADR-0033). When `stopped` is false it holds
+ * `agent.service` then starts it with the new pairing. When `stopped` is false it holds
  * without probing anything.
  *
  * It asks as `agent.service` does: on Linux, as the account, whether its systemd user unit is

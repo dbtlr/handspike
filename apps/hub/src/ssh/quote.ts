@@ -1,4 +1,4 @@
-// Quoting for a POSIX shell (ADR-0045): `ssh` hands the far machine one command line, which the
+// Quoting for a POSIX shell: `ssh` hands the far machine one command line, which the
 // login account's shell splits into words. Each word is single-quoted, so it reaches the program
 // as written, whatever it holds.
 

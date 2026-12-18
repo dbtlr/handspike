@@ -10,7 +10,7 @@ import type { z } from 'zod';
 import type { RunAnswer, RunQueue } from '../runs/queue.js';
 import type { Updater } from '../update/updater.js';
 
-// The calls the Hub makes to a paired Agent over the Agent connection (ADR-0054), the only way the
+// The calls the Hub makes to a paired Agent over the Agent connection, the only way the
 // Hub reaches an Agent: the run call and the withdrawal through `runCallAnswer`, the status through
 // `agentStatus`, the inventory refresh, whose answer names its sequence in the body, and the update
 // call, whose body is the manifest alone and whose binaries the Agent downloads.
@@ -23,12 +23,12 @@ export type CallSettings = {
   readonly instance: InstanceIdentity;
   /** The Node the Agent was paired as. */
   readonly node: NodeIdentity;
-  /** What answers a push and a withdrawal (ADR-0044). */
+  /** What answers a push and a withdrawal. */
   readonly runs: Pick<RunQueue, 'push' | 'withdraw'> &
     Partial<Pick<RunQueue, 'network' | 'networkHeld'>>;
   /** Publishes a fresh inventory and gives its sequence, or `undefined` when it publishes none. */
   readonly refreshInventory: () => Promise<number | undefined>;
-  /** What answers the update call (ADR-0041, ADR-0054). */
+  /** What answers the update call. */
   readonly update: Pick<Updater, 'connectionCall'>;
 };
 
@@ -36,7 +36,7 @@ export type CallSettings = {
 export type CallAnswer = { readonly status: number; readonly body?: unknown };
 
 /**
- * The Agent's status, as the status call answers it (ADR-0053): its version, its Node, its
+ * The Agent's status, as the status call answers it: its version, its Node, its
  * instance, and `sudo` when it serves runs.
  */
 export function agentStatus({
@@ -102,7 +102,7 @@ function runCall<Request, Body>(
 
 /**
  * The `serve` of `connectAgent` for a paired Agent. A call from a Hub at another version than the
- * Agent's own is answered 426 with the body of ADR-0040, except the update call, which a Hub at
+ * Agent's own is answered 426 with the version refusal body, except the update call, which a Hub at
  * any version makes. Then:
  *
  * - `run` and `withdraw`: what the run queue's `push` or `withdraw` answers, or 400 `malformed`

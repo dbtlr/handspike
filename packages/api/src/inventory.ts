@@ -1,7 +1,7 @@
 import { inventorySchema } from '@handspike/engine/inventory/schema.js';
 import { z } from 'zod';
 
-/** The Agent numbers inspections before collecting them, across restarts (ADR-0049). */
+/** The Agent numbers inspections before collecting them, across restarts. */
 export const publicationSchema = z.strictObject({
   /** Null marks a failed inspection. It supersedes the old facts without redating the inventory. */
   inventory: inventorySchema.nullable(),

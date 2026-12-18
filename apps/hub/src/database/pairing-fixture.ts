@@ -8,7 +8,7 @@ import { assertInstant } from '@handspike/service/migrations.js';
 import { pairingWriter } from './credentials.js';
 
 // Test support, never imported by shipped code: a complete pairing in a Hub's database, written
-// directly, as an approved pairing request writes it (ADR-0053). The Hub itself pairs a Node only
+// directly, as an approved pairing request writes it. The Hub itself pairs a Node only
 // through `./pairing-requests.ts`.
 
 /** A Node's three credentials, which a test presents for it, and the hash its Agent keeps. */

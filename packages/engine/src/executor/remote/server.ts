@@ -7,7 +7,7 @@ import { callSchema } from './protocol.js';
 import type { Call, Hello, valueSchemas } from './protocol.js';
 
 // The server side of the remote executor protocol (protocol.ts): what the `executor` command runs
-// to serve the local executor over its standard input and output (ADR-0045).
+// to serve the local executor over its standard input and output.
 
 /**
  * The session ended on a line that is not a call the server accepts, or on input it could not

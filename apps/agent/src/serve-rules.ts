@@ -13,7 +13,7 @@ export const defaultListen = '127.0.0.1:7421';
 
 /**
  * The Agent's listen address is not a loopback address. Its listener serves only health, for the
- * service manager and `service status` on the Node itself (ADR-0054), so it never takes another.
+ * service manager and `service status` on the Node itself, so it never takes another.
  */
 export class ListenNotLoopbackError extends FatalError {
   static override readonly code = 'listen-not-loopback';
@@ -40,7 +40,7 @@ export function parseAgentListen(value: string): { hostname: string; port: numbe
   return address;
 }
 
-/** The check-in interval when `--check-in-interval` is not given: 15 minutes (ADR-0043). */
+/** The check-in interval when `--check-in-interval` is not given: 15 minutes. */
 export const defaultCheckInSeconds = 900;
 
 /**
@@ -58,7 +58,7 @@ export class NoUserIdsError extends FatalError {
 
 /**
  * `serve`, or `service install` on Linux, was started as root. The Agent runs as the account it
- * manages, never as root (ADR-0033).
+ * manages, never as root.
  */
 export class RunsAsRootError extends FatalError {
   static override readonly code = 'runs-as-root';

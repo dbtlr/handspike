@@ -31,7 +31,7 @@ export type FileInputs = z.infer<typeof fileInputs>;
 /** What is at the path: nothing, or a file with its hash and permission bits. */
 export type FileFound = { exists: false } | { exists: true; sha256: string; mode: number };
 
-/** The recorded form of a file (ADR-0032): its hash, never its content, and the bits declared. */
+/** The recorded form of a file: its hash, never its content, and the bits declared. */
 const fileRecorded = z.strictObject({
   path: z.string().startsWith('~/'),
   sha256: digest,

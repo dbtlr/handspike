@@ -43,22 +43,22 @@ import { hubAccount } from './declaration.js';
 import type { Declaration } from './declaration.js';
 import type { HubKey } from './hub-key.js';
 
-// Adoption (ADR-0033's changelog of 2026-12-02): the run that makes a machine a Node, which the Hub
-// carries out itself over SSH (ADR-0044's section on such runs). By default the Hub logs in as the
+// Adoption: the run that makes a machine a Node, which the Hub
+// carries out itself over SSH. By default the Hub logs in as the
 // one account the declaration names, authorizes its key there through the bootstrap login, checks
 // it with a new login by that key, and places and pairs the Agent through that login, with no root
-// and no other account (ADR-0047). Under the server pattern it sets up its own account and sudo
+// and no other account. Under the server pattern it sets up its own account and sudo
 // rule first, and root does the root work. Each operation is a formula through the executor of the
 // account it names; the run is recorded before any connection opens. The Agent pairs through the
-// exchange of ADR-0053 and no other: over the pinned SSH connection the Hub runs its `pair`, reads
+// same exchange as an operator-installed Agent: over the pinned SSH connection the Hub runs its `pair`, reads
 // the pairing code, and approves that pairing request itself.
 
 /** Where the Agent's binary goes in the account it manages, where its update call replaces it. */
 export const agentBinaryPath = '~/.local/bin/handspike-agent';
 
 /**
- * Where the Node's CLI goes: the file named `handspike` beside the Agent's own binary (ADR-0041),
- * which the update call and the reinstall of ADR-0040 step 2 place. Nothing puts it on `PATH`.
+ * Where the Node's CLI goes: the file named `handspike` beside the Agent's own binary,
+ * which the update call and the reinstall over SSH place. Nothing puts it on `PATH`.
  */
 export const cliBinaryPath = '~/.local/bin/handspike';
 
@@ -117,7 +117,7 @@ export async function adopt(
     throw new AdoptionRefusedError(blocked);
   }
   if (storedTrustAnchor(context.database) === undefined) {
-    // An Agent pairs only with a Hub that serves TLS under its anchor (ADR-0053).
+    // An Agent pairs only with a Hub that serves TLS under its anchor.
     throw new AdoptionRefusedError(
       `The Hub has never served, so it holds no trust anchor and no Agent can pair with it. Start handspike-hub serve so that it serves at ${declaration.hubOrigin}, then adopt again.`,
     );
@@ -202,7 +202,7 @@ export async function adopt(
 
 /**
  * The account the Hub logs in to the machine as with its key: its own under the server pattern,
- * else the one account the Node is (ADR-0047).
+ * else the one account the Node is.
  */
 export const hubLoginAccount = (declaration: Pick<Declaration, 'account' | 'serverPattern'>) =>
   declaration.serverPattern ? hubAccount : declaration.account;
@@ -218,8 +218,8 @@ export type AdoptionRecord = HubRunRecord & {
 
 /**
  * The folder of the adoption locks, beside the Hub's database: one per Node, `<node>.lock`, and one
- * per machine, `machineLockName`. `node adopt` and the reinstall of ADR-0040's step 2 both take
- * them, so the Hub carries out one run at a time on a machine (ADR-0044).
+ * per machine, `machineLockName`. `node adopt` and the reinstall over SSH both take
+ * them, so the Hub carries out one run at a time on a machine.
  */
 export const adoptionLockFolder = (databasePath: string): string =>
   join(dirname(databasePath), 'adoption');
@@ -282,7 +282,7 @@ function openLogins(
         {
           build: (buildTarget) => context.builds.present('agent', buildTarget),
           // A Node that is one account runs that account's own copy of the executor, as that
-          // account only; the server pattern runs root's (ADR-0045).
+          // account only; the server pattern runs root's.
           copy: declaration.serverPattern ? 'root' : 'login',
           folder,
           knownHostsFile: context.knownHostsFile,
@@ -300,7 +300,7 @@ function openLogins(
         throw error;
       }
     }
-    // The machine's build target, which the update call's binaries are chosen by (ADR-0041).
+    // The machine's build target, which the update call's binaries are chosen by.
     updateStore(context.database).recordTarget(
       declaration.node,
       opened.target,
@@ -384,7 +384,7 @@ function openLogins(
 
 // The adoption's operations, in order: the access steps of the declared arrangement, then the
 // steps that place and pair the Agent, which every arrangement shares. Each requires the one before
-// it that it depends on, and the access operations are attended (ADR-0010), so a failure among
+// it that it depends on, and the access operations are attended, so a failure among
 // them stops the run.
 function adoptionSteps(
   context: AdoptionContext,
@@ -419,7 +419,7 @@ function adoptionSteps(
     operation: `${formula}:${subject}`,
     requires,
   });
-  // The Agent's listener serves only health, on the loopback address (ADR-0054): the declared
+  // The Agent's listener serves only health, on the loopback address: the declared
   // address is where SSH reaches the machine, and the Hub calls the Agent over its connection.
   const listen = `127.0.0.1:${String(declaration.agentPort)}`;
 
@@ -545,10 +545,10 @@ function adoptionSteps(
       meta: pairing,
     },
     {
-      // The account the Agent runs as, which the reinstall of ADR-0040 step 2 acts as, is recorded
+      // The account the Agent runs as, which the reinstall over SSH acts as, is recorded
       // only once the service runs the Agent as it, so a failed adoption leaves the earlier one. A
       // login-session agent on macOS whose account has no desktop session is installed to start at
-      // the account's next login (Q2 of HSPK-94): the run then completes with the Agent paired but
+      // the account's next login: the run then completes with the Agent paired but
       // not yet reporting.
       completed: async () => {
         sshRoutes(context.database).recordManagedAccount(declaration.node, declaration.account);
@@ -603,7 +603,7 @@ type Meta = (
   marks?: { attended?: boolean; barrier?: boolean },
 ) => HubOperation;
 
-// The access steps of the server pattern (ADR-0033): the Hub's own account, its keys, and its sudo
+// The access steps of the server pattern: the Hub's own account, its keys, and its sudo
 // rule through the bootstrap login; a new login with the Hub's key that checks them; and a check
 // that the managed account has no sudo rule without a password.
 function serverAccess(
@@ -658,7 +658,7 @@ function serverAccess(
       meta: sudo,
     },
     {
-      // The check of ADR-0033: a new login with the Hub's key, while the bootstrap login that made
+      // The check: a new login with the Hub's key, while the bootstrap login that made
       // the change stays open. Once it passes, the bootstrap login is closed for good.
       completed: async () => logins.closeBootstrap(),
       executor: async () => logins.executor('hub', 'login'),
@@ -673,7 +673,7 @@ function serverAccess(
   ];
 }
 
-// The access steps of a Node that is one account (ADR-0047): the Hub's key among the account's
+// The access steps of a Node that is one account: the Hub's key among the account's
 // own authorized keys, through the bootstrap login as the account, then a new login with the
 // Hub's key that checks it. No other account, no sudo, and no root.
 function accountAccess(
@@ -759,7 +759,7 @@ function pairingPlan(
 }
 
 /**
- * Pairs the Agent through ADR-0053's exchange over the pinned SSH connection, and resolves with
+ * Pairs the Agent through the pairing exchange over the pinned SSH connection, and resolves with
  * the hashes the Hub then holds for the Node. It runs the Agent's `pair --no-wait` as the managed
  * account. A pending pairing request is approved here, with replacement and the Hub's own anchor;
  * its pairing code is held only in this call, until the approval, and no message names it. An Agent

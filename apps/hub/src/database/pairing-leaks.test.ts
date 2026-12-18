@@ -22,7 +22,7 @@ import { openDatabase } from './open.js';
 import { pairingRequests } from './pairing-requests.js';
 import { reportRecorder } from './reports.js';
 
-// No credential and no pairing code comes to rest in what the Hub keeps (ADR-0053): the pairing
+// No credential and no pairing code comes to rest in what the Hub keeps: the pairing
 // exchange is run through the Hub's own routes and its `node approve`, and then the database file,
 // its write-ahead log and a backup of it are searched for each secret.
 

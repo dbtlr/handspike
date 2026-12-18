@@ -14,7 +14,7 @@ import type { OperatorRequests } from '../requests/requests.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
 import { localRoute } from './paths.js';
 
-// What the serving Hub serves on its local socket (ADR-0054): the work of `node apply`,
+// What the serving Hub serves on its local socket: the work of `node apply`,
 // `node update` and `node inventory --refresh`, each through code the serving Hub already runs.
 
 /** The work the local socket hands the serving Hub. */
@@ -22,9 +22,9 @@ export type LocalAppSettings = {
   readonly verify?: Recovery['verify'] | undefined;
   /** The Hub's own version: the socket serves only a command of the same version. */
   readonly version: string;
-  /** The plan and the apply of ADR-0046 for the Node a command names, without the grant check. */
+  /** The plan and the apply for the Node a command names, without the grant check. */
   readonly requests: OperatorRequests;
-  /** The steps of ADR-0040 for a Node, as an operator's ask. */
+  /** The update steps for a Node, as an operator's ask. */
   readonly update: (node: NodeIdentity) => Promise<OperatorUpdateAnswer>;
   /** The inventory refresh for a Node. */
   readonly inventory: (node: NodeIdentity) => Promise<InventoryRefreshAnswer>;
@@ -58,7 +58,7 @@ const nodeOf = (context: Context): NodeIdentity | undefined => {
 /**
  * The local socket's HTTP application. It takes no credential: the socket's folder is the Hub
  * account's alone, so a caller that can reach it can open the database. Every path sits behind the
- * version check, which answers 426 with the refusal of ADR-0040. Plan and apply read a body of at
+ * version check, which answers 426 with the version refusal. Plan and apply read a body of at
  * most the CLI's limit, refused 413 past it, and answer as the CLI's requests do. Update and
  * inventory answer 200 with how the work ended. A path it does not serve, or one naming no Node,
  * answers 404. Work that throws is warned of and answered 500 `failed`; the warning names the Node

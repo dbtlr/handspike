@@ -4,8 +4,7 @@ import { operationPayload, operationPayloadSchema, runPayloadSchema } from '@han
 import type { LocalLog } from '../state/log.js';
 import { agentActivity } from './activity.js';
 
-// What the Agent does at every start with the runs its log holds as accepted and not ended
-// (ADR-0044, applying ADR-0040's rules for a start at a new version to every start). The
+// What the Agent does at every start with the runs its log holds as accepted and not ended. The
 // operations' inputs did not outlive the process that held them, so none of those runs goes on.
 
 /** The detail of an operation the Agent fails at its start because its last entry is `working`. */

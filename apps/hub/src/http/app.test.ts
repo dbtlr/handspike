@@ -577,7 +577,7 @@ test('only an Agent can publish inventory, with its own credential and a bounded
   expect((await post(' '.repeat(16 * 1024 * 1024 + 1))).status).toBe(413);
 });
 
-// The pairing exchange (ADR-0053), over the pairing requests of the test's database.
+// The pairing exchange, over the pairing requests of the test's database.
 
 const anchorPem = '-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n';
 const pairingNow = '2026-12-14T12:00:00.000Z';

@@ -16,7 +16,7 @@ export type RunContext = {
   /** Where files this run replaces or deletes are copied first: `~/.local/state/handspike/backups/<stamp>`. */
   backupDir: string;
   /**
-   * The secret values delivered for this Node (ADR-0009). Each is removed wherever it appears in a
+   * The secret values delivered for this Node. Each is removed wherever it appears in a
    * result. Empty until the Hub delivers secrets.
    */
   secrets: readonly string[];
@@ -34,7 +34,7 @@ export type RunContext = {
    * once per operation, in the order the run decided them, so a status reaches whoever watches
    * before the run ends. The index names the operation where its redacted id cannot. A throw ends
    * the whole run with that error: the caller can no longer record what happens. `kept` is what
-   * the operation leaves for its thing's desired state (ADR-0032): what `keep` gives for a
+   * the operation leaves for its thing's desired state: what `keep` gives for a
    * completed operation, and `none` for one that failed or was skipped.
    */
   ended?(result: OperationResult, index: number, kept: Kept): void | Promise<void>;
@@ -79,7 +79,7 @@ export function formulaPass(ctx: Pick<RunContext, 'executor' | 'backupDir' | 'pr
 }
 
 /**
- * Carries out a run's operations through their formulas (ADR-0031, ADR-0032), and resolves one
+ * Carries out a run's operations through their formulas, and resolves one
  * result for each, in the order the operations were given.
  *
  * - The plan as given: operations that share an id all fail, naming the id. An operation that
@@ -101,7 +101,7 @@ export function formulaPass(ctx: Pick<RunContext, 'executor' | 'backupDir' | 'pr
  *   Operations that become ready during the batch wait for the next pick.
  * - Backups: `backup` never overwrites what it saved earlier in the run (see `FormulaContext`).
  * - Memos are forgotten after every apply, whether it succeeded, failed, or threw.
- * - Redaction (ADR-0048, ADR-0031): the inputs and what the probe found are redacted as
+ * - Redaction: the inputs and what the probe found are redacted as
  *   structure, by key name and value shape, before anything is made from them: `describe` gets the
  *   redacted inputs, and findings become text only after. Every value in `secrets`, and every
  *   value structural redaction removed from the inputs, is then removed from each string of the
@@ -110,17 +110,17 @@ export function formulaPass(ctx: Pick<RunContext, 'executor' | 'backupDir' | 'pr
  *   An operation whose id holds a value in `secrets` fails, and its result's id is redacted.
  *
  * - Stopping: when an attended operation or a barrier fails, for any reason, every operation not
- *   yet started is skipped, naming it (ADR-0031). Such an operation is never batched with others,
+ *   yet started is skipped, naming it. Such an operation is never batched with others,
  *   so its failure is its own.
  * - Reporting: `starting` is called as an operation starts, and `ended` with its result once it is
  *   decided. An operation that fails or is skipped before it starts gets `ended` only.
- * - Keeping (ADR-0032): `ended` is handed what a completed operation keeps, `keep` of its parsed
+ * - Keeping: `ended` is handed what a completed operation keeps, `keep` of its parsed
  *   inputs and what the probe that decided it found: the first probe when its check already held,
  *   and the verify probe after apply, alone or in an `applyMany`. A failed or skipped operation
  *   keeps nothing.
  *
  * Operations held for another executor, and runs queued behind each other, belong to the
- * caller: the Agent's service works one run at a time (ADR-0044).
+ * caller: the Agent's service works one run at a time.
  */
 export async function runOperations(
   ctx: RunContext,
@@ -312,7 +312,7 @@ export async function runOperations(
   return ops.map((_, index) => results.get(index)!);
 }
 
-/** Whether an operation's failure stops its run: an attended operation or a barrier (ADR-0031). */
+/** Whether an operation's failure stops its run: an attended operation or a barrier. */
 function stops(op: Operation): boolean {
   return op.attended === true || op.barrier === true;
 }
@@ -579,7 +579,7 @@ function skipDependents(
           failedBehind.set(index, id);
           skip(index, `requires ${id}, which failed`);
         } else if (status === 'skipped') {
-          // Through a skipped operation, the detail names the failure behind it (ADR-0044).
+          // Through a skipped operation, the detail names the failure behind it.
           const failed = failedBehind.get(required);
           if (failed !== undefined) {
             failedBehind.set(index, failed);
@@ -603,7 +603,7 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * Combines the operations of every selected planner into one run (ADR-0031). Operations with the
+ * Combines the operations of every selected planner into one run. Operations with the
  * same id and equal inputs become one, with their
  * `requires` joined; the same id with different inputs is a planning error, thrown. A required id
  * that no planner produced is dropped when a change of the run reported it already true (in

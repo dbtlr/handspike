@@ -7,7 +7,7 @@ import type { Formula } from '@handspike/engine/formula/formula.js';
 
 import type { KeptRow, KeptStore } from '../state/kept.js';
 
-// The drift pass of a scheduled check-in (ADR-0032, ADR-0043): it checks again every thing the
+// The drift pass of a scheduled check-in: it checks again every thing the
 // Agent keeps, records how each fared, and gives the snapshot the check-in's report carries. The
 // check-in loop (`./check-in.ts`) decides when it runs and bounds it in time.
 
@@ -39,7 +39,7 @@ function byThing(a: { thing: string }, b: { thing: string }): number {
   return a.thing < b.thing ? -1 : 1;
 }
 
-// Things the Hub plans again (ADR-0040) come first, so the cut never leaves one out while it names
+// Things the Hub plans again come first, so the cut never leaves one out while it names
 // other drift; within each kind, by thing.
 const lostFirst = (a: DriftedThing, b: DriftedThing): number =>
   Number(b.reason === 'formula-version-lost') - Number(a.reason === 'formula-version-lost') ||
@@ -49,8 +49,8 @@ const lostFirst = (a: DriftedThing, b: DriftedThing): number =>
  * Checks again every thing the store keeps, through `executor`, and gives the snapshot:
  *
  * 1. A thing whose formula handspike retired (`retired`), and which the Agent holds at no version,
- *    is not checked again: it keeps what was kept, and is named apart from drift as lost coverage
- *    (ADR-0032), from when the Agent first found it, until a later operation on it replaces it.
+ *    is not checked again: it keeps what was kept, and is named apart from drift as lost coverage,
+ *    from when the Agent first found it, until a later operation on it replaces it.
  * 2. Each other thing whose formula, at the version that reached it, the Agent no longer holds has
  *    its recorded form replaced by a marker, which stays until a later operation on the thing
  *    replaces it: holding the version again does not bring the recorded form back.

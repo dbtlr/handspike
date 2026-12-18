@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { updateStore } from '../database/updates.js';
 import type { BringOutcome, UpdateRunner } from './runner.js';
 
-// The operator's ask that ends step 3 (ADR-0040, ADR-0041), as the serving Hub runs it for
+// The operator's ask that ends step 3, as the serving Hub runs it for
 // `node update`: step 1 with a new attempt, then step 2 when step 1 fails, through the update
 // runner `serve` built, under the Node's update lock.
 

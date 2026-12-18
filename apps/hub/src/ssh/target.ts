@@ -1,6 +1,6 @@
 import type { BuildTarget } from './connection.js';
 
-// Reading a machine's build target (ADR-0045, ADR-0041) before the build is in place: one fixed
+// Reading a machine's build target before the build is in place: one fixed
 // script through the login account's shell, and a pure mapping from its answer to a target.
 
 /** What the probe reads from the machine. */

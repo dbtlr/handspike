@@ -1,6 +1,6 @@
 # Pair a Node with the Hub
 
-Pairing makes a machine's Agent and CLI known to the Hub, and the Hub known to them. The Agent sends the Hub a pairing request and shows a pairing code. An operator gives that code to the Hub, which approves that one pairing request. [ADR-0053](decisions/0053-an-operator-approves-an-agents-pairing-request.md) sets the rules this page follows.
+Pairing makes a machine's Agent and CLI known to the Hub, and the Hub known to them. The Agent sends the Hub a pairing request and shows a pairing code. An operator gives that code to the Hub, which approves that one pairing request.
 
 `node adopt` pairs a machine it adopts by the same exchange and approves the pairing request itself, so an adopted Node needs none of the steps below.
 

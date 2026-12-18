@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { Program } from './version.js';
 
-// The bearer credentials of ADR-0053. Each call between the Hub and an Agent, and each request from
+// The bearer credentials. Each call between the Hub and an Agent, and each request from
 // a CLI to the Hub, carries one in the `Authorization` header, and the receiver checks it after the
 // `Handspike-Version` header, by its SHA-256 hash. The header's form, the three prefixes, the length,
 // and the 401 answer are a contract with every version, as the version check is.
@@ -57,7 +57,7 @@ export type CredentialHash = z.infer<typeof credentialHashSchema>;
 
 /**
  * The hash a receiver keeps and looks a credential up by. A 256-bit random token needs no salt or
- * slow hash: nothing about it can be guessed, and its SHA-256 reveals nothing (ADR-0053).
+ * slow hash: nothing about it can be guessed, and its SHA-256 reveals nothing.
  */
 export function credentialHash(credential: string): CredentialHash {
   return credentialHashSchema.parse(
@@ -127,7 +127,7 @@ function originOf(text: string, schemes: readonly string[]): string | undefined 
 /**
  * The Hub's origin: the scheme, host, and port at which an Agent and the CLI reach the Hub's API,
  * such as `https://hub.example.com:7420`, written as `new URL(origin).origin` writes it. The Hub
- * serves only TLS, so the scheme is `https` (ADR-0053). A credential goes only to the origin its
+ * serves only TLS, so the scheme is `https`. A credential goes only to the origin its
  * Agent paired at.
  */
 export const hubOriginSchema = z

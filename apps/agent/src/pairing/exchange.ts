@@ -14,7 +14,7 @@ import {
 import { formatParty, versionHeader, versionUnsupportedSchema } from '@handspike/api/version.js';
 import { trustAnchorOf } from '@handspike/service/verified-hub.js';
 
-// The Agent's calls of the pairing exchange (ADR-0053). Each carries the Agent's version header
+// The Agent's calls of the pairing exchange. Each carries the Agent's version header
 // and no credential, since the three pairing paths are outside the credential check. The anchor
 // is taken without verifying the Hub, on that one call only; the post and the read go through a
 // `fetch` that verifies the Hub by the anchor (`@handspike/service/verified-hub.js`). No call
@@ -28,7 +28,7 @@ export type AcceptedVersions = { readonly from: string; readonly to: string };
 
 /** What a call of the exchange got back, other than its answer. */
 export type ExchangeFailure =
-  /** HTTP 426: the Agent's version is outside the Hub's window (ADR-0040). */
+  /** HTTP 426: the Agent's version is outside the Hub's window. */
   | { readonly kind: 'version-unsupported'; readonly accepted?: AcceptedVersions }
   /** The Hub could not be reached or verified, or gave an answer the Agent cannot read. */
   | { readonly kind: 'unreachable' };

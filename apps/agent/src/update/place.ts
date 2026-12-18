@@ -12,7 +12,7 @@ export const placedModeDefault = 0o755;
 
 /**
  * Puts the file at `source` in place at `target`, atomically, so a crash or a power loss leaves the
- * old binary or the new one there, never half of one (ADR-0041):
+ * old binary or the new one there, never half of one:
  *
  * 1. Removes the temporary files an earlier placement of `target` left, `<name>.tmp-<random>`.
  * 2. Copies `source` to a new temporary file beside `target`, `<name>.tmp-<random>`, on the same

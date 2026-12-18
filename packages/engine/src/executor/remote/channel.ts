@@ -1,4 +1,4 @@
-// The seam between a transport and the protocol's client (ADR-0045): one session with an `executor`
+// The seam between a transport and the protocol's client: one session with an `executor`
 // command, as lines. The SSH transport on the Hub makes one per executor; a test makes one in
 // memory or over a local child process.
 

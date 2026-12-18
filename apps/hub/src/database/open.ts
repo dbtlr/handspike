@@ -57,7 +57,7 @@ function isGone(path: string): boolean {
  *
  * It then rebuilds the file when a migration left that owed, and throws
  * `PlainCredentialsRemainError` when another process stops it. Last, it checks the store's files
- * against the database (ADR-0052), making them for a database
+ * against the database, making them for a database
  * that has none, and throws `StoreKeyMissingError`, `StoreKeyMismatchError`, or `RestoreHoldError`
  * when they disagree, so no command works on a database that may have been restored. Only the
  * `store` commands, which repair those files, pass `store: 'unchecked'`.
@@ -149,7 +149,7 @@ export class PlainCredentialsRemainError extends FatalError {
   }
 }
 
-// Rebuilds the database file and empties its log when a migration left that owed (ADR-0052). A
+// Rebuilds the database file and empties its log when a migration left that owed. A
 // table that shrank before it was dropped left its old rows in pages the database had already
 // freed, which no later delete overwrites, and the log holds the pages the migration replaced.
 // `VACUUM` writes the file anew without the freed pages, and the checkpoint copies that into the

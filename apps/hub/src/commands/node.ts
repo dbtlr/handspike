@@ -17,8 +17,8 @@ import { nodeUpdateCommand } from './node-update.js';
 import { verifyNetworkCommand } from './node-verify-network.js';
 
 /**
- * Approving and refusing pairing requests, and revocation, determine whom the Hub trusts
- * (ADR-0053). They run on the Hub's own command line (ADR-0014).
+ * Approving and refusing pairing requests, and revocation, determine whom the Hub trusts.
+ * They run on the Hub's own command line.
  */
 export const nodeCommand = new Command('node', {
   description: 'List and manage the Nodes the Fleet configuration declares or the Hub has paired.',

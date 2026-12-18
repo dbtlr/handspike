@@ -59,7 +59,7 @@ export const confirmRestoreCommand = new Command('confirm-restore', {
   .rows<TrustedNode>({ views: { json: json() } })
   .action(confirmStoreRestore);
 
-/** The store's key, its recovery, and the restore hold (ADR-0052), on the Hub's own command line. */
+/** The store's key, its recovery, and the restore hold, on the Hub's own command line. */
 export const storeCommand = new Command('store', {
   description:
     "Recover, rotate and reset the key of the Hub's encrypted store, and end the restore hold.",

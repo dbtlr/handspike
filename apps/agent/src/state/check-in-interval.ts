@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { readStateJson } from './file-system.js';
 
-// The check-in interval the Hub last gave the Agent (ADR-0043): `check-in-interval.json` in the
+// The check-in interval the Hub last gave the Agent: `check-in-interval.json` in the
 // state folder, beside the capture scope. It holds the interval in seconds:
 //
 //   { "seconds": <whole number> }

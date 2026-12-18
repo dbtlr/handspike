@@ -1,24 +1,18 @@
-- Remove the `capture`, `compose`, `host`, `apps`, `workspace`, and `agent` commands and the `--repo` option. The CLI now sends only `plan`, `apply`, and `state` requests to the Hub.
-- Remove what handspike planned and applied for specific tools: Homebrew taps, formulae, and casks; mise and its tools; vendor installers; skills and the rules and skills of `agents/`; harness CLIs, settings, marketplaces, plugins, and MCP servers; workspace clones, their mise trust, and their T3 Code projects; shell startup files; git config keys; and macOS apps. A Node's plan now covers files and links declared through `files/` and `files.yaml`.
-- Refuse a Fleet configuration that still declares a removed kind. A `workspaces.yaml` is refused with a message to remove it, since nothing reads a workspace root any more, and a Node's file under `fleet/hosts` no longer takes `harnesses`.
+- Remove the `capture`, `compose`, `host`, `apps`, `workspace`, and `agent` commands and the `--repo` option. Use `plan`, `apply`, and `state` to work through the Hub.
+- Replace tool-specific configuration with fleet recipes. Remove the old workspace root and the `harnesses` field from Node declarations.
 
 ### Migration
 
-**Affected surface.** Scripts that run a removed command or pass `--repo`, and a Fleet configuration whose layers hold `packages.yaml`, `mise.yaml`, `apps.yaml`, `skills.yaml`, `harnesses/`, `shell/`, `git.yaml`, `repositories.yaml`, `templates.yaml`, or `workspaces.yaml`, or whose Node files declare `harnesses`.
+**Affected surface.** Scripts using the removed commands or `--repo`, Node files declaring `harnesses`, and layers using the old tool-specific formats.
 
-**Why.** handspike's core keeps only its primitives, lanes, and how they compose, never a fleet's policy (ADR-0047). Each removed case comes back as a recipe or on a lane, tried on a real Node first.
+**Why.** The fleet chooses its tools and workflows. Handspike supplies reusable primitives, lanes and the means to combine them.
 
-**Before and after.** A layer that declared packages now declares only the files it owns:
-
-```sh
-layers/base/packages.yaml
-layers/base/files/.config/tool/config
-```
+**Before and after.** A layer that used `mise.yaml` for global tools can declare them in `packages.yaml`. A workspace checkout can use a script step in place of `workspaces.yaml`.
 
 **Steps.**
 
-1. Remove the retired documents and folders listed above, including `workspaces.yaml`, and remove `harnesses` from each Node's file under `fleet/hosts`.
-2. Remove the removed commands and `--repo` from each script. To see a Node's plan, run `handspike plan` on the Node or `handspike-hub node plan` on the Hub's machine.
-3. Keep the removed tools up to date by hand until their recipe or lane lands.
+1. Replace the removed commands and `--repo` in scripts. Use `handspike plan` for the caller’s Node or `handspike-hub node plan <node> --fleet <folder>` on the Hub.
+2. Move package declarations to the current `packages.yaml` format. Express other setup with files, links, shared keys or script steps.
+3. After migrating their contents, remove the old `mise.yaml`, `apps.yaml`, `skills.yaml`, `harnesses/`, `shell/`, `git.yaml`, `repositories.yaml`, `templates.yaml` and `workspaces.yaml` entries from layers. Remove `harnesses` from Node files under `fleet/hosts`.
 
-**Validation.** Run `handspike-hub node plan <node>` and check that it reads the configuration and plans only files and links.
+**Validation.** Run `handspike-hub node plan <node> --fleet <folder>` for each affected Node. Check the proposed and held operations against its intended setup.

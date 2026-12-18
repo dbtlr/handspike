@@ -11,7 +11,7 @@ import type { ApplyContext } from './apply.js';
 import { nothingLeftToDo, planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
-// The report path of the apply (ADR-0031): after the Hub records a report from a Node that is
+// The report path of the apply: after the Hub records a report from a Node that is
 // behind, it finishes the apply. It holds the Node's push lock from the check that no run is in
 // progress until it has cleared, marked, or pushed, and reads when runs ended only from its own run
 // records, never from the report. After any run of the Node ends, it pushes nothing until half the

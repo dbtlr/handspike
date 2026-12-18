@@ -10,19 +10,19 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Node state and the state-shift log',
     number: 1,
-    // Node state (ADR-0003): the current observed state of each Node, one row per Node. `state`
+    // Node state: the current observed state of each Node, one row per Node. `state`
     // is a JSON object in the form capture records. `observed_at` is when the Agent observed it,
     // so a report that arrives late never replaces a newer one.
     //
     // Text order is time order only for years 0000 to 9999, the years strftime reads, so the
     // CHECK refuses the six-digit years toISOString writes outside them.
     //
-    // The state-shift log (ADR-0003): an append-only record of every change to each Node's state.
+    // The state-shift log: an append-only record of every change to each Node's state.
     // The Agent keeps its own log and replays it to the Hub, so the same entry can arrive more
     // than once. An entry is identified by the Node, the identity of the Agent's log, and the
     // entry's sequence number in that log. An Agent starts a new log identity whenever its
-    // sequence numbers start again, such as after moving aside local state it cannot read
-    // (ADR-0040). Triggers refuse every update, every delete, and every insert under a key
+    // sequence numbers start again, such as after moving aside local state it cannot read.
+    // Triggers refuse every update, every delete, and every insert under a key
     // already held, the last because `INSERT OR REPLACE` would otherwise delete the old row
     // without firing the delete trigger. `arrival` counts entries in the order the Hub recorded
     // them, one more than the largest before, so the order of arrival never depends on a clock.
@@ -73,7 +73,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Paired Nodes and their credentials',
     number: 2,
-    // The Nodes the Hub has paired and their credentials (ADR-0042). `node` records each Node the
+    // The Nodes the Hub has paired and their credentials. `node` records each Node the
     // Hub has paired, under its identity, once: pairing it again sets `paired_at` anew and clears
     // `revoked_at`, and revoking it sets `revoked_at` and keeps the row, so the Node's state and
     // history stay its own.
@@ -81,7 +81,7 @@ export const migrations: readonly Migration[] = [
     // `credential` holds the SHA-256 of each Node's Agent and CLI credentials, never a credential,
     // one of each kind per Node, so a presented credential is found by its hash. `hub_credential`
     // holds the Hub's own credential for each Agent, which the Hub presents and so keeps whole, in
-    // plain form until the encrypted store of ADR-0009 takes it over (see `./hub-credentials.ts`).
+    // plain form until the migration to the encrypted store.
     // Revoking a Node deletes its rows in both.
     sql: `
       CREATE TABLE node (
@@ -108,7 +108,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Reports: digests, logs, gaps, last reports, and Node state as a fold',
     number: 3,
-    // The report protocol of ADR-0043.
+    // The report protocol.
     //
     // `state_shift` gains each entry's `digest`, which chains it to the entries before it in its
     // log. The Hub keeps the Agent's time of the entry in `occurred_at` and its own in
@@ -233,7 +233,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Runs: the Agent address, the record of each run and its operations, and answered places',
     number: 4,
-    // The run protocol of ADR-0044.
+    // The run protocol.
     //
     // `node` gains `agent_origin`, the origin at which the Hub reaches the Node's Agent, as
     // `new URL(origin).origin` writes it. An operator gives it when pairing the Node, and pairing
@@ -261,7 +261,7 @@ export const migrations: readonly Migration[] = [
     //
     // `answered_place` keeps every place in a Node's log that an answer to a push or a withdrawal
     // named, with its digest, before the Hub held the entry there. A report that carries other
-    // content at that place has forked from the log the Agent answered from (ADR-0043).
+    // content at that place has forked from the log the Agent answered from.
     sql: `
       ALTER TABLE node ADD COLUMN agent_origin TEXT
         CHECK (agent_origin IS NULL OR agent_origin GLOB 'http://?*' OR agent_origin GLOB 'https://?*');
@@ -335,10 +335,8 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Runs the Hub carries out itself, and the SSH route to each Node',
     number: 5,
-    // A run the Hub carries out itself over SSH, such as adoption (ADR-0044's section on such runs,
-    // ADR-0033). It has no push, no log, and no acceptance, and its machine need not be a paired
-    // Node yet, so it is kept apart from `run`, and `node` names a Node identity with no reference
-    // to `node`.
+    // A run over SSH can start before the machine is paired, so `hub_run.node` has no foreign
+    // key to `node`. These runs have no Agent push, acceptance or state-shift log.
     //
     // `hub_run` records each such run under its identity, a random UUID the Hub picks. `recorded_at`
     // is when the Hub recorded it, before it opened any connection, and `ended_at` when every
@@ -355,7 +353,7 @@ export const migrations: readonly Migration[] = [
     //
     // `ssh_route` records, for each Node the Hub has pinned, the route it reaches the machine by:
     // the address and port `ssh` takes, and the Hub's own account there. The host keys are pinned
-    // in the Hub's known-hosts file under that address and port (ADR-0045). The row is written as
+    // in the Hub's known-hosts file under that address and port. The row is written as
     // soon as a first contact pins the keys, and kept whether or not the run succeeds. Adopting the
     // Node again at the same address and port keeps the row; at another, it is refused before any
     // connection. A machine's address and port are one Node's route alone.
@@ -404,7 +402,7 @@ export const migrations: readonly Migration[] = [
     name: 'The Node facts of the last report',
     number: 6,
     // `node_report` gains the Node's home folder and platform, as the Agent's last report named
-    // them (ADR-0043). Each report replaces both, with NULL when it names none, as one from an
+    // them. Each report replaces both, with NULL when it names none, as one from an
     // Agent of a version before this one does; so does every row recorded before this migration.
     sql: `
       ALTER TABLE node_report ADD COLUMN home TEXT CHECK (home IS NULL OR substr(home, 1, 1) = '/');
@@ -414,11 +412,11 @@ export const migrations: readonly Migration[] = [
   {
     name: 'The Nodes that are behind',
     number: 7,
-    // `node_behind` holds a row for each Node that has planned changes not known to have completed
-    // (ADR-0031): why it is behind, one sentence for the operator, the run the reason is about, and
+    // `node_behind` holds a row for each Node that has planned changes not known to have completed:
+    // why it is behind, one sentence for the operator, the run the reason is about, and
     // since when. A mark keeps `since` and moves `recorded_at` forward, so a plan that started
     // before the latest mark never clears it. `run` names a run the Hub is about to record, so it
-    // has no foreign key: the mark comes first (ADR-0031).
+    // has no foreign key: the mark comes first.
     sql: `
       CREATE TABLE node_behind (
         node TEXT PRIMARY KEY REFERENCES node (identity),
@@ -446,7 +444,7 @@ export const migrations: readonly Migration[] = [
   {
     name: "A Node's latest drift",
     number: 9,
-    // The drift snapshot of ADR-0032 and ADR-0043: `node_drift` holds each Node's latest, one row
+    // The drift snapshot: `node_drift` holds each Node's latest, one row
     // per Node, replaced by each report that carries one. `heard_at` is when the Hub received the
     // snapshot, which is authoritative; `checked_at` is when the Agent re-checked, by its own
     // clock; `omitted` is how many more things did not hold than the rows name.
@@ -479,7 +477,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Why a drifted thing could not be checked',
     number: 10,
-    // The typed reason of a drifted thing, which the Hub plans from (ADR-0040): NULL for a thing
+    // The typed reason of a drifted thing, which the Hub plans from: NULL for a thing
     // an older Agent reported or one with no reason the Hub acts on.
     sql: `
       ALTER TABLE node_drift_thing
@@ -489,7 +487,7 @@ export const migrations: readonly Migration[] = [
   {
     name: "Bringing a Node to the Hub's version",
     number: 11,
-    // The steps of ADR-0040 and ADR-0041 that bring a Node's Agent and CLI to the Hub's version.
+    // The update steps that bring a Node's Agent and CLI to the Hub's version.
     //
     // `node_update` holds, for each Node the Hub has started bringing to a version, where that
     // stands: `version` is the Hub's version the steps bring it to, and `state` is `step-1` or
@@ -555,7 +553,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'The things whose formula was retired',
     number: 12,
-    // Lost coverage, apart from drift (ADR-0032): the kept things the Agent stopped checking
+    // Lost coverage, apart from drift: the kept things the Agent stopped checking
     // because handspike retired the formula that reached them. `node_drift.retired_omitted` is how
     // many more there are than the rows name, or NULL when the latest snapshot came from an Agent
     // that names none. `node_retired_thing` holds one row per thing the snapshot names, with
@@ -609,7 +607,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'The encrypted store',
     number: 15,
-    // The Hub's store (ADR-0052). `store_entry` holds each entry's value only as ciphertext, with
+    // The Hub's store. `store_entry` holds each entry's value only as ciphertext, with
     // the nonce it was sealed with and the identity of the key that sealed it. `store_state` is one
     // row, absent until the Hub makes or adopts a store key: the identity of the key the entries
     // use, and the trust count in its lineage, which the trust file beside the database also holds.
@@ -646,7 +644,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'Pairing requests, spent codes, and Agent connections',
     number: 16,
-    // The pairing exchange of ADR-0053.
+    // The pairing exchange.
     //
     // `pairing_request` holds each pairing request the Hub holds, under its signature. `number` is
     // the small number an operator names it by in `node refuse`, never given twice, so a number an
@@ -721,7 +719,7 @@ export const migrations: readonly Migration[] = [
   {
     name: 'No Agent address',
     number: 17,
-    // The Hub calls an Agent only over the Agent connection (ADR-0054), so it keeps no address for
+    // The Hub calls an Agent only over the Agent connection, so it keeps no address for
     // one: `node` loses `agent_origin`, which migration 4 added, with the CHECK on it. Nothing else
     // existed for it. Every row and every other column stays.
     sql: `

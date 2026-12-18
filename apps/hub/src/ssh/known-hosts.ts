@@ -3,7 +3,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 
 import { HostKeyRefusedError, SshConnectionError, SshSettingError } from './errors.js';
 
-// The Hub's known-hosts file (ADR-0045): the host keys pinned at first contact. The Hub writes it
+// The Hub's known-hosts file: the host keys pinned at first contact. The Hub writes it
 // and nothing else does, so it reads only the plain lines it writes, `<host> <type> <base64>`.
 
 /** How OpenSSH names a machine in a known-hosts line: the identity, bracketed with a port not 22. */
@@ -111,7 +111,7 @@ async function unlessAborted(
  * with the new lines added, through a new file beside it that replaces it, so a reader never sees
  * half a file. The signal stops its wait for the lock at once, and it then pins nothing. Once the
  * lock is held, a pin may still complete after a cancel: the keys it writes are the declared ones
- * the machine's host key already matched (ADR-0033), so the pin is right whether or not the
+ * the machine's host key already matched, so the pin is right whether or not the
  * caller still wants the connection.
  */
 export async function pinKeys(

@@ -40,7 +40,7 @@ export type CaptureContext = {
   files: readonly string[];
   /**
    * The executor over the machine being captured. A capture source that reads files reads them through
-   * it and the path rule (ADR-0034), never through `node:fs`, so what it sees is that machine's
+   * it and the path rule, never through `node:fs`, so what it sees is that machine's
    * tree under the executor's home. A lint rule bans `node:fs` under capture.
    */
   executor: Executor;
@@ -53,7 +53,7 @@ export type CaptureContext = {
 export type Observation =
   /**
    * The source read the host. `data` is home-relative and stable across runs. No source redacts
-   * it: a whole file is recorded as its hash and metadata, never as text (ADR-0048).
+   * it: a whole file is recorded as its hash and metadata, never as text.
    */
   | { status: 'captured'; summary: string; data: unknown }
   /** What the source reads is not on this host. */
@@ -61,7 +61,7 @@ export type Observation =
 
 /**
  * A capture source: the stable identity of one capture outcome and of the `observed` entries of
- * the Agent's state-shift log that hold it (ADR-0043). A primitive or a lane supplies one or more,
+ * the Agent's state-shift log that hold it. A primitive or a lane supplies one or more,
  * each measuring one thing about the Node, such as the files the Fleet configuration declares.
  */
 export type CaptureSource = {
@@ -79,7 +79,7 @@ export type CaptureSource = {
 /**
  * One capture source's outcome in a capture, as the Agent logs and reports it. `provider` names
  * the source: the field keeps the name it had before capture sources were named, because the
- * report only grows (ADR-0040) and the Hub folds the entries already logged by it.
+ * report only grows and the Hub folds the entries already logged by it.
  */
 export type CaptureOutcome =
   | ({ provider: string } & Observation)

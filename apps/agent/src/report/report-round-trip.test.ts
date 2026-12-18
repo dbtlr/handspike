@@ -23,7 +23,7 @@ import { startCheckIns } from './check-in.js';
 import type { CheckInLoop, Timers } from './check-in.js';
 import { sendReport } from './hub-client.js';
 
-// The Agent's check-in loop against the real Hub, over HTTP on the loopback (ADR-0043): an Agent
+// The Agent's check-in loop against the real Hub, over HTTP on the loopback: an Agent
 // that loses the Hub while its Node changes, and reports again once the Hub is back, leaves the
 // Hub with the same Node state and history as an Agent that never lost it; and an Agent restored
 // from a snapshot forks its log from the Hub's, starts a new log, and the Hub records the gap.

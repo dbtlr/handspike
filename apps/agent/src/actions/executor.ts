@@ -9,7 +9,7 @@ import type { executorCommand } from '../commands/executor.js';
 
 /**
  * The executor session ended on a line that is not a call of the protocol. The message never
- * shows the line, which may be a password meant for sudo (ADR-0045).
+ * shows the line, which may be a password meant for sudo.
  */
 export class ExecutorSessionError extends FatalError {
   static override readonly code = 'executor-session';
@@ -23,8 +23,8 @@ export class ExecutorSessionError extends FatalError {
 }
 
 /**
- * Serves the local executor of the account the command runs as, over the remote executor protocol
- * (ADR-0045): calls on stdin, one per line, and `hello` and the answers on stdout, which carries
+ * Serves the local executor of the account the command runs as, over the remote executor protocol:
+ * calls on stdin, one per line, and `hello` and the answers on stdout, which carries
  * nothing else. The Hub starts it over SSH, as the login account, through `sudo -u`, or through
  * `sudo`. Only an explicit pairing proof asks it to inspect the managed
  * account's pairing locally. The answer contains only a challenge digest or null.

@@ -15,11 +15,11 @@ import type { JsonValue } from './json.js';
 import { operationPayloadSchema, runPayloadSchema } from './run-entry.js';
 import { semanticVersionSchema } from './version.js';
 
-// The report of ADR-0043, which the Agent sends to the Hub at `reportPath`, behind the version
+// The report, which the Agent sends to the Hub at `reportPath`, behind the version
 // check and the Agent's credential. A report carries the entries of the Agent's state-shift log
 // that the Hub does not hold yet, each chained to the ones before it by its digest, and the facts
 // of the Agent the Hub keeps for its Node. The request refuses a field it does not know, as every
-// request does (ADR-0040); an answer ignores one, so both grow only by adding fields.
+// request does; an answer ignores one, so both grow only by adding fields.
 
 export { instantForm, instantSchema } from './instant.js';
 
@@ -35,7 +35,7 @@ export const maxReportBytes = 4 * 1024 * 1024;
 /**
  * The most bytes of one entry's payload, as canonical JSON, the Agent logs, well under
  * `maxReportBytes`, so every entry fits a report with its facts. A capture source's result larger
- * than this is logged as failed, naming its size (ADR-0043).
+ * than this is logged as failed, naming its size.
  */
 export const maxEntryBytes = 1024 * 1024;
 
@@ -84,7 +84,7 @@ export type LogOrigin = z.infer<typeof logOriginSchema>;
 
 /**
  * The kinds of log entry. Kinds only add; a Hub knows every kind up to its own version, and a version
- * that adds one migrates the Agent's log (ADR-0044). `run` and `operation` carry a run's statuses.
+ * that adds one migrates the Agent's log. `run` and `operation` carry a run's statuses.
  */
 export const entryKinds = ['observed', 'run', 'operation', 'activity', 'occurrence'] as const;
 
@@ -110,7 +110,7 @@ export const observedPayloadSchema = z.looseObject({
 /** An entry as the Agent's log holds it, before its digest. */
 export type EntryBody = {
   readonly sequence: number;
-  /** When the Agent recorded it, by its own clock. The Hub's time is authoritative (ADR-0043). */
+  /** When the Agent recorded it, by its own clock. The Hub's time is authoritative. */
   readonly occurredAt: string;
   readonly kind: EntryKind;
   readonly payload: JsonValue;
@@ -201,12 +201,11 @@ export type HeldEntry = z.infer<typeof heldEntrySchema>;
 const answeredEntrySchema = z.object({ digest: digestSchema, sequence: sequenceSchema });
 
 /**
- * The most completed update attempts the Agent keeps and every report names: the whole list
- * (ADR-0041).
+ * The most completed update attempts the Agent keeps and every report names: the whole list.
  */
 export const completedAttemptsKept = 8;
 
-/** A formula the Agent holds, at its version (ADR-0032). */
+/** A formula the Agent holds, at its version. */
 export const heldFormulaSchema = z.strictObject({
   name: z.string().min(1),
   version: z.number().int().min(1),
@@ -222,20 +221,20 @@ export const maxPathLength = 1024;
  */
 export const maxCaptureScopeFiles = 1024;
 
-/** What the Agent finds out about its own Node, named in every report (ADR-0043). */
+/** What the Agent finds out about its own Node, named in every report. */
 export const nodeFactsSchema = z.strictObject({
   /** The home folder of the account the Agent runs in, as an absolute path. */
   home: z.string().startsWith('/').max(maxPathLength),
   /**
    * The platform as the Agent's runtime names it, such as `darwin` or `linux`. It is not the build
-   * target an update call names (ADR-0041).
+   * target an update call names.
    */
   platform: z.string().min(1).max(64),
 });
 
 export type NodeFacts = z.infer<typeof nodeFactsSchema>;
 
-/** Whether the executor's path rule (ADR-0034) accepts the path as a declared one. */
+/** Whether the executor's path rule accepts the path as a declared one. */
 function isDeclaredPath(path: string): boolean {
   try {
     declaredPath(path);
@@ -246,7 +245,7 @@ function isDeclaredPath(path: string): boolean {
 }
 
 /**
- * A Node's capture scope (ADR-0043): what the Fleet configuration has the Agent look at when it
+ * A Node's capture scope: what the Fleet configuration has the Agent look at when it
  * captures. Each path is as the configuration declares it, so one under the home folder starts
  * with `~/`. It is part of an answer, so the Agent ignores a field of it that it does not know,
  * such as the `workspaceRoot` a Hub still names (`namedCaptureScope`).
@@ -291,7 +290,7 @@ export type CaptureScope = z.infer<typeof captureScopeSchema>;
  * The workspace root a Hub names in every capture scope it gives. No capture reads a workspace
  * root any more, and the Fleet configuration no longer declares one, but an Agent from before
  * that requires the field in a capture scope, and would read no answer that leaves it out. The
- * Hub names this fixed value until no Agent inside its version window requires it (ADR-0040).
+ * Hub names this fixed value until no Agent inside its version window requires it.
  */
 export const retiredWorkspaceRoot = '~/workspaces';
 
@@ -311,7 +310,7 @@ export const minCheckInIntervalSeconds = 10;
 export const maxCheckInIntervalSeconds = 86_400;
 
 /**
- * A check-in interval the Fleet configuration sets for a Node (ADR-0043), in whole seconds. The Hub
+ * A check-in interval the Fleet configuration sets for a Node, in whole seconds. The Hub
  * names nothing about the interval for a Node whose file sets a number outside these bounds, so an
  * answer the Hub sends always parses.
  */
@@ -326,16 +325,16 @@ export const reportSchema = z
   .strictObject({
     /** The last entry the Agent takes the Hub to hold from `log`, or none. */
     after: heldEntrySchema.optional(),
-    /** The Agent's completed update attempts, the whole list, newest first (ADR-0041). */
+    /** The Agent's completed update attempts, the whole list, newest first. */
     completedAttempts: z.array(attemptIdentitySchema).max(completedAttemptsKept),
     /**
      * The things whose kept desired state no longer holds, as the Agent re-checked them on this
-     * check-in (ADR-0032), or absent when it did not re-check, as in a prompt report.
+     * check-in, or absent when it did not re-check, as in a prompt report.
      */
     drift: driftSnapshotSchema.optional(),
     /** The entries after `after`, in sequence order, each once. */
     entries: z.array(reportEntrySchema).max(maxEntriesPerReport),
-    /** The formulas the Agent holds, each at its version (ADR-0032). */
+    /** The formulas the Agent holds, each at its version. */
     formulas: z.array(heldFormulaSchema),
     instance: instanceIdentitySchema,
     /** The check-in interval the Agent runs at, in whole seconds. */
@@ -353,7 +352,7 @@ export const reportSchema = z
     node: nodeFactsSchema.optional(),
     /**
      * The running Agent's version, the Node's CLI's when the Agent can read it, and the build
-     * target the Agent was built for when its build names one (ADR-0041), such as `linux-x64-musl`.
+     * target the Agent was built for when its build names one, such as `linux-x64-musl`.
      * `target` is optional because a report grows only by adding fields.
      */
     versions: z.strictObject({
@@ -387,7 +386,7 @@ export const reportRecordedSchema = z.object({
    */
   captureScope: captureScopeSchema.optional(),
   /**
-   * The Node's check-in interval (ADR-0043): the seconds its file in the Fleet configuration sets,
+   * The Node's check-in interval: the seconds its file in the Fleet configuration sets,
    * or `null` when the file sets none. Absent when the Hub has no checkout, the checkout does not
    * declare the Node, the Hub cannot read the Fleet configuration within its bound, or the file
    * sets a number outside `checkInIntervalSchema`. The Agent keeps a number and runs at it in

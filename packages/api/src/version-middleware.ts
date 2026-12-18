@@ -10,7 +10,7 @@ export type VersionVariables = {
 };
 
 /**
- * The version check of ADR-0040 as Hono middleware. It reads the `Handspike-Version` header and
+ * The version check as Hono middleware. It reads the `Handspike-Version` header and
  * decides it against the policy. A refusal is answered 426 with the refusal body and stops the
  * request, so it runs before any credential check. An acceptance stores the sender as `sender`
  * in the context and calls the next handler.

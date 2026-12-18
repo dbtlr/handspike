@@ -1,6 +1,6 @@
 import type { NodeUpdate } from '../database/updates.js';
 
-// The sentence that says where a Node stands in being brought to the Hub's version (ADR-0040), for
+// The sentence that says where a Node stands in being brought to the Hub's version, for
 // a Node behind with `not-at-hub-version`: the step, the version it waits for, and the failures.
 
 const failures = (update: NodeUpdate): string => {
@@ -37,7 +37,7 @@ export function describeUpdate(
       return `The Hub is bringing it to ${hubVersion}: step 2, the reinstall over SSH, is under way, after ${sentence(failed)}`;
     }
     case 'operator': {
-      // Step 2 left no failure only when it did not run: the Hub holds no SSH route (ADR-0054).
+      // Step 2 left no failure only when it did not run: the Hub holds no SSH route.
       return update.step2Failure === undefined
         ? `The steps to bring it to ${hubVersion} stopped: ${sentence(failed)} The Hub holds no SSH route to the machine, so it cannot reinstall the Agent. Recover the Node through its console, then run handspike-hub node update ${update.node}.`
         : `Both steps to bring it to ${hubVersion} failed, ${sentence(failed)} Recover the Node through SSH or its console, then run handspike-hub node update ${update.node}.`;

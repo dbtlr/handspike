@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { isAnchorCertificate } from './credentials.js';
 import { readStateJson } from './file-system.js';
 
-// The pairing request file of ADR-0053: `pairing-request.json` in the state folder, mode 0600,
+// The pairing request file: `pairing-request.json` in the state folder, mode 0600,
 // which `pair` writes before it sends a pairing request and removes once the pairing request is
 // finished or ended. It holds what the Agent needs to finish the pairing: the Hub's origin and
 // trust anchor, the Node identity, the two credentials the Agent made, the pairing code, the

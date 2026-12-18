@@ -103,7 +103,7 @@ describe('reportSchema', () => {
     expect(reportSchema.safeParse(report({ entries: [] })).success).toBe(true);
   });
 
-  test('refuses a field it does not know, as every request does (ADR-0040)', () => {
+  test('refuses a field it does not know, as every request does', () => {
     expect(reportSchema.safeParse(report({ extra: true })).success).toBe(false);
     expect(
       reportSchema.safeParse(report({ versions: { agent: '0.1.0', cli: '0.1.0', hub: '0.1.0' } }))
@@ -315,7 +315,7 @@ describe('the Node facts and the capture scope', () => {
   });
 
   test('the capture scope a Hub names reads at an Agent that still requires a workspace root', () => {
-    // The capture scope of an Agent from before the workspace root was retired (ADR-0040).
+    // The capture scope of an Agent from before the workspace root was retired.
     const earlier = z.object({
       files: z.array(z.string()),
       workspaceRoot: z.string().min(1).max(maxPathLength),

@@ -27,7 +27,7 @@ import { hubBuilds } from './builds.js';
 import { sshReinstall } from './reinstall.js';
 import type { ReinstallContext } from './reinstall.js';
 
-// The reinstall of ADR-0040 step 2 through a stand-in SSH connection whose executors act on a
+// The reinstall over SSH through a stand-in SSH connection whose executors act on a
 // scratch folder: the binaries are copied by the real `handspike.binary`, the service is stopped by
 // the real `agent.stopped` against a scripted service manager, the attempt is recorded by the real
 // `agent.expected-attempt` against a scripted Agent. On Linux `agent.service` only starts it.

@@ -20,7 +20,7 @@ import { runStore } from './runs.js';
 import type { RunStore } from './runs.js';
 import { nodeStateStore, stateShiftLog } from './stores.js';
 
-// The run records of ADR-0044: what the push and the withdrawal record from their answers, and
+// The run records: what the push and the withdrawal record from their answers, and
 // what a report's `run` and `operation` entries fold into, on a real database.
 
 let directory = '';

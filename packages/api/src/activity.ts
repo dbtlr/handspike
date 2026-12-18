@@ -25,7 +25,7 @@ export const activityPayloadSchema = z.discriminatedUnion('event', [
   z.strictObject({ event: z.enum(['held', 'hold-changed']), reason, subject, ...before }),
   z.strictObject({ event: z.literal('cleared'), reason, subject }),
   z.strictObject({ event: z.literal('started'), reason, subject, ...before }),
-  // An attempt names the sequence of its start in this same log (ADR-0043).
+  // An attempt names the sequence of its start in this same log.
   z.strictObject({
     attempt: z.number().int().positive(),
     event: z.enum(['completed', 'failed', 'interrupted']),

@@ -42,11 +42,11 @@ function notA(type: FileInfo['type'], path: string, info: FileInfo): Probed<neve
 }
 
 /**
- * The authorized keys of the account the executor acts as, owned whole (ADR-0033): `~/.ssh` a
+ * The authorized keys of the account the executor acts as, owned whole: `~/.ssh` a
  * folder at mode 0700, and `~/.ssh/authorized_keys` a file at mode 0600 holding exactly the keys.
  * The Hub carries it out as its own account, so `~` is that account's home and what it writes is
  * its own. A link, or anything but a folder and a file, at either path is a shape it does not know.
- * The formula names no account: the Hub picks the account each operation acts as (ADR-0032).
+ * The formula names no account: the Hub picks the account each operation acts as.
  */
 export const accessAuthorizedKeys: Formula<AuthorizedKeysInputs, AuthorizedKeysFound> = {
   name: 'access.authorized-keys',

@@ -59,8 +59,8 @@ const agentPort = 7421;
 
 /**
  * A Hub serving in this process, over a database of its own, at the rig's gateway: only TLS, with
- * a serving certificate its trust anchor signed for the gateway, and the pairing exchange
- * (ADR-0053), as `serve` serves.
+ * a serving certificate its trust anchor signed for the gateway, and the pairing exchange,
+ * as `serve` serves.
  */
 async function startHub(scratch: string, gateway: string) {
   const database = openDatabase(join(scratch, 'state', 'hub.db'));

@@ -5,15 +5,15 @@ import { sudoPasswordSchema } from '@handspike/api/sudo.js';
 import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
 import { z } from 'zod';
 
-// A JSON file declares one machine. Inspection needs only the SSH settings (ADR-0049).
-// Adoption (ADR-0033) places and pairs the Agent by default in the one account the
+// A JSON file declares one machine. Inspection needs only the SSH settings.
+// Adoption places and pairs the Agent by default in the one account the
 // declaration names, logging in as that account; `"pattern": "server"` opts into the server
-// pattern, which adds the Hub's own account, its sudo rule, and root's work (ADR-0047).
+// pattern, which adds the Hub's own account, its sudo rule, and root's work.
 // The file stands in for the Fleet configuration's declaration of a machine until that work lands.
 // It names the bootstrap account and never holds its password, which `node adopt` and
-// `node inspect` read from their standard input (ADR-0053), so the password is never in a file
-// (ADR-0045). Keys are snake_case, and an unknown key is refused at every level. The address and
-// the accounts are checked again where the SSH executor takes them (ADR-0045), so a declaration
+// `node inspect` read from their standard input, so the password is never in a file.
+// Keys are snake_case, and an unknown key is refused at every level. The address and
+// the accounts are checked again where the SSH executor takes them, so a declaration
 // the schema accepts can still be refused there.
 
 /** The port `ssh` reaches a machine at when the declaration names none. */
@@ -22,10 +22,10 @@ export const defaultSshPort = 22;
 /** The port the Agent listens at when the declaration names none, the Agent's own default port. */
 export const defaultAgentPort = 7421;
 
-/** The Hub's own account on every machine it adopts under the server pattern (ADR-0033). */
+/** The Hub's own account on every machine it adopts under the server pattern. */
 export const hubAccount = 'handspike';
 
-/** The operating systems adoption knows, as ADR-0033's declaration states a machine's. */
+/** The operating systems adoption knows. */
 export const systems = ['linux', 'macos'] as const;
 
 export type System = (typeof systems)[number];
@@ -42,7 +42,7 @@ const declarationFields = z.strictObject({
   address: z.string().min(1),
   /**
    * The port the Agent's listener takes on the loopback address, `127.0.0.1`, not on the declared
-   * address: it serves only health, to the machine itself (ADR-0054).
+   * address: it serves only health, to the machine itself.
    */
   agent_port: port.default(defaultAgentPort),
   /**
@@ -62,7 +62,7 @@ const declarationFields = z.strictObject({
   /** The Node identity the machine becomes, such as `node-a`. */
   node: nodeIdentitySchema,
   /**
-   * The pattern the machine opts into: `server` for ADR-0033's server pattern. Omitted, the Hub
+   * The pattern the machine opts into: `server` for the server pattern. Omitted, the Hub
    * logs in as the managed account and places and pairs the Agent there, with no root.
    */
   pattern: z.literal('server').optional(),
@@ -94,7 +94,7 @@ export const bootstrapPasswordMinimum = 8;
 const passwordFieldIssue =
   'bootstrap.password: the declaration no longer holds the bootstrap password; remove it from the file and give it to the command on standard input';
 
-// Whether the declaration's JSON still holds a `bootstrap.password`, which ADR-0053 moved out.
+// Whether the declaration's JSON still holds the obsolete `bootstrap.password` field.
 function holdsPassword(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || !('bootstrap' in value)) {
     return false;
@@ -175,9 +175,9 @@ export type Declaration = InspectionDeclaration & {
   readonly agentPort: number;
   readonly system: System;
   /**
-   * Whether the machine opts into the server pattern (ADR-0033): the Hub's own account and sudo
+   * Whether the machine opts into the server pattern: the Hub's own account and sudo
    * rule, root's checked copy of the executor, and a service root installs. Otherwise the Hub logs
-   * in as `account` alone and runs only that account's own copy of the executor (ADR-0045).
+   * in as `account` alone and runs only that account's own copy of the executor.
    */
   readonly serverPattern: boolean;
 };

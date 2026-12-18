@@ -14,9 +14,9 @@ import type { ApprovalOutcome, HeldUnderIdentity } from '../database/pairing-req
 import { anchorSha256, storedTrustAnchor } from '../store/trust-anchor.js';
 import { databasePathFrom } from './serve.js';
 
-// The Hub's own commands that decide whom it trusts (ADR-0053, ADR-0014): listing, approving and
+// The Hub's own commands that decide whom it trusts: listing, approving and
 // refusing pairing requests, and revoking a Node. A pairing code reaches `node approve` as an
-// argument, where ADR-0053 allows it, and no message of these commands ever quotes it.
+// argument, and no message of these commands ever quotes it.
 
 /** The `--code` value is not a pairing code. The message never quotes it. */
 export class NotAPairingCodeError extends FatalError {
@@ -33,7 +33,7 @@ export class NotAPairingCodeError extends FatalError {
 
 type Refusal = Exclude<ApprovalOutcome['outcome'], 'approved'>;
 
-// What `node approve` says for each refusal of ADR-0053's table, and what to do next.
+// What `node approve` says for each refusal, and what to do next.
 const refusals: Readonly<Record<Refusal, (node: NodeIdentity) => string>> = {
   ended: (node) =>
     `The pairing code made a pairing request for ${node} that has ended: it expired or was refused. The code is now spent. Run the Agent's pair again on the Node, and give the Hub the new code it shows.`,
@@ -47,7 +47,7 @@ const refusals: Readonly<Record<Refusal, (node: NodeIdentity) => string>> = {
     "The pairing code was given to the Hub before, so it is spent and approves nothing. Run the Agent's pair again on the Node, and give the Hub the new code it shows.",
 };
 
-/** `node approve` refused, in one of the cases of ADR-0053's table, which its message names. */
+/** `node approve` refused for the reason given in the message. */
 export class ApprovalRefusedError extends FatalError {
   static override readonly code = 'approval-refused';
   static override readonly exitCode = EX_DATAERR;
@@ -59,8 +59,8 @@ export class ApprovalRefusedError extends FatalError {
 }
 
 /**
- * Approves the one pending pairing request for a Node identity whose signature the code makes
- * (ADR-0053), computing each signature from the Hub's own trust anchor. The approval pairs the Node
+ * Approves the one pending pairing request for a Node identity whose signature the code makes,
+ * computing each signature from the Hub's own trust anchor. The approval pairs the Node
  * with the hashes its Agent sent, in one transaction, and the Agent finishes at its next read. Each
  * refusal throws `ApprovalRefusedError` naming its case. A text that is not a code is refused
  * without quoting it.
@@ -121,7 +121,7 @@ const heldWords: Readonly<Record<HeldUnderIdentity, string>> = {
 };
 
 /**
- * Lists the pending pairing requests (ADR-0053): the number each is refused by, its Node identity,
+ * Lists the pending pairing requests: the number each is refused by, its Node identity,
  * when it arrived and expires, and what the Hub holds under that identity. The Hub holds no code to
  * show.
  */
@@ -163,7 +163,7 @@ export class NoPendingRequestError extends FatalError {
   }
 }
 
-/** Refuses a pending pairing request by its number (ADR-0053), which ends it. */
+/** Refuses a pending pairing request by its number, which ends it. */
 export const refuseRequest: ActionHandler<typeof nodeRefuseCommand> = async ({
   args,
   host,
@@ -186,7 +186,7 @@ export const refuseRequest: ActionHandler<typeof nodeRefuseCommand> = async ({
 };
 
 /**
- * Revokes a Node (ADR-0053, carrying ADR-0042's rule): ends its three credentials at once, and keeps
+ * Revokes a Node: ends its three credentials at once, and keeps
  * its recorded state and the Hub's SSH access to it. Throws `UnknownNodeError` for a Node the Hub
  * never paired.
  */

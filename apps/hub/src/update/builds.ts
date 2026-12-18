@@ -7,7 +7,7 @@ import type { BinaryName } from '@handspike/api/update.js';
 
 import type { BuildTarget } from '../ssh/connection.js';
 
-// The Hub's builds folder (ADR-0040): the Agent's and the CLI's binaries at the Hub's own version,
+// The Hub's builds folder: the Agent's and the CLI's binaries at the Hub's own version,
 // for each build target, which the update call carries and adoption and the reinstall place.
 //
 //   <builds>/<version>/handspike-agent-<target>

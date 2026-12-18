@@ -14,7 +14,7 @@ import type { AcceptedRange, VersionPolicy } from './version.js';
 
 const accepts = (hub: string, caller: string): boolean => isAccepted(hubWindow(hub), caller);
 
-describe('the Hub window (ADR-0040)', () => {
+describe('the Hub window', () => {
   test('a Hub at 0.5.2 accepts 0.3.0 up to 0.5.2', () => {
     expect(hubWindow('0.5.2')).toEqual({ from: '0.3.0', to: '0.5.2' });
     for (const caller of ['0.3.0', '0.3.9', '0.4.0', '0.5.0', '0.5.1', '0.5.2']) {

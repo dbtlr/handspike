@@ -23,7 +23,7 @@ const unsafeFolderRemedy =
 
 /**
  * Writes the CLI's credential file (`@handspike/service/cli-credential.js`) at `path` whole, with
- * the Hub's trust anchor the CLI verifies the Hub by (ADR-0053), with
+ * the Hub's trust anchor the CLI verifies the Hub by, with
  * `writeFileDurably`, so it is mode 0600 and a power loss leaves the old file or the new one. Its
  * folder goes through `securePrivateFolder` first, as the Agent's state folder does: each folder
  * made on the way is mode 0700 and flushed into the folder above it, a folder above it that another

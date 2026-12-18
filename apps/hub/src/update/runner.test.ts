@@ -34,7 +34,7 @@ import { hubBuilds } from './builds.js';
 import { updateRunner } from './runner.js';
 import type { Reinstall, UpdateRunnerSettings } from './runner.js';
 
-// The Hub's update steps (ADR-0040, ADR-0041, ADR-0054) against a stand-in Agent on a scripted
+// The Hub's update steps against a stand-in Agent on a scripted
 // Agent connection, on a hand-driven clock: every wait moves the clock and lets the stand-in act.
 
 const hubVersion = '0.5.2';

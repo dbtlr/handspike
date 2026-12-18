@@ -14,7 +14,7 @@ import type { AgentStatePaths } from './folder.js';
 import { latestKeptMigration, keptMigrations } from './kept-migrations.js';
 import { closeSidecars, connect, primaryCorruptionCode } from './log.js';
 
-// The desired state the Agent keeps for drift (ADR-0032): for each thing, the latest an operation
+// The desired state the Agent keeps for drift: for each thing, the latest an operation
 // reached, and how it fared when last checked again. It lives in its own folder, `kept/`, apart
 // from the state-shift log, because the log moves aside on a conflict, a newer version, or a file
 // the Agent cannot read, and what the Node was brought to does not change with the log.

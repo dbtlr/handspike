@@ -32,7 +32,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import Package from '../../package.json' with { type: 'json' };
 import { handspike } from '../application.js';
 
-// The CLI's plan, apply, and state against a real Hub (ADR-0046): the Hub's HTTP application over a
+// The CLI's plan, apply, and state against a real Hub: the Hub's HTTP application over a
 // scratch database and a Fleet configuration checkout, served on the loopback, a scripted Agent
 // connection that
 // accepts every push, and this Node's CLI credential file in a scratch home folder. The test plays
@@ -536,7 +536,7 @@ test('only an approved command line can supply one password, and only the push c
   ).not.toContain('fake-value');
 });
 
-// The one-run sudo password through the CLI (HSPK-68): it reaches the Agent's push, and nothing
+// The one-run sudo password through the CLI: it reaches the Agent's push, and nothing
 // the CLI prints nor any file the Hub keeps, its database, the database's log, and a `VACUUM INTO`
 // copy of it, whether sudo accepts the password or refuses it. Each value is a phrase of plain
 // words, which no redaction by shape removes.

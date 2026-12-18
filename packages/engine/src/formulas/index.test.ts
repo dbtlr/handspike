@@ -14,7 +14,7 @@ function shapes(schema: z.ZodType): z.ZodType[] {
   return [schema];
 }
 
-// ADR-0040: a formula's inputs schema rejects a key it does not know, rather than dropping it, so
+// A formula's inputs schema rejects a key it does not know, rather than dropping it, so
 // inputs meant for another version of a formula never run with a field missing.
 test.each([...builtInFormulas.keys()])('%s rejects an inputs key it does not know', (name) => {
   const schema = builtInFormulas.get(name)!.inputs;
@@ -25,7 +25,7 @@ test.each([...builtInFormulas.keys()])('%s rejects an inputs key it does not kno
   }
 });
 
-// ADR-0032: a retired formula is one the core no longer carries out on purpose, so no formula the
+// A retired formula is one the core no longer carries out on purpose, so no formula the
 // core holds is retired, and absence alone never retires one.
 test('no formula the core holds is retired, and each retirement says why', () => {
   expect([...retiredFormulas.keys()].filter((name) => builtInFormulas.has(name))).toEqual([]);

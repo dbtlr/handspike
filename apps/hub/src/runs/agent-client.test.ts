@@ -12,7 +12,7 @@ import { pushToAgent, statusOfAgent, withdrawFromAgent } from './agent-client.js
 import { scriptedCalls } from './scripted-calls.js';
 
 // The Hub's side of the run call, the withdrawal and the status call, which travel over the Agent
-// connection (ADR-0044, ADR-0054), against scripted connections.
+// connection, against scripted connections.
 
 const version = '0.4.0';
 const nodeA = nodeIdentitySchema.parse('node-a');

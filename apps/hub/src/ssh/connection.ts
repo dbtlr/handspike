@@ -3,7 +3,7 @@ import type { Executor } from '@handspike/engine/executor/executor.js';
 import type { RemoteExecutor } from '@handspike/engine/executor/remote/client.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
 
-// The Hub's SSH executor (ADR-0045): a connection to one machine over OpenSSH, and executors on
+// The Hub's SSH executor: a connection to one machine over OpenSSH, and executors on
 // it that run the Agent build's `executor` command as one account each.
 
 /** A machine as the Hub reaches it over SSH. */
@@ -35,7 +35,7 @@ export type SshLogin =
 /** The account an executor acts as. */
 export type SshAccount = 'login' | 'root' | { account: string };
 
-/** An Agent build target, as ADR-0041 names them, such as `linux-x64-musl`. */
+/** An Agent build target, such as `linux-x64-musl`. */
 export type BuildTarget = (typeof buildTargets)[number];
 
 export type InspectionResult = Inventory | { readonly error: string };
@@ -66,7 +66,7 @@ export type SshConnectOptions = {
   /** Cancels the connection, as `close` does. */
   signal?: AbortSignal;
   /**
-   * Which copy of the build the connection runs (ADR-0045): `root`'s, in a folder only root can
+   * Which copy of the build the connection runs: `root`'s, in a folder only root can
    * write, which root installs and the Hub may run as any account, under the server pattern; or
    * `login`, the login account's own private copy, which that account installs and the Hub runs
    * only as that account, for a Node that is one account. `root` when omitted.
@@ -80,7 +80,7 @@ export type SshConnection = {
   target: BuildTarget;
   /**
    * The installed copy's path on the machine, checked by SHA-256 before every start. Root may run
-   * root's copy for other work, such as installing the Agent's macOS service (ADR-0033); the login
+   * root's copy for other work, such as installing the Agent's macOS service; the login
    * account's own copy runs only as that account.
    */
   installed: string;

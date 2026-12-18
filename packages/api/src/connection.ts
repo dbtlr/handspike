@@ -2,7 +2,7 @@ import { maxRunBytes } from './run.js';
 import { formatParty, parseParty } from './version.js';
 import type { Party } from './version.js';
 
-// The frames of the Agent connection (ADR-0051, ADR-0054). Every frame is a text frame whose first
+// The frames of the Agent connection. Every frame is a text frame whose first
 // word names its kind: the Hub's `hello`, `probe` and `call`, and the Agent's `reply` and `answer`.
 // The shape of each never changes from the first version that ships it, so a Hub at any version and
 // an Agent at any version can read each other's. A reader ignores a frame of a kind it does not
@@ -14,7 +14,7 @@ export const agentFrameLimit = maxRunBytes + 4096;
 /** The most bytes of a frame the Hub reads, which holds every answer. */
 export const hubFrameLimit = 64 * 1024;
 
-/** The calls the Hub makes to an Agent over the connection (ADR-0054). */
+/** The calls the Hub makes to an Agent over the connection. */
 export const callNames = ['run', 'withdraw', 'status', 'inventory', 'update', 'network'] as const;
 
 export type CallName = (typeof callNames)[number];
@@ -100,7 +100,6 @@ export function parseHello(
   return party === undefined || credential === '' ? undefined : { credential, party, text };
 }
 
-/** A probe of ADR-0051. */
 export function writeProbe(id: string): string {
   return `probe ${id}`;
 }

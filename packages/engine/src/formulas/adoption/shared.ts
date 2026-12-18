@@ -6,7 +6,7 @@ import type { Probed } from '../../formula/formula.js';
 
 // What the adoption formulas share: their input schemas, and the native programs they read an
 // owner with and run a change through. The Hub carries these formulas out over SSH while it makes a
-// machine a Node (ADR-0033), each through the executor of the account its doc comment names.
+// machine a Node, each through the executor of the account its doc comment names.
 
 /** A local account's name, as every adoption formula takes it. */
 export const accountName = z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/);

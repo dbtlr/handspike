@@ -9,7 +9,7 @@ import { hubRunStore } from './hub-runs.js';
 import type { HubOperation, HubRunStore } from './hub-runs.js';
 import { openDatabase } from './open.js';
 
-// The record of each run the Hub carries out itself (ADR-0044's section on such runs), on a real
+// The record of each run the Hub carries out itself, on a real
 // database.
 
 let database: Database;

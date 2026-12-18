@@ -27,7 +27,7 @@ import {
 } from './shipped.js';
 import type { CommandResult, Guest, GuestProgram, OnEnd } from './shipped.js';
 
-// Delivery over the Agent connection (ADR-0054) on the rig's disposable machines, with the shipped
+// Delivery over the Agent connection on the rig's disposable machines, with the shipped
 // programs, as pairing.rig.test.ts runs them: the Hub's `serve` and its own commands on the Mac,
 // from the checkout, over a scratch database and a scratch Fleet configuration checkout, reached by
 // the guest through the relay on the Mac, which can cut its connections; the Agent and the CLI,
@@ -484,7 +484,7 @@ for (const kind of ['linux', 'macos'] as const) {
     });
 
     test('a change made while the Node is away converges when it returns', async () => {
-      // ADR-0031: after any run of the Node ends, the Hub pushes what is owed only at a report it
+      // After any run of the Node ends, the Hub pushes what is owed only at a report it
       // hears at least half the Node's check-in interval after that end, but an apply whose push
       // never reached the Agent is not held by that wait: none of it was carried out. The run of
       // the test before ended moments ago, so the change follows the Node's return within seconds,

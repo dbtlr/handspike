@@ -21,7 +21,7 @@ export function ownBinaryOf(host: Pick<Host, 'program'>): string | undefined {
 }
 
 /**
- * The Node's CLI: the file named `handspike` beside the Agent's binary (ADR-0040). The Agent never
+ * The Node's CLI: the file named `handspike` beside the Agent's binary. The Agent never
  * looks the CLI up on `PATH`, since a CLI elsewhere on the Node is not the Node's CLI.
  */
 export function cliBeside(ownBinary: string): string {
@@ -52,7 +52,7 @@ export async function readInstalledVersions(
 /**
  * The version of the CLI beside the Agent's binary, asked within `timeoutMs`; `undefined` with no
  * binary of its own, no CLI, or no version. The Agent asks it again at each check-in, since a CLI
- * placed while the Agent runs must reach its reports (ADR-0041).
+ * placed while the Agent runs must reach its reports.
  */
 export async function readCliVersion(
   host: Pick<Host, 'program' | 'spawn'>,
@@ -64,7 +64,7 @@ export async function readCliVersion(
 
 /**
  * The build target the Agent was built for, from the release asset's name Loom bakes into a
- * compiled release build: the part after `handspike-agent-`, such as `linux-x64-musl` (ADR-0041).
+ * compiled release build: the part after `handspike-agent-`, such as `linux-x64-musl`.
  * `undefined` when the build carries no asset, such as a run of the source.
  */
 export function buildTargetOf(host: Pick<Host, 'release'>): string | undefined {

@@ -20,7 +20,7 @@ import {
 import { newCredential } from './credential.js';
 import { maxRunBytes } from './run.js';
 
-// The frames of the Agent connection (ADR-0054): each kind written and read back, and every
+// The frames of the Agent connection: each kind written and read back, and every
 // frame a reader cannot take read as `undefined`, never thrown.
 
 const id = '0b6f3c2e-8f4d-4a7b-9c1d-2e3f4a5b6c7d';

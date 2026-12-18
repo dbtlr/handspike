@@ -11,7 +11,7 @@ const expectedAttemptInputs = z.strictObject({
   agent: absolutePath,
   /** The Agent's state folder, which holds the update record. */
   state: absolutePath,
-  /** The attempt identity the Agent's next start is to complete (ADR-0041). */
+  /** The attempt identity the Agent's next start is to complete. */
   attempt: z.string().regex(lowercaseUuid),
 });
 
@@ -20,7 +20,7 @@ export type ExpectedAttemptInputs = z.infer<typeof expectedAttemptInputs>;
 /** The attempt the update record expects, or null when it expects none it can read. */
 export type ExpectedAttemptFound = { expected: string | null };
 
-/** The update record's file in the Agent's state folder, whose shape never changes (ADR-0041). */
+/** The update record's file in the Agent's state folder, whose shape never changes. */
 const updateRecordName = 'update.json';
 
 // The attempt `update.json` expects, read leniently as every reader of the record does: anything
@@ -39,8 +39,8 @@ function expectedOf(bytes: Uint8Array | null): string | null {
 }
 
 /**
- * The attempt the Agent's next start is to complete, recorded during the reinstall of ADR-0040
- * step 2: after both binaries are in place and the service is stopped, and before the service
+ * The attempt the Agent's next start is to complete, recorded during the reinstall
+ * over SSH: after both binaries are in place and the service is stopped, and before the service
  * starts. Carried out as the account the Agent manages. It holds when the update record expects the
  * attempt; apply runs the Agent binary's hidden `expect-attempt` command, which is at the Hub's own
  * version since the reinstall just placed it, and which refuses while the Agent still holds its

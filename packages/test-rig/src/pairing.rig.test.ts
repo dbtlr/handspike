@@ -15,7 +15,7 @@ const onEnd: OnEnd = (stop) => {
   onTestFinished(stop);
 };
 
-// The pairing of ADR-0053 on the rig's disposable machines, with the shipped programs: the Hub's
+// The pairing on the rig's disposable machines, with the shipped programs: the Hub's
 // `serve` and its own commands run on the Mac from the checkout, the Hub over TLS, reachable from
 // the guest at the Mac's address on the rig's network through a relay that can cut the link, with
 // its certificate naming that address; the Agent and the CLI, compiled for

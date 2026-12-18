@@ -40,7 +40,7 @@ import { nextForNode } from './sudo.js';
 
 // `handspike-hub node apply`: has the Hub serving its database plan for a Node, shows the plan and
 // asks, has the serving Hub push the plan it showed to the Node's Agent, and follows the run through
-// the database the service writes (ADR-0031, ADR-0046, ADR-0054). The serving Hub plans and applies
+// the database the service writes. The serving Hub plans and applies
 // as for the CLI's requests of that Node, without the grant check.
 
 /** What `node apply` writes to stdout. */

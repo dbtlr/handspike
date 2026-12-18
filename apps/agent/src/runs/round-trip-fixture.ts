@@ -66,7 +66,7 @@ import { startRunQueue } from './queue.js';
 // What the round trips between the real Hub and the real Agent share: the Hub over its own
 // database, served over TLS on the loopback under a trust anchor of its own, with its real Agent
 // connections, and the Agent with its check-in loop and run queue on a real state folder, its real
-// Agent connection serving the Hub's calls (ADR-0054), both paired, each able to stop and start
+// Agent connection serving the Hub's calls, both paired, each able to stop and start
 // again where it was. The Agent has no listener: every call of the Hub travels over the
 // connection, and every report over HTTPS to the Hub its anchor verifies.
 
@@ -162,7 +162,7 @@ export type NodePart = {
 
 /**
  * Pairs `node` on the Hub's `database` at `at` directly, as an approval of its pairing request
- * would (ADR-0053), and gives the Node's part. The Hub reaches the Agent only over its connection.
+ * would, and gives the Node's part. The Hub reaches the Agent only over its connection.
  */
 export function pairOnHub(database: Database, pairedNode: NodeIdentity, at: string): NodePart {
   const set = pairForTest(database, pairedNode, at);
@@ -198,7 +198,7 @@ export type LiveHub = {
   /** The folder of the Hub's push locks. */
   readonly pushLocks: string;
   readonly push: (operations: readonly RunOperation[]) => Promise<RunIdentity>;
-  /** The CLI's requests to the Hub (ADR-0046), sent over HTTPS with the Node's CLI credential. */
+  /** The CLI's requests to the Hub, sent over HTTPS with the Node's CLI credential. */
   readonly cli: () => HubClient;
   readonly record: (run: RunIdentity) => RunRecord;
   /** The Hub's time, an instant in `toISOString` form. */
@@ -274,7 +274,7 @@ export type RoundTripOptions = {
   readonly fleet?: string;
   /**
    * With it the Agent keeps each operation's desired state in its real kept store, and each
-   * check-in made while it holds no run re-checks it and reports drift (ADR-0032, ADR-0043), as
+   * check-in made while it holds no run re-checks it and reports drift, as
    * `serve` does. Without it the Agent keeps nothing and reports no drift.
    */
   readonly drift?: boolean;
@@ -311,7 +311,7 @@ export async function startRoundTrip(
     withoutHostPackages(fleet);
   }
   // The Hub's trust anchor and a serving certificate it signed for the loopback, which the Agent
-  // verifies the Hub by (ADR-0051).
+  // verifies the Hub by.
   const anchor = await makeTrustAnchor(runOpenssl);
   const serving = await issueServingCertificate({
     anchor,
@@ -599,7 +599,7 @@ export async function startRoundTrip(
         });
         started.queue = queue;
         // The Agent connection, as `serve` opens it: it serves the Hub's calls, and once it is
-        // open for calls the Agent reports promptly (ADR-0043, ADR-0054).
+        // open for calls the Agent reports promptly.
         const served = agentCalls({
           instance,
           node,

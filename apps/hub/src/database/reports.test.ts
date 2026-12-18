@@ -448,7 +448,7 @@ test('every report under a log whose last held entry has no digest, the empty pr
     log: logOne,
   });
   expect({ history: history(nodeA), state: nodeStateStore(database).get(nodeA) }).toEqual(before);
-  // The report is under the Node's current log, so its facts are kept (ADR-0043).
+  // The report is under the Node's current log, so its facts are kept.
   expect(lastReports(database).get(nodeA)?.heardAt).toBe(t(minutes(10)));
 });
 

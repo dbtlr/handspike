@@ -15,7 +15,7 @@ const lingerFolder = '/var/lib/systemd/linger';
 
 /**
  * Lingering for the account the Agent manages, on Linux, so its systemd user manager, and the
- * Agent's unit with it, runs from boot and through logouts (ADR-0033). Carried out as root. It is on
+ * Agent's unit with it, runs from boot and through logouts. Carried out as root. It is on
  * when logind's file for the account is there; apply runs `loginctl enable-linger`.
  */
 export const agentLingering: Formula<LingeringInputs, LingeringFound> = {

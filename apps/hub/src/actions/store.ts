@@ -17,7 +17,7 @@ import { exportKey, resetStore, restoreKey, rotateKey } from '../store/keys.js';
 import { confirmRestore } from '../store/state.js';
 import { databasePathFrom } from './serve.js';
 
-// The `store` commands (ADR-0052). Each opens the database without the store's check, because it
+// The `store` commands. Each opens the database without the store's check, because it
 // is what repairs the files that check reads, and makes the checks of its own that it needs.
 
 type StoreHost = Parameters<typeof databasePathFrom>[0];

@@ -230,8 +230,8 @@ export function networkPackage(item: PackageItem): boolean {
 /**
  * The package selection the Hub sends in a capture scope. `items` holds Homebrew items only: an
  * Agent from before mise parses them with a Homebrew-only schema, and drops the `mise` and `apt`
- * fields it does not know, so it keeps capturing Homebrew under the same selection digest
- * (ADR-0040). An Agent from before apt drops `apt` the same way.
+ * fields it does not know, so it keeps capturing Homebrew under the same selection digest.
+ * An Agent from before apt drops `apt` the same way.
  */
 export const packageScope = z.object({
   inventory: z.boolean(),

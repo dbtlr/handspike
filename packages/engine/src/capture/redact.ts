@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 /**
- * Redaction for structured values and text outside whole-file capture (ADR-0048).
+ * Redaction for structured values and text outside whole-file capture.
  * A short fingerprint makes a change to a redacted value visible.
  */
 
@@ -17,7 +17,7 @@ const secretValue = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, // Slack
   /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key ids
   /\bops_[A-Za-z0-9_-]{20,}/g, // 1Password service account tokens
-  // handspike credentials (ADR-0053), with no word boundary on either side: one can follow the `n`
+  // handspike credentials, with no word boundary on either side: one can follow the `n`
   // of an escaped line break or the `20` of `%20`, or run into a suffix such as `-old`, and redacting
   // text that only looks like one costs nothing.
   /hs_(?:agent|hub|cli)_[A-Za-z0-9_-]{43}/g,
@@ -94,7 +94,7 @@ export function redactString(value: string): string {
  * Redacts a parsed JSON or TOML value: secret-named keys lose their values, every string is scanned.
  * A value that is compared, as the settings formula and the planners redact it,
  * is put in the `~/` form (`homeRelative`) first, so both sides take a fingerprint over the same
- * text (ADR-0039).
+ * text.
  */
 export function redactValue(value: unknown, key?: string): unknown {
   if (typeof value === 'string') {

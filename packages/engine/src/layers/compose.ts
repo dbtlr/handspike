@@ -92,11 +92,11 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
   return match === null ? null : (match[1] as 'toml' | 'json');
 }
 
-// Refuse documents that no primitive carries out, including ones retired by ADR-0047.
+// Refuse documents that no primitive carries out.
 function unreadPath(path: string): string {
   return path === 'workspaces.yaml'
-    ? 'handspike no longer reads a workspace root, so nothing carries out this document: remove it (ADR-0047)'
-    : 'a scope can hold files/, files.yaml, keys.yaml, jobs.yaml, packages.yaml, scripts.yaml, variables.yaml and grants.yaml (ADR-0047)';
+    ? 'handspike no longer reads a workspace root, so nothing carries out this document: remove it'
+    : 'a scope can hold files/, files.yaml, keys.yaml, jobs.yaml, packages.yaml, scripts.yaml, variables.yaml and grants.yaml';
 }
 
 async function walk(repo: string, dir: string): Promise<string[]> {

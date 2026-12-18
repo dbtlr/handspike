@@ -1,7 +1,7 @@
 import { optionSet } from '@loomcli/core';
 
 /**
- * `--builds`, the Hub's builds folder (ADR-0040), which every command that places the Agent or the
+ * `--builds`, the Hub's builds folder, which every command that places the Agent or the
  * CLI takes: it holds `<version>/handspike-agent-<target>` and `<version>/handspike-<target>`.
  */
 export const buildsOption = optionSet({

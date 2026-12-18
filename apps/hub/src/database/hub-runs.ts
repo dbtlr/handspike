@@ -8,8 +8,8 @@ import { networkBlock } from './network-hold.js';
 import type { OperationStatus } from './runs.js';
 import { readJson } from './stores.js';
 
-// The Hub's record of each run it carries out itself over SSH, such as adoption (ADR-0044's
-// section on such runs; tables `hub_run` and `hub_run_operation` of migration 5). The Hub decides
+// The Hub's record of each run it carries out itself over SSH, such as adoption
+// (tables `hub_run` and `hub_run_operation` of migration 5). The Hub decides
 // every status itself, at its own time, in `toISOString` form: an operation is recorded as working
 // before it starts and as completed, failed, or skipped once it is decided.
 

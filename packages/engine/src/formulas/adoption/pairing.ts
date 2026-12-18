@@ -111,7 +111,7 @@ function readStore(path: string, text: string): AgentStore {
  * Reads the Agent's credential store, `credentials.json` in its `state` folder, through an
  * executor of the account the Agent manages. The one reader of it outside the Agent: the formula's
  * probe and the Hub's plan for a pairing both use it. The Agent removes `pairing-request.json` last
- * when `pair` finishes (ADR-0053), so while that file is there the pairing is `unfinished`, and
+ * when `pair` finishes, so while that file is there the pairing is `unfinished`, and
  * running `pair` again finishes it.
  */
 export async function readAgentStore(executor: Executor, state: string): Promise<AgentStore> {
@@ -133,7 +133,7 @@ export async function readAgentStore(executor: Executor, state: string): Promise
   return readStore(path, (await readText(executor, path)) ?? '');
 }
 
-/** What the Agent's `pair --no-wait` answered (ADR-0053). */
+/** What the Agent's `pair --no-wait` answered. */
 export type PairAnswer =
   | { readonly kind: 'paired' }
   /** Its pairing request is pending: `code` is its pairing code, a secret until it is approved. */
@@ -192,7 +192,7 @@ export async function askToPair(
 }
 
 /**
- * The Agent is paired with the Hub (ADR-0053): its credential store, `credentials.json` in its
+ * The Agent is paired with the Hub: its credential store, `credentials.json` in its
  * state folder, names the Node and the Hub's origin, and holds the Agent's credential and the Hub's
  * credential's hash that the inputs name by hash, which are what the Hub holds for the Node.
  * Carried out as the account the Agent manages.

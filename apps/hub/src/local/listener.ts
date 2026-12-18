@@ -5,7 +5,7 @@ import { EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 
 import { serveFolder, serveLockFile, serveSocketFile } from './paths.js';
 
-// The serving Hub's side of its local socket (ADR-0054): the folder beside the database, the lock
+// The serving Hub's side of its local socket: the folder beside the database, the lock
 // that lets one Hub serve a database, and the socket a Hub command hands its work to.
 
 /** Another Hub holds the lock of the database's serve folder. */

@@ -29,7 +29,7 @@ export function parseListen(value: string): { hostname: string; port: number } {
 /**
  * Whether a `parseListen` host is a loopback address: an IPv4 address in `127.0.0.0/8` in dotted
  * decimal, the IPv6 address `::1` in any form, or the name `localhost`. The Agent's listener takes
- * only these (ADR-0054); the Hub's takes any address.
+ * only these; the Hub's takes any address.
  */
 export function isLoopbackHost(hostname: string): boolean {
   if (hostname.toLowerCase() === 'localhost') {

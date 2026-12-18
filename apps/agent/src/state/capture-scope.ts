@@ -5,7 +5,7 @@ import { writeFileDurably } from '@handspike/service/durable.js';
 
 import { readStateJson } from './file-system.js';
 
-// The capture scope the Hub last gave the Agent (ADR-0043): `capture-scope.json` in the state
+// The capture scope the Hub last gave the Agent: `capture-scope.json` in the state
 // folder, beside the update record. It holds the scope as `captureScopeSchema` writes it:
 //
 //   { "files": ["<path>", ...], "keys": [{ "path": "...", "format": "...", "key": ["..."] }] }

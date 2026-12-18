@@ -15,8 +15,8 @@ type NodeRow = {
 
 /**
  * How the Hub holds a Node it has paired. `pair-again` is a Node that is not revoked and has no Hub
- * credential in the store: it was paired by a pairing bundle (ADR-0053), or the store was reset
- * since (ADR-0052). After a reset its Agent and CLI are still accepted, and the Hub pushes it no
+ * credential in the store: it was paired by a pairing bundle, or the store was reset
+ * since. After a reset its Agent and CLI are still accepted, and the Hub pushes it no
  * run.
  */
 export type HeldPairing = 'paired' | 'revoked' | 'pair-again';
@@ -73,7 +73,7 @@ export type TrustedNode = {
 
 /**
  * Every Node the database holds as paired or revoked, in identity order, for an operator who
- * confirms a restore (ADR-0052) to see whom the restored database trusts.
+ * confirms a restore to see whom the restored database trusts.
  */
 export function trustedNodes(database: Database): TrustedNode[] {
   const summaries = pairingSummaries(database);
@@ -94,7 +94,7 @@ export function trustedNodes(database: Database): TrustedNode[] {
 }
 
 /**
- * The state `node list` shows for an identity (ADR-0053): `pending` while the Hub holds only pending
+ * The state `node list` shows for an identity: `pending` while the Hub holds only pending
  * pairing requests for it; `paired` once approved, until its Agent reports under that pairing;
  * `reported` from such a report; `ready` while its latest Agent connection is open and answered the
  * probe sent when it opened; `pair-again` while the Hub lacks one of its three credentials; and
@@ -190,7 +190,7 @@ function stateOf(row: StateRow, ready: boolean): NodeState {
   if (row.hashes !== 2 || row.has_hub_credential !== 1) {
     return 'pair-again';
   }
-  // A machine is a Node only from its first report under this pairing (ADR-0053), so a connection
+  // A machine is a Node only from its first report under this pairing, so a connection
   // that is ready before that report leaves the pairing in the paired state.
   if (row.heard_at === null || row.heard_at < row.paired_at) {
     return 'paired';

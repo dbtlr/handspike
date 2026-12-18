@@ -34,8 +34,7 @@ Node file makes no difference. Where a list needs a stable order, visit tag name
 in lexical order. Keep the source scope of composed values available for diagnosis.
 A conflict names the scopes and the declaration that disagree.
 
-[ADR-0005](decisions/0005-tags-are-the-only-grouping.md) defines how declarations
-compose. Narrower values win, settings maps merge recursively and lists take a
+Narrower values win, settings maps merge recursively and lists take a
 union with explicit removals. See [files and links](files-and-links.md) for list
 syntax and the rules for inheriting file content and mode. Two tags may agree or
 supply different parts of a map. If they set the same single value differently,
@@ -113,8 +112,6 @@ supported. Read requests for the caller's own Node still need no grant.
 
 The Hub uses the effective grants from the checkout on each request. A removed
 grant takes effect on the next request. Invalid configuration never grants access.
-See [ADR-0015](decisions/0015-grants-set-what-a-node-may-ask.md) and
-[ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md).
 
 ## Schedule jobs
 
@@ -234,9 +231,7 @@ view:
 
 Editing the checkout alone starts no run. If an earlier apply left the Node
 behind, the Hub plans again from the current checkout when it finishes that
-apply. New or edited routine steps can run then without another apply request
-([ADR-0031](decisions/0031-the-hub-plans-and-pushes-runs-of-operations.md),
-[ADR-0046](decisions/0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
+apply. New or edited routine steps can run then without another apply request.
 
 Set `changesNetwork: true` on a step whose apply or down affects connectivity.
 The Hub shows the checks and requires a reviewed digest. See
@@ -381,8 +376,7 @@ Review the plan and the programs it can run. Authorization covers the entire
 selected run, including programs that first ask for sudo during that run.
 Trust the Fleet configuration, the managed account and its programs before
 authorizing. The Hub sends the password to the Agent only in a run call over the
-Agent connection, which is encrypted and carries the Hub credential of
-[ADR-0054](decisions/0054-the-hub-calls-an-agent-only-over-the-agent-connection.md).
+Agent connection, which is encrypted and carries the Hub’s credential for that Agent.
 
 Have your password source write one nonempty UTF-8 line to a pipe, at most
 255 bytes excluding an optional LF or CRLF. Embedded CR, LF and NUL are
@@ -428,7 +422,7 @@ with that Node, formula and subject across restarts. Reports can advance
 independent work. Only authorized completion clears the discovery. A declared
 need stays in the recipe. A known need is attended, so its failure in an
 authorized run stops all remaining work. No later run or check-in receives
-the password. See [ADR-0050](decisions/0050-authorize-sudo-for-one-apply-run.md).
+the password.
 
 ### Pass a result to another step
 
@@ -456,7 +450,7 @@ using fresh outputs. A monitored step that no longer meets its declaration
 reports drift. A check that cannot run reports the lack of a result.
 
 To monitor a step, the Agent must be able to keep its check and inputs unchanged.
-If [redaction](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md)
+If [redaction](activity.md#read-what-a-run-changed)
 would change that record, the Agent leaves the step unchecked. It cannot report
 drift for the step, and each new plan shows the check again. This can happen
 when a check contains sensitive text, a value looks like a credential, or an
@@ -464,8 +458,7 @@ input name contains a word such as `token`, `password` or `cookie`. For example,
 if the input holds an ordinary file path, use a name such as `TOOL_FILE`
 instead of `API_TOKEN_FILE`. Keep actual secrets out of script declarations.
 
-Once the Agent verifies absence, it retires that step's drift check under
-[ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md).
+Once the Agent verifies absence, it retires that step's drift check.
 Recreating the resource alone produces no drift report for that step. The next
 apply still checks the explicit `absent` declaration before deciding whether
 to run `down` again.

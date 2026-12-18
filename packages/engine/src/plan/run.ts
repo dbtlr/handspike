@@ -18,7 +18,7 @@ const runOrder: readonly string[] = [
 ];
 
 /**
- * The run for the changes the selected planners made (ADR-0031): their operations in `runOrder`
+ * The run for the changes the selected planners made: their operations in `runOrder`
  * by formula, and within one formula in the order of the changes. An operation whose formula is
  * not in `runOrder` is a planning error, thrown.
  *

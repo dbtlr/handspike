@@ -4,9 +4,9 @@ import { activityVersions, candidateVersion } from './activity.js';
 import { runIdentitySchema } from './identity.js';
 import { canonicalJson } from './json.js';
 
-// The payloads of the `run` and `operation` entries of the Agent's state-shift log (ADR-0044), which
+// The payloads of the `run` and `operation` entries of the Agent's state-shift log, which
 // carry a run's acceptance, its withdrawal, its end, and every change of its operations' statuses.
-// They travel in reports like every entry (ADR-0043). A payload refuses a field it does not know,
+// They travel in reports like every entry. A payload refuses a field it does not know,
 // as the report that carries it does; payloads grow only by adding fields.
 
 /**
@@ -15,7 +15,7 @@ import { canonicalJson } from './json.js';
  */
 export const maxOperationIdentityBytes = 1024;
 
-/** The identity of an operation within its run: `<formula>:<subject>` (ADR-0032). */
+/** The identity of an operation within its run: `<formula>:<subject>`. */
 export const operationIdentitySchema = z
   .string()
   .min(1)
@@ -88,7 +88,7 @@ export type EndedStatus = 'completed' | 'failed' | 'skipped';
 
 /**
  * The most bytes of an `operation` entry's payload, as canonical JSON. A detail is cut to fit, so
- * every entry stays well under the bound on one entry (ADR-0043, ADR-0044).
+ * every entry stays well under the bound on one entry.
  */
 export const maxOperationPayloadBytes = 256 * 1024;
 

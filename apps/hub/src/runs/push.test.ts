@@ -22,7 +22,7 @@ import type { RunPusherSettings } from './push.js';
 import { scriptedCalls } from './scripted-calls.js';
 import type { SentCall } from './scripted-calls.js';
 
-// Pushing a run and withdrawing one that got no answer (ADR-0044, ADR-0054), from a real database
+// Pushing a run and withdrawing one that got no answer, from a real database
 // over scripted Agent connections standing in for the Node's.
 
 const hubVersion = '0.4.0';

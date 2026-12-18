@@ -9,7 +9,7 @@ import { SshConnectionError } from './errors.js';
 import { askpassProgram, passwordPipe } from './options.js';
 import { shellQuote } from './quote.js';
 
-// The bootstrap password reaches `ssh` from the Hub's memory (ADR-0045). The connection's folder
+// The bootstrap password reaches `ssh` from the Hub's memory. The connection's folder
 // holds an askpass program and a named pipe. The program reads one line from the pipe; the Hub
 // looks for a reader at the pipe without waiting on it, and writes the password each time it finds
 // one, so the password is never in a file at rest, an argument, or an environment variable, and the

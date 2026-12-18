@@ -58,11 +58,9 @@ import type { RigMachine, RigScriptResult, RigShell } from './ssh/rig.js';
 // `rigServerPattern` picks: the one account with no pattern on Debian, the server pattern's
 // LaunchDaemon on macOS, where the rig account has no desktop session. The Hub checks an apply
 // from the Node's own CLI against its grants. The Agent applies the operations and reports the
-// results. After a lost connection, either
-// way, the Agent replays what changed and the Hub finishes what it owes (ADR-0031, ADR-0033,
-// ADR-0043, ADR-0044, ADR-0046). Stopping the Hub's process and starting it again on the same
-// database and port is the Hub lost to the Agent; stopping the Agent's service is the Agent lost to
-// the Hub. The tests of a machine run in order, each from where the one before left it. When the
+// results. After a disconnect, the Agent replays what changed and the Hub finishes what it owes.
+// Restarting the Hub on the same database and port tests loss of the Hub. Stopping the Agent’s
+// service tests loss of the Agent. The tests of a machine run in order, each from where the one before left it. When the
 // file ends, it removes what adoption and the test made, so the file can run again on the same rig.
 // Run the rig test files one at a time.
 
@@ -160,7 +158,7 @@ function hubProcess({
   const listen = `${gateway}:${String(port)}`;
   const origin = `https://${listen}`;
   let child: ReturnType<typeof Bun.spawn> | undefined;
-  // The Hub serves only TLS (ADR-0053): it is healthy once `service status`'s probe, which verifies
+  // The Hub serves only TLS: it is healthy once `service status`'s probe, which verifies
   // it by the trust anchor its store holds, finds it ok.
   const healthy = async (): Promise<boolean> => {
     const [row] = await probeHub({
@@ -315,7 +313,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
 
   /** Runs the Node's CLI on the machine as the managed account. */
   const cli = async (...args: string[]): Promise<RigScriptResult> => {
-    // The Node's CLI is the file beside the Agent's binary, which nothing puts on PATH (ADR-0041).
+    // The Node's CLI is the file beside the Agent's binary, which nothing puts on PATH.
     const login = await (await theShell()).executor('login');
     const ran = await login.run(resolvePath(login, '~/.local/bin/handspike'), args);
     if (ran === undefined) {
@@ -399,7 +397,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(ran.code, ran.stderr).toBe(0);
   };
 
-  // The Agent's listener takes only the machine's loopback address (ADR-0054), so its health is
+  // The Agent's listener takes only the machine's loopback address, so its health is
   // asked on the machine itself.
   const agentAnswers = async (): Promise<boolean> => rigAgentAnswers(rig);
 
@@ -530,7 +528,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(result.state).toBe('reported');
     expect(result.reportedAt).not.toBeNull();
     // Only the core's adoption formulas carry the run: access, the Agent, and the built-in one that
-    // places a handspike binary (ADR-0047).
+    // places a handspike binary.
     expect(
       result.operations.filter(
         ({ operation }) => !adoptionFormulas.has(operation.slice(0, operation.indexOf(':'))),
@@ -554,7 +552,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
 
   test("the Node's CLI reaches the Hub, and the Agent runs at the interval its file sets", async () => {
     // The Agent reported no CLI beside it, so the Hub brought the Node to its version through the
-    // update call, which placed the CLI alone (ADR-0040, ADR-0041). Pairing already wrote the CLI's
+    // update call, which placed the CLI alone. Pairing already wrote the CLI's
     // credential file.
     const update = await until(
       "the Hub brings the Node's CLI to its version",

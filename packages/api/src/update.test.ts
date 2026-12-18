@@ -11,7 +11,7 @@ import {
   updateRefusalReasons,
 } from './update.js';
 
-// The update call never changes in shape once shipped (ADR-0041), so these tests state its frozen
+// The update call never changes in shape once shipped, so these tests state its frozen
 // shape literally: a change that fails one of them breaks every Hub and Agent at another version.
 
 const attempt = '0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d';

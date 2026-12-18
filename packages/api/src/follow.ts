@@ -1,6 +1,6 @@
 import type { RecordedOperation, RunRecord } from './requests.js';
 
-// Following a pushed run (ADR-0031, ADR-0044, ADR-0046): the follower polls the Hub's record of the
+// Following a pushed run: the follower polls the Hub's record of the
 // run, which the report path folds each status into. The Hub's `node apply` reads the record from
 // its database; the CLI's `apply` reads it through the run read.
 

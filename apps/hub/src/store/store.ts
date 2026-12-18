@@ -12,7 +12,7 @@ import {
   StoreKeyMissingError,
 } from './state.js';
 
-// The entries of the Hub's store (ADR-0052): the one reader and writer of each secret the Hub
+// The entries of the Hub's store: the one reader and writer of each secret the Hub
 // keeps. A value leaves this module only as the return of `get`, and is in the database only as
 // ciphertext.
 

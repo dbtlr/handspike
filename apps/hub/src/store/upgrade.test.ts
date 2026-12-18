@@ -19,7 +19,7 @@ import { pairingSummaries } from '../database/node-list.js';
 import { openDatabase, PlainCredentialsRemainError } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 
-// A Hub that kept its Hub credentials in plain form, taking the store (ADR-0052).
+// A Hub that kept its Hub credentials in plain form, taking the store.
 
 const nodeA = nodeIdentitySchema.parse('node-a');
 const nodeB = nodeIdentitySchema.parse('node-b');
@@ -93,7 +93,7 @@ test('a Node a bundle paired before the upgrade keeps no credential, and is to b
   const database = openDatabase(path);
   try {
     const credentials = nodeCredentials(database);
-    // Migration 16 ends every pairing a bundle made (ADR-0053).
+    // Migration 16 ends every pairing a bundle made.
     expect(credentials.callerFor(credentialHash(agentA))).toBeUndefined();
     expect(hubCredentials(database).get(nodeA)).toBeUndefined();
     expect(credentials.pairingHashes(nodeA)).toBeUndefined();

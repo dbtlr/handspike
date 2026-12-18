@@ -6,9 +6,8 @@ import { EX_CONFIG, FatalError } from '@loomcli/core';
 
 import { errorCode } from './file-system.js';
 
-// The form of the Agent's add-only files: the credential store, and the statuses the Agent has not
-// yet delivered once runs are built. Every version of the Agent reads them, and none ever moves
-// them aside (ADR-0040), so their form changes only by adding:
+// Every Agent version must read the credential store without losing keys a newer
+// version added. Its format can only grow.
 //
 // - A file is one JSON object, written as UTF-8. An empty file's content is `{}`.
 // - Every key, at every depth, matches `keyGrammar`. A key outside it makes the file unreadable; it
@@ -19,7 +18,7 @@ import { errorCode } from './file-system.js';
 //   read it. So an Agent put back to an earlier version, which rewrites the file, still hands a
 //   later version's keys back when the Hub brings the Agent forward again.
 //
-// A write goes through `writeFileDurably` (`./durable.ts`), so a power loss leaves the old file or
+// A write goes through `writeFileDurably` from the service package, so a power loss leaves the old file or
 // the new one, never half of one, on macOS too.
 //
 // The update record is not an add-only file: its shape is closed and frozen (`./update-record.ts`).

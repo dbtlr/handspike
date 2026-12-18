@@ -22,8 +22,8 @@ import {
 } from './agent-client.js';
 import type { ConnectionTarget, PushCallOutcome } from './agent-client.js';
 
-// Pushing a run to a Node's Agent over its Agent connection and settling a push that got no answer
-// (ADR-0044, ADR-0054). The Hub records the run with every operation pending before it calls, then
+// Pushing a run to a Node's Agent over its Agent connection and settling a push that got no answer.
+// The Hub records the run with every operation pending before it calls, then
 // the outcome of the call. A push to a Node with no connection open for calls never reached the
 // Agent, and is recorded refused. The Hub never sends the same push twice: a push that may have
 // reached the Agent and got no answer is withdrawn, a few times at once, then again before the
@@ -35,7 +35,7 @@ export type PushRefusal =
   /**
    * The Node's last report names another Agent version than the Hub's, or there is none, or its
    * Agent connection names another version, or a step that brings the Node to the Hub's version is
-   * under way (ADR-0040, ADR-0054). `agentVersion` is the connection's version when it differs,
+   * under way. `agentVersion` is the connection's version when it differs,
    * else the report's. `update` says where the steps stand, when they say anything.
    */
   | {
@@ -82,12 +82,12 @@ export type RunPusherSettings = {
 
 export type PushOptions = {
   readonly sudoPassword?: string;
-  /** The changes the run carries out, logged with the run when it is recorded (ADR-0057). */
+  /** The changes the run carries out, logged with the run when it is recorded. */
   readonly changes?: readonly RunChange[];
   /**
    * Called with the run's identity once the push is found ready and before the run is recorded
-   * pending, so a caller can record that the Node is behind before any run of the push exists
-   * (ADR-0031). Never called when nothing is pushed.
+   * pending, so a caller can record that the Node is behind before any run of the push exists.
+   * Never called when nothing is pushed.
    */
   readonly onRecording?: (run: RunIdentity) => void;
   /**
@@ -376,7 +376,7 @@ export function runPusher({
         }
         case 'not-reached': {
           // The reason is recorded, so it never carries the push's sudo password, whatever the
-          // connection said (ADR-0050).
+          // connection said.
           const reason = withoutSecret(outcome.reason, push.sudoPassword).replace(/\.$/u, '');
           runs.recordRefused(
             push.run,

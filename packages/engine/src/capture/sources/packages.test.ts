@@ -163,7 +163,7 @@ test('the mise checks and markers the Agent keeps are reported under mise, apart
   expect(data.mise?.tools.map((tool) => tool.name)).toEqual(['node']);
 });
 
-// ADR-0040: an Agent from the release before mise parses the Hub's answer with a scope whose items
+// An Agent from the release before mise parses the Hub's answer with a scope whose items
 // are Homebrew items only, and digests the selection it parsed.
 const olderScope = z.object({ inventory: z.boolean(), items: z.array(brewItem) });
 const olderDigest = (scope: unknown) => sha256(stableJson(olderScope.parse(scope)));

@@ -213,7 +213,7 @@ async function restore(guest: Guest, name: 'original' | 'offline') {
 }
 
 // Read the Agent's durable result while the Hub is unreachable. The next operation
-// cannot start until its own working entry reaches the Hub (ADR-0044).
+// cannot start until its own working entry reaches the Hub.
 const localResult = `
 const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync('state/log/agent.db', { readOnly: true });

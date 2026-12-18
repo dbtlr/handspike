@@ -10,8 +10,8 @@ const secondsSchema = z
   .refine(Number.isSafeInteger, 'Give a whole number of seconds from 1.');
 
 /**
- * The bounds of the first two steps that bring a Node to the Hub's version (ADR-0040, ADR-0041), in
- * seconds, which `serve` takes: it runs the steps, `node update`'s included (ADR-0054).
+ * The bounds of the first two steps that bring a Node to the Hub's version, in
+ * seconds, which `serve` takes: it runs the steps, `node update`'s included.
  */
 export const updateBoundOptions = optionSet({
   'reinstall-bound': {

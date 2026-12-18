@@ -7,7 +7,7 @@ import { expect, test } from 'vite-plus/test';
 import { agentApp } from './app.js';
 import type { Readiness } from './app.js';
 
-// The Agent's listener serves health and nothing else (ADR-0054).
+// The Agent's listener serves health and nothing else.
 
 const ready: Readiness = () => undefined;
 

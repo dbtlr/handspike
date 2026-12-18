@@ -31,7 +31,7 @@ import { scriptedCalls } from '../runs/scripted-calls.js';
 import { notDeclaredDetail, planningFailedDetail, requestHandlers } from './requests.js';
 import type { RequestSettings } from './requests.js';
 
-// The CLI's requests of ADR-0046 through the Hub's HTTP application, over a real database, a
+// The CLI's requests through the Hub's HTTP application, over a real database, a
 // Fleet configuration checkout, and a pusher whose Agent accepts every push.
 
 const version = '0.4.0';
@@ -864,7 +864,7 @@ test("state reports apt's packages, index and dpkg state, without its kept check
   expect(stateAnswerSchema.parse(answer).packages?.apt).toEqual(apt);
 });
 
-// The one-run sudo password through the Hub (HSPK-68): it reaches the Agent's push and nothing the
+// The one-run sudo password through the Hub: it reaches the Agent's push and nothing the
 // Hub keeps or answers, its database, the database's log, a `VACUUM INTO` copy of it, the run read,
 // or state, when the Agent echoes it back, when the push is interrupted, and when the Hub pushes
 // the Node's work again afterwards. Each value is a phrase of plain words, which no redaction by

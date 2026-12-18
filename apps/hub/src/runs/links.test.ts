@@ -13,7 +13,7 @@ import { afterOpenForCalls } from './links.js';
 import { runPusher } from './push.js';
 import { scriptedCalls } from './scripted-calls.js';
 
-// What the serving Hub does once a Node's Agent connection is open for calls (ADR-0054): it
+// What the serving Hub does once a Node's Agent connection is open for calls: it
 // withdraws the Node's unanswered runs, then starts its steps, over scripted connections.
 
 const nodeA = nodeIdentitySchema.parse('node-a');

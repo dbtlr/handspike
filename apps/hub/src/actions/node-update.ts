@@ -8,8 +8,8 @@ import { databasePathFrom } from './serve.js';
 
 export type { NodeUpdateResult } from '../update/operator.js';
 
-// `handspike-hub node update`: the operator's ask that ends step 3 (ADR-0040, ADR-0041), which the
-// Hub serving the database runs on its own update runner (ADR-0054): step 1 with a new attempt,
+// `handspike-hub node update`: the operator's ask that ends step 3, which the
+// Hub serving the database runs on its own update runner: step 1 with a new attempt,
 // then step 2 when step 1 fails, under the Node's update lock. It answers once the steps end.
 
 /** No step ran: the Node is not paired, is to pair again, or its steps are under way. */

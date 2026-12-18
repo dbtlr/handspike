@@ -1,4 +1,4 @@
-// The fixed programs the Hub runs on the far machine before the build is in place (ADR-0045), as
+// The fixed programs the Hub runs on the far machine before the build is in place, as
 // POSIX `sh` scripts. Each runs as `sh -c <script> sh <arguments>`, quoted for the login account's
 // shell, so every value reaches it as an argument and none is spliced into the script's text.
 
@@ -25,7 +25,7 @@ export type InstallLayout = {
 };
 
 /**
- * The installed copy's place under the server pattern (ADR-0045): a folder of root's in
+ * The installed copy's place under the server pattern: a folder of root's in
  * `/usr/local/libexec`, a folder for programs other programs run, which is root's on a stock
  * Linux and macOS alike. Root installs it, and the Hub may run it as any account. Only a test
  * states another, so that it installs inside its checkout as its own account.
@@ -38,7 +38,7 @@ export const systemLayout: InstallLayout = {
 };
 
 /**
- * The installed copy's place when the Hub logs in as the one account a Node is (ADR-0045): a
+ * The installed copy's place when the Hub logs in as the one account a Node is: a
  * folder of the account's own state, `~/.local/state/handspike-executor`, apart from the Agent's
  * own folders and the Agent's binary. The account installs it, without sudo, and the Hub runs it
  * only as that account, never as root or another account.

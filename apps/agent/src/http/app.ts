@@ -15,7 +15,7 @@ export type AgentAppSettings = {
 };
 
 /**
- * The Agent's HTTP listener, which serves health and nothing else (ADR-0054): every call the Hub
+ * The Agent's HTTP listener, which serves health and nothing else: every call the Hub
  * makes to an Agent travels over the Agent connection, so the listener takes no call and holds no
  * credential check.
  *

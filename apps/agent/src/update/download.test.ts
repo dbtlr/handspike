@@ -13,7 +13,7 @@ import { serveStandInHub } from '../stand-in-hub.js';
 import type { StandInHub } from '../stand-in-hub.js';
 import { hubDownload } from './download.js';
 
-// The build download of ADR-0054 against a stand-in Hub over real TLS: the Agent fetches each
+// The build download against a stand-in Hub over real TLS: the Agent fetches each
 // binary it would stage from the paired Hub, writes it to disk as it arrives, and checks it.
 
 const credential = newCredential('agent');

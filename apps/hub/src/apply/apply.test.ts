@@ -23,7 +23,7 @@ import { planNode } from './plan.js';
 import type { HeldOperation, NodePlan, PlanRow } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
-// Applying a plan to a Node (ADR-0031): the locked push, from a real database over scripted Agent
+// Applying a plan to a Node: the locked push, from a real database over scripted Agent
 // connections standing in for the Node's.
 
 const hubVersion = '0.4.0';
@@ -564,7 +564,7 @@ test('a different installed version changes the evidence of an otherwise identic
   ]);
 });
 
-// The change log of ADR-0057: a pushed run records, with the run, each change it carries out.
+// The change log: a pushed run records, with the run, each change it carries out.
 
 const fileChange: PlanRow = {
   action: 'update',

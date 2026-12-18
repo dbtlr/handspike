@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import type { StoreKey } from './seal.js';
 
-// The store key file (ADR-0052): the one place the Hub's store key is kept, beside the database
+// The store key file: the one place the Hub's store key is kept, beside the database
 // and never in it. It is JSON that grows only by adding fields, so a reader ignores a field it does
 // not know and a writer keeps it. A recovery key is a copy of this file.
 

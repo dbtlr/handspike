@@ -365,7 +365,7 @@ test('a file that is not valid UTF-8 is the file the plan saw, by the hash captu
   expect(readFileSync(join(dir, 'backups/home/.zshrc')).equals(latin1)).toBe(true);
 });
 
-// --- drift (ADR-0032) ---------------------------------------------------------------------------
+// --- drift ---------------------------------------------------------------------------
 
 test('files.file keeps the hash and declared bits of the content, never the content', () => {
   const inputs: FileInputs = {

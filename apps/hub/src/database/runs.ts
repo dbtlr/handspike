@@ -21,13 +21,13 @@ import type { PlannedChange } from './activity.js';
 import { recordBarrier, settleBarrier } from './network-hold.js';
 import { readJson } from './stores.js';
 
-// The Hub's record of each run it pushes (ADR-0044): the run and the outcome of its call, each
+// The Hub's record of each run it pushes: the run and the outcome of its call, each
 // operation's status as the Hub holds it, and the places in a Node's log that answers named before
 // the Hub held them. The push and the withdrawal record what their calls got through `RunStore`;
 // `./reports.ts` folds each report's `run` and `operation` entries in through `RunFolder`, in the
 // report's transaction. Every time here is the Hub's, in `toISOString` form.
 
-/** What the Hub holds of a run's call (ADR-0044). */
+/** What the Hub holds of a run's call. */
 export type RunOutcome = 'pending' | 'accepted' | 'refused' | 'unanswered' | 'withdrawn' | 'lost';
 
 /** An operation's status as the Hub holds it. */
@@ -94,7 +94,7 @@ export type RunChange = PlannedChange & { readonly operation: string };
 export type RunStore = {
   /**
    * Records `run`, pushed under `log`, with every operation pending, before the call, and logs in
-   * the same transaction each of `changes`, which the run carries out (ADR-0057).
+   * the same transaction each of `changes`, which the run carries out.
    */
   recordPending: (
     node: NodeIdentity,
@@ -281,7 +281,7 @@ function runStatements(database: Database) {
     stopOperations('skipped', detail, at, run);
   }
 
-  // Ends a run whose acceptance left the Node's log (ADR-0044), saying `why` in a clause: an
+  // Ends a run whose acceptance left the Node's log, saying `why` in a clause: an
   // operation the Hub holds as working may have run, so it is failed with its outcome unknown;
   // every other undecided one never started.
   function lose(run: string, why: string, at: string): void {
@@ -658,7 +658,7 @@ export type ReportFold = {
   /**
    * Whether `entry` is a fork: other content at a place an answer named, or the acceptance of a run
    * the Hub never pushed to the Node, holds as refused or withdrawn, or holds as accepted at another
-   * place (ADR-0044). The report records nothing from a fork on. Changes nothing.
+   * place. The report records nothing from a fork on. Changes nothing.
    */
   isFork: (entry: ReportEntry) => boolean;
   /** Folds `entry`, which is not a fork and which the Hub records now, into its run's record. */

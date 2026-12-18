@@ -9,7 +9,7 @@ The rig has two test machines, both [Tart](https://tart.run) virtual machines cl
 
 The rig mounts no Mac folder into a test machine, and starts it with `--no-graphics --no-clipboard`, so a formula that goes wrong as root has no mounted path to the Mac's files. A test machine does have network access through the Mac, which is how the Mac reaches it. So the Mac's own listening services, such as Remote Login when it is on, are reachable from a test machine, and a formula that acts on the network, such as one that joins a tailnet, can reach beyond it.
 
-Each test machine accepts an SSH password login to an administrator account named `user`, whose `sudo` asks for the same password. That password is the test machine's bootstrap credential ([ADR-0033](../../docs/decisions/0033-the-hub-makes-a-machine-a-node-over-ssh.md)). The rig generates it when the test machine starts and keeps it only in the rig's state directory, so the repository holds no credential. It reaches the test machine on the standard input of `tart exec`, never in a command's arguments or environment on the Mac.
+Each test machine accepts an SSH password login to an administrator account named `user`, whose `sudo` asks for the same password. That password is the test machine's bootstrap credential. The rig generates it when the test machine starts and keeps it only in the rig's state directory, so the repository holds no credential. It reaches the test machine on the standard input of `tart exec`, never in a command's arguments or environment on the Mac.
 
 The base images come with an account named `admin` whose password is publicly known. Before `up` returns, the rig configures each test machine to refuse SSH logins to it. Until then, from boot, that login is open on the test machine's address on the Mac's private network. The rig keeps using `admin` only through `tart exec`, which acts as the machine's console.
 
@@ -168,7 +168,7 @@ CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.
 
 ### Prove pairing on the guests
 
-The pairing test, `src/pairing.rig.test.ts`, proves the pairing of [ADR-0053](../../docs/decisions/0053-an-operator-approves-an-agents-pairing-request.md) with the shipped programs on each test machine. It needs a running rig, and runs one test for each test machine. Run the file alone: with `HANDSPIKE_RIG=1`, the rig's own integration test in this package starts and removes a rig of its own.
+The pairing test, `src/pairing.rig.test.ts`, proves [pairing](../../docs/pairing.md) with the shipped programs on each test machine. It needs a running rig, and runs one test for each test machine. Run the file alone: with `HANDSPIKE_RIG=1`, the rig's own integration test in this package starts and removes a rig of its own.
 
 ```sh
 (
@@ -188,7 +188,7 @@ See the [operator walkthrough results](../../docs/mac-pilot.md#repeat-the-pilot-
 
 ### Prove delivery over the Agent connection
 
-The delivery test, `src/delivery.rig.test.ts`, proves with the shipped programs on each test machine that the Hub calls an Agent only over the Agent connection ([ADR-0054](../../docs/decisions/0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)). It needs a running rig, and runs nine tests for each test machine, in order. Run the file alone, as the pairing test:
+The delivery test, `src/delivery.rig.test.ts`, proves with the shipped programs on each test machine that the Hub calls an Agent only over the Agent connection. It needs a running rig, and runs nine tests for each test machine, in order. Run the file alone, as the pairing test:
 
 ```sh
 (
@@ -207,7 +207,7 @@ On each test machine, the test checks that:
 1. `node apply --yes` ends with the run ended and every operation completed within seconds, and the Hub's database and output name no address for the Agent.
 2. The plan the guest's `handspike plan` shows and the plan `node apply` shows carry the same digest, and `handspike apply --yes` applies it.
 3. `node inventory --refresh` answers with a newer inventory each time.
-4. With the relay refusing the guest's connections moments after a run of the Node ended, `node apply --yes` pushes nothing and leaves the Node behind. When the connection returns, the Node gets the change within seconds, with no further command. That is well inside half its check-in interval of the earlier run's end, because the wait after a run's end does not hold an apply whose push never reached the Agent ([ADR-0031](../../docs/decisions/0031-the-hub-plans-and-pushes-runs-of-operations.md)).
+4. With the relay refusing the guest's connections moments after a run of the Node ended, `node apply --yes` pushes nothing and leaves the Node behind. When the connection returns, the Node gets the change within seconds, with no further command. That is well inside half its check-in interval of the earlier run's end, because the wait after a run's end does not hold an apply whose push never reached the Agent.
 5. After the Hub stops and starts again, the Agent connection opens again and an apply completes.
 6. After the Agent stops and starts again, the Hub records the connection closed, the connection opens again, and an apply completes.
 7. A run call the Agent receives while it is stopped with `SIGSTOP` gets no answer, and the Hub records the run as unanswered. Once the Agent continues, the run ends either accepted with each operation completed once, or withdrawn with none carried out. The declared file is then on the machine, and neither the Agent's log nor the Hub records an operation carried out twice.
@@ -411,7 +411,7 @@ older `python@3.14` and withdraws its declaration after reconnecting.
 
 The pairing test above proves the Agent connection and the CLI's verified requests with the shipped programs, including recovery after a cut link and a Hub restart. The connection proof below runs a proof program and a proof Hub instead, and stays for what only it covers on the test machines: a Hub that replaces its listener to renew its serving certificate, and the idle cost of a connection, which it measures.
 
-The [connection proof](../../docs/decisions/0051-the-agent-opens-an-encrypted-connection.md) needs both disposable machines. This test and the local TLS tests use `openssl` from `PATH`, either macOS LibreSSL or OpenSSL 3 or later. Handspike uses it to make a fresh trust anchor for the Hub, and each serving certificate the anchor signs, with their keys in memory. The proof leaves a guest executable on each disposable machine. Start from the repository root with no other rig in use.
+The connection test needs both disposable machines. This test and the local TLS tests use `openssl` from `PATH`, either macOS LibreSSL or OpenSSL 3 or later. Handspike uses it to make a fresh trust anchor for the Hub, and each serving certificate the anchor signs, with their keys in memory. The proof leaves a guest executable on each disposable machine. Start from the repository root with no other rig in use.
 
 ```sh
 (

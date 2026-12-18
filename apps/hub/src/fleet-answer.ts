@@ -13,7 +13,7 @@ import { captureScope } from '@handspike/engine/layers/root.js';
 
 import { composeNode } from './fleet-node.js';
 
-// What the Hub names in its answer to a report (ADR-0043) from the Fleet configuration: the capture
+// What the Hub names in its answer to a report from the Fleet configuration: the capture
 // scope and the check-in interval it declares for the Node, both read from the Hub's checkout of it
 // in one composition of the Node.
 
@@ -54,7 +54,7 @@ export type NodeFleetAnswer = FleetAnswer & {
  *   empty, or none, with the reason, when the file sets a number `checkInIntervalSchema` refuses.
  *
  * It reads and checks the whole Fleet configuration first, so a file it cannot read, another
- * Node's included, gives no Node either (ADR-0043); so does a checkout that does not declare the
+ * Node's included, gives no Node either; so does a checkout that does not declare the
  * Node. Never throws.
  */
 export async function nodeFleetAnswer(node: string, checkout: string): Promise<NodeFleetAnswer> {

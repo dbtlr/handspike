@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// The version check of ADR-0040. Every request and call between the CLI, the Hub, and the Agent
+// The version check. Every request and call between the CLI, the Hub, and the Agent
 // carries the `Handspike-Version` header, and the receiver checks it before the caller's
 // credential. The header's name, the grammar of its value, and the shape of the refusal never
 // change, so every version of each program can read every other's.
@@ -166,7 +166,7 @@ export function hubPolicy(hubVersion: string): VersionPolicy {
 /**
  * The Agent's policy for every path but health and the update call: the Hub alone, at exactly the
  * Agent's own version, prerelease included. The Hub calls an Agent at another version only through
- * the update call (ADR-0040), so any other call from a Hub at another version is refused.
+ * the update call, so any other call from a Hub at another version is refused.
  */
 export function agentPolicy(agentVersion: string): VersionPolicy {
   return {
@@ -180,7 +180,7 @@ export function agentPolicy(agentVersion: string): VersionPolicy {
 
 /**
  * The Agent's policy for the update call: the Hub alone, at any version, so a Hub can bring an
- * Agent at any version to its own (ADR-0040, ADR-0041). The header must still be present and well
+ * Agent at any version to its own. The header must still be present and well
  * formed, and must name the Hub.
  */
 export function agentUpdatePolicy(agentVersion: string): VersionPolicy {

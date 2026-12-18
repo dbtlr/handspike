@@ -13,7 +13,7 @@ import { Hono } from 'hono';
 import { proofHubCredential } from './proof-guest.js';
 
 /**
- * A Hub identity for one proof (ADR-0051): a new trust anchor, and a serving certificate it signed
+ * A Hub identity for one proof: a new trust anchor, and a serving certificate it signed
  * for `address`. Only the anchor's certificate goes to the guest.
  */
 export async function proofIdentity(address: string, workFolder: string) {

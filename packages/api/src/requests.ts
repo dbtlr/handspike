@@ -6,9 +6,9 @@ import { logIdentitySchema, nodeIdentitySchema, runIdentitySchema } from './iden
 import { entryPositionSchema, networkChecks } from './run.js';
 import { sudoPasswordSchema } from './sudo.js';
 
-// The CLI's requests to the Hub (ADR-0046): plan, apply, the run read, and state, each for the Node
-// whose CLI credential the request carries. A request body refuses a field it does not know
-// (ADR-0040). An answer grows only by adding fields and a reader ignores a field it does not know,
+// The CLI's requests to the Hub: plan, apply, the run read, and state, each for the Node
+// whose CLI credential the request carries. A request body refuses a field it does not know.
+// An answer grows only by adding fields and a reader ignores a field it does not know,
 // so every answer schema strips unknown keys. No answer carries an operation's inputs, which can
 // hold secret values.
 
@@ -26,7 +26,7 @@ export type Wire<T> = T extends string | number | boolean | null | undefined
 export type WireOf<Schema extends z.ZodType> = Wire<z.output<Schema>>;
 
 /**
- * A plan's digest (ADR-0046): the SHA-256, in lowercase hexadecimal, of the canonical JSON of what
+ * A plan's digest: the SHA-256, in lowercase hexadecimal, of the canonical JSON of what
  * the push would carry and what it would leave out.
  */
 export const planDigestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
@@ -134,7 +134,7 @@ export const heldOperationSchema = z.object({
 
 /** An operation the plan sends, with what the formula says it does. */
 export const plannedOperationSchema = z.object({
-  /** Set when the plan sends the operation again for a reason drift gave (ADR-0040). */
+  /** Set when the plan sends the operation again for a reason drift gave. */
   again: driftReasonSchema.optional(),
   description: z.string(),
   ...choices,
@@ -222,7 +222,7 @@ export const applyRefusalSchema = z.discriminatedUnion('kind', [
 
 export type ApplyRefusal = WireOf<typeof applyRefusalSchema>;
 
-/** The Hub's record that a Node is behind (ADR-0031): planned changes not known to have completed. */
+/** The Hub's record that a Node is behind: planned changes not known to have completed. */
 export const behindRecordSchema = z.object({
   /** One sentence for the operator. */
   detail: z.string(),
@@ -274,7 +274,7 @@ export const recordedOperationSchema = operationViewSchema.extend({
 
 export type RecordedOperation = WireOf<typeof recordedOperationSchema>;
 
-/** What the Hub holds of a run's call (ADR-0044). */
+/** What the Hub holds of a run's call. */
 export const runOutcomeSchema = z.enum([
   'pending',
   'accepted',
@@ -366,7 +366,7 @@ export const providerOutcomeSchema = z.enum(['ok', 'failed', 'missing', 'unreada
 /**
  * One capture source's latest capture outcome, as the state answer gives it. `provider` names the
  * source: the field keeps the name it had before capture sources were named, since an answer only
- * grows (ADR-0040).
+ * grows.
  */
 export const providerStateSchema = z.object({
   outcome: providerOutcomeSchema,
@@ -401,7 +401,7 @@ export type RunSummary = WireOf<typeof runSummarySchema>;
 export const stateAnswerSchema = z.object({
   behind: behindRecordSchema.nullable(),
   /**
-   * The Node's latest drift snapshot (ADR-0032, ADR-0043), or absent when its Agent has never
+   * The Node's latest drift snapshot, or absent when its Agent has never
    * re-checked. A Hub before drift names none.
    */
   drift: nodeDriftSchema.optional(),

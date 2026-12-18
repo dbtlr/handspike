@@ -11,12 +11,12 @@ import { EX_DATAERR, FatalError } from '@loomcli/core';
 import { hubStore } from '../store/store.js';
 import { hubCredentials } from './hub-credentials.js';
 
-// The Hub's record of the Nodes it has paired and their credentials (ADR-0053, which carries these
-// rules of ADR-0042 forward). A pairing records a Node's three credentials in one transaction;
+// The Hub's record of the Nodes it has paired and their credentials.
+// A pairing records a Node's three credentials in one transaction;
 // revoking ends them; and a presented Agent or CLI credential is found by its hash. The Hub keeps
 // the hashes of the Agent and CLI credentials, never the credentials, and its own credential for
 // each Agent through `./hub-credentials.ts`. Each pairing and each revocation raises the trust
-// count in its own transaction (ADR-0052), so a database restored from before one is found out.
+// count in its own transaction, so a database restored from before one is found out.
 //
 // A Node is paired only by approving its pairing request (`./pairing-requests.ts`), which records
 // the hashes the Agent sent through `pairingWriter`; adoption approves one too. Tests that need a

@@ -65,7 +65,7 @@ import { startSsh } from './spawn.js';
 import type { SshInput, SshProcess } from './spawn.js';
 import { buildTargetOf, parseTargetProbe, targetProbeScript, targetSystem } from './target.js';
 
-// The Hub's SSH transport (ADR-0045): one OpenSSH master connection to a machine, the build checked
+// The Hub's SSH transport: one OpenSSH master connection to a machine, the build checked
 // and installed on it, and sessions over the master with the installed copy's `executor` command,
 // each a Channel. The protocol's client turns a Channel into an Executor (connect.ts).
 
@@ -89,7 +89,7 @@ export type SshTransport = {
   installed: string;
   /**
    * Whether the installed copy is root's, which the Hub may run as any account, or the login
-   * account's own, which it runs only as that account (ADR-0045).
+   * account's own, which it runs only as that account.
    */
   copy: 'root' | 'login';
   /**
@@ -489,7 +489,7 @@ class Transport {
     };
   }
 
-  /** Read inventory as the login account without starting an executor (ADR-0049). */
+  /** Read inventory as the login account without starting an executor. */
   async inspect(needsFacts: readonly string[]): Promise<Inventory> {
     const { login, signal } = this.#parts;
     this.#assertOpen();

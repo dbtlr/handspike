@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 
-// Reading the body of a call to the Hub or the Agent, such as a report (ADR-0043) or a push
-// (ADR-0044). A body the reader cannot take is malformed, and the answer names the field in one
+// Reading the body of a call to the Hub or the Agent, such as a report or a push.
+// A body the reader cannot take is malformed, and the answer names the field in one
 // sentence and never echoes a value sent, since a report or a run's inputs can carry secret values.
 
 export type ReadBody<T> =

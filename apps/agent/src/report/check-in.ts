@@ -9,13 +9,13 @@ import { logChanges } from './capture.js';
 import type { ReportOutcome } from './hub-client.js';
 import type { scriptChecks } from './scripts.js';
 
-// The Agent's check-in loop (ADR-0043). It checks in as soon as it starts and then every interval,
+// The Agent's check-in loop. It checks in as soon as it starts and then every interval,
 // each wait varied by up to a tenth either way. A check-in captures the Node, logs each capture source
 // whose result changed, and reports; a prompt report reports without capturing. One check-in or
 // report runs at a time. A recorded answer that names a capture scope other than the one held
-// asks for one more check-in, which follows the report in progress (ADR-0043).
+// asks for one more check-in, which follows the report in progress.
 //
-// The interval changes while the loop runs (ADR-0043): a recorded answer that changes the interval
+// The interval changes while the loop runs: a recorded answer that changes the interval
 // the Agent runs at replaces the wait for the next check-in with one of the new interval, counted
 // from that answer, and asks for one prompt report, which names it. Every later report names it,
 // and it caps the wait before a retry after no answer.
@@ -37,12 +37,12 @@ import type { scriptChecks } from './scripts.js';
 // fails, in a capture's logging or, through `fail`, in the run queue: what the log holds is then
 // the record, and the next start settles from it.
 //
-// Runs (ADR-0044) hang on the loop in three places: `untilHeld`, the gate an operation waits at
+// Runs hang on the loop in three places: `untilHeld`, the gate an operation waits at
 // until an answer shows the Hub holds its `working` entry; `checkInLogged`, the capture a run's
 // end waits for; and `onMovedAside`, which tells the runs to let go when the log moves aside. A
 // move aside rejects every wait on the old log before the new log's capture starts.
 //
-// Drift (ADR-0032, ADR-0043): after its capture, and only when no run is held, a check-in re-checks
+// Drift: after its capture, and only when no run is held, a check-in re-checks
 // the desired state the Agent keeps, bounded in time as the capture is. Its snapshot rides the
 // reports of that check-in until one carrying it is recorded. A prompt report, a retry after no
 // answer, and any report built while a run is held carry none, and a run accepted drops a snapshot
@@ -129,7 +129,7 @@ export type CheckInOptions = {
   readonly drift?: DriftCheck;
   /** The facts the next report names, read when each report is built. */
   readonly facts: () => ReportFacts;
-  /** The completed update attempts, read when each report is built (ADR-0041). */
+  /** The completed update attempts, read when each report is built. */
   readonly completedAttempts: () => readonly AttemptIdentity[];
   /** The check-in interval the loop starts at, in whole seconds. */
   readonly intervalSeconds: number;
@@ -148,14 +148,14 @@ export type CheckInLoop = {
   readonly reportNow: () => void;
   /**
    * Resolves once a report's answer shows the Hub holds the entry at `sequence` of the log named
-   * `identity`, or one beyond it: ADR-0044's gate before an operation starts. Rejects at once when
+   * `identity`, or one beyond it: the gate before an operation starts. Rejects at once when
    * `identity` is not the open log's, and later when the log is moved aside, the loop ends, or it
    * stops, so nothing waiting on it starts.
    */
   readonly untilHeld: (identity: LogIdentity, sequence: number) => Promise<void>;
   /**
    * Asks for a check-in, and resolves once the capture of a check-in that starts after this call
-   * has logged what it found, or logged nothing because it was left behind (ADR-0044: a run ends
+   * has logged what it found, or logged nothing because it was left behind (a run ends
    * after the Agent captures). A call in the same turn as `startCheckIns` waits on the check-in at
    * start. Rejects when the log is moved aside before that capture starts, or when the capture
    * throws or the loop stops or ends.

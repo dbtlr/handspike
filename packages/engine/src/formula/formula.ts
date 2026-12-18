@@ -8,8 +8,8 @@ import type { Executor } from '../executor/executor.js';
 import type { KeptThing } from './drift.js';
 
 /**
- * One typed change to a Node: the desired state of one thing, and the formula that reaches it
- * (ADR-0031, ADR-0032). The planner builds it with `operation`, so its id is always the formula's
+ * One typed change to a Node: the desired state of one thing, and the formula that reaches it.
+ * The planner builds it with `operation`, so its id is always the formula's
  * name and the thing it names.
  */
 export type Operation = {
@@ -17,7 +17,7 @@ export type Operation = {
   id: string;
   /** The name of the formula that carries it out. */
   formula: string;
-  /** The version of that formula the operation was built from; only that exact version carries it out (ADR-0040). */
+  /** The version of that formula the operation was built from; only that exact version carries it out. */
   formulaVersion: number;
   /**
    * The whole desired state of the thing, as JSON values in the shape the formula's `inputs`
@@ -34,12 +34,12 @@ export type Operation = {
    */
   requires: readonly string[];
   /**
-   * An attended operation (ADR-0004). When it fails, the run stops: every operation not yet
-   * started is skipped (ADR-0031). The planner marks it.
+   * An attended operation. When it fails, the run stops: every operation not yet
+   * started is skipped. The planner marks it.
    */
   attended?: boolean | undefined;
   /**
-   * A barrier (ADR-0031): when it fails, the run stops as for an attended operation. The planner
+   * A barrier: when it fails, the run stops as for an attended operation. The planner
    * marks it.
    */
   barrier?: boolean | undefined;
@@ -60,19 +60,15 @@ export const operationSchema = z.object({
 });
 
 /**
- * What a formula needs to be carried out (ADR-0032). The planner compares it with what the Agent may
- * do, and gives the operation to the Agent, to a person, or to the Hub over SSH.
- *
- * - `user`: the account the Agent manages, with no sudo.
- * - `sudo`: a root action, within the Agent's declared sudo scope or authorized by a person. How
- *   the planner compares it with a Node's sudo rules is HSPK-45's design.
- * - `ssh-access`: changes SSH access, which includes accounts, their keys, and sudo rules; only the
- *   Hub carries it out, over SSH.
+ * The planner uses this classification to hold non-user work during catch-up.
+ * A user formula can still need sudo for a particular operation. The declaration
+ * and the Node’s reported needs determine whether the operator must authorize it.
+ * Only the Hub changes SSH access.
  */
 export type Privilege = 'user' | 'sudo' | 'ssh-access';
 
 /**
- * What the probe found. A formula never guesses (ADR-0032): when the machine is in a shape it does
+ * What the probe found. A formula never guesses: when the machine is in a shape it does
  * not recognize, it says so, with everything it found, and the operation fails without applying.
  */
 export type Probed<Found> =
@@ -81,7 +77,7 @@ export type Probed<Found> =
 
 /**
  * How `apply` went: a program that fails fails the operation, and nothing more of it runs. For
- * `applyMany`, verification decides each item except those explicitly refused (ADR-0032).
+ * `applyMany`, verification decides each item except those explicitly refused.
  * `detail` says what ran and what it printed.
  */
 export type Applied = ({ ok: true; detail: string } | { ok: false; detail: string }) & {
@@ -108,8 +104,8 @@ export type FormulaContext = {
    * Copies a file or folder that apply is about to replace or delete into this run's backup folder,
    * named by its path on disk: under `home/` in the backup folder for a path that is the home on
    * disk or lies in it, and under `root/` for any other. `path` is absolute or `~/`, and one that
-   * fails the executor's path rule, such as one with a `..` part, rejects and records nothing
-   * (ADR-0034). The backup holds what was there before the run: a
+   * fails the executor's path rule, such as one with a `..` part, rejects and records nothing.
+   * The backup holds what was there before the run: a
    * path backed up once is never saved again in the run, a path that was absent the first time
    * stays recorded as absent, and backing up a folder never overwrites a file inside it that was
    * saved earlier. A backup that would put one kind of thing where another was saved, such as a
@@ -136,14 +132,14 @@ export type FormulaContext = {
 };
 
 /**
- * Everything handspike knows about reaching one kind of desired state (ADR-0032). `runOperations`
+ * Everything handspike knows about reaching one kind of desired state. `runOperations`
  * carries an operation out in five parts:
  *
  * 1. Inputs: parse the operation's inputs with `inputs`. Inputs that do not parse fail it.
  * 2. Probe: `probe` reads the current state and the facts the formula depends on. It reads live
  *    values, unredacted, since redaction happens only when results leave `runOperations`.
  *    `check` is handed the executor's home, so it compares the inputs and the live values with
- *    both in the captured `~/` form (`homeRelative`, ADR-0039).
+ *    both in the captured `~/` form (`homeRelative`).
  * 3. Check: `check` compares what was found with the inputs. When it holds, the operation completes
  *    with nothing changed.
  * 4. Apply: `apply` runs fixed programs, chosen from what was found, through the executor.
@@ -177,14 +173,14 @@ export type Formula<Inputs = unknown, Found = unknown> = {
   /**
    * The inputs with every secret value in them replaced, for a formula whose inputs name a secret
    * as data rather than as a key, such as a git key `github.token` with its value. Absent,
-   * `runOperations` redacts the inputs by key name and value shape (ADR-0048).
+   * `runOperations` redacts the inputs by key name and value shape.
    */
   redact?(inputs: Inputs): Inputs;
   probe(ctx: FormulaContext, inputs: Inputs): Promise<Probed<Found>>;
   /**
    * True when the desired state already holds. Pure: it reads only what the probe found, and the
    * executor's home, with which it puts the declared and the live value in the captured `~/` form
-   * before comparing them (`homeRelative`, ADR-0039).
+   * before comparing them (`homeRelative`).
    */
   check(inputs: Inputs, found: Found, home: string): boolean;
   apply(ctx: FormulaContext, inputs: Inputs, found: Found): Promise<Applied>;
@@ -203,7 +199,7 @@ export type Formula<Inputs = unknown, Found = unknown> = {
     items: readonly { inputs: Inputs; found: Found }[],
   ): Promise<Applied>;
   /**
-   * How the desired state an operation reached is kept and checked again for drift (ADR-0032).
+   * How the desired state an operation reached is kept and checked again for drift.
    * Absent, the formula keeps its inputs as they are and re-checks them with its own probe and
    * check, and refuses to keep them when its own `redact` would change them. `'none'` keeps
    * nothing, for a formula whose operations reach no state of their own, such as one that only
@@ -215,12 +211,12 @@ export type Formula<Inputs = unknown, Found = unknown> = {
 };
 
 /**
- * A formula's recorded form of the desired state it reached, and how to check it again (ADR-0032).
+ * A formula's recorded form of the desired state it reached, and how to check it again.
  * The Agent keeps the recorded form, the latest for each thing, and on each scheduled check-in
  * probes for it and checks it.
  *
  * The recorded form holds every secret value, and every value redaction would change, only as
- * its fingerprint (ADR-0048), and holds no large content, such as a whole file, only its hash. A
+ * its fingerprint, and holds no large content, such as a whole file, only its hash. A
  * recorded form that redaction, or the formula's own `redact` where it keeps its inputs
  * as they are, would still change is not kept. It holds what was reached, never
  * what the Node follows: for a thing that tracks its latest release, it names the release that was
@@ -239,7 +235,7 @@ export type Drift<Inputs, Found, Recorded> = {
    * The recorded form of what a completed operation reached, from its inputs and what its last
    * probe found, or null when the operation removed the thing, which retires the thing's record.
    * `home` is the executor's home folder: a value is put in the captured `~/` form
-   * (`homeRelative`, ADR-0039) before it is fingerprinted, as the probe puts the live value, so a
+   * (`homeRelative`) before it is fingerprinted, as the probe puts the live value, so a
    * `~/` path and the same path written in full keep one fingerprint.
    */
   record(inputs: Inputs, found: Found, home: string): Recorded | null;
@@ -284,7 +280,7 @@ export function operation<Inputs, Found>(
 }
 
 /**
- * Where one operation ended (ADR-0031). `completed`: the desired state holds, whether anything was
+ * Where one operation ended. `completed`: the desired state holds, whether anything was
  * changed or it was found already true. `failed`: it could not be reached, or the run could not
  * carry it out as planned. `skipped`: it was not tried, because an operation it requires did not
  * complete.
@@ -295,6 +291,6 @@ export type OperationResult = {
   /** The formula's one-line description of it. Redacted. */
   operation: string;
   status: 'completed' | 'failed' | 'skipped';
-  /** What ran and what the probe found, or why it failed or was skipped. Redacted (ADR-0048). */
+  /** What ran and what the probe found, or why it failed or was skipped. Redacted. */
   detail: string;
 };
