@@ -1,0 +1,74 @@
+# Boundaries a change must preserve
+
+## One place plans for the fleet
+
+One Hub plans changes separately for each Node from the Fleet configuration
+and the Node’s reported state. The CLI asks the Hub for a plan. The Agent
+carries out the operations the Hub sends it.
+This gives people and AI operators the same view of the work without copying
+the fleet’s configuration to every Node.
+
+The operator owns editing, versioning and restoring the Fleet configuration
+folder. An apply leaves it alone. Git is optional.
+
+Use the same scopes to select declarations across lanes. Conflicting choices
+at equal priority need an explicit resolution. The order of tags must never
+decide which policy a Node gets. [Scope checks](../packages/engine/src/layers/compose.test.ts)
+
+## A report can finish an apply
+
+Planning changes nothing. A reviewed digest binds the immediate push. If
+the Node is away during an apply, the Hub remembers that it is behind.
+Both the Node and the folder can change while it sleeps.
+
+On a later report the Hub plans again from the current folder and fresh
+observations. **Later edits to routine work can reach a behind Node without
+another apply.** Attended work waits for an operator. A report from a settled
+Node can reveal drift without starting an apply.
+[Both cases](../apps/agent/src/runs/scripts-round-trip.test.ts)
+
+## Permission has a scope and a lifetime
+
+Pairing identifies a specific Agent. A CLI request speaks for its own Node,
+and the Hub checks its grant to apply. The operator on the Hub can target
+other Nodes. A new way to ask for work must preserve those distinctions.
+[Request checks](../apps/handspike/src/hub/requests.test.ts)
+
+The Agent works as the managed account. Discovering a need for sudo grants
+no permission to use it.
+One-run sudo authorization expires with the run. Independent work, such as
+scheduled package upgrades, stays within the permission the Node actually
+received. An edit on the Hub cannot revoke that permission while the Node
+is offline. [Offline checks](../apps/agent/src/runs/updates-round-trip.test.ts)
+
+## Keep a way back in
+
+The Agent opens the authenticated, encrypted connection the Hub uses for
+calls. A Node needs only a route out. SSH access is separate and optional.
+Preserve a way to update a paired Agent that missed releases, even when
+ordinary work is incompatible. [Version checks](../packages/api/src/version.test.ts)
+
+An existing connection can survive a change that breaks the next login.
+After a network change, prove a fresh connection and any managed SSH login.
+After failed verification, resuming work also needs fresh approval. A
+restored Hub can likewise appear healthy while trusting a revoked Node.
+When trust records disagree, wait for operator confirmation.
+[Recovery checks](../apps/agent/src/runs/scripts-round-trip.test.ts) · [Restore checks](../apps/hub/src/store/store.test.ts)
+
+## Verify what happened
+
+An observation can be stale. Check the real target before changing it and
+verify the result, with the same meaning for paths and operations locally
+and over SSH. A check that cannot run leaves the outcome unknown.
+[Formula checks](../packages/engine/src/formula/run.test.ts) · [Shared executor checks](../packages/engine/src/executor/contract-suite.ts)
+
+A lost reply can mean the work already ran. Resolve the original push
+before sending a new run. On reconnect, replay reports without repeating
+the work. Show gaps when the history cannot be recovered.
+[Reconnect checks](../apps/agent/src/runs/connection-round-trip.test.ts)
+
+Permission to use a secret gives no permission to disclose it. Keep secrets
+out of plans, history, stored checks and results. Prefer evidence that omits
+sensitive data at the source, such as a file digest in place of its contents.
+Redaction can miss unfamiliar values.
+[Capture and replay checks](../apps/agent/src/report/report-round-trip.test.ts)
