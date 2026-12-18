@@ -63,3 +63,4 @@ The fleet chooses which installed packages may advance between applies, through 
 - 2026-12-15: Define how package declarations select eligible manager releases.
 - 2026-12-15: Keep the opt-in and update interval in the Fleet configuration.
 - 2026-12-17: [ADR-0056](0056-network-recovery.md) requires attended changes for selected VPN and firewall packages. A fleet may mark further network effects. The list does not select packages for installation.
+- 2026-12-17: A procedure stage that changes the Fleet configuration rested on ADR-0002. Whether and how a stage changes it is settled by the work that builds procedure stages. Rollback through the `down` steps a recipe declares stands, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).

@@ -4,7 +4,7 @@ title: "ADR-0004 - Operations are routine unless marked attended"
 description: "A released operation applies with nobody watching, whether the Hub pushes it at once or when the Node next checks in, unless its kind or a declaration marks it attended."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-13
+modified: 2026-12-17
 ---
 # ADR-0004 - Operations are routine unless marked attended
 
@@ -30,3 +30,4 @@ A declaration can mark a kind of operation, a service, or a whole Node attended.
 - 2026-12-07: A run someone started is one an operator starts and follows, such as the run pushed at once when an operator applies; a run the Hub pushes on its own after a report carries no attended operation, from [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md).
 - 2026-12-11: Which operations are attended is declared, and handspike's patterns mark the lock-out risks; the core keeps no fixed list of attended kinds, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
 - 2026-12-13: A declared or discovered need for sudo also holds work in an ordinary operator apply. See [ADR-0050](0050-authorize-sudo-for-one-apply-run.md).
+- 2026-12-17: Approving an apply's plan covers everything in it; there are no releases, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).

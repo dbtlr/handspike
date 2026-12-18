@@ -4,7 +4,7 @@ title: "ADR-0037 - A pinned version moves only through a released change, and th
 description: "A declaration can pin what it installs, and an operator moves or sets a pin through a request that becomes a change to the Fleet configuration. Whether a thing is pinned, follows a range, or follows its latest release is its declaration's. The Hub lists outdated pins and moves nothing on its own."
 status: proposed
 created: 2026-11-30
-modified: 2026-12-16
+modified: 2026-12-17
 ---
 
 # ADR-0037 - A pinned version moves only through a released change, and the Hub lists outdated pins
@@ -45,3 +45,4 @@ An applied range or `latest` allows an independent upgrade only with explicit `a
 - 2026-12-15: Distinguish package ranges from pins, and report eligibility independently of drift.
 - 2026-12-15: Exclude fixed versions from scheduled upgrades.
 - 2026-12-16: Hold native apt name conflicts and protect pins during dependency resolution.
+- 2026-12-17: The Hub writes no pin and opens no transaction, and there are no requests to pin, unpin or move a pin, so none needs the grant to manage the Fleet configuration. An operator pins, unpins or moves a pin by changing its declaration and applying it. The list of outdated pins stays, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).
