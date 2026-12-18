@@ -43,4 +43,4 @@ A Satellite carries tags and has its own scope in the same way ([ADR-0016](0016-
 
 - 2026-11-30: Added the exception for skills and rules, from [ADR-0038](0038-skills-and-rules-target-by-one-block-and-instructions-files-are-owned-whole.md).
 - 2026-12-11: A variable, a value declared once and named from other declarations, substitutes a value and selects nothing, so it is not a conditional; a difference between Nodes is still a scope, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md). Skills and rules are no longer an exception: like any declaration, they sit at a scope.
-- 2026-12-17: Validation runs when the Hub reads the Fleet configuration to plan, since there is no release step, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).
+- 2026-12-17: Validation runs when the Hub composes a Node to plan it, so a conflict is caught at the first plan of a Node it affects, since there is no release step, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).
