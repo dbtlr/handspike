@@ -37,7 +37,7 @@ An operator on the Hub's machine, where it can edit the Fleet configuration fold
 
 1. It settles the workspace's details with the person who asked, and creates the repository, its first files, and its shared records with its own tools.
 2. It adds the workspace's entry to the scopes of the Nodes that should hold it.
-3. It plans each of those Nodes, shows the plan, and applies it. The Hub pushes the placing steps to each Node that is connected, and a Node that is away places the workspace when it next reports.
+3. It plans each of those Nodes, shows the plan, and applies it. The Hub pushes the placing steps to each Node that is connected. A Node that is away is left behind and places the workspace when it next reports ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). The Hub cannot plan a Node that has never reported, so the operator plans and applies it after its first report.
 
 For an existing repository, the operator skips creating the repository, creates any shared record it lacks, and continues at step 2.
 
