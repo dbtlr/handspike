@@ -297,7 +297,7 @@ _Avoid_: Init, scaffold, create
 An outside tool that a workspace is bootstrapped into and that each Node holding the workspace is set up with, such as Mimir or T3 Code.
 
 **Placing a workspace**:
-Setting a declared workspace up on a Node, through the fleet's own recipe repeated for each workspace.
+Setting a declared workspace up on a Node, by the fleet's own recipe.
 _Avoid_: Linking a workspace
 
 ## Recipes and lanes
