@@ -52,25 +52,27 @@ versions were unknown or could not be reported within the bounds.
 ## Read what a run changed
 
 When the Hub records a run it pushes, from `node apply`, the CLI's `apply`
-or the catch-up after a report, it records with the run a `planned` entry for
-each change the plan showed that the run carries out. Each entry has source
+or the catch-up after a report, it records with the run, in the same
+transaction, a `planned` entry for each change of the plan that the run
+carries out. Each entry has source
 `operator`, the `run`, and the operation that carries out the change as its
 `subject`. Its `change` names the capture source as `provider`, the `action`
 (`install`, `update`, `convert` or `remove`), the `item` and the `detail`, as
-the plan showed them. For example:
+the plan names them. No one sees the plan of a catch-up, but its entries read
+the same way. For example:
 
 ```json
 {
   "source": "operator",
   "subject": "files.file:~/.config/tool/settings.toml",
   "event": "planned",
-  "run": "run-…",
+  "run": "0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d",
   "reason": "The run carries out this change. The entries for its subject that follow give the outcome.",
   "change": {
     "provider": "files",
     "action": "update",
     "item": "~/.config/tool/settings.toml",
-    "detail": "tool/settings.toml; replaces the current file (backed up)"
+    "detail": "base/files/.config/tool/settings.toml; replaces the current file (backed up)"
   }
 }
 ```
@@ -86,10 +88,18 @@ A change that is not in the run gets no `planned` entry: one the Hub cannot
 apply, such as `missing` or `unmanaged`, and one whose operation the plan
 held, which has its `held` entry instead and gets its `planned` entry with
 the run that later carries it. Runs the Hub carries out itself over SSH, for
-adoption, approved account changes and the update steps, record no changes.
+adoption, approved account and key changes and the update steps' reinstall,
+record no changes.
 
-The Hub records no operation inputs, so no file content or value appears. The
-`item` and the `detail` pass the same redaction as an operation's detail.
+The Hub records the plan's description of each change, never the operation's
+inputs, so a file's content, a key's value and a script's commands stay out.
+A job change is the exception: its `detail` writes out the job's declared
+command, arguments and schedule, as the plan does. The `subject`, the `item`
+and the `detail` pass the same redaction as an operation's detail, so a
+`planned` subject matches the subject of the entries that follow. That
+redaction removes only what [capture redacts](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md),
+known credential shapes and values under sensitive names, so keep secret
+values out of a job's declaration.
 
 ## Check a scheduled job
 
