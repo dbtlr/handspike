@@ -17,8 +17,9 @@ decide which policy a Node gets. [Scope checks](../packages/engine/src/layers/co
 
 ## A report can finish an apply
 
-Planning changes nothing. A reviewed digest binds the immediate push. If
-the Node is away during an apply, the Hub remembers that it is behind.
+Planning a Node’s Fleet configuration is read-only. A reviewed digest binds
+the immediate push. If the Node is away during an apply, the Hub remembers
+that it is behind.
 Both the Node and the folder can change while it sleeps.
 
 On a later report the Hub plans again from the current folder and fresh

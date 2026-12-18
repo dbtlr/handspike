@@ -259,8 +259,7 @@ plan shows the check that the next apply will perform.
 
 Removing a declaration leaves its resources in place. If the Agent still monitors
 the step, the next plan shows an operation to stop monitoring it. Applying that
-operation forgets the check without running Bash or calling `down`. A procedure's
-automatic rollback is separate from ordinary apply.
+operation forgets the check without running Bash or calling `down`.
 
 Set `checkTimeoutSeconds` (default 30) and `changeTimeoutSeconds` (default 600)
 to positive whole seconds to change the limits. The change limit applies to

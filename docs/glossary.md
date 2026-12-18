@@ -19,6 +19,9 @@ _Avoid_: Center, controller, master, server
 A managed machine whose paired Agent has reported to the Hub.
 _Avoid_: System, host, machine, box
 
+**Satellite**:
+A machine whose Agent has yet to report to the Hub, including a machine without an Agent.
+
 **Agent**:
 The service that carries out work on a Node and reports to the Hub.
 _Avoid_: Client, worker, minion, daemon
@@ -332,7 +335,7 @@ The part of a script step that removes what the step manages when its absence is
 _Avoid_: Rollback script, undo
 
 **Pattern**:
-An optional arrangement for a particular kind of setup, such as server adoption.
+A named setup Handspike ships that a fleet can opt into, such as the server pattern for adoption.
 _Avoid_: Preset, template, default
 
 **Harness**:

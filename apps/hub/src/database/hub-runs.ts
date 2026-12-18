@@ -33,7 +33,7 @@ export type HubRecordedOperation = HubOperation & {
   readonly status: OperationStatus;
   /** The detail of the status the operation ended in, or `undefined` while it has not ended. */
   readonly detail: string | undefined;
-  /** A declared action that was working when the Hub stopped carrying out its run. */
+  /** The Hub stopped mid-operation and cannot tell whether the change took effect. */
   readonly outcomeUnknown: boolean;
   readonly statusAt: string;
 };
@@ -74,8 +74,7 @@ export type HubRunStore = {
   /**
    * Ends every run on `node` that the Hub stopped carrying out without ending its record: an
    * operation that was working is failed, naming that the Hub stopped, and every other undecided
-   * one is skipped. No operation is marked as a declared action yet, so the one that was working
-   * has its outcome recorded as unknown, as a pushed run's does.
+   * one is skipped. The interrupted operation's outcome is unknown.
    * Returns the runs it ended, oldest first.
    */
   endStopped: (node: NodeIdentity, at: string) => readonly RunIdentity[];

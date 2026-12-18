@@ -47,7 +47,7 @@ export type RunPayload = z.infer<typeof runPayloadSchema>;
 /**
  * An `operation` entry: the operation started (`working`, with no detail), or ended with its
  * detail. `interrupted` marks an operation the Agent failed at its start because it stopped while
- * the operation worked; the Hub records a declared action so failed as unknown.
+ * the operation was working. The Hub cannot assume the change took effect.
  */
 export const operationPayloadSchema = z.discriminatedUnion('status', [
   z.strictObject({
