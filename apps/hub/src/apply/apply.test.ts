@@ -18,8 +18,9 @@ import { updateStore } from '../database/updates.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 import { applyPlan } from './apply.js';
-import { at, nodeReporter } from './fixture.js';
-import type { HeldOperation, NodePlan } from './plan.js';
+import { at, nodeReporter, writeCheckout } from './fixture.js';
+import { planNode } from './plan.js';
+import type { HeldOperation, NodePlan, PlanRow } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
 // Applying a plan to a Node (ADR-0031): the locked push, from a real database over scripted Agent
@@ -561,4 +562,155 @@ test('a different installed version changes the evidence of an otherwise identic
     { event: 'held', from: ['18.1'] },
     { event: 'hold-changed', from: ['18.2'] },
   ]);
+});
+
+// The change log of ADR-0057: a pushed run records, with the run, each change it carries out.
+
+const fileChange: PlanRow = {
+  action: 'update',
+  detail: 'base/files/a; replaces the current file (backed up)',
+  item: '~/a',
+  provider: 'files',
+};
+const packageChange: PlanRow = {
+  action: 'install',
+  detail: 'apt install tool',
+  item: 'apt:tool',
+  provider: 'packages',
+};
+const packageOperation: RunOperation = {
+  ...operation('packages.item:apt:tool'),
+  formula: 'packages.item',
+};
+
+// A plan sending the file and the package operations, each carrying out its change.
+function changingPlan(): NodePlan {
+  const plan = planOf([operation('files.file:~/a'), packageOperation]);
+  const [file, pkg] = plan.run;
+  return {
+    ...plan,
+    changes: [fileChange, packageChange],
+    run: [
+      { ...file!, changes: [fileChange] },
+      { ...pkg!, changes: [packageChange] },
+    ],
+  };
+}
+
+test('a pushed run records each change it carries out, with the run, as a planned entry', async () => {
+  const result = await applyPlan(context(), changingPlan());
+  expect(result.kind).toBe('pushed');
+  const [run] = runStore(database).list(nodeA);
+  expect(run?.outcome).toBe('accepted');
+  expect(readActivity(database, nodeA)).toMatchObject([
+    {
+      change: fileChange,
+      event: 'planned',
+      recordedAt: at(10),
+      run: run?.run,
+      source: 'operator',
+      subject: 'files.file:~/a',
+    },
+    {
+      change: packageChange,
+      event: 'planned',
+      run: run?.run,
+      source: 'operator',
+      subject: 'packages.item:apt:tool',
+    },
+  ]);
+});
+
+test('a change of a held operation, or one with no operation, gets no planned entry', async () => {
+  const missing: PlanRow = {
+    action: 'missing',
+    detail: 'no remote',
+    item: '~/b',
+    provider: 'files',
+  };
+  const heldChange: PlanRow = { ...fileChange, item: 'held' };
+  const plan = changingPlan();
+  await applyPlan(context(), {
+    ...plan,
+    cannotApply: [missing],
+    changes: [...plan.changes, missing, heldChange],
+    held: [heldOp],
+  });
+  const planned = readActivity(database, nodeA).filter(({ event }) => event === 'planned');
+  expect(planned.map(({ subject }) => subject)).toEqual([
+    'files.file:~/a',
+    'packages.item:apt:tool',
+  ]);
+});
+
+test('a push that never reached the Agent keeps its changes, each followed by its skipped outcome', async () => {
+  open = false;
+  await applyPlan(context(), changingPlan());
+  const [run] = runStore(database).list(nodeA);
+  expect(run?.outcome).toBe('refused');
+  expect(
+    readActivity(database, nodeA).map(({ event, run: of, subject }) => [event, of, subject]),
+  ).toEqual([
+    ['planned', run?.run, 'files.file:~/a'],
+    ['planned', run?.run, 'packages.item:apt:tool'],
+    ['skipped', run?.run, 'files.file:~/a'],
+    ['skipped', run?.run, 'packages.item:apt:tool'],
+  ]);
+});
+
+test('a push the Hub finds not ready records no planned entry', async () => {
+  connectionVersion = '0.3.9';
+  await applyPlan(context(), changingPlan());
+  expect(readActivity(database, nodeA)).toEqual([]);
+});
+
+test('a planned entry redacts its subject, item and detail as an operation detail is', async () => {
+  // A handspike credential's shape, which redaction finds anywhere, and a secret-named assignment.
+  const credential = `hs_agent_${'x'.repeat(43)}`;
+  const id = `files.file:~/${credential}`;
+  const change: PlanRow = {
+    action: 'install',
+    detail: 'password=plaintext',
+    item: `~/${credential}`,
+    provider: 'files',
+  };
+  const plan = planOf([operation(id)]);
+  await applyPlan(context(), {
+    ...plan,
+    changes: [change],
+    run: [{ ...plan.run[0]!, changes: [change] }],
+  });
+  const [entry] = readActivity(database, nodeA);
+  expect(entry).toMatchObject({ event: 'planned', subject: expect.stringContaining('<redacted ') });
+  expect(entry?.change?.item).toContain('<redacted ');
+  expect(entry?.change?.detail).toContain('<redacted ');
+  expect(JSON.stringify(entry)).not.toMatch(new RegExp(`plaintext|${credential}`, 'u'));
+});
+
+test('a synthetic value in a file, a key or a script command never reaches a planned entry', async () => {
+  const value = 'quiet-harbor-lantern-0417';
+  reporter.report({
+    formulas: [
+      { name: 'files.file', version: 3 },
+      { name: 'settings.key', version: 3 },
+      { name: 'scripts.step', version: 1 },
+    ],
+    version: hubVersion,
+  });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/files/.profile': `export EXAMPLE=${value}\n`,
+    'layers/base/keys.yaml': `theme: {path: ~/settings.toml, format: toml, key: [theme], hold: enforce, value: ${value}}\n`,
+    'layers/base/scripts.yaml': `setup:\n  check: 'test "$(cat ~/.marker)" = ${value}'\n  apply: 'echo ${value} > ~/.marker'\n`,
+  });
+  const planned = await planNode({ checkout, database, now: () => at(5) }, nodeA, 'operator');
+  if (planned.kind !== 'planned') {
+    throw new Error(`no plan: ${JSON.stringify(planned)}`);
+  }
+  await applyPlan(context(), planned.plan);
+  const audit = readActivity(database, nodeA).filter(({ event }) => event === 'planned');
+  expect(new Set(audit.map(({ change }) => change?.provider))).toEqual(
+    new Set(['files', 'keys', 'scripts']),
+  );
+  expect(JSON.stringify(audit)).not.toContain(value);
 });

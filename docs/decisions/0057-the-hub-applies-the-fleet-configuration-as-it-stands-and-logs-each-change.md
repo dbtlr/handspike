@@ -2,9 +2,9 @@
 type: adr
 title: "ADR-0057 - The Hub applies the Fleet configuration as it stands, and logs each change it applies to a Node"
 description: "The Fleet configuration is a folder the Hub reads. Git and an upstream are optional, there is no release step, and the Hub records each change it pushes to a Node. Rolling back is the operator's."
-status: proposed
+status: accepted
 created: 2026-12-17
-modified: 2026-12-17
+modified: 2026-12-18
 ---
 
 # ADR-0057 - The Hub applies the Fleet configuration as it stands, and logs each change it applies to a Node
@@ -25,7 +25,7 @@ What the pilots did need was a record of what changed. The Hub records each run 
 
 **There is no release step.** Handspike has no release command, transaction, upstream branch, release history or pull-request route. A change reaches a Node through an apply, and through the catch-up that finishes it.
 
-**The Hub logs each change it applies to a Node.** When the Hub records a run it pushes, it records with it, in the same transaction, each change the plan showed for that run: its capture source, its action, its item and its description. A catch-up run is logged the same way. The activity audit log shows these changes beside the run's attempts and outcomes, so an operator can read what changed on a Node, when, and whether it completed. The log keeps no operation inputs. Every field it records, the item as well as the description, is redacted as an operation's detail is ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)), so no secret value reaches it.
+**The Hub logs each change it applies to a Node.** When the Hub records a run it pushes, it records with it, in the same transaction, each change the plan showed for that run: its capture source, its action, its item and its description. A catch-up run is logged the same way. The activity audit log shows these changes beside the run's attempts and outcomes, so an operator can read what changed on a Node, when, and whether it completed. The log keeps no operation inputs, only the plan's description of each change, which leaves out a file's content, a key's value and a script's commands. A job change is the exception: its description writes out the job's declared command, arguments and schedule, as the plan shows them. Every field it records, the item as well as the description, is redacted as an operation's detail is ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)). That redaction removes what capture redacts ([ADR-0048](0048-whole-file-capture-keeps-hashes-and-metadata.md)), so a secret value written into a job's declaration in a shape it does not know reaches the log.
 
 **Rolling back is the operator's.** To undo a change, the operator restores the earlier declarations in the folder, from their own copy or from git, and applies them. Handspike keeps no earlier configuration and reverses no applied change on its own. A step's `down` still runs when an apply calls for that step's absence, and a procedure still rolls back through the `down` steps its recipe declares ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)). Reapplying earlier declarations reverses only what an apply can converge. It does not undo a one-off action that already ran, and it does not downgrade an installed package, which no package change does ([ADR-0037](0037-a-pinned-version-moves-only-through-a-released-change.md)); the operator downgrades by hand.
 

@@ -21,9 +21,19 @@ import { z } from 'zod';
 
 import { nodeStateStore } from './stores.js';
 
+// A change a pushed run carries out, as its plan named it (ADR-0057).
+const changeSchema = z.object({
+  action: z.string(),
+  detail: z.string(),
+  item: z.string(),
+  provider: z.string(),
+});
+export type PlannedChange = z.infer<typeof changeSchema>;
+
 const evidenceSchema = z.object({
   attempt: z.int().positive().optional(),
   candidate: candidateVersion.optional(),
+  change: changeSchema.optional(),
   from: activityVersions.optional(),
   log: z.string().optional(),
   occurrence: occurrenceSchema.optional(),
@@ -37,7 +47,7 @@ type Activity = z.infer<typeof evidenceSchema> & {
   node: NodeIdentity;
   source: 'agent' | 'operator' | 'job';
   subject: string;
-  event: ActivityPayload['event'] | Occurrence['event'] | 'working' | 'skipped';
+  event: ActivityPayload['event'] | Occurrence['event'] | 'working' | 'skipped' | 'planned';
   occurredAt: string;
   recordedAt: string;
 };
@@ -224,6 +234,40 @@ export function recordOperationActivity(
     ...(status.status === 'working' && status.candidate && { candidate: status.candidate }),
     ...(status.status === 'completed' && status.to && { to: status.to }),
   });
+}
+
+/**
+ * Logs each change a pushed run carries out, in the transaction that records the run pending, so
+ * the change appears before any outcome of its operation (ADR-0057). The provider, item and detail
+ * are redacted as an operation's detail is, and the subject as the operation's other entries redact
+ * it; the action is one of the plan's fixed action names.
+ */
+export function recordPlannedChanges(
+  database: Database,
+  node: NodeIdentity,
+  run: string,
+  changes: readonly (PlannedChange & { readonly operation: string })[],
+  at: string,
+) {
+  for (const { operation, action, detail, item, provider } of changes) {
+    append(database, {
+      change: {
+        action,
+        detail: redactText(detail),
+        item: redactText(item),
+        provider: redactText(provider),
+      },
+      event: 'planned',
+      node,
+      occurredAt: at,
+      reason:
+        'The run carries out this change. The entries for its subject that follow give the outcome.',
+      recordedAt: at,
+      run,
+      source: 'operator',
+      subject: redactText(operation),
+    });
+  }
 }
 
 export function recordStoppedActivity(

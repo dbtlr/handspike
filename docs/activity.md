@@ -30,7 +30,7 @@ wrong, so follow `position` even when the times go backwards.
 
 | Source | Match entries by | What happened |
 | --- | --- | --- |
-| `operator` | Node, `run` and `subject` | The Hub pushed an apply or continued one after a report. The Agent logs `working` before waiting for the Hub's acknowledgment. It can only start the operation after that acknowledgment. |
+| `operator` | Node, `run` and `subject` | The Hub pushed an apply or continued one after a report. A `planned` entry names a change the run carries out ([Read what a run changed](#read-what-a-run-changed)). The Agent logs `working` before waiting for the Hub's acknowledgment. It can only start the operation after that acknowledgment. |
 | `agent` | Node, `log` and `attempt` | The Agent logged `started` locally. The start's sequence in its state-shift log identifies the attempt. It has no Hub run. |
 | `job` | Node and the `name`, `installation` and `scheduledAt` in `occurrence` | The Node's scheduler handled a due time. Follow the occurrence across Agent restarts and log changes. |
 
@@ -48,6 +48,58 @@ observation and the verified version. A pushed operation uses the last package
 capture available before the run. A `candidate` is a release the manager
 reported. It may differ from what was installed. Missing fields mean the
 versions were unknown or could not be reported within the bounds.
+
+## Read what a run changed
+
+When the Hub records a run it pushes, from `node apply`, the CLI's `apply`
+or the catch-up after a report, it records with the run, in the same
+transaction, a `planned` entry for each change of the plan that the run
+carries out. Each entry has source
+`operator`, the `run`, and the operation that carries out the change as its
+`subject`. Its `change` names the capture source as `provider`, the `action`
+(`install`, `update`, `convert` or `remove`), the `item` and the `detail`, as
+the plan names them. No one sees the plan of a catch-up, but its entries read
+the same way. For example:
+
+```json
+{
+  "source": "operator",
+  "subject": "files.file:~/.config/tool/settings.toml",
+  "event": "planned",
+  "run": "0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d",
+  "reason": "The run carries out this change. The entries for its subject that follow give the outcome.",
+  "change": {
+    "provider": "files",
+    "action": "update",
+    "item": "~/.config/tool/settings.toml",
+    "detail": "base/files/.config/tool/settings.toml; replaces the current file (backed up)"
+  }
+}
+```
+
+One operation can carry out several changes, so several `planned` entries can
+share a subject. Follow the run and subject to that operation's `working`,
+`completed`, `failed`, `interrupted` or `skipped` entry for the outcome. The
+Hub records the `planned` entries before it sends the push, so a push the
+Agent refused or never received still shows its changes, each followed by
+`skipped`.
+
+A change that is not in the run gets no `planned` entry: one the Hub cannot
+apply, such as `missing` or `unmanaged`, and one whose operation the plan
+held, which has its `held` entry instead and gets its `planned` entry with
+the run that later carries it. Runs the Hub carries out itself over SSH, for
+adoption, approved account and key changes and the update steps' reinstall,
+record no changes.
+
+The Hub records the plan's description of each change, never the operation's
+inputs, so a file's content, a key's value and a script's commands stay out.
+A job change is the exception: its `detail` writes out the job's declared
+command, arguments and schedule, as the plan does. The `subject`, the `item`
+and the `detail` pass the same redaction as an operation's detail, so a
+`planned` subject matches the subject of the entries that follow. That
+redaction removes only what [capture redacts](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md),
+known credential shapes and values under sensitive names, so keep secret
+values out of a job's declaration.
 
 ## Check a scheduled job
 

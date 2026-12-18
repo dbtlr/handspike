@@ -137,7 +137,7 @@ The statement of what a change would do on one Node. An apply's plan is shown be
 _Avoid_: Diff, preview, dry run
 
 **Change log**:
-The Hub's record of each change it applies to a Node: the changes a pushed run's plan showed, kept with the run and shown in the activity audit log. It keeps no operation inputs and supports no rollback.
+The Hub's record of each change it applies to a Node: the changes a pushed run's plan showed, kept with the run and shown in the activity audit log. It keeps no operation inputs, only each change's description, which for a job writes out its declared command and arguments, and it supports no rollback.
 _Avoid_: Release log, history
 
 ## State

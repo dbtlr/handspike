@@ -528,6 +528,9 @@ test('with apt.elevation user an apt change needs no authorization, and a report
   expect(result.run).toEqual([
     {
       again: undefined,
+      changes: [
+        { action: 'install', detail: 'install apt curl', item: 'curl', provider: 'packages' },
+      ],
       checkAs: 'user',
       description: 'install apt curl',
       elevation: 'user',

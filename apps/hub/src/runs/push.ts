@@ -10,7 +10,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
-import type { RunOutcome } from '../database/runs.js';
+import type { RunChange, RunOutcome } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
 import { describeUpdate } from '../update/describe.js';
@@ -82,6 +82,8 @@ export type RunPusherSettings = {
 
 export type PushOptions = {
   readonly sudoPassword?: string;
+  /** The changes the run carries out, logged with the run when it is recorded (ADR-0057). */
+  readonly changes?: readonly RunChange[];
   /**
    * Called with the run's identity once the push is found ready and before the run is recorded
    * pending, so a caller can record that the Node is behind before any run of the push exists
@@ -355,6 +357,7 @@ export function runPusher({
         push.operations,
         now(),
         push.sudoPassword !== undefined,
+        options.changes,
       );
       const outcome = unreached ?? (await pushToAgent(target, push));
       switch (outcome.kind) {
