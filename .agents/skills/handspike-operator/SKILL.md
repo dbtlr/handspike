@@ -142,8 +142,9 @@ returns. Until then the old permission remains active. For fresh package
 availability, request `handspike-hub node inventory node-a --refresh`, then
 read `handspike state`. Check `handspike-hub node activity node-a` for
 independent upgrades and holds after reconnection. Its `planned` entries name
-each change a pushed run carried out, a catch-up's included, and the entries
-that follow for the same run and subject give each outcome
+each change a pushed run was to carry out, a catch-up's included. The entries
+that follow for the same run and subject give each outcome, `skipped` when the
+push never reached the Agent
 ([Read what a run changed](../../../docs/activity.md#read-what-a-run-changed)).
 
 Check the run ID with `handspike state --run "$run"` on the Node. Verify
