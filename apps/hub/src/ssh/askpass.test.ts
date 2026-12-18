@@ -66,8 +66,8 @@ test('an askpass run that reaches the pipe after the server last looked ends wit
       Promise.all([new Response(child.stdout).text(), child.exited]),
       wait(3000).then(() => 'still running'),
     ]);
-    // It ends without the password and fails, whether it read end-of-file (exit 1) or, starting
-    // later, found no pipe (dash exits 2 there, bash 1).
+    // It ends without the password and fails, whether it read end-of-file and then found the pipe
+    // gone, or, starting later, found no pipe at all.
     expect(ended).not.toBe('still running');
     const [printed, code] = ended as [string, number];
     expect(printed).toBe('');
