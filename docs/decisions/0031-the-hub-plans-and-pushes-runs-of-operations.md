@@ -4,7 +4,7 @@ title: "ADR-0031 - The Hub plans each change and pushes it to the Agent as a run
 description: "The Hub turns configuration and a Node's recorded state into a run of typed operations with prerequisites. The Agent, or the Hub over SSH, works the run as a queue and reports each operation's status, with redacted detail, as it changes. A Node the Hub cannot reach is recorded as behind and planned for when it returns."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-17
+modified: 2026-12-18
 ---
 # ADR-0031 - The Hub plans each change and pushes it to the Agent as a run of operations
 
@@ -86,3 +86,4 @@ Every status can carry detail. Today that is the output of the programs the form
 - 2026-12-15: Delegate upgrades only through an operator-applied package policy.
 - 2026-12-17: A failed network barrier pauses catch-up and delegated upgrades pending verification and a newly approved plan. See [ADR-0056](0056-network-recovery.md).
 - 2026-12-17: A plan starts when an operator applies, and there are no releases. What a finished run left owed includes changes made to the Fleet configuration during the run. The released configuration whose declared actions an operation may run is the Fleet configuration as the Hub reads it. The Hub records each change a pushed run's plan showed, with the run, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).
+- 2026-12-18: Placing a workspace is a fleet's own steps, and what waits on what is declared in them, not built into the planner, so the example of linking a workspace after installing mise no longer describes a planner prerequisite, from [ADR-0058](0058-the-operator-bootstraps-a-workspace-and-a-repeated-recipe-places-it.md).

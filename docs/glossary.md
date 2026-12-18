@@ -290,11 +290,15 @@ A project checkout that exists on one or more Nodes.
 _Avoid_: Project, repo, clone
 
 **Bootstrap**:
-The single step, run on the Hub, that creates a new workspace's repository, its first files, and its shared records.
+The one-time work, done by the operator with its own tools, that creates a new workspace's repository, its first files, and its shared records.
 _Avoid_: Init, scaffold, create
 
 **Integration**:
-An outside tool that a workspace is bootstrapped into and linked with.
+An outside tool that a workspace is bootstrapped into and that each Node holding the workspace is set up with, such as Mimir or T3 Code.
+
+**Placing a workspace**:
+Setting a declared workspace up on a Node, by the fleet's own recipe.
+_Avoid_: Linking a workspace
 
 ## Recipes and lanes
 

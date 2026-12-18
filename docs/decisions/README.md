@@ -8,7 +8,7 @@ Each record states one decision, why it was made, and what it rules out.
 
 Handspike merges two earlier private tools, `fleet` and `hq`. `hq` supplied the starting code: a reconcile loop of capture, plan, and apply built on Loom. `fleet` supplied the experience of running several machines. Records 0001 to 0016 state the design the two merge into. Each is `proposed` until the code that enforces it lands.
 
-Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0057 extend the design and bind the same way as 0001 to 0016.
+Records 0017 to 0029 restate the decisions of `hq` that bound the code copied from it, now split between `packages/engine` and the CLI in `apps/handspike`. Records 0030 onward are decisions made while building handspike. Of those, 0031 to 0033 and 0036 to 0058 extend the design and bind the same way as 0001 to 0016.
 
 [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) sets the core's boundary: handspike's core owns the machinery, a small set of primitives and lanes, and how they compose, and never a fleet's policy. It supersedes the restated records that carried `hq`'s policy, and the other records that planned an extension mechanism or a single tool's workflow. Of the restated records, it leaves out only [0021](0021-outside-skills-are-installed-with-the-skills-cli.md), superseded earlier, and [0028](0028-capture-redacts-credentials-and-keeps-a-fingerprint.md), whose redaction rules [ADR-0048](0048-whole-file-capture-keeps-hashes-and-metadata.md) carries forward for other records. Where code was built for a superseded record, it behaves as the record says until it is removed.
 
@@ -26,7 +26,7 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0003](0003-observed-state-and-history-live-in-the-hubs-database.md) | Observed state and history live in the Hub's database, not in git | proposed |
 | [0004](0004-operations-are-routine-unless-marked-attended.md) | Operations are routine unless marked attended | proposed |
 | [0005](0005-tags-are-the-only-grouping.md) | Tags are the only grouping, and configuration lives at four scopes | proposed |
-| [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md) | A workspace bootstraps once on the Hub and links on every Node | proposed |
+| [0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md) | A workspace bootstraps once on the Hub and links on every Node | superseded |
 | [0007](0007-extensions-are-packages-on-a-data-contract.md) | Extensions are packages on a data-in, data-out contract | superseded |
 | [0008](0008-new-capability-starts-as-configuration.md) | New capability starts as configuration | superseded |
 | [0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md) | The Hub holds secrets, and declarations name the ones they need | proposed |
@@ -78,13 +78,14 @@ Records 0017 to 0029 restate the decisions of `hq` that bound the code copied fr
 | [0055](0055-scheduled-jobs-and-occurrences.md) | Native schedulers run declared jobs and the Agent reports each occurrence | proposed |
 | [0056](0056-network-recovery.md) | Verify recovery after a network change | proposed |
 | [0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md) | The Hub applies the Fleet configuration as it stands, and logs each change it applies to a Node | accepted |
+| [0058](0058-the-operator-bootstraps-a-workspace-and-a-repeated-recipe-places-it.md) | The operator bootstraps a workspace, and a fleet recipe repeated for each workspace places it on a Node | proposed |
 
 ## Founding and restated records
 
 The two kinds of record bind different work.
 
 - A **restated record** (0017 to 0029) describes a rule the copied code follows today. It binds every change made to that code now.
-- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0057) describes the system being built.
+- A **founding record** (0001 to 0016, 0031 to 0033, and 0036 to 0058) describes the system being built.
 
 Two records conflict when they give different outcomes for the same case: one situation, such as the same file on the same Node, where following one record breaks the other. Sharing vocabulary or touching the same area is not a conflict.
 

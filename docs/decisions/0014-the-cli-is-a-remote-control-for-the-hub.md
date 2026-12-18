@@ -4,7 +4,7 @@ title: "ADR-0014 - The CLI is a remote control for the Hub"
 description: "Handspike is three programs: a Hub service, an Agent service, and a CLI. The CLI is paired to the Hub, sends it requests, and does no work itself."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-17
+modified: 2026-12-18
 ---
 # ADR-0014 - The CLI is a remote control for the Hub
 
@@ -58,3 +58,4 @@ Acting from a Node other than the Hub is a convenience. Fleet-wide work is done 
 - 2026-12-07: Planning and applying to a Node are commands of the Hub's own command line, `node plan` and `node apply`, until a request carries them. An operator must be able to start an apply before the CLI's request exists, and the commands call the function of the Hub that the request will call, so the work stays the Hub's ([ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md)).
 - 2026-12-08: The CLI's `plan`, `apply`, and `state` are requests to the Hub ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)). The Hub's `node plan` and `node apply` stay beside them, for an operator on the Hub's machine, who can apply to any Node, and call the same functions of the Hub.
 - 2026-12-17: The Hub plans and directs Agents. Applying writes no Fleet configuration, and the Hub releases nothing, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).
+- 2026-12-18: No request adds a workspace to the Node it is sent from. The operator bootstraps a workspace and declares it in the Fleet configuration, and the Hub places it, from [ADR-0058](0058-the-operator-bootstraps-a-workspace-and-a-repeated-recipe-places-it.md).

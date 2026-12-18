@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0006 - A workspace bootstraps once on the Hub and links on every Node"
 description: "Creating a workspace is one bootstrap on the Hub. Placing it on a Node is a link step that only binds what bootstrap created."
-status: proposed
+status: superseded
+superseded_by: ADR-0058
 created: 2026-11-24
-modified: 2026-12-17
+modified: 2026-12-18
 ---
 # ADR-0006 - A workspace bootstraps once on the Hub and links on every Node
 
@@ -37,3 +38,4 @@ The fleet declares which integrations it uses. A workspace supplies each integra
 ## Changelog
 - 2026-12-11: Workspaces are planned again on the core of [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md): a workspace's bootstrap and link become a recipe, a pattern, or a lane, decided when that work is reached. Until then this record describes the intent, not a built flow. An integration is no longer an extension.
 - 2026-12-17: Applying writes no declaration into the Fleet configuration, so how a workspace's shared records are created is settled when workspaces are planned again, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).
+- 2026-12-18: Superseded by [ADR-0058](0058-the-operator-bootstraps-a-workspace-and-a-repeated-recipe-places-it.md). The operator bootstraps a workspace with its own tools and declares it, and a fleet recipe repeated for each workspace places it on a Node. The split between work done once and work done on each Node stands.
