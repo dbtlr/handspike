@@ -5,11 +5,10 @@ import { assertInstant } from '@handspike/service/migrations.js';
 
 import { invalidateProof } from './network-hold.js';
 
-// The serving Hub's record of its Agent connections (ADR-0053): when each opened, when it answered
+// The serving Hub's record of its Agent connections: when each opened, when it answered
 // the probe the Hub sent at its opening, and when it closed. `node list` reads it to say which
 // Nodes are ready. A Hub that stops without closing its connections leaves them recorded as open
-// until it starts again and records every one as closed, which is the one inaccuracy ADR-0053
-// accepts.
+// until it starts again and records every one as closed.
 
 export type AgentConnections = {
   /** Records that the connection `connection`, a UUID, opened for `node` at `now`. */

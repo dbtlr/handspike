@@ -78,7 +78,7 @@ import type { Updater } from '../update/updater.js';
  *    `daemonPath(serviceLabel)`, exists. That file is root's and readable by every account, outside
  *    the account's home.
  * 3. Parses `--listen` with `parseAgentListen` of `../serve-rules.ts`, so an address that is not
- *    host:port, or is not a loopback address, fails before anything is touched (ADR-0054).
+ *    host:port, or is not a loopback address, fails before anything is touched.
  * 4. Resolves the state folder: `--state` against the run's working folder, else
  *    `defaultAgentStateFolder(host.env)` of `../service.js`.
  * 5. Makes and checks it with `prepareStateFolder`: refused when another account could replace it
@@ -89,12 +89,12 @@ import type { Updater } from '../update/updater.js';
  * 7. Removes leftover temporary files with `removeLeftovers`.
  * 8. Reads the credential store, so an unreadable store stops the start before the log is opened or
  *    anything is moved aside. The pairing it holds, or none, decides which Hub credential the
- *    Agent accepts until it stops: pairing again takes effect at the next start (ADR-0053). A store
+ *    Agent accepts until it stops: pairing again takes effect at the next start. A store
  *    without the Hub's trust anchor or with a plain HTTP origin holds no pairing.
  * 9. Settles the update record with `settleAtStart`, which clears `incoming/` and `staged/` and
  *    says whether an attempt completed now. The versions it compares come from
  *    `readInstalledVersions`: the Agent's own binary and the file named `handspike` beside it are
- *    each asked for their version (ADR-0040), and the CLI's version goes into every report.
+ *    each asked for their version, and the CLI's version goes into every report.
  * 10. Opens the state-shift log with `openLocalLog`, which may move an unreadable or later log aside
  *     and start a new one with a new log identity.
  * 11. Picks a new instance identity for this process.
@@ -102,38 +102,38 @@ import type { Updater } from '../update/updater.js';
  *     which every call to the Hub goes, never the global `fetch`. Then opens the desired state the
  *     Agent keeps for drift with `openKeptStore` (`../state/kept.ts`), which may move a store it
  *     cannot read aside, with a warning, and start it empty.
- * 12. When paired, `settleRunsAtStart` interrupts unfinished independent attempts and ends held runs
- *     (ADR-0044): each operation whose last entry is `working` fails as interrupted, and each with
+ * 12. When paired, `settleRunsAtStart` interrupts unfinished independent attempts and ends held runs:
+ *     each operation whose last entry is `working` fails as interrupted, and each with
  *     no entry is skipped. Then it starts the check-in loop of `../report/check-in.ts` at the
  *     check-in interval kept in `check-in-interval.json` (`../state/check-in-interval.ts`), or at
  *     `--check-in-interval` when it keeps none or cannot use the file, which is a warning. Every
  *     recorded answer that names an interval has the loop keep it, or drop it on `null`; one that
- *     changes the interval it runs at also replaces the wait under way and sends a prompt report
- *     (ADR-0043). The loop checks in at once, and in the same turn the run queue of
+ *     changes the interval it runs at also replaces the wait under way and sends a prompt report.
+ *     The loop checks in at once, and in the same turn the run queue of
  *     `../runs/queue.ts`, which appends those runs' `ended` entries once the capture of that
  *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
- *     promptly too when step 9 completed an attempt now (ADR-0041). Before it starts, the Agent
+ *     promptly too when step 9 completed an attempt now. Before it starts, the Agent
  *     loads the capture scope kept in `capture-scope.json` (`../state/capture-scope.ts`), a file it
  *     cannot use being a warning and a scope never given. Every capture uses the scope held, and a
- *     recorded answer that names another one has the loop keep it and check in again (ADR-0043).
+ *     recorded answer that names another one has the loop keep it and check in again.
  *     Each check-in made while no run is held re-checks the kept desired state through the
- *     executor runs use, and its report carries the drift snapshot (ADR-0032); each operation that
+ *     executor runs use, and its report carries the drift snapshot; each operation that
  *     ends keeps what it reached there first. An unpaired Agent never checks in and serves no run.
  *     Each report that fails or is refused is one warning line naming why, never a credential.
  *     Then it starts the Updater of `../update/updater.ts`, which answers the update call
- *     (ADR-0041) from the versions of step 9, with the CLI's as last read, asks the CLI again
+ *     from the versions of step 9, with the CLI's as last read, asks the CLI again
  *     through the same `readCliVersion` after it puts the CLI alone in place, and downloads the
- *     binaries the call stages from the paired Hub with `hubDownload` (ADR-0054). Last, it opens the Agent connection of ADR-0051 with
+ *     binaries the call stages from the paired Hub with `hubDownload`. Last, it opens the Agent connection with
  *     `connectAgent`, which serves the Hub's calls with `agentCalls` of `../connection/calls.ts`
- *     (ADR-0054) until the Agent stops, and has the loop report promptly, without capturing, each
- *     time a connection is open for calls (ADR-0043). An unpaired Agent opens none.
+ *     until the Agent stops, and has the loop report promptly, without capturing, each
+ *     time a connection is open for calls. An unpaired Agent opens none.
  * 13. Serves `agentApp` with `Bun.serve`: health and nothing else, every call of the Hub coming
- *     over the Agent connection (ADR-0054). It says on one line the address, the state folder, the
+ *     over the Agent connection. It says on one line the address, the state folder, the
  *     Node it is paired as or that it is not paired, the instance identity, and the log identity,
  *     adding where an old log was moved when it was. The line names no credential.
  * 14. On abort, closes the Agent connection, which gives up the calls it is serving, stops the
  *     check-in loop and the run queue and waits for what they run, the
- *     operation that is working included, which finishes and is logged (ADR-0044), and for a CLI
+ *     operation that is working included, which finishes and is logged, and for a CLI
  *     the update call is putting in place alone, then stops the
  *     server, closing every open connection at once, then closes the log, which a conflict may have
  *     replaced, and the kept desired state, and releases the lock. The runs left held are ended at the next start.
@@ -143,7 +143,7 @@ import type { Updater } from '../update/updater.js';
  *     stops as in step 14 and throws `CheckInsEndedError`, so the service manager starts the Agent
  *     again: step 10 opens or recovers the log, and step 12 ends the runs left unended. A log
  *     that failed as corrupt is moved aside at step 10, and its runs are not ended there; the Hub
- *     records them as lost (ADR-0044). Every unit the Agent installs restarts it when it exits.
+ *     records them as lost. Every unit the Agent installs restarts it when it exits.
  * 16. When an update call stages the Agent's own binary, stops on purpose as in step 14 once the
  *     call's answer has gone out on the Agent connection, the
  *     operation that is working finishing first, then puts the staged set in place with
@@ -204,13 +204,13 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
     log = opened;
     const instance = newInstanceIdentity();
     if (pairing !== undefined) {
-      // The Hub of the pairing, verified by its anchor on every call (ADR-0053).
+      // The Hub of the pairing, verified by its anchor on every call.
       const hub = verifiedHub(pairing.hubOrigin, pairing.hubAnchor);
       const endAtStart = settleRunsAtStart(opened, now);
       const warn = (message: string): void => {
         void out.warn(message);
       };
-      // The capture scope the Hub last gave the Agent, which every capture uses (ADR-0043).
+      // The capture scope the Hub last gave the Agent, which every capture uses.
       const scope = holdCaptureScope({ path: paths.captureScope, platform, warn });
       // The check-in interval the Hub last gave the Agent, run at in place of the option's.
       const interval = holdCheckInInterval({
@@ -262,11 +262,11 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         adoptCaptureScope: scope.adopt,
         adoptCheckInInterval: interval.adopt,
         capture: async (stop, refresh) => {
-          // A change of scope asks for a check-in too. No report waits on inspection (ADR-0049).
+          // A change of scope asks for a check-in too. No report waits on inspection.
           if (!refresh) {
             void inventory?.refresh();
           }
-          // A CLI placed or replaced while the Agent runs reaches the next report (ADR-0041).
+          // A CLI placed or replaced while the Agent runs reaches the next report.
           await readCli();
           return captureNode({
             host,
@@ -343,7 +343,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         reportNow: () => loop.reportNow(),
         // The Updater asks for the restart as it answers the call. The answer goes out on the Agent
         // connection in the same turn, and stopping terminates that connection, so the restart
-        // waits for the next turn: the Hub gets its answer before the Agent stops (ADR-0041).
+        // waits for the next turn: the Hub gets its answer before the Agent stops.
         restart: () => {
           setTimeout(() => restart.resolve('restart'), 0);
         },
@@ -351,8 +351,8 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
         versions: () => ({ ...installed, cli }),
         warn,
       });
-      // The Agent connection (ADR-0051, ADR-0054), open while the Agent serves: it serves the
-      // Hub's calls, and once it is open for calls the Agent reports promptly (ADR-0043).
+      // The Agent connection, open while the Agent serves: it serves the
+      // Hub's calls, and once it is open for calls the Agent reports promptly.
       connection = connectAgent(hub, pairing.agentCredential, Package.version, {
         hubCredentialHash: pairing.hubCredentialSha256,
         onOpenForCalls: () => loop.reportNow(),
@@ -441,7 +441,7 @@ export class CheckInsEndedError extends FatalError {
  * and the CLI's version as read at start, which `withCli` replaces with the one read at each
  * check-in. The CLI's version and the Agent's build target are left out when unknown. When the
  * runtime names no home folder `nodeFactsSchema` accepts, the Node's facts are left out, with one
- * warning, so the Agent still reports (ADR-0043).
+ * warning, so the Agent still reports.
  */
 export function reportFacts(
   instance: InstanceIdentity,
@@ -475,7 +475,7 @@ export function withCli(facts: ReturnType<typeof reportFacts>, cli: string | und
 }
 
 // Where and as whom the Agent reports: the pairing's Hub origin and Agent credential, through a
-// `fetch` that accepts only a Hub the pairing's anchor verifies (ADR-0051, ADR-0053), never the
+// `fetch` that accepts only a Hub the pairing's anchor verifies, never the
 // global one.
 function hubOf(pairing: Pairing, hub: ReturnType<typeof verifiedHub>) {
   return {

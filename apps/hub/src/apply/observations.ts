@@ -83,7 +83,7 @@ export function observationsFromState(
     : { kind: 'observations', observations };
 }
 
-/** A capture source's latest capture as the Hub holds it, as the state request answers it (ADR-0046). */
+/** A capture source's latest capture as the Hub holds it, as the state request answers it. */
 export type SourceOutcome = {
   readonly provider: string;
   readonly outcome: 'ok' | 'failed' | 'missing' | 'unreadable';

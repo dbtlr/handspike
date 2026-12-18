@@ -6,7 +6,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import type { ServerWebSocket } from 'bun';
 
 // Test support: a stand-in for the Hub that serves real TLS on the loopback under a trust anchor
-// made by the real openssl (ADR-0051), so the Agent verifies it as it verifies a real Hub. Nothing
+// made by the real openssl, so the Agent verifies it as it verifies a real Hub. Nothing
 // the Agent runs imports this module.
 
 let shared: Promise<TrustAnchor> | undefined;

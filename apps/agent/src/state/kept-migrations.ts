@@ -1,4 +1,4 @@
-// The migrations of the desired state the Agent keeps for drift, `kept/kept.db` (ADR-0032), in
+// The migrations of the desired state the Agent keeps for drift, `kept/kept.db`, in
 // order. They run through `migrate` of `@handspike/service/migrations.js`, as the state-shift log's
 // do (`./migrations.ts`). A store at a later version than these is moved aside and started empty,
 // as one the Agent cannot read is (`./kept.ts`).
@@ -13,7 +13,7 @@ export const keptMigrations: readonly Migration[] = [
   {
     name: 'The kept desired state and its drift outcome',
     number: 1,
-    // One row per thing, by the operation id that names it (ADR-0031): the formula and version
+    // One row per thing, by the operation id that names it: the formula and version
     // that reached it, and its recorded form as canonical JSON, or NULL for a marker, whose
     // `unchecked` says why the thing cannot be checked. `kept_at` is when the Agent kept the row,
     // which a later operation on the thing replaces. `outcome`, `detail`, and `since` are the
@@ -39,7 +39,7 @@ export const keptMigrations: readonly Migration[] = [
     name: 'When a kept thing was found to have a retired formula',
     number: 2,
     // `formula_retired_at` is when the Agent first found that handspike retired the formula that
-    // reached the thing (ADR-0032), or NULL while it has not. A thing with one is no longer checked
+    // reached the thing, or NULL while it has not. A thing with one is no longer checked
     // and keeps what was kept for it; a later operation on the thing replaces the row and clears it.
     sql: `ALTER TABLE kept_thing ADD COLUMN ${optionalInstant('formula_retired_at')};`,
   },

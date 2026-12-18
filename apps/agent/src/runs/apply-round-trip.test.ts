@@ -14,7 +14,7 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 import type { RoundTrip } from './round-trip-fixture.js';
 
-// The Hub's apply to a Node (ADR-0031) between the real Hub and the real Agent, over the Agent
+// The Hub's apply to a Node between the real Hub and the real Agent, over the Agent
 // connection and HTTPS on the loopback: the Hub plans from what the Agent captured, pushes the
 // plan, and finishes the apply at the Agent's reports. The Agent captures with the real providers
 // in a scratch home.

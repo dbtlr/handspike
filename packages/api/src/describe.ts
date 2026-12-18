@@ -9,7 +9,7 @@ import type {
 } from './requests.js';
 
 // The sentences that show a plan, an apply, and a run to a person. The Hub's `node plan` and
-// `node apply` and the CLI's `plan` and `apply` (ADR-0046) print the same values the same way, so
+// `node apply` and the CLI's `plan` and `apply` print the same values the same way, so
 // these read only the values the requests answer.
 
 /** The sentence that says why the Hub makes no plan for `node`. */

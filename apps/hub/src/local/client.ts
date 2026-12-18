@@ -26,7 +26,7 @@ import type { OperatorUpdateAnswer } from '../update/operator.js';
 import { localPath, serveFolder, serveSocketFile } from './paths.js';
 import type { LocalWork } from './paths.js';
 
-// A Hub command's side of the serving Hub's local socket (ADR-0054): `node apply`, `node update`
+// A Hub command's side of the serving Hub's local socket: `node apply`, `node update`
 // and `node inventory --refresh` hand their work to the Hub serving their database, and read its
 // answer by its schema.
 
@@ -72,20 +72,20 @@ export type LocalHub = {
     identity: string | undefined,
     signal?: AbortSignal,
   ) => Promise<z.output<typeof verifyAnswer>>;
-  /** The plan of ADR-0046 for `node`, as the CLI's plan request answers it. */
+  /** The plan for `node`, as the CLI's plan request answers it. */
   readonly plan: (
     node: NodeIdentity,
     request: PlanRequest & { identity?: boolean },
   ) => Promise<PlanAnswer>;
   /**
-   * The apply of ADR-0046 for `node`, without the grant check. A sudo password goes in the body of
+   * The apply for `node`, without the grant check. A sudo password goes in the body of
    * the message, and nowhere else.
    */
   readonly apply: (
     node: NodeIdentity,
     request: ApplyRequest & { readonly identity?: string | undefined; readonly digest: string },
   ) => Promise<ApplyAnswer>;
-  /** The steps of ADR-0040 for `node`, as an operator's ask; answers once they end. */
+  /** The update steps for `node`, as an operator's ask; answers once they end. */
   readonly update: (node: NodeIdentity, signal?: AbortSignal) => Promise<OperatorUpdateAnswer>;
   /** The inventory refresh for `node`; answers once the Agent has. */
   readonly inventory: (node: NodeIdentity, signal?: AbortSignal) => Promise<InventoryRefreshAnswer>;

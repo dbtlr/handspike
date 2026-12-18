@@ -25,7 +25,7 @@ import {
 } from './state.js';
 import { holdKey } from './store.js';
 
-// What the `store` commands do to the store key (ADR-0052): export it as the recovery key, put a
+// What the `store` commands do to the store key: export it as the recovery key, put a
 // recovery key back, rotate it, and reset the store. Each holds the database's write lock while it
 // reads or writes the key file. None prints the key or takes it as an argument.
 

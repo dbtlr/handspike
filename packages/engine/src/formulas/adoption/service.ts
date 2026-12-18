@@ -323,14 +323,14 @@ async function installed(
 
 /**
  * The Agent's service, installed to run the account's copy of the Agent with the address and state
- * folder the Hub chose, and running (ADR-0033). On Linux it is the account's systemd user unit,
+ * folder the Hub chose, and running. On Linux it is the account's systemd user unit,
  * which Loom's service plugin writes at `~/.config/systemd/user/dev.handspike.agent.service`,
  * carried out as the account. On macOS, `unit` names which service: under the server pattern the
  * LaunchDaemon at `/Library/LaunchDaemons/dev.handspike.agent.plist`, which runs as the account,
  * carried out as root; on a Node that is one account the launchd agent in the account's login
  * session at `~/Library/LaunchAgents/dev.handspike.agent.plist`, carried out as the account. Its
  * stated privilege is `sudo`, the highest of them; the Hub picks the account each operation acts
- * as (ADR-0032).
+ * as.
  *
  * The service holds when its program's words are the account's copy and `serve`, its variables
  * name the address and the state folder, the LaunchDaemon runs as the account, and it is running,

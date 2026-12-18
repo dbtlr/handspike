@@ -23,13 +23,13 @@ import type { Builds } from './builds.js';
 import { callUpdate } from './client.js';
 import { describeUpdate, notAtVersionDetail } from './describe.js';
 
-// The Hub brings a Node's Agent and CLI to its own version (ADR-0040, ADR-0041, ADR-0054): step 1,
+// The Hub brings a Node's Agent and CLI to its own version: step 1,
 // the update call over the Node's Agent connection, then step 2, the reinstall over SSH for a Node
 // the Hub holds an SSH route to, each inside its bound, then step 3, the operator. One runner works
 // one Node at a time, under the Node's update lock. A step succeeds only when, inside its bound,
 // the Node's last report names the step's attempt and both programs at the Hub's version, and then
 // the Agent's status call over the connection answers 200 naming the Node and the Hub's version,
-// which confirms the Agent accepts the Hub's credential (ADR-0053). The Hub learns of reports
+// which confirms the Agent accepts the Hub's credential. The Hub learns of reports
 // through its database, so the runner reads the database until the bound passes.
 //
 // A Node is not at the Hub's version when its last report does not name that version for both
@@ -53,7 +53,7 @@ export type ReinstallResult =
   | { readonly kind: 'unreached'; readonly detail: string };
 
 /**
- * Step 2's work (ADR-0040): stops the Agent's service, puts both binaries at the Hub's version in
+ * Step 2's work: stops the Agent's service, puts both binaries at the Hub's version in
  * place, records `attempt` as the one the next start is to complete, and starts the service, over
  * the Hub's own SSH key. `signal` aborts when the step's bound passes.
  */
@@ -101,7 +101,7 @@ export type UpdateRunnerSettings = {
 
 /** Why the runner started no step. */
 export type SkipReason =
-  /** The Node is not paired, or was revoked: no step starts until it is paired (ADR-0053). */
+  /** The Node is not paired, or was revoked: no step starts until it is paired. */
   | 'not-paired'
   /** The Hub holds no Hub credential for the Node: no step starts until it is paired again. */
   | 'to-pair-again'
@@ -130,7 +130,7 @@ export type UpdateRunner = {
   /**
    * Brings `node` to the Hub's version through its steps, unless a reason in `SkipReason` holds. An
    * operator's ask (`cause` `operator`) runs step 1 even for a Node held at step 3 or at the
-   * version (ADR-0041). Never rejects for what a step met: the record says it.
+   * version. Never rejects for what a step met: the record says it.
    */
   bring: (node: NodeIdentity, cause: UpdateCause) => Promise<BringOutcome>;
   /** Stops every step in flight at its next wait; each is recorded as stopped. */
@@ -156,7 +156,7 @@ export const bothAt = (
 
 /**
  * Whether a Node is known to be at `version`: its last report names it for both programs, and its
- * Agent connection, when it has one, names no other (ADR-0054).
+ * Agent connection, when it has one, names no other.
  */
 export const knownAtVersion = (
   versions: { readonly agent: string; readonly cli?: string | undefined } | undefined,
@@ -207,7 +207,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
   };
 
   // Why the Hub's work leaves the Node out, read afresh each time: not paired, revoked, or to pair
-  // again (ADR-0053, ADR-0054). `undefined` when it gets the steps.
+  // again. `undefined` when it gets the steps.
   const leftOut = (node: NodeIdentity): 'not-paired' | 'to-pair-again' | undefined => {
     const paired = credentials.node(node);
     if (paired === undefined || paired.revokedAt !== undefined) {
@@ -374,8 +374,8 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     outcome: 'failed',
   };
 
-  // Step 1: the update call over the Node's Agent connection, made again within the bound as
-  // ADR-0041 and ADR-0054 allow, then the wait for the report naming the attempt. It is not reached
+  // Step 1: the update call over the Node's Agent connection, made again within the bound,
+  // then the wait for the report naming the attempt. It is not reached
   // when the Hub knows no build target for the Node, when the Node has no connection open for calls
   // within `connectionWaitMs` of its start, or when its bound passes while the Node has none. It
   // fails when the Agent refuses the call with a reason that ends it, when the Agent closed its
@@ -573,7 +573,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       refreshBehind(node);
       return { kind: 'current', step: 1 };
     }
-    // A Node revoked, or to pair again, while step 1 ran gets no step 2 (ADR-0053, ADR-0054): the
+    // A Node revoked, or to pair again, while step 1 ran gets no step 2: the
     // Hub starts no step until it is paired again. Its record stays at step 1, which the next bring
     // after pairing starts over.
     const out = leftOut(node);

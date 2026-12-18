@@ -66,7 +66,7 @@ function fakeTimers() {
   return { fire, live, pending, timers };
 }
 
-// A Hub that keeps what it is sent as ADR-0043 says, unless the test scripts the next answers.
+// A Hub that keeps what it is sent, unless the test scripts the next answers.
 function fakeHub() {
   const held = new Map<string, ReportEntry[]>();
   const reports: Report[] = [];

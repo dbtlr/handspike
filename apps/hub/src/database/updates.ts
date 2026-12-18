@@ -4,7 +4,7 @@ import { attemptIdentitySchema, nodeIdentitySchema } from '@handspike/api/identi
 import type { AttemptIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
-// The Hub's record of bringing each Node to its version (ADR-0040, ADR-0041; migration 11): where
+// The Hub's record of bringing each Node to its version (migration 11): where
 // each Node stands in the three steps, each attempt at step 1 or step 2, and each Node's build
 // target. Only the update runner (`../update/runner.ts`) writes the steps, under the Node's update
 // lock; adoption, the reinstall, and the report recorder write the target.

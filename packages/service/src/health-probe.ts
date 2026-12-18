@@ -18,7 +18,7 @@ function healthUrl(listen: string, scheme: 'http' | 'https'): string {
   return `${scheme}://${authority}:${port}${healthPath}`;
 }
 
-/** How the probe verifies a program that serves only TLS, as the Hub does (ADR-0053). */
+/** How the probe verifies a program that serves only TLS, as the Hub does. */
 export type ProbeTls = {
   /** The certificate of the program's trust anchor, as PEM. */
   readonly anchor: string;

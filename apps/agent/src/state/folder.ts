@@ -25,26 +25,21 @@ import {
 import type { UnitKind } from '../service.js';
 import { errorCode, occupied } from './file-system.js';
 
-// The Agent's state folder and the files in it. It holds two kinds of state that age differently
-// (ADR-0040):
+// Files in the Agent's state folder have different compatibility requirements.
 //
 // - The state-shift log, in its own folder `log/`, which a version may migrate and which a version
 //   that cannot read it moves aside, whole, into `moved-aside/`.
-// - The desired state the Agent keeps for drift (ADR-0032), in its own folder `kept/`, apart from
+// - The desired state the Agent keeps for drift, in its own folder `kept/`, apart from
 //   the log so that it survives the log moving aside; a version that cannot read it moves it aside,
 //   whole, into `moved-aside/` too, and starts it empty (see `./kept.ts`).
 // - The files every version reads and none moves aside: the credential store `credentials.json`,
 //   which only grows by adding keys, and the update record `update.json`, whose shape is closed and
 //   never changes (see `./update-record.ts`). The capture scope `capture-scope.json` and the check-in
 //   interval `check-in-interval.json` that the Hub last gave sit beside them, and every pairing
-//   drops both (ADR-0043). The statuses the Agent has not yet delivered join
-//   them when runs are built.
+//   drops both. Undelivered operation statuses live in the state-shift log.
 //
-// Beside them sit the lock file `agent.lock`, held for the life of the process; `incoming/`, where
-// each update call writes its binaries, into a subfolder of its own, as the body is read; and
-// `staged/`, the set an accepted call staged. A call writes only into its own subfolder of
-// `incoming/`, so neither a retry of the same attempt nor a call read at the same time touches
-// another call's binaries or the set already staged, which a refused call must leave alone.
+// The Agent holds `agent.lock` for its lifetime. Each update downloads into its own folder
+// under `incoming/` so a retry cannot overwrite another download or the set in `staged/`.
 //
 // Only the Agent's account may enter the folder, and no other account may replace it or any folder
 // above it. The folder is mode 0700 and each file in it mode 0600. The Agent makes its own folder
@@ -196,12 +191,12 @@ export type AgentStatePaths = {
   readonly networkHold: string;
   /** The check-in interval the Hub last gave the Agent (`check-in-interval.ts`). */
   readonly checkInInterval: string;
-  /** The last inventory sequence reserved before publication (ADR-0049). */
+  /** The last inventory sequence reserved before publication. */
   readonly inventorySequence: string;
   /** The credential store. */
   readonly credentials: string;
   /**
-   * The pairing request file of ADR-0053: the credentials and the pairing code of the pairing
+   * The pairing request file: the credentials and the pairing code of the pairing
    * request `pair` sent and has not finished (`pairing-request.ts`).
    */
   readonly pairingRequest: string;

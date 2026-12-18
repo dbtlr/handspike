@@ -4,7 +4,7 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 
 import { pushLockFolder } from '../apply/push-lock.js';
 
-// Where the serving Hub's local socket sits, and the paths it serves (ADR-0054). The socket is
+// Where the serving Hub's local socket sits, and the paths it serves. The socket is
 // internal to the Hub: a Hub command and the serving Hub of the same build are its only callers, so
 // its paths are not among the API's.
 

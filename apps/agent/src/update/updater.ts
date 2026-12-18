@@ -21,7 +21,7 @@ import { checkConnectionCall, downloadSet } from './connection-call.js';
 import type { BinaryDownload } from './download.js';
 import { placeFile } from './place.js';
 
-// The Agent's side of the update call (ADR-0040, ADR-0041): it checks each call, stages what
+// The Agent's side of the update call: it checks each call, stages what
 // differs, and answers at once; then it puts the staged set in place.
 //
 // The Updater is in one of three phases:
@@ -29,13 +29,13 @@ import { placeFile } from './place.js';
 // - `idle`: nothing is staged to place.
 // - `stopping`: a call staged the Agent's own binary, and the Agent is stopping on purpose to
 //   restart: it lets the operation it is working on finish, starts nothing more, and leaves its runs
-//   to its next start (ADR-0044). Calls are still taken: one may supersede the staged set, or answer
+//   to its next start. Calls are still taken: one may supersede the staged set, or answer
 //   `current` and discard it. The Agent restarts in any case once its work has stopped, placing
 //   whatever is staged then, even nothing, since its next start completes or discards the attempt.
 // - `placing`: the Agent is putting a set in place, the CLI alone or before it restarts. A call is
 //   refused `update_under_way` (step 5).
 //
-// The update call comes over the Agent connection (ADR-0054) to `connectionCall`: its body is the
+// The update call comes over the Agent connection to `connectionCall`: its body is the
 // manifest alone, and the Agent downloads each binary it would stage from the Hub. One call
 // downloads at a time: another that reaches step 5 meanwhile is refused `update_under_way`.
 //
@@ -50,7 +50,7 @@ import { placeFile } from './place.js';
 // in `staged/` removed. A failure before the record is written leaves the earlier set and its
 // attempt as they were, and refuses the call `staging_failed`.
 
-/** The answer to an update call with its status (ADR-0041). */
+/** The answer to an update call with its status. */
 export type UpdateCallAnswer = { readonly status: 200 | 202 | 422; readonly body: UpdateAnswer };
 
 export type UpdaterOptions = {
@@ -86,7 +86,7 @@ export type UpdaterOptions = {
 
 export type Updater = {
   /**
-   * Answers an update call of the Agent connection (ADR-0054), whose `body` is the manifest alone,
+   * Answers an update call of the Agent connection, whose `body` is the manifest alone,
    * from a Hub whose `hello` named `senderVersion`. Downloads each binary it would stage, and
    * answers once every one is checked, before anything is put in place. When `signal` aborts, it
    * stops the download, stages nothing, and leaves any set staged earlier as it was. Never rejects
@@ -116,7 +116,7 @@ type StagedSet = {
   readonly folder: string;
 };
 
-// Where a binary goes: the Agent's own over its binary, the CLI beside it (ADR-0041).
+// Where a binary goes: the Agent's own over its binary, the CLI beside it.
 const targetOf = (name: BinaryName, ownBinary: string): string =>
   name === 'agent' ? ownBinary : cliBeside(ownBinary);
 

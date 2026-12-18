@@ -13,7 +13,7 @@ export function isTable(value: unknown): value is Record<string, unknown> {
 
 /**
  * Rewrites the home folder followed by `/` as `~/` in every string of a value, inside each list and
- * table; map keys are kept as written. This is the one form state is compared in (ADR-0039): capture
+ * table; map keys are kept as written. This is the one form state is compared in: capture
  * records it, the planner puts a declaration in it, and a formula's check puts both the declared
  * and the live value in it. Nothing is rejected, and a value that is not a string, list, or table,
  * a date for one, is kept as it is. A home given with a trailing slash is the same home. A home of

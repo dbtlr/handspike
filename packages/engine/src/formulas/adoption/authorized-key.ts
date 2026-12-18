@@ -37,7 +37,7 @@ function notA(type: FileInfo['type'], path: string, info: FileInfo): Probed<neve
 }
 
 /**
- * One key among the authorized keys of the account the executor acts as (ADR-0010): the line
+ * One key among the authorized keys of the account the executor acts as: the line
  * the Hub logs in with on a Node that is one account, whose own keys the file also holds. It holds
  * when a line of `~/.ssh/authorized_keys`, trimmed, is the key. Apply backs the file up and adds the
  * key as a line of its own after the others, keeping every other line and the file's mode; a

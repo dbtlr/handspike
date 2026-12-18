@@ -15,7 +15,7 @@ const secondsSchema = z
 
 export const nodeAdoptCommand = new Command('adopt', {
   description:
-    'Make a machine a Node over SSH (ADR-0033): log in as the declared account with the bootstrap password, read from standard input, inspect the machine, authorize the Hub\'s key there, place the Agent, pair it through its pairing request, which the Hub approves itself, and wait until it has reported under the pairing the Hub holds. A declaration with "pattern": "server" sets up the Hub\'s own account and sudo rule first. An Agent whose account has no desktop session on macOS is paired and awaits its first report, which comes at the account\'s next login. The inspection result, run and each operation\'s status are written to stdout as JSON.',
+    'Make a machine a Node over SSH: log in as the declared account with the bootstrap password, read from standard input, inspect the machine, authorize the Hub\'s key there, place the Agent, pair it through its pairing request, which the Hub approves itself, and wait until it has reported under the pairing the Hub holds. A declaration with "pattern": "server" sets up the Hub\'s own account and sudo rule first. An Agent whose account has no desktop session on macOS is paired and awaits its first report, which comes at the account\'s next login. The inspection result, run and each operation\'s status are written to stdout as JSON.',
 })
   .stdin({ description: 'The bootstrap password, as one line.', required: true })
   .option('declaration', {

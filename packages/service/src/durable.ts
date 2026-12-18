@@ -6,7 +6,7 @@ import { dirname } from 'node:path';
 // Writes and removals that survive a power loss. The Agent uses them for every file and folder it
 // keeps in its state folder: the credential store, the update record, the capture scope and
 // check-in interval the Hub last gave, and the folders the state-shift log moves through. The Hub
-// uses them for its store key file and its trust file (ADR-0052).
+// uses them for its store key file and its trust file.
 //
 // On macOS `fsync` hands the data to the drive but does not make the drive flush its cache, so a
 // power loss can still tear a file that `fsync` returned for (fsync(2) on macOS). Only

@@ -61,7 +61,7 @@ export class BootstrapPasswordError extends FatalError {
 const passwordInputLimit = 258;
 
 /**
- * Reads the bootstrap password from the command's standard input (ADR-0053), as the one line it
+ * Reads the bootstrap password from the command's standard input, as the one line it
  * holds, so the password is never in a file. It reads no more than a password can be, decodes it as
  * UTF-8 strictly, and throws `BootstrapPasswordError` for anything else, never quoting the input.
  */

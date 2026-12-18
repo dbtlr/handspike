@@ -14,7 +14,7 @@ import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
-/** One file the Fleet configuration supplies under `files/` (ADR-0047). */
+/** One file the Fleet configuration supplies under `files/`. */
 export type OwnedFile = {
   /** Home-relative: `~/.config/tmux/tmux.conf`. */
   path: string;

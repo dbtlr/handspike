@@ -2,7 +2,7 @@ import { readBody } from '@handspike/api/read-body.js';
 import { reportSchema, verifyChain } from '@handspike/api/report.js';
 import type { Report } from '@handspike/api/report.js';
 
-// Reading a report's body at the route (ADR-0043). A body the Hub cannot take is malformed, and
+// Reading a report's body at the route. A body the Hub cannot take is malformed, and
 // the answer names the field in one sentence and never echoes a value the Agent sent.
 
 export type ReadReport =

@@ -11,9 +11,8 @@ import { agentStopped } from './stopped.js';
 import { accessSudo } from './sudo.js';
 
 /**
- * The formulas the Hub carries out over SSH to make a machine a Node (ADR-0033), and to reinstall
- * its Agent (ADR-0040 step 2), by name. They are
- * not the Agent's own formulas (`builtInFormulas`): the Agent neither holds nor reports them.
+ * These formulas run over SSH during adoption and reinstall. They belong to the Hub,
+ * so the Agent excludes them from `builtInFormulas` and its reports.
  */
 export const adoptionFormulas: ReadonlyMap<string, Formula> = new Map(
   [

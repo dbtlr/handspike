@@ -39,7 +39,7 @@ import {
 } from '../ssh/rig.js';
 import type { RigScriptResult, RigShell } from '../ssh/rig.js';
 
-// The Hub brings a rig machine's Agent and CLI to its version (ADR-0040, ADR-0041), with the test
+// The Hub brings a rig machine's Agent and CLI to its version, with the test
 // rig (ssh/rig.ts) running and HANDSPIKE_RIG=1. The compiled Hub at the checkout's version makes
 // the machine a Node, in the arrangement `rigServerPattern` picks (the one account with no
 // pattern on Debian, the server pattern's LaunchDaemon on macOS), and places its CLI through the
@@ -176,7 +176,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     }
     await until(
       'the Hub answers its health check',
-      // The Hub serves only TLS (ADR-0053): `service status`'s probe verifies it by its anchor.
+      // The Hub serves only TLS: `service status`'s probe verifies it by its anchor.
       async () => {
         const [row] = await probeHub({
           host: {
@@ -326,7 +326,7 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     ]);
     expect(result).toMatchObject({ state: 'current', version: nextVersion });
     // The reinstall left the Agent at the next version, serving health again on the machine's
-    // loopback address, the only address its listener takes (ADR-0054).
+    // loopback address, the only address its listener takes.
     expect(sha256(await onMachine('~/.local/bin/handspike-agent'))).toBe(
       sha256(await Bun.file(await newer.build(target, 'agent')).bytes()),
     );

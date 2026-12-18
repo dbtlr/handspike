@@ -74,7 +74,7 @@ export type Planner = {
 };
 
 /**
- * A declared value in the form captured state is kept in (ADR-0039): the Node's home folder
+ * A declared value in the form captured state is kept in: the Node's home folder
  * followed by `/` written as `~/` in every string, map keys kept. Compare this, not the declaration
  * as written, with captured state. The operation still carries the declaration as written.
  */

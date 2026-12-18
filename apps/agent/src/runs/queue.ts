@@ -30,7 +30,7 @@ import { networkGate } from './network.js';
 import type { NetworkOptions } from './network.js';
 import { checkPackages } from './updates.js';
 
-// The runs the Agent holds (ADR-0044). The Hub pushes a run once; the Agent accepts it by logging
+// The runs the Agent holds. The Hub pushes a run once; the Agent accepts it by logging
 // it, keeps its operations' inputs in memory only, and works its runs one at a time in the order it
 // accepted them. The current log's `run` entries are the only record of what it accepted or
 // withdrew: a push or a withdrawal is answered from them, never from what is held in memory.
@@ -43,7 +43,7 @@ import { checkPackages } from './updates.js';
 // its status and reports. When every operation is decided, the Agent asks for a check-in, waits
 // until its capture has logged what it found, and appends the run's `ended` entry.
 //
-// What an operation that ends leaves for its thing's desired state (ADR-0032) is written to the
+// What an operation that ends leaves for its thing's desired state is written to the
 // kept store before its status is logged, so a crash never leaves a completed operation whose
 // desired state was not kept. A store that cannot be written ends the Agent there, as any entry that
 // cannot be appended does: the run is left unended, and the next start ends it from the log. The kept state is the Node's, not the log's, so an operation that finishes
@@ -81,10 +81,10 @@ export type RunQueueOptions = {
   readonly formulas: ReadonlyMap<string, Formula>;
   /**
    * The executor operations act through: the local one. It is not cancelled when the Agent stops,
-   * since the operation or program call that is working then finishes (ADR-0044).
+   * since the operation or program call that is working then finishes.
    */
   readonly executor: Executor;
-  /** Where what each operation leaves for its thing's desired state is kept (ADR-0032). */
+  /** Where what each operation leaves for its thing's desired state is kept. */
   readonly kept: KeptWriter;
   readonly scripts?: ReturnType<typeof scriptChecks> | undefined;
   /** Carries out each run's operations; `runOperations` when absent. Tests give their own. */
@@ -110,7 +110,7 @@ export type RunQueue = {
   readonly networkHeld: () => boolean;
   /** The check-in loop waits on independent work only. A Hub run may itself be waiting on the loop. */
   readonly scheduled: () => Promise<void>;
-  /** Answers a push in ADR-0044's fixed order, accepting the run when nothing refuses it. */
+  /** Answers a push in a fixed order, accepting the run when nothing refuses it. */
   readonly push: (push: RunPush) => RunAnswer<RunPushAnswer>;
   /** Answers a withdrawal: the run's acceptance when the log holds it, else a new `withdrawn` entry. */
   readonly withdraw: (withdrawal: RunWithdraw) => RunAnswer<RunWithdrawAnswer>;
@@ -152,7 +152,7 @@ function runEvents(log: LocalLog, run: string): ReadonlyMap<string, LogEntry> {
 }
 
 // Waits for a check-in's capture to end, logged or not: a capture that throws has logged what it
-// could, and the run still ends (ADR-0044); a move aside or a stop is told apart afterwards.
+// could, and the run still ends; a move aside or a stop is told apart afterwards.
 async function captureEnded(waiting: Promise<void>): Promise<void> {
   try {
     await waiting;
@@ -252,7 +252,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
         next = held[0]
       ) {
         try {
-          // oxlint-disable-next-line eslint/no-await-in-loop -- one run at a time (ADR-0044).
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one run at a time.
           await carryOut(next);
         } catch (error) {
           if (!(error instanceof RunStoppedError) && !signal.aborted && !next.dropped) {
@@ -508,7 +508,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     try {
       await loop.checkInLogged();
     } catch {
-      // A capture that threw logged nothing, and the run still ends (ADR-0044). A move aside or a
+      // A capture that threw logged nothing, and the run still ends. A move aside or a
       // stop is caught below.
     }
     // The log moved aside, which drops the run, or the Agent stops: nothing more is logged about it.

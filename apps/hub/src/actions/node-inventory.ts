@@ -12,7 +12,7 @@ import { databasePathFrom } from './serve.js';
 
 // `handspike-hub node inventory`: the latest inventory of a Node from the database, or, with
 // `--refresh`, the one the Hub serving the database records once it has asked the Agent to inspect
-// now (ADR-0049, ADR-0054).
+// now.
 
 class InventoryUnavailableError extends FatalError {
   static override readonly code = 'inventory-unavailable';

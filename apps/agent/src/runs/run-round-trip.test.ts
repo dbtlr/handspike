@@ -11,10 +11,8 @@ import type { LocalLog } from '../state/log.js';
 import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 import type { LiveHub } from './round-trip-fixture.js';
 
-// Runs of operations between the real Hub and the real Agent, on the loopback (ADR-0044,
-// ADR-0054): the Hub's `pushRun` sends the run call over the Agent connection, the Agent works the
-// run with the built-in formulas through the local executor in a scratch home, logs each status,
-// and its check-in loop reports them to the Hub, which folds them into its record of the run.
+// Exercise a run over loopback. The Hub pushes over the Agent connection. The Agent works
+// in a scratch home and reports each status for the Hub to fold into its run record.
 
 let scratch = '';
 
@@ -180,7 +178,7 @@ test('a run of ten whose fourth fails skips what requires it, completes the rest
   }
 }, 60_000);
 
-// ADR-0044: an operation skipped because it requires the failed one through another names the
+// An operation skipped because it requires the failed one through another names the
 // failed one too.
 test('an operation that requires the failed one through another names the failed one', async () => {
   const trip = await startRoundTrip(scratch);

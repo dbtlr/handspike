@@ -14,7 +14,7 @@ import { scriptedCalls } from '../runs/scripted-calls.js';
 import type { SentCall } from '../runs/scripted-calls.js';
 import { inventoryRefresher } from './refresh.js';
 
-// The inventory refresh (ADR-0049, ADR-0054): the `inventory` call over the Node's Agent
+// The inventory refresh: the `inventory` call over the Node's Agent
 // connection, scripted here, and the checks the Hub makes of its database afterwards.
 
 const version = '0.6.0';

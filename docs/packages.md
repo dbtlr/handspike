@@ -409,9 +409,8 @@ A mise item drifts when its entry leaves `handspike.toml`, another file
 overrides it, the entry stops resolving locally or the active release no
 longer meets the declaration. An apt item drifts when the package disappears
 or its installed version violates the range or pin. A newer release in the
-index alone causes no drift. Removing a package retires its check under
-[ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md), so a
-later reinstall is not drift. The next plan still compares a `state: absent`
+index alone causes no drift. Removing a package retires its check, so a later
+reinstall is not drift. The next plan still compares a `state: absent`
 declaration with what is installed.
 
 Handspike runs mise from the root folder, with mise's default folders for the

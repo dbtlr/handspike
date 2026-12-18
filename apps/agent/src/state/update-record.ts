@@ -21,7 +21,7 @@ import { z } from 'zod';
 import type { AgentStatePaths } from './folder.js';
 
 // The update record: `update.json` in the state folder. It carries attempt identities across the
-// restart that completes them (ADR-0041). Every version reads it and none moves it aside. It is
+// restart that completes them. Every version reads it and none moves it aside. It is
 // not an add-only file: its shape is closed and frozen, and no version adds, removes, or retypes a
 // key. A reader ignores any other key, and a write writes these two alone:
 //
@@ -32,7 +32,7 @@ import type { AgentStatePaths } from './folder.js';
 //
 // - `expected` is the attempt the Agent is to complete and the version it brings the Node to. The
 //   update call writes it when it accepts a call and stages a set, superseding any earlier one and
-//   the set staged with it. The reinstall of ADR-0040 step 2 writes it through `expect-attempt`, run
+//   the set staged with it. The reinstall over SSH writes it through `expect-attempt`, run
 //   by the Hub as the managed account after the binaries are in place and before the service
 //   starts. No other writer exists.
 // - `completed` is the attempts the Agent completed most recently, newest first, at most
@@ -172,7 +172,7 @@ export const versionQueryTimeoutMs = 10_000;
 
 /**
  * The versions `settleAtStart` compares. The Agent is at a version only when both `running` and
- * `installedAgent` are; the CLI is at it when `cli` is (ADR-0041). `readInstalledVersions` of
+ * `installedAgent` are; the CLI is at it when `cli` is. `readInstalledVersions` of
  * `installed-programs.ts` asks the Agent binary and the CLI beside it with `queryVersion`, each
  * within `versionQueryTimeoutMs`.
  */
@@ -193,7 +193,7 @@ export type InstalledVersions = {
  * records it completed; otherwise discards it, since a crash left its set unplaced. Either way
  * removes the contents of `paths.incoming` and `paths.staged`. Returns the completed attempts every
  * report names, and whether
- * it completed one now, in which case the Agent reports promptly (ADR-0041).
+ * it completed one now, in which case the Agent reports promptly.
  */
 export function settleAtStart(
   paths: AgentStatePaths,

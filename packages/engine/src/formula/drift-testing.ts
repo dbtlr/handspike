@@ -3,7 +3,7 @@ import { keep, recheck } from './drift.js';
 import type { Rechecked } from './drift.js';
 import type { Formula } from './formula.js';
 
-// For tests of a formula's drift part (ADR-0032): what a completed operation keeps, and how the
+// For tests of a formula's drift part: what a completed operation keeps, and how the
 // thing fares when it is checked again.
 
 /**

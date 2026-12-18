@@ -29,7 +29,7 @@ export const agentStateFolder = 'handspike-agent/state';
 
 /**
  * The Agent's state folder under an account's home when `XDG_STATE_HOME` is not set, where
- * `defaultStateFolder` puts it: the folder the Hub installs the Agent with (ADR-0033).
+ * `defaultStateFolder` puts it: the folder the Hub installs the Agent with.
  */
 export const agentStateUnderHome = `.local/state/${agentStateFolder}`;
 

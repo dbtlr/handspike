@@ -14,7 +14,7 @@ import { credentialHash } from '@handspike/api/credential.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 
-// The Hub's side of the Agent connection (ADR-0051, ADR-0053, ADR-0054). Each Node holds at most
+// The Hub's side of the Agent connection. Each Node holds at most
 // one open connection, and only the socket authenticated for a Node may answer its current probe
 // or a call sent on it. At a connection's opening the Hub presents its credential for the Node in
 // a `hello`, then probes; the connection is open for calls from the Agent's reply until it closes.
@@ -81,7 +81,7 @@ type Link = {
   readonly calls: Map<string, (exchange: Exchange) => void>;
 };
 
-/** How long the Hub waits for a probe's reply (ADR-0051). */
+/** How long the Hub waits for a probe's reply. */
 const probeTimeoutMs = 5000;
 
 /**

@@ -31,7 +31,7 @@ import { requestFailure } from '../hub/session.js';
 import { PlanRefusedError } from './plan.js';
 
 // `handspike apply`: asks the Hub for this Node's plan, shows it, asks, and has the Hub push the
-// plan it showed, then follows the run by reading it (ADR-0046). It mirrors the Hub's own
+// plan it showed, then follows the run by reading it. It mirrors the Hub's own
 // `node apply`, through the Hub's requests.
 
 /** How often `apply` reads the run it follows, in milliseconds. */

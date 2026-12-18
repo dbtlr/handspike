@@ -13,9 +13,9 @@ export {
 } from './run-entry.js';
 export type { EndedStatus, OperationPayload, RunPayload } from './run-entry.js';
 
-// The run call and the withdrawal of ADR-0044, the calls `run` and `withdraw` the Hub makes on the
-// Agent connection (ADR-0054). A request refuses a field it does not know, at every level
-// (ADR-0040); an answer ignores one, so both grow only by adding.
+// The run call and the withdrawal, the calls `run` and `withdraw` the Hub makes on the
+// Agent connection. A request refuses a field it does not know, at every level;
+// an answer ignores one, so both grow only by adding.
 
 /** The most operations one run holds. */
 export const maxRunOperations = 512;
@@ -29,11 +29,11 @@ export const maxHeldRuns = 8;
 export const networkChecks = z.enum(['agent', 'access', 'adoption']);
 export type NetworkChecks = z.infer<typeof networkChecks>;
 
-/** One operation of a pushed run (ADR-0032): what it reaches, with what, after what. */
+/** One operation of a pushed run: what it reaches, with what, after what. */
 export const runOperationSchema = z.strictObject({
-  /** Whether the planner marked it attended (ADR-0004); a failed one stops the run. */
+  /** Whether the planner marked it attended; a failed one stops the run. */
   attended: z.boolean(),
-  /** Whether the planner marked it a barrier (ADR-0031); a failed one stops the run. */
+  /** Whether the planner marked it a barrier; a failed one stops the run. */
   barrier: z.boolean(),
   formula: z.string().min(1),
   formulaVersion: z.number().int().min(1),
@@ -119,9 +119,8 @@ export const runWithdrawnRefusalSchema = z.object({ code: z.literal('withdrawn')
 export const tooManyRunsSchema = z.object({ code: z.literal('too_many_runs') });
 
 /**
- * The Agent could not log the push or the withdrawal, or is already ending over an earlier
- * failure, and ends so that its next start recovers from its log. HTTP 503. The Hub reads it as no answer (ADR-0044): it withdraws the run, and
- * the withdrawal settles once the Agent has started again.
+ * The Agent stops to recover from its log if it cannot record the push or withdrawal.
+ * The Hub treats HTTP 503 as no answer and settles the withdrawal after restart.
  */
 export const agentEndingSchema = z.object({ code: z.literal('agent_ending') });
 

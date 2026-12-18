@@ -43,7 +43,7 @@ import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
 import { aptElevations, connectSetup, preparePackages } from './packages.js';
 
-// The Hub's plan for one Node (ADR-0031): what the Node's composed configuration changes on it, from
+// The Hub's plan for one Node: what the Node's composed configuration changes on it, from
 // the state it last reported, and the run of operations that carries the changes out. A plan is
 // plain JSON and carries no operation's inputs, which can hold secret values.
 
@@ -64,7 +64,7 @@ type Elevation = {
   readonly needsSudo?: 'declared' | 'discovered' | undefined;
 };
 export type PlannedOperation = Elevation & {
-  /** Why the plan sends an operation the Node's state does not call for (ADR-0040). */
+  /** Why the plan sends an operation the Node's state does not call for. */
   readonly again?: DriftReason | undefined;
   /** Hub-only prerequisites for the last check before pushing. */
   readonly needsFacts?: readonly string[] | undefined;
@@ -72,7 +72,7 @@ export type PlannedOperation = Elevation & {
   readonly operation: RunOperation;
   /** What the formula says the operation does, redacted. */
   readonly description: string;
-  /** The plan's changes this operation carries out, which the Hub logs with the run (ADR-0057). */
+  /** The plan's changes this operation carries out, which the Hub logs with the run. */
   readonly changes?: readonly PlanRow[] | undefined;
 };
 
@@ -234,7 +234,7 @@ const refused = (refusal: PlanRefusal): PlanOutcome => ({ kind: 'refused', refus
 
 /**
  * Plans for `node` from its composed configuration, its stored state, and the home folder and
- * platform its last report named (ADR-0031). Refuses, with the reason, for a Node the
+ * platform its last report named. Refuses, with the reason, for a Node the
  * configuration does not declare, one that never reported or named no home, one whose platform is
  * not its declared operating system, one whose state lacks a capture source's result or cannot be read,
  * one whose latest capture of a source failed, and a configuration the planners cannot plan. Changes nothing. For a plan `startedBy` a report,
@@ -603,7 +603,7 @@ type LostThings = {
 const unreported: LostThings = { leftOut: 0, things: new Map() };
 
 // The things of the Node's latest drift that the Agent dropped for a formula version it no longer
-// holds (ADR-0040), each with its formula. The Hub plans from no other drift. The Agent names lost
+// holds, each with its formula. The Hub plans from no other drift. The Agent names lost
 // things first, so a snapshot cut while it names only lost things may have left more out.
 function versionLostThings(database: Database, node: NodeIdentity): LostThings {
   const drift = driftStore(database).get(node);

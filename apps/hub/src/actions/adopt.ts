@@ -22,7 +22,7 @@ import { sshConnect } from '../ssh/connect.js';
 import { buildsFolderFrom, hubBuilds } from '../update/builds.js';
 import { databasePathFrom } from './serve.js';
 
-// `handspike-hub node adopt` (ADR-0033's changelog of 2026-12-02): reads the declaration, holds the
+// `handspike-hub node adopt`: reads the declaration, holds the
 // Node's and the machine's locks, ends a run of the Node's that a stopped adoption left, carries out
 // the adoption run, and waits until the Agent has reported under the pairing the Hub holds, or,
 // when the Agent starts only at its account's next desktop login, says it is paired and awaiting
@@ -214,8 +214,8 @@ export async function adoptionState(
 
 /**
  * When the Hub heard `node`'s Agent report under the pairing the Hub holds now, waiting up to
- * `timeoutMs`; or undefined when it did not. An Agent the run paired reports at its start
- * (ADR-0043), so this waits for that first report; an Agent a converged run left running has
+ * `timeoutMs`; or undefined when it did not. An Agent the run paired reports at its start,
+ * so this waits for that first report; an Agent a converged run left running has
  * already reported under its pairing, and reports again only on its schedule.
  */
 export async function reportUnderPairing(

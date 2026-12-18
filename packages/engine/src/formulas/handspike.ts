@@ -16,7 +16,7 @@ const binaryInputs = z.strictObject({
 export type BinaryInputs = z.infer<typeof binaryInputs>;
 export type BinaryFound = { exists: false } | { exists: true; sha256: string; mode: number };
 
-/** The recorded form of the binary (ADR-0032): the target, its hash, and its mode, never the build. */
+/** The recorded form of the binary: the target, its hash, and its mode, never the build. */
 const binaryRecorded = binaryInputs.omit({ source: true });
 
 const holds = (inputs: BinaryInputs, found: BinaryFound): boolean =>

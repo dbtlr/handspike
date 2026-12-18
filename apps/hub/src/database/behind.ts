@@ -6,7 +6,7 @@ import { assertInstant } from '@handspike/service/migrations.js';
 
 import { runStore } from './runs.js';
 
-// The Hub's record of the Nodes that are behind (ADR-0031): a Node with planned changes that are
+// The Hub's record of the Nodes that are behind: a Node with planned changes that are
 // not known to have completed. A Node is behind from before any run of an apply is recorded until
 // a plan that started after the last mark finds nothing left to do, with no run in progress.
 

@@ -5,10 +5,10 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
 // The route the Hub reaches each Node's machine by over SSH (table `ssh_route` of migration 5):
-// the address and port `ssh` takes, under which the Hub's known-hosts file pins the machine's keys
-// (ADR-0045), and the Hub's own account there. Adoption records it as soon as a first contact
+// the address and port `ssh` takes, under which the Hub's known-hosts file pins the machine's keys,
+// and the Hub's own account there. Adoption records it as soon as a first contact
 // pins the machine's keys, and refuses to adopt the Node again by another route, or another Node
-// by this one (ADR-0033).
+// by this one.
 
 export type SshRoute = {
   readonly address: string;
@@ -27,8 +27,7 @@ export type SshRoutes = {
     | (SshRoute & { readonly recordedAt: string; readonly managedAccount: string | undefined })
     | undefined;
   /**
-   * Records the account the Agent runs as and manages on `node`'s machine, which the reinstall of
-   * ADR-0040 step 2 acts as. Does nothing for a Node with no route.
+   * Records the managed account for a later reinstall. Does nothing for a Node with no route.
    */
   recordManagedAccount: (node: NodeIdentity, account: string) => void;
   /** Every route the Hub holds, with its Node. */

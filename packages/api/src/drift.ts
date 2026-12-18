@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { instantSchema } from './instant.js';
 
-// Drift, as a scheduled check-in reports it (ADR-0032, ADR-0043): the things whose desired state,
+// Drift, as a scheduled check-in reports it: the things whose desired state,
 // kept by the Agent since an operation reached it, no longer holds. It is a snapshot of the whole
 // set, not a change, so the Hub replaces a Node's drift with each one it receives.
 
@@ -16,9 +16,9 @@ export const maxDriftDetailLength = 512;
  * How a kept thing failed its re-check:
  *
  * - `drifted`: the probe found it, and its check no longer holds.
- * - `unrecognized`: the probe found a shape the formula does not recognize (ADR-0032).
+ * - `unrecognized`: the probe found a shape the formula does not recognize.
  * - `unchecked`: it could not be checked: its probe failed, the Agent no longer holds the formula
- *   version that reached it (ADR-0040), or its recorded form held what redaction would change.
+ *   version that reached it, or its recorded form held what redaction would change.
  */
 export const driftOutcomeSchema = z.enum(['drifted', 'unrecognized', 'unchecked']);
 
@@ -27,7 +27,7 @@ export type DriftOutcome = z.infer<typeof driftOutcomeSchema>;
 /**
  * Why a thing could not be checked, when the Hub acts on it: `formula-version-lost` means the
  * Agent dropped the kept record because it no longer holds the formula version that reached the
- * thing (ADR-0040), so the Hub plans the thing again in the next plan an operator asks for, or
+ * thing, so the Hub plans the thing again in the next plan an operator asks for, or
  * shows it there as not applied when it can plan no operation for it. A thing with no reason, or
  * one a Hub does not know, is only reported.
  */
@@ -37,24 +37,24 @@ export type DriftReason = z.infer<typeof driftReasonSchema>;
 
 /** One thing that does not hold, as the Agent reports it. */
 export const driftedThingSchema = z.strictObject({
-  /** What was found, or why it could not be checked, redacted (ADR-0048) and cut to fit. */
+  /** What was found, or why it could not be checked, redacted and cut to fit. */
   detail: z.string().max(maxDriftDetailLength),
   formula: z.string().min(1),
   /** The version of the formula that reached the thing. */
   formulaVersion: z.number().int().min(1),
   outcome: driftOutcomeSchema,
-  /** Optional, so an Agent that does not send it still validates (ADR-0040). */
+  /** Optional, so an Agent that does not send it still validates. */
   reason: driftReasonSchema.optional(),
   /** When the Agent first saw the thing with this outcome, by its own clock. */
   since: instantSchema,
-  /** The operation id that names the thing, `<formula>:<subject>` (ADR-0031). */
+  /** The operation id that names the thing, `<formula>:<subject>`. */
   thing: z.string().min(1).max(1024),
 });
 
 export type DriftedThing = z.infer<typeof driftedThingSchema>;
 
 /**
- * One kept thing whose formula handspike retired on purpose (ADR-0032): the Agent no longer checks
+ * One kept thing whose formula handspike retired on purpose: the Agent no longer checks
  * it, keeps what it kept, and changed nothing on the Node. It is lost coverage, not drift.
  */
 export const retiredThingSchema = z.strictObject({
@@ -63,7 +63,7 @@ export const retiredThingSchema = z.strictObject({
   formulaVersion: z.number().int().min(1),
   /** When the Agent first found the thing's formula retired, by its own clock. */
   since: instantSchema,
-  /** The operation id that names the thing, `<formula>:<subject>` (ADR-0031). */
+  /** The operation id that names the thing, `<formula>:<subject>`. */
   thing: z.string().min(1).max(1024),
 });
 
@@ -93,8 +93,8 @@ export const driftSnapshotSchema = z
     omitted: z.number().int().min(0),
     /**
      * The things the Agent stopped checking because their formula was retired, apart from `things`,
-     * so they never crowd out drift. Optional, so an Agent that does not send it still validates
-     * (ADR-0040); an Agent that sends it names every retired thing it keeps, up to the bound.
+     * so they never crowd out drift. Optional, so an Agent that does not send it still validates;
+     * an Agent that sends it names every retired thing it keeps, up to the bound.
      */
     retired: retiredThingsSchema.optional(),
     /** The things that do not hold, ordered by `thing`, each once, at most `maxDriftThings`. */
@@ -107,7 +107,7 @@ export type DriftSnapshot = z.infer<typeof driftSnapshotSchema>;
 /**
  * One thing that does not hold, as the state answer gives it. `heardAt` is when the Hub first
  * heard of the thing with this outcome, which is authoritative; `since` is the Agent's account. An
- * answer ignores a field it does not know, so it grows only by adding fields (ADR-0040).
+ * answer ignores a field it does not know, so it grows only by adding fields.
  */
 export const driftStateSchema = z.object({
   detail: z.string(),

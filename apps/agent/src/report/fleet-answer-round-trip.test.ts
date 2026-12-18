@@ -27,7 +27,7 @@ import type { CheckInLoop, Timers } from './check-in.js';
 import { sendReport } from './hub-client.js';
 
 // What the Hub names from the Fleet configuration, between the Hub and the Agent in one process
-// over HTTP on the loopback (ADR-0043): the Hub names the capture scope and the check-in interval
+// over HTTP on the loopback: the Hub names the capture scope and the check-in interval
 // its Fleet configuration checkout declares, the Agent captures with the scope and checks in again
 // at once when it changes, runs at the interval without restarting, and the Hub keeps the Node's
 // home folder and platform and the interval the Agent runs at.

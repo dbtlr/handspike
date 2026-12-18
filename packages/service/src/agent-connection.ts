@@ -21,7 +21,7 @@ import { formatParty, versionHeader } from '@handspike/api/version.js';
 
 import type { verifiedHub } from './verified-hub.js';
 
-// The Agent's side of the Agent connection (ADR-0051, ADR-0054). The Agent dials the Hub it paired
+// The Agent's side of the Agent connection. The Agent dials the Hub it paired
 // with and keeps one connection open. It answers nothing on a connection until the Hub presents
 // its credential in a `hello`; then it answers each probe and serves each call, answering it on
 // the same connection while that connection is still its own.

@@ -110,7 +110,7 @@ const programPackages: Record<RigProgram, string> = {
  * `remove`. The Agent's and the CLI's are laid out as the Hub's builds folder holds them
  * (`<version>/handspike-agent-<target>`, `<version>/handspike-<target>`), so `folder` is a builds
  * folder a Hub at `version` reads. Each is a release build, which names its build target, so the
- * Agent's update call knows its own (ADR-0041).
+ * Agent's update call knows its own.
  */
 export type RigBuilds = {
   /** The program, the Agent unless named, built for the target, made on the first call. */
@@ -336,7 +336,7 @@ export async function onRigMachine(
 
 /**
  * Whether the Agent answers its health call on the machine's own loopback address at `port`. The
- * Agent's listener takes only a loopback address (ADR-0054), so nothing off the machine reaches it:
+ * Agent's listener takes only a loopback address, so nothing off the machine reaches it:
  * the call is made on the machine, through `tart exec`, its console, which logs no account in, so
  * it never starts a session, nor the Agent with it. Bash's `/dev/tcp` sends the request, since both
  * rig machines ship bash and neither is sure to ship an HTTP client.
@@ -359,8 +359,8 @@ export async function rigAgentAnswers(rig: RigMachine, port = 7421): Promise<boo
 }
 
 /**
- * Whether a rig test that proves a whole Node adopts the machine under the server pattern
- * (ADR-0033). On Debian it adopts the one account with no pattern, which runs the Agent as a user
+ * Whether a rig test that proves a whole Node adopts the machine under the server pattern.
+ * On Debian it adopts the one account with no pattern, which runs the Agent as a user
  * unit the account lingers for, so the default arrangement reports unattended. On macOS the rig's
  * account has no desktop session, so with no pattern its Agent waits, paired, for the account's
  * next login, by design; the unattended Agent there is the LaunchDaemon the server pattern installs.
@@ -401,7 +401,7 @@ export function rigShellCopy(rig: RigMachine): 'root' | 'login' {
   return rigServerPattern(rig) ? 'root' : 'login';
 }
 
-/** Only the server pattern installs the executor here (ADR-0045). */
+/** Only the server pattern installs the executor here. */
 export const rigRootCopy = '/usr/local/libexec/handspike';
 
 /** Close the test's connection before cleaning up through a separate one that can act as root. */

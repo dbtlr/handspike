@@ -8,7 +8,7 @@ import type { ExclusiveLock } from '@handspike/service/exclusive-lock.js';
 
 import { runStore } from '../database/runs.js';
 
-// One pusher per Node (ADR-0031). Whoever pushes a run to a Node holds that Node's push lock while
+// One pusher per Node. Whoever pushes a run to a Node holds that Node's push lock while
 // its run is pending, so a pending run whose pusher no longer holds the lock was left by a pusher
 // that died. The kernel releases the lock when its holder dies.
 
@@ -35,7 +35,7 @@ export function takePushLock(folder: string, node: NodeIdentity): ExclusiveLock 
 /**
  * Holds as unanswered every pending run of each Node whose push lock it can take: the pusher that
  * recorded it died with the Hub before it recorded the push's outcome, so the run may have reached
- * the Agent, and the Hub withdraws it before it next pushes to that Node (ADR-0044). A Node whose
+ * the Agent, and the Hub withdraws it before it next pushes to that Node. A Node whose
  * lock is held has a live pusher, such as a `node apply` in flight, which records its own answer.
  * Returns how many runs it held.
  */

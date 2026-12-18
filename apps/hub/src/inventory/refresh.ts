@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { readInventory, storedInventorySchema } from '../database/inventory.js';
 
-// The inventory refresh (ADR-0049, ADR-0054), as the serving Hub makes it for `node inventory
+// The inventory refresh, as the serving Hub makes it for `node inventory
 // --refresh`: the `inventory` call over the Node's Agent connection asks the Agent to inspect now,
 // and the refresh answers once the Agent has, with the inventory the Hub recorded for the Node's
 // current pairing after the ask.

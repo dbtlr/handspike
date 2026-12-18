@@ -109,5 +109,6 @@ bun run build
 ```
 
 [AGENTS.md](AGENTS.md) lists the other commands and explains the repository
-layout. The [glossary](docs/glossary.md) defines Handspike’s terms and the
-[decision records](docs/decisions/README.md) explain the design.
+layout. The [principles](docs/principles.md) explain what belongs in Handspike.
+The [architecture](docs/architecture.md) describes the boundaries a change
+must preserve. The [glossary](docs/glossary.md) defines Handspike’s terms.

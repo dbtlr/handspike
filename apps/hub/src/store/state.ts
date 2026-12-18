@@ -11,7 +11,7 @@ import type { StoreKey } from './seal.js';
 import { readTrustFile, trustFilePath, writeTrustFile } from './trust-file.js';
 import type { TrustMark } from './trust-file.js';
 
-// What the Hub's database and the two files beside it say about the store (ADR-0052), and the
+// What the Hub's database and the two files beside it say about the store, and the
 // checks every open makes: the store key file must hold the key the database records, and the
 // trust file must hold the database's trust count in its lineage. A difference in the first stops
 // the Hub; a difference in the second is the restore hold.
@@ -50,7 +50,7 @@ const holdSentences: Readonly<Record<HoldReason, string>> = {
 };
 
 /**
- * The Hub is in the restore hold (ADR-0052): its database and its trust file disagree, so the
+ * The Hub is in the restore hold: its database and its trust file disagree, so the
  * database may have been restored from before a pairing or a revocation.
  */
 export class RestoreHoldError extends FatalError {

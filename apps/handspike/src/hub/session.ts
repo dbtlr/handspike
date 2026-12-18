@@ -14,7 +14,7 @@ import {
 } from '@loomcli/core';
 import type { Provider } from '@loomcli/core';
 
-// The CLI's way to the Hub (ADR-0014, ADR-0046, ADR-0053): its credential file names the Hub's
+// The CLI's way to the Hub: its credential file names the Hub's
 // origin and trust anchor, the Node, and the CLI credential, and every request goes to that origin
 // alone, over TLS the anchor verifies. A request the Hub
 // refuses, or that gets no answer the CLI can read, fails as one of the classes here, and no message
@@ -41,7 +41,7 @@ export const hubSession: Provider<'hub', HubSession> = provider('hub', {
 
 /**
  * The CLI has no credential file it can read, or one without the Hub's trust anchor or with a plain
- * HTTP origin, as a pairing bundle wrote it, so it is not paired (ADR-0053).
+ * HTTP origin, as a pairing bundle wrote it, so it is not paired.
  */
 export class NotPairedError extends FatalError {
   static override readonly code = 'not-paired';

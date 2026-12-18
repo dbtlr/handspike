@@ -205,7 +205,7 @@ test("pairingHashes gives the hashes of a paired Node's Agent and Hub credential
   expect(credentials.pairingHashes(node)).toBeUndefined();
 });
 
-// The trust count and the restore hold (ADR-0052), through pairing and revocation.
+// The trust count and the restore hold, through pairing and revocation.
 
 const trustCount = (): number | undefined => {
   const file = readTrustFile(trustFilePath(join(directory, 'hub.db')));

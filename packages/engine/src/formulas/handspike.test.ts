@@ -258,7 +258,7 @@ test('a target that vanishes between stat and read is reported absent', async ()
   expect(result).toEqual({ known: true, found: { exists: false } });
 });
 
-// --- drift (ADR-0032) ---------------------------------------------------------------------------
+// --- drift ---------------------------------------------------------------------------
 
 test('handspike.binary keeps the target, its hash, and its mode, and re-checks only the target', async () => {
   const { dir, source, target } = fixture();

@@ -169,7 +169,7 @@ test('an answer longer than 64 KiB is no answer, read no further', async () => {
   }
 });
 
-// A Hub serves only TLS under its trust anchor (ADR-0053), so its probe verifies it by that anchor.
+// A Hub serves only TLS under its trust anchor, so its probe verifies it by that anchor.
 
 async function tlsAnswer(
   anchor: TrustAnchor,

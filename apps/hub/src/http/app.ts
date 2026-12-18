@@ -69,30 +69,30 @@ export type HubAppSettings = {
    * `undefined` for one the Hub does not hold, such as a revoked Node's.
    */
   readonly authenticate: Authenticate<HubCaller>;
-  /** Records an Agent's report for its Node and gives the answer (ADR-0043). */
+  /** Records an Agent's report for its Node and gives the answer. */
   readonly recordReport: RecordReport;
-  /** Replaces the inventory of the Agent's current pairing (ADR-0049). */
+  /** Replaces the inventory of the Agent's current pairing. */
   readonly recordInventory?: RecordInventory;
   /**
    * What the Hub names for a Node from the Fleet configuration in its answer to a recorded report:
    * its capture scope and check-in interval, each when it has one. Absent when the Hub has no
    * checkout of the Fleet configuration. It never throws and runs outside the transaction that
-   * records the report (ADR-0043).
+   * records the report.
    */
   readonly fleetAnswerFor?: (node: NodeIdentity) => Promise<FleetAnswer>;
   /**
-   * Told of each report the Hub recorded, so the Hub can finish an apply for the Node (ADR-0031).
+   * Told of each report the Hub recorded, so the Hub can finish an apply for the Node.
    * It is called only after the answer is returned, so none of its work delays the answer, and is
    * not waited for: a throw, or a rejection, is ignored.
    */
   readonly reportRecorded?: (node: NodeIdentity, report: Report) => unknown;
   /**
-   * The CLI's requests (ADR-0046), served to a CLI's credential only. Absent, the Hub serves none
+   * The CLI's requests, served to a CLI's credential only. Absent, the Hub serves none
    * of them, and answers each path 404.
    */
   readonly requests?: RequestHandlers;
   /**
-   * The pairing exchange (ADR-0053): the certificate of the Hub's trust anchor, as PEM, the pairing
+   * The pairing exchange: the certificate of the Hub's trust anchor, as PEM, the pairing
    * requests the Hub holds, and the Hub's clock. Absent, the Hub serves none of its paths.
    */
   readonly pairing?: {
@@ -101,7 +101,7 @@ export type HubAppSettings = {
     readonly now: () => string;
   };
   /**
-   * The Hub's builds at its own version, which the build download serves (ADR-0054). Absent, the
+   * The Hub's builds at its own version, which the build download serves. Absent, the
    * download answers 404 for every build.
    */
   readonly builds?: Pick<Builds, 'present'>;
@@ -144,9 +144,9 @@ const limited = (maxSize: number) =>
 /**
  * The Hub's HTTP application. Health answers first, outside both checks, since a supervisor and an
  * operator with curl send no `Handspike-Version` header and no credential. The three pairing paths
- * of ADR-0053 sit behind the version check of ADR-0040 and outside the credential check, since an
+ * sit behind the version check and outside the credential check, since an
  * Agent that asks to be paired presents no credential. Every other path under the API prefix sits
- * behind the version check and then the credential check of ADR-0053, so a refused version is
+ * behind the version check and then the credential check, so a refused version is
  * answered 426 before the credential is looked at, and a refused credential 401 before any route.
  * The status call answers the Hub's version and the caller.
  *
@@ -155,7 +155,7 @@ const limited = (maxSize: number) =>
  * answered 429, and a read of a signature the Hub does not hold 404. No answer says whether the
  * Hub knows a Node identity.
  *
- * Two paths admit an Agent at any version (ADR-0054): the Agent connection and the build download.
+ * Two paths admit an Agent at any version: the Agent connection and the build download.
  * Their version check takes a well-formed header naming an Agent whatever its version, and holds a
  * CLI to the window as every other path does; then the credential check, and only an Agent caller.
  * The Agent connection's path upgrades the request with the Node, the hash of the credential it
@@ -222,7 +222,7 @@ export function hubApp({
     });
   }
 
-  // The Agent connection and the build download admit an Agent at any version (ADR-0054). They are
+  // The Agent connection and the build download admit an Agent at any version. They are
   // routed before the general checks, which a route that answers never reaches.
   const anyAgent: VersionPolicy = {
     accepted: 'any',

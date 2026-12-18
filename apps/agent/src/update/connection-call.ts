@@ -13,10 +13,9 @@ import {
 import type { CallGate, CallReading, Refusal } from './call-checks.js';
 import type { BinaryDownload } from './download.js';
 
-// The update call of the Agent connection (ADR-0054): its body is the manifest of ADR-0041 alone,
-// and the Agent downloads each binary it would stage from the Hub. The checks run in ADR-0041's
-// order from the manifest on, with the version the connection's `hello` named standing for the
-// header's, through `checkManifest`. Checking is synchronous and
+// The update call of the Agent connection: its body is the manifest alone,
+// and the Agent downloads each binary it would stage from the Hub. The Agent checks the manifest
+// against the version named in the connection’s `hello`. Checking is synchronous and
 // downloading is not, so the Updater can hold one call's download at a time.
 
 /** What the checks found before any download: a refusal, `current`, or the binaries to download. */

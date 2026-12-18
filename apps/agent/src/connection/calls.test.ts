@@ -14,7 +14,7 @@ import type { Updater } from '../update/updater.js';
 import { agentCalls } from './calls.js';
 import type { CallSettings } from './calls.js';
 
-// The calls the Hub makes over the Agent connection (ADR-0054), served by the handler `serve`
+// The calls the Hub makes over the Agent connection, served by the handler `serve`
 // passes to `connectAgent`. The run queue, the inventory and the Updater are stand-ins here: each
 // has its own tests, and this one proves which call reaches which, and with what answer.
 
@@ -183,7 +183,7 @@ test('a call whose name the Agent does not know is 404 not_found', async () => {
 });
 
 test.each(['run', 'withdraw', 'status', 'inventory'])(
-  'a %s call from a Hub at another version is 426 with the body of ADR-0040',
+  'a %s call from a Hub at another version is 426 with the version refusal body',
   async (name) => {
     const { seen, serve } = handler();
     const answer = await ask(serve, name, pushBody, 'hub/0.6.0');

@@ -32,8 +32,7 @@ apply, check-in or automatic update never runs this recipe.
    accounts. A cached password or a rule for `true` alone will fail.
 4. Provide the Hub's builds folder with the matching Agent binary for
    each platform at the Hub version. The Hub checks and, if needed,
-   installs its root-owned executor helper even during planning
-   ([ADR-0045](decisions/0045-the-hubs-ssh-executor-runs-the-local-executor-on-the-far-machine.md)).
+   installs its root-owned executor helper even during planning.
    It uses that helper as the managed account to check the current
    pairing locally. Only a fresh challenge digest comes back. A revoked,
    replaced, incomplete or mismatched pairing cannot authorize a change.

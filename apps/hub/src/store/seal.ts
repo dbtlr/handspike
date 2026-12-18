@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
-// Sealing an entry of the Hub's store (ADR-0052): AES-256-GCM under the store key, with a new
+// Sealing an entry of the Hub's store: AES-256-GCM under the store key, with a new
 // random 96-bit nonce for each write and the entry's name as associated data, so an entry copied to
 // another name does not open. `node:crypto` runs the cipher synchronously, which a database
 // transaction needs; Web Crypto's is asynchronous.

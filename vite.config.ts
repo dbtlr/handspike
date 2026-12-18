@@ -337,7 +337,7 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
-        // Capture reads a machine through its executor and the path rule (ADR-0034), so what it
+        // Capture reads a machine through its executor and the path rule, so what it
         // sees is that machine's tree, near or far. The `node:fs` modules read the host's own, so
         // capture code does not import them. The Fleet configuration repository, a folder on the
         // machine handspike runs on, is read through `fleet/disk.ts`. The override for test files
@@ -348,8 +348,7 @@ export default defineConfig({
             'error',
             {
               paths: ['node:fs', 'node:fs/promises', 'fs', 'fs/promises'].map((name) => ({
-                message:
-                  'Capture reads files through the executor (ADR-0034), not the host filesystem.',
+                message: 'Capture reads files through the executor, not the host filesystem.',
                 name,
               })),
             },

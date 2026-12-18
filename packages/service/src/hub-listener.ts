@@ -1,7 +1,7 @@
 import { needsRenewal } from './hub-identity.js';
 import type { ServingCertificate } from './hub-identity.js';
 
-// The Hub never serves a certificate with less than 30 days left (ADR-0051). Bun cannot change the
+// The Hub never serves a certificate with less than 30 days left. Bun cannot change the
 // certificate of a listener that is open (`server.reload` changes handlers only), so the Hub
 // issues another certificate and replaces its listener on the same port. The connections of the
 // old listener close, and each Agent reconnects.

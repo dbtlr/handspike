@@ -9,12 +9,9 @@ import type { BinaryName, UpdateManifest, UpdateRefusalReason } from '@handspike
 import { errorCodeText } from '../state/file-system.js';
 import type { InstalledVersions } from '../state/update-record.js';
 
-// The checks of the update call (ADR-0041, ADR-0054) in ADR-0041's fixed order from the manifest
-// on: the manifest's schema (step 3), then steps 4 to 8. The Hub's version and credential were
-// checked at the Agent connection's `hello`. The update call of the connection
-// (`./connection-call.ts`) runs them, then downloads and checks the binaries (step 9). The state
-// the checks read and the one change a call makes before it is accepted (step 6) come through
-// `CallGate`, so nothing here writes but a call's own folder in `incoming/`.
+// The connection checks the Hub’s version and credential at `hello`. The Agent then checks
+// the manifest schema (step 3) and the proposed update (steps 4–8) before downloading and
+// checking the binaries (step 9). Only step 6 can change staged state before acceptance.
 
 /** A refusal: the reason code and one sentence naming the binary or field, never a credential. */
 export type Refusal = {
@@ -82,7 +79,7 @@ export type ManifestCheck =
     };
 
 /**
- * Checks a manifest that parsed, in ADR-0041's order, steps 4 to 8: `version_mismatch`,
+ * Checks a parsed manifest in order, steps 4 to 8: `version_mismatch`,
  * `update_under_way`, then the one change a call makes before it is accepted (step 6), `current`,
  * and `wrong_platform`. Says which binaries would be staged; the caller checks them (step 9).
  */

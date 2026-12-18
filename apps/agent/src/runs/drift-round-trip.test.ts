@@ -18,7 +18,7 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 import { startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 import type { LiveAgent, RoundTrip } from './round-trip-fixture.js';
 
-// Drift between the real Hub and the real Agent, on the loopback (ADR-0032, ADR-0043):
+// Drift between the real Hub and the real Agent, on the loopback:
 // each completed operation leaves its recorded form in the Agent's kept store, each scheduled
 // check-in made while no run is held re-checks every thing kept and reports those that no longer
 // hold as the report's drift snapshot, and the Hub answers the latest snapshot in its state

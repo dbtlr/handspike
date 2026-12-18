@@ -4,7 +4,7 @@ import type { ActionHandler } from '@loomcli/core';
 
 import type { planCommand } from '../commands/plan.js';
 
-// `handspike plan`: asks the Hub for this Node's plan (ADR-0046) and prints it as the Hub's own
+// `handspike plan`: asks the Hub for this Node's plan and prints it as the Hub's own
 // `node plan` does.
 
 /** The Hub made no plan for the Node. */

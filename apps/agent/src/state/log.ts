@@ -25,8 +25,8 @@ import { errorCode, occupied } from './file-system.js';
 import type { AgentStatePaths } from './folder.js';
 import { latestMigration, migrations } from './migrations.js';
 
-// The Agent's local state-shift log (ADR-0003): an append-only record of every change to its
-// Node's state, which the Agent replays to the Hub when it reports (ADR-0043). Each entry carries
+// The Agent's local state-shift log: an append-only record of every change to its
+// Node's state, which the Agent replays to the Hub when it reports. Each entry carries
 // its digest, `entryDigest` of `@handspike/api/report.js`, chained from the entry before it and
 // computed in the transaction that appends it. The check-in loop (`../report/check-in.ts`) reports
 // it; this store records and reads, and moves the log aside when the Agent's log and the Hub's fork.
@@ -50,8 +50,8 @@ export type LogEntryInput = {
   readonly occurredAt: string;
   /**
    * What kind of change it is: `observed`, one capture source's new capture result, or `run` and
-   * `operation`, a run's statuses, or `activity`, an independent attempt or hold transition
-   * (ADR-0044), or `occurrence`, evidence of scheduled work (ADR-0055).
+   * `operation`, a run's statuses, or `activity`, an independent attempt or hold transition,
+   * or `occurrence`, evidence of scheduled work.
    * The log refuses any kind its version does not know.
    */
   readonly kind: EntryKind;
@@ -68,7 +68,7 @@ export type LogEntry = LogEntryInput & {
 
 /**
  * Why the log was created from scratch, recorded once with the log identity. The Agent reports it
- * with the identity, so the Hub can record the gap in the Node's history (ADR-0043).
+ * with the identity, so the Hub can record the gap in the Node's history.
  */
 export type { LogOrigin } from '@handspike/api/report.js';
 
@@ -110,7 +110,7 @@ export type LocalLog = {
   readonly latestObserved: () => ReadonlyMap<string, LogEntry>;
   /**
    * The `run` and `operation` entries that name the run `run`, in sequence order: the Agent's only
-   * record of what it accepted, withdrew, and did of a run (ADR-0044). Read through an index on
+   * record of what it accepted, withdrew, and did of a run. Read through an index on
    * the run, so its cost does not grow with the log.
    */
   readonly runEntries: (run: string) => readonly LogEntry[];
@@ -762,7 +762,7 @@ const replacementsAllowed = 1;
  *   written before the log had digests its digest, in sequence order. A `quick_check` that
  *   answers anything but `ok` moves the log aside with cause `SQLITE_CORRUPT`. Reading the identity
  *   alone misses damage in the entries' pages, which `quick_check` finds; its cost grows with the
- *   log, which keeps every entry (ADR-0043).
+ *   log, which keeps every entry.
  *
  * An error `isCorruption` accepts, at any point from opening `log/agent.db` until this function
  * returns, moves the log aside with origin `moved-aside-unreadable`, its `cause` the error's code.
@@ -799,7 +799,7 @@ export function openLocalLog({ now, paths, platform }: OpenLocalLogOptions): Loc
 }
 
 /**
- * Closes `log`, moves it aside because the Agent's log and the Hub's have forked (ADR-0043), and
+ * Closes `log`, moves it aside because the Agent's log and the Hub's have forked, and
  * opens a new log with a new log identity and origin `moved-aside-conflict`, naming the folder under
  * `moved-aside/` the old log went to. The move is `openLocalLog`'s, crash-safe in the same steps;
  * a crash in the middle leaves either the old log in place, which the next conflict moves, or the

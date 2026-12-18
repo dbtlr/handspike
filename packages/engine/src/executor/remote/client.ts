@@ -8,7 +8,7 @@ import { answerSchema, callSchema, helloSchema, valueSchemas } from './protocol.
 import type { Call } from './protocol.js';
 
 // The client side of the remote executor protocol (protocol.ts): an Executor whose methods are
-// carried out by an `executor` command at the other end of a Channel (ADR-0045).
+// carried out by an `executor` command at the other end of a Channel.
 
 /** The `executor` command serves another handspike version, so no call is sent. */
 export class VersionMismatchError extends Error {

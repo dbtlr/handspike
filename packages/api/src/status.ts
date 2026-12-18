@@ -2,14 +2,14 @@ import { z } from 'zod';
 
 import { instanceIdentitySchema, nodeIdentitySchema } from './identity.js';
 
-// The status call of ADR-0053: the Hub serves it at `statusPath` behind the version check and the
-// credential check, and each Agent serves it as the call `status` on the Agent connection
-// (ADR-0054). It answers who the receiver is, and for the Hub who the caller is. It is not the operation statuses an Agent reports. A 200 answer grows only by adding
-// fields, and a reader ignores a field it does not know, so these schemas strip unknown keys.
+// The status call: the Hub serves it at `statusPath` behind the version check and the
+// credential check, and each Agent serves it as the call `status` on the Agent connection.
+// The answer identifies the receiver and, on the Hub, the caller. A successful response
+// can gain fields, so these schemas strip unknown keys.
 
 /**
  * The Agent's answer. A 200 answer to the Hub's call confirms that the Agent accepts the Hub's
- * credential, which an update step needs before it succeeds (ADR-0041).
+ * credential, which an update step needs before it succeeds.
  */
 export const agentStatusSchema = z.object({
   /** The instance identity of the Agent process that answered. */

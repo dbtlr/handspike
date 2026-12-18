@@ -14,9 +14,7 @@ import { agentStatusSchema } from '@handspike/api/status.js';
 import type { AgentStatus } from '@handspike/api/status.js';
 import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
-// The Hub's side of the run call, the withdrawal and the status call (ADR-0044, ADR-0053,
-// ADR-0054), which travel over the Node's Agent connection, as every call the Hub makes to an
-// Agent does.
+// The Hub sends run, withdrawal and status calls over the Node’s Agent connection.
 //
 // A call ends in one of three ways, which the Hub records differently. An answer says what the
 // Agent did. A call that never reached the Agent, because the Node had no connection open for
@@ -52,7 +50,7 @@ export type ConnectionTarget = {
 
 // Sends one call over the Node's Agent connection. The run call and the withdrawal close the
 // connection when no answer comes in time, so a frame still queued never reaches the Agent after a
-// call the Hub sends later (ADR-0054).
+// call the Hub sends later.
 const exchange = async (
   target: ConnectionTarget,
   name: 'run' | 'withdraw' | 'status',
@@ -78,7 +76,7 @@ const answersFor = (
 ): boolean => answer.run === run && answer.entry.log === log;
 
 /**
- * Pushes `push` to the Node's Agent once, as the run call (ADR-0044, ADR-0054), and reads the
+ * Pushes `push` to the Node's Agent once, as the run call, and reads the
  * answer by the schemas of `@handspike/api/run.js`: 202 accepted at an entry, or a 409 or 503
  * refusal. Anything else is no answer, as is an answer for another run or another log, and so is
  * 503 `agent_ending`. Never throws.
@@ -116,7 +114,7 @@ export async function pushToAgent(
 }
 
 /**
- * Withdraws a run from the Node's Agent, as the withdraw call (ADR-0044, ADR-0054), and reads the
+ * Withdraws a run from the Node's Agent, as the withdraw call, and reads the
  * answer: 200 accepted or withdrawn at an entry, or 409 `log_changed`. Anything else is no answer,
  * as is an answer for another run or another log, and so is 503 `agent_ending`. Never throws.
  */

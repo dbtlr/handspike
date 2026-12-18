@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import type { Host } from '@loomcli/core';
 
-// The Hub's own SSH key pair (ADR-0010, ADR-0033): one ed25519 pair, made on the Hub by
+// The Hub's own SSH key pair: one ed25519 pair, made on the Hub by
 // `ssh-keygen` the first time it is needed, in the Hub's SSH folder, whose private half never
 // leaves the Hub. Every machine the Hub adopts authorizes the public half for the Hub's account.
 

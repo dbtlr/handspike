@@ -78,7 +78,7 @@ export class PairingHubUnreachableError extends FatalError {
   }
 }
 
-/** The Hub answered 426: the Agent's version is outside the Hub's window (ADR-0040). */
+/** The Hub answered 426: the Agent's version is outside the Hub's window. */
 export class PairingVersionUnsupportedError extends FatalError {
   static override readonly code = 'version-unsupported';
   static override readonly exitCode = EX_CONFIG;
@@ -197,7 +197,7 @@ export function lapseOf(file: Pick<PairingRequestFile, 'createdAt'>): Date {
 }
 
 /**
- * Pairs this Node with the Hub by ADR-0053's exchange. An operator runs it as the managed account,
+ * Pairs this Node with the Hub through the pairing exchange. An operator runs it as the managed account,
  * never as root, while the Agent is stopped:
  *
  * 1. Refuses root, as `serve` does. The command's validators have refused a Hub URL that is not
@@ -206,7 +206,7 @@ export function lapseOf(file: Pick<PairingRequestFile, 'createdAt'>): Date {
  *    `expect-attempt` does, and checks and locks it as `serve` does, so it fails at once with
  *    `StateFolderLockedError` while the Agent runs. It holds the lock until it ends, waiting
  *    included, and reads the credential store, so an unreadable store fails before any call.
- * 3. When the state folder holds a pairing request file, takes it up by the table of ADR-0053: a
+ * 3. When the state folder holds a pairing request file, resumes pairing: a
  *    file for another origin or Node identity is removed; otherwise the pairing request is read on
  *    the Hub, verified by the file's anchor. A Hub that cannot be reached or verified keeps a file
  *    less than 15 minutes old, failing with when it lapses, and has an older one removed.
@@ -219,7 +219,7 @@ export function lapseOf(file: Pick<PairingRequestFile, 'createdAt'>): Date {
  *    the pending result, which holds the code, on standard output.
  * 6. On `approved` with a correct proof, writes the credential store and then the CLI's credential
  *    file, each with the anchor, removes the capture scope and the check-in interval the earlier
- *    pairing's Hub gave (ADR-0043), and removes the pairing request file last, so a `pair`
+ *    pairing's Hub gave, and removes the pairing request file last, so a `pair`
  *    interrupted on the way finishes when it runs again. A proof that fails removes the file and
  *    writes nothing.
  *
@@ -356,7 +356,7 @@ async function sendNew(pairing: Pairing): Promise<PairResult> {
     signature,
   };
   // Written before the post, so the Hub never holds a pairing request whose credentials the Agent
-  // lost (ADR-0053).
+  // lost.
   writePairingRequestFile(paths.pairingRequest, file, platform);
   const outcome = await postPairingRequest({
     origin,
@@ -432,7 +432,7 @@ async function settle(
     };
   }
   // The operator's note: the one place on this machine, beside the pairing request file and the
-  // pending result, where the pairing code appears (ADR-0053).
+  // pending result, where the pairing code appears.
   await pairing.info(
     `Pairing code for ${file.node}: ${file.code}. It lasts until ${answer.expires_at}. On the Hub, run: handspike-hub node approve ${file.node} --code ${file.code}`,
   );

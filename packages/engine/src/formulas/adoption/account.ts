@@ -198,7 +198,7 @@ async function createAccount(executor: Executor, inputs: AccountInputs): Promise
 }
 
 /**
- * A local account Remote Login admits, with a home only it can enter (ADR-0033): the account
+ * A local account Remote Login admits, with a home only it can enter: the account
  * exists; its home is a folder it owns at mode 0700; and on macOS, when the group
  * `com.apple.access_ssh` exists, the account is a member, since Remote Login then admits only its
  * members. Carried out as root, so it reads the home from the directory, never from `~`.

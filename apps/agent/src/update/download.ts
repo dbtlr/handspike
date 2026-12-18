@@ -11,7 +11,7 @@ import { formatParty, versionHeader } from '@handspike/api/version.js';
 import { refuse, stagingFailed, writeWhole } from './call-checks.js';
 import type { Refusal } from './call-checks.js';
 
-// The build download of ADR-0054: for an update call that came over the Agent connection, the Agent
+// The build download: for an update call that came over the Agent connection, the Agent
 // fetches each binary it would stage from the Hub it paired with, `GET buildPath(target, program)`,
 // through the `fetch` that accepts only a Hub the pairing's anchor verifies and follows no redirect,
 // with its own credential and `Handspike-Version` header. It writes the bytes to disk as they

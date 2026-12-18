@@ -39,7 +39,7 @@ import { openKeptStore } from '../state/kept.js';
 import { readPairingRequestFile, writePairingRequestFile } from '../state/pairing-request.js';
 import type { PairingRequestFile } from '../state/pairing-request.js';
 
-// The Agent's `pair` (ADR-0053) against a stand-in Hub that serves real TLS on the loopback under
+// The Agent's `pair` against a stand-in Hub that serves real TLS on the loopback under
 // a trust anchor. The stand-in plays the operator too: when it approves, it reads the pairing code
 // from the pairing request file, as an operator reads it from the Agent's screen, and checks the
 // signature with its own anchor, as the Hub does.

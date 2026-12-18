@@ -12,7 +12,7 @@ import type { UpdateCause } from '../database/updates.js';
 import { knownAtVersion } from './runner.js';
 import type { UpdateRunner } from './runner.js';
 
-// When the Hub starts the steps on its own (ADR-0040, ADR-0054): upgrading the Hub is the operator's
+// When the Hub starts the steps on its own: upgrading the Hub is the operator's
 // command, so the service brings each Node to its version without another one. A Node is not at
 // the Hub's version when its last report does not name it for both programs, or its Agent
 // connection names another version. The Hub starts the steps for such a Node when it records a
@@ -30,7 +30,7 @@ export const defaultStopBoundMs = 200;
 export type UpdateSchedulerSettings = {
   readonly database: Database;
   readonly runner: UpdateRunner;
-  /** The Hub's Agent connections, whose version is the Agent's (ADR-0054). */
+  /** The Hub's Agent connections, whose version is the Agent's. */
   readonly calls: Pick<AgentCalls, 'agentVersion'>;
   /** The Hub's own version. */
   readonly version: string;

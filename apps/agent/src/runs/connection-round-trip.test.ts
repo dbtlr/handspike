@@ -19,7 +19,7 @@ import type { LocalLog } from '../state/log.js';
 import { node, pairOnHub, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 import type { AgentAnswer, AgentCall, RoundTrip } from './round-trip-fixture.js';
 
-// The Hub's calls over the Agent connection (ADR-0054) between the real Hub and the real Agent: what
+// The Hub's calls over the Agent connection between the real Hub and the real Agent: what
 // the Hub records, and what the Agent logs, when the Node has no connection, when the connection is
 // cut at each point of a run call, when a call gets no answer in its wait, and when the pairing
 // changes under an open connection.

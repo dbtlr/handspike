@@ -22,7 +22,7 @@ import { at, nodeACheckout, nodeReporter } from './fixture.js';
 import { planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
-// The report path of the apply (ADR-0031): what the Hub does after it records a report from a
+// The report path of the apply: what the Hub does after it records a report from a
 // Node that is behind, against a real database and scripted Agent connections.
 
 const version = '0.4.0';

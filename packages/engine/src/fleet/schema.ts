@@ -9,7 +9,7 @@ export const operatingSystems = ['darwin', 'debian'] as const;
 export const accessModes = ['admin', 'user'] as const;
 export const lifecycles = ['long-lived', 'ephemeral'] as const;
 /**
- * The grants the Hub knows (ADR-0015, ADR-0046): what a Node's CLI may ask of the Hub beyond reading
+ * The grants the Hub knows: what a Node's CLI may ask of the Hub beyond reading
  * its own Node. `apply` lets it apply the Hub's plan to its own Node.
  */
 export const grantNames = ['apply'] as const;
@@ -36,12 +36,12 @@ export const hostSchema = z.strictObject({
   lifecycle: z.enum(lifecycles).default('long-lived'),
   /** `user@address` for a remote host; omitted for a controller's own machine. */
   ssh: z.string().min(1).optional(),
-  /** Free labels that group Nodes (ADR-0005), such as `agent-runner`. */
+  /** Free labels that group Nodes, such as `agent-runner`. */
   tags: z.array(fleetName).default([]),
   /** The Node scope also includes layers/host-<name>/grants.yaml. */
   grants: grantList.default([]),
   /**
-   * Seconds between the Agent's check-ins, which the Hub names to the Agent (ADR-0043); omitted or
+   * Seconds between the Agent's check-ins, which the Hub names to the Agent; omitted or
    * empty for the interval of the Agent's service command. Any number parses, so a bad one costs
    * only this Node its interval: the Hub warns of one that is not a whole number from 10 seconds to
    * one day and names nothing about the interval for the Node.

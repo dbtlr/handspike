@@ -141,7 +141,7 @@ test('an operation that failed is a failure, not a deferred start, and a started
   database.close();
 });
 
-// `node adopt` end to end, through the real askpass pipe and a stand-in `ssh` (HSPK-68): the
+// `node adopt` end to end, through the real askpass pipe and a stand-in `ssh`: the
 // bootstrap password stays out of what the command prints and out of every file the Hub keeps, its
 // database, the database's log, a `VACUUM INTO` copy of it, and its SSH folder, when the machine
 // refuses the password and when the machine writes the password back. The stand-in keeps the

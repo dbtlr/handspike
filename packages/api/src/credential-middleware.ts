@@ -22,7 +22,7 @@ export type CredentialVariables<Caller> = VersionVariables & {
 export type Authenticate<Caller> = (credential: string, kind: CredentialKind) => Caller | undefined;
 
 /**
- * The credential check of ADR-0053 as Hono middleware. It runs after `versionCheck`, whose `sender`
+ * The credential check as Hono middleware. It runs after `versionCheck`, whose `sender`
  * it reads, so a refused version is answered 426 before any credential is looked at. It refuses a
  * missing or malformed `Authorization` header, a credential whose kind is not the sender's program,
  * and one `authenticate` does not accept, each with the same fixed 401 answer of `unauthenticated`.

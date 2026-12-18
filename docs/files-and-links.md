@@ -25,14 +25,13 @@ the configuration never requests deletion.
 
 Each key names one destination under the Node account's home, starting with `~/`. Each value
 specifies a mode, link, absence or [template flag](fleet-configuration.md#share-values).
-Only mode and template may appear together. An empty document adds nothing. Paths follow
-[ADR-0034](decisions/0034-an-executor-checks-every-path-as-text.md). The home itself, absolute
+Only mode and template may appear together. An empty document adds nothing. The home itself, absolute
 destinations, duplicate destinations after normalization, and paths containing a `..` part
 are errors. A link target may be home-relative or absolute. The Agent expands the home on
 the Node and writes an absolute target. A link can point to a missing entry. Handspike
 checks the target stored in the link, without following it. A literal `~/` inside an existing
 link is relative to its parent folder. It differs from the expanded absolute target even
-when the displayed paths look alike ([ADR-0039](decisions/0039-a-native-tool-gets-the-declared-value-and-paths-compare-in-one-form.md)).
+when the displayed paths look alike.
 
 - **File.** A file under `files/` supplies the content at the corresponding path under `~/`.
   Handspike skips `README.md`, `.gitkeep` and `.DS_Store` at every depth.
@@ -141,7 +140,7 @@ For each declared path the Agent records whether it exists and what kind of entr
 For a regular file it records the size, permissions, executable flag and SHA-256 of the
 original bytes. New observations omit file contents. Even a change to a single sensitive
 value changes the hash. Older observations can still contain text, and replay preserves
-them unchanged ([ADR-0048](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md)).
+them unchanged.
 
 The Agent hashes up to 256 KiB per file and 512 KiB in total, in capture scope order.
 Only the original bytes of files hashed in full count toward the total. A file that exceeds
@@ -182,8 +181,7 @@ If it cannot restore the entry, it keeps it separately from the run's backup and
 reports its recovery path. A new occupant stays in place. Removing a link or
 restoring it leaves its target alone. If several settings share a refused write,
 each affected operation fails, even if the new occupant has the requested values.
-Operations on other files still verify independently
-([ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md)).
+Operations on other files still verify independently.
 
 These checks cover saves at the destination path. They cannot prevent a program
 from continuing to write through an open file descriptor after its file has moved.
@@ -194,7 +192,7 @@ The Agent checks the state the last successful operation reached on the Node.
 It keeps a hash of the file content and the requested permissions, or a hash of the link
 target. A manual edit, a change on the Node to requested permissions, a missing entry or a link retargeted
 by hand appears in the drift report. Conversion supersedes the previous check. Removal
-retires the check under [ADR-0032](decisions/0032-operations-are-carried-out-by-formulas.md).
+retires the check.
 The next plan still compares an explicit `absent` declaration with captured state.
 If someone already removed the entry by hand, the plan includes no removal operation
 and a previous drift check can remain active.

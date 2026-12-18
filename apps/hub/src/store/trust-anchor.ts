@@ -8,10 +8,10 @@ import { z } from 'zod';
 
 import { hubStore, trustAnchorEntry } from './store.js';
 
-// The Hub's trust anchor (ADR-0051), kept as one entry of its store (ADR-0052). A Hub makes it the
+// The Hub's trust anchor, kept as one entry of its store. A Hub makes it the
 // first time it serves TLS and never again, so a restart and a new serving certificate leave every
 // caller's setup as it was. Only a reset of the store removes it. `node approve` reads it to compute
-// the signatures of the pairing requests it holds (ADR-0053).
+// the signatures of the pairing requests it holds.
 
 const anchorSchema = z.object({ certificate: z.string(), key: z.string() });
 
@@ -66,7 +66,7 @@ function readAnchor(text: string): TrustAnchor {
 
 /**
  * The SHA-256 of the DER form of an anchor certificate given as PEM, as a pairing request's
- * signature covers it (ADR-0053). The DER form is the base64 body of the PEM.
+ * signature covers it. The DER form is the base64 body of the PEM.
  */
 export function anchorSha256(certificate: string): string {
   const body = certificate

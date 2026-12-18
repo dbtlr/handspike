@@ -4,14 +4,14 @@ import type { ActionHandler } from '@loomcli/core';
 
 import type { stateCommand } from '../commands/state.js';
 
-// `handspike state`: what the Hub holds about this Node, or one of its runs (ADR-0046).
+// `handspike state`: what the Hub holds about this Node, or one of its runs.
 
 /** What `state` writes to stdout: the Hub's summary of the Node, or the run `--run` names. */
 export type StateResult = StateAnswer | RunRecord;
 
 const plural = (count: number): string => `${String(count)} ${count === 1 ? 'thing' : 'things'}`;
 
-/** What the Hub holds of the Node's drift (ADR-0043) as lines for a person. */
+/** What the Hub holds of the Node's drift as lines for a person. */
 function describeDrift(drift: StateAnswer['drift']): string[] {
   if (drift === undefined) {
     return ['Drift has not been checked yet.'];

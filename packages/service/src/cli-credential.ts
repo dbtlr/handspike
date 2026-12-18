@@ -8,11 +8,8 @@ import { z } from 'zod';
 import { NoStateFolderError, usable } from './state-folder.js';
 import { trustAnchorOf } from './verified-hub.js';
 
-// The CLI's credential file of ADR-0053 and ADR-0046: `credential.json` in `.local/state/handspike`
-// under the managed account's home. The Agent's `pair` command writes it, mode 0600, once the Hub
-// approved its pairing request, and the CLI reads it to send requests to the Hub. Every version
-// reads it, so its form changes only by adding fields, and a reader ignores a field it does not
-// know.
+// Pairing writes `credential.json` under the managed account’s home. Older clients must
+// still be able to read it, so new fields are optional and readers ignore unknown ones.
 
 /** The file's content. */
 export const cliCredentialFileSchema = z.object({
@@ -34,9 +31,8 @@ export const cliCredentialFileSchema = z.object({
 export type CliCredentialFile = z.infer<typeof cliCredentialFileSchema>;
 
 /**
- * Where the file is: `credential.json` in `HOME/.local/state/handspike`. It ignores
- * `XDG_STATE_HOME` (ADR-0046): pairing runs over SSH in a shell that reads none of the startup
- * files an operator sets it in, so the Agent's `pair` and the CLI would disagree on the place.
+ * The CLI and Agent must agree on the credential path even when their environments differ.
+ * During optional SSH adoption the login shell may never load the operator’s `XDG_STATE_HOME`.
  * Throws `NoStateFolderError` when `HOME` is unset or not an absolute path.
  */
 export function defaultCliCredentialPath(

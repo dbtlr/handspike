@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 // The protocol between an executor that acts on another machine and the `executor` command that
-// serves the local executor there (ADR-0045). The SSH executor on the Hub is its first client.
+// serves the local executor there. The SSH executor on the Hub is its first client.
 //
 // Each message is one JSON object on one line of UTF-8, ended by a newline. JSON escapes a
 // newline inside a string, so a name that holds one cannot split a message. Bytes travel as
@@ -12,14 +12,14 @@ import { z } from 'zod';
 // The client checks each call with `callSchema` before it sends it, so a call the server would
 // refuse rejects alone, as it would locally, and never ends the session.
 //
-// The server reads calls with `callSchema`, which rejects a field it does not know (ADR-0040). The
+// The server reads calls with `callSchema`, which rejects a field it does not know. The
 // client reads `hello` and each answer as a reader of a response, ignoring a field it does not
 // know, and checks an answer's `value` with the schema for the method of the call it answers
 // (`valueSchemas`).
 //
 // A line that is not a message the reader accepts ends the session. The server never echoes or
 // records such a line, since the line that comes before the protocol may be a password meant for
-// `sudo` (ADR-0045). When the client's stream ends, as on closing or cancelling, the server ends
+// `sudo`. When the client's stream ends, as on closing or cancelling, the server ends
 // every program it started, as cancelling a run does, answers every pending call, and exits once
 // they have all ended. A call still pending when the server's stream ends rejects, as it does when
 // the connection is lost.

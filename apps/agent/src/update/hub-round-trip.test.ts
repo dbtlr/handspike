@@ -41,7 +41,7 @@ import { hubDownload } from './download.js';
 import { startUpdater } from './updater.js';
 import type { Updater } from './updater.js';
 
-// The Hub's update steps (ADR-0040, ADR-0041, ADR-0054) against the real Agent, end to end: the
+// The Hub's update steps against the real Agent, end to end: the
 // Hub's real Agent connections, its build download served over TLS under a trust anchor of its own,
 // and its real update runner; the Agent's real connection, its calls and its Updater on a real
 // state folder, which downloads its binaries from the Hub, and its reports sent to the Hub over

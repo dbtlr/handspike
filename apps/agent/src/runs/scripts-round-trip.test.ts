@@ -547,7 +547,7 @@ gone:
   },
 );
 
-// The one-run sudo password between the real CLI client, Hub, and Agent (HSPK-68): it reaches the
+// The one-run sudo password between the real CLI client, Hub, and Agent: it reaches the
 // Agent's validation, and nothing the Hub or the Agent keeps: the Hub's database, the database's
 // log, a `VACUUM INTO` copy of it, the Agent's state folder, its home and the run's backups, the
 // reports, the stored checks and drift, and the answers of plan, apply, the run read, and state.

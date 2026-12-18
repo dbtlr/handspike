@@ -27,7 +27,7 @@ export type LoginFound = { account: string; sudo: boolean | null };
 
 /**
  * The Hub can log in as the account with its own key, and, when `sudo` asks for it, use sudo
- * without a password (ADR-0033): the barrier after the Hub sets up its access. The Hub carries it
+ * without a password: the barrier after the Hub sets up its access. The Hub carries it
  * out through a new login with its own key, so a pass proves the key and the account, and with
  * `sudo` the account's sudo rule too. `sudo -k -n` ignores a cached credential and never asks: a
  * rule that needs a password fails it. Without `sudo` it runs no sudo at all.
@@ -76,7 +76,7 @@ const noRights = (account: string, answer: string): boolean =>
   new RegExp(`^User ${account} is not allowed to run sudo on \\S+\\.$`, 'u').test(answer);
 
 /**
- * No sudo right lets the account run a command without a password (ADR-0033), checked before the
+ * No sudo right lets the account run a command without a password, checked before the
  * Agent is installed for it, since even one narrow rule can give root. Carried out as root, which
  * lists the account's rights with `sudo -l -U <account>` whatever the sudoers' `listpw` says: a
  * rule tagged `NOPASSWD`, or matching Defaults that carry `!authenticate`, fails it. An account

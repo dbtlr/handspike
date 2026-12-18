@@ -15,7 +15,7 @@ import type { ApplyRequest, PlanRequest } from './requests.js';
 import { formatParty, versionHeader, versionUnsupportedSchema } from './version.js';
 import type { VersionUnsupported } from './version.js';
 
-// The CLI's side of its requests to the Hub (ADR-0046). Each request carries the CLI's version
+// The CLI's side of its requests to the Hub. Each request carries the CLI's version
 // header and its credential, goes only to the Hub origin of the pairing, and never follows a
 // redirect. Each answer is read by its schema, and every other answer is a `HubRequestError` whose
 // message names no credential.

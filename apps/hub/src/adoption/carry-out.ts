@@ -12,7 +12,7 @@ import type {
   HubRunStore,
 } from '../database/hub-runs.js';
 
-// Carries out a run the Hub carries out itself (ADR-0044's section on such runs). Each operation
+// Carries out a run the Hub carries out itself. Each operation
 // goes through its own executor, so the run is worked one operation at a time, in order, each
 // through the engine's runner, which probes, checks, applies, verifies, and redacts it. Requirements
 // and stopping are applied here, as the runner applies them within one call: an operation whose

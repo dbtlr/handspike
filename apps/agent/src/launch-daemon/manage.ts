@@ -116,7 +116,7 @@ export class DaemonNeedsRootError extends FatalError {
 
 /**
  * Root ran `service install` on macOS without naming the account the Agent manages with
- * `--account`, or named root itself. The daemon never runs as root (ADR-0033).
+ * `--account`, or named root itself. The daemon never runs as root.
  */
 export class DaemonAccountMissingError extends FatalError {
   static override readonly code = 'daemon-account-missing';

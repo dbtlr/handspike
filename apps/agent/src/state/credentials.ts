@@ -14,18 +14,18 @@ import type { AddOnlyObject } from './add-only-file.js';
 
 // The Agent's credential store: `credentials.json` in the state folder, an add-only file
 // (`./add-only-file.ts`). The Agent's `pair` command fills it once the Hub approved its pairing
-// request (ADR-0053), with five keys, which every later version keeps:
+// request, with five keys, which every later version keeps:
 //
 // - `node`: the Node's identity.
 // - `hub_origin`: the Hub's HTTPS origin, the only place the Agent sends its credential.
 // - `hub_anchor`: the certificate of the Hub's trust anchor, as PEM, which the Agent took at
-//   pairing and verifies the Hub by on every call (ADR-0051).
+//   pairing and verifies the Hub by on every call.
 // - `agent_credential`: the Agent's credential, which it made and presents to the Hub.
 // - `hub_credential_sha256`: the SHA-256 of the Hub's credential, which the Agent checks every call
 //   against, never the credential itself.
 //
 // A store a pairing bundle wrote holds no anchor and names a plain HTTP origin, so it reads as
-// unpaired, and the Node is paired again (ADR-0053).
+// unpaired, and the Node is paired again.
 
 /** The credential store as this version reads it: it keeps every key it reads. */
 export type CredentialStore = AddOnlyObject;
@@ -78,7 +78,7 @@ export function writeCredentials(
 
 /**
  * The pairing the store holds, or `undefined` when it is not paired: a pairing key that is absent
- * or not valid reads as unpaired, an anchor and an HTTPS origin included (ADR-0053), and the Agent
+ * or not valid reads as unpaired, an anchor and an HTTPS origin included, and the Agent
  * then never checks in and opens no Agent connection, so no call of the Hub reaches it.
  */
 export function pairingOf(store: CredentialStore): Pairing | undefined {

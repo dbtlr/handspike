@@ -7,7 +7,7 @@ import { scriptStep } from './scripts.js';
 import { settingsKey } from './settings.js';
 import { updateFormula } from './updates.js';
 
-/** The formulas handspike itself supplies, by name (ADR-0032). */
+/** The formulas handspike itself supplies, by name. */
 export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
   [
     filesFile,
@@ -21,12 +21,11 @@ export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
   ].map((f): [string, Formula] => [f.name, f as Formula]),
 );
 
-// Why each formula HSPK-92 removed was retired: the core carries out primitives and lanes, never a
-// fleet's policy for one tool (ADR-0047).
-const toolPolicy = "handspike's core no longer carries out a tool's policy (ADR-0047)";
+// Fleet recipes own tool-specific choices. Keep the reason visible when reporting lost coverage.
+const toolPolicy = "handspike's core no longer carries out a tool's policy";
 
 /**
- * The formulas handspike's core retired on purpose, by name, each with why (ADR-0032). The Agent
+ * The formulas handspike's core retired on purpose, by name, each with why. The Agent
  * stops checking a thing one of them reached and reports that it lost coverage, keeping what it
  * kept and changing nothing on the Node. A formula missing from both this and `builtInFormulas`
  * is unknown, not retired: the Agent keeps reporting its things as it does for a version it lost.

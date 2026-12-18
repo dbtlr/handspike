@@ -73,7 +73,7 @@ async function writeFileOf(
   return `${action} ${affected} in ${path}, kept every other key${backup === null ? '' : `; backup in ${backup}`}`;
 }
 
-/** A setting in a shared file (ADR-0013). Only a successful guarded change supplies new evidence. */
+/** A setting in a shared file. Only a successful guarded change supplies new evidence. */
 export const settingsKey: Formula<SettingsOperation, Found> = {
   name: 'settings.key',
   version: keyVersion,

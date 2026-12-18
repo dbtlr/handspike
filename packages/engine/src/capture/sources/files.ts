@@ -9,9 +9,9 @@ import type { CaptureSource } from '../types.js';
 export const maxFileBytes = 256 * 1024;
 
 /**
- * The most original file bytes hashed per capture, in capture scope order (ADR-0048).
+ * The most original file bytes hashed per capture, in capture scope order.
  * A file that does not fit leaves the remaining bytes for later files. The Agent separately
- * bounds the serialized result by `maxEntryBytes` when logging it (ADR-0043).
+ * bounds the serialized result by `maxEntryBytes` when logging it.
  */
 export const maxTotalBytes = 512 * 1024;
 

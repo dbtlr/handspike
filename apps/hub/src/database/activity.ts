@@ -21,7 +21,7 @@ import { z } from 'zod';
 
 import { nodeStateStore } from './stores.js';
 
-// A change a pushed run carries out, as its plan named it (ADR-0057).
+// A change a pushed run carries out, as its plan named it.
 const changeSchema = z.object({
   action: z.string(),
   detail: z.string(),
@@ -238,7 +238,7 @@ export function recordOperationActivity(
 
 /**
  * Logs each change a pushed run carries out, in the transaction that records the run pending, so
- * the change appears before any outcome of its operation (ADR-0057). The provider, item and detail
+ * the change appears before any outcome of its operation. The provider, item and detail
  * are redacted as an operation's detail is, and the subject as the operation's other entries redact
  * it; the action is one of the plan's fixed action names.
  */

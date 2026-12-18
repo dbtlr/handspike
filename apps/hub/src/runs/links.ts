@@ -12,7 +12,7 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import type { UpdateScheduler } from '../update/schedule.js';
 import type { RunPusher } from './push.js';
 
-// The serving Hub's Agent connections over its database (ADR-0051, ADR-0053, ADR-0054), which
+// The serving Hub's Agent connections over its database, which
 // every call the Hub makes to an Agent travels over, and what the Hub does when one becomes open for
 // calls. `serve` builds them, and so do the tests that stand the real Hub up against the real Agent.
 
@@ -58,11 +58,11 @@ export function agentLinks({
 }
 
 /**
- * What the serving Hub does when a Node's Agent connection becomes open for calls (ADR-0054), in
+ * What the serving Hub does when a Node's Agent connection becomes open for calls, in
  * this order: it withdraws the Node's unanswered runs under the Node's push lock, as it does before
  * a push, holding as unanswered a run a pusher that died left pending, and skipping the withdrawal
- * while a push holds the lock, since that pusher withdraws first; then it starts the steps of
- * ADR-0040 for the Node when it is not known to be at the Hub's version, under the rules of a
+ * while a push holds the lock, since that pusher withdraws first; then it starts the update steps
+ * for the Node when it is not known to be at the Hub's version, under the rules of a
  * sweep, which still hold a Node for an operator. It resolves once both ended, never rejects, and
  * warns of what failed, so nothing throws into the connection.
  */

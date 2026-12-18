@@ -4,8 +4,8 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 
 import { hubCredentialEntry, hubStore } from '../store/store.js';
 
-// The Hub's own credential for each Agent (ADR-0053). The Hub presents it to call the Agent, so it
-// keeps it whole, not as a hash, as an entry of its encrypted store (ADR-0052). This module is the
+// The Hub's own credential for each Agent. The Hub presents it to call the Agent, so it
+// keeps it whole, not as a hash, as an entry of its encrypted store. This module is the
 // one interface every read and write of it goes through. The database and its backups hold it only
 // as ciphertext.
 

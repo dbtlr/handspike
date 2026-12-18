@@ -14,7 +14,7 @@ import type { hubSession } from './session.js';
  * Reads the CLI's credential file, `.local/state/handspike/credential.json` under the home folder,
  * and opens a client that sends the CLI's requests to the Hub origin it names, with the credential
  * it holds and this CLI's version, through a `fetch` that accepts only a Hub the file's trust anchor
- * verifies (ADR-0053). A missing or invalid file, one without an anchor or with a plain HTTP origin
+ * verifies. A missing or invalid file, one without an anchor or with a plain HTTP origin
  * included, fails with `NotPairedError`.
  */
 const openHubSession: Opener<typeof hubSession> = ({ host, invokedBy }) => {

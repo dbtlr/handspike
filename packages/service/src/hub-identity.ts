@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 
-// The Hub's TLS identity (ADR-0051): a trust anchor, which is a certificate authority of the Hub's
+// The Hub's TLS identity: a trust anchor, which is a certificate authority of the Hub's
 // own, and the serving certificates its key signs. The private keys are made here, in memory.
 // `openssl` makes the certificates, and a private key reaches it only on standard input, so none is
 // ever in an argument, where a process list shows it, or in a file.

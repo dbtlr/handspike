@@ -8,7 +8,7 @@ import { heldFormulaSchema, logOriginSchema } from '@handspike/api/report.js';
 import type { LogOrigin, Report } from '@handspike/api/report.js';
 import { semanticVersionSchema } from '@handspike/api/version.js';
 
-// The Hub's reads of what reports recorded (ADR-0003, ADR-0043): each Node's state, its history of
+// The Hub's reads of what reports recorded: each Node's state, its history of
 // state-shift entries and the gaps between its logs, and the facts of its last report. Only
 // `./reports.ts` writes them, one report at a time. Every time is an ISO 8601 instant in UTC with
 // milliseconds, the form `Date.prototype.toISOString` writes.
@@ -54,7 +54,7 @@ export type StateShiftLog = {
   list: (node: NodeIdentity) => readonly RecordedStateShift[];
 };
 
-/** A break in a Node's history, where the Agent started a new log (ADR-0043). */
+/** A break in a Node's history, where the Agent started a new log. */
 export type Gap = {
   readonly node: NodeIdentity;
   /** When the Hub heard the new log. */
@@ -74,7 +74,7 @@ export type GapLog = {
   list: (node: NodeIdentity) => readonly Gap[];
 };
 
-/** The facts of a Node's last report that the Hub keeps (ADR-0043). */
+/** The facts of a Node's last report that the Hub keeps. */
 export type LastReport = Pick<
   Report,
   'completedAttempts' | 'formulas' | 'instance' | 'intervalSeconds' | 'versions'
@@ -246,7 +246,7 @@ export type HeldDriftThing = {
   readonly formula: string;
   readonly formulaVersion: number;
   readonly outcome: DriftOutcome;
-  /** Why it could not be checked, when the Agent said, as the Hub acts on it (ADR-0040). */
+  /** Why it could not be checked, when the Agent said, as the Hub acts on it. */
   readonly reason?: DriftReason | undefined;
   readonly detail: string;
   /** When the Agent first saw the thing with this outcome, by its own clock. */
@@ -255,7 +255,7 @@ export type HeldDriftThing = {
   readonly heardAt: string;
 };
 
-/** A thing whose formula was retired, as the Hub holds it (ADR-0032): lost coverage, not drift. */
+/** A thing whose formula was retired, as the Hub holds it: lost coverage, not drift. */
 export type HeldRetiredThing = {
   readonly thing: string;
   readonly formula: string;
@@ -266,7 +266,7 @@ export type HeldRetiredThing = {
   readonly heardAt: string;
 };
 
-/** A Node's latest drift snapshot (ADR-0043). */
+/** A Node's latest drift snapshot. */
 export type HeldDrift = {
   /** When the Hub received the snapshot. */
   readonly heardAt: string;

@@ -15,7 +15,7 @@ import type { UpdateCause } from '../database/updates.js';
 import type { UpdateRunner } from './runner.js';
 import { updateScheduler } from './schedule.js';
 
-// When the Hub starts the steps on its own (ADR-0040), over a stand-in runner that records each ask.
+// When the Hub starts the steps on its own, over a stand-in runner that records each ask.
 
 const nodeA = nodeIdentitySchema.parse('node-a');
 const nodeB = nodeIdentitySchema.parse('node-b');

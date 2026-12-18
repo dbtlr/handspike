@@ -44,7 +44,7 @@ afterEach(() => {
   chmodSync(paths.folder, 0o700);
 });
 
-test('the record keeps the 8 most recent completed attempts, as ADR-0041 fixes', () => {
+test('the record keeps the 8 most recent completed attempts', () => {
   expect(completedAttemptsKept).toBe(8);
 });
 

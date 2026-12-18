@@ -8,13 +8,13 @@ import {
 import type { CaptureScope, HeldEntry, Report } from '@handspike/api/report.js';
 import { formatParty, versionHeader } from '@handspike/api/version.js';
 
-// The Agent's side of `POST /api/v1/report` (ADR-0043): it sends one report and reads the answer.
+// The Agent's side of `POST /api/v1/report`: it sends one report and reads the answer.
 // The credential goes only in the `Authorization` header, to the Hub origin of the pairing, and
 // never into a reason this module gives. A redirect is never followed.
 
 /**
  * The `fetch` the client sends through: `serve` passes the one of `verifiedHub`, which accepts only
- * the Hub its pairing's trust anchor verifies (ADR-0053); tests pass their own.
+ * the Hub its pairing's trust anchor verifies; tests pass their own.
  */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -79,7 +79,7 @@ export async function sendReport({
       },
       method: 'POST',
       // A redirect is no answer: following it would send the report, the Node's captured state,
-      // to an origin other than the Hub of the pairing (ADR-0053).
+      // to an origin other than the Hub of the pairing.
       redirect: 'manual',
       signal: AbortSignal.any([signal, timeout]),
     });

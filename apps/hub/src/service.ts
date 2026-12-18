@@ -10,8 +10,8 @@ import { databasePathFrom, defaultListen, servingNames } from './actions/serve.j
 import { storedTrustAnchor } from './store/trust-anchor.js';
 
 // The Hub as a per-user service of the platform: what its unit carries from the installing
-// host, and how `service status` asks the running Hub for its health. The Hub serves only TLS
-// (ADR-0053), so the probe asks over HTTPS and verifies the Hub by the trust anchor its store holds.
+// host, and how `service status` asks the running Hub for its health. The Hub serves only TLS,
+// so the probe asks over HTTPS and verifies the Hub by the trust anchor its store holds.
 
 /** The unit's reverse-DNS name. */
 const serviceLabel = 'dev.handspike.hub';

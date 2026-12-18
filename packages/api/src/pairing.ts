@@ -5,7 +5,7 @@ import type { CredentialHash } from './credential.js';
 import { nodeIdentitySchema } from './identity.js';
 import { canonicalJson } from './json.js';
 
-// The pairing exchange of ADR-0053. An Agent that an operator gave the Hub's origin takes the Hub's
+// The pairing exchange. An Agent that an operator gave the Hub's origin takes the Hub's
 // trust anchor, makes its own credentials and a pairing code, and posts a pairing request that
 // holds only the hashes of those credentials and a signature keyed by the code. An operator gives
 // the code to the Hub's `node approve`, which approves the one pairing request whose signature the

@@ -8,8 +8,8 @@ import { networkBlock } from './network-hold.js';
 import type { OperationStatus } from './runs.js';
 import { readJson } from './stores.js';
 
-// The Hub's record of each run it carries out itself over SSH, such as adoption (ADR-0044's
-// section on such runs; tables `hub_run` and `hub_run_operation` of migration 5). The Hub decides
+// The Hub's record of each run it carries out itself over SSH, such as adoption
+// (tables `hub_run` and `hub_run_operation` of migration 5). The Hub decides
 // every status itself, at its own time, in `toISOString` form: an operation is recorded as working
 // before it starts and as completed, failed, or skipped once it is decided.
 
@@ -33,7 +33,7 @@ export type HubRecordedOperation = HubOperation & {
   readonly status: OperationStatus;
   /** The detail of the status the operation ended in, or `undefined` while it has not ended. */
   readonly detail: string | undefined;
-  /** A declared action that was working when the Hub stopped carrying out its run. */
+  /** The Hub stopped mid-operation and cannot tell whether the change took effect. */
   readonly outcomeUnknown: boolean;
   readonly statusAt: string;
 };
@@ -74,8 +74,7 @@ export type HubRunStore = {
   /**
    * Ends every run on `node` that the Hub stopped carrying out without ending its record: an
    * operation that was working is failed, naming that the Hub stopped, and every other undecided
-   * one is skipped. No operation is marked as a declared action yet, so the one that was working
-   * has its outcome recorded as unknown, as a pushed run's does.
+   * one is skipped. The interrupted operation's outcome is unknown.
    * Returns the runs it ended, oldest first.
    */
   endStopped: (node: NodeIdentity, at: string) => readonly RunIdentity[];

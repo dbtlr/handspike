@@ -96,10 +96,10 @@ inputs, so a file's content, a key's value and a script's commands stay out.
 A job change is the exception: its `detail` writes out the job's declared
 command, arguments and schedule, as the plan does. The `subject`, the `item`
 and the `detail` pass the same redaction as an operation's detail, so a
-`planned` subject matches the subject of the entries that follow. That
-redaction removes only what [capture redacts](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md),
-known credential shapes and values under sensitive names, so keep secret
-values out of a job's declaration.
+`planned` subject matches the subject of the entries that follow. The
+[redaction checks](../packages/engine/src/capture/redact.test.ts) cover
+known credential shapes and values under sensitive names. Other secrets
+can appear in the log. Keep secret values out of a job's declaration.
 
 ## Check a scheduled job
 
@@ -175,6 +175,6 @@ log. Native jobs can continue through that gap. Keep the Hub database with
 its [backups](hub-store.md).
 
 This command reads the Hub database locally. It grants no access to another
-Node through a CLI credential. Reasons follow [the redaction rules](decisions/0048-whole-file-capture-keeps-hashes-and-metadata.md).
+Node through a CLI credential. Reasons use the [same redaction as planned changes](#read-what-a-run-changed).
 Treat the output as operational history. It includes paths, package names and
 failure information.

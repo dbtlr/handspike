@@ -16,7 +16,7 @@ import { storeKeyPath } from './key-file.js';
 import { resetStore } from './keys.js';
 import { anchorSha256, hubTrustAnchor, storedTrustAnchor } from './trust-anchor.js';
 
-// The Hub's trust anchor, kept in its store (ADR-0051, ADR-0052), with the real openssl.
+// The Hub's trust anchor, kept in its store, with the real openssl.
 
 let folder = '';
 let path = '';

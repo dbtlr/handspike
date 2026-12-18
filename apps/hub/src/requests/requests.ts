@@ -35,7 +35,7 @@ import { runStore } from '../database/runs.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import type { RunPusher } from '../runs/push.js';
 
-// The CLI's requests to the Hub (ADR-0046): plan, apply, the run read, and state, each for the
+// The CLI's requests to the Hub: plan, apply, the run read, and state, each for the
 // caller's own Node. The HTTP application routes them here after the version check and the
 // credential check have accepted a CLI's credential; each answers with its status and body.
 

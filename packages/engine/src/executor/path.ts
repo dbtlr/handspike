@@ -1,5 +1,5 @@
 /**
- * The path rule every executor applies (ADR-0034). These functions read only the text of a path
+ * The path rule every executor applies. These functions read only the text of a path
  * and never the filesystem, so an executor that acts over SSH applies the same rule on the Hub.
  * A rejection is an `Error` whose message starts `EINVAL: `, names the path as JSON so that odd
  * characters show, and says which rule it failed.

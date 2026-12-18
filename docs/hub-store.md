@@ -1,6 +1,6 @@
 # Keep and recover the Hub's store
 
-The Hub keeps each secret it holds as an encrypted entry in its database. Today those are the Hub credential of every Node and the Hub's trust anchor, which `serve` makes at its first start. [ADR-0052](decisions/0052-the-hubs-store-encrypts-its-entries-under-a-key-file.md) sets the rules this page follows.
+The Hub keeps each secret it holds as an encrypted entry in its database. Today those are the Hub credential of every Node and the Hub's trust anchor, which `serve` makes at its first start.
 
 Three files sit together in the Hub's state folder:
 

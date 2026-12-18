@@ -104,7 +104,7 @@ type FakeHub = {
   anchor: string;
   connections: { opened: number; closed: number };
   inventories: Publication[];
-  /** The bytes the build download serves, by path (ADR-0054). */
+  /** The bytes the build download serves, by path. */
   builds: Map<string, string>;
   received: { report: Report; authorization: string | null; version: string | null }[];
   answer: ((report: Report) => Response) | undefined;
@@ -1078,7 +1078,7 @@ test('a paired serve names its Node in its report, keeps the scope the Hub names
   const { mock, running } = await startServe();
   // The first check-in learns the scope, and a second, with a capture within it, follows at once.
   // Its entries may come in a report after the second, since the first report after a start
-  // carries none (ADR-0043), so the test waits for the scoped capture itself.
+  // carries none, so the test waits for the scoped capture itself.
   await expect.poll(() => hub.received.length).toBeGreaterThanOrEqual(1);
   expect(hub.received[0]?.report.node).toEqual({ home, platform: process.platform });
   await expect.poll(() => existsSync(agentStatePaths(state).captureScope)).toBe(true);
@@ -1124,7 +1124,7 @@ test('report facts leave the Node out, with one warning, when the runtime names 
 });
 
 // The manifest of an update call to `version` for `linux-x64`, naming each binary given by its
-// bytes, which the fake Hub then serves at its build download (ADR-0054).
+// bytes, which the fake Hub then serves at its build download.
 function updateManifest(
   attempt: string,
   version: string,

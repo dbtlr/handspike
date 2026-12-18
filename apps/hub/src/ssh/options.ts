@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import type { SshLogin, SshMachine } from './connection.js';
 import { SshSettingError } from './errors.js';
 
-// The arguments of every `ssh` the Hub runs (ADR-0045). `-F none` and the options below leave out
+// The arguments of every `ssh` the Hub runs. `-F none` and the options below leave out
 // every SSH configuration file, agent, and known-hosts file the Hub did not write, and offer only
 // the login's one credential. Each `ssh` runs in the connection's folder, so the control socket is
 // named relative to it: an absolute path there can pass the 104 bytes macOS allows a socket's path.

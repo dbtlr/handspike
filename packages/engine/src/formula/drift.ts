@@ -4,7 +4,7 @@ import { redactString, redactText, redactValue } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
 import type { Drift, Formula, FormulaContext } from './formula.js';
 
-// Keeping the desired state an operation reached, and checking it again for drift (ADR-0032).
+// Keeping the desired state an operation reached, and checking it again for drift.
 // `runOperations` decides what a completed operation keeps with `keep`; the Agent stores it, the
 // latest for each thing, and `recheck` checks every thing it holds on a scheduled check-in.
 
@@ -26,7 +26,7 @@ export type Kept =
 /**
  * One thing the Agent keeps: the operation id that names it, the formula and version that reached
  * it, and its recorded form, or null for a marker, which records why the thing cannot be checked:
- * the recorded form was refused, or the Agent no longer holds the formula version (ADR-0040). When
+ * the recorded form was refused, or the Agent no longer holds the formula version. When
  * the Agent finds it no longer holds the version, it replaces the recorded form with a marker, which
  * stays until a later operation on the thing replaces it: holding the version again does not bring
  * the recorded form back.
@@ -42,7 +42,7 @@ export type KeptThing = {
 
 /**
  * How one kept thing fared when checked again. `holds`, or one of the drift outcomes, with a line
- * of what was found or why it could not be checked, redacted (ADR-0048) and cut to fit a report.
+ * of what was found or why it could not be checked, redacted and cut to fit a report.
  */
 export type Rechecked = {
   thing: string;
@@ -152,7 +152,7 @@ export type RecheckOptions = {
  * Agent no longer holds, a recorded form the schema rejects, and a probe that throws are each
  * `unchecked`; a probe that finds an unknown shape is `unrecognized`; a check that fails is
  * `drifted`, with what the probe found. Nothing is backed up or changed: a probe that asks for a
- * backup is `unchecked`. Each detail is redacted, as structure and then as text (ADR-0048), and cut
+ * backup is `unchecked`. Each detail is redacted, as structure and then as text, and cut
  * to `options.detailLength`.
  */
 export async function recheck(
