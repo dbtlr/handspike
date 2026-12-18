@@ -15,7 +15,7 @@ const positive = z
 
 export const nodeActivityCommand = new Command('activity', {
   description:
-    'Print the latest attempts, outcomes, job occurrences and hold transitions for one Node as JSON in Hub recording order. Reads the Hub database without contacting the Agent.',
+    'Print the latest changes pushed runs carry out, attempts, outcomes, job occurrences and hold transitions for one Node as JSON in Hub recording order. Reads the Hub database without contacting the Agent.',
 })
   .argument('node', {
     description: 'The Node identity, such as node-a.',

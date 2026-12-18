@@ -633,3 +633,19 @@ test('the first report after a run records new holds even during the wait to pus
   expect(readActivity(database, nodeA).filter((row) => row.event === 'held')).toHaveLength(1);
   expect(pushes).toBe(0);
 });
+
+test('a catch-up run records the changes of the plan it made at the report', async () => {
+  markBehind();
+  const report = reportOf();
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, report);
+  const [run] = runStore(database).list(nodeA);
+  expect(readActivity(database, nodeA)).toMatchObject([
+    {
+      change: { action: 'install', item: '~/.zshrc', provider: 'files' },
+      event: 'planned',
+      run: run?.run,
+      source: 'operator',
+      subject: 'files.file:~/.zshrc',
+    },
+  ]);
+});

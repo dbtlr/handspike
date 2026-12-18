@@ -46,6 +46,13 @@ test('an apply and disconnected Agent work reach one operator audit once after a
     const applied = await readAsOperator(scratch);
     expect(applied).toMatchObject([
       {
+        change: { action: 'install', item: '~/.profile', provider: 'files' },
+        event: 'planned',
+        run: answer.run,
+        source: 'operator',
+        subject: 'files.file:~/.profile',
+      },
+      {
         event: 'working',
         occurredAt: statuses[0]?.occurredAt,
         run: answer.run,
@@ -96,7 +103,7 @@ test('an apply and disconnected Agent work reach one operator audit once after a
     expect(lost?.entries).toHaveLength(8);
     expect(agent.timers.has('retry')).toBe(true);
     const beforeRestart = await readAsOperator(scratch);
-    expect(beforeRestart).toHaveLength(10);
+    expect(beforeRestart).toHaveLength(11);
     await trip.stopAgent();
     let replayed = false;
     trip.onReport = async (report, deliver) => {
@@ -109,8 +116,8 @@ test('an apply and disconnected Agent work reach one operator audit once after a
     await trip.restartAgent();
     expect(replayed).toBe(true);
     const audit = await readAsOperator(scratch);
-    expect(audit.slice(0, 10)).toEqual(beforeRestart);
-    expect(audit.slice(2)).toMatchObject([
+    expect(audit.slice(0, 11)).toEqual(beforeRestart);
+    expect(audit.slice(3)).toMatchObject([
       { event: 'held', node, occurredAt: at, source: 'agent', subject },
       { event: 'hold-changed', reason: 'release too recent' },
       { event: 'cleared' },

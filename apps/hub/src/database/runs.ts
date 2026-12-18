@@ -12,7 +12,12 @@ import { operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js'
 import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
-import { recordOperationActivity, recordStoppedActivity } from './activity.js';
+import {
+  recordOperationActivity,
+  recordPlannedChanges,
+  recordStoppedActivity,
+} from './activity.js';
+import type { PlannedChange } from './activity.js';
 import { recordBarrier, settleBarrier } from './network-hold.js';
 import { readJson } from './stores.js';
 
@@ -83,8 +88,14 @@ export type RunSummary = {
 /** How an answer to a push or a withdrawal left the run's record. */
 export type AnswerRecorded = 'recorded' | 'kept-place-only';
 
+/** A change a run carries out, and the operation of the run that carries it out. */
+export type RunChange = PlannedChange & { readonly operation: string };
+
 export type RunStore = {
-  /** Records `run`, pushed under `log`, with every operation pending, before the call. */
+  /**
+   * Records `run`, pushed under `log`, with every operation pending, before the call, and logs in
+   * the same transaction each of `changes`, which the run carries out (ADR-0057).
+   */
   recordPending: (
     node: NodeIdentity,
     run: RunIdentity,
@@ -92,6 +103,7 @@ export type RunStore = {
     operations: readonly RunOperation[],
     at: string,
     authorized?: boolean,
+    changes?: readonly RunChange[],
   ) => void;
   /**
    * Records an acceptance that the answer to a push or a withdrawal named. The place is kept for
@@ -443,8 +455,10 @@ export function runStore(database: Database): RunStore {
       operations: readonly RunOperation[],
       at: string,
       authorized = false,
+      changes: readonly RunChange[] = [],
     ) => {
       insertRun.run(run, node, log, at);
+      recordPlannedChanges(database, node, run, changes, at);
       for (const [position, operation] of operations.entries()) {
         insertOperation.run(
           run,
@@ -614,9 +628,9 @@ export function runStore(database: Database): RunStore {
       assertInstant('at', at);
       return recordAccepted.immediate(node, run, place, answerTo, at);
     },
-    recordPending: (node, run, log, operations, at, authorized) => {
+    recordPending: (node, run, log, operations, at, authorized, changes) => {
       assertInstant('at', at);
-      recordPending.immediate(node, run, log, operations, at, authorized);
+      recordPending.immediate(node, run, log, operations, at, authorized, changes);
     },
     recordRefused: (run, refusal, detail, at) => {
       assertInstant('at', at);

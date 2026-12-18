@@ -2,9 +2,9 @@
 type: adr
 title: "ADR-0057 - The Hub applies the Fleet configuration as it stands, and logs each change it applies to a Node"
 description: "The Fleet configuration is a folder the Hub reads. Git and an upstream are optional, there is no release step, and the Hub records each change it pushes to a Node. Rolling back is the operator's."
-status: proposed
+status: accepted
 created: 2026-12-17
-modified: 2026-12-17
+modified: 2026-12-18
 ---
 
 # ADR-0057 - The Hub applies the Fleet configuration as it stands, and logs each change it applies to a Node

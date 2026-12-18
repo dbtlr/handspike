@@ -72,6 +72,8 @@ export type PlannedOperation = Elevation & {
   readonly operation: RunOperation;
   /** What the formula says the operation does, redacted. */
   readonly description: string;
+  /** The plan's changes this operation carries out, which the Hub logs with the run (ADR-0057). */
+  readonly changes?: readonly PlanRow[] | undefined;
 };
 
 export type { HoldReason } from '@handspike/api/requests.js';
@@ -528,6 +530,7 @@ async function planFor(
     ? unusedChecks(changes, split.run)
     : new Set<string>();
   const descriptionOf = (id: string): string => described.get(id) ?? id;
+  const carriedBy = Map.groupBy(changes, ({ op }) => op?.id);
   return {
     kind: 'planned',
     plan: {
@@ -551,6 +554,7 @@ async function planFor(
         .filter(({ id }) => !omitted.has(id))
         .map((operation) => ({
           again: again.ids.has(operation.id) ? ('formula-version-lost' as const) : undefined,
+          changes: carriedBy.get(operation.id)?.map(rowOf),
           checkAs: choices.get(operation.id)?.checkAs,
           description: descriptionOf(operation.id),
           elevation: choices.get(operation.id)?.elevation,

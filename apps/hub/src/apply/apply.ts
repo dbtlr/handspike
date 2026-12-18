@@ -277,6 +277,9 @@ export async function applyLocked(
     {
       ...(sudoPassword === undefined ? {} : { sudoPassword }),
       admit: () => c.admit?.() !== false && !stateMoved(c, plan),
+      changes: plan.run.flatMap(({ operation, changes = [] }) =>
+        changes.map((change) => ({ ...change, operation: operation.id })),
+      ),
       onRecording: (run) => {
         if (c.identity && plan.run.some((entry) => entry.operation.network === 'access')) {
           c.recovery?.remember(run, c.identity);

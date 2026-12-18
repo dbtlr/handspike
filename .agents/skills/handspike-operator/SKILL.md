@@ -141,7 +141,10 @@ If the Node was unreachable, review and apply the policy again when it
 returns. Until then the old permission remains active. For fresh package
 availability, request `handspike-hub node inventory node-a --refresh`, then
 read `handspike state`. Check `handspike-hub node activity node-a` for
-independent upgrades and holds after reconnection.
+independent upgrades and holds after reconnection. Its `planned` entries name
+each change a pushed run carried out, a catch-up's included, and the entries
+that follow for the same run and subject give each outcome
+([Read what a run changed](../../../docs/activity.md#read-what-a-run-changed)).
 
 Check the run ID with `handspike state --run "$run"` on the Node. Verify
 the expected operations completed and inspect the actual result. Check
