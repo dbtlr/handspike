@@ -15,9 +15,22 @@ import { shellQuote } from './quote.js';
 // one, so the password is never in a file at rest, an argument, or an environment variable, and the
 // folder holds no secret.
 
-/** The askpass program: prints the one line it reads from the pipe. */
+/**
+ * The askpass program: prints the one line it reads from the pipe. A program can open the pipe
+ * while the Hub's writer for the program before it is still open, and read the end of the file
+ * when that writer closes; it then opens the pipe again and waits for the Hub's next look. Once the
+ * pipe is gone it ends without a line.
+ */
 export function askpassScript(pipe: string): string {
-  return `#!/bin/sh\nIFS= read -r line < ${shellQuote(pipe)} && printf '%s\\n' "$line"\n`;
+  const at = shellQuote(pipe);
+  return [
+    '#!/bin/sh',
+    `while [ -p ${at} ]; do`,
+    `  if IFS= read -r line < ${at}; then printf '%s\\n' "$line"; exit 0; fi`,
+    'done',
+    'exit 1',
+    '',
+  ].join('\n');
 }
 
 /** The password served through the pipe until `stop`. */
