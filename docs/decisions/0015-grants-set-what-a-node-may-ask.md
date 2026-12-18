@@ -4,7 +4,7 @@ title: "ADR-0015 - Grants set what a Node may ask"
 description: "A grant is a named ability declared at a scope. It decides which requests a Node may send. A request acts only on the Node that sent it, except under the grant to manage the Fleet configuration."
 status: proposed
 created: 2026-11-25
-modified: 2026-12-11
+modified: 2026-12-17
 ---
 # ADR-0015 - Grants set what a Node may ask
 
@@ -40,3 +40,4 @@ Grants decide what a Node may ask. They do not decide when a person must confirm
 
 - 2026-12-08: Until scopes exist, a Node's grants are a list in its file under `fleet/hosts`, and `apply` is the only grant. A missing grant is answered 403 naming it. A request that changes nothing and answers only about the Node that sent it, such as its plan, its runs, or its state, needs no grant, so a new kind of request needs a grant name only when it changes something ([ADR-0046](0046-a-cli-request-acts-on-its-own-node-and-apply-pushes-the-plan-it-showed.md)).
 - 2026-12-11: There are no extensions; a request is added by changing handspike, from [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md).
+- 2026-12-17: The Hub writes no Fleet configuration, so the grant to manage it lets a Node change nothing through the Hub. Whether another Node may change the Fleet configuration is left to a later decision, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).

@@ -85,3 +85,4 @@ Every status can carry detail. Today that is the output of the programs the form
 - 2026-12-14: An apply whose push never reached the Agent is finished at the Node's next report, without the wait that follows a run's end ([ADR-0054](0054-the-hub-calls-an-agent-only-over-the-agent-connection.md)).
 - 2026-12-15: Delegate upgrades only through an operator-applied package policy.
 - 2026-12-17: A failed network barrier pauses catch-up and delegated upgrades pending verification and a newly approved plan. See [ADR-0056](0056-network-recovery.md).
+- 2026-12-17: A plan starts when an operator applies, and there are no releases. What a finished run left owed includes changes made to the Fleet configuration during the run. The Hub records each change a pushed run's plan showed, with the run, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).

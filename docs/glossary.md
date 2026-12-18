@@ -117,7 +117,7 @@ _Avoid_: Role, group
 ## Configuration
 
 **Fleet configuration**:
-The repository that states what every Node in a fleet should look like.
+The folder that states what every Node in a fleet should look like. The Hub reads it as it stands when it plans. An operator may keep it in git; handspike does not require it.
 _Avoid_: Config repo, desired state, manifest
 
 **Scope**:
@@ -129,20 +129,16 @@ One statement in the Fleet configuration of something a scope should have.
 _Avoid_: Unit, resource
 
 **Pin**:
-The commit or version a declaration names, which holds what is installed until a released change moves it. The Hub also pins a machine's SSH host keys: it keeps the keys it checked at first contact, and trusts only them until a separate action changes them.
+The commit or version a declaration names, which holds what is installed until an applied change moves it. The Hub also pins a machine's SSH host keys: it keeps the keys it checked at first contact, and trusts only them until a separate action changes them.
 _Avoid_: Lock, freeze
 
-**Transaction**:
-One proposed change to the Fleet configuration, isolated from every other change until it is released or dropped.
-_Avoid_: Change set, session
-
 **Plan**:
-The statement of what a change would do: on every Node for a proposed change, shown before it is released, or on one Node for an apply, shown before the Hub pushes it.
+The statement of what a change would do on one Node, shown before the Hub pushes it.
 _Avoid_: Diff, preview, dry run
 
-**Release**:
-The moment a planned change becomes the upstream Fleet configuration, and so eligible to reach Nodes.
-_Avoid_: Deploy, publish
+**Change log**:
+The Hub's record of each change it applies to a Node: the changes a pushed run's plan showed, kept with the run and shown in the activity audit log. It keeps no operation inputs and supports no rollback.
+_Avoid_: Release log, history
 
 ## State
 

@@ -4,7 +4,7 @@ title: "ADR-0003 - Observed state and history live in the Hub's database, not in
 description: "The repository holds settled configuration. Observed state, the release log, and the state-shift log live in a database on the Hub."
 status: proposed
 created: 2026-11-24
-modified: 2026-12-15
+modified: 2026-12-17
 ---
 # ADR-0003 - Observed state and history live in the Hub's database, not in git
 
@@ -41,3 +41,4 @@ A hold belongs to one Node, source and subject. Its reason and any known version
 ## Changelog
 - 2026-12-02: How the Agent reports and replays its log, how the Hub tells what it holds, and what the Hub records when an Agent's log is restored or started again are settled in [ADR-0043](0043-the-agent-reports-its-state-shift-log-and-the-hub-answers-with-what-it-holds.md).
 - 2026-12-15: Added the activity audit log and the order in which the Hub reads it.
+- 2026-12-17: The release log is replaced by a per-Node change log: the Hub records each change a pushed run's plan showed, with the run, and does not support rolling back, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).

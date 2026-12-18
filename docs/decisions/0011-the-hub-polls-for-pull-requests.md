@@ -2,9 +2,10 @@
 type: adr
 title: "ADR-0011 - The pull-request route is optional, and the Hub polls for it"
 description: "Managing the Fleet configuration through pull requests is optional. When used, the Hub polls the git host, reports the plan as a required check, and exposes no public endpoint."
-status: proposed
+status: superseded
+superseded_by: ADR-0057
 created: 2026-11-24
-modified: 2026-11-24
+modified: 2026-12-17
 ---
 # ADR-0011 - The pull-request route is optional, and the Hub polls for it
 
@@ -32,3 +33,6 @@ When the route is used, the Hub polls the git host for open pull requests and fo
 - A check moves after one polling interval, not at once.
 - The git host's control for re-running a check is announced only by webhook, so a re-plan comes from a new push or from handspike directly.
 - A pull request should be up to date with the managed branch before merging, so that a passing plan describes what will be upstream.
+
+## Changelog
+- 2026-12-17: Superseded by [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md). There is no pull-request route, and handspike does not require git.
