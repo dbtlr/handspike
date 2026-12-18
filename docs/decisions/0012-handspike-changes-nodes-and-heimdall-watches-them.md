@@ -4,7 +4,7 @@ title: "ADR-0012 - Handspike changes Nodes; Heimdall watches them"
 description: "Handspike and Heimdall stay two products with one seam. Handspike owns configuration, releases, and installed state; Heimdall owns vitals, health, alerts, and session transcripts."
 status: proposed
 created: 2026-11-24
-modified: 2026-11-25
+modified: 2026-12-17
 ---
 # ADR-0012 - Handspike changes Nodes; Heimdall watches them
 
@@ -33,3 +33,6 @@ Heimdall is not a real-time source. Real-time access to a Node, such as tailing 
 
 - A Node runs two long-lived processes with two credentials.
 - Merging the Agent and the Collector remains possible. Nothing here is built toward it.
+
+## Changelog
+- 2026-12-17: Handspike owns configuration and the record of what is installed; it has no releases, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).

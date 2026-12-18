@@ -45,4 +45,4 @@ An applied range or `latest` allows an independent upgrade only with explicit `a
 - 2026-12-15: Distinguish package ranges from pins, and report eligibility independently of drift.
 - 2026-12-15: Exclude fixed versions from scheduled upgrades.
 - 2026-12-16: Hold native apt name conflicts and protect pins during dependency resolution.
-- 2026-12-17: The Hub writes no pin and opens no transaction. An operator moves a pin by changing its declaration and applying it. The list of outdated pins stays, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).
+- 2026-12-17: The Hub writes no pin and opens no transaction, and there are no requests to pin, unpin or move a pin, so none needs the grant to manage the Fleet configuration. An operator pins, unpins or moves a pin by changing its declaration and applying it. The list of outdated pins stays, from [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md).

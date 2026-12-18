@@ -133,7 +133,7 @@ The commit or version a declaration names, which holds what is installed until a
 _Avoid_: Lock, freeze
 
 **Plan**:
-The statement of what a change would do on one Node, shown before the Hub pushes it.
+The statement of what a change would do on one Node. An apply's plan is shown before the Hub pushes it. A plan the Hub makes at a report, to finish an apply, is shown to no one.
 _Avoid_: Diff, preview, dry run
 
 **Change log**:
