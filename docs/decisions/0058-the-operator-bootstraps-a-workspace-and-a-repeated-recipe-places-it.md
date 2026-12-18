@@ -1,0 +1,64 @@
+---
+type: adr
+title: "ADR-0058 - The operator bootstraps a workspace, and a fleet recipe repeated for each workspace places it on a Node"
+description: "Bootstrapping a new workspace is the operator's work, done once with the operator's own tools. Placing a workspace on a Node is a recipe the fleet writes once and repeats for each workspace, through a general way to repeat declarations in core composition. Handspike ships no workspace lane and no workspace pattern."
+status: proposed
+created: 2026-12-18
+modified: 2026-12-18
+---
+
+# ADR-0058 - The operator bootstraps a workspace, and a fleet recipe repeated for each workspace places it on a Node
+
+## Context
+
+[ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md) split a workspace into a bootstrap, run once on the Hub, and a link, run on every Node that holds the workspace. Two later records removed what the Hub's bootstrap rested on. [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md) keeps a fleet's choice of tools out of the core, and a bootstrap is made of such choices: a GitHub owner and visibility, first files, a Mimir project, a vault workspace. [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md) has the Hub write nothing into the Fleet configuration, so a Hub that created a workspace could not declare it.
+
+Bootstrapping is also conversational. A new project needs a name, a summary, a visibility, and a project key settled with the person who asked for it, and it needs credentials for the outside services, which no declaration can name yet ([ADR-0009](0009-the-hub-holds-secrets-and-extensions-declare-them.md)). The operators who set up workspaces today are AI harnesses that already hold those tools.
+
+Setting a workspace up on a Node is the opposite: the same steps for every workspace, with no questions, safe to repeat. Clone it, trust and install its tools, bind it to its shared records, and register it with the tools the Node runs. A recipe can do each of these with a script step. The Fleet configuration, though, names each step once in a scope, and a variable holds one value, never a list. Setting up ten workspaces means copying each step ten times with different inputs, or writing one script that loops over a list, which folds every workspace into a single check.
+
+## Decision
+
+**Bootstrapping a workspace is the operator's.** The operator, most often an AI harness, creates a new workspace's repository, its first files, and the shared records its integrations need, with its own tools and credentials, outside handspike. Handspike runs no bootstrap and holds no credential for it. An existing repository needs no bootstrap; the operator creates any shared record it lacks in the same way.
+
+**A workspace reaches a Node by being declared.** Once the repository exists, the operator adds an entry for the workspace to the Fleet configuration, in the scopes that select the Nodes that should hold it ([ADR-0005](0005-tags-are-the-only-grouping.md)), and applies. Placing the workspace on those Nodes is planned and applied like any other change ([ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md)), and a Node that was away places it when it catches up.
+
+**Placing a workspace is a fleet recipe, repeated for each workspace.** The fleet writes once the steps that set a workspace up on a Node, with the workspace's name, remote, and settings as named inputs, and repeats them for each entry. Which steps those are is the fleet's: a clone, `mise trust` and installing the workspace's tools, binding it to its Mimir project, registering it as a T3 Code project, or none of these. Each step is an ordinary step ([ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md)), checked before it changes anything, so placing a workspace is safe to repeat. A Node clones with its own git credentials.
+
+**Core composition gains a general way to repeat declarations.** A fleet declares a set of declarations once, with named inputs, and lists entries that each supply the inputs. Each entry becomes its own declarations, with their own plan lines, checks, drift reports, and change-log entries. An entry is a declaration like any other: a scope places it, a narrower scope replaces it by name, and its inputs take variables. Repetition substitutes inputs and expands entries; it has no conditions. Repetition is not specific to workspaces. Any recipe that the fleet repeats over a list, such as skills or harness entries, can use it. The format is settled, and recorded, by the work that builds it.
+
+**Handspike ships no workspace lane and no workspace pattern.** Placing a workspace tracks nothing a script step's check cannot answer, so it does not need a lane. The `handspike-recipes` skill carries a worked workspace recipe, which its tests compose through the engine, so an agent learns the shape. A pattern can follow once several fleets write the same recipe.
+
+**Removing an entry leaves the workspace in place.** Removing a declaration leaves its resources where they are, as it does for any step ([Run script steps](../fleet-configuration.md#run-script-steps)). Handspike never deletes a clone on its own. A fleet that wants a workspace gone from a Node declares its absence, and its recipe's `down` decides what that means, for example refusing while the clone has work that is not pushed.
+
+### Starting a new project in one request
+
+An operator, working where it can edit the Fleet configuration the Hub reads, is asked for a new project:
+
+1. It settles the project's details with the person who asked, and creates the repository, its first files, and its shared records with its own tools.
+2. It adds the workspace's entry to the scopes of the Nodes that should hold it.
+3. It plans each of those Nodes, shows the plan, and applies it. The Hub pushes the placing steps to each Node that is connected, and a Node that is away places the workspace when it next reports.
+
+For an existing repository, the operator skips creating the repository, creates any shared record it lacks, and continues at step 2.
+
+## Considered options
+
+- **The Hub bootstraps, as ADR-0006 planned.** It puts the fleet's choice of services into the core, needs credentials the Hub cannot hold yet, and still needs an operator to answer the bootstrap's questions.
+- **Bootstrap as a procedure run on the Hub.** It fits the one-time work, but it waits on procedures and on declared secrets, and the questions remain the operator's. A fleet can still write one once procedures exist.
+- **A workspaces lane.** A built-in workspace list would clone, keep the hands-off rules of the retired [ADR-0022](0022-a-workspace-is-a-declared-clone-whose-mise-config-handspike-trusts.md), and report clones nobody declared. The fleet's own steps for each workspace would still need repeating, and a clone tracks nothing that a step's check cannot answer.
+- **A shipped workspace pattern.** It would cover a clone and the hands-off rules, or also mise and T3 Code. Only one fleet exists to learn the shape from, and the fuller version is the policy ADR-0047 removed.
+- **No repetition: copy the steps for each workspace, or loop in one script.** Copies grow with every workspace, and a loop reports one check for all of them. ADR-0047 reads a growing script as the sign that a piece is missing.
+
+## Consequences
+
+- Placing a workspace waits on repetition. Until it lands, a fleet copies its steps for each workspace.
+- The request works where the operator can edit the Fleet configuration the Hub reads. Whether a Node other than the Hub may change it stays open, as [ADR-0057](0057-the-hub-applies-the-fleet-configuration-as-it-stands-and-logs-each-change.md) leaves it, so no request asks the Hub to add a workspace.
+- A clone that a Node already holds is used in place. Whether a step pulls, switches branches, or rewrites a remote is the fleet recipe's choice, written in its steps.
+- A workspace's shared records live with their own tools. Handspike does not create, check, or report them.
+
+## Changes to earlier decisions
+
+- [ADR-0006](0006-a-workspace-bootstraps-once-and-links-on-every-node.md) is superseded. Its split between work done once and work done on each Node stands, restated above. Its bootstrap on the Hub, its declaration of integrations at the fleet level, and its rule that the Hub creates a declared repository's missing shared records are withdrawn.
+- [ADR-0047](0047-the-core-owns-primitives-lanes-and-composition-never-policy.md), composition. Declarations compose by selection, substitution, and repetition. Repetition expands entries and adds no conditions.
+- [ADR-0015](0015-grants-set-what-a-node-may-ask.md), its example of a grant to create and add workspaces. No request creates or adds a workspace; the operator declares it.
+- [ADR-0031](0031-the-hub-plans-and-pushes-runs-of-operations.md), its example of a prerequisite. Placing a workspace is the fleet's steps, and what waits on what is declared in them, such as an input that names another step's output, not built into a planner.
