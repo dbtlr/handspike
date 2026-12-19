@@ -20,11 +20,20 @@ import {
   shellWord,
 } from './shipped.js';
 import type { CommandResult, OnEnd } from './shipped.js';
+import {
+  t3InstallScript,
+  t3PrepareReader,
+  t3ProjectsCommand,
+  t3ReadyCommand,
+  t3ServeCommand,
+} from './t3-code.js';
 
 // Places two workspaces on one Debian guest with the steps of the recipe skill's worked example,
 // read from the skill itself so the proof runs the Bash the skill teaches. One remote is cloned
 // fresh. The other already has a clone on another branch, with another remote and local work,
-// that the steps must reuse as it is.
+// that the steps must reuse as it is. The Node opts in to T3 Code registration, and the real
+// T3 Code CLI and a headless server of its own, with data in the test's home folder, show each
+// workspace become a project once.
 
 const success = (result: CommandResult) => {
   expect(result.code, `${result.stderr} ${result.stdout}`).toBe(0);
@@ -34,8 +43,10 @@ const say = (line: string) => {
   console.info(`[workspaces] ${line}`);
 };
 const steps = skillExample('references/workspaces.md').files.get('layers/base/repeats.yaml');
-const ids = (entries: string[], suffixes = ['clone', 'tools']) =>
-  entries.flatMap((entry) => suffixes.map((step) => `scripts.step:workspace.${entry}.${step}`));
+const ids = (entries: string[], suffixes = ['clone', 'tools', 't3']) =>
+  entries
+    .flatMap((entry) => suffixes.map((step) => `scripts.step:workspace.${entry}.${step}`))
+    .toSorted();
 // Git as the operator runs it on the guest: no account configuration, a fixed author.
 const git = 'git -c user.name=Example -c user.email=user@example.com -c init.defaultBranch=main';
 // What a clone holds that the steps must keep: branches, the checked-out one, its commit,
@@ -48,6 +59,21 @@ const snapshot = (dir: string) =>
     `git -C ${dir} remote -v`,
     `git -C ${dir} status --porcelain`,
   ].join(' && ');
+const t3Port = 47613;
+const projectsSchema = z.object({
+  projects: z.array(
+    z.object({
+      archivedAt: z.string().nullable(),
+      deletedAt: z.string().nullable(),
+      id: z.string(),
+      updatedAt: z.string(),
+      workspaceRoot: z.string(),
+    }),
+  ),
+});
+const t3Check = z
+  .object({ workspace: z.object({ steps: z.object({ t3: z.object({ check: z.string() }) }) }) })
+  .parse(Bun.YAML.parse(steps ?? '')).workspace.steps.t3.check;
 
 test.runIf(process.env.HANDSPIKE_RIG === '1')(
   'two workspace entries converge on a Debian guest, a second apply changes nothing and a withdrawal leaves the clone',
@@ -87,11 +113,11 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
 
       // The operator's preparation: git and mise on the Node, two bootstrapped remotes, and an
       // existing clone of one of them with work of its own.
-      const hasGit = await guest.run('command -v git');
-      if (hasGit.code !== 0) {
+      const prerequisites = await guest.run('command -v git && command -v jq');
+      if (prerequisites.code !== 0) {
         success(
           await guest.run(
-            'sudo -S -p "" sh -c "DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y git >/dev/null"',
+            'sudo -S -p "" sh -c "DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y git jq >/dev/null"',
             Bun.file(machine.passwordFile),
           ),
         );
@@ -128,6 +154,45 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
           ].join('\n'),
         ),
       );
+      // T3 Code for the managed account: the pinned release, a headless server on loopback with
+      // its data in the account's home folder, and two projects the operator already has. One
+      // is the folder that holds every workspace, the other the existing site clone.
+      success(await guest.run(`export HOME="$PWD/home"; ${t3InstallScript('linux')}`));
+      guest.leave(`HOME="$PWD/home" bash -c ${shellWord(t3ServeCommand(t3Port))}`);
+      success(await guest.run(t3ReadyCommand(t3Port)));
+      success(await asAccount(t3PrepareReader(t3Port)));
+      success(
+        await asAccount(
+          'cd "$HOME" && t3 project add work && t3 project add work/site && mkdir work/other',
+        ),
+      );
+      const projects = async () =>
+        projectsSchema
+          .parse(JSON.parse(success(await asAccount(t3ProjectsCommand))))
+          .projects.filter((p) => p.deletedAt === null)
+          .map(({ id, workspaceRoot, archivedAt, updatedAt }) => ({
+            archivedAt,
+            id,
+            updatedAt,
+            workspaceRoot: workspaceRoot.slice(`${folder}/home/`.length),
+          }))
+          .toSorted((a, b) => (a.workspaceRoot < b.workspaceRoot ? -1 : 1));
+      const projectsBefore = await projects();
+      expect(projectsBefore.map((p) => p.workspaceRoot)).toEqual(['work', 'work/site']);
+      // The read-only check must distinguish a registered root from its subdirectories.
+      const checkT3 = async (dir: string, register = 'true') =>
+        (
+          await asAccount(
+            `cd "$HOME" && DIR=${shellWord(dir)} REGISTER=${register} bash -c ${shellWord(t3Check)}`,
+          )
+        ).code;
+      expect(await checkT3('work/site')).toBe(0);
+      expect(await checkT3('work/other')).toBe(1);
+      expect(await checkT3('work/other', 'false')).toBe(0);
+      say(
+        't3 check: exact root settled, a folder inside another project absent, opted out settled',
+      );
+
       const site = snapshot('home/work/site');
       const siteBefore = success(await guest.run(site));
       say(`existing site clone: ${siteBefore.replaceAll('\n', ' | ')}`);
@@ -138,6 +203,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       );
       write('layers/base/packages.yaml', 'inventory: false\nitems: []\n');
       write('layers/base/repeats.yaml', steps);
+      write('layers/host-node-a/variables.yaml', 'workspaces:\n  t3: true\n');
       const entries = (siteEntry: string) =>
         `workspace:\n  entries:\n    tool:\n      dir: work/tool\n      remote: ${shellWord(remote('tool'))}\n    site:${siteEntry}\n`;
       write(
@@ -206,6 +272,13 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
         'untrusted',
       );
       say('site clone kept its branch, commit, remotes and unsaved file');
+      // The tool workspace is a new project; the operator's two projects are as they were.
+      const registered = await projects();
+      expect(registered.map((p) => p.workspaceRoot)).toEqual(['work', 'work/site', 'work/tool']);
+      expect(registered.slice(0, 2)).toEqual(projectsBefore);
+      expect(registered.every((p) => p.archivedAt === null)).toBe(true);
+      expect(await checkT3('work/tool')).toBe(0);
+      say(`t3 projects: ${registered.map((p) => `${p.workspaceRoot} ${p.id}`).join(', ')}`);
 
       // Reapplying changes nothing: the plan settles empty, and an apply leaves both clones as
       // they are.
@@ -221,20 +294,23 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       expect(success(await guest.run(snapshot('home/work/tool')))).toBe(toolHead);
       expect(success(await guest.run(site))).toBe(siteBefore);
       expect(await runOf()).toEqual([]);
-      say('second plan and apply: no operation');
+      expect(await projects()).toEqual(registered);
+      say('second plan and apply: no operation, T3 Code projects unchanged');
 
       // Withdrawing an entry retires its checks and leaves the clone and its work.
       write('layers/host-node-a/repeats.yaml', entries(' null'));
       const withdrawal = await plan();
       expect(withdrawal.plan.changes.map((c) => [c.item, c.action])).toEqual([
         ['workspace.site.clone', 'remove'],
+        ['workspace.site.t3', 'remove'],
         ['workspace.site.tools', 'remove'],
       ]);
       say(`withdrawal plan: ${withdrawal.plan.changes.map((c) => c.detail).join('; ')}`);
       success(await cli(`apply --yes --digest ${withdrawal.digest}`));
       expect(success(await guest.run(site))).toBe(siteBefore);
       await expect.poll(runOf, wait).toEqual([]);
-      say('withdrawn site clone left in place');
+      expect(await projects()).toEqual(registered);
+      say('withdrawn site clone and its T3 Code project left in place');
     } finally {
       for (const end of ends.toReversed()) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- stop guest processes before the Hub.

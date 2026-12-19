@@ -582,5 +582,14 @@ checkout leaves the check unsettled until the operator repairs it.
 
 The next step trusts the workspace's mise configuration and installs missing
 tools. It excludes parent directories from configuration lookup. Only declare
-workspaces whose contents you trust. Withdrawing an entry stops monitoring
-the workspace and leaves the checkout, trust and tools in place.
+workspaces whose contents you trust.
+
+For a fleet that uses T3 Code, the example includes an optional registration
+step. On Nodes that opt in, the operator prepares a read-only curl client for
+the managed account's local T3 Code server. The check reads the project list
+and matches the exact workspace folder. The apply adds a missing project
+through the T3 Code CLI. Withdrawing an entry stops monitoring the workspace
+and leaves its checkout, trust, tools and project in place.
+
+[The rig proof](../packages/test-rig/README.md#prove-workspace-placement)
+places two workspaces on a disposable Debian Node with its own T3 Code server.
