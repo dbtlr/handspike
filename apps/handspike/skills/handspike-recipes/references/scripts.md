@@ -72,13 +72,15 @@ The check is the drift test. It runs again at later check-ins, so it must change
 
 Translate each command's failure into an explicit exit, as `|| exit 3` does above. A stray 1 or 2 from a failing command would read as absent or outdated. After apply the check must exit 0, and after down it must exit 1, or the step fails.
 
-Each body runs in non-login Bash, from the managed account's home folder, with only the declared inputs. A `user` or `sudo` body gets the Agent's `PATH`. A `root` body runs through sudo, which sets root's own environment, `HOME` and `PATH` included, so reach the managed account's files there through the working directory, not `$HOME`. The Bash source is literal: handspike substitutes variables in `inputs`, never in the bodies.
+Each body runs in non-login Bash, from the managed account's home folder, with only the declared inputs and `HANDSPIKE_STATE`, the step's declared state: `present` or `absent`. A check in a drift pass gets `present`. A step with nothing to do on some Nodes, such as one a variable turns off, can exit 0 when `HANDSPIKE_STATE` is `present` and 1 when it is `absent`, so it settles under either declaration without running its apply or down. A `user` or `sudo` body gets the Agent's `PATH`. A `root` body runs through sudo, which sets root's own environment, `HOME` and `PATH` included, so reach the managed account's files there through the working directory, not `$HOME`. The Bash source is literal: handspike substitutes variables in `inputs`, never in the bodies.
 
 ## Pass outputs between steps
 
-The check writes each declared output to `$HANDSPIKE_OUTPUTS/<name>`. Use `printf '%s'` to leave out a final newline. A consumer receives the outputs of the producer's check that exited 0, either at first or when the check runs again after apply. Write outputs before any early exit, as `tool-version` does, so a check that exits 0 always has them. An output name starts with a letter or underscore and holds only letters, digits and underscores. An input `{step: tool-version, output: location}` runs the producing step first and passes the value it found. A missing output fails the consumer before it runs. Unknown steps, undeclared outputs and cycles fail the plan.
+The check writes each declared output to `$HANDSPIKE_OUTPUTS/<name>`. Use `printf '%s'` to leave out a final newline. A consumer receives the outputs of the producer's check that exited 0, either at first or when the check runs again after apply. When the producer is absent, the consumer receives the outputs of the check that exited 0 or 2, because under absence both mean the producer is still there. Write outputs before any early exit, as `tool-version` does, so a check that exits 0 always has them. An output name starts with a letter or underscore and holds only letters, digits and underscores. An input `{step: tool-version, output: location}` runs the producing step first and passes the value it found. A missing output fails the consumer before it runs. Unknown steps, undeclared outputs and cycles fail the plan.
 
 A step's `down` also receives the step's own outputs, from the check that exited 0 or 2, under their names.
+
+A present step cannot take an output from an absent step: planning refuses it. When a consumer and its producer are both absent, the consumer goes first. The plan reads the producer's outputs with its check, runs the consumer's check and down with them, and only then runs the producer's check and down. If the read or the consumer fails, the producer's down does not run. If the read finds the producer already absent, each absent consumer, and each absent step downstream of it, completes without running its Bash. Remove by hand anything such a consumer placed outside the producer, such as a record naming the producer's folder.
 
 ## Repeat steps for each entry
 
@@ -136,8 +138,8 @@ checkout:
 - **Inputs.** `{entry: dir}` passes the entry's `dir`. `{step: clone, output: path}` names a step of the same repeat and reads that step in the same entry. A `scripts.yaml` step can read a placed step by its full name, such as `{step: checkout.tool.clone, output: path}`.
 - **Scopes.** A narrower scope replaces a repeat's `inputs` and `steps` together, and replaces an entry as a whole. `null` withdraws an entry: its steps stop being monitored and what they made stays. Tags that disagree about either need the Node to settle it.
 - **Names.** Repeat, entry and step names, and the inputs a repeat declares, use only ASCII letters, digits, `-` and `_`. A repeat input cannot be named `state`.
-- **No absent entries yet.** An entry cannot declare `state`. To remove what an entry placed, declare that removal with its own `scripts.yaml` step.
-- **Planning fails** for a missing or unknown input, an `{entry: ...}` or `{step: ...}` the repeat does not declare, entries, or a withdrawal, for a repeat that no scope gives steps, and a placed name that is also a `scripts.yaml` step.
+- **Absent entries.** `state: absent` on an entry runs the `down` of each of its steps with the entry's values, consumers first. Every step of the repeat needs a `down`, or planning refuses the entry. A narrower scope that removes an entry restates its values. Keep the absence until every Node that held the entry has applied it, then replace a narrower absent entry with `null`; deleting it would bring the broader present entry back. [Remove a workspace](workspaces.md#remove-a-workspace) shows a whole entry.
+- **Planning fails** for a missing or unknown input, an entry `state` other than `present` or `absent`, an absent entry with a step that has no `down`, an `{entry: ...}` or `{step: ...}` the repeat does not declare, entries, or a withdrawal, for a repeat that no scope gives steps, and a placed name that is also a `scripts.yaml` step.
 
 ## Choose the account
 
@@ -195,9 +197,9 @@ build-directory:
 
 ## Remove or withdraw
 
-- **Remove.** Set `state: absent` and give a `down`. The check decides whether down runs.
+- **Remove.** Set `state: absent` and give a `down`, on a step or on a [repeat entry](#repeat-steps-for-each-entry). The check decides whether down runs.
 - **Withdraw.** Delete the declaration. The next plan has an operation that stops monitoring the step. It runs no Bash and leaves what the step made.
 
 ## Keep the step monitorable
 
-The Agent keeps a step's check and inputs to check for drift later. If a body or an input looks like a secret, the Agent leaves the step unchecked, and every plan shows it again. An input counts when its name contains a word such as `token`, `secret`, `password`, `passwd`, `api_key`, `credential`, `private_key`, `authorization`, `bearer`, `cookie` or `session_key`, in any case. Pass a file path under a plain name such as `TOOL_FILE`, and keep real secrets out of the checkout. An input cannot use a name that handspike or Bash sets for itself. Those include `HOME`, `PATH`, `PWD`, `IFS`, `SHLVL`, the `BASH_` names, `HANDSPIKE_ENV`, `HANDSPIKE_OUTPUTS` and `SUDO_ASKPASS`.
+The Agent keeps a step's check and inputs to check for drift later. If a body or an input looks like a secret, the Agent leaves the step unchecked, and every plan shows it again. An input counts when its name contains a word such as `token`, `secret`, `password`, `passwd`, `api_key`, `credential`, `private_key`, `authorization`, `bearer`, `cookie` or `session_key`, in any case. Pass a file path under a plain name such as `TOOL_FILE`, and keep real secrets out of the checkout. An input cannot use a name that handspike or Bash sets for itself. Those include `HOME`, `PATH`, `PWD`, `IFS`, `SHLVL`, the `BASH_` names, `HANDSPIKE_ENV`, `HANDSPIKE_OUTPUTS`, `HANDSPIKE_STATE` and `SUDO_ASKPASS`.

@@ -1,6 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { hostSchema } from '@handspike/engine/fleet/schema.js';
+import { compose } from '@handspike/engine/layers/compose.js';
+import { planRun } from '@handspike/engine/plan/run.js';
+import { scriptsPlanner } from '@handspike/engine/plan/scripts.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, describe, expect, test } from 'vite-plus/test';
 
@@ -8,11 +12,12 @@ import { effectiveRecipes } from '../evals/recipes/effective.js';
 import { skillExample } from './examples.js';
 
 const example = skillExample('references/workspaces.md').files;
-type Body = { check: string; apply: string };
+type Body = { check: string; apply: string; down?: string };
 const declared = Bun.YAML.parse(example.get('layers/base/repeats.yaml') ?? '') as {
   workspace?: { steps?: { t3?: Body } };
 };
 const step: Body = declared.workspace?.steps?.t3 ?? { check: 'exit 99', apply: 'exit 99' };
+const down = step.down ?? 'exit 99';
 
 let home = '';
 let calls = '';
@@ -32,13 +37,23 @@ function program(name: string, body: string) {
   writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> "$HOME/calls"\n${body}\n`, { mode: 0o755 });
 }
 
-function run(body: string, register = 'true') {
+function run(body: string, register = 'true', state = 'present') {
   const ran = Bun.spawnSync(['/bin/bash', '--noprofile', '--norc', '-c', body], {
     cwd: home,
-    env: { HOME: home, PATH: '/usr/bin:/bin', DIR: 'work/tool', REGISTER: register },
+    env: {
+      HOME: home,
+      PATH: '/usr/bin:/bin',
+      DIR: 'work/tool',
+      REGISTER: register,
+      HANDSPIKE_STATE: state,
+    },
     timeout: 5000,
   });
-  return { code: ran.exitCode, calls: existsSync(calls) ? readFileSync(calls, 'utf8').trim() : '' };
+  return {
+    code: ran.exitCode,
+    calls: existsSync(calls) ? readFileSync(calls, 'utf8').trim() : '',
+    stderr: ran.stderr.toString(),
+  };
 }
 
 beforeEach(() => {
@@ -47,12 +62,33 @@ beforeEach(() => {
   program('curl', 'cat "$HOME/snapshot"');
 });
 
-test('a Node that has not opted in makes no request', () => {
-  expect(run(step.check, 'false')).toEqual({ code: 0, calls: '' });
+test('a Node that has not opted in makes no request and settles under either state', () => {
+  expect(run(step.check, 'false')).toMatchObject({ code: 0, calls: '' });
+  expect(run(step.check, 'false', 'absent')).toMatchObject({ code: 1, calls: '' });
+  expect(run(down, 'false', 'absent')).toMatchObject({ calls: '' });
+  expect(run(down, 'false', 'absent').code).not.toBe(0);
 });
 
 test('apply only adds the workspace project', () => {
-  expect(run(step.apply)).toEqual({ code: 0, calls: 't3 project add work/tool' });
+  expect(run(step.apply)).toMatchObject({ code: 0, calls: 't3 project add work/tool' });
+});
+
+test('down removes only the exact workspace root, never with --force', () => {
+  expect(run(down, 'true', 'absent')).toMatchObject({
+    code: 0,
+    calls: `t3 project remove ${join(home, 'work/tool')}`,
+  });
+});
+
+test('down fails and says so when T3 Code keeps a project that has threads', () => {
+  program(
+    't3',
+    'echo "Project is not empty. Pass --force to remove it and its threads." >&2; exit 1',
+  );
+  const refused = run(down, 'true', 'absent');
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain(`T3 Code kept the project at ${join(home, 'work/tool')}`);
+  expect(refused.calls).not.toContain('--force');
 });
 
 test('an unavailable project list fails the check', () => {
@@ -124,4 +160,40 @@ test('only a Node tagged t3 registers its workspaces, and every Node keeps the G
     'workspace.tool.t3',
     'workspace.tool.tools',
   ]);
+});
+
+test('removing a workspace reads its clone, runs the tools and t3 downs, then the clone down', async () => {
+  const checkout = makeScratchDirectory('workspace-removal');
+  for (const [path, text] of example) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    writeFileSync(join(checkout, path), text);
+  }
+  const node = async (name: string, tags: string[]) => {
+    const composed = await compose(checkout, hostSchema.parse({ name, os: 'debian', tags }));
+    const states = Object.fromEntries([...composed.scripts].map(([key, s]) => [key, s.state]));
+    const operations = planRun(await scriptsPlanner.plan(composed, new Map(), '/home/user'));
+    return { operations, states };
+  };
+  const kept = await node('node-a', ['dev', 't3']);
+  expect(Object.values(kept.states).every((state) => state === 'present')).toBe(true);
+  const removing = await node('node-b', ['dev']);
+  expect(removing.states).toMatchObject({
+    'workspace.site.clone': 'present',
+    'workspace.tool.clone': 'absent',
+    'workspace.tool.t3': 'absent',
+    'workspace.tool.tools': 'absent',
+  });
+  const tool = removing.operations
+    .filter((op) => op.id.includes('workspace.tool.'))
+    .map((op) => [op.id, op.requires.toSorted()]);
+  expect(tool[0]).toEqual(['scripts.outputs:workspace.tool.clone', []]);
+  expect(tool.slice(1, 3).toSorted((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+    ['scripts.step:workspace.tool.t3', ['scripts.outputs:workspace.tool.clone']],
+    ['scripts.step:workspace.tool.tools', ['scripts.outputs:workspace.tool.clone']],
+  ]);
+  expect(tool[3]).toEqual([
+    'scripts.step:workspace.tool.clone',
+    ['scripts.step:workspace.tool.t3', 'scripts.step:workspace.tool.tools'],
+  ]);
+  expect(tool).toHaveLength(4);
 });

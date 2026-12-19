@@ -19,15 +19,52 @@ workspace:
         GIT_TERMINAL_PROMPT=0 git clone -c handspike.cloning=true -- "$REMOTE" "$DIR" || exit 3
         git -C "$DIR" rev-parse --verify 'HEAD^{commit}' >/dev/null || exit 3
         git -C "$DIR" config --local --unset handspike.cloning
+      down: |
+        # Delete only the checkout the check matched, and only when everything in it is
+        # also somewhere else. A Git command that fails stops the step.
+        if test -L "$DIR" || test ! -d "$DIR/.git" || test -L "$DIR/.git"; then
+          echo "$DIR is not a checkout with its own .git folder. Left in place." >&2
+          exit 3
+        fi
+        top=$(git -C "$DIR" rev-parse --show-toplevel) || exit 3
+        here=$(cd -P -- "$DIR" && pwd -P) || exit 3
+        test "$top" = "$here" || { echo "Git reads $DIR as part of $top. Left in place." >&2; exit 3; }
+        urls=$(git -C "$DIR" config --local --get-regexp '^remote\..*\.url$') || exit 3
+        cut -d ' ' -f 2- <<< "$urls" | grep -Fxq -- "$REMOTE" ||
+          { echo "$DIR has no remote $REMOTE. Left in place." >&2; exit 3; }
+        found=0
+        report() {
+          test -n "$2" || return 0
+          found=1
+          printf '%s:\n' "$1" >&2
+          head -n 10 <<< "$2" | sed 's/^/  /' >&2
+        }
+        out=$(git -C "$DIR" status --porcelain --untracked-files=all --ignored --ignore-submodules=none) || exit 3
+        report "Changed, untracked or ignored files" "$out"
+        out=$(git -C "$DIR" ls-files -v) || exit 3
+        report "Files Git is told not to check" "$(grep -v '^H ' <<< "$out")"
+        out=$(git -C "$DIR" stash list) || exit 3
+        report "Stash entries" "$out"
+        out=$(git -C "$DIR" worktree list --porcelain) || exit 3
+        report "Other worktrees" "$(grep '^worktree ' <<< "$out" | tail -n +2)"
+        out=$(git -C "$DIR" rev-list --oneline --branches HEAD --not --remotes --) || exit 3
+        report "Commits that no remote-tracking branch holds" "$out"
+        test "$found" = 0 || { echo "Left $DIR in place." >&2; exit 1; }
+        rm -r -- "$DIR"
     tools:
       needsFacts: ['program:mise']
       inputs:
         DIR: { step: clone, output: path }
       check: |
         PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+        if test "$HANDSPIKE_STATE" = absent && test ! -e "$DIR"; then exit 1; fi
         cd -P -- "$DIR" || exit 3
         export MISE_CEILING_PATHS="${PWD%/*}"
         trust=$(mise trust --show) || exit 3
+        # Under absence only trust counts: a folder with nothing trusted has nothing to revoke.
+        if test "$HANDSPIKE_STATE" = absent; then
+          case $trust in *": trusted"*) exit 0 ;; *) exit 1 ;; esac
+        fi
         case $trust in *": untrusted"*) exit 1 ;; esac
         missing=$(mise ls --no-global --missing) || exit 3
         test -z "$missing" || exit 2
@@ -38,6 +75,11 @@ workspace:
         mise trust || exit 3
         missing=$(mise ls --no-global --missing) || exit 3
         test -z "$missing" || mise install $(printf '%s\n' "$missing" | awk '{print $1}')
+      down: |
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+        cd -P -- "$DIR" || exit 3
+        export MISE_CEILING_PATHS="${PWD%/*}"
+        mise trust --untrust
   entries:
     tool:
       dir: '${workspaces.root}/tool'

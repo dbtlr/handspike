@@ -21,7 +21,7 @@ Take the first that fits. Declare the state that should hold, and let handspike 
 
 1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md). Use [scheduled jobs](references/jobs.md) for recurring commands on macOS and Debian.
 2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
-3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md). To place the same steps once for each of several things, such as each workspace, [repeat them for each entry](references/scripts.md#repeat-steps-for-each-entry). To place workspaces, start from [the workspace example](references/workspaces.md).
+3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md). To place the same steps once for each of several things, such as each workspace, [repeat them for each entry](references/scripts.md#repeat-steps-for-each-entry). To place or remove workspaces, start from [the workspace example](references/workspaces.md).
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 
