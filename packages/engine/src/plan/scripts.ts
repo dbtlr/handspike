@@ -1,14 +1,99 @@
 import { scriptData } from '../capture/sources/scripts.js';
 import { operation } from '../formula/formula.js';
-import { scriptDigest, scriptStep, scriptThing } from '../formulas/scripts.js';
+import {
+  scriptDigest,
+  scriptOutputs,
+  scriptOutputsThing,
+  scriptStep,
+  scriptThing,
+} from '../formulas/scripts.js';
 import { dependencies } from '../layers/scripts.js';
 import type { Script } from '../layers/scripts.js';
 import { observed } from './types.js';
 import type { Planner, Change } from './types.js';
 
-const requires = (step: Script) => [
-  ...new Set(dependencies(step).map((input) => scriptThing(input.step))),
-];
+type Step = Omit<Script, 'needsFacts'>;
+
+/**
+ * Each script operation's requirements, and the producers of each step.
+ * An absent step with absent consumers gets a read of its outputs (`scripts.outputs`), which
+ * supplies those consumers in place of its own operation, so their downs run before its down.
+ */
+function scriptGraph(steps: readonly Step[]) {
+  const byName = new Map(steps.map((step) => [step.name, step]));
+  const producersOf = (step: Step) => [...new Set(dependencies(step).map((input) => input.step))];
+  const absentConsumers = new Map<string, string[]>();
+  for (const step of steps) {
+    if (step.state !== 'absent') {
+      continue;
+    }
+    for (const producer of producersOf(step)) {
+      if (byName.get(producer)?.state === 'absent') {
+        absentConsumers.set(producer, [...(absentConsumers.get(producer) ?? []), step.name]);
+      }
+    }
+  }
+  const supplier = (name: string) =>
+    absentConsumers.has(name) ? scriptOutputsThing(name) : scriptThing(name);
+  const requires = new Map<string, string[]>();
+  for (const step of steps) {
+    const supplied = producersOf(step).map(supplier);
+    const consumers = absentConsumers.get(step.name);
+    if (consumers !== undefined) {
+      requires.set(scriptOutputsThing(step.name), supplied);
+      // The consumers' downs need the step still there, and a failed one keeps it there.
+      requires.set(scriptThing(step.name), [...supplied, ...consumers.map(scriptThing)]);
+    } else {
+      requires.set(scriptThing(step.name), supplied);
+    }
+  }
+  return { producersOf, requires };
+}
+
+/** Every id `ids` require, directly or through others, with `ids` themselves. */
+function closure(ids: Iterable<string>, requires: ReadonlyMap<string, readonly string[]>) {
+  const all = new Set<string>();
+  const visit = (id: string) => {
+    if (all.has(id)) {
+      return;
+    }
+    all.add(id);
+    for (const required of requires.get(id) ?? []) {
+      visit(required);
+    }
+  };
+  for (const id of ids) {
+    visit(id);
+  }
+  return all;
+}
+
+/**
+ * `ids` in an order where each comes after what it requires, keeping the order of the steps where
+ * the requirements allow. Each read comes before the operations of its consumers, and its step's
+ * own operation comes after them.
+ */
+function runOrder(ids: readonly string[], requires: ReadonlyMap<string, readonly string[]>) {
+  const included = new Set(ids);
+  const ordered: string[] = [];
+  const placed = new Set<string>();
+  const visit = (id: string) => {
+    if (placed.has(id)) {
+      return;
+    }
+    placed.add(id);
+    for (const required of requires.get(id) ?? []) {
+      if (included.has(required)) {
+        visit(required);
+      }
+    }
+    ordered.push(id);
+  };
+  for (const id of ids) {
+    visit(id);
+  }
+  return ordered;
+}
 
 export const scriptsPlanner: Planner = {
   provider: 'scripts',
@@ -17,17 +102,18 @@ export const scriptsPlanner: Planner = {
     const { steps: current, markers } =
       data === undefined ? { steps: [], markers: [] } : scriptData.parse(data);
     const seen = new Map(current.map((row) => [row.thing, row]));
-    // Keep the digest and the operation on the same version 1 shape.
+    // Keep the digest and the operation on the shape version 1 read, so a digest kept by an
+    // earlier version still matches the same declaration.
     const steps = [...scripts.values()].map(({ needsFacts: _facts, ...step }) => {
-      // An explicit default must still work with a version 1 Agent.
+      // An explicit default keeps that shape.
       if (step.elevation === 'user') {
         delete step.elevation;
       }
       return step;
     });
+    const { producersOf, requires } = scriptGraph(steps);
     const needed = new Set<string>();
-    // A changed producer can change its consumers. Visit those downstream first,
-    // then include all the checks they need to obtain live inputs in this run.
+    // A changed producer can change its consumers, so visit producers first.
     for (const step of steps) {
       const id = scriptThing(step.name);
       const row = seen.get(id);
@@ -36,7 +122,7 @@ export const scriptsPlanner: Planner = {
         row?.status !== 'settled' ||
         row.digest !== scriptDigest(step) ||
         (row.verifiedIn !== undefined && row.verifiedIn !== finishingRun) ||
-        requires(step).some((dependency) => needed.has(dependency))
+        producersOf(step).some((producer) => needed.has(scriptThing(producer)))
       ) {
         needed.add(id);
       }
@@ -51,13 +137,11 @@ export const scriptsPlanner: Planner = {
         }
       }
     }
-    for (const step of steps.toReversed()) {
-      if (needed.has(scriptThing(step.name))) {
-        for (const id of requires(step)) {
-          needed.add(id);
-        }
-      }
-    }
+    // Include every check the needed ones require to obtain live inputs in this run.
+    const included = closure(
+      [...needed].filter((id) => requires.has(id)),
+      requires,
+    );
     const changes: Change[] = [];
     // Verified absence leaves nothing to retire. A refused check leaves a marker.
     const monitored = new Set(markers);
@@ -82,11 +166,29 @@ export const scriptsPlanner: Planner = {
         });
       }
     }
-    for (const step of steps) {
-      if (!needed.has(scriptThing(step.name))) {
+    const byId = new Map(
+      steps.flatMap((step) => [
+        [scriptOutputsThing(step.name), step] as const,
+        [scriptThing(step.name), step] as const,
+      ]),
+    );
+    const ids = steps.flatMap((step) =>
+      [scriptOutputsThing(step.name), scriptThing(step.name)].filter((id) => included.has(id)),
+    );
+    for (const id of runOrder(ids, requires)) {
+      const step = byId.get(id)!;
+      if (id === scriptOutputsThing(step.name)) {
+        changes.push({
+          provider: 'scripts',
+          action: 'remove',
+          item: step.name,
+          detail: scriptOutputs.describe(step),
+          recheckOnly: 'input',
+          op: operation(scriptOutputs, step, requires.get(id)),
+        });
         continue;
       }
-      const op = operation(scriptStep, step, requires(step));
+      const op = operation(scriptStep, step, requires.get(id));
       changes.push({
         provider: 'scripts',
         action: step.state === 'absent' ? 'remove' : seen.has(op.id) ? 'update' : 'install',

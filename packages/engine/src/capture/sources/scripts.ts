@@ -26,22 +26,29 @@ export function captureScripts(
   const steps: ScriptObservation[] = [...verified];
   const markers: string[] = [];
   for (const row of rows) {
-    if (row.formula !== scriptStep.name || row.formulaVersion !== scriptStep.version) {
+    if (row.formula !== scriptStep.name) {
       continue;
     }
+    // A check another version kept is checked again by the next plan, once, and a step the
+    // configuration no longer declares is still retired.
+    const current = row.formulaVersion === scriptStep.version;
+    const parsed = row.recorded === null ? undefined : recordedScript.safeParse(row.recorded);
     // A refused check has no stored digest. Its marker outlives the proof for this run.
-    if (row.recorded === null) {
+    if (parsed === undefined || (!parsed.success && !current)) {
       markers.push(row.thing);
       continue;
     }
-    const step = recordedScript.parse(row.recorded);
+    if (!parsed.success) {
+      throw parsed.error;
+    }
+    const step = parsed.data;
     if (scriptThing(step.name) !== row.thing) {
       throw new Error('the check names another script');
     }
     steps.push({
       thing: row.thing,
       digest: step.digest,
-      status: failed.has(row.thing) ? 'unchecked' : (row.drift?.outcome ?? 'settled'),
+      status: failed.has(row.thing) || !current ? 'unchecked' : (row.drift?.outcome ?? 'settled'),
     });
   }
   if (!steps.length && !markers.length) {

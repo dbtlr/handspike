@@ -8,8 +8,8 @@ import type { Variables } from './variables.js';
 
 /** A repeat's inputs and steps, which compose as one unit. */
 type Definition = { inputs: string[]; steps: Record<string, RepeatedDeclaration> };
-/** An entry's values, or null when a scope withdraws the entry. */
-type Entry = Record<string, string> | null;
+/** An entry's values and declared state, or null when a scope withdraws the entry. */
+type Entry = { state: 'present' | 'absent'; values: Record<string, string> } | null;
 export type RepeatParts = Map<
   string,
   { definitions: Scoped<Definition>[]; entries: Map<string, Scoped<Entry>[]> }
@@ -66,15 +66,17 @@ function entries(repeat: string, raw: unknown): [string, Entry][] {
     if (!isMap(values)) {
       throw new Error(`${where}: expected a map of input names to text, or null to withdraw it`);
     }
-    if (Object.hasOwn(values, 'state')) {
-      throw new Error(`${where}: an entry cannot be declared absent yet. Withdraw it with null`);
+    // `state` sits beside the inputs, which is why no repeat may declare an input of that name.
+    const { state = 'present', ...inputs } = values;
+    if (state !== 'present' && state !== 'absent') {
+      throw new Error(`${where}.state: expected present or absent`);
     }
-    for (const [input, value] of Object.entries(values)) {
+    for (const [input, value] of Object.entries(inputs)) {
       if (typeof value !== 'string') {
         throw new Error(`${where}.${input}: expected text`);
       }
     }
-    return [entry, values as Record<string, string>];
+    return [entry, { state, values: inputs as Record<string, string> }];
   });
 }
 
@@ -115,12 +117,15 @@ export function addRepeats(parts: RepeatParts, scope: string, raw: unknown) {
   }
 }
 
-/** Build one entry's steps. Without variables, only checks the steps a definition declares. */
+/**
+ * Build one entry's steps. Without variables, only checks the steps a definition declares. Every
+ * step of an absent entry is an absent step, whatever state the step itself declares.
+ */
 function placeEntry(
   repeat: string,
   { inputs, steps }: Definition,
   entry: string,
-  values: Record<string, string>,
+  { state, values }: NonNullable<Entry>,
   variables?: Variables,
 ) {
   const placed: Script[] = [];
@@ -151,7 +156,19 @@ function placeEntry(
       }),
     );
     const name = `${repeat}.${entry}.${step}`;
-    placed.push(scriptStep(source, { ...declaration, name, inputs: environment }));
+    if (state === 'absent' && declaration.down === undefined) {
+      throw new InvalidFleetFileError(`repeats.yaml: ${repeat}.entries.${entry}`, [
+        `the entry is absent, and its step ${step} has no down. Give the step a down, or withdraw the entry with null to leave its resources in place`,
+      ]);
+    }
+    placed.push(
+      scriptStep(source, {
+        ...declaration,
+        name,
+        inputs: environment,
+        ...(state === 'absent' ? { state } : {}),
+      }),
+    );
   }
   return placed;
 }
@@ -165,7 +182,7 @@ export function composeRepeats(parts: RepeatParts, variables: Variables, origins
       : undefined;
     if (declared) {
       const blank = Object.fromEntries(declared.inputs.map((input) => [input, '']));
-      placeEntry(repeat, declared, '_', blank);
+      placeEntry(repeat, declared, '_', { state: 'present', values: blank });
     }
     for (const entry of [...part.entries.keys()].toSorted()) {
       const source = `repeats.yaml: ${repeat}.entries.${entry}`;
@@ -183,21 +200,24 @@ export function composeRepeats(parts: RepeatParts, variables: Variables, origins
       if (values === null) {
         continue;
       }
-      const unknown = Object.keys(values).find((input) => !declared.inputs.includes(input));
+      // An absent entry keeps its values, because each step's down works on them.
+      const { state, values: inputs } = values;
+      const unknown = Object.keys(inputs).find((input) => !declared.inputs.includes(input));
       if (unknown !== undefined) {
         throw new InvalidFleetFileError(source, [`unknown input ${unknown}`]);
       }
-      const missing = declared.inputs.find((input) => !Object.hasOwn(values, input));
+      const missing = declared.inputs.find((input) => !Object.hasOwn(inputs, input));
       if (missing !== undefined) {
         throw new InvalidFleetFileError(source, [`missing input ${missing}`]);
       }
       const substituted = Object.fromEntries(
-        Object.entries(values).map(([input, text]) => [
+        Object.entries(inputs).map(([input, text]) => [
           input,
           substituteText(text, variables, `${source}.${input}`),
         ]),
       );
-      for (const step of placeEntry(repeat, declared, entry, substituted, variables)) {
+      const placed = placeEntry(repeat, declared, entry, { state, values: substituted }, variables);
+      for (const step of placed) {
         scripts.set(step.name, step);
       }
     }

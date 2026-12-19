@@ -693,7 +693,7 @@ test('a synthetic value in a file, a key or a script command never reaches a pla
     formulas: [
       { name: 'files.file', version: 3 },
       { name: 'settings.key', version: 3 },
-      { name: 'scripts.step', version: 1 },
+      { name: 'scripts.step', version: 2 },
     ],
     version: hubVersion,
   });
@@ -716,7 +716,7 @@ test('a synthetic value in a file, a key or a script command never reaches a pla
 });
 
 test('a repeat declared once plans and records each entry as its own steps', async () => {
-  reporter.report({ formulas: [{ name: 'scripts.step', version: 1 }], version: hubVersion });
+  reporter.report({ formulas: [{ name: 'scripts.step', version: 2 }], version: hubVersion });
   const checkout = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
     'layers/base/repeats.yaml': `marker:

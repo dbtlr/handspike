@@ -92,7 +92,8 @@ export function formulaPass(ctx: Pick<RunContext, 'executor' | 'backupDir' | 'pr
  * - Each operation: an unknown formula, a formula held at another version than the operation
  *   names (the detail names both), inputs its schema rejects, a probe that finds an unknown
  *   shape, an apply that fails, a verify whose check still fails, or a formula that throws, each
- *   fails it, and nothing more of it runs. A check that holds completes it with nothing applied.
+ *   fails it, and nothing more of it runs. A check that holds completes it with nothing applied, with the probe's detail or
+ *   `already holds`.
  * - Batching: when the operation about to start names a formula with `applyMany`, every other
  *   operation of that formula that is ready at that moment starts with it, ahead of operations of
  *   other formulas given before them. Each is probed and checked; those that need a change are
@@ -223,7 +224,7 @@ export async function runOperations(
             index,
             prepared,
             'completed',
-            'already holds',
+            probed.detail ?? 'already holds',
             keep(f, inputs, probed.found, ctx.executor.home),
           );
           continue;

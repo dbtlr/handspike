@@ -1,0 +1,6 @@
+workspace:
+  entries:
+    site:
+      dir: '${workspaces.root}/site'
+      remote: 'git@example.com:org/site.git'
+      state: absent

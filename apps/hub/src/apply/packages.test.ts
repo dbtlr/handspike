@@ -32,7 +32,7 @@ const reading = {
 };
 const formulas = [
   { name: 'packages.item', version: 2 },
-  { name: 'scripts.step', version: 1 },
+  { name: 'scripts.step', version: 2 },
   { name: 'files.link', version: 1 },
 ];
 

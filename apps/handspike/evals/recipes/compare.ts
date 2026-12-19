@@ -4,6 +4,7 @@ import type { EffectiveRecipe } from './effective.js';
 
 type Step = {
   state?: string;
+  down?: string;
   elevation?: string;
   checkAs?: string;
   changesNetwork?: boolean;
@@ -23,6 +24,8 @@ function stepShape(step: Step) {
   const inputs = Object.values(step.inputs ?? {});
   return {
     state: step.state,
+    // A step can be removed later only when it has a down.
+    down: step.down !== undefined,
     elevation: step.elevation ?? 'user',
     checkAs: step.checkAs,
     changesNetwork: step.changesNetwork ?? false,

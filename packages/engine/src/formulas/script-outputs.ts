@@ -11,11 +11,16 @@ function required(ctx: FormulaContext, step: string, output: string) {
   return value;
 }
 
+/**
+ * The environment of a step's check, apply or down: its inputs, the outputs of its producers,
+ * `HANDSPIKE_STATE` and, for a down, its own outputs. A step without a declared state, a recorded
+ * check in a drift pass, is checked as present, because the Agent monitors only present steps.
+ */
 export function environment(
   ctx: FormulaContext,
-  step: Pick<Script, 'inputs' | 'outputs' | 'name'>,
+  step: Pick<Script, 'inputs' | 'outputs' | 'name'> & { state?: Script['state'] },
   down = false,
-) {
+): Record<string, string> {
   const inputs = Object.entries(step.inputs).map(([key, input]) => [
     key,
     typeof input === 'string' ? input : required(ctx, input.step, input.output),
@@ -25,6 +30,7 @@ export function environment(
       inputs.push([key, required(ctx, step.name, key)]);
     }
   }
+  inputs.push(['HANDSPIKE_STATE', step.state ?? 'present']);
   return Object.fromEntries(inputs);
 }
 

@@ -206,3 +206,23 @@ test('the grader detects a missing network barrier on a script step', async () =
     expect.stringContaining('node-a: scripts differ'),
   ]);
 });
+
+test('a workspace step without a down, or a removed entry left present, is a difference', async () => {
+  const withoutDown = copyOf('workspaces-t3');
+  const steps = join(withoutDown, 'layers/base/repeats.yaml');
+  writeFileSync(steps, readFileSync(steps, 'utf8').replace(/ {6}down: \|\n(?: {8}.*\n)+/u, ''));
+  expect(
+    differences(
+      await effectiveRecipes(reference('workspaces-t3')),
+      await effectiveRecipes(withoutDown),
+    ).map((line) => line.split('\n')[0]),
+  ).toEqual(['node-a: scripts differ', 'node-b: scripts differ']);
+  const kept = copyOf('workspaces-remove');
+  rmSync(join(kept, 'layers/host-node-a/repeats.yaml'));
+  expect(
+    differences(
+      await effectiveRecipes(reference('workspaces-remove')),
+      await effectiveRecipes(kept),
+    ).map((line) => line.split('\n')[0]),
+  ).toEqual(['node-a: scripts differ']);
+});

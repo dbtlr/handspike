@@ -575,7 +575,7 @@ function reportRootStep() {
     version: Package.version,
     formulas: [
       { name: 'files.file', version: 3 },
-      { name: 'scripts.step', version: 1 },
+      { name: 'scripts.step', version: 2 },
     ],
   });
   writeFileSync(
