@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { InvalidFleetFileError } from '../fleet/repo.js';
 import { hostSchema } from '../fleet/schema.js';
 import { compose } from './compose.js';
 
@@ -148,8 +149,16 @@ test.each([
   ],
   ['checkout:\n  entries:\n    tool: {dir: /a}', /checkout\.entries\.tool.*missing input remote/u],
   [
-    'checkout:\n  entries:\n    tool: {dir: /a, remote: /b, state: absent}',
-    /checkout\.entries\.tool.*cannot be declared absent yet.*null/u,
+    'checkout:\n  entries:\n    tool: {dir: /a, remote: /b, state: gone}',
+    /checkout\.entries\.tool.*state.*present or absent/u,
+  ],
+  [
+    'checkout:\n  entries:\n    tool: {dir: /a, state: absent}',
+    /checkout\.entries\.tool.*missing input remote/u,
+  ],
+  [
+    'checkout:\n  entries:\n    tool: {dir: /a, remote: /b, extra: /c, state: absent}',
+    /checkout\.entries\.tool.*unknown input extra/u,
   ],
   ['other:\n  entries:\n    tool: {dir: /a}', /repeats\.yaml: other.*no scope declares its steps/u],
   ['checkout:\n  entries:\n    tool: {dir: /a, remote: 3}', /checkout\.entries\.tool/u],
@@ -206,4 +215,86 @@ test('a withdrawal under a repeat no scope declares fails, so a misspelled name 
   write('base', 'clone: {mode: fast}', 'variables.yaml');
   write('host-node-a', 'chekout:\n  entries:\n    tool: null');
   await expect(read()).rejects.toThrow(/repeats\.yaml: chekout.*no scope declares its steps/u);
+});
+
+const removable = `checkout:
+  inputs: [dir, remote]
+  steps:
+    clone:
+      inputs: {DIR: {entry: dir}, REMOTE: {entry: remote}}
+      outputs: [path]
+      check: 'test -d "$DIR/.git"'
+      apply: 'git clone "$REMOTE" "$DIR"'
+      down: 'rm -r "$DIR"'
+    hooks:
+      inputs: {DIR: {step: clone, output: path}}
+      check: 'exit 1'
+      apply: 'git -C "$DIR" config core.hooksPath .githooks'
+      down: 'git -C "$DIR" config --unset core.hooksPath'
+`;
+
+test('an absent entry places each of its steps as an absent step with the entry values', async () => {
+  const { read, write } = checkout();
+  write('base', removable);
+  write(
+    'tag-dev',
+    'checkout:\n  entries:\n    tool: {dir: /srv/tool, remote: /r/tool, state: absent}\n    site: {dir: /srv/site, remote: /r/site, state: present}',
+  );
+  const scripts = (await read()).scripts;
+  expect(scripts.get('checkout.tool.clone')).toMatchObject({
+    state: 'absent',
+    inputs: { DIR: '/srv/tool', REMOTE: '/r/tool' },
+    down: 'rm -r "$DIR"',
+  });
+  expect(scripts.get('checkout.tool.hooks')).toMatchObject({
+    state: 'absent',
+    inputs: { DIR: { step: 'checkout.tool.clone', output: 'path' } },
+  });
+  expect(scripts.get('checkout.site.clone')?.state).toBe('present');
+  expect(scripts.get('checkout.site.hooks')?.state).toBe('present');
+});
+
+test('an absent entry overrides the state its steps declare', async () => {
+  const { read, write } = checkout();
+  write(
+    'base',
+    `checkout:
+  inputs: [dir]
+  steps:
+    mark: {state: present, check: "exit 1", apply: "exit 0", down: "exit 0", inputs: {DIR: {entry: dir}}}
+`,
+  );
+  write('tag-dev', 'checkout:\n  entries:\n    tool: {dir: /a, state: absent}');
+  expect((await read()).scripts.get('checkout.tool.mark')?.state).toBe('absent');
+});
+
+test('a narrower scope that restates an entry as absent removes it on that Node only', async () => {
+  const { read, write } = checkout();
+  write('base', removable);
+  write('tag-dev', 'checkout:\n  entries:\n    tool: {dir: /srv/tool, remote: /r/tool}');
+  expect((await read()).scripts.get('checkout.tool.clone')?.state).toBe('present');
+  write(
+    'host-node-a',
+    'checkout:\n  entries:\n    tool: {dir: /srv/tool, remote: /r/tool, state: absent}',
+  );
+  const result = await read();
+  expect(result.scripts.get('checkout.tool.clone')?.state).toBe('absent');
+  expect(result.origins).toContainEqual({
+    path: ['repeats', 'checkout', 'entries', 'tool'],
+    scopes: ['host-node-a'],
+  });
+});
+
+test('an absent entry with a step that has no down names the step and the way to keep its resources', async () => {
+  const { read, write } = checkout();
+  write('base', definition);
+  write('base', 'clone: {mode: fast}', 'variables.yaml');
+  write('tag-dev', 'checkout:\n  entries:\n    tool: {dir: /a, remote: /b, state: absent}');
+  const error: unknown = await read().catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(InvalidFleetFileError);
+  const { message } = error as InvalidFleetFileError;
+  expect(message).toMatch(
+    /repeats\.yaml: checkout\.entries\.tool.*step clone has no down.*give the step a down.*null/iu,
+  );
+  expect(message).not.toMatch(/requires down/u);
 });

@@ -81,6 +81,8 @@ test.each([
   ['typo: x', /typo/u],
   ['inputs: {SOURCE: {step: missing, output: path}}', /unknown step.*missing/u],
   ['inputs: {SOURCE: {step: version, output: typo}}', /undeclared output.*typo/u],
+  ['inputs: {HANDSPIKE_STATE: present}', /HANDSPIKE_STATE/u],
+  ['down: "exit 0", outputs: [HANDSPIKE_STATE]', /HANDSPIKE_STATE/u],
   ['outputs: [path], inputs: {SOURCE: {step: tool, output: path}}', /cycle.*tool/u],
 ] as const)('refuses invalid scripts before apply (%s)', async (field, problem) => {
   const { read, write } = checkout();
@@ -142,4 +144,71 @@ test.each([
   const { read, write } = checkout();
   write('base', `tool: {check: "exit 1", apply: "exit 4", passwordlessSudo: ${value}}`);
   await expect(read()).rejects.toThrow(/passwordlessSudo/u);
+});
+
+const pair = (consumer: string, producer: string) => `folder:
+  state: ${producer}
+  outputs: [path]
+  check: 'printf %s "$HOME/folder" > "$HANDSPIKE_OUTPUTS/path"; test -d "$HOME/folder" || exit 1'
+  apply: 'mkdir "$HOME/folder"'
+  down: 'rmdir "$HOME/folder"'
+record:
+  state: ${consumer}
+  inputs: {FOLDER: {step: folder, output: path}}
+  check: 'test -f "$FOLDER/record" || exit 1'
+  apply: 'touch "$FOLDER/record"'
+  down: 'rm "$FOLDER/record"'
+`;
+
+test('an absent step can take an output from an absent step', async () => {
+  const { read, write } = checkout();
+  write('base', pair('absent', 'absent'));
+  const scripts = (await read()).scripts;
+  expect([...scripts.keys()]).toEqual(['folder', 'record']);
+  expect(scripts.get('record')?.inputs).toEqual({ FOLDER: { step: 'folder', output: 'path' } });
+});
+
+test('an absent step still needs its absent producer to declare the output', async () => {
+  const { read, write } = checkout();
+  write('base', pair('absent', 'absent').replace('output: path}', 'output: other}'));
+  await expect(read()).rejects.toThrow(/record.*undeclared output other from step folder/u);
+});
+
+test('a present step cannot take an output from an absent step, and the refusal says the producer is absent', async () => {
+  const { read, write } = checkout();
+  write('base', pair('present', 'absent'));
+  await expect(read()).rejects.toThrow(
+    /scripts\.yaml: record.*takes output path from step folder, which is absent/u,
+  );
+});
+
+test('an absent scripts.yaml step can take an output from a step of an absent entry by its full name', async () => {
+  const { read, write } = checkout();
+  write(
+    'base',
+    `checkout:
+  inputs: [dir]
+  steps:
+    clone:
+      inputs: {DIR: {entry: dir}}
+      outputs: [path]
+      check: 'printf %s "$DIR" > "$HANDSPIKE_OUTPUTS/path"; test -d "$DIR" || exit 1'
+      apply: 'mkdir "$DIR"'
+      down: 'rmdir "$DIR"'
+  entries:
+    tool: {dir: /srv/tool, state: absent}
+`,
+    'repeats.yaml',
+  );
+  write(
+    'base',
+    `report:
+  state: absent
+  inputs: {DIR: {step: checkout.tool.clone, output: path}}
+  check: 'test -f "$DIR/report" || exit 1'
+  down: 'rm "$DIR/report"'
+`,
+  );
+  const names = [...(await read()).scripts.keys()];
+  expect(names.indexOf('report')).toBeGreaterThan(names.indexOf('checkout.tool.clone'));
 });

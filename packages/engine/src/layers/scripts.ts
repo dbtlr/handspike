@@ -48,6 +48,7 @@ const reserved = new Set([
   'SRANDOM',
   'HANDSPIKE_ENV',
   'HANDSPIKE_OUTPUTS',
+  'HANDSPIKE_STATE',
   'SUDO_ASKPASS',
   '__proto__',
 ]);
@@ -230,8 +231,14 @@ function orderScripts(scripts: Map<string, Script>, repeated: ReadonlySet<string
       if (!producer) {
         throw invalid(`unknown step ${input.step}`);
       }
-      if (producer.state === 'absent' || !producer.outputs.includes(input.output)) {
-        throw invalid(`undeclared output ${input.output} from present step ${input.step}`);
+      // An absent consumer is removed before its absent producer, which still holds the output.
+      if (producer.state === 'absent' && step.state !== 'absent') {
+        throw invalid(
+          `takes output ${input.output} from step ${input.step}, which is absent. A present step cannot take an output from an absent step`,
+        );
+      }
+      if (!producer.outputs.includes(input.output)) {
+        throw invalid(`undeclared output ${input.output} from step ${input.step}`);
       }
       visit(producer);
     }
