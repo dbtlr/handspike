@@ -245,6 +245,13 @@ explicit environment inputs. Bash source
 stays literal. Validate Bash syntax before interpreting a check's exit code.
 Checks must be safe to repeat without changing the managed state.
 
+Each check, apply and down also gets `HANDSPIKE_STATE`, set to the step's
+declared state, `present` or `absent`. A check during a drift pass gets
+`present`, because the Agent monitors only present steps. A step that has
+nothing to do on some Nodes, such as one a variable turns off, can exit 0 when
+`HANDSPIKE_STATE` is `present` and 1 when it is `absent`, so it settles under
+either declaration without running its apply or down.
+
 | Check exit | Meaning | `state: present` (default) | `state: absent` |
 |---|---|---|---|
 | 0 | Settled | Keep | Run down |
@@ -285,7 +292,8 @@ selects the password helper. Use `root` only when the entire step should run
 as root. The working directory remains the managed account's home. Sudo
 sets the root environment, including its own rules for `HOME` and `PATH`.
 Handspike supplies explicit inputs and the check's output directory to Bash.
-Reserve `SUDO_ASKPASS` and `HANDSPIKE_ENV` for Handspike.
+Reserve `SUDO_ASKPASS`, `HANDSPIKE_ENV`, `HANDSPIKE_OUTPUTS` and
+`HANDSPIKE_STATE` for Handspike.
 
 ```yaml
 shared-directory:
@@ -445,6 +453,19 @@ variables. Reject collisions with its other inputs. Use names that Bash leaves
 unchanged. Handspike rejects reserved names such as `IFS` and `SHLVL` for inputs
 and for outputs passed to a down.
 
+A present step cannot take an output from an absent step, and planning refuses
+it. When a consumer and its producer are both declared absent, the consumer is
+removed first. The plan shows one more line for the producer, which reads its
+outputs with its check. Then the consumer runs its check and, if needed, its
+down with those outputs. Only after that does the producer run its own check
+and down. If the read or the consumer fails, the producer's down does not run.
+When the read finds the producer already absent (exit 1), each absent consumer
+completes without running its Bash, and the run detail names the absent
+producer. A consumer whose producer is gone has nothing left to aim its down
+at. If something the consumer placed outside the producer is still there, such
+as a record naming the producer's folder, remove it by hand. The Agent cannot
+reach it.
+
 A later check-in rechecks the steps the Agent monitors in dependency order,
 using fresh outputs. A monitored step that no longer meets its declaration
 reports drift. A check that cannot run reports the lack of a result.
@@ -554,16 +575,43 @@ checkout:
 
 Withdrawing an entry is the same as removing its steps from the Fleet
 configuration. Its resources stay in place, and if the Agent still monitors
-the steps, the next plan shows operations to stop monitoring them. An entry
-cannot be declared absent yet. To remove what an entry placed, declare the
-removal with separate script steps.
+the steps, the next plan shows operations to stop monitoring them. To remove
+what an entry placed, [declare it absent](#remove-an-entry).
+
+### Remove an entry
+
+Set `state: absent` on an entry to remove what it placed. The entry keeps its
+values, because each step's down works on them, and it follows the input rules
+of a present entry. Every step of an absent entry becomes an absent step, so
+each needs a `down`. Planning refuses an absent entry with a step that has no
+`down`, and names the step. Give that step a `down`, or withdraw the entry with
+`null` to leave its resources in place.
+
+```yaml
+# layers/host-node-a/repeats.yaml
+workspace:
+  entries:
+    site:
+      dir: "${workspaces.root}/site"
+      remote: "git@example.com:org/site.git"
+      state: absent
+```
+
+A narrower scope replaces an entry as a unit, so a scope that removes an entry
+on some Nodes restates its values. To remove it from every Node that holds it,
+add `state: absent` where the entry is declared. The steps of an absent entry
+run their downs consumers first, as [absent steps in
+`scripts.yaml`](#pass-a-result-to-another-step) do. Keep the absence declared
+until every Node that held the entry has applied it, including Nodes that were
+offline. After that, delete the entry.
 
 Planning fails and names the repeat and entry when:
 
 - the name of a repeat, entry or step, or an input the repeat declares, uses a
   character other than ASCII letters, digits, `-` and `_`, or the input is named `state`,
 - an entry leaves out a declared input, or supplies one the repeat does not declare,
-- an entry declares `state`,
+- an entry sets `state` to something other than `present` or `absent`,
+- an absent entry has a step with no `down`,
 - a step uses `{entry: <input>}` for an input the repeat does not declare, or
   names a step that is not in the repeat,
 - a scope gives entries, or withdraws one, for a repeat that no scope declares steps for,
@@ -590,6 +638,16 @@ the managed account's local T3 Code server. The check reads the project list
 and matches the exact workspace folder. The apply adds a missing project
 through the T3 Code CLI. Withdrawing an entry stops monitoring the workspace
 and leaves its checkout, trust, tools and project in place.
+
+Declaring an entry absent removes the workspace, but only when nothing would be
+lost. The T3 Code project is removed without its threads, and mise trust is
+revoked. A project that still has threads stays. The tools stay installed,
+because other workspaces can share them. The checkout goes last, only after
+both of those steps succeed, and only when it has no local changes, no untracked or ignored
+files, no stashes, no other worktrees, and no commit that is missing from the
+checkout's own remote-tracking branches. Otherwise the step fails, lists what
+it found and leaves the checkout in place. The check never fetches, so a commit
+counts as pushed when the last fetch recorded it.
 
 [The rig proof](../packages/test-rig/README.md#prove-workspace-placement)
 places two workspaces on a disposable Debian Node with its own T3 Code server.
