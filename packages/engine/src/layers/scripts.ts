@@ -94,6 +94,16 @@ const repeatedStep = fields
     ),
   })
   .refine(validOverride, 'checkAs requires root elevation');
+// A step in a named recipe can also take a reference that a use of that recipe exposes.
+const recipeStepDeclaration = fields
+  .extend({
+    needsFacts: needsFactsSchema.optional(),
+    inputs: z.record(
+      environmentName,
+      z.union([text, reference, z.strictObject({ ref: z.string() })]),
+    ),
+  })
+  .refine(validOverride, 'checkAs requires root elevation');
 
 export const recordedScript = fields
   .pick({ check: true, checkTimeoutSeconds: true, inputs: true, outputs: true })
@@ -121,7 +131,12 @@ export const scriptInputs = fields.extend({ name: body }).superRefine((step, ctx
     }
   }
 });
-const recipeStep = scriptInputs.safeExtend({ needsFacts: declaration.shape.needsFacts });
+// The Hub plans with `prerequisites`, the steps a reference made this one wait for. Like
+// `needsFacts`, they never reach the Agent as a step field.
+const recipeStep = scriptInputs.safeExtend({
+  needsFacts: declaration.shape.needsFacts,
+  prerequisites: z.array(body).optional(),
+});
 export type Script = z.output<typeof recipeStep>;
 // Withdrawal only forgets a check. It carries no executable body.
 export const scriptOperation = z.union([
@@ -131,6 +146,7 @@ export const scriptOperation = z.union([
 export type ScriptOperation = z.output<typeof scriptOperation>;
 type Declaration = z.output<typeof declaration>;
 export type RepeatedDeclaration = z.output<typeof repeatedStep>;
+export type RecipeStepDeclaration = z.output<typeof recipeStepDeclaration>;
 export type ScriptParts = Map<string, Scoped<Declaration>[]>;
 
 const describeIssue = (issue: z.core.$ZodIssue) =>
@@ -165,6 +181,10 @@ export function repeatedDeclaration(name: string, value: unknown): RepeatedDecla
   return parseDeclaration(repeatedStep, name, value);
 }
 
+export function recipeStepDeclarationOf(name: string, value: unknown): RecipeStepDeclaration {
+  return parseDeclaration(recipeStepDeclaration, name, value);
+}
+
 /** Check a composed step whose environment inputs are final. `source` names it in an error. */
 export function scriptStep(source: string, step: unknown): Script {
   const parsed = recipeStep.safeParse(step);
@@ -174,14 +194,21 @@ export function scriptStep(source: string, step: unknown): Script {
   return parsed.data;
 }
 
-/** Steps from `repeats.yaml` join the fleet's own steps before ordering. */
+/** Steps that `repeats.yaml` and `recipes.yaml` place, by name. */
+export type PlacedSteps = {
+  repeats?: ReadonlyMap<string, Script>;
+  recipes?: ReadonlyMap<string, Script>;
+};
+
+/** Placed steps join the fleet's own steps before ordering. */
 export function composeScripts(
   parts: ScriptParts,
   variables: Variables,
   origins: Origin[],
-  repeated: ReadonlyMap<string, Script> = new Map(),
+  { repeats = new Map(), recipes = new Map() }: PlacedSteps = {},
 ) {
   const scripts = new Map<string, Script>();
+  const sources = new Map<string, string>();
   for (const [name, choices] of parts) {
     const step = selectValue(choices, ['scripts', name], origins);
     const inputs = Object.fromEntries(
@@ -193,24 +220,41 @@ export function composeScripts(
       ]),
     );
     scripts.set(name, scriptStep(`scripts.yaml: ${name}`, { ...step, name, inputs }));
+    sources.set(name, 'scripts.yaml');
   }
-  for (const [name, step] of repeated) {
-    if (scripts.has(name)) {
-      throw new InvalidFleetFileError(`repeats.yaml: ${name}`, [
-        `${name} is also a step in scripts.yaml. Rename one of them`,
-      ]);
+  for (const [file, placed] of [
+    ['repeats.yaml', repeats],
+    ['recipes.yaml', recipes],
+  ] as const) {
+    for (const [name, step] of placed) {
+      const other = sources.get(name);
+      if (other !== undefined) {
+        throw new InvalidFleetFileError(`${file}: ${name}`, [
+          other === 'scripts.yaml'
+            ? `${name} is also a step in scripts.yaml. Rename one of them`
+            : `${name} is also placed by ${other}. Rename one of them`,
+        ]);
+      }
+      scripts.set(name, step);
+      sources.set(name, file);
     }
-    scripts.set(name, step);
   }
-  return orderScripts(scripts, new Set(repeated.keys()));
+  return orderScripts(scripts, sources);
 }
 
 export function dependencies(step: Pick<Script, 'inputs'>) {
   return Object.values(step.inputs).filter((input) => typeof input !== 'string');
 }
 
-// Keep every producer ahead of its consumers, even across scopes.
-function orderScripts(scripts: Map<string, Script>, repeated: ReadonlySet<string>) {
+/**
+ * The steps in an order that keeps every producer, and every prerequisite, ahead of the steps
+ * that need it, even across scopes. `sources` names the file each step came from, which is
+ * `scripts.yaml` when it names none.
+ */
+export function orderScripts(
+  scripts: ReadonlyMap<string, Script>,
+  sources: ReadonlyMap<string, string> = new Map(),
+) {
   const ordered = new Map<string, Script>();
   const visiting = new Set<string>();
   function visit(step: Script) {
@@ -218,10 +262,9 @@ function orderScripts(scripts: Map<string, Script>, repeated: ReadonlySet<string
       return;
     }
     const invalid = (reason: string) =>
-      new InvalidFleetFileError(
-        `${repeated.has(step.name) ? 'repeats' : 'scripts'}.yaml: ${step.name}`,
-        [reason],
-      );
+      new InvalidFleetFileError(`${sources.get(step.name) ?? 'scripts.yaml'}: ${step.name}`, [
+        reason,
+      ]);
     if (visiting.has(step.name)) {
       throw invalid(`dependency cycle through ${[...visiting, step.name].join(' → ')}`);
     }
@@ -239,6 +282,19 @@ function orderScripts(scripts: Map<string, Script>, repeated: ReadonlySet<string
       }
       if (!producer.outputs.includes(input.output)) {
         throw invalid(`undeclared output ${input.output} from step ${input.step}`);
+      }
+      visit(producer);
+    }
+    for (const name of step.prerequisites ?? []) {
+      const producer = scripts.get(name);
+      if (!producer) {
+        throw invalid(`requires unknown step ${name}`);
+      }
+      // Removal through a reference is not planned yet, so a reference cannot rest on an absent step.
+      if (producer.state === 'absent') {
+        throw invalid(
+          `requires step ${name}, which is absent. A reference cannot name what an absent step managed`,
+        );
       }
       visit(producer);
     }

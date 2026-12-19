@@ -141,6 +141,86 @@ checkout:
 - **Absent entries.** `state: absent` on an entry runs the `down` of each of its steps with the entry's values, consumers first. Every step of the repeat needs a `down`, or planning refuses the entry. A narrower scope that removes an entry restates its values. Keep the absence until every Node that held the entry has applied it, then replace a narrower absent entry with `null`; deleting it would bring the broader present entry back. [Remove a workspace](workspaces.md#remove-a-workspace) shows a whole entry.
 - **Planning fails** for a missing or unknown input, an entry `state` other than `present` or `absent`, an absent entry with a step that has no `down`, an `{entry: ...}` or `{step: ...}` the repeat does not declare, entries, or a withdrawal, for a repeat that no scope gives steps, and a placed name that is also a `scripts.yaml` step.
 
+## Compose named recipes
+
+A repeat gives every entry the same steps. When projects need different parts, such as uv for one and a Rust toolchain for another, name each part once in `recipes.yaml` and combine them per use. Every recipe name is the fleet's own. Handspike has no built-in workspace, checkout or editor.
+
+Put the tools on the managed account's PATH. Prepare curl and jq with the [read-only T3 Code client](workspaces.md#register-a-t3-code-project). The API has a current `uv.lock`. The check recognizes uv 0.14.0's message for an outdated environment and fails on other errors.
+The Git check requires an exact match with a local remote URL. An unfinished clone keeps its marker and blocks dependent steps until the checkout is repaired.
+
+`layers/base/recipes.yaml`:
+```yaml
+recipes:
+  git-checkout:
+    inputs: [path, remote]
+    steps:
+      clone:
+        inputs: {DIR: "${path}", REMOTE: "${remote}"}
+        check: |
+          test -e "$DIR/.git" || exit 1
+          # Git keeps .git when checkout fails. Only a completed clone clears this flag.
+          git -C "$DIR" config --local --get handspike.cloning >/dev/null
+          test "$?" = 1 || exit 3
+          git -C "$DIR" config --local --get-regexp '^remote\..*\.url$' |
+            cut -d ' ' -f 2- | grep -Fxq -- "$REMOTE" || exit 3
+        apply: |
+          GIT_TERMINAL_PROMPT=0 git clone -c handspike.cloning=true -- "$REMOTE" "$DIR" || exit 3
+          git -C "$DIR" rev-parse --verify 'HEAD^{commit}' >/dev/null || exit 3
+          git -C "$DIR" config --local --unset handspike.cloning
+    expose:
+      directory: {value: "${path}", requires: [clone]}
+  uv-environment:
+    inputs: [directory]
+    steps:
+      sync:
+        inputs: {DIR: "${directory}"}
+        check: |
+          report=$(uv sync --locked --check --no-python-downloads --directory "$DIR" 2>&1) && exit 0
+          case "$report" in
+            *"error: The environment is outdated;"*) exit 2 ;;
+            *) exit 3 ;;
+          esac
+        apply: 'uv sync --locked --directory "$DIR"'
+  t3-project:
+    inputs: [directory]
+    steps:
+      register:
+        inputs: {DIR: "${directory}"}
+        check: |
+          root=$(cd -- "$DIR" && pwd) || exit 3
+          projects=$(curl -qfsS --config "$HOME/.config/t3/projects.curl" --request GET --noproxy '*' --max-time 10) || exit 3
+          count=$(jq -er --arg root "$root" '
+            .projects | select(type == "array" and all(.[];
+              (.workspaceRoot | type == "string") and has("deletedAt")))
+            | map(select(.deletedAt == null and .workspaceRoot == $root)) | length
+          ' <<< "$projects") || exit 3
+          case $count in 1) exit 0 ;; 0) exit 1 ;; *) exit 3 ;; esac
+        apply: 't3 project add "$DIR"'
+```
+
+`layers/tag-dev/recipes.yaml`:
+```yaml
+use:
+  api:
+    recipe: git-checkout
+    with: {path: /srv/work/api, remote: "https://example.com/org/api.git"}
+    compose:
+      env: {recipe: uv-environment, with: {directory: {ref: directory}}}
+      editor: {recipe: t3-project, with: {directory: {ref: directory}}}
+  notes:
+    recipe: t3-project
+    with: {directory: /srv/documents/notes}
+```
+
+- **Placed steps.** The Hub expands every use into ordinary script steps before planning: `api.clone`, `api.env.sync`, `api.editor.register` and `notes.register`. A recipe's own `use` nests other recipes, and each name joins with dots, such as `api.source.clone`.
+- **Inputs.** A use's `with` gives each input text or a reference. In a recipe, `${name}` names only its own inputs, never a fleet variable. Text in a top-level use can name fleet variables.
+- **References.** `expose` offers `{value, requires}`: a value the Hub knows, and the recipe's steps that must succeed before it holds. In `compose`, `{ref: directory}` takes what the use being added to exposes. Elsewhere `{ref: <use>.<name>}` names a sibling use. A reference passes the value and makes the step wait; it passes no ownership. Here both API steps wait for the clone, not for each other, and `notes.register` waits for nothing.
+- **Known before it runs.** A use takes only text or a reference, never a step output, so no result on the Node can change what the plan targets.
+- **Scopes.** A narrower scope replaces a recipe, or a use, as a whole. `null` withdraws a use and leaves what it made in place. A use has no `state` yet.
+- **Planning fails**, naming the place in `recipes.yaml`, for an unknown recipe, use or exposed name, a missing or unknown input, a value that is neither text nor a reference, recursive use, a reference or step cycle, names that collide, and a reference resting on an absent step.
+
+`docs/fleet-configuration.md` in the Handspike repository has the full rules, and shows that moving a combination into its own recipe plans the same work.
+
 ## Choose the account
 
 | `elevation` | Apply and down run as | Check runs as |

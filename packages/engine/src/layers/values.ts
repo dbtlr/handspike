@@ -11,6 +11,17 @@ export type Origin = { path: ValuePath; scopes: string[] };
 export const isMap = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
+// Names join into dotted step names, such as `<repeat>.<entry>.<step>`, so a dot in one of them
+// would make the joined name ambiguous.
+export function checkName(name: string, kind: string) {
+  if (!/^[A-Za-z0-9_-]+$/u.test(name)) {
+    throw new Error(`${kind} name "${name}" must use only ASCII letters, digits, - and _`);
+  }
+  if (name === '__proto__') {
+    throw new Error(`${kind} name __proto__ is reserved`);
+  }
+}
+
 export const isTag = (scope: string) => scope.startsWith('tag-');
 
 // A reset in one tag must never erase a peer just because its name sorts earlier.

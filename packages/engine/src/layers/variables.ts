@@ -42,21 +42,28 @@ export function composeVariables(parts: Scoped<unknown>[], origins: Origin[]): V
   return variables;
 }
 
-/** Work on the declaration's text only. Neither escapes nor inserted data get a second pass. */
-export function substituteScalar(text: string, variables: Variables, declaration: string): Scalar {
+/**
+ * Replace each `${name}` in `text` with what `lookup` gives for it, and `$${` with `${`. Works on
+ * the declaration's text only. Neither escapes nor inserted data get a second pass. `missing`
+ * explains a name that `lookup` does not know.
+ */
+export function substituteWith(
+  text: string,
+  lookup: (name: string) => Scalar | undefined,
+  declaration: string,
+  missing: (name: string, token: string) => string,
+): Scalar {
   let result = '';
   let start = 0;
   for (const match of text.matchAll(/\$\$?\{([^}]*)\}/gu)) {
-    const [token, name] = match;
+    const [token, name = ''] = match;
     result += text.slice(start, match.index);
     if (token.startsWith('$$')) {
       result += token.slice(1);
     } else {
-      const value = variables.get(name ?? '');
+      const value = lookup(name);
       if (value === undefined) {
-        throw new InvalidFleetFileError(declaration, [
-          `missing variable ${name}. Define it in variables.yaml or escape the reference as $${token}`,
-        ]);
+        throw new InvalidFleetFileError(declaration, [missing(name, token)]);
       }
       if (token === text) {
         return value;
@@ -66,6 +73,16 @@ export function substituteScalar(text: string, variables: Variables, declaration
     start = match.index + token.length;
   }
   return result + text.slice(start);
+}
+
+export function substituteScalar(text: string, variables: Variables, declaration: string): Scalar {
+  return substituteWith(
+    text,
+    (name) => variables.get(name),
+    declaration,
+    (name, token) =>
+      `missing variable ${name}. Define it in variables.yaml or escape the reference as $${token}`,
+  );
 }
 
 export function substituteText(text: string, variables: Variables, declaration: string) {
