@@ -375,7 +375,7 @@ The workspace test, `src/workspaces.rig.test.ts`, places two workspaces on the L
 )
 ```
 
-It takes under a minute once the binaries are built, including the T3 Code download of about 180 MB. The test prints the key lines of its proof, each on a line that starts with `[workspaces]`.
+Allow time for downloads, including about 180 MB for T3 Code. The test prints the key lines of its proof, each on a line that starts with `[workspaces]`.
 
 The test sets up the Hub and the guest as the delivery test does, in `~/handspike-workspaces` on the guest, and pairs one Node, `node-a`, by approval. As the operator's preparation, it installs Git and jq with apt if needed, installs the pinned mise release to the Node's `~/.local/bin`, and makes two synthetic bare repositories on the guest. `tool` has a mise configuration that needs trust and asks for `jq`. `site` has none, and already has a clone on another branch, with a local commit, another `origin`, an extra remote and an unsaved file. It installs T3 Code 0.1.16 from the official `linux-arm64` archive, pinned by digest in `src/t3-code.ts`, under the test's home folder, and starts a headless `t3 serve` on loopback with its data there, so no other T3 Code installation or data is involved. The test prepares an owner-only curl file with a ten-minute read-only session for the project list. It adds two projects of the operator's own: `work`, the folder that holds the workspaces, and `work/site`. The Node sets `workspaces.t3: true`.
 
@@ -388,6 +388,34 @@ On the Linux test machine, the test checks that:
 5. Withdrawing `site` with `null` plans only operations that stop monitoring its three steps, and leaves the clone and its project as they were.
 
 The test stops the T3 Code server and removes `~/handspike-workspaces`, with T3 Code and its data, at the end. It leaves the Git and jq packages installed. Run `bun run rig:down` and close the tmux session afterward.
+
+### Prove one workspace across the fleet
+
+The fleet workspace test, `src/fleet-workspaces.rig.test.ts`, delivers one bootstrapped workspace to a Debian Node and a macOS Node on one Hub, with the same worked example of the `handspike-recipes` skill. Start fresh Debian and macOS guests together with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guests need the same downloads as the workspace test, plus the `yq` release mise installs.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/fleet-workspaces.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+Each guest downloads its own tools and T3 Code build. The test prints the key lines of its proof, each on a line that starts with `[fleet workspaces]`.
+
+As the operator's bootstrap, one script on the Mac uses Git with no account configuration to create a synthetic repository. The repository asks mise for `yq` 4.44.3 and holds one local record. The script bundles the repository once. The test copies that bundle to `/var/tmp/handspike-fleet-workspace/demo.bundle` on each guest, so one entry names the same remote for both Nodes. On each guest it then prepares Git, jq and curl, the pinned mise and T3 Code as the workspace test does, in `~/handspike-fleet-workspaces`. On Debian it installs Git, jq and curl with apt if needed. The macOS image already has them. The Hub plans from a Fleet configuration that takes the steps and variables from the skill, declares the entry in the `dev` scope, and tags both Nodes `dev` and `t3`. `node-a` is the Debian guest and `node-b` the macOS guest. Each pairs by approval through a relay of its own.
+
+The test checks that:
+
+1. `node plan` gives both Nodes the `clone`, `tools` and `t3` steps, with nothing held, and planning leaves both guests without a clone.
+2. With `node-b` reported and its relay then refusing connections, `node apply node-a` completes every operation. `node apply node-b` exits 75, not pushed, and `node list` marks `node-b` behind while it has no clone.
+3. Once its relay carries connections again, `node-b` catches up with no further command. `node list` shows both Nodes ready with `behind: false`, and `node-b` with a report newer than the reconnection.
+4. Each Node holds the bootstrapped commit, with the bundle as `origin`, a clean tree, the record, a working `yq` 4.44.3 and exactly one T3 Code project, the workspace folder.
+5. `node activity` shows each step planned and completed in one run per Node, `node-a`'s from its apply and `node-b`'s from the catch-up, and no step failed or interrupted.
+6. The next plan of each Node is empty, and `node apply` has nothing to do.
+7. Withdrawing the entry with `null` plans only operations that stop monitoring its three steps. After the apply, each clone and its T3 Code project stay as they were.
+
+The test stops the T3 Code servers and Agents, and removes the guest folder and the bundle, at the end. It leaves the Debian packages installed. Run `bun run rig:down` and close the tmux session afterward.
 
 ### Prove automatic upgrades while disconnected
 
