@@ -61,7 +61,8 @@ workspace:
         report "Stash entries" "$out"
         out=$(git -C "$DIR" worktree list --porcelain) || exit 3
         report "Other worktrees" "$(grep '^worktree ' <<< "$out" | tail -n +2)"
-        out=$(git -C "$DIR" rev-list --oneline --branches HEAD --not --remotes --) || exit 3
+        # Every local ref counts, tags too. The stash is reported above.
+        out=$(git -C "$DIR" rev-list --oneline --exclude=refs/stash --all HEAD --not --remotes --) || exit 3
         report "Commits that no remote-tracking branch holds" "$out"
         test "$found" = 0 || { echo "Left $DIR in place." >&2; exit 1; }
         rm -r -- "$DIR"
@@ -224,9 +225,9 @@ The clone down exits 1 and leaves the folder in place when the checkout has any 
 - untracked or ignored files,
 - stash entries,
 - other worktrees, including stale ones that `git worktree prune` would remove,
-- a commit reachable from a local branch or `HEAD`, detached or not, that no remote-tracking branch holds.
+- a commit reachable from a local branch, tag or other local ref, or from `HEAD`, detached or not, that no remote-tracking branch holds.
 
-The down never fetches, so a commit counts as pushed when the last fetch recorded it. Nothing else in the `.git` folder is checked: local tags and other refs, local Git configuration and hooks go with the folder, and inside a submodule only what the checkout itself reports counts. Push or copy them first.
+The down never fetches, so a commit counts as pushed when the last fetch recorded it. Nothing else in the `.git` folder is checked: a local tag or other ref on a pushed commit, local Git configuration and hooks go with the folder, and inside a submodule only what the checkout itself reports counts. Push or copy them first.
 
 The down exits 3 when the folder is not the declared checkout or a Git command fails. The run keeps only the exit code, such as `down exited 1`, and not what the down wrote to standard error. To see what blocks it, run the same checks in the checkout: `git status --ignored`, `git ls-files -v | grep -v '^H '`, `git stash list`, `git worktree list` and `git log --branches HEAD --not --remotes`. For a failed `t3` down, `t3 thread list --project <folder>` shows the threads.
 

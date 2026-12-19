@@ -95,6 +95,16 @@ test.each([
     `git checkout -q --detach && ${git} commit -q --allow-empty -m detached-work`,
     /detached-work/u,
   ],
+  [
+    'a commit only a local tag holds',
+    `${git} commit -q --allow-empty -m tagged-work && git tag only-here && git reset -q --hard @{upstream}`,
+    /tagged-work/u,
+  ],
+  [
+    'a commit only another local ref holds',
+    `${git} commit -q --allow-empty -m kept-work && git update-ref refs/kept/work HEAD && git reset -q --hard @{upstream}`,
+    /kept-work/u,
+  ],
 ])('the clone down keeps a checkout with %s', async (_, change, reported) => {
   const { dir, down, home, run } = await cloned();
   const made = run(`set -e; cd "$DIR"; ${change}`);

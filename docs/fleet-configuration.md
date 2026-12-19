@@ -658,7 +658,8 @@ step fails and leaves the checkout in place. The run reports only the down's
 exit, because Handspike does not copy script output; the `handspike-recipes`
 skill lists the Git commands that show what blocks it. The check
 never fetches, so a commit counts as pushed when the last fetch recorded it.
-Nothing else in the checkout's Git folder is checked: local tags, local Git
+A commit counts wherever a local ref holds it, a tag included. Nothing else in
+the checkout's Git folder is checked: a local tag on a pushed commit, local Git
 configuration and hooks go with the folder. Push or copy them first.
 
 [The rig proof](../packages/test-rig/README.md#prove-workspace-placement)
