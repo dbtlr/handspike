@@ -229,7 +229,7 @@ The clone down exits 1 and leaves the folder in place when the checkout has any 
 
 The down never fetches, so a commit counts as pushed when the last fetch recorded it. Nothing else in the `.git` folder is checked: a local tag or other ref on a pushed commit, local Git configuration and hooks go with the folder, and inside a submodule only what the checkout itself reports counts. Push or copy them first.
 
-The down exits 3 when the folder is not the declared checkout or a Git command fails. The run keeps only the exit code, such as `down exited 1`, and not what the down wrote to standard error. To see what blocks it, run the same checks in the checkout: `git status --ignored`, `git ls-files -v | grep -v '^H '`, `git stash list`, `git worktree list` and `git log --branches HEAD --not --remotes`. For a failed `t3` down, `t3 thread list --project <folder>` shows the threads.
+The down exits 3 when the folder is not the declared checkout or a Git command fails. The run keeps only the exit code, such as `down exited 1`, and not what the down wrote to standard error. To see what blocks it, run the same checks in the checkout: `git status --ignored`, `git ls-files -v | grep -v '^H '`, `git stash list`, `git worktree list` and `git log --exclude=refs/stash --all HEAD --not --remotes`. For a failed `t3` down, `t3 thread list --project <folder>` shows the threads.
 
 Resolve what blocks the down and apply again: the plan keeps the down until it succeeds. By then `tools` and `t3` have already run their downs, so to keep the workspace after all, declare the entry present again.
 
