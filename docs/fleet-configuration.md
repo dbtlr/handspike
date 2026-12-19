@@ -83,7 +83,8 @@ substitution. A missing reference fails planning and identifies the variable
 and the declaration that uses it.
 
 References work in rendered JSON and TOML values, file modes and link targets,
-shared setting values and script inputs. After substitution the normal rules for
+shared setting values, script inputs and the values of a
+[repeat entry](#repeat-steps-for-each-entry). After substitution the normal rules for
 that field still apply. Names, destination paths, selectors, grants, and Bash
 source stay literal. There are no conditional expressions.
 
@@ -514,9 +515,10 @@ Each entry becomes ordinary script steps named `<repeat>.<entry>.<step>`, here
 `checkout.site.clone`, `checkout.site.hooks`, `checkout.tool.clone` and
 `checkout.tool.hooks`. Each has its own plan line, check, drift report and
 [change-log entry](activity.md). Entries are placed in name order, and the steps
-of each entry keep their dependency order. Names of repeats, entries, steps and
-inputs use only ASCII letters, digits, `-` and `_`. An input cannot be named
-`state`.
+of each entry keep their dependency order. The names of repeats, entries, steps
+and the inputs a repeat declares use only ASCII letters, digits, `-` and `_`,
+and a repeat's input cannot be named `state`. A step's environment inputs and
+outputs follow the rules for `scripts.yaml`.
 
 A step in a repeat takes every field a step in `scripts.yaml` takes, with two
 differences:
@@ -556,6 +558,8 @@ removal with separate script steps.
 
 Planning fails and names the repeat and entry when:
 
+- the name of a repeat, entry or step, or an input the repeat declares, uses a
+  character other than ASCII letters, digits, `-` and `_`, or the input is named `state`,
 - an entry leaves out a declared input, or supplies one the repeat does not declare,
 - an entry declares `state`,
 - a step uses `{entry: <input>}` for an input the repeat does not declare, or
