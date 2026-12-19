@@ -190,7 +190,8 @@ const drift: Drift<ScriptOperation, number, RecordedScript> = {
       checkTimeoutSeconds,
       inputs,
       outputs,
-      // A version 1 Agent reads managed checks with a strict schema on rollback.
+      // After a rollback, a version 1 Agent marks these records as a lost formula version and
+      // does not parse them.
       ...(checkAccount(step) === 'root' ? { account: 'root' as const } : {}),
       digest: scriptDigest(step),
     };

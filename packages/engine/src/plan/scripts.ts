@@ -15,7 +15,7 @@ import type { Planner, Change } from './types.js';
 type Step = Omit<Script, 'needsFacts'>;
 
 /**
- * The ids of a run's script operations, how they depend on each other, and how they are ordered.
+ * Each script operation's requirements, and the producers of each step.
  * An absent step with absent consumers gets a read of its outputs (`scripts.outputs`), which
  * supplies those consumers in place of its own operation, so their downs run before its down.
  */
@@ -70,7 +70,8 @@ function closure(ids: Iterable<string>, requires: ReadonlyMap<string, readonly s
 
 /**
  * `ids` in an order where each comes after what it requires, keeping the order of the steps where
- * the requirements allow, and each read just before the operation of its step.
+ * the requirements allow. Each read comes before the operations of its consumers, and its step's
+ * own operation comes after them.
  */
 function runOrder(ids: readonly string[], requires: ReadonlyMap<string, readonly string[]>) {
   const included = new Set(ids);

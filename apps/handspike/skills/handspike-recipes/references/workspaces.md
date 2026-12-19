@@ -34,7 +34,9 @@ workspace:
       down: |
         # Delete only the checkout the check matched, and only when everything in it is
         # also somewhere else. A Git command that fails stops the step.
-        if test -L "$DIR" || test ! -d "$DIR/.git" || test -L "$DIR/.git"; then
+        # A trailing slash would make test -L and rm follow a symbolic link.
+        while test "$DIR" != "${DIR%/}"; do DIR=${DIR%/}; done
+        if test -z "$DIR" || test -L "$DIR" || test ! -d "$DIR/.git" || test -L "$DIR/.git"; then
           echo "$DIR is not a checkout with its own .git folder. Left in place." >&2
           exit 3
         fi

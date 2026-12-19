@@ -122,14 +122,18 @@ test('the clone down keeps a checkout whose remotes do not match the declaration
   expect(existsSync(join(home, dir, '.git'))).toBe(true);
 });
 
-test('the clone down never follows a symbolic link to delete the checkout it points at', async () => {
-  const { dir, down, home, run } = await cloned();
-  expect(run('mv "$DIR" elsewhere && ln -s "$HOME/elsewhere" "$DIR"').exitCode).toBe(0);
-  const refused = down();
-  expect(refused.exitCode).not.toBe(0);
-  expect(existsSync(join(home, 'elsewhere', 'README'))).toBe(true);
-  expect(existsSync(join(home, dir))).toBe(true);
-});
+// A trailing slash makes test -L and rm follow the link, so the down must strip it first.
+test.each(['', '/', '//'])(
+  'the clone down never follows a symbolic link to delete the checkout it points at (dir%s)',
+  async (suffix) => {
+    const { dir, down, home, run } = await cloned();
+    expect(run('mv "$DIR" elsewhere && ln -s "$HOME/elsewhere" "$DIR"').exitCode).toBe(0);
+    const refused = down({ DIR: `${dir}${suffix}` });
+    expect(refused.exitCode).toBe(3);
+    expect(existsSync(join(home, 'elsewhere', 'README'))).toBe(true);
+    expect(existsSync(join(home, dir))).toBe(true);
+  },
+);
 
 test.each(['rev-parse', 'config', 'status', 'ls-files', 'stash', 'worktree', 'rev-list'])(
   'the clone down fails and keeps the checkout when git %s fails',
