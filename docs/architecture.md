@@ -15,6 +15,16 @@ Use the same scopes to select declarations across lanes. Conflicting choices
 at equal priority need an explicit resolution. The order of tags must never
 decide which policy a Node gets. [Scope checks](../packages/engine/src/layers/compose.test.ts)
 
+Each plan fixes its declarations, targets and dependencies before anything
+runs. The Hub expands named recipes into ordinary declarations first. A
+reference between them carries a known value and the work that must succeed
+first, never ownership of a target. A result discovered on the Node can feed
+another step, but it cannot add work, redirect a declared target or change
+the dependency graph. Regrouping declarations preserves their checks, inputs
+and prerequisites. Step names follow the grouping, so the Agent can retire
+old checks and run the same checks under new names.
+[Recipe checks](../packages/engine/src/layers/recipes.test.ts) · [Recipe plans](../apps/hub/src/apply/recipes.test.ts)
+
 ## A report can finish an apply
 
 Planning a Node’s Fleet configuration is read-only. A reviewed digest binds

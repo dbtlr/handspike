@@ -281,18 +281,18 @@ _Avoid_: Manual, privileged
 ## Workspaces
 
 **Workspace**:
-A project checkout that exists on one or more Nodes.
-_Avoid_: Project, repo, clone
+A fleet’s name for a project it sets up on Nodes, with whatever parts the fleet chooses, such as a checkout, a toolchain or an editor registration. Handspike has no built-in workspace.
+_Avoid_: Repo, clone
 
 **Bootstrap**:
-The one-time work of creating a workspace’s repository, initial files and shared records.
+The one-time work, outside Handspike, of creating a project in the first place: its repository, initial files and shared records.
 _Avoid_: Init, scaffold, create
 
 **Integration**:
 An outside tool that a fleet uses with its workspaces.
 
 **Placing a workspace**:
-Setting up an existing workspace on a Node through a fleet recipe.
+Setting up an existing project on a Node through the fleet’s recipes.
 _Avoid_: Linking a workspace
 
 ## Recipes and lanes
@@ -337,6 +337,22 @@ _Avoid_: Template, loop, pattern
 **Repeat entry**:
 One named use of a repeat, with the values for its inputs.
 _Avoid_: Instance, item
+
+**Named recipe**:
+A recipe a fleet declares once in `recipes.yaml`, with inputs, and places through each of its uses.
+_Avoid_: Module, template, workspace type
+
+**Use**:
+One placement of a named recipe, with a value for each of its inputs. A use can contain other uses.
+_Avoid_: Instance, call
+
+**Addition**:
+A use added to one particular use of a named recipe, without editing the recipe.
+_Avoid_: Extension, override, mixin
+
+**Recipe reference**:
+A `{ref: …}` that supplies a use or a recipe step with a value known at planning time and the steps that must succeed first. The declaration that manages the target keeps ownership. A step output becomes available during execution.
+_Avoid_: Output, link, binding
 
 **Down**:
 The part of a script step that removes what the step manages when its absence is declared.

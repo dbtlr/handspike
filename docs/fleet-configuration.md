@@ -82,10 +82,12 @@ expressions. Write `$${HOME}` for literal `${HOME}` in a field that supports
 substitution. A missing reference fails planning and identifies the variable
 and the declaration that uses it.
 
-References work in rendered JSON and TOML values, file modes and link targets,
-shared setting values, script inputs and the values of a
-[repeat entry](#repeat-steps-for-each-entry). After substitution the normal rules for
-that field still apply. Names, destination paths, selectors, grants, and Bash
+Fleet variables work in rendered JSON and TOML values, file modes and link
+targets, shared setting values, standalone and repeated step inputs, and
+[repeat entry](#repeat-steps-for-each-entry) values. They also work in the
+`with` text of a top-level [recipe use](#use-a-recipe) and its additions.
+Inside a named recipe, `${name}` names a recipe input. After substitution the
+normal rules for that field still apply. Names, destination paths, selectors, grants, and Bash
 source stay literal. There are no conditional expressions.
 
 Text supplied under `files/` stays literal unless a scope opts in for that
@@ -627,9 +629,13 @@ Planning fails and names the repeat and entry when:
 
 ### Place workspaces
 
-The operator creates the repository and its initial files. The fleet places
-the workspace with one repeat entry per checkout. The `handspike-recipes`
-skill shows how in `references/workspaces.md`.
+Handspike has no built-in workspace. The fleet decides what a project on a Node
+includes: a checkout, a toolchain, an editor registration, or only some of
+them. The operator creates the project in the first place, with its repository
+and initial files. One way to place projects is a repeat entry per checkout, as
+the `handspike-recipes` skill shows in `references/workspaces.md`, where every
+entry gets the same Git, mise and T3 Code steps. When projects need different
+parts, [compose named recipes](#compose-named-recipes) instead.
 
 The example clones a missing repository with the managed account's Git setup.
 It reuses an existing checkout when one of its local remote URLs matches the
@@ -664,3 +670,241 @@ configuration and hooks go with the folder. Push or copy them first.
 
 [The rig proof](../packages/test-rig/README.md#prove-workspace-placement)
 places two workspaces on a disposable Debian Node with its own T3 Code server.
+
+## Compose named recipes
+
+Use `recipes.yaml` to name a combination of script steps once and use it for
+several projects, each with its own additions. A scope's `recipes.yaml` holds
+`recipes`, the named recipes, and `use`, the uses this Node places. Every name
+here belongs to the fleet. Handspike has no built-in checkout, directory,
+editor or toolchain recipe.
+
+This Node keeps a Python API and a Rust CLI. It registers the API and an
+existing notes folder with an editor, and leaves the CLI out of the editor.
+Set `projects` and `documents` to absolute paths in the fleet variables.
+Install the tools on the managed account's PATH. Prepare curl and jq with
+the [read-only T3 Code client](../apps/handspike/skills/handspike-recipes/references/workspaces.md#register-a-t3-code-project).
+The API includes a current `uv.lock` and the CLI pins its toolchain in a
+toolchain file. The checks recognize the drift messages from uv 0.14.0 and
+rustup 1.29.4. Any other failure leaves the result unknown.
+The Git check requires an exact match with a local remote URL. An unfinished clone keeps its marker and blocks dependent steps until the checkout is repaired.
+
+```yaml
+# layers/base/recipes.yaml
+recipes:
+  git-checkout:
+    inputs: [path, remote]
+    steps:
+      clone:
+        inputs: {DIR: "${path}", REMOTE: "${remote}"}
+        check: |
+          test -e "$DIR/.git" || exit 1
+          # Git keeps .git when checkout fails. Only a completed clone clears this flag.
+          git -C "$DIR" config --local --get handspike.cloning >/dev/null
+          test "$?" = 1 || exit 3
+          git -C "$DIR" config --local --get-regexp '^remote\..*\.url$' |
+            cut -d ' ' -f 2- | grep -Fxq -- "$REMOTE" || exit 3
+        apply: |
+          GIT_TERMINAL_PROMPT=0 git clone -c handspike.cloning=true -- "$REMOTE" "$DIR" || exit 3
+          git -C "$DIR" rev-parse --verify 'HEAD^{commit}' >/dev/null || exit 3
+          git -C "$DIR" config --local --unset handspike.cloning
+    expose:
+      directory: {value: "${path}", requires: [clone]}
+  development-project:
+    inputs: [path, remote]
+    use:
+      source:
+        recipe: git-checkout
+        with: {path: "${path}", remote: "${remote}"}
+    expose:
+      source: source.directory
+  uv-environment:
+    inputs: [directory]
+    steps:
+      sync:
+        inputs: {DIR: "${directory}"}
+        check: |
+          report=$(uv sync --locked --check --no-python-downloads --directory "$DIR" 2>&1) && exit 0
+          case "$report" in
+            *"error: The environment is outdated;"*) exit 2 ;;
+            *) exit 3 ;;
+          esac
+        apply: 'uv sync --locked --directory "$DIR"'
+  rustup-toolchain:
+    inputs: [directory]
+    steps:
+      toolchain:
+        inputs: {DIR: "${directory}"}
+        check: |
+          cd "$DIR" || exit 3
+          report=$(RUSTUP_AUTO_INSTALL=0 rustup show active-toolchain 2>&1) && exit 0
+          case "$report" in
+            *"specifies an uninstalled toolchain"*) exit 1 ;;
+            *) exit 3 ;;
+          esac
+        apply: 'cd "$DIR" && rustup toolchain install'
+  t3-project:
+    inputs: [directory]
+    steps:
+      register:
+        inputs: {DIR: "${directory}"}
+        check: |
+          root=$(cd -- "$DIR" && pwd) || exit 3
+          projects=$(curl -qfsS --config "$HOME/.config/t3/projects.curl" --request GET --noproxy '*' --max-time 10) || exit 3
+          count=$(jq -er --arg root "$root" '
+            .projects | select(type == "array" and all(.[];
+              (.workspaceRoot | type == "string") and has("deletedAt")))
+            | map(select(.deletedAt == null and .workspaceRoot == $root)) | length
+          ' <<< "$projects") || exit 3
+          case $count in 1) exit 0 ;; 0) exit 1 ;; *) exit 3 ;; esac
+        apply: 't3 project add "$DIR"'
+```
+
+```yaml
+# layers/tag-dev/recipes.yaml
+use:
+  api:
+    recipe: development-project
+    with: {path: "${projects}/api", remote: "https://example.com/org/api.git"}
+    compose:
+      env: {recipe: uv-environment, with: {directory: {ref: source}}}
+      editor: {recipe: t3-project, with: {directory: {ref: source}}}
+  cli:
+    recipe: development-project
+    with: {path: "${projects}/cli", remote: "https://example.com/org/cli.git"}
+    compose:
+      tools: {recipe: rustup-toolchain, with: {directory: {ref: source}}}
+  notes-editor:
+    recipe: t3-project
+    with: {directory: "${documents}/notes"}
+```
+
+The Hub places every use as ordinary script steps before it plans. Each step
+is named by its uses and its step, joined with dots: `api.source.clone`,
+`api.env.sync`, `api.editor.register`, `cli.source.clone`,
+`cli.tools.toolchain` and `notes-editor.register`. Each has its own plan line,
+check, drift report and [change-log entry](activity.md), like a step in
+`scripts.yaml`.
+
+### Declare a recipe
+
+A recipe holds these fields:
+
+- `inputs` lists the names of the values each use supplies.
+- `steps` maps step names to script steps. A step takes every field a step in
+  `scripts.yaml` takes. In an environment input, `${name}` inserts one of the
+  recipe's inputs, and `$${` writes a literal `${`. A recipe's text cannot name
+  a fleet variable. Pass the variable's value through an input instead.
+  `{step: <name>, output: <output>}` takes an output from another step of the
+  same recipe. `{ref: <use>.<name>}` takes a value that one of the recipe's own
+  uses exposes.
+- `use` maps names to uses of other recipes, which the recipe contains.
+- `expose` maps names to the values the recipe offers the uses that place it.
+  An exposed value is either `{value: <text>, requires: [<step>, ...]}`, with text that
+  names the recipe's inputs and the steps of the recipe that must succeed
+  before the value holds, or `<use>.<name>`, a value that one of its own uses
+  exposes.
+
+A recipe declares its steps, its uses or both.
+
+### Use a recipe
+
+A use names a `recipe`, gives each of its inputs a value in `with`, and can
+add other recipes to this one use in `compose`. A value is text or a
+reference:
+
+- Text in a use under `use` at the top of the file can name fleet variables.
+  Text in a use inside a recipe names that recipe's inputs.
+- In `compose`, an addition can reference only the values the enclosing use
+  exposes. Write `{ref: <name>}`. In the example, `env` and `editor` take
+  `source` from `api`. Neither can reference the other.
+- Outside `compose`, `{ref: <use>.<name>}` names a value that another use at
+  the same level exposes.
+
+A reference passes a value the Hub knows when it plans, and the steps that
+must succeed before that value holds. It passes no ownership. Only the step
+that declares a target manages it. Here `api.env.sync` and
+`api.editor.register` each wait for `api.source.clone`, and neither waits for
+the other. If the plan runs either consumer, it checks the clone first in the
+same run. If the clone fails, both consumers are skipped. If the environment
+fails, the editor still runs. The notes folder is plain text, so
+`notes-editor.register` waits for nothing, and nothing in the recipe can create
+or remove that folder.
+
+A step's output is discovered when it runs. A step can still pass an output
+to another step with `{step, output}`, but a use takes only text or a
+reference, so an output can never choose a use's target or add work to the
+plan.
+
+### Name a combination
+
+When a combination becomes common, move it into a recipe. This replaces the
+`api` use above and plans the same steps, inputs and requirements:
+
+```yaml
+# layers/base/recipes.yaml
+recipes:
+  python-workstation-project:
+    inputs: [path, remote]
+    use:
+      project:
+        recipe: development-project
+        with: {path: "${path}", remote: "${remote}"}
+        compose:
+          env: {recipe: uv-environment, with: {directory: {ref: source}}}
+          editor: {recipe: t3-project, with: {directory: {ref: source}}}
+    expose: {source: project.source}
+```
+
+```yaml
+# layers/tag-dev/recipes.yaml
+use:
+  api:
+    recipe: python-workstation-project
+    with: {path: "${projects}/api", remote: "https://example.com/org/api.git"}
+```
+
+The new grouping renames the steps, such as `api.project.source.clone`. The
+next plan stops monitoring the old names, which removes nothing, and checks
+each new name once. A settled Node's checks pass, so nothing runs again.
+
+### Compose recipes across scopes
+
+Each named recipe composes as one unit, like a script step: a narrower scope
+replaces it, and two tags that declare it differently need a Node override.
+Each use composes the same way by name. Write `null` to withdraw a use. As with
+any withdrawn step, its resources stay in place, and the next plan stops
+monitoring its steps. For example, withdraw the `dev` tag's `notes-editor`
+use on just `node-a`.
+
+```yaml
+# layers/host-node-a/recipes.yaml
+use:
+  notes-editor: null
+```
+
+A use has no `state`, so it cannot request removal as a whole. A step the
+recipe declares with `state: absent` is absent in every use of that recipe.
+A step that a recipe reference requires cannot be absent.
+
+Planning fails and names the place in `recipes.yaml` when:
+
+- a name of a recipe, use, addition, step, input or exposed value uses a
+  character other than ASCII letters, digits, `-` and `_`,
+- a field is not one this section lists,
+- a use names an unknown recipe, leaves out one of its inputs, or supplies an
+  input the recipe does not declare,
+- a value in `with` is neither text nor a reference,
+- a reference names an unknown use or a value that the use does not expose,
+- uses reference each other in a cycle, or a recipe uses itself, directly or
+  through other recipes,
+- a recipe's text names an input the recipe does not declare,
+- an exposed value requires a step the recipe does not have,
+- steps take outputs from each other in a cycle,
+- an addition, a use and a step of one recipe share a name,
+- a placed step's full name is also a step in `scripts.yaml` or a step that
+  `repeats.yaml` places,
+- a scope supplies `packages.yaml` and a placed step uses a package setup
+  name (`packages.homebrew`, `packages.xcode` or `packages.mise`).
+
+The Hub checks every named recipe, used or not, with empty inputs.

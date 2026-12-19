@@ -14,6 +14,8 @@ import type { KeyParts } from './keys.js';
 import { composePackages, packageDocument } from './packages.js';
 import type { PackageDocument } from './packages.js';
 import { readDocument } from './read.js';
+import { addRecipes, composeRecipes } from './recipes.js';
+import type { RecipeParts } from './recipes.js';
 import { addRepeats, composeRepeats } from './repeats.js';
 import type { RepeatParts } from './repeats.js';
 import { composeScripts, scriptDeclarations } from './scripts.js';
@@ -98,7 +100,7 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
 function unreadPath(path: string): string {
   return path === 'workspaces.yaml'
     ? 'handspike no longer reads a workspace root, so nothing carries out this document: remove it'
-    : 'a scope can hold files/, files.yaml, keys.yaml, jobs.yaml, packages.yaml, repeats.yaml, scripts.yaml, variables.yaml and grants.yaml';
+    : 'a scope can hold files/, files.yaml, keys.yaml, jobs.yaml, packages.yaml, recipes.yaml, repeats.yaml, scripts.yaml, variables.yaml and grants.yaml';
 }
 
 async function walk(repo: string, dir: string): Promise<string[]> {
@@ -128,6 +130,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const parts: FileParts = new Map();
   const scriptParts: ScriptParts = new Map();
   const repeatParts: RepeatParts = new Map();
+  const recipeParts: RecipeParts = { definitions: new Map(), uses: new Map() };
   const layers = [];
   sourceInfo(repo, join(repo, 'layers'));
   await rejectRoles(repo);
@@ -156,6 +159,8 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
           choices.push({ scope: name, value: step.value });
           scriptParts.set(step.name, choices);
         }
+      } else if (path === 'recipes.yaml') {
+        await readDocument(repo, source, (raw) => addRecipes(recipeParts, name, raw ?? {}));
       } else if (path === 'repeats.yaml') {
         await readDocument(repo, source, (raw) => addRepeats(repeatParts, name, raw ?? {}));
       } else if (path === 'jobs.yaml') {
@@ -195,10 +200,11 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const grants = await composeGrants(repo, host, origins);
   const variables = composeVariables(variableMaps, origins);
   const composed = await composeFiles(repo, parts, variables, origins);
+  const recipes = composeRecipes(recipeParts, variables, origins);
   if (packageParts.length) {
     for (const name of ['packages.homebrew', 'packages.xcode', 'packages.mise']) {
-      if (scriptParts.has(name)) {
-        throw new InvalidFleetFileError('scripts.yaml', [
+      if (scriptParts.has(name) || recipes.has(name)) {
+        throw new InvalidFleetFileError(scriptParts.has(name) ? 'scripts.yaml' : 'recipes.yaml', [
           `${name} conflicts with package setup. Use setup in packages.yaml to replace that step`,
         ]);
       }
@@ -219,12 +225,10 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
         }
       : {}),
     ...(packageParts.length ? { packages: composePackages(packageParts, origins) } : {}),
-    scripts: composeScripts(
-      scriptParts,
-      variables,
-      origins,
-      composeRepeats(repeatParts, variables, origins),
-    ),
+    scripts: composeScripts(scriptParts, variables, origins, {
+      repeats: composeRepeats(repeatParts, variables, origins),
+      recipes,
+    }),
     ...composed,
     origins,
     variables,

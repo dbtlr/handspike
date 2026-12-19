@@ -21,7 +21,7 @@ Take the first that fits. Declare the state that should hold, and let handspike 
 
 1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md). Use [scheduled jobs](references/jobs.md) for recurring commands on macOS and Debian.
 2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
-3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md). To place the same steps once for each of several things, such as each workspace, [repeat them for each entry](references/scripts.md#repeat-steps-for-each-entry). To place or remove workspaces, start from [the workspace example](references/workspaces.md).
+3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md). To place the same steps once for each of several things, [repeat them for each entry](references/scripts.md#repeat-steps-for-each-entry). To name a combination once and add parts to one use of it, [compose named recipes](references/scripts.md#compose-named-recipes). What a workspace holds is the fleet's choice. [The workspace example](references/workspaces.md) is one fleet's Git, mise and T3 Code setup, with removal.
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 
@@ -48,7 +48,7 @@ A Node file names the Node and its scopes. `name` must match the file name.
 | `tags` | Tag names. Each selects `layers/tag-<tag>/`. Order does not matter. |
 | `grants` | `[apply]` lets the Node's own CLI apply its plan. Without it, that CLI can still plan and read state. |
 
-A scope folder can hold `files/`, `files.yaml`, `keys.yaml`, `jobs.yaml`, `packages.yaml`, `repeats.yaml`, `scripts.yaml`, `variables.yaml` and `grants.yaml`. The Hub skips `README.md`, `.gitkeep` and `.DS_Store` and refuses any other file there, and a scope folder that does not exist contributes nothing. Narrower scopes win: base, then the operating system, then the tags, then the Node. Tags are peers, so when two tags set one value differently, settle it at Node scope. [Composition](references/composition.md) covers scopes, tags, variables and grants.
+A scope folder can hold `files/`, `files.yaml`, `keys.yaml`, `jobs.yaml`, `packages.yaml`, `recipes.yaml`, `repeats.yaml`, `scripts.yaml`, `variables.yaml` and `grants.yaml`. The Hub skips `README.md`, `.gitkeep` and `.DS_Store` and refuses any other file there, and a scope folder that does not exist contributes nothing. Narrower scopes win: base, then the operating system, then the tags, then the Node. Tags are peers, so when two tags set one value differently, settle it at Node scope. [Composition](references/composition.md) covers scopes, tags, variables and grants.
 
 ## Mark changes to connectivity
 

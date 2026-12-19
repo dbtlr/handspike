@@ -12,16 +12,25 @@ import type { Script } from '../layers/scripts.js';
 import { observed } from './types.js';
 import type { Planner, Change } from './types.js';
 
-type Step = Omit<Script, 'needsFacts'>;
+type Step = Omit<Script, 'needsFacts' | 'prerequisites'>;
 
 /**
- * Each script operation's requirements, and the producers of each step.
+ * Each script operation's requirements, and the producers of each step: the steps whose outputs
+ * it takes, and its `prerequisites`, the steps a reference made it wait for.
  * An absent step with absent consumers gets a read of its outputs (`scripts.outputs`), which
  * supplies those consumers in place of its own operation, so their downs run before its down.
  */
-function scriptGraph(steps: readonly Step[]) {
+function scriptGraph(
+  steps: readonly Step[],
+  prerequisites: ReadonlyMap<string, readonly string[]>,
+) {
   const byName = new Map(steps.map((step) => [step.name, step]));
-  const producersOf = (step: Step) => [...new Set(dependencies(step).map((input) => input.step))];
+  const producersOf = (step: Step) => [
+    ...new Set([
+      ...dependencies(step).map((input) => input.step),
+      ...(prerequisites.get(step.name) ?? []),
+    ]),
+  ];
   const absentConsumers = new Map<string, string[]>();
   for (const step of steps) {
     if (step.state !== 'absent') {
@@ -104,14 +113,20 @@ export const scriptsPlanner: Planner = {
     const seen = new Map(current.map((row) => [row.thing, row]));
     // Keep the digest and the operation on the shape version 1 read, so a digest kept by an
     // earlier version still matches the same declaration.
-    const steps = [...scripts.values()].map(({ needsFacts: _facts, ...step }) => {
-      // An explicit default keeps that shape.
-      if (step.elevation === 'user') {
-        delete step.elevation;
-      }
-      return step;
-    });
-    const { producersOf, requires } = scriptGraph(steps);
+    // Prerequisites become operation requirements. The Agent never receives them as a field.
+    const prerequisites = new Map(
+      [...scripts.values()].map((step) => [step.name, step.prerequisites ?? []]),
+    );
+    const steps = [...scripts.values()].map(
+      ({ needsFacts: _facts, prerequisites: _after, ...step }) => {
+        // An explicit default keeps that shape.
+        if (step.elevation === 'user') {
+          delete step.elevation;
+        }
+        return step;
+      },
+    );
+    const { producersOf, requires } = scriptGraph(steps, prerequisites);
     const needed = new Set<string>();
     // A changed producer can change its consumers, so visit producers first.
     for (const step of steps) {

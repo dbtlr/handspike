@@ -1,7 +1,7 @@
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { repeatedDeclaration, scriptStep } from './scripts.js';
 import type { RepeatedDeclaration, Script } from './scripts.js';
-import { isMap, selectValue } from './values.js';
+import { checkName, isMap, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
 import { substituteText } from './variables.js';
 import type { Variables } from './variables.js';
@@ -14,16 +14,6 @@ export type RepeatParts = Map<
   string,
   { definitions: Scoped<Definition>[]; entries: Map<string, Scoped<Entry>[]> }
 >;
-
-// Names join into `<repeat>.<entry>.<step>`, so a dot in any of them would make that name ambiguous.
-function checkName(name: string, kind: string) {
-  if (!/^[A-Za-z0-9_-]+$/u.test(name)) {
-    throw new Error(`${kind} name "${name}" must use only ASCII letters, digits, - and _`);
-  }
-  if (name === '__proto__') {
-    throw new Error(`${kind} name __proto__ is reserved`);
-  }
-}
 
 function definition(repeat: string, inputs: unknown, steps: unknown): Definition {
   if (!Array.isArray(inputs) || !inputs.every((input) => typeof input === 'string')) {
