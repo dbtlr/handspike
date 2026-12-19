@@ -216,7 +216,7 @@ The plan first reads the checkout's path with the `clone` check. It then runs th
 - **`t3`** runs `t3 project remove` for the exact workspace root, without `--force`. T3 Code refuses a project that still has threads, so the step fails, and the project, its threads and the checkout stay. Move or delete the threads in T3 Code first, or withdraw the entry with `null` to keep the workspace. With `workspaces.t3: false` the check reads `HANDSPIKE_STATE` and settles under either state without contacting T3 Code.
 - **`clone`** deletes the checkout folder, and only a folder whose own `.git` folder has a fetch URL that matches `remote`. It refuses a symbolic link, a linked worktree and a folder that Git reads as part of another repository.
 
-The clone down lists what it found and leaves the folder in place when the checkout has any of these:
+The clone down exits 1 and leaves the folder in place when the checkout has any of these:
 
 - staged or unstaged changes, including files Git is told not to check (`assume-unchanged` or `skip-worktree`),
 - untracked or ignored files,
@@ -224,7 +224,11 @@ The clone down lists what it found and leaves the folder in place when the check
 - other worktrees, including stale ones that `git worktree prune` would remove,
 - a commit reachable from a local branch or `HEAD`, detached or not, that no remote-tracking branch holds.
 
-The down never fetches, so a commit counts as pushed when the last fetch recorded it. A Git command that fails fails the step too. Nothing else in the `.git` folder is checked: local tags and other refs, local Git configuration and hooks go with the folder, and inside a submodule only what the checkout itself reports counts. Push or copy them first. Resolve what the down lists and apply again: the plan keeps the down until it succeeds. By then `tools` and `t3` have already run their downs, so declare the entry present again to keep the workspace.
+The down never fetches, so a commit counts as pushed when the last fetch recorded it. Nothing else in the `.git` folder is checked: local tags and other refs, local Git configuration and hooks go with the folder, and inside a submodule only what the checkout itself reports counts. Push or copy them first.
+
+The down exits 3 when the folder is not the declared checkout or a Git command fails. The run keeps only the exit code, such as `down exited 1`, and not what the down wrote to standard error. To see what blocks it, run the same checks in the checkout: `git status --ignored`, `git ls-files -v | grep -v '^H '`, `git stash list`, `git worktree list` and `git log --branches HEAD --not --remotes`. For a failed `t3` down, `t3 thread list --project <folder>` shows the threads.
+
+Resolve what blocks the down and apply again: the plan keeps the down until it succeeds. By then `tools` and `t3` have already run their downs, so to keep the workspace after all, declare the entry present again.
 
 Keep the absence declared until every Node that held the workspace has applied it, including Nodes that were offline. Then replace an absent entry in a narrower scope with `null`, which keeps the broader entry withdrawn on those Nodes. Deleting it would bring the broader present entry back, and the next apply would clone the workspace again. An entry that is absent where it is declared can be deleted.
 

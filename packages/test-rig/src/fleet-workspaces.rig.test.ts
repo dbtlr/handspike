@@ -32,7 +32,8 @@ import {
 // repository with a mise tool and a local record, bundled once. The same bundle is the fixture
 // remote on a Debian and a macOS guest, and the fleet places the workspace on both Nodes with the
 // recipe skill's worked example, through the Hub's `node plan` and `node apply`. One Node is
-// offline during its apply and catches up when it reports again. Each Node runs the real T3 Code
+// offline during its apply and catches up when it reports again. Declaring the entry absent
+// later removes the workspace the same way, with the same Node offline at first. Each Node runs the real T3 Code
 // CLI and a headless server of its own, as `workspaces.rig.test.ts` does.
 
 const say = (line: string) => {
@@ -126,7 +127,7 @@ async function bootstrap(scratch: string) {
 }
 
 test.runIf(process.env.HANDSPIKE_RIG === '1')(
-  'one bootstrapped workspace reaches a Debian and a macOS Node, including one offline during apply',
+  'one bootstrapped workspace reaches a Debian and a macOS Node and leaves both again, one offline each time',
   async () => {
     const recipeSteps = example.get('layers/base/repeats.yaml');
     const baseVariables = example.get('layers/base/variables.yaml');
@@ -390,6 +391,85 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       expect(await projects(name)).toEqual(placed.get(name));
     });
     say('withdrawal: checks retired on both Nodes, clones and T3 Code projects kept');
+
+    // Declaring the entry absent where it is declared removes the workspace from both Nodes,
+    // node-b offline at first: its T3 Code project, its mise trust and its clean, pushed clone go,
+    // and yq stays installed.
+    const removed = async (name: NodeName) => {
+      const { asAccount, guest } = on(name);
+      success(await guest.run('test ! -e home/work/demo'));
+      expect(await projects(name)).toEqual([]);
+      const left = success(
+        await asAccount(
+          `find home/.local/state/mise/trusted-configs -lname "*/work/demo" | wc -l && test -d home/.local/share/mise/installs/yq/${toolVersion} && echo installed`,
+        ),
+      );
+      expect(left.trim().split('\n')).toEqual(['0', 'installed']);
+    };
+    write(
+      'layers/tag-dev/repeats.yaml',
+      entry(
+        `\n      dir: "\${workspaces.root}/demo"\n      remote: ${shellWord(remote)}\n      state: absent`,
+      ),
+    );
+    const read = 'scripts.outputs:workspace.demo.clone';
+    await inTurn(async (name) => {
+      // The downs of clone and tools wait for their facts, as their applies did.
+      await expect.poll(() => runOf(name), wait).toEqual([read, ...steps].toSorted());
+      const removal = (await plan(name)).run.map(({ operation }) => [
+        operation.id,
+        operation.requires.toSorted(),
+      ]);
+      say(
+        `${name} removal plan: ${removal.map(([id, after]) => `${String(id)} after [${String(after)}]`).join('; ')}`,
+      );
+      const [clone, t3, tools] = steps;
+      expect(Object.fromEntries(removal)).toEqual({
+        [read]: [],
+        [clone!]: [t3, tools],
+        [t3!]: [read],
+        [tools!]: [read],
+      });
+    });
+    relays.get('node-b')!.hold(true);
+    await expect.poll(() => row('node-b'), wait).toMatchObject({ state: 'reported' });
+    const removalA = completed(await hub('apply', 'node-a', '--yes'));
+    await removed('node-a');
+    say(`node-a removal: run ${removalA.run} completed ${removalA.operations.length} operations`);
+    const missedRemoval = await hub('apply', 'node-b', '--yes');
+    expect(missedRemoval.code, missedRemoval.stderr + missedRemoval.stdout).toBe(75);
+    expect(await row('node-b')).toMatchObject({ behind: true, state: 'reported' });
+    expect((await evidence('node-b')).commit).toBe(seed.commit);
+    say('node-b removal while offline: not pushed, behind, clone still there');
+    const returnedAt = Date.now();
+    relays.get('node-b')!.hold(false);
+    await inTurn(async (name) => {
+      await expect.poll(() => row(name), wait).toMatchObject({ behind: false, state: 'ready' });
+    });
+    expect(Date.parse((await row('node-b'))?.lastReportAt ?? '')).toBeGreaterThan(returnedAt);
+    await expect
+      .poll(async () => (await on('node-b').guest.run('test -e home/work/demo')).code, wait)
+      .toBe(1);
+    await removed('node-b');
+    say('node-b after reconnect: removed its clone, trust and T3 Code project; yq stays');
+    // On each Node the clone's down completed after the downs of its consumers.
+    await inTurn(async (name) => {
+      const done = activitySchema
+        .parse(JSON.parse(success(await hub('activity', name, '--limit', '500'))))
+        .filter((e) => e.source === 'operator' && e.event === 'completed');
+      const last = (subject: string) => done.findLastIndex((e) => e.subject === subject);
+      const [clone, t3, tools] = steps.map(last);
+      expect(Math.min(t3!, tools!)).toBeGreaterThan(last('scripts.outputs:workspace.demo.clone'));
+      expect(clone).toBeGreaterThan(Math.max(t3!, tools!));
+    });
+    say('activity: on each Node the clone down completed after the t3 and tools downs');
+
+    // Every Node has applied the absence, so the entry can go: null keeps it withdrawn.
+    write('layers/tag-dev/repeats.yaml', entry(' null'));
+    await inTurn(async (name) => {
+      await expect.poll(() => runOf(name), wait).toEqual([]);
+    });
+    say('absent entry replaced with null: nothing to plan on either Node');
   },
   1200000,
 );

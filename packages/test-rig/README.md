@@ -365,7 +365,7 @@ On the Linux test machine, the test checks that:
 
 ### Prove workspace placement
 
-The workspace test, `src/workspaces.rig.test.ts`, places two workspaces on the Linux test machine with the steps of the `handspike-recipes` skill's worked example, which it reads from `references/workspaces.md`. Start a fresh Debian guest with `bun run rig:up --only linux` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guest needs access to the Debian mirrors, the mise download, the tool mise installs and the T3 Code release on GitHub.
+The workspace test, `src/workspaces.rig.test.ts`, places workspaces on the Linux test machine and removes them with the steps of the `handspike-recipes` skill's worked example, which it reads from `references/workspaces.md`. Start a fresh Debian guest with `bun run rig:up --only linux` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guest needs access to the Debian mirrors, the mise download, the tool mise installs and the T3 Code release on GitHub.
 
 ```sh
 (
@@ -377,7 +377,7 @@ The workspace test, `src/workspaces.rig.test.ts`, places two workspaces on the L
 
 Allow time for downloads, including about 180 MB for T3 Code. The test prints the key lines of its proof, each on a line that starts with `[workspaces]`.
 
-The test sets up the Hub and the guest as the delivery test does, in `~/handspike-workspaces` on the guest, and pairs one Node, `node-a`, by approval. As the operator's preparation, it installs Git and jq with apt if needed, installs the pinned mise release to the Node's `~/.local/bin`, and makes two synthetic bare repositories on the guest. `tool` has a mise configuration that needs trust and asks for `jq`. `site` has none, and already has a clone on another branch, with a local commit, another `origin`, an extra remote and an unsaved file. It installs T3 Code 0.1.16 from the official `linux-arm64` archive, pinned by digest in `src/t3-code.ts`, under the test's home folder, and starts a headless `t3 serve` on loopback with its data there, so no other T3 Code installation or data is involved. The test prepares an owner-only curl file with a ten-minute read-only session for the project list. It adds two projects of the operator's own: `work`, the folder that holds the workspaces, and `work/site`. The Node sets `workspaces.t3: true`.
+The test sets up the Hub and the guest as the delivery test does, in `~/handspike-workspaces` on the guest, and pairs one Node, `node-a`, by approval. As the operator's preparation, it installs Git and jq with apt if needed, installs the pinned mise release to the Node's `~/.local/bin`, and makes three synthetic bare repositories on the guest. `tool` has a mise configuration that needs trust and asks for `jq`. `site` has none, and already has a clone on another branch, with a local commit, another `origin`, an extra remote and an unsaved file. `extra` has no mise configuration and ignores `*.log`. It installs T3 Code 0.1.16 from the official `linux-arm64` archive, pinned by digest in `src/t3-code.ts`, under the test's home folder, and starts a headless `t3 serve` on loopback with its data there, so no other T3 Code installation or data is involved. The test prepares an owner-only curl file with a ten-minute read-only session for the project list. It adds two projects of the operator's own: `work`, the folder that holds the workspaces, and `work/site`. The Node sets `workspaces.t3: true`.
 
 On the Linux test machine, the test checks that:
 
@@ -386,12 +386,15 @@ On the Linux test machine, the test checks that:
 3. The existing `site` clone keeps its branches, checked-out branch, commit, remotes and unsaved file. T3 Code then has exactly the projects `work`, `work/site` and `work/tool`, none archived, and the first two keep their ids and records.
 4. The next plan has no operation, and a second apply pushes nothing, leaves both clones as they were and leaves the T3 Code projects unchanged.
 5. Withdrawing `site` with `null` plans only operations that stop monitoring its three steps, and leaves the clone and its project as they were.
+6. Declaring `tool` absent in the Node's scope, with its values restated, plans the read of its clone first, then the `tools` and `t3` downs, then the `clone` down after both. One apply removes the `work/tool` T3 Code project, the mise trust and the checkout, and leaves `jq` 1.7.1 installed and the other projects as they were.
+7. A second apply completes every operation without running a down, each reporting the clone already absent. Replacing the absent entry with `null` then plans nothing.
+8. Three entries of `extra`, `kept`, `junk` and `busy`, are placed. `kept` gets an unpushed commit, `junk` an ignored `debug.log`, and `busy` a T3 Code thread, started headless with `t3 thread start`. Declaring all three absent fails the `kept` and `junk` clone downs and the `busy` `t3` down, which skips the `busy` clone down. The `tools` downs complete, and so do the `t3` downs of `kept` and `junk`. Each checkout stays with its commit or file, and `busy` keeps its project and thread.
 
 The test stops the T3 Code server and removes `~/handspike-workspaces`, with T3 Code and its data, at the end. It leaves the Git and jq packages installed. Run `bun run rig:down` and close the tmux session afterward.
 
 ### Prove one workspace across the fleet
 
-The fleet workspace test, `src/fleet-workspaces.rig.test.ts`, delivers one bootstrapped workspace to a Debian Node and a macOS Node on one Hub, with the same worked example of the `handspike-recipes` skill. Start fresh Debian and macOS guests together with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guests need the same downloads as the workspace test, plus the `yq` release mise installs.
+The fleet workspace test, `src/fleet-workspaces.rig.test.ts`, delivers one bootstrapped workspace to a Debian Node and a macOS Node on one Hub and removes it again, with the same worked example of the `handspike-recipes` skill. Start fresh Debian and macOS guests together with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guests need the same downloads as the workspace test, plus the `yq` release mise installs.
 
 ```sh
 (
@@ -414,6 +417,9 @@ The test checks that:
 5. `node activity` shows each step planned and completed in one run per Node, `node-a`'s from its apply and `node-b`'s from the catch-up, and no step failed or interrupted.
 6. The next plan of each Node is empty, and `node apply` has nothing to do.
 7. Withdrawing the entry with `null` plans only operations that stop monitoring its three steps. After the apply, each clone and its T3 Code project stay as they were.
+8. Declaring the entry absent in the `dev` scope plans, for each Node, the read of the clone, the `tools` and `t3` downs after it, and the `clone` down after both. With `node-b`'s relay refusing connections again, `node apply node-a` removes the clone, the mise trust and the T3 Code project, and leaves `yq` installed. `node apply node-b` exits 75, and its clone stays.
+9. Once the relay carries connections again, `node-b` reports and removes its workspace with no further command. On each Node the activity shows the `clone` down completed after the `t3` and `tools` downs.
+10. Replacing the absent entry with `null` plans nothing on either Node.
 
 The test stops the T3 Code servers and Agents, and removes the guest folder and the bundle, at the end. It leaves the Debian packages installed. Run `bun run rig:down` and close the tmux session afterward.
 

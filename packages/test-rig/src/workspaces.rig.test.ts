@@ -32,7 +32,9 @@ import {
 // fresh. The other already has a clone on another branch, with another remote and local work,
 // that the steps must reuse as it is. The Node opts in to T3 Code registration, and the real
 // T3 Code CLI and a headless server of its own, with data in the test's home folder, show each
-// workspace become a project once.
+// workspace become a project once. Declaring entries absent then removes a clean, pushed
+// workspace and refuses three that hold work: an unpushed commit, an ignored file and a T3 Code
+// project with a thread.
 
 const success = (result: CommandResult) => {
   expect(result.code, `${result.stderr} ${result.stdout}`).toBe(0);
@@ -59,6 +61,10 @@ const snapshot = (dir: string) =>
     `git -C ${dir} status --porcelain`,
   ].join(' && ');
 const t3Port = 47613;
+/** The operations that read the clone outputs of these entries for the downs of their consumers. */
+const reads = (names: string[]) => names.map((name) => `scripts.outputs:workspace.${name}.clone`);
+/** A repeat entry line that withdraws `name`. */
+const withdrawn = (name: string) => `    ${name}: null\n`;
 const projectsSchema = z.object({
   projects: z.array(
     z.object({
@@ -70,12 +76,27 @@ const projectsSchema = z.object({
     }),
   ),
 });
+const activitySchema = z.array(
+  z.looseObject({
+    event: z.string(),
+    reason: z.string().optional(),
+    source: z.string(),
+    subject: z.string(),
+  }),
+);
+const appliedSchema = z.looseObject({
+  record: z.looseObject({
+    operations: z.array(
+      z.looseObject({ detail: z.string().optional(), id: z.string(), status: z.string() }),
+    ),
+  }),
+});
 const t3Check = z
   .object({ workspace: z.object({ steps: z.object({ t3: z.object({ check: z.string() }) }) }) })
   .parse(Bun.YAML.parse(steps ?? '')).workspace.steps.t3.check;
 
 test.runIf(process.env.HANDSPIKE_RIG === '1')(
-  'two workspace entries converge on a Debian guest, a second apply changes nothing and a withdrawal leaves the clone',
+  'two workspace entries converge on a Debian guest, a withdrawal leaves the clone, and an absent entry removes only a workspace that holds no work',
   async () => {
     if (steps === undefined) {
       throw new Error(
@@ -133,7 +154,10 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
             `${git} init -q seed-site && echo site > seed-site/README`,
             `${git} -C seed-site add README && ${git} -C seed-site commit -qm site`,
             `${git} clone -q --bare seed-site ${shellWord(remote('site'))}`,
-            'rm -rf seed-tool seed-site',
+            `${git} init -q seed-extra && echo extra > seed-extra/README && echo '*.log' > seed-extra/.gitignore`,
+            `${git} -C seed-extra add README .gitignore && ${git} -C seed-extra commit -qm extra`,
+            `${git} clone -q --bare seed-extra ${shellWord(remote('extra'))}`,
+            'rm -rf seed-tool seed-site seed-extra',
             `${git} clone -q ${shellWord(remote('site'))} home/work/site`,
             `${git} -C home/work/site checkout -qb draft`,
             `echo draft > home/work/site/draft && ${git} -C home/work/site add draft && ${git} -C home/work/site commit -qm draft`,
@@ -281,6 +305,148 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       await expect.poll(runOf, wait).toEqual([]);
       expect(await projects()).toEqual(registered);
       say('withdrawn site clone and its T3 Code project left in place');
+
+      // Declaring tool absent in the Node's scope, with its values restated, removes it: the
+      // T3 Code project, the mise trust and the clean, pushed checkout go, the tools stay.
+      const declare = (...lines: string[]) =>
+        write('layers/host-node-a/repeats.yaml', `workspace:\n  entries:\n${lines.join('')}`);
+      const entryOf = (name: string, from: string, state = 'present') =>
+        `    ${name}:\n      dir: work/${name}\n      remote: ${shellWord(remote(from))}\n      state: ${state}\n`;
+      const trusted = async (name: string) =>
+        Number(
+          success(
+            await guest.run(
+              `find home/.local/state/mise/trusted-configs -lname ${shellWord(`*/work/${name}`)} | wc -l`,
+            ),
+          ).trim(),
+        );
+      const jqInstalled = 'ls home/.local/share/mise/installs/jq';
+      expect(await trusted('tool')).toBe(1);
+      expect(success(await guest.run(jqInstalled))).toContain('1.7.1');
+      declare(entryOf('tool', 'tool', 'absent'), withdrawn('site'));
+      // The downs of clone and tools wait for their facts, as their applies did.
+      await expect.poll(runOf, wait).toEqual([...reads(['tool']), ...ids(['tool'])].toSorted());
+      const removal = await plan();
+      const removalRun = removal.plan.run.map((o) => o.operation.id);
+      expect(removalRun[0]).toBe('scripts.outputs:workspace.tool.clone');
+      expect(removalRun.slice(1, 3).toSorted()).toEqual([
+        'scripts.step:workspace.tool.t3',
+        'scripts.step:workspace.tool.tools',
+      ]);
+      expect(removalRun.slice(3)).toEqual(['scripts.step:workspace.tool.clone']);
+      say(`removal plan: ${removal.plan.changes.map((c) => c.detail).join('; ')}`);
+      success(await cli(`apply --yes --digest ${removal.digest}`));
+      success(await guest.run('test ! -e home/work/tool'));
+      expect(await trusted('tool')).toBe(0);
+      expect(success(await guest.run(jqInstalled))).toContain('1.7.1');
+      expect(await projects()).toEqual(projectsBefore);
+      expect(success(await guest.run(site))).toBe(siteBefore);
+      say('tool removed: no checkout, no mise trust, no T3 Code project; jq 1.7.1 still installed');
+      const repeated = appliedSchema.parse(JSON.parse(success(await cli('apply --yes'))));
+      expect(repeated.record.operations.length).toBeGreaterThan(0);
+      for (const op of repeated.record.operations) {
+        expect(op).toMatchObject({
+          detail: expect.stringMatching(
+            /^(already holds|workspace\.tool\.clone is already absent)/u,
+          ),
+          status: 'completed',
+        });
+      }
+      expect(await projects()).toEqual(projectsBefore);
+      say(
+        `second apply: ${repeated.record.operations.map((op) => `${op.id} ${op.detail}`).join('; ')}`,
+      );
+      // Once every Node applied the absence, null keeps the entry withdrawn.
+      declare(withdrawn('tool'), withdrawn('site'));
+      await expect.poll(runOf, wait).toEqual([]);
+      say('absent tool replaced with null: nothing to plan');
+
+      // Three more workspaces of one remote, each with what blocks one down: an unpushed commit,
+      // an ignored file, and a T3 Code project with a thread.
+      const extras = ['busy', 'junk', 'kept'];
+      declare(
+        withdrawn('tool'),
+        withdrawn('site'),
+        ...extras.map((name) => entryOf(name, 'extra')),
+      );
+      await expect.poll(runOf, wait).toEqual(ids(extras));
+      const placing = await plan();
+      success(await cli(`apply --yes --digest ${placing.digest}`));
+      expect((await projects()).map((p) => p.workspaceRoot)).toEqual([
+        'work',
+        'work/busy',
+        'work/junk',
+        'work/kept',
+        'work/site',
+      ]);
+      success(
+        await guest.run(
+          `${git} -C home/work/kept commit -q --allow-empty -m local-work && echo debug > home/work/junk/debug.log`,
+        ),
+      );
+      const thread = success(
+        await asAccount(
+          'cd "$HOME" && timeout 60 t3 thread start --provider codex --model gpt-5 --title proof work/busy hello',
+        ),
+      ).trim();
+      const threads = async () =>
+        success(await asAccount('cd "$HOME/work/busy" && t3 thread list --json'));
+      expect(await threads()).toContain(thread);
+      const keptHead = success(await guest.run('git -C home/work/kept rev-parse HEAD'));
+      say(
+        `blockers: kept has an unpushed commit, junk an ignored debug.log, busy thread ${thread}`,
+      );
+
+      declare(
+        withdrawn('tool'),
+        withdrawn('site'),
+        ...extras.map((name) => entryOf(name, 'extra', 'absent')),
+      );
+      await expect.poll(runOf, wait).toEqual([...reads(extras), ...ids(extras)].toSorted());
+      const blocked = await plan();
+      const refused = await cli(`apply --yes --digest ${blocked.digest}`);
+      expect(refused.code, refused.stdout).not.toBe(0);
+      const activity = activitySchema.parse(
+        JSON.parse(success(await hub('activity', 'node-a', '--limit', '500'))),
+      );
+      const outcome = (subject: string) =>
+        activity.findLast(
+          (e) =>
+            e.source === 'operator' &&
+            e.subject === subject &&
+            ['completed', 'failed', 'interrupted', 'skipped'].includes(e.event),
+        );
+      const outcomes = Object.fromEntries(
+        ids(extras).map((id) => [id.slice('scripts.step:workspace.'.length), outcome(id)?.event]),
+      );
+      expect(outcomes).toEqual({
+        'busy.clone': 'skipped',
+        'busy.t3': 'failed',
+        'busy.tools': 'completed',
+        'junk.clone': 'failed',
+        'junk.t3': 'completed',
+        'junk.tools': 'completed',
+        'kept.clone': 'failed',
+        'kept.t3': 'completed',
+        'kept.tools': 'completed',
+      });
+      for (const id of ['busy.t3', 'junk.clone', 'kept.clone']) {
+        say(`${id} ${outcomes[id]}: ${outcome(`scripts.step:workspace.${id}`)?.reason ?? ''}`);
+      }
+      expect(success(await guest.run('git -C home/work/kept rev-parse HEAD'))).toBe(keptHead);
+      expect(success(await guest.run('git -C home/work/kept log -1 --format=%s')).trim()).toBe(
+        'local-work',
+      );
+      success(await guest.run('test -s home/work/junk/debug.log && test -d home/work/busy/.git'));
+      expect(await threads()).toContain(thread);
+      expect((await projects()).map((p) => p.workspaceRoot)).toEqual([
+        'work',
+        'work/busy',
+        'work/site',
+      ]);
+      say(
+        'refused: kept keeps its commit, junk its ignored file, busy its project, thread and checkout',
+      );
     } finally {
       for (const end of ends.toReversed()) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- stop guest processes before the Hub.
