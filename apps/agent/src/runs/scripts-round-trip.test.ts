@@ -219,6 +219,80 @@ test('withdrawing the consumer and explicitly removing the producer retires both
   expect((await plan()).plan.changes.map((row) => row.item)).toEqual(['version']);
 }, 15000);
 
+test('an absent consumer and its absent producer are removed consumer first, then found absent', async () => {
+  const { agent, apply, edit, plan, settled } = await fixture(example);
+  await apply();
+  await settled();
+  edit(`version:
+  state: absent
+  outputs: [location]
+  check: |
+    test "$HANDSPIKE_STATE" = absent || exit 3
+    file="$HOME/.tool-version"
+    test -f "$file" || exit 1
+    printf '%s' "$file" > "$HANDSPIKE_OUTPUTS/location"
+    exit 2
+  down: |
+    test -f "$HOME/.tool-view" && exit 4
+    rm "$location" && echo version >> downs
+view:
+  state: absent
+  inputs: {SOURCE: {step: version, output: location}}
+  check: test -f "$HOME/.tool-view" || exit 1
+  down: |
+    test -f "$SOURCE" || exit 4
+    rm "$HOME/.tool-view" && echo view >> downs
+`);
+  expect(
+    (await plan()).plan.run.map(({ description, operation }) => [operation.id, description]),
+  ).toEqual([
+    ['scripts.outputs:version', 'read the outputs of version for the downs of its consumers'],
+    ['scripts.step:view', expect.stringContaining('run down')],
+    ['scripts.step:version', expect.stringContaining('run down')],
+  ]);
+  expect(await apply()).toMatchObject([
+    { detail: 'read the outputs of version', status: 'completed' },
+    { status: 'completed' },
+    { status: 'completed' },
+  ]);
+  await settled();
+  expect(readFileSync(join(agent.home, 'downs'), 'utf8')).toBe('view\nversion\n');
+  expect(agent.kept?.all()).toEqual([]);
+  expect(await apply()).toMatchObject([
+    { detail: 'version is already absent', status: 'completed' },
+    { detail: 'already holds: its producer version is absent', status: 'completed' },
+    { detail: 'already holds', status: 'completed' },
+  ]);
+  await settled();
+  expect(readFileSync(join(agent.home, 'downs'), 'utf8')).toBe('view\nversion\n');
+}, 15000);
+
+test('an Agent upgraded past the scripts.step version that kept its checks checks each step again once', async () => {
+  const { agent, apply, edit, plan, schedule, settled } = await fixture(example);
+  await apply();
+  await settled();
+  // The rows an Agent that held scripts.step version 1 kept.
+  for (const row of agent.kept?.all() ?? []) {
+    const { formula, recorded, thing } = row;
+    agent.kept?.apply(thing, { formula, formulaVersion: 1, kind: 'record', recorded }, row.keptAt);
+  }
+  edit(example.slice(0, example.indexOf('view:')));
+  expect((await schedule())?.things).toMatchObject([
+    { outcome: 'unchecked', reason: 'formula-version-lost', thing: 'scripts.step:version' },
+    { outcome: 'unchecked', reason: 'formula-version-lost', thing: 'scripts.step:view' },
+  ]);
+  expect((await plan()).plan.run.map(({ description }) => description).toSorted()).toEqual([
+    expect.stringContaining('check version'),
+    'stop monitoring view',
+  ]);
+  expect(await apply()).toMatchObject([{ status: 'completed' }, { status: 'completed' }]);
+  await settled();
+  expect(agent.kept?.all()).toMatchObject([{ formulaVersion: 2, thing: 'scripts.step:version' }]);
+  // The Hub plans from the drift the Agent last reported, until its next check-in.
+  expect((await schedule())?.things).toEqual([]);
+  expect((await plan()).plan.run).toEqual([]);
+}, 15000);
+
 test('withdrawal retires a refused check even after restart and leaves its resource alone', async () => {
   const { apply, edit, plan, schedule, settled, trip } = await fixture(`mark:
   inputs: {API_TOKEN_FILE: ".config/tool/path"}

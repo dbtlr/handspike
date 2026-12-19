@@ -14,7 +14,11 @@ import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { jobFormula } from '@handspike/engine/formulas/jobs.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
-import { checkAccount, scriptThing } from '@handspike/engine/formulas/scripts.js';
+import {
+  checkAccount,
+  scriptOutputsThing,
+  scriptThing,
+} from '@handspike/engine/formulas/scripts.js';
 import { policyId } from '@handspike/engine/formulas/updates.js';
 import {
   passwordlessSudoSchema,
@@ -142,6 +146,10 @@ const rowOf = ({ action, detail, item, provider }: Change): PlanRow => ({
   item,
   provider,
 });
+
+// The operations of one script step. The read of its outputs runs the step's check, so it needs
+// what the step's own operation needs.
+const scriptIds = (name: string) => [scriptThing(name), scriptOutputsThing(name)];
 
 /** Use the same prerequisites at plan time and immediately before pushing.
  * Only read inventory for work that needs it. Historical answers never release a hold. */
@@ -379,7 +387,9 @@ async function planFor(
   }
   for (const step of composed.scripts.values()) {
     if (step.elevation && step.elevation !== 'user') {
-      needs.set(scriptThing(step.name), 'declared');
+      for (const id of scriptIds(step.name)) {
+        needs.set(id, 'declared');
+      }
     }
   }
   // apt changes run through sudo; under `apt.elevation: sudo` that is a need known at planning.
@@ -396,12 +406,10 @@ async function planFor(
     string,
     { checkAs: 'user' | 'root'; elevation: 'user' | 'sudo' | 'root' }
   >([
-    ...[...composed.scripts.values()].map(
-      (step) =>
-        [
-          scriptThing(step.name),
-          { checkAs: checkAccount(step), elevation: step.elevation ?? 'user' },
-        ] as const,
+    ...[...composed.scripts.values()].flatMap((step) =>
+      scriptIds(step.name).map(
+        (id) => [id, { checkAs: checkAccount(step), elevation: step.elevation ?? 'user' }] as const,
+      ),
     ),
     ...[...apt].map(([id, elevation]) => [id, { checkAs: 'user', elevation }] as const),
   ]);
@@ -433,15 +441,17 @@ async function planFor(
   );
   const heldFormulas = new Set(reported.formulas.map(({ name, version }) => `${name}\n${version}`));
   const requirements = new Map(
-    [...composed.scripts.values()].map(
-      (step) =>
-        [
-          scriptThing(step.name),
-          {
-            needsFacts: step.needsFacts,
-            permissionKeys: step.passwordlessSudo?.map(permissionKey),
-          },
-        ] as const,
+    [...composed.scripts.values()].flatMap((step) =>
+      scriptIds(step.name).map(
+        (id) =>
+          [
+            id,
+            {
+              needsFacts: step.needsFacts,
+              permissionKeys: step.passwordlessSudo?.map(permissionKey),
+            },
+          ] as const,
+      ),
     ),
   );
   const holds = new Map(

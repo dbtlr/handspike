@@ -130,7 +130,7 @@ test('node plan leaves a behind record as it was', async () => {
 
 test('node plan --sudo previews an authorized run without changing the Node', async () => {
   const opened = openDatabase(database);
-  nodeReporter(opened, nodeA).report({ formulas: [{ name: 'scripts.step', version: 1 }] });
+  nodeReporter(opened, nodeA).report({ formulas: [{ name: 'scripts.step', version: 2 }] });
   opened.close();
   const checkout = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',

@@ -101,9 +101,10 @@ export const scriptsPlanner: Planner = {
     const { steps: current, markers } =
       data === undefined ? { steps: [], markers: [] } : scriptData.parse(data);
     const seen = new Map(current.map((row) => [row.thing, row]));
-    // Keep the digest and the operation on the same version 1 shape.
+    // Keep the digest and the operation on the shape version 1 read, so a digest kept by an
+    // earlier version still matches the same declaration.
     const steps = [...scripts.values()].map(({ needsFacts: _facts, ...step }) => {
-      // An explicit default must still work with a version 1 Agent.
+      // An explicit default keeps that shape.
       if (step.elevation === 'user') {
         delete step.elevation;
       }

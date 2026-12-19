@@ -1170,7 +1170,7 @@ test('a network barrier requires a reviewed digest and explicit support even for
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ngrants: [apply]\n',
     'layers/base/scripts.yaml': "route: {changesNetwork: true, check: 'false', apply: 'true'}",
   });
-  reporter.report({ formulas: [{ name: 'scripts.step', version: 1 }], version });
+  reporter.report({ formulas: [{ name: 'scripts.step', version: 2 }], version });
   const app = appFor(checkout);
   const party = 'cli/0.3.0';
   const { digest } = JSON.parse((await answered(app, 'POST', planPath, { party })).body);

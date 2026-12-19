@@ -377,7 +377,7 @@ test('a Node holding only the file formula finishes the write before apply exits
 test('a sudo hold names the command for the same Node and keeps it behind for sudo', async () => {
   const opened = openDatabase(database);
   nodeReporter(opened, nodeA).report({
-    formulas: [{ name: 'scripts.step', version: 1 }],
+    formulas: [{ name: 'scripts.step', version: 2 }],
     version: Package.version,
   });
   opened.close();
@@ -428,7 +428,7 @@ test.each(['formula', 'inventory', 'producer'])(
     if (missing !== 'formula') {
       const opened = openDatabase(database);
       nodeReporter(opened, nodeA).report({
-        formulas: [{ name: 'scripts.step', version: 1 }],
+        formulas: [{ name: 'scripts.step', version: 2 }],
         version: Package.version,
       });
       opened.close();
@@ -638,7 +638,7 @@ test('an absent Hub identity file holds an access barrier before push and is nev
   try {
     recordAccessRoute(opened, nodeA, ssh);
     nodeReporter(opened, nodeA).report({
-      formulas: [{ name: 'scripts.step', version: 1 }],
+      formulas: [{ name: 'scripts.step', version: 2 }],
       version: Package.version,
     });
   } finally {

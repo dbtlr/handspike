@@ -525,7 +525,7 @@ use:
 
 const recipeFormulas = [
   { name: 'files.file', version: 3 },
-  { name: 'scripts.step', version: 1 },
+  { name: 'scripts.step', version: 2 },
 ];
 
 test('a missing inventory fact holds a script and its consumer but still sends the file', async () => {
@@ -569,7 +569,7 @@ test('a negative answer permits setup, but an inconclusive refresh invalidates t
   const initial = await planned(checkout);
   expect(initial.run.map((entry) => entry.operation.id)).toContain('scripts.step:setup');
   const setup = initial.run.find(({ operation }) => operation.id === 'scripts.step:setup')!;
-  expect(setup.operation.formulaVersion).toBe(1);
+  expect(setup.operation.formulaVersion).toBe(2);
   expect(setup.operation.inputs).not.toHaveProperty('needsFacts');
   expect(planView(initial).run).not.toContainEqual(
     expect.objectContaining({ needsFacts: expect.anything() }),
@@ -599,7 +599,7 @@ test('a negative answer permits setup, but an inconclusive refresh invalidates t
   ]);
 });
 
-test('an empty recipe check list leaves the strict version 1 script inputs unchanged', async () => {
+test('an empty recipe check list leaves the strict script inputs unchanged', async () => {
   nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
   const script = { apply: 'true', check: 'true' };
   const checkout = (step: typeof script & { needsFacts?: string[] }) =>
@@ -610,7 +610,87 @@ test('an empty recipe check list leaves the strict version 1 script inputs uncha
   const original = await planned(checkout(script));
   const empty = await planned(checkout({ ...script, needsFacts: [] }));
   expect(empty.run[0]?.operation).toEqual(original.run[0]?.operation);
-  expect(empty.run[0]?.operation.formulaVersion).toBe(1);
+  expect(empty.run[0]?.operation.formulaVersion).toBe(2);
+});
+
+const absentPair = (folder: string) =>
+  writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': `
+folder:
+  state: absent
+${folder}
+  outputs: [path]
+  check: 'exit 1'
+  down: 'true'
+record:
+  state: absent
+  inputs: {FOLDER: {step: folder, output: path}}
+  check: 'exit 1'
+  down: 'true'
+`,
+  });
+
+test('an Agent without the read of script outputs holds the read, its consumer and its producer', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const result = await planned(absentPair(''));
+  expect(result.run).toEqual([]);
+  expect(result.held.map(({ id, reason }) => [id, reason])).toEqual([
+    [
+      'scripts.outputs:folder',
+      { formula: 'scripts.outputs', kind: 'formula-not-held', version: 1 },
+    ],
+    ['scripts.step:record', { kind: 'requires-held', operation: 'scripts.outputs:folder' }],
+    ['scripts.step:folder', { kind: 'requires-held', operation: 'scripts.step:record' }],
+  ]);
+});
+
+const readFormulas = [...recipeFormulas, { name: 'scripts.outputs', version: 1 }];
+
+test('the read of a producer carries the producer’s inventory facts', async () => {
+  nodeReporter(database, nodeA).report({ formulas: readFormulas });
+  const result = await planned(absentPair("  needsFacts: ['program:tool']"));
+  expect(result.held.map(({ id, reason }) => [id, reason])).toEqual([
+    [
+      'scripts.outputs:folder',
+      { fact: 'program:tool', kind: 'requires-held', operation: 'inventory:program:tool' },
+    ],
+    ['scripts.step:record', { kind: 'requires-held', operation: 'scripts.outputs:folder' }],
+    [
+      'scripts.step:folder',
+      { fact: 'program:tool', kind: 'requires-held', operation: 'inventory:program:tool' },
+    ],
+  ]);
+});
+
+test('the read of an elevated producer needs sudo as the producer does', async () => {
+  nodeReporter(database, nodeA).report({ formulas: readFormulas });
+  const checkout = absentPair('  elevation: sudo');
+  const ordinary = await planned(checkout);
+  expect(ordinary.run).toEqual([]);
+  expect(ordinary.held[0]).toMatchObject({
+    elevation: 'sudo',
+    id: 'scripts.outputs:folder',
+    needsSudo: 'declared',
+    reason: { kind: 'attended' },
+  });
+  const result = await planNode({ checkout, database, now: () => at(0) }, nodeA, 'operator', {
+    sudo: true,
+  });
+  if (result.kind !== 'planned') {
+    throw new Error('no plan');
+  }
+  expect(
+    result.plan.run.map(({ operation, needsSudo }) => [
+      operation.id,
+      operation.attended,
+      needsSudo,
+    ]),
+  ).toEqual([
+    ['scripts.outputs:folder', true, 'declared'],
+    ['scripts.step:record', false, undefined],
+    ['scripts.step:folder', true, 'declared'],
+  ]);
 });
 
 test('an operator can release sudo holds and their dependents without releasing inventory holds', async () => {

@@ -1,0 +1,4 @@
+- Add `state: absent` to a repeat entry in `repeats.yaml`, which runs the down of each of its steps with the entry's values. Planning refuses an absent entry with a step that has no `down`.
+- Allow an absent script step to take an output from an absent step. The plan reads the producer's outputs with its check, runs the consumer's down first and the producer's down only after it, and completes a consumer without running its Bash when its producer is already absent.
+- Give every script check, apply and down `HANDSPIKE_STATE`, the step's declared state, so a step can settle under either declaration. `HANDSPIKE_STATE` is reserved for Handspike.
+- Change the Agent to check each script step again once after an upgrade, including a step the configuration no longer declares, whose check it then stops monitoring.
