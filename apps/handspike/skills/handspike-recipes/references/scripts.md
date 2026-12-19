@@ -80,6 +80,65 @@ The check writes each declared output to `$HANDSPIKE_OUTPUTS/<name>`. Use `print
 
 A step's `down` also receives the step's own outputs, from the check that exited 0 or 2, under their names.
 
+## Repeat steps for each entry
+
+When the same steps place several things of one kind, such as each workspace a Node holds, declare them once in `repeats.yaml` and list the entries. A repeat names its `inputs` and its `steps`. Each entry gives a text value for every input, and its values can use variables.
+
+`layers/base/repeats.yaml`:
+```yaml
+checkout:
+  inputs: [dir, remote]
+  steps:
+    clone:
+      inputs:
+        DIR: {entry: dir}
+        REMOTE: {entry: remote}
+      outputs: [path]
+      check: |
+        printf '%s' "$DIR" > "$HANDSPIKE_OUTPUTS/path" || exit 3
+        test -d "$DIR/.git" || exit 1
+      apply: |
+        git clone "$REMOTE" "$DIR"
+    hooks:
+      inputs:
+        DIR: {step: clone, output: path}
+      check: |
+        current=$(git -C "$DIR" config --local --get core.hooksPath)
+        case $? in
+          0) test "$current" = .githooks || exit 2 ;;
+          1) exit 1 ;;
+          *) exit 3 ;;
+        esac
+      apply: |
+        git -C "$DIR" config --local core.hooksPath .githooks
+```
+
+`layers/tag-dev/repeats.yaml`:
+```yaml
+checkout:
+  entries:
+    tool:
+      dir: "/srv/work/tool"
+      remote: "https://example.com/org/tool.git"
+    site:
+      dir: "/srv/work/site"
+      remote: "https://example.com/org/site.git"
+```
+
+`layers/host-node-a/repeats.yaml`:
+```yaml
+checkout:
+  entries:
+    site: null
+```
+
+- **Placed steps.** Each entry becomes ordinary script steps named `<repeat>.<entry>.<step>`, such as `checkout.tool.clone`, each with its own plan line, check and drift report. Steps take every field a `scripts.yaml` step takes.
+- **Inputs.** `{entry: dir}` passes the entry's `dir`. `{step: clone, output: path}` names a step of the same repeat and reads that step in the same entry. A `scripts.yaml` step can read a placed step by its full name, such as `{step: checkout.tool.clone, output: path}`.
+- **Scopes.** A narrower scope replaces a repeat's `inputs` and `steps` together, and replaces an entry as a whole. `null` withdraws an entry: its steps stop being monitored and what they made stays. Tags that disagree about either need the Node to settle it.
+- **Names.** Repeat, entry and step names, and the inputs a repeat declares, use only ASCII letters, digits, `-` and `_`. A repeat input cannot be named `state`.
+- **No absent entries yet.** An entry cannot declare `state`. To remove what an entry placed, declare that removal with its own `scripts.yaml` step.
+- **Planning fails** for a missing or unknown input, an `{entry: ...}` or `{step: ...}` the repeat does not declare, entries, or a withdrawal, for a repeat that no scope gives steps, and a placed name that is also a `scripts.yaml` step.
+
 ## Choose the account
 
 | `elevation` | Apply and down run as | Check runs as |

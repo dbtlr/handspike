@@ -14,6 +14,8 @@ import type { KeyParts } from './keys.js';
 import { composePackages, packageDocument } from './packages.js';
 import type { PackageDocument } from './packages.js';
 import { readDocument } from './read.js';
+import { addRepeats, composeRepeats } from './repeats.js';
+import type { RepeatParts } from './repeats.js';
 import { composeScripts, scriptDeclarations } from './scripts.js';
 import type { Script, ScriptParts } from './scripts.js';
 import { selectValue } from './values.js';
@@ -96,7 +98,7 @@ export function renderedFormat(path: string): 'toml' | 'json' | null {
 function unreadPath(path: string): string {
   return path === 'workspaces.yaml'
     ? 'handspike no longer reads a workspace root, so nothing carries out this document: remove it'
-    : 'a scope can hold files/, files.yaml, keys.yaml, jobs.yaml, packages.yaml, scripts.yaml, variables.yaml and grants.yaml';
+    : 'a scope can hold files/, files.yaml, keys.yaml, jobs.yaml, packages.yaml, repeats.yaml, scripts.yaml, variables.yaml and grants.yaml';
 }
 
 async function walk(repo: string, dir: string): Promise<string[]> {
@@ -125,6 +127,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const keyParts: KeyParts = new Map();
   const parts: FileParts = new Map();
   const scriptParts: ScriptParts = new Map();
+  const repeatParts: RepeatParts = new Map();
   const layers = [];
   sourceInfo(repo, join(repo, 'layers'));
   await rejectRoles(repo);
@@ -153,6 +156,8 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
           choices.push({ scope: name, value: step.value });
           scriptParts.set(step.name, choices);
         }
+      } else if (path === 'repeats.yaml') {
+        await readDocument(repo, source, (raw) => addRepeats(repeatParts, name, raw ?? {}));
       } else if (path === 'jobs.yaml') {
         const jobs = await readDocument(repo, source, (raw) => jobDocument.parse(raw ?? {}));
         for (const [id, value] of Object.entries(jobs)) {
@@ -214,7 +219,12 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
         }
       : {}),
     ...(packageParts.length ? { packages: composePackages(packageParts, origins) } : {}),
-    scripts: composeScripts(scriptParts, variables, origins),
+    scripts: composeScripts(
+      scriptParts,
+      variables,
+      origins,
+      composeRepeats(repeatParts, variables, origins),
+    ),
     ...composed,
     origins,
     variables,

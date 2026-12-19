@@ -330,6 +330,14 @@ _Avoid_: Parameter, setting
 A named piece of work in a recipe, with a check and an apply.
 _Avoid_: Task, job
 
+**Repeat**:
+A named group of steps declared once and placed once for each of its entries.
+_Avoid_: Template, loop, pattern
+
+**Repeat entry**:
+One named use of a repeat, with the values for its inputs.
+_Avoid_: Instance, item
+
 **Down**:
 The part of a script step that removes what the step manages when its absence is declared.
 _Avoid_: Rollback script, undo
