@@ -654,7 +654,9 @@ installed, because other workspaces can share them. The checkout goes last,
 only after both of those steps succeed, and only when it has no local changes,
 no untracked or ignored files, no stashes, no other worktrees, and no commit
 that is missing from the checkout's own remote-tracking branches. Otherwise the
-step fails, lists what it found and leaves the checkout in place. The check
+step fails and leaves the checkout in place. The run reports only the down's
+exit, because Handspike does not copy script output; the `handspike-recipes`
+skill lists the Git commands that show what blocks it. The check
 never fetches, so a commit counts as pushed when the last fetch recorded it.
 Nothing else in the checkout's Git folder is checked: local tags, local Git
 configuration and hooks go with the folder. Push or copy them first.
