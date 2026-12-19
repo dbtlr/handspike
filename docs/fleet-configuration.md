@@ -442,7 +442,8 @@ the file as the managed account, including any final newline. A root check
 must leave each declared output readable by that account. Use `printf '%s'` to omit it. Output values travel as environment
 inputs and stay out of reports, history and stored checks. The Agent cleans up
 the temporary directory on success and failure. A missing required output
-fails the consumer before it runs.
+fails the consumer before it runs, unless the consumer is absent and its
+producer is already absent, as described below.
 
 A reference such as `{step: version, output: location}` orders the producer
 before the consumer. Reject unknown steps, undeclared outputs and cycles before
@@ -456,13 +457,17 @@ and for outputs passed to a down.
 A present step cannot take an output from an absent step, and planning refuses
 it. When a consumer and its producer are both declared absent, the consumer is
 removed first. The plan shows one more line for the producer, which reads its
-outputs with its check. Then the consumer runs its check and, if needed, its
-down with those outputs. Only after that does the producer run its own check
-and down. If the read or the consumer fails, the producer's down does not run.
+outputs with its check. The read keeps the outputs when the check exits 0 or 2,
+because under absence both mean the producer is still there. Then the consumer
+runs its check and, if needed, its down with those outputs. Only after that
+does the producer run its own check and down. If the read or the consumer
+fails, the producer's down does not run.
 When the read finds the producer already absent (exit 1), each absent consumer
 completes without running its Bash, and the run detail names the absent
 producer. A consumer whose producer is gone has nothing left to aim its down
-at. If something the consumer placed outside the producer is still there, such
+at. Such a consumer counts as absent for its own consumers too, so in a chain
+of absent steps, everything downstream of an absent producer completes the
+same way, each naming its own producer. If something the consumer placed outside the producer is still there, such
 as a record naming the producer's folder, remove it by hand. The Agent cannot
 reach it.
 
@@ -584,8 +589,8 @@ Set `state: absent` on an entry to remove what it placed. The entry keeps its
 values, because each step's down works on them, and it follows the input rules
 of a present entry. Every step of an absent entry becomes an absent step, so
 each needs a `down`. Planning refuses an absent entry with a step that has no
-`down`, and names the step. Give that step a `down`, or withdraw the entry with
-`null` to leave its resources in place.
+`down`. The refusal names the step and says to give it a `down`, or to
+withdraw the entry with `null` to leave its resources in place.
 
 ```yaml
 # layers/host-node-a/repeats.yaml
@@ -603,7 +608,10 @@ add `state: absent` where the entry is declared. The steps of an absent entry
 run their downs consumers first, as [absent steps in
 `scripts.yaml`](#pass-a-result-to-another-step) do. Keep the absence declared
 until every Node that held the entry has applied it, including Nodes that were
-offline. After that, delete the entry.
+offline. After that, delete an entry that is absent where it was declared. An
+absent entry in a narrower scope overrides a broader scope's present entry, so
+deleting it would bring the present entry back. Replace it with `null` instead,
+which keeps the broader entry withdrawn on those Nodes.
 
 Planning fails and names the repeat and entry when:
 
@@ -639,15 +647,17 @@ and matches the exact workspace folder. The apply adds a missing project
 through the T3 Code CLI. Withdrawing an entry stops monitoring the workspace
 and leaves its checkout, trust, tools and project in place.
 
-Declaring an entry absent removes the workspace, but only when nothing would be
-lost. The T3 Code project is removed without its threads, and mise trust is
-revoked. A project that still has threads stays. The tools stay installed,
-because other workspaces can share them. The checkout goes last, only after
-both of those steps succeed, and only when it has no local changes, no untracked or ignored
-files, no stashes, no other worktrees, and no commit that is missing from the
-checkout's own remote-tracking branches. Otherwise the step fails, lists what
-it found and leaves the checkout in place. The check never fetches, so a commit
-counts as pushed when the last fetch recorded it.
+Declaring an entry absent removes the workspace only when its files and
+commits are safe. The T3 Code project is removed without its threads, and mise
+trust is revoked. A project that still has threads stays. The tools stay
+installed, because other workspaces can share them. The checkout goes last,
+only after both of those steps succeed, and only when it has no local changes,
+no untracked or ignored files, no stashes, no other worktrees, and no commit
+that is missing from the checkout's own remote-tracking branches. Otherwise the
+step fails, lists what it found and leaves the checkout in place. The check
+never fetches, so a commit counts as pushed when the last fetch recorded it.
+Nothing else in the checkout's Git folder is checked: local tags, local Git
+configuration and hooks go with the folder. Push or copy them first.
 
 [The rig proof](../packages/test-rig/README.md#prove-workspace-placement)
 places two workspaces on a disposable Debian Node with its own T3 Code server.

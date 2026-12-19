@@ -35,6 +35,9 @@ wrong, so follow `position` even when the times go backwards.
 | `job` | Node and the `name`, `installation` and `scheduledAt` in `occurrence` | The Node's scheduler handled a due time. Follow the occurrence across Agent restarts and log changes. |
 
 `completed` means the check passed. The desired state may already have held.
+One exception: an absent script step whose producer is already absent
+completes without running its check, and the reason names that producer
+([Pass a result to another step](fleet-configuration.md#pass-a-result-to-another-step)).
 `failed` means the operation did not complete. A failure may follow a partial
 change. `interrupted` means an outcome was missing when the Agent restarted or
 the Hub learned the log had changed. The reason says when the Hub knows the
