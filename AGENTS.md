@@ -30,7 +30,7 @@ CI runs `bun run verify` on every pull request and every push to `main`, as the 
 - `.vite-hooks/`: git hooks. `bun install` points git at them.
 - `.agents/skills/` and `.claude/skills/`: skills for agents working in the repository.
 
-An app imports another app's modules only in a test, and only where the test proves the two programs fit together: `apps/agent`'s round trips with the Hub, pairing among them, and `apps/handspike`'s requests to the Hub import the Hub's modules, so `@handspike/hub` is a development dependency of both. The test rig's connection and pairing proofs do the same, to read the Hub's real database and store. Code the programs share at run time goes in `packages/`.
+An app imports another app's modules only in a test, and only where the test proves the two programs fit together: `apps/agent`'s round trips with the Hub, pairing among them, and `apps/handspike`'s requests to the Hub import the Hub's modules, so `@handspike/hub` is a development dependency of both. The test rig's connection and pairing proofs do the same, to read the Hub's real database and store. The rig also imports the CLI's recipe example reader so the workspace proof runs the Bash that the installed skill teaches. Code the programs share at run time goes in `packages/`.
 
 A package is a directory under `apps/` or `packages/` with a `package.json`. Give it:
 

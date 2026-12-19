@@ -363,6 +363,31 @@ On the Linux test machine, the test checks that:
 8. With `apt.elevation: user` and the sudo rule `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` in `/etc/sudoers.d`, the plan sends an install with ordinary work, and an ordinary apply installs `tree` with no password. With the rule removed, an ordinary apply of `figlet` ends with that operation failed as needing sudo and exits 80. The next plan holds it as a discovered need, and an authorized apply installs it.
 9. A second plan after the applies settle needs no operation.
 
+### Prove workspace placement
+
+The workspace test, `src/workspaces.rig.test.ts`, places two workspaces on the Linux test machine with the steps of the `handspike-recipes` skill's worked example, which it reads from `references/workspaces.md`. Start a fresh Debian guest with `bun run rig:up --only linux` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guest needs access to the Debian mirrors, the mise download and the tool mise installs.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/workspaces.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+It takes under a minute once the binaries are built. The test prints the key lines of its proof, each on a line that starts with `[workspaces]`.
+
+The test sets up the Hub and the guest as the delivery test does, in `~/handspike-workspaces` on the guest, and pairs one Node, `node-a`, by approval. As the operator's preparation, it installs git with apt when the guest has none, installs the pinned mise release to the Node's `~/.local/bin`, and makes two synthetic bare repositories on the guest. `tool` has a mise configuration that needs trust and asks for `jq`. `site` has none, and already has a clone on another branch, with a local commit, another `origin`, an extra remote and an unsaved file.
+
+On the Linux test machine, the test checks that:
+
+1. The first plan places `clone` and `tools` for both entries, with nothing held, and one apply clones `tool`, trusts its mise configuration and installs `jq`.
+2. The existing `site` clone keeps its branches, checked-out branch, commit, remotes and unsaved file.
+3. The next plan has no operation, and a second apply pushes nothing and leaves both clones as they were.
+4. Withdrawing `site` with `null` plans only operations that stop monitoring its two steps, and leaves the clone as it was.
+
+The test removes `~/handspike-workspaces` at the end. It leaves the git package installed. Run `bun run rig:down` and close the tmux session afterward.
+
 ### Prove automatic upgrades while disconnected
 
 Run these cases separately, **each on a fresh guest**. Start the rig as
