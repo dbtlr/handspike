@@ -72,7 +72,12 @@ export type Privilege = 'user' | 'sudo' | 'ssh-access';
  * not recognize, it says so, with everything it found, and the operation fails without applying.
  */
 export type Probed<Found> =
-  | { known: true; found: Found }
+  | {
+      known: true;
+      found: Found;
+      /** What `runOperations` reports, in place of `already holds`, when the check holds. */
+      detail?: string;
+    }
   | { known: false; reason: string; findings: unknown };
 
 /**

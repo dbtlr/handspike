@@ -4,7 +4,7 @@ import type { Executor } from '../executor/executor.js';
 import { NeedsSudoError } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { checkPermission, permissionIssue } from '../inventory/permissions.js';
-import { dependencies, recordedScript, scriptOperation } from '../layers/scripts.js';
+import { dependencies, recordedScript, scriptInputs, scriptOperation } from '../layers/scripts.js';
 import type { Script, ScriptOperation, RecordedScript } from '../layers/scripts.js';
 import { environment, readOutputs } from './script-outputs.js';
 
@@ -110,9 +110,22 @@ async function bash(
   return invoke(['-c', supervise, 'handspike', source]);
 }
 
+// The producer of an absent step that left it no outputs, because that producer is absent too.
+function goneProducer(ctx: FormulaContext, step: Script | RecordedScript) {
+  if (!('state' in step) || step.state !== 'absent') {
+    return undefined;
+  }
+  return dependencies(step).find((input) => !ctx.outputs.has(input.step))?.step;
+}
+
 async function probe(ctx: FormulaContext, step: Script | RecordedScript): Promise<Probed<number>> {
   const { executor } = ctx;
   ctx.outputs.delete(step.name);
+  // Its down has nothing left to aim at, and it leaves no outputs for its own consumers.
+  const gone = goneProducer(ctx, step);
+  if (gone !== undefined) {
+    return { known: true, found: 1, detail: `already holds: its producer ${gone} is absent` };
+  }
   const env = environment(ctx, step);
   let outputs;
   const directory = await executor.temporaryDirectory();
@@ -186,9 +199,19 @@ const drift: Drift<ScriptOperation, number, RecordedScript> = {
   holds: (_step, code) => code === 0,
 };
 
+// A check needs the authorization and standing permissions its step declares.
+async function checkStep(ctx: FormulaContext, step: Script) {
+  if (step.elevation && step.elevation !== 'user' && !ctx.executor.sudoAuthorized) {
+    throw new NeedsSudoError();
+  }
+  await requirePermissions(ctx.executor, step);
+  return probe(ctx, step);
+}
+
+/** Version 2 gives every check, apply and down `HANDSPIKE_STATE`. */
 export const scriptStep: Formula<ScriptOperation, number> = {
   name: 'scripts.step',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: scriptOperation,
   changesNetwork: (step) => !('retire' in step) && step.changesNetwork === true,
@@ -203,16 +226,7 @@ export const scriptStep: Formula<ScriptOperation, number> = {
       : '';
     return `check ${step.name} and run ${step.state === 'absent' ? 'down' : 'apply'} if needed (${step.elevation ?? 'user'}, check as ${checkAccount(step)}${permissions})`;
   },
-  probe: async (ctx, step) => {
-    if ('retire' in step) {
-      return { known: true, found: 0 };
-    }
-    if (step.elevation && step.elevation !== 'user' && !ctx.executor.sudoAuthorized) {
-      throw new NeedsSudoError();
-    }
-    await requirePermissions(ctx.executor, step);
-    return probe(ctx, step);
-  },
+  probe: async (ctx, step) => ('retire' in step ? { known: true, found: 0 } : checkStep(ctx, step)),
   check: (step, code) => 'retire' in step || code === (step.state === 'absent' ? 1 : 0),
   async apply(ctx, step) {
     if ('retire' in step) {
@@ -234,4 +248,33 @@ export const scriptStep: Formula<ScriptOperation, number> = {
     };
   },
   drift,
+};
+
+export const scriptOutputsThing = (name: string) => `scripts.outputs:${name}`;
+
+/**
+ * Reads the outputs of an absent step for the downs of its absent consumers, which run before the
+ * step's own down. It runs the step's check as `scripts.step` does, and the outputs stay in the
+ * run when the check exits 0 or 2, both of which mean the step is still there. It changes nothing
+ * and keeps nothing.
+ */
+export const scriptOutputs: Formula<Exclude<ScriptOperation, { retire: true }>, number> = {
+  name: 'scripts.outputs',
+  version: 1,
+  privilege: 'user',
+  inputs: scriptInputs,
+  subject: (step) => step.name,
+  describe: (step) => `read the outputs of ${step.name} for the downs of its consumers`,
+  probe: async (ctx, step) => {
+    const probed = await checkStep(ctx, step);
+    if (!probed.known || probed.detail !== undefined) {
+      return probed;
+    }
+    const detail =
+      probed.found === 1 ? `${step.name} is already absent` : `read the outputs of ${step.name}`;
+    return { ...probed, detail };
+  },
+  check: () => true,
+  apply: () => Promise.reject(new Error('reading outputs changes nothing')),
+  drift: 'none',
 };

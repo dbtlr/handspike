@@ -29,6 +29,8 @@ const runOrder = [
   'packages.item',
   'jobs.schedule',
 ];
+/** Formulas that share the place of another in `runOrder`. */
+const sharing = ['scripts.outputs'];
 
 /** An operation of a formula, by hand: planning reads only its formula, id, and requirements. */
 const of = (formula: string, subject = 'x'): Operation => ({
@@ -40,7 +42,26 @@ const of = (formula: string, subject = 'x'): Operation => ({
 });
 
 test('every built-in formula has a place in the order of a run', () => {
-  expect(runOrder.toSorted()).toEqual([...builtInFormulas.keys()].toSorted());
+  expect([...runOrder, ...sharing].toSorted()).toEqual([...builtInFormulas.keys()].toSorted());
+});
+
+test('a read of script outputs keeps its place among the script steps it supplies', () => {
+  const ops = [of('scripts.outputs', 'a'), of('scripts.step', 'b'), of('scripts.step', 'a')];
+  const run = planRun([
+    change('files', of('files.file')),
+    ...ops.map((op) => change('scripts', op)),
+  ]);
+  expect(run.map((op) => op.id)).toEqual([
+    'files.file:x',
+    'scripts.outputs:a',
+    'scripts.step:b',
+    'scripts.step:a',
+  ]);
+  expect(planRun(ops.toReversed().map((op) => change('scripts', op))).map((op) => op.id)).toEqual([
+    'scripts.step:a',
+    'scripts.step:b',
+    'scripts.outputs:a',
+  ]);
 });
 
 test('a run orders operations by formula, and within one formula keeps the order of the changes', () => {

@@ -5,21 +5,23 @@ import type { Change } from './types.js';
 /**
  * The order of a run, by formula: replace update permission before any package work or failure, then files and links, so programs see their new configuration, then
  * handspike's own binary, keys in shared settings files, script steps, packages and finally scheduled jobs.
+ * Formulas that share a place keep the order of their changes: the reads of script outputs run
+ * among the script steps they supply.
  */
-const runOrder: readonly string[] = [
-  'packages.updates',
-  'files.file',
-  'files.link',
-  'handspike.binary',
-  'settings.key',
-  'scripts.step',
-  'packages.item',
-  'jobs.schedule',
+const runOrder: readonly (readonly string[])[] = [
+  ['packages.updates'],
+  ['files.file'],
+  ['files.link'],
+  ['handspike.binary'],
+  ['settings.key'],
+  ['scripts.step', 'scripts.outputs'],
+  ['packages.item'],
+  ['jobs.schedule'],
 ];
 
 /**
  * The run for the changes the selected planners made: their operations in `runOrder`
- * by formula, and within one formula in the order of the changes. An operation whose formula is
+ * by formula, and within one place in the order of the changes. An operation whose formula is
  * not in `runOrder` is a planning error, thrown.
  *
  * `combineOperations` then joins equal operations and drops two kinds of requirement: on what a
@@ -32,7 +34,7 @@ export function planRun(changes: readonly Change[], selected: readonly string[] 
   const ordered = changes
     .flatMap(({ op }) => (op === undefined ? [] : [op]))
     .map((op, position) => {
-      const place = runOrder.indexOf(op.formula);
+      const place = runOrder.findIndex((formulas) => formulas.includes(op.formula));
       if (place === -1) {
         throw new Error(`${op.formula} has no place in the order of a run`);
       }

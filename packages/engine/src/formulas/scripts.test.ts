@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -12,11 +12,15 @@ import { memoryChannel } from '../executor/remote/memory.js';
 import { serveExecutor } from '../executor/remote/server.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { discoveryExecutor } from '../executor/sudo.js';
+import { hostSchema } from '../fleet/schema.js';
 import { recheck } from '../formula/drift.js';
 import type { Kept, KeptThing } from '../formula/drift.js';
 import { operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
+import { compose } from '../layers/compose.js';
 import { scriptInputs, scriptDefaults } from '../layers/scripts.js';
+import { planRun } from '../plan/run.js';
+import { scriptsPlanner } from '../plan/scripts.js';
 import { builtInFormulas } from './index.js';
 import { scriptStep } from './scripts.js';
 
@@ -40,7 +44,29 @@ function fixture() {
         operation(scriptStep, scriptInputs.parse({ ...scriptDefaults, ...step })),
       ),
     );
-  return { home, run, kept, executor };
+  // Runs the steps as the planner orders them, from a Fleet checkout that declares them.
+  const runPlanned = async (steps: Record<string, object>, through: Executor = executor) => {
+    const repo = makeScratchDirectory('script-fleet');
+    mkdirSync(join(repo, 'layers', 'base'), { recursive: true });
+    writeFileSync(join(repo, 'layers', 'base', 'scripts.yaml'), JSON.stringify(steps));
+    const composed = await compose(repo, hostSchema.parse({ name: 'node-a', os: 'debian' }));
+    const ops = planRun(await scriptsPlanner.plan(composed, new Map(), home));
+    const results = await runOperations(
+      {
+        formulas: builtInFormulas,
+        executor: through,
+        backupDir: join(home, 'backup'),
+        secrets: [],
+        starting: async () => {},
+        ended(result, _index, entry) {
+          kept.set(result.id, entry);
+        },
+      },
+      ops,
+    );
+    return Object.fromEntries(results.map(({ id, status, detail }) => [id, { status, detail }]));
+  };
+  return { home, run, runPlanned, kept, executor };
 }
 
 test('a non-login Bash check and change run at home with only declared inputs and the Agent PATH', async () => {
@@ -369,13 +395,13 @@ test.each(['root', 'user'] as const)(
   },
 );
 
-test('an ordinary check keeps the original version 1 record for rollback', async () => {
+test('an ordinary check keeps a record in the version 1 shape for rollback', async () => {
   const { run, kept } = fixture();
   await run([{ name: 'ordinary', check: 'true', apply: 'exit 4' }]);
   const row = kept.get('scripts.step:ordinary');
   expect(row).toMatchObject({
     kind: 'record',
-    formulaVersion: 1,
+    formulaVersion: 2,
     recorded: { name: 'ordinary', check: 'true' },
   });
   expect(row).not.toHaveProperty('recorded.account');
@@ -493,4 +519,188 @@ test('a dynamic failure gives a next step without guessing that an exit means su
   expect(result?.detail).toMatch(/apply exited 17.*Check.*scripts.yaml.*policy/u);
   expect(result?.detail).not.toContain('private');
   expect(result?.reason).toBeUndefined();
+});
+
+// Each Bash body appends what it did to `log` in the home folder.
+const folder = (down = 'echo "down folder" >> log; rm -r folder') => ({
+  state: 'absent',
+  outputs: ['path'],
+  check: `echo "check folder $HANDSPIKE_STATE" >> log
+printf %s "$HOME/folder" > "$HANDSPIKE_OUTPUTS/path"
+test -d folder || exit 1`,
+  down,
+});
+const record = (
+  down = 'test -d "$FOLDER" && echo "down record" >> log && rm "$FOLDER/record"',
+) => ({
+  state: 'absent',
+  inputs: { FOLDER: { step: 'folder', output: 'path' } },
+  check: 'echo "check record" >> log; test -f "$FOLDER/record" || exit 1',
+  down,
+});
+const log = (home: string) => readFileSync(join(home, 'log'), 'utf8').trim().split('\n');
+
+test('an absent consumer runs its down with its absent producer still there, and the producer goes last', async () => {
+  const { home, runPlanned, kept } = fixture();
+  mkdirSync(join(home, 'folder'));
+  writeFileSync(join(home, 'folder', 'record'), '');
+  expect(await runPlanned({ folder: folder(), record: record() })).toEqual({
+    'scripts.outputs:folder': { status: 'completed', detail: 'read the outputs of folder' },
+    'scripts.step:record': { status: 'completed', detail: 'down exited 0' },
+    'scripts.step:folder': { status: 'completed', detail: 'down exited 0' },
+  });
+  expect(log(home)).toEqual([
+    'check folder absent',
+    'check record',
+    'down record',
+    'check record',
+    'check folder absent',
+    'down folder',
+    'check folder absent',
+  ]);
+  expect(readdirSync(home)).toEqual(['log']);
+  expect(kept.get('scripts.outputs:folder')).toEqual({ kind: 'none' });
+  expect(kept.get('scripts.step:record')).toEqual({ kind: 'retire' });
+  expect(kept.get('scripts.step:folder')).toEqual({ kind: 'retire' });
+});
+
+test('a failed consumer down leaves its producer in place and skips the producer’s down', async () => {
+  const { home, runPlanned } = fixture();
+  mkdirSync(join(home, 'folder'));
+  writeFileSync(join(home, 'folder', 'record'), '');
+  expect(await runPlanned({ folder: folder(), record: record('exit 5') })).toMatchObject({
+    'scripts.outputs:folder': { status: 'completed' },
+    'scripts.step:record': { status: 'failed', detail: expect.stringContaining('down exited 5') },
+    'scripts.step:folder': { status: 'skipped' },
+  });
+  expect(existsSync(join(home, 'folder', 'record'))).toBe(true);
+  expect(log(home)).not.toContain('down folder');
+});
+
+test('a consumer whose producer is already absent completes without its Bash and names the producer', async () => {
+  const { home, runPlanned, kept } = fixture();
+  expect(await runPlanned({ folder: folder(), record: record() })).toEqual({
+    'scripts.outputs:folder': { status: 'completed', detail: 'folder is already absent' },
+    'scripts.step:record': {
+      status: 'completed',
+      detail: 'already holds: its producer folder is absent',
+    },
+    'scripts.step:folder': { status: 'completed', detail: 'already holds' },
+  });
+  expect(log(home)).toEqual(['check folder absent', 'check folder absent']);
+  expect(kept.get('scripts.step:record')).toEqual({ kind: 'retire' });
+});
+
+// Three absent steps, a -> b -> c, each a file named for it whose path is its output. A down
+// fails unless its producer's file is still there.
+const chained = (name: string, from?: string) => ({
+  state: 'absent',
+  outputs: ['path'],
+  ...(from === undefined ? {} : { inputs: { SOURCE: { step: from, output: 'path' } } }),
+  check: `echo "check ${name}" >> log
+printf %s "$HOME/${name}" > "$HANDSPIKE_OUTPUTS/path"
+test -e ${name} || exit 1`,
+  down: `${from === undefined ? '' : 'test -e "$SOURCE" || exit 7; '}echo "down ${name}" >> log; rm ${name}`,
+});
+const chain = { a: chained('a'), b: chained('b', 'a'), c: chained('c', 'b') };
+
+test('in a chain of absent steps whose first is gone, each later step completes without Bash, naming its own producer', async () => {
+  const { home, runPlanned } = fixture();
+  expect(await runPlanned(chain)).toEqual({
+    'scripts.outputs:a': { status: 'completed', detail: 'a is already absent' },
+    'scripts.outputs:b': {
+      status: 'completed',
+      detail: 'already holds: its producer a is absent',
+    },
+    'scripts.step:c': { status: 'completed', detail: 'already holds: its producer b is absent' },
+    'scripts.step:b': { status: 'completed', detail: 'already holds: its producer a is absent' },
+    'scripts.step:a': { status: 'completed', detail: 'already holds' },
+  });
+  expect(log(home)).toEqual(['check a', 'check a']);
+});
+
+test('in a chain of absent steps the downs run from the last consumer back to the first producer', async () => {
+  const { home, runPlanned } = fixture();
+  for (const name of ['a', 'b', 'c']) {
+    writeFileSync(join(home, name), '');
+  }
+  const results = await runPlanned(chain);
+  expect(Object.values(results).map(({ status }) => status)).toEqual(Array(5).fill('completed'));
+  expect(log(home).filter((line) => line.startsWith('down'))).toEqual([
+    'down c',
+    'down b',
+    'down a',
+  ]);
+});
+
+test('the read of an elevated producer needs authorization, and its consumer and the producer wait', async () => {
+  const { home, runPlanned } = fixture();
+  mkdirSync(join(home, 'folder'));
+  expect(
+    await runPlanned({ folder: { ...folder(), elevation: 'sudo' }, record: record() }),
+  ).toMatchObject({
+    'scripts.outputs:folder': { status: 'failed' },
+    'scripts.step:record': { status: 'skipped' },
+    'scripts.step:folder': { status: 'skipped' },
+  });
+  expect(existsSync(join(home, 'log'))).toBe(false);
+});
+
+test('HANDSPIKE_STATE gives each check, apply and down the declared state, and a drift check present', async () => {
+  const { home, run, kept, executor } = fixture();
+  const step = {
+    name: 'mark',
+    check: 'echo "check $HANDSPIKE_STATE" >> log; test -e mark',
+    apply: 'echo "apply $HANDSPIKE_STATE" >> log; touch mark',
+    down: 'echo "down $HANDSPIKE_STATE" >> log; rm mark',
+  };
+  await run([step]);
+  const row = kept.get('scripts.step:mark');
+  if (row?.kind !== 'record') {
+    throw new Error('no check');
+  }
+  await recheck(builtInFormulas, executor, [{ ...row, thing: 'scripts.step:mark' }], {
+    detailLength: 128,
+  });
+  await run([{ ...step, state: 'absent' }]);
+  expect(log(home)).toEqual([
+    'check present',
+    'apply present',
+    'check present',
+    'check present',
+    'check absent',
+    'down absent',
+    'check absent',
+  ]);
+});
+
+test('a root check, apply and down get HANDSPIKE_STATE through the elevated launcher', async () => {
+  const { home, run, executor } = fixture();
+  const authorized = {
+    ...executor,
+    sudoAuthorized: true,
+    run: async (program, args, options) =>
+      program === '/usr/bin/sudo'
+        ? executor.run('/bin/bash', args.slice(4), options)
+        : executor.run(program, args, options),
+  } satisfies Executor;
+  const step = {
+    name: 'mark',
+    elevation: 'root',
+    check: 'echo "check $HANDSPIKE_STATE" >> log; test -e mark',
+    apply: 'echo "apply $HANDSPIKE_STATE" >> log; touch mark',
+    down: 'echo "down $HANDSPIKE_STATE" >> log; rm mark',
+  };
+  expect(await run([step], authorized)).toMatchObject([{ status: 'completed' }]);
+  expect(await run([{ ...step, state: 'absent' }], authorized)).toMatchObject([
+    { status: 'completed' },
+  ]);
+  expect(log(home)).toEqual([
+    'check present',
+    'apply present',
+    'check present',
+    'check absent',
+    'down absent',
+    'check absent',
+  ]);
 });
