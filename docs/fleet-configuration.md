@@ -461,3 +461,104 @@ Once the Agent verifies absence, it retires that step's drift check.
 Recreating the resource alone produces no drift report for that step. The next
 apply still checks the explicit `absent` declaration before deciding whether
 to run `down` again.
+
+## Repeat steps for each entry
+
+Use `repeats.yaml` to declare a group of script steps once and place it for
+each entry of a list, such as each workspace a Node holds. A repeat names its
+inputs and its steps. Each entry supplies a value for every input. This example
+places two checkouts with the same two steps.
+
+```yaml
+# layers/base/repeats.yaml
+checkout:
+  inputs: [dir, remote]
+  steps:
+    clone:
+      inputs:
+        DIR: {entry: dir}
+        REMOTE: {entry: remote}
+      outputs: [path]
+      check: |
+        printf '%s' "$DIR" > "$HANDSPIKE_OUTPUTS/path" || exit 3
+        test -d "$DIR/.git" || exit 1
+      apply: |
+        git clone "$REMOTE" "$DIR"
+    hooks:
+      inputs:
+        DIR: {step: clone, output: path}
+      check: |
+        current=$(git -C "$DIR" config --get core.hooksPath)
+        case $? in
+          0) test "$current" = .githooks || exit 2 ;;
+          1) exit 1 ;;
+          *) exit 3 ;;
+        esac
+      apply: |
+        git -C "$DIR" config core.hooksPath .githooks
+```
+
+```yaml
+# layers/tag-dev/repeats.yaml
+checkout:
+  entries:
+    tool:
+      dir: "${checkouts.root}/tool"
+      remote: "https://example.com/org/tool.git"
+    site:
+      dir: "${checkouts.root}/site"
+      remote: "https://example.com/org/site.git"
+```
+
+Each entry becomes ordinary script steps named `<repeat>.<entry>.<step>`, here
+`checkout.site.clone`, `checkout.site.hooks`, `checkout.tool.clone` and
+`checkout.tool.hooks`. Each has its own plan line, check, drift report and
+[change-log entry](activity.md). Entries are placed in name order, and the steps
+of each entry keep their dependency order. Names of repeats, entries, steps and
+inputs use only ASCII letters, digits, `-` and `_`. An input cannot be named
+`state`.
+
+A step in a repeat takes every field a step in `scripts.yaml` takes, with two
+differences:
+
+- `{entry: <input>}` as an environment input passes the entry's value for one of
+  the repeat's declared inputs.
+- `{step: <name>, output: <output>}` names another step of the same repeat, and
+  the reference resolves to that step in the same entry. A step in `scripts.yaml`
+  can still take an output from a repeated step by its full name, such as
+  `{step: checkout.tool.clone, output: path}`.
+
+An entry's values are text. A value can use variables, which are substituted
+once, before the value reaches a step. The value reaches Bash only through the
+step's environment inputs. Bash source stays literal.
+
+### Compose repeats across scopes
+
+A scope's `repeats.yaml` can declare a repeat's `inputs` and `steps`, add
+entries, or both. The `inputs` and `steps` compose as one unit, like a script
+step: a narrower scope replaces them, and two tags that declare them differently
+need a Node override. Entries compose by name. A narrower scope replaces an
+entry as a unit, and two tags that disagree about an entry need a Node override.
+Write `null` to withdraw an entry.
+
+```yaml
+# layers/host-node-a/repeats.yaml
+checkout:
+  entries:
+    site: null
+```
+
+Withdrawing an entry is the same as removing its steps from the Fleet
+configuration. Its resources stay in place, and if the Agent still monitors
+the steps, the next plan shows operations to stop monitoring them. An entry
+cannot be declared absent yet. To remove what an entry placed, declare the
+removal with separate script steps.
+
+Planning fails and names the repeat and entry when:
+
+- an entry leaves out a declared input, or supplies one the repeat does not declare,
+- an entry declares `state`,
+- a step uses `{entry: <input>}` for an input the repeat does not declare, or
+  names a step that is not in the repeat,
+- a scope gives entries for a repeat that no scope declares steps for,
+- a repeated step's full name is also a step name in `scripts.yaml`.
