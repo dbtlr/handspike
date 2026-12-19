@@ -2,15 +2,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { planAnswerSchema } from '@handspike/api/requests.js';
-import { miseInstaller } from '@handspike/engine/packages/setup.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { skillExample } from 'handspike/skills/examples.js';
 import { expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { status } from './index.js';
+import { installMise, pairAndServe, uploadPrograms } from './nodes.js';
 import {
-  compile,
   gatewayOf,
   guestOf,
   hubMain,
@@ -122,17 +121,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
           ),
         );
       }
-      const fetched = success(
-        await guest.run(
-          `curl --fail --silent --show-error --location --proto =https --output install.sh ${shellWord(miseInstaller.url)} && sha256sum install.sh`,
-        ),
-      );
-      expect(fetched.split(' ')[0]).toBe(miseInstaller.sha256);
-      success(
-        await guest.run(
-          `mkdir home && env -i HOME="$PWD/home" PATH=/usr/bin:/bin MISE_INSTALL_PATH="$PWD/home/.local/bin/mise" MISE_VERSION=${miseInstaller.version} /bin/sh install.sh && rm install.sh`,
-        ),
-      );
+      await installMise(guest, machine);
       success(
         await guest.run(
           [
@@ -215,28 +204,9 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       const serving = hubServing(database, address, onEnd);
       await serving.start(['bun', hubMain], ['--fleet', checkout]);
       const relay = await relayTo(address, serving.port, onEnd);
-      for (const [program, binary] of [
-        ['agent', 'handspike-agent'],
-        ['cli', 'handspike'],
-      ] as const) {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- compile and upload one at a time.
-        const built = await compile(program, machine, scratch);
-        success(
-          // oxlint-disable-next-line eslint/no-await-in-loop -- one upload at a time.
-          await guest.run(`umask 077; cat > ${binary} && chmod 700 ${binary}`, Bun.file(built)),
-        );
-      }
-      const pair = (extra: string) =>
-        guest.run(
-          `HOME="$PWD/home" ./handspike-agent pair --hub ${shellWord(relay.origin)} --node node-a --state "$PWD/state" ${extra}`,
-        );
-      const asked = z
-        .object({ code: z.string() })
-        .parse(JSON.parse(success(await pair('--no-wait'))));
-      success(await hub('approve', 'node-a', '--code', asked.code));
-      success(await pair(''));
-      guest.leave(
-        'HOME="$PWD/home" exec ./handspike-agent serve --listen 127.0.0.1:0 --state "$PWD/state" --check-in-interval 10',
+      await uploadPrograms(guest, machine, scratch);
+      await pairAndServe(guest, relay.origin, 'node-a', (code) =>
+        hub('approve', 'node-a', '--code', code),
       );
       const wait = { interval: 2000, timeout: 150000 };
       const plan = async () => {
