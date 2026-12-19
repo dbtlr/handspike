@@ -42,7 +42,7 @@ editor:
 
 Variables compose like any map, so a Node tagged `design` gets `light`. Refer to one as `${editor.theme}`.
 
-- **Where references work:** rendered JSON and TOML values, file modes, link targets, key values, script inputs, and plain files marked `template: true` in `files.yaml`.
+- **Where references work:** rendered JSON and TOML values, file modes, link targets, key values, script inputs, repeat entry values, and plain files marked `template: true` in `files.yaml`.
 - **Where they never work:** names, destination paths, tags, grants and Bash source.
 - **Types:** a reference that fills a whole structured value keeps the variable's type. Inside text it supplies text.
 - **Once:** substitution happens once, and values are never evaluated. Write `$${HOME}` for a literal `${HOME}` in a field that substitutes.

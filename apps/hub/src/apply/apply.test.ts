@@ -714,3 +714,46 @@ test('a synthetic value in a file, a key or a script command never reaches a pla
   );
   expect(JSON.stringify(audit)).not.toContain(value);
 });
+
+test('a repeat declared once plans and records each entry as its own steps', async () => {
+  reporter.report({ formulas: [{ name: 'scripts.step', version: 1 }], version: hubVersion });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/repeats.yaml': `marker:
+  inputs: [file]
+  steps:
+    write:
+      inputs: {FILE: {entry: file}}
+      outputs: [path]
+      check: 'printf %s "$FILE" > "$HANDSPIKE_OUTPUTS/path"; test -f "$FILE"'
+      apply: 'touch "$FILE"'
+    mode:
+      inputs: {FILE: {step: write, output: path}}
+      check: 'test -r "$FILE"'
+      apply: 'chmod 0600 "$FILE"'
+  entries:
+    one: {file: /srv/one}
+    two: {file: /srv/two}
+`,
+  });
+  const planned = await planNode({ checkout, database, now: () => at(5) }, nodeA, 'operator');
+  if (planned.kind !== 'planned') {
+    throw new Error(`no plan: ${JSON.stringify(planned)}`);
+  }
+  const steps = [
+    'scripts.step:marker.one.write',
+    'scripts.step:marker.one.mode',
+    'scripts.step:marker.two.write',
+    'scripts.step:marker.two.mode',
+  ];
+  expect(planned.plan.run.map((each) => each.operation.id)).toEqual(steps);
+  expect(planned.plan.changes.map(({ item }) => item)).toEqual([
+    'marker.one.write',
+    'marker.one.mode',
+    'marker.two.write',
+    'marker.two.mode',
+  ]);
+  await applyPlan(context(), planned.plan);
+  const audit = readActivity(database, nodeA).filter(({ event }) => event === 'planned');
+  expect(audit.map(({ subject }) => subject)).toEqual(steps);
+});

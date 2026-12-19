@@ -1,0 +1,1 @@
+- Add `repeats.yaml`, which declares a group of script steps once and places it for each entry of a list, such as each workspace a Node holds. Each entry becomes its own steps, named `<repeat>.<entry>.<step>`, with their own plan lines, drift checks and change-log entries. A narrower scope replaces an entry by name or withdraws it with `null`.

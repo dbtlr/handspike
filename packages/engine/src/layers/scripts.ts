@@ -83,6 +83,16 @@ function validOverride(step: { checkAs?: string | undefined; elevation?: string 
 const declaration = fields
   .extend({ needsFacts: needsFactsSchema.optional() })
   .refine(validOverride, 'checkAs requires root elevation');
+// A step in a repeat can also take one of its entry's values.
+const repeatedStep = fields
+  .extend({
+    needsFacts: needsFactsSchema.optional(),
+    inputs: z.record(
+      environmentName,
+      z.union([text, reference, z.strictObject({ entry: z.string() })]),
+    ),
+  })
+  .refine(validOverride, 'checkAs requires root elevation');
 
 export const recordedScript = fields
   .pick({ check: true, checkTimeoutSeconds: true, inputs: true, outputs: true })
@@ -119,27 +129,57 @@ export const scriptOperation = z.union([
 ]);
 export type ScriptOperation = z.output<typeof scriptOperation>;
 type Declaration = z.output<typeof declaration>;
+export type RepeatedDeclaration = z.output<typeof repeatedStep>;
 export type ScriptParts = Map<string, Scoped<Declaration>[]>;
+
+const describeIssue = (issue: z.core.$ZodIssue) =>
+  issue.path.length ? `${issue.path.join('.')}: ${issue.message}` : issue.message;
+
+function parseDeclaration<T extends z.ZodType>(
+  schema: T,
+  name: string,
+  value: unknown,
+): z.output<T> {
+  if (isMap(value) && isMap(value.inputs) && Object.hasOwn(value.inputs, '__proto__')) {
+    throw new Error(`${name}: __proto__ cannot be passed as an environment input`);
+  }
+  const parsed = schema.safeParse(isMap(value) ? { ...scriptDefaults, ...value } : value);
+  if (!parsed.success) {
+    throw new Error(`${name}: ${parsed.error.issues.map(describeIssue).join(', ')}`);
+  }
+  return parsed.data;
+}
 
 export function scriptDeclarations(raw: unknown) {
   if (!isMap(raw)) {
     throw new Error('expected a map of names to script steps');
   }
-  return Object.entries(raw).map(([name, value]) => {
-    if (isMap(value) && isMap(value.inputs) && Object.hasOwn(value.inputs, '__proto__')) {
-      throw new Error(`${name}: __proto__ cannot be passed as an environment input`);
-    }
-    const parsed = declaration.safeParse(isMap(value) ? { ...scriptDefaults, ...value } : value);
-    if (!parsed.success) {
-      throw new Error(
-        `${name}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')}`,
-      );
-    }
-    return { name, value: parsed.data };
-  });
+  return Object.entries(raw).map(([name, value]) => ({
+    name,
+    value: parseDeclaration(declaration, name, value),
+  }));
 }
 
-export function composeScripts(parts: ScriptParts, variables: Variables, origins: Origin[]) {
+export function repeatedDeclaration(name: string, value: unknown): RepeatedDeclaration {
+  return parseDeclaration(repeatedStep, name, value);
+}
+
+/** Check a composed step whose environment inputs are final. `source` names it in an error. */
+export function scriptStep(source: string, step: unknown): Script {
+  const parsed = recipeStep.safeParse(step);
+  if (!parsed.success) {
+    throw new InvalidFleetFileError(source, parsed.error.issues.map(describeIssue));
+  }
+  return parsed.data;
+}
+
+/** Steps from `repeats.yaml` join the fleet's own steps before ordering. */
+export function composeScripts(
+  parts: ScriptParts,
+  variables: Variables,
+  origins: Origin[],
+  repeated: ReadonlyMap<string, Script> = new Map(),
+) {
   const scripts = new Map<string, Script>();
   for (const [name, choices] of parts) {
     const step = selectValue(choices, ['scripts', name], origins);
@@ -151,13 +191,17 @@ export function composeScripts(parts: ScriptParts, variables: Variables, origins
           : value,
       ]),
     );
-    const parsed = recipeStep.safeParse({ ...step, name, inputs });
-    if (!parsed.success) {
-      throw new InvalidFleetFileError(`scripts.yaml: ${name}`, [parsed.error.message]);
-    }
-    scripts.set(name, parsed.data);
+    scripts.set(name, scriptStep(`scripts.yaml: ${name}`, { ...step, name, inputs }));
   }
-  return orderScripts(scripts);
+  for (const [name, step] of repeated) {
+    if (scripts.has(name)) {
+      throw new InvalidFleetFileError(`repeats.yaml: ${name}`, [
+        `${name} is also a step in scripts.yaml. Rename one of them`,
+      ]);
+    }
+    scripts.set(name, step);
+  }
+  return orderScripts(scripts, new Set(repeated.keys()));
 }
 
 export function dependencies(step: Pick<Script, 'inputs'>) {
@@ -165,7 +209,7 @@ export function dependencies(step: Pick<Script, 'inputs'>) {
 }
 
 // Keep every producer ahead of its consumers, even across scopes.
-function orderScripts(scripts: Map<string, Script>) {
+function orderScripts(scripts: Map<string, Script>, repeated: ReadonlySet<string>) {
   const ordered = new Map<string, Script>();
   const visiting = new Set<string>();
   function visit(step: Script) {
@@ -173,7 +217,10 @@ function orderScripts(scripts: Map<string, Script>) {
       return;
     }
     const invalid = (reason: string) =>
-      new InvalidFleetFileError(`scripts.yaml: ${step.name}`, [reason]);
+      new InvalidFleetFileError(
+        `${repeated.has(step.name) ? 'repeats' : 'scripts'}.yaml: ${step.name}`,
+        [reason],
+      );
     if (visiting.has(step.name)) {
       throw invalid(`dependency cycle through ${[...visiting, step.name].join(' → ')}`);
     }
