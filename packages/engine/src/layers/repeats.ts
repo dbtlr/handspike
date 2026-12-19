@@ -174,13 +174,14 @@ export function composeRepeats(parts: RepeatParts, variables: Variables, origins
         ['repeats', repeat, 'entries', entry],
         origins,
       );
-      if (values === null) {
-        continue;
-      }
+      // A withdrawal is refused too, so a misspelled repeat name cannot leave the entry placed.
       if (!declared) {
         throw new InvalidFleetFileError(`repeats.yaml: ${repeat}`, [
           `entry ${entry} is declared, but no scope declares its steps`,
         ]);
+      }
+      if (values === null) {
+        continue;
       }
       const unknown = Object.keys(values).find((input) => !declared.inputs.includes(input));
       if (unknown !== undefined) {

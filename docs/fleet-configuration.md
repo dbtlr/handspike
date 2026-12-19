@@ -515,7 +515,9 @@ Each entry becomes ordinary script steps named `<repeat>.<entry>.<step>`, here
 `checkout.site.clone`, `checkout.site.hooks`, `checkout.tool.clone` and
 `checkout.tool.hooks`. Each has its own plan line, check, drift report and
 [change-log entry](activity.md). Entries are placed in name order, and the steps
-of each entry keep their dependency order. The names of repeats, entries, steps
+of each entry keep their dependency order. A step that another step depends on
+still runs first, so a `scripts.yaml` step that takes a repeated step's output
+can move that step ahead of earlier entries. The names of repeats, entries, steps
 and the inputs a repeat declares use only ASCII letters, digits, `-` and `_`,
 and a repeat's input cannot be named `state`. A step's environment inputs and
 outputs follow the rules for `scripts.yaml`.
@@ -564,5 +566,5 @@ Planning fails and names the repeat and entry when:
 - an entry declares `state`,
 - a step uses `{entry: <input>}` for an input the repeat does not declare, or
   names a step that is not in the repeat,
-- a scope gives entries for a repeat that no scope declares steps for,
+- a scope gives entries, or withdraws one, for a repeat that no scope declares steps for,
 - a repeated step's full name is also a step name in `scripts.yaml`.

@@ -200,8 +200,10 @@ test('a repeated step cannot take the full name of a scripts.yaml step', async (
   await expect(read()).rejects.toThrow(/checkout\.tool\.hooks.*also a step in scripts\.yaml/u);
 });
 
-test('withdrawn entries need no declared steps', async () => {
+test('a withdrawal under a repeat no scope declares fails, so a misspelled name cannot keep an entry placed', async () => {
   const { read, write } = checkout();
-  write('tag-dev', 'checkout:\n  entries:\n    tool: null');
-  expect((await read()).scripts.size).toBe(0);
+  write('base', `${definition}  entries:\n    tool: {dir: /a, remote: /b}`);
+  write('base', 'clone: {mode: fast}', 'variables.yaml');
+  write('host-node-a', 'chekout:\n  entries:\n    tool: null');
+  await expect(read()).rejects.toThrow(/repeats\.yaml: chekout.*no scope declares its steps/u);
 });

@@ -135,9 +135,9 @@ checkout:
 - **Placed steps.** Each entry becomes ordinary script steps named `<repeat>.<entry>.<step>`, such as `checkout.tool.clone`, each with its own plan line, check and drift report. Steps take every field a `scripts.yaml` step takes.
 - **Inputs.** `{entry: dir}` passes the entry's `dir`. `{step: clone, output: path}` names a step of the same repeat and reads that step in the same entry. A `scripts.yaml` step can read a placed step by its full name, such as `{step: checkout.tool.clone, output: path}`.
 - **Scopes.** A narrower scope replaces a repeat's `inputs` and `steps` together, and replaces an entry as a whole. `null` withdraws an entry: its steps stop being monitored and what they made stays. Tags that disagree about either need the Node to settle it.
-- **Names.** Repeat, entry and step names, and the inputs a repeat declares, use only letters, digits, `-` and `_`. A repeat input cannot be named `state`.
+- **Names.** Repeat, entry and step names, and the inputs a repeat declares, use only ASCII letters, digits, `-` and `_`. A repeat input cannot be named `state`.
 - **No absent entries yet.** An entry cannot declare `state`. To remove what an entry placed, declare that removal with its own `scripts.yaml` step.
-- **Planning fails** for a missing or unknown input, an `{entry: ...}` or `{step: ...}` the repeat does not declare, entries for a repeat that no scope gives steps, and a placed name that is also a `scripts.yaml` step.
+- **Planning fails** for a missing or unknown input, an `{entry: ...}` or `{step: ...}` the repeat does not declare, entries, or a withdrawal, for a repeat that no scope gives steps, and a placed name that is also a `scripts.yaml` step.
 
 ## Choose the account
 
