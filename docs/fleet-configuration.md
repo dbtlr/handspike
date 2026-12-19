@@ -489,14 +489,14 @@ checkout:
       inputs:
         DIR: {step: clone, output: path}
       check: |
-        current=$(git -C "$DIR" config --get core.hooksPath)
+        current=$(git -C "$DIR" config --local --get core.hooksPath)
         case $? in
           0) test "$current" = .githooks || exit 2 ;;
           1) exit 1 ;;
           *) exit 3 ;;
         esac
       apply: |
-        git -C "$DIR" config core.hooksPath .githooks
+        git -C "$DIR" config --local core.hooksPath .githooks
 ```
 
 ```yaml
