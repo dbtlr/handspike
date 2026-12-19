@@ -136,6 +136,7 @@
         "@handspike/engine": "workspace:*",
         "@handspike/hub": "workspace:*",
         "@handspike/testing": "workspace:*",
+        "handspike": "workspace:*",
         "vite-plus": "catalog:",
       },
     },

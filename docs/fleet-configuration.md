@@ -568,3 +568,19 @@ Planning fails and names the repeat and entry when:
   names a step that is not in the repeat,
 - a scope gives entries, or withdraws one, for a repeat that no scope declares steps for,
 - a repeated step's full name is also a step name in `scripts.yaml`.
+
+### Place workspaces
+
+The operator creates the repository and its initial files. The fleet places
+the workspace with one repeat entry per checkout. The `handspike-recipes`
+skill shows how in `references/workspaces.md`.
+
+The example clones a missing repository with the managed account's Git setup.
+It reuses an existing checkout when one of its local remote URLs matches the
+declaration. It leaves branches, remotes and local changes alone. A failed
+checkout leaves the check unsettled until the operator repairs it.
+
+The next step trusts the workspace's mise configuration and installs missing
+tools. It excludes parent directories from configuration lookup. Only declare
+workspaces whose contents you trust. Withdrawing an entry stops monitoring
+the workspace and leaves the checkout, trust and tools in place.

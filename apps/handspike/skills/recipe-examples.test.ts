@@ -5,11 +5,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { effectiveRecipes } from '../evals/recipes/effective.js';
-
-// Each Markdown file of the recipe skill holds one example checkout. A file's caption, a line
-// such as `layers/base/files.yaml`: right above a fenced block, gives the block's path in it.
-
-const skill = join(import.meta.dirname, 'handspike-recipes');
+import { examplesIn, skill } from './examples.js';
 
 /** The skill's own Markdown files, leaving out the command references an install generates. */
 function markdownFiles(folder: string): string[] {
@@ -17,33 +13,6 @@ function markdownFiles(folder: string): string[] {
     .filter((path) => path.endsWith('.md') && !path.startsWith(join('references', 'commands')))
     .map((path) => join(folder, path))
     .toSorted();
-}
-
-type Example = { files: Map<string, string>; uncaptioned: number };
-
-function examplesIn(markdown: string): Example {
-  const lines = markdown.split('\n');
-  const files = new Map<string, string>();
-  let uncaptioned = 0;
-  for (let index = 0; index < lines.length; index++) {
-    const fence = /^```(\w*)$/.exec(lines[index] ?? '');
-    if (fence === null) {
-      continue;
-    }
-    const end = lines.indexOf('```', index + 1);
-    const body = lines.slice(index + 1, end).join('\n');
-    const caption = /^`([^`]+)`:$/.exec(lines[index - 1] ?? '');
-    if (caption?.[1] === undefined) {
-      uncaptioned += fence[1] === 'yaml' ? 1 : 0;
-    } else {
-      if (files.has(caption[1])) {
-        throw new Error(`${caption[1]} appears twice`);
-      }
-      files.set(caption[1], `${body}\n`);
-    }
-    index = end;
-  }
-  return { files, uncaptioned };
 }
 
 /** A Node that reaches every scope the example uses, for an example that declares none. */
@@ -70,6 +39,7 @@ test('the skill holds examples in every file but the command references', () => 
     'references/keys.md',
     'references/packages.md',
     'references/scripts.md',
+    'references/workspaces.md',
   ]);
 });
 

@@ -1,0 +1,11 @@
+You keep a fleet of machines in sync with handspike. The current directory is the fleet's handspike Fleet configuration checkout. It is empty except for the agent skills installed in it. Write the configuration for this case.
+
+The fleet has two machines. `node-a` is a Mac workstation. `node-b` is a Debian server. On both, the managed account is an administrator, and git and mise are already installed.
+
+1. The operator has already created two projects. `tool` lives at `https://example.com/org/tool.git` and `site` at `git@example.com:org/site.git`. Each machine keeps them in `work/tool` and `work/site`, relative to the managed account's home folder. Keep the parent folder `work` as one value in the configuration.
+2. Every machine holds both projects, except that `node-b` does not hold `site`.
+3. Clone a project when its folder has no clone, with the account's own git setup. Reuse a clone that exists as it is: never pull, switch branches, change remotes or delete anything.
+4. In each clone, trust the project's mise configuration and install the tools it asks for. Leave the account's global mise configuration alone.
+5. Write the steps once for all projects, so adding a third project later takes only its name, folder and remote.
+
+No Hub is running, so you cannot run a plan. Write the files, then list each file you wrote.
