@@ -365,7 +365,7 @@ On the Linux test machine, the test checks that:
 
 ### Prove workspace placement
 
-The workspace test, `src/workspaces.rig.test.ts`, places two workspaces on the Linux test machine with the steps of the `handspike-recipes` skill's worked example, which it reads from `references/workspaces.md`. Start a fresh Debian guest with `bun run rig:up --only linux` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guest needs access to the Debian mirrors, the mise download and the tool mise installs.
+The workspace test, `src/workspaces.rig.test.ts`, places two workspaces on the Linux test machine with the steps of the `handspike-recipes` skill's worked example, which it reads from `references/workspaces.md`. Start a fresh Debian guest with `bun run rig:up --only linux` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guest needs access to the Debian mirrors, the mise download, the tool mise installs and the T3 Code release on GitHub.
 
 ```sh
 (
@@ -375,18 +375,19 @@ The workspace test, `src/workspaces.rig.test.ts`, places two workspaces on the L
 )
 ```
 
-It takes under a minute once the binaries are built. The test prints the key lines of its proof, each on a line that starts with `[workspaces]`.
+It takes under a minute once the binaries are built, including the T3 Code download of about 180 MB. The test prints the key lines of its proof, each on a line that starts with `[workspaces]`.
 
-The test sets up the Hub and the guest as the delivery test does, in `~/handspike-workspaces` on the guest, and pairs one Node, `node-a`, by approval. As the operator's preparation, it installs git with apt when the guest has none, installs the pinned mise release to the Node's `~/.local/bin`, and makes two synthetic bare repositories on the guest. `tool` has a mise configuration that needs trust and asks for `jq`. `site` has none, and already has a clone on another branch, with a local commit, another `origin`, an extra remote and an unsaved file.
+The test sets up the Hub and the guest as the delivery test does, in `~/handspike-workspaces` on the guest, and pairs one Node, `node-a`, by approval. As the operator's preparation, it installs Git and jq with apt if needed, installs the pinned mise release to the Node's `~/.local/bin`, and makes two synthetic bare repositories on the guest. `tool` has a mise configuration that needs trust and asks for `jq`. `site` has none, and already has a clone on another branch, with a local commit, another `origin`, an extra remote and an unsaved file. It installs T3 Code 0.1.16 from the official `linux-arm64` archive, pinned by digest in `src/t3-code.ts`, under the test's home folder, and starts a headless `t3 serve` on loopback with its data there, so no other T3 Code installation or data is involved. The test prepares an owner-only curl file with a ten-minute read-only session for the project list. It adds two projects of the operator's own: `work`, the folder that holds the workspaces, and `work/site`. The Node sets `workspaces.t3: true`.
 
 On the Linux test machine, the test checks that:
 
-1. The first plan places `clone` and `tools` for both entries, with nothing held, and one apply clones `tool`, trusts its mise configuration and installs `jq`.
-2. The existing `site` clone keeps its branches, checked-out branch, commit, remotes and unsaved file.
-3. The next plan has no operation, and a second apply pushes nothing and leaves both clones as they were.
-4. Withdrawing `site` with `null` plans only operations that stop monitoring its two steps, and leaves the clone as it was.
+1. The `t3` step's check reads the real server's project list, settles `work/site`, reads `work/other`, a folder inside the `work` project, as absent, and settles any folder when the Node has not opted in.
+2. The first plan places `clone`, `tools` and `t3` for both entries, with nothing held, and one apply clones `tool`, trusts its mise configuration, installs `jq` and adds `work/tool` as a T3 Code project.
+3. The existing `site` clone keeps its branches, checked-out branch, commit, remotes and unsaved file. T3 Code then has exactly the projects `work`, `work/site` and `work/tool`, none archived, and the first two keep their ids and records.
+4. The next plan has no operation, and a second apply pushes nothing, leaves both clones as they were and leaves the T3 Code projects unchanged.
+5. Withdrawing `site` with `null` plans only operations that stop monitoring its three steps, and leaves the clone and its project as they were.
 
-The test removes `~/handspike-workspaces` at the end. It leaves the git package installed. Run `bun run rig:down` and close the tmux session afterward.
+The test stops the T3 Code server and removes `~/handspike-workspaces`, with T3 Code and its data, at the end. It leaves the Git and jq packages installed. Run `bun run rig:down` and close the tmux session afterward.
 
 ### Prove automatic upgrades while disconnected
 

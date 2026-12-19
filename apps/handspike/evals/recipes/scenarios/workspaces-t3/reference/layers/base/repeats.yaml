@@ -1,0 +1,66 @@
+workspace:
+  inputs: [dir, remote]
+  steps:
+    clone:
+      needsFacts: [git]
+      inputs:
+        DIR: { entry: dir }
+        REMOTE: { entry: remote }
+      outputs: [path]
+      check: |
+        test -e "$DIR/.git" || exit 1
+        # Git keeps .git when checkout fails. Only a completed clone clears this flag.
+        git -C "$DIR" config --local --get handspike.cloning >/dev/null
+        test "$?" = 1 || exit 3
+        git -C "$DIR" config --local --get-regexp '^remote\..*\.url$' |
+          cut -d ' ' -f 2- | grep -Fxq -- "$REMOTE" || exit 3
+        printf '%s' "$DIR" > "$HANDSPIKE_OUTPUTS/path" || exit 3
+      apply: |
+        GIT_TERMINAL_PROMPT=0 git clone -c handspike.cloning=true -- "$REMOTE" "$DIR" || exit 3
+        git -C "$DIR" rev-parse --verify 'HEAD^{commit}' >/dev/null || exit 3
+        git -C "$DIR" config --local --unset handspike.cloning
+    tools:
+      needsFacts: ['program:mise']
+      inputs:
+        DIR: { step: clone, output: path }
+      check: |
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+        cd -P -- "$DIR" || exit 3
+        export MISE_CEILING_PATHS="${PWD%/*}"
+        trust=$(mise trust --show) || exit 3
+        case $trust in *": untrusted"*) exit 1 ;; esac
+        missing=$(mise ls --no-global --missing) || exit 3
+        test -z "$missing" || exit 2
+      apply: |
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+        cd -P -- "$DIR" || exit 3
+        export MISE_CEILING_PATHS="${PWD%/*}"
+        mise trust || exit 3
+        missing=$(mise ls --no-global --missing) || exit 3
+        test -z "$missing" || mise install $(printf '%s\n' "$missing" | awk '{print $1}')
+    t3:
+      inputs:
+        DIR: { step: clone, output: path }
+        REGISTER: '${workspaces.t3}'
+      check: |
+        case $REGISTER in true) ;; false) exit 0 ;; *) exit 3 ;; esac
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        root=$(cd -- "$DIR" && pwd) || exit 3
+        projects=$(curl -qfsS --config "$HOME/.config/t3/projects.curl" \
+          --request GET --noproxy '*' --max-time 10) || exit 3
+        count=$(jq -er --arg root "$root" '
+          .projects | select(type == "array" and all(.[];
+            (.workspaceRoot | type == "string") and has("deletedAt")))
+          | map(select(.deletedAt == null and .workspaceRoot == $root)) | length
+        ' <<< "$projects") || exit 3
+        case $count in 1) exit 0 ;; 0) exit 1 ;; *) exit 3 ;; esac
+      apply: |
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        t3 project add "$DIR"
+  entries:
+    tool:
+      dir: '${workspaces.root}/tool'
+      remote: 'https://example.com/org/tool.git'
+    site:
+      dir: '${workspaces.root}/site'
+      remote: 'git@example.com:org/site.git'
