@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 
+import { describePlan } from '@handspike/api/describe.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { planViewSchema } from '@handspike/api/requests.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { hostSchema } from '@handspike/engine/fleet/schema.js';
 import { scriptDigest, scriptThing } from '@handspike/engine/formulas/scripts.js';
@@ -10,8 +12,9 @@ import { expect, onTestFinished, test } from 'vite-plus/test';
 
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { planDigest } from './digest.js';
 import { at, nodeReporter, writeCheckout } from './fixture.js';
-import { planNode } from './plan.js';
+import { planNode, planView } from './plan.js';
 
 // The Hub expands named recipes before it plans, so a plan sends ordinary script operations
 // whose targets are known text and whose requirements come from references.
@@ -133,17 +136,34 @@ function fleet(document: string) {
   });
 }
 
-async function plan(checkout: string, observed?: Record<string, unknown>) {
+/** One Hub's database, where each Node reports once, so plans of one state share a basis. */
+function hub() {
   const database = openDatabase(join(makeScratchDirectory('hub-recipes'), 'hub.db'));
   onTestFinished(() => database.close());
-  pairForTest(database, node, at(0));
-  const formulas = [{ name: 'scripts.step', version: 2 }];
-  const reporter = nodeReporter(database, node);
-  reporter.report({ formulas });
-  if (observed) {
-    reporter.report({ formulas, observed: observed as never });
-  }
-  const planned = await planNode({ checkout, database, now: () => at(5) }, node, 'operator');
+  const formulas = [
+    { name: 'scripts.step', version: 2 },
+    { name: 'scripts.outputs', version: 1 },
+  ];
+  const paired = new Set<string>();
+  return (checkout: string, observed?: Record<string, unknown>, who = node) => {
+    const reporter = nodeReporter(database, who);
+    if (!paired.has(who)) {
+      paired.add(who);
+      pairForTest(database, who, at(0));
+      reporter.report({ formulas });
+    }
+    if (observed) {
+      reporter.report({ formulas, observed: observed as never });
+    }
+    return planNode({ checkout, database, now: () => at(5) }, who, 'operator');
+  };
+}
+
+const outcome = (checkout: string, observed?: Record<string, unknown>, who = node) =>
+  hub()(checkout, observed, who);
+
+async function plan(checkout: string, observed?: Record<string, unknown>, who = node) {
+  const planned = await outcome(checkout, observed, who);
   if (planned.kind !== 'planned') {
     throw new Error(`no plan: ${JSON.stringify(planned)}`);
   }
@@ -246,4 +266,360 @@ test('a consumer that needs a change rechecks a settled checkout first, and wait
   ]);
   // The editor already holds the same path, and an environment change creates no need for it.
   expect(planned.changes.map(({ item }) => item)).toEqual(['api.source.clone', 'api.env.sync']);
+});
+
+// Scopes and the trace. A plan says which use and scope placed each recipe operation, and why it
+// waits, and the digest binds only what the push carries.
+
+const nodeB = nodeIdentitySchema.parse('node-b');
+const hostFile = (name: string, tags: string) => `name: ${name}\nos: debian\ntags: [${tags}]\n`;
+
+/** The plan's operations, by id, with the trace each carries. */
+const traces = (planned: Awaited<ReturnType<typeof plan>>) =>
+  Object.fromEntries(planView(planned).run.map(({ operation, trace }) => [operation.id, trace]));
+
+/** What two plans of the same state can share: the view without when it was made, and the digest. */
+const comparable = (planned: Awaited<ReturnType<typeof plan>>) => ({
+  digest: planDigest(planned),
+  view: { ...planView(planned), plannedAt: undefined },
+});
+
+test('the plan traces each recipe operation to its uses and scopes, and shows why it waits', async () => {
+  const planned = await plan(fleet(forms.direct));
+  const view = planViewSchema.parse(planView(planned));
+  const editor = view.run.find(
+    ({ operation }) => operation.id === 'scripts.step:api.editor.register',
+  );
+  expect(editor?.trace).toEqual({
+    at: 'recipes.t3-project.steps.register',
+    requires: [
+      {
+        step: 'api.source.clone',
+        through: [
+          'recipes.git-checkout.expose.directory',
+          'recipes.development-project.expose.source',
+          'use.api.compose.editor.with.directory',
+        ],
+      },
+    ],
+    uses: [
+      { at: 'use.api', recipe: 'development-project', recipeScopes: ['base'], scopes: ['tag-dev'] },
+      {
+        at: 'use.api.compose.editor',
+        recipe: 't3-project',
+        recipeScopes: ['base'],
+        scopes: ['tag-dev'],
+      },
+    ],
+  });
+  expect(traces(planned)['scripts.step:notes-editor.register']).toEqual({
+    at: 'recipes.t3-project.steps.register',
+    requires: [],
+    uses: [
+      { at: 'use.notes-editor', recipe: 't3-project', recipeScopes: ['base'], scopes: ['tag-dev'] },
+    ],
+  });
+  const text = describePlan(view).join('\n');
+  expect(text).toContain(
+    '    placed by use.api in tag-dev (recipe development-project from base) › use.api.compose.editor in tag-dev (recipe t3-project from base), at recipes.t3-project.steps.register\n    waits for api.source.clone through recipes.git-checkout.expose.directory › recipes.development-project.expose.source › use.api.compose.editor.with.directory',
+  );
+  // The trace names places and scopes. Values, such as paths and remotes, and Bash stay out.
+  const shown = JSON.stringify(view.run.map(({ trace }) => trace));
+  for (const value of ['/home/user', 'example.com', 'git clone', 'uv sync']) {
+    expect(shown).not.toContain(value);
+  }
+});
+
+test('the extracted form traces each nested addition through the recipe that declares it', async () => {
+  const planned = await plan(fleet(forms.extracted));
+  const trace = traces(planned)['scripts.step:api.project.env.sync'];
+  expect(trace?.uses.map(({ at: where, scopes }) => `${where} in ${scopes.join(', ')}`)).toEqual([
+    'use.api in tag-dev',
+    'recipes.python-workstation-project.use.project in tag-dev',
+    'recipes.python-workstation-project.use.project.compose.env in tag-dev',
+  ]);
+  expect(trace?.requires).toEqual([
+    {
+      step: 'api.project.source.clone',
+      through: [
+        'recipes.git-checkout.expose.directory',
+        'recipes.development-project.expose.source',
+        'recipes.python-workstation-project.use.project.compose.env.with.directory',
+      ],
+    },
+  ]);
+});
+
+/** Plans from one Hub's database. */
+function planner() {
+  const on = hub();
+  return async (checkout: string, who = node) => {
+    const planned = await on(checkout, undefined, who);
+    if (planned.kind !== 'planned') {
+      throw new Error(`no plan: ${JSON.stringify(planned)}`);
+    }
+    return planned.plan;
+  };
+}
+
+test('the digest binds the operations, not the trace', async () => {
+  const planOf = planner();
+  const before = await planOf(fleet(forms.direct));
+  // The same uses declared for the whole fleet push the same operations from a different scope.
+  const moved = await planOf(
+    writeCheckout({
+      'fleet/hosts/node-a.yaml': hostFile('node-a', 'dev'),
+      'layers/base/recipes.yaml': `${recipes}${forms.direct}`,
+    }),
+  );
+  expect(planDigest(moved)).toBe(planDigest(before));
+  expect(traces(moved)['scripts.step:api.env.sync']?.uses[0]?.scopes).toEqual(['base']);
+  expect(traces(before)['scripts.step:api.env.sync']?.uses[0]?.scopes).toEqual(['tag-dev']);
+  // A different target is a different push.
+  const edited = await planOf(fleet(forms.direct.replace('projects/api', 'projects/api-2')));
+  expect(planDigest(edited)).not.toBe(planDigest(before));
+});
+
+/** Two tags that each supply uses and agree on the notes, for a Node listing them in `tags`. */
+const peers = (tags: string) =>
+  writeCheckout({
+    'fleet/hosts/node-a.yaml': hostFile('node-a', tags),
+    'layers/base/recipes.yaml': recipes,
+    // Each tag supplies its own uses, and both agree on the notes.
+    'layers/tag-a/recipes.yaml': `${forms.direct.split('  cli:')[0]!}${others.slice(others.indexOf('  notes-editor:'))}`,
+    'layers/tag-b/recipes.yaml': `use:\n${others}`,
+  });
+
+test('swapping the order of tags changes nothing in the plan', async () => {
+  const planOf = planner();
+  const ab = await planOf(peers('a, b'));
+  const ba = await planOf(peers('b, a'));
+  expect(comparable(ba)).toEqual(comparable(ab));
+  expect(ab.run).toHaveLength(6);
+  expect(traces(ab)['scripts.step:notes-editor.register']?.uses[0]?.scopes).toEqual([
+    'tag-a',
+    'tag-b',
+  ]);
+  expect(traces(ab)['scripts.step:cli.tools.toolchain']?.uses[0]?.scopes).toEqual(['tag-b']);
+});
+
+test('peers that disagree name both origins, and a Node override settles it', async () => {
+  const files = {
+    'fleet/hosts/node-a.yaml': hostFile('node-a', 'b, a'),
+    'layers/base/recipes.yaml': recipes,
+    // One tag adds the editor to the API and the other does not.
+    'layers/tag-a/recipes.yaml': forms.direct.split('  cli:')[0]!,
+    'layers/tag-b/recipes.yaml': forms.direct.split('  cli:')[0]!.replace(/ {6}editor:.*\n/u, ''),
+  };
+  const conflict = await outcome(writeCheckout(files));
+  expect(conflict).toMatchObject({ kind: 'refused', refusal: { kind: 'planning-failed' } });
+  expect(JSON.stringify(conflict)).toMatch(
+    /recipes\.use\.api is invalid: conflicting declarations in tag-a, tag-b\. Set this value at Node scope/u,
+  );
+  // Two tags that define one recipe differently conflict the same way.
+  const definitions = await outcome(
+    writeCheckout({
+      ...files,
+      'layers/tag-a/recipes.yaml':
+        'recipes:\n  t3-project: {steps: {register: {check: "exit 0", apply: "exit 0"}}}\n',
+      'layers/tag-b/recipes.yaml':
+        'recipes:\n  t3-project: {steps: {register: {check: "exit 1", apply: "exit 0"}}}\n',
+    }),
+  );
+  expect(JSON.stringify(definitions)).toMatch(
+    /recipes\.recipes\.t3-project.*conflicting declarations in tag-a, tag-b/u,
+  );
+  const settled = await plan(
+    writeCheckout({
+      ...files,
+      'layers/host-node-a/recipes.yaml': files['layers/tag-b/recipes.yaml'],
+    }),
+  );
+  expect(settled.run.map(({ operation }) => operation.id).toSorted()).toEqual([
+    'scripts.step:api.env.sync',
+    'scripts.step:api.source.clone',
+  ]);
+  expect(traces(settled)['scripts.step:api.env.sync']?.uses).toEqual([
+    {
+      at: 'use.api',
+      recipe: 'development-project',
+      recipeScopes: ['base'],
+      scopes: ['host-node-a'],
+    },
+    {
+      at: 'use.api.compose.env',
+      recipe: 'uv-environment',
+      recipeScopes: ['base'],
+      scopes: ['host-node-a'],
+    },
+  ]);
+});
+
+test('an editor added on one Node creates no check on another', async () => {
+  const files = {
+    'fleet/hosts/node-a.yaml': hostFile('node-a', 'dev'),
+    'fleet/hosts/node-b.yaml': hostFile('node-b', 'dev'),
+    'layers/base/recipes.yaml': recipes,
+    // node-a also registers the CLI with the editor. A use is replaced whole.
+    'layers/host-node-a/recipes.yaml': `use:
+  cli:
+    recipe: development-project
+    with: {path: /home/user/projects/cli, remote: https://example.com/org/cli.git}
+    compose:
+      tools: {recipe: rustup-toolchain, with: {directory: {ref: source}}}
+      editor: {recipe: t3-project, with: {directory: {ref: source}}}
+`,
+    'layers/tag-dev/recipes.yaml': forms.direct,
+  };
+  const checkout = writeCheckout(files);
+  const ids = (planned: Awaited<ReturnType<typeof plan>>) =>
+    planned.run.map(({ operation }) => operation.id).toSorted();
+  const a = await plan(checkout);
+  const b = await plan(checkout, undefined, nodeB);
+  expect(ids(a)).toContain('scripts.step:cli.editor.register');
+  expect(traces(a)['scripts.step:cli.editor.register']?.uses[0]?.scopes).toEqual(['host-node-a']);
+  expect(ids(b)).not.toContain('scripts.step:cli.editor.register');
+  // node-b plans what it would without node-a's override.
+  const { 'layers/host-node-a/recipes.yaml': _override, ...shared } = files;
+  expect(ids(b)).toEqual(ids(await plan(writeCheckout(shared), undefined, nodeB)));
+  expect(traces(b)['scripts.step:cli.tools.toolchain']?.uses[0]?.scopes).toEqual(['tag-dev']);
+});
+
+test.each([
+  [
+    'an output as a use target',
+    'use:\n  api:\n    recipe: git-checkout\n    with: {path: {step: api.probe, output: path}, remote: https://example.com/r.git}\n',
+    /use\.api\.with\.path: expected text or \{ref: <name>\}/u,
+  ],
+  [
+    'an output as an exposed value',
+    'recipes:\n  found:\n    steps:\n      probe: {outputs: [path], check: "exit 0", apply: "exit 0"}\n    expose:\n      directory: {step: probe, output: path}\nuse:\n  f: {recipe: found}\n',
+    /recipes\.found\.expose\.directory: expected <use>\.<name>, or a map with value and requires/u,
+  ],
+  [
+    'a variable that picks the reference',
+    `use:\n  api:\n    recipe: development-project\n    with: {path: /srv/api, remote: https://example.com/r.git}\n    compose:\n      editor: {recipe: t3-project, with: {directory: {ref: "\${which}"}}}\n`,
+    /use\.api\.compose\.editor\.with\.directory.*exposes no \$\{which\}/u,
+  ],
+  [
+    'a variable that picks a prerequisite',
+    `recipes:\n  found:\n    inputs: [step]\n    steps:\n      probe: {check: "exit 0", apply: "exit 0"}\n    expose:\n      directory: {value: /srv, requires: ["\${step}"]}\nuse:\n  f: {recipe: found, with: {step: probe}}\n`,
+    /recipes\.found\.expose\.directory\.requires.*\$\{step\} is not a step of recipe found/u,
+  ],
+  [
+    'an output from another use',
+    'recipes:\n  reader:\n    steps:\n      read: {inputs: {DIR: {step: api.source.clone, output: path}}, check: "exit 0", apply: "exit 0"}\nuse:\n  r: {recipe: reader}\n',
+    /recipes\.reader\.steps\.read\.inputs\.DIR.*api\.source\.clone is not a step of recipe reader/u,
+  ],
+])('refuses %s before any apply', async (_case, document, error) => {
+  const refused = await outcome(
+    writeCheckout({
+      'fleet/hosts/node-a.yaml': hostFile('node-a', 'dev'),
+      'layers/base/recipes.yaml': recipes,
+      'layers/base/variables.yaml': 'which: source\n',
+      'layers/tag-dev/recipes.yaml': document,
+    }),
+  );
+  expect(refused).toMatchObject({ kind: 'refused', refusal: { kind: 'planning-failed' } });
+  expect(JSON.stringify(refused)).toMatch(error);
+});
+
+test('standalone and repeated steps plan as before, with no trace', async () => {
+  const plain = {
+    'fleet/hosts/node-a.yaml': hostFile('node-a', 'dev'),
+    'layers/base/repeats.yaml':
+      'many:\n  inputs: [path]\n  steps:\n    s:\n      inputs: {DIR: {entry: path}}\n      check: "test -d $DIR"\n      apply: "mkdir -p $DIR"\n  entries:\n    one: {path: /srv/one}\n',
+    'layers/base/scripts.yaml':
+      'solo:\n  inputs: {DIR: /srv/solo}\n  check: "test -d $DIR"\n  apply: "mkdir -p $DIR"\n',
+  };
+  const alone = await plan(writeCheckout(plain));
+  const mixed = await plan(
+    writeCheckout({
+      ...plain,
+      'layers/base/recipes.yaml': recipes,
+      'layers/tag-dev/recipes.yaml': forms.direct,
+    }),
+  );
+  const kept = (planned: Awaited<ReturnType<typeof plan>>) =>
+    planView(planned).run.filter(({ operation }) =>
+      ['scripts.step:solo', 'scripts.step:many.one.s'].includes(operation.id),
+    );
+  expect(kept(alone)).toHaveLength(2);
+  expect(kept(mixed)).toEqual(kept(alone));
+  for (const each of kept(alone)) {
+    expect(each).not.toHaveProperty('trace');
+  }
+  expect(
+    alone.run.find(({ operation }) => operation.id === 'scripts.step:solo')?.operation.inputs,
+  ).toEqual(
+    mixed.run.find(({ operation }) => operation.id === 'scripts.step:solo')?.operation.inputs,
+  );
+});
+
+test.each(['user', 'sudo'])(
+  'the output read and removal explain different waits with a %s consumer',
+  async (elevation) => {
+    const checkout = writeCheckout({
+      'fleet/hosts/node-a.yaml': hostFile('node-a', 'dev'),
+      'layers/base/recipes.yaml': `recipes:
+  cleanup:
+    steps:
+      folder: {state: absent, outputs: [path], check: "exit 1", down: "exit 0"}
+      editor:
+        state: absent
+        elevation: ${elevation}
+        inputs: {DIR: {step: folder, output: path}}
+        check: "exit 1"
+        down: "exit 0"
+use:
+  old: {recipe: cleanup}
+`,
+      'layers/base/scripts.yaml': `external:
+  state: absent
+  inputs: {DIR: {step: old.folder, output: path}}
+  check: "exit 1"
+  down: "exit 0"
+`,
+    });
+    const view = planViewSchema.parse(planView(await plan(checkout)));
+    const removal =
+      elevation === 'sudo'
+        ? view.held.find(({ id }) => id === 'scripts.step:old.folder')
+        : view.run.find(({ operation }) => operation.id === 'scripts.step:old.folder');
+    const read = view.run.find(({ operation }) => operation.id === 'scripts.outputs:old.folder');
+    expect(read?.trace?.requires).toEqual([]);
+    expect(removal?.trace?.requires).toEqual([
+      { step: 'external', through: ['scripts.yaml: external.inputs.DIR'] },
+      { step: 'old.editor', through: ['recipes.cleanup.steps.editor.inputs.DIR'] },
+    ]);
+    expect(describePlan(view)).toContain(
+      '    waits for old.editor through recipes.cleanup.steps.editor.inputs.DIR',
+    );
+  },
+);
+
+test('an operation held back keeps the trace of its step', async () => {
+  const planned = await plan(
+    writeCheckout({
+      'fleet/hosts/node-a.yaml': hostFile('node-a', 'dev'),
+      'layers/base/recipes.yaml':
+        'recipes:\n  service:\n    steps:\n      unit: {elevation: sudo, check: "exit 1", apply: "exit 0"}\n',
+      'layers/tag-dev/recipes.yaml': 'use:\n  web: {recipe: service}\n',
+    }),
+  );
+  const view = planViewSchema.parse(planView(planned));
+  expect(view.run).toEqual([]);
+  expect(view.held).toEqual([
+    expect.objectContaining({
+      id: 'scripts.step:web.unit',
+      trace: {
+        at: 'recipes.service.steps.unit',
+        requires: [],
+        uses: [{ at: 'use.web', recipe: 'service', recipeScopes: ['base'], scopes: ['tag-dev'] }],
+      },
+    }),
+  ]);
+  expect(describePlan(view)).toContain(
+    '    placed by use.web in tag-dev (recipe service from base), at recipes.service.steps.unit',
+  );
 });

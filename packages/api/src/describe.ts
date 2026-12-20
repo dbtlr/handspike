@@ -4,6 +4,7 @@ import type {
   HoldReason,
   PlanRefusal,
   PlanView,
+  RecipeTrace,
   RecordedOperation,
   RunRecord,
 } from './requests.js';
@@ -138,6 +139,25 @@ export function describeHoldReason(reason: HoldReason): string {
 export const describeBehind = (record: BehindRecord): string =>
   `${record.node} is behind (${record.reason}) since ${record.since}: ${record.detail}`;
 
+const scopes = (list: readonly string[]) => list.join(' and ');
+
+/** The lines under an operation that say which uses placed its step and why it waits. */
+function traceLines(trace: RecipeTrace | undefined): string[] {
+  if (trace === undefined) {
+    return [];
+  }
+  const uses = trace.uses.map(
+    (use) =>
+      `${use.at} in ${scopes(use.scopes)} (recipe ${use.recipe} from ${scopes(use.recipeScopes)})`,
+  );
+  return [
+    `    placed by ${uses.join(' › ')}, at ${trace.at}`,
+    ...trace.requires.map(
+      ({ step, through }) => `    waits for ${step} through ${through.join(' › ')}`,
+    ),
+  ];
+}
+
 const row = (each: PlanView['changes'][number]): string =>
   `  ${each.action} ${each.provider} ${each.item}: ${each.detail}`;
 
@@ -177,21 +197,21 @@ export function describePlan(plan: PlanView): string[] {
   if (plan.run.length > 0) {
     lines.push(
       `Operations to send (${String(plan.run.length)}):`,
-      ...plan.run.map(
-        ({ again, description, operation, needsSudo }) =>
-          `  ${description}${needsSudo ? ` (needs sudo, ${needsSudo})` : ''}${operation.attended ? ' (attended)' : ''}${
-            again === undefined ? '' : ' (planned again: its formula version is no longer held)'
-          }`,
-      ),
+      ...plan.run.flatMap(({ again, description, operation, needsSudo, trace }) => [
+        `  ${description}${needsSudo ? ` (needs sudo, ${needsSudo})` : ''}${operation.attended ? ' (attended)' : ''}${
+          again === undefined ? '' : ' (planned again: its formula version is no longer held)'
+        }`,
+        ...traceLines(trace),
+      ]),
     );
   }
   if (plan.held.length > 0) {
     lines.push(
       `Held, not sent (${String(plan.held.length)}):`,
-      ...plan.held.map(
-        ({ description, reason, needsSudo }) =>
-          `  ${description}: ${needsSudo ? `needs sudo (${needsSudo}) ` : ''}${needsSudo && reason.kind === 'attended' ? '' : describeHoldReason(reason)}`,
-      ),
+      ...plan.held.flatMap(({ description, reason, needsSudo, trace }) => [
+        `  ${description}: ${needsSudo ? `needs sudo (${needsSudo}) ` : ''}${needsSudo && reason.kind === 'attended' ? '' : describeHoldReason(reason)}`,
+        ...traceLines(trace),
+      ]),
     );
   }
   if (plan.next) {

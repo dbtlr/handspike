@@ -228,3 +228,68 @@ test('a job hold names the missing approval or the unsupported condition', () =>
   expect(approval).toContain('--approve-jobs --digest');
   expect(held('jobs:No desktop session is available.')).toBe('No desktop session is available.');
 });
+
+test('a placed operation shows the uses and scopes that placed it and why it waits', () => {
+  const trace = {
+    at: 'recipes.t3-project.steps.register',
+    requires: [
+      {
+        step: 'api.source.clone',
+        through: ['recipes.git-checkout.expose.directory', 'use.api.compose.editor.with.directory'],
+      },
+    ],
+    uses: [
+      {
+        at: 'use.api',
+        recipe: 'development-project',
+        recipeScopes: ['base'],
+        scopes: ['tag-a', 'tag-b'],
+      },
+      {
+        at: 'use.api.compose.editor',
+        recipe: 't3-project',
+        recipeScopes: ['base'],
+        scopes: ['tag-a', 'tag-b'],
+      },
+    ],
+  };
+  const operation = {
+    attended: false,
+    barrier: false,
+    formula: 'scripts.step',
+    formulaVersion: 2,
+    id: 'scripts.step:api.editor.register',
+    requires: ['scripts.step:api.source.clone'],
+  };
+  const lines = describePlan({
+    basis: { log: newLogIdentity(), sequence: 1 },
+    cannotApply: [],
+    changes: [],
+    held: [
+      {
+        description: 'check api.editor.register',
+        id: operation.id,
+        reason: { kind: 'attended' },
+        trace,
+      },
+    ],
+    node: nodeA,
+    plannedAt: at,
+    run: [{ description: 'check api.editor.register', operation, trace }],
+  });
+  const placed =
+    '    placed by use.api in tag-a and tag-b (recipe development-project from base) › use.api.compose.editor in tag-a and tag-b (recipe t3-project from base), at recipes.t3-project.steps.register';
+  const waits =
+    '    waits for api.source.clone through recipes.git-checkout.expose.directory › use.api.compose.editor.with.directory';
+  expect(lines).toEqual([
+    'node-a matches its configuration; there is nothing to do.',
+    'Operations to send (1):',
+    '  check api.editor.register',
+    placed,
+    waits,
+    'Held, not sent (1):',
+    '  check api.editor.register: it is attended, and a report never starts an attended operation',
+    placed,
+    waits,
+  ]);
+});

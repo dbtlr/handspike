@@ -872,7 +872,10 @@ each new name once. A settled Node's checks pass, so nothing runs again.
 
 Each named recipe composes as one unit, like a script step: a narrower scope
 replaces it, and two tags that declare it differently need a Node override.
-Each use composes the same way by name. Write `null` to withdraw a use. As with
+Each use composes the same way by name, with its `with` and `compose` as one
+unit. The order of a Node's tags never changes the result. Two tags that
+declare a use or a recipe identically agree, and the plan names both as its
+origin. Write `null` to withdraw a use. As with
 any withdrawn step, its resources stay in place, and the next plan stops
 monitoring its steps. For example, withdraw the `dev` tag's `notes-editor`
 use on just `node-a`.
@@ -882,6 +885,34 @@ use on just `node-a`.
 use:
   notes-editor: null
 ```
+
+To add a recipe to a use on one Node, restate the whole use at that Node's
+scope. Here `node-a` also registers the CLI with the editor. Other Nodes with
+the `dev` tag keep the `cli` use from `layers/tag-dev/recipes.yaml` and get no
+`cli.editor.register` step:
+
+```yaml
+# layers/host-node-a/recipes.yaml
+use:
+  cli:
+    recipe: development-project
+    with: {path: "${projects}/cli", remote: "https://example.com/org/cli.git"}
+    compose:
+      tools: {recipe: rustup-toolchain, with: {directory: {ref: source}}}
+      editor: {recipe: t3-project, with: {directory: {ref: source}}}
+```
+
+If `layers/tag-dev/` and `layers/tag-editor/` both declare `use.api` and the
+declarations differ, the plan for a Node with both tags fails. The message
+names both scopes:
+
+```text
+recipes.use.api is invalid: conflicting declarations in tag-dev, tag-editor. Set this value at Node scope to resolve the conflict. Fix the file and run handspike again.
+```
+
+Declare `api` in `layers/host-<node>/recipes.yaml` to settle it for that Node.
+The Node's declaration replaces both, and the plan names `host-<node>` as the
+origin of its steps.
 
 A use has no `state`, so it cannot request removal as a whole. A step the
 recipe declares with `state: absent` is absent in every use of that recipe.
@@ -908,3 +939,30 @@ Planning fails and names the place in `recipes.yaml` when:
   name (`packages.homebrew`, `packages.xcode` or `packages.mise`).
 
 The Hub checks every named recipe, used or not, with empty inputs.
+
+### See where a step comes from
+
+The plan shows the origin of each operation that a recipe places. Under the
+operation, `placed by` lists each use that placed the step, outermost first.
+For each use it gives the scopes that declared it and the recipe it names,
+with the scopes that recipe came from. The line ends with the recipe step.
+Each `waits for` line names a step that must succeed first. For a step
+output it identifies the input that consumes it. For a recipe reference
+it shows the chain of references, producer first. When both steps are
+absent, the consumer waits for the read of the producer's outputs. The
+producer's own removal waits for the consumers to finish their downs.
+
+```text
+  check api.editor.register and run apply if needed (user, check as user)
+    placed by use.api in tag-dev (recipe development-project from base) › use.api.compose.editor in tag-dev (recipe t3-project from base), at recipes.t3-project.steps.register
+    waits for api.source.clone through recipes.git-checkout.expose.directory › recipes.development-project.expose.source › use.api.compose.editor.with.directory
+```
+
+`handspike plan` and `handspike-hub node plan` print these lines. Their JSON
+gives the same facts as the `trace` of each operation in `run` and `held`.
+The `at` field names a declaration in `recipes.yaml`. Each `requires` entry
+names the prerequisite step and the input or references that explain it.
+A standalone consumer's input is identified by its location in `scripts.yaml`.
+A trace never shows an input value, a check or an output. The plan digest leaves the trace out, like
+the descriptions. Moving a use to another scope without changing its steps
+keeps the digest, because the push is the same.

@@ -2,7 +2,7 @@ import { InvalidFleetFileError } from '../fleet/repo.js';
 import { orderScripts, recipeStepDeclarationOf, scriptStep } from './scripts.js';
 import type { RecipeStepDeclaration, Script } from './scripts.js';
 import { checkName, isMap, selectValue } from './values.js';
-import type { Origin, Scoped } from './values.js';
+import type { Origin, Scoped, ValuePath } from './values.js';
 import { substituteText, substituteWith } from './variables.js';
 import type { Variables } from './variables.js';
 
@@ -28,9 +28,28 @@ export type RecipeParts = {
   uses: Map<string, Scoped<Use | null>[]>;
 };
 
+/**
+ * A placed step that must succeed first, and the references that carried that requirement, the
+ * producer's first. Each names a place in `recipes.yaml`, such as `use.api.compose.editor.with.directory`.
+ */
+export type Requirement = { step: string; through: string[] };
+/**
+ * One use that places a step: where it is declared, the scopes whose declaration of it took
+ * effect, the recipe it names and the scopes that recipe's effective definition came from.
+ */
+export type PlacingUse = { at: string; scopes: string[]; recipe: string; recipeScopes: string[] };
+/**
+ * Why a placed step is in the plan: the uses that placed it, outermost first, the recipe step it
+ * comes from, and the steps it waits for. It names places and scopes, never input values.
+ */
+export type Placement = { uses: PlacingUse[]; at: string; requires: Requirement[] };
+
 /** A value known when the Hub plans, and the placed steps that must succeed before it holds. */
-type Known = { text: string; after: string[] };
-type Placed = { steps: Script[]; exposes: Map<string, Known> };
+type Known = { text: string; after: Requirement[] };
+type Placed = { steps: Script[]; placements: Map<string, Placement>; exposes: Map<string, Known> };
+/** An effective declaration and the scopes it came from. */
+type Selected<T> = { value: T; scopes: string[] };
+type Definitions = ReadonlyMap<string, Selected<Definition>>;
 /** Resolves a use's text, with the fleet's variables or with the enclosing recipe's inputs. */
 type Resolve = (text: string, at: string) => Known;
 type RefOf = (ref: string, at: string) => Known;
@@ -95,6 +114,9 @@ function readUse(where: string, raw: unknown): Use {
 
 function readExposure(where: string, raw: unknown): Exposure {
   if (typeof raw === 'string') {
+    if (!/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/u.test(raw)) {
+      throw new Error(`${where}: expected <use>.<name>, or {value: <text>, requires: [<step>]}`);
+    }
     return { from: raw };
   }
   if (!isMap(raw) || typeof raw.value !== 'string') {
@@ -171,14 +193,33 @@ const invalid = (at: string, problem: string) =>
 const listed = (items: string[]) => (items.length ? items.join(', ') : 'nothing');
 const joined = (prefix: string, name: string) => (prefix ? `${prefix}.${name}` : name);
 
+/** A value that crossed the reference at `at`, which joins the trace of each requirement. */
+const crossed = (known: Known, at: string): Known => ({
+  text: known.text,
+  after: known.after.map(({ step, through }) => ({ step, through: [...through, at] })),
+});
+
+/** The first requirement on each step, in order. */
+function distinct(requirements: Requirement[]) {
+  const first = new Map<string, Requirement>();
+  for (const each of requirements) {
+    if (!first.has(each.step)) {
+      first.set(each.step, each);
+    }
+  }
+  return [...first.values()];
+}
+
 /** Places the named uses of one level. A use is placed after the uses it references. */
 function placeUses(
-  definitions: ReadonlyMap<string, Definition>,
+  definitions: Definitions,
   uses: Record<string, Use>,
   prefix: string,
   where: string,
   resolve: Resolve,
   stack: string[],
+  scopesOf: (name: string) => string[],
+  trail: PlacingUse[],
 ) {
   const placed = new Map<string, Placed>();
   const visiting: string[] = [];
@@ -200,6 +241,8 @@ function placeUses(
       resolve,
       refOf,
       stack,
+      scopesOf(name),
+      trail,
     );
     visiting.pop();
     placed.set(name, result);
@@ -213,7 +256,7 @@ function placeUses(
     if (!Object.hasOwn(uses, name)) {
       throw invalid(at, `unknown use ${name}. The uses here are ${listed(Object.keys(uses))}`);
     }
-    return exposedValue(visit(name), uses[name]!.recipe, exposed, at);
+    return crossed(exposedValue(visit(name), uses[name]!.recipe, exposed, at), at);
   }
   for (const name of Object.keys(uses).toSorted()) {
     visit(name);
@@ -232,18 +275,23 @@ function exposedValue(placed: Placed, recipe: string, name: string, at: string):
   return known;
 }
 
-/** Places one use's recipe under `prefix`, then each addition, which can take what it exposes. */
+/**
+ * Places one use's recipe under `prefix`, then each addition, which can take what it exposes.
+ * `scopes` declared the use, and `trail` holds the uses that enclose it.
+ */
 function placeUse(
-  definitions: ReadonlyMap<string, Definition>,
+  definitions: Definitions,
   use: Use,
   prefix: string,
   where: string,
   resolve: Resolve,
   refOf: RefOf,
   stack: string[],
+  scopes: string[],
+  trail: PlacingUse[],
 ): Placed {
-  const recipe = definitions.get(use.recipe);
-  if (!recipe) {
+  const selected = definitions.get(use.recipe);
+  if (!selected) {
     throw invalid(
       `${where}.recipe`,
       `unknown recipe ${use.recipe}. Declare it under recipes in a recipes.yaml`,
@@ -252,11 +300,25 @@ function placeUse(
   if (stack.includes(use.recipe)) {
     throw invalid(where, `recursive use: ${[...stack, use.recipe].join(' → ')}`);
   }
+  const recipe = selected.value;
   const bind = (value: Binding, at: string) =>
     typeof value === 'string' ? resolve(value, at) : refOf(value.ref, at);
   const inputs = bindInputs(use.recipe, recipe, use.with, `${where}.with`, bind);
-  const base = placeRecipe(definitions, use.recipe, recipe, prefix, inputs, [...stack, use.recipe]);
+  const placing = [
+    ...trail,
+    { at: where, scopes, recipe: use.recipe, recipeScopes: selected.scopes },
+  ];
+  const base = placeRecipe(
+    definitions,
+    use.recipe,
+    selected,
+    prefix,
+    inputs,
+    [...stack, use.recipe],
+    placing,
+  );
   const steps = [...base.steps];
+  const placements = new Map(base.placements);
   for (const [name, addition] of Object.entries(use.compose)) {
     const at = `${where}.compose.${name}`;
     for (const [kind, taken] of [
@@ -267,13 +329,26 @@ function placeUse(
         throw invalid(at, `${name} is also a ${kind} of recipe ${use.recipe}. Rename the addition`);
       }
     }
-    // An addition takes what this use exposes, by its bare name.
-    const exposedBy = (ref: string, refAt: string) => exposedValue(base, use.recipe, ref, refAt);
-    steps.push(
-      ...placeUse(definitions, addition, `${prefix}.${name}`, at, resolve, exposedBy, stack).steps,
+    // An addition takes what this use exposes, by its bare name. It is declared with the use.
+    const exposedBy = (ref: string, refAt: string) =>
+      crossed(exposedValue(base, use.recipe, ref, refAt), refAt);
+    const added = placeUse(
+      definitions,
+      addition,
+      `${prefix}.${name}`,
+      at,
+      resolve,
+      exposedBy,
+      stack,
+      scopes,
+      placing,
     );
+    steps.push(...added.steps);
+    for (const [step, placement] of added.placements) {
+      placements.set(step, placement);
+    }
   }
-  return { steps, exposes: base.exposes };
+  return { steps, placements, exposes: base.exposes };
 }
 
 function bindInputs(
@@ -300,19 +375,24 @@ function bindInputs(
   return inputs;
 }
 
-/** Places a recipe's own uses and steps under `prefix`, with known values for its inputs. */
+/**
+ * Places a recipe's own uses and steps under `prefix`, with known values for its inputs. Its own
+ * uses are declared in the scopes its definition came from.
+ */
 function placeRecipe(
-  definitions: ReadonlyMap<string, Definition>,
+  definitions: Definitions,
   name: string,
-  recipe: Definition,
+  selected: Selected<Definition>,
   prefix: string,
   inputs: ReadonlyMap<string, Known>,
   stack: string[],
+  trail: PlacingUse[],
 ): Placed {
+  const recipe = selected.value;
   const where = `recipes.${name}`;
   // A recipe's text names only its own inputs. The fleet's variables reach it through a use.
   const resolve: Resolve = (text, at) => {
-    const after: string[] = [];
+    const after: Requirement[] = [];
     const value = substituteWith(
       text,
       (input) => {
@@ -341,11 +421,15 @@ function placeRecipe(
     `${where}.use`,
     resolve,
     stack,
+    () => selected.scopes,
+    trail,
   );
   const steps = [...placed.values()].flatMap((use) => use.steps);
+  const placements = new Map([...placed.values()].flatMap((use) => [...use.placements]));
   for (const [step, declaration] of Object.entries(recipe.steps)) {
     const at = `${where}.steps.${step}`;
-    const after: string[] = [];
+    const after: Requirement[] = [];
+    const outputs: Requirement[] = [];
     const environment = Object.fromEntries(
       Object.entries(declaration.inputs).map(([key, input]) => {
         if (typeof input === 'string' || 'ref' in input) {
@@ -359,10 +443,13 @@ function placeRecipe(
         if (!Object.hasOwn(recipe.steps, input.step)) {
           throw invalid(`${at}.inputs.${key}`, `${input.step} is not a step of recipe ${name}`);
         }
-        return [key, { step: `${prefix}.${input.step}`, output: input.output }];
+        const producer = `${prefix}.${input.step}`;
+        outputs.push({ step: producer, through: [`${at}.inputs.${key}`] });
+        return [key, { step: producer, output: input.output }];
       }),
     );
-    const prerequisites = [...new Set(after)];
+    // Output bindings already order the run. Only recipe references need extra prerequisites.
+    const prerequisites = distinct(after).map((each) => each.step);
     steps.push(
       scriptStep(`recipes.yaml: ${at}`, {
         ...declaration,
@@ -371,6 +458,11 @@ function placeRecipe(
         ...(prerequisites.length ? { prerequisites } : {}),
       }),
     );
+    placements.set(`${prefix}.${step}`, {
+      uses: trail,
+      at,
+      requires: distinct([...outputs, ...after]),
+    });
   }
   const exposes = new Map<string, Known>();
   for (const [exposed, value] of Object.entries(recipe.expose)) {
@@ -379,24 +471,40 @@ function placeRecipe(
       exposes.set(exposed, refOf(value.from, at));
       continue;
     }
-    const missing = value.requires.find((step) => !Object.hasOwn(recipe.steps, step));
-    if (missing !== undefined) {
-      throw invalid(`${at}.requires`, `${missing} is not a step of recipe ${name}`);
+    for (const step of value.requires) {
+      if (!Object.hasOwn(recipe.steps, step)) {
+        throw invalid(`${at}.requires`, `${step} is not a step of recipe ${name}`);
+      }
+      if (recipe.steps[step]!.state === 'absent') {
+        throw invalid(`${at}.requires`, `exposed value requires step ${step}, which is absent`);
+      }
     }
-    const known = resolve(value.value, `${at}.value`);
+    const known = crossed(resolve(value.value, `${at}.value`), at);
     exposes.set(exposed, {
       text: known.text,
-      after: [...new Set([...known.after, ...value.requires.map((step) => `${prefix}.${step}`)])],
+      after: distinct([
+        ...known.after,
+        ...value.requires.map((step) => ({ step: `${prefix}.${step}`, through: [at] })),
+      ]),
     });
   }
-  return { steps, exposes };
+  return { steps, placements, exposes };
 }
 
 const byName = (steps: Script[]) => new Map(steps.map((step) => [step.name, step]));
 
+/** The effective value among `parts` and the scopes it came from, which `origins` also records. */
+function selectScoped<T>(parts: Scoped<T>[], path: ValuePath, origins: Origin[]): Selected<T> {
+  const found: Origin[] = [];
+  const value = selectValue(parts, path, found);
+  origins.push(...found);
+  return { value, scopes: found[0]?.scopes ?? [] };
+}
+
 /**
  * Check every effective recipe on its own, then place the Node's uses as ordinary script steps,
- * named by use, nested use or addition, and step, such as `api.source.clone`.
+ * named by use, nested use or addition, and step, such as `api.source.clone`. Each placed step
+ * has a placement that says which uses and scopes placed it and why it waits.
  */
 export function composeRecipes(parts: RecipeParts, variables: Variables, origins: Origin[]) {
   const definitions = new Map(
@@ -404,27 +512,41 @@ export function composeRecipes(parts: RecipeParts, variables: Variables, origins
       .toSorted()
       .map((name) => [
         name,
-        selectValue(parts.definitions.get(name)!, ['recipes', 'recipes', name], origins),
+        selectScoped(parts.definitions.get(name)!, ['recipes', 'recipes', name], origins),
       ]),
   );
   // A recipe no Node uses is still checked, with an empty value for each input.
-  for (const [name, recipe] of definitions) {
-    const blank = new Map(recipe.inputs.map((input) => [input, { text: '', after: [] }]));
-    const placed = placeRecipe(definitions, name, recipe, `recipes.${name}`, blank, [name]);
+  for (const [name, selected] of definitions) {
+    const blank = new Map(selected.value.inputs.map((input) => [input, { text: '', after: [] }]));
+    const placed = placeRecipe(definitions, name, selected, `recipes.${name}`, blank, [name], []);
     const steps = byName(placed.steps);
     orderScripts(steps, new Map([...steps.keys()].map((step) => [step, 'recipes.yaml'])));
   }
   const uses: Record<string, Use> = {};
+  const scopes = new Map<string, string[]>();
   for (const name of [...parts.uses.keys()].toSorted()) {
-    const value = selectValue(parts.uses.get(name)!, ['recipes', 'use', name], origins);
-    if (value !== null) {
-      uses[name] = value;
+    const selected = selectScoped(parts.uses.get(name)!, ['recipes', 'use', name], origins);
+    if (selected.value !== null) {
+      uses[name] = selected.value;
+      scopes.set(name, selected.scopes);
     }
   }
   const resolve: Resolve = (text, at) => ({
     text: substituteText(text, variables, `recipes.yaml: ${at}`),
     after: [],
   });
-  const { placed } = placeUses(definitions, uses, '', 'use', resolve, []);
-  return byName([...placed.values()].flatMap((use) => use.steps));
+  const { placed } = placeUses(
+    definitions,
+    uses,
+    '',
+    'use',
+    resolve,
+    [],
+    (name) => scopes.get(name) ?? [],
+    [],
+  );
+  return {
+    steps: byName([...placed.values()].flatMap((use) => use.steps)),
+    placements: new Map([...placed.values()].flatMap((use) => [...use.placements])),
+  };
 }

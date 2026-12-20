@@ -15,7 +15,7 @@ import { composePackages, packageDocument } from './packages.js';
 import type { PackageDocument } from './packages.js';
 import { readDocument } from './read.js';
 import { addRecipes, composeRecipes } from './recipes.js';
-import type { RecipeParts } from './recipes.js';
+import type { Placement, RecipeParts } from './recipes.js';
 import { addRepeats, composeRepeats } from './repeats.js';
 import type { RepeatParts } from './repeats.js';
 import { composeScripts, scriptDeclarations } from './scripts.js';
@@ -85,6 +85,8 @@ export type Composed = {
   files: Map<string, LayerFile>;
   /** Effective files.yaml entries, keyed by home-relative destination. */
   entries: Map<string, FileEntry>;
+  /** Why each step that `recipes.yaml` places is in the plan, by step name. */
+  placements: ReadonlyMap<string, Placement>;
 };
 
 /**
@@ -203,7 +205,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const recipes = composeRecipes(recipeParts, variables, origins);
   if (packageParts.length) {
     for (const name of ['packages.homebrew', 'packages.xcode', 'packages.mise']) {
-      if (scriptParts.has(name) || recipes.has(name)) {
+      if (scriptParts.has(name) || recipes.steps.has(name)) {
         throw new InvalidFleetFileError(scriptParts.has(name) ? 'scripts.yaml' : 'recipes.yaml', [
           `${name} conflicts with package setup. Use setup in packages.yaml to replace that step`,
         ]);
@@ -227,10 +229,11 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     ...(packageParts.length ? { packages: composePackages(packageParts, origins) } : {}),
     scripts: composeScripts(scriptParts, variables, origins, {
       repeats: composeRepeats(repeatParts, variables, origins),
-      recipes,
+      recipes: recipes.steps,
     }),
     ...composed,
     origins,
+    placements: recipes.placements,
     variables,
     keys: composeKeys(keyParts, variables, origins, parts, composed.entries),
   };

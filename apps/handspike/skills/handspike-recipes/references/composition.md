@@ -18,7 +18,7 @@ How scopes combine:
 - **A single value**, such as a mode, a key's `hold` or a scalar variable: the narrowest scope that sets it wins.
 - **A map**, such as variables, a key's map `value` or rendered JSON or TOML data: merged recursively, key by key.
 - **A list**, such as a key's list `value` or a list in rendered data: the union of every scope's entries, with removals. See [files and links](files.md#lists-in-rendered-data).
-- **A script step or a package** is replaced whole by a narrower scope that declares the same one.
+- **A script step, a package, a named recipe or a recipe use** is replaced whole by a narrower scope that declares the same one.
 
 Tags are peers. When two tags set the same single value differently, or one adds a list entry that another removes, the plan fails and names both tags. Settle it at Node scope, in `layers/host-<node>/`. Sorting order never picks a winner.
 
