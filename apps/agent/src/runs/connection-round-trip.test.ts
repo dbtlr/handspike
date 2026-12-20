@@ -35,7 +35,7 @@ const write = (name: string): RunOperation => ({
   attended: false,
   barrier: false,
   formula: 'files.file',
-  formulaVersion: 3,
+  formulaVersion: 4,
   id: `files.file:~/${name}`,
   inputs: { content: `${name}\n`, path: `~/${name}`, replaces: null },
   requires: [],

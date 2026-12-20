@@ -574,7 +574,7 @@ function reportRootStep() {
   reporter.report({
     version: Package.version,
     formulas: [
-      { name: 'files.file', version: 3 },
+      { name: 'files.file', version: 4 },
       { name: 'scripts.step', version: 2 },
     ],
   });

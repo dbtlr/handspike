@@ -302,7 +302,8 @@ export default defineConfig({
         // does the same and puts a folder where a file belongs, and the drift round trip changes
         // what an operation wrote by hand and reads the kept store's files, and the connection round
         // trip checks which files a run wrote, and scans the scratch folder for a sudo password.
-        // Their shared fixture makes the home.
+        // The recipe natives round trip commits a Git repository to clone, and reads what the run
+        // wrote, linked and backed up in the home. Their shared fixture makes the home.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
@@ -316,6 +317,7 @@ export default defineConfig({
           'apps/agent/src/runs/drift-round-trip.test.ts',
           'apps/agent/src/runs/scripts-round-trip.test.ts',
           'apps/agent/src/runs/keys-round-trip.test.ts',
+          'apps/agent/src/runs/recipe-natives-round-trip.test.ts',
           'apps/agent/src/runs/updates-round-trip.test.ts',
           'apps/agent/src/runs/connection-round-trip.test.ts',
           'apps/agent/src/runs/round-trip-fixture.ts',

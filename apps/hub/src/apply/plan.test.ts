@@ -182,7 +182,7 @@ test('an operation whose formula the Agent lacks is held, naming the formula and
   expect(result.held[0]?.reason).toEqual({
     formula: 'files.file',
     kind: 'formula-not-held',
-    version: 3,
+    version: 4,
   });
 });
 
@@ -524,7 +524,7 @@ use:
 }
 
 const recipeFormulas = [
-  { name: 'files.file', version: 3 },
+  { name: 'files.file', version: 4 },
   { name: 'scripts.step', version: 2 },
 ];
 

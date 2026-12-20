@@ -11,6 +11,8 @@ import { addFiles, composeFiles, fileDeclarations } from './files.js';
 import type { FileParts, FileEntry, Content, Declaration, LayerFile } from './files.js';
 import { addKeys, composeKeys } from './keys.js';
 import type { KeyParts } from './keys.js';
+import { addRecipeNatives } from './natives.js';
+import type { NativePlacements, RecipeFile } from './natives.js';
 import { composePackages, packageDocument } from './packages.js';
 import type { PackageDocument } from './packages.js';
 import { readDocument } from './read.js';
@@ -87,6 +89,10 @@ export type Composed = {
   entries: Map<string, FileEntry>;
   /** Why each step that `recipes.yaml` places is in the plan, by step name. */
   placements: ReadonlyMap<string, Placement>;
+  /** The content of each file a recipe writes, by home-relative destination. Its entry is in `entries`. */
+  recipeFiles?: ReadonlyMap<string, RecipeFile>;
+  /** Why each file and key that `recipes.yaml` places is in the plan. */
+  nativePlacements?: NativePlacements;
 };
 
 /**
@@ -212,6 +218,12 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
       }
     }
   }
+  const natives = addRecipeNatives(
+    parts,
+    composed.entries,
+    composeKeys(keyParts, variables, origins, parts, composed.entries),
+    recipes,
+  );
   return {
     repo,
     host,
@@ -232,9 +244,14 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
       recipes: recipes.steps,
     }),
     ...composed,
+    entries: natives.entries,
     origins,
     placements: recipes.placements,
     variables,
-    keys: composeKeys(keyParts, variables, origins, parts, composed.entries),
+    keys: natives.keys,
+    ...(natives.recipeFiles.size ? { recipeFiles: natives.recipeFiles } : {}),
+    ...(recipes.files.size || recipes.keys.size
+      ? { nativePlacements: natives.nativePlacements }
+      : {}),
   };
 }

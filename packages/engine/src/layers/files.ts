@@ -28,7 +28,7 @@ const entrySchema = z.union([
   z.strictObject({ state: z.literal('absent') }),
 ]);
 
-function fileMode(path: string, value: unknown) {
+export function fileMode(path: string, value: unknown) {
   if (typeof value !== 'string' || !/^0[0-7]{3}$/u.test(value)) {
     throw new Error(`${path} needs a quoted four-digit octal mode`);
   }
@@ -39,7 +39,7 @@ function fileMode(path: string, value: unknown) {
   return checked.data;
 }
 
-function linkTarget(path: string, value: unknown) {
+export function linkTarget(path: string, value: unknown) {
   if (typeof value !== 'string') {
     throw new Error(`${path} needs a link target path`);
   }

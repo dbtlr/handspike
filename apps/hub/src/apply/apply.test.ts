@@ -691,7 +691,7 @@ test('a synthetic value in a file, a key or a script command never reaches a pla
   const value = 'quiet-harbor-lantern-0417';
   reporter.report({
     formulas: [
-      { name: 'files.file', version: 3 },
+      { name: 'files.file', version: 4 },
       { name: 'settings.key', version: 3 },
       { name: 'scripts.step', version: 2 },
     ],

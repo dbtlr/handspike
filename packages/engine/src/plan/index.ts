@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { operation } from '../formula/formula.js';
+import type { Operation } from '../formula/formula.js';
+import { filesFile, filesLink } from '../formulas/files.js';
 import type { Composed } from '../layers/compose.js';
+import { isMap } from '../layers/values.js';
 import { filesPlanner } from './files.js';
 import { jobsPlanner } from './jobs.js';
 import { keysPlanner } from './keys.js';
@@ -38,7 +42,69 @@ export async function plan(
   for (const planner of selected) {
     changes.push(...(await planner.plan(composed, observations, home, finishingRun, discovered)));
   }
-  return mergeSameOperation(changes);
+  return mergeSameOperation(
+    (selected.some(({ provider }) => provider === 'scripts')
+      ? connectPrerequisites(changes)
+      : changes
+    ).filter((change) => !removesNothing(change)),
+  );
+}
+
+/**
+ * A removal that found nothing at its path, with no step in the run that may create an entry
+ * there. The files planner plans it for `connectPrerequisites` to settle.
+ */
+function removesNothing({ op }: Change): boolean {
+  return (
+    op?.formula === filesFile.name &&
+    isMap(op.inputs) &&
+    op.inputs.state === 'absent' &&
+    op.inputs.replaces === null &&
+    op.inputs.mayAppear !== true
+  );
+}
+
+/** The same write, accepting what a step earlier in the run creates at its path. */
+function acceptingWhatAppears(op: Operation): Operation {
+  if (op.formula === filesFile.name) {
+    return operation(
+      filesFile,
+      { ...filesFile.inputs.parse(op.inputs), mayAppear: true },
+      op.requires,
+    );
+  }
+  if (op.formula === filesLink.name) {
+    return operation(
+      filesLink,
+      { ...filesLink.inputs.parse(op.inputs), mayAppear: true },
+      op.requires,
+    );
+  }
+  return op;
+}
+
+/**
+ * Settles the requirements one planner's change has on the operations the scripts planner plans,
+ * once that planner has planned. A step it left out of the run is settled, so the requirement on
+ * it is already true. When a step the change waits for is in the run, a file or link write that
+ * found nothing at its path may find what that step creates there, so it replaces that too.
+ */
+function connectPrerequisites(changes: readonly Change[]): Change[] {
+  const inRun = new Set(changes.flatMap(({ op }) => (op === undefined ? [] : [op.id])));
+  return changes.map((change) => {
+    const { op, plannedBy = {} } = change;
+    const onSteps = Object.keys(plannedBy).filter((id) => plannedBy[id] === 'scripts');
+    if (op === undefined || onSteps.length === 0) {
+      return change;
+    }
+    const settled = onSteps.filter((id) => !inRun.has(id));
+    const foundNothing = isMap(op.inputs) && op.inputs.replaces === null;
+    const connected =
+      settled.length < onSteps.length && foundNothing ? acceptingWhatAppears(op) : op;
+    return settled.length
+      ? { ...change, op: connected, satisfied: [...(change.satisfied ?? []), ...settled] }
+      : { ...change, op: connected };
+  });
 }
 
 /**

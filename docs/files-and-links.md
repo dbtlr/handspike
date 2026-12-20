@@ -1,6 +1,9 @@
 # Files and symbolic links
 
 A scope in the Fleet configuration can supply files under `files/` and an optional `files.yaml` beside that folder.
+A named recipe can also declare files, links and removals in its `files`, with
+inline `content` and under the same rules. See
+[Place files and settings in a checkout](fleet-configuration.md#place-files-and-settings-in-a-checkout).
 The Hub refuses a symbolic link in a source path from `layers/` down, including a
 link to a directory or to another source in the same checkout. The error names the
 link. Use a `link` declaration to create a symbolic link on the Node.
@@ -161,14 +164,21 @@ parent folders.
 
 ### A save during apply
 
-The run's backup can contain only a verified match for the entry the plan would
-replace or remove. An unexpected version stays out of the backup even if the
-original returns before the next check. A planned creation adds no backup entry.
+The run's backup contains only a verified match for the entry the plan would
+replace or remove, with the one exception below. An unexpected version stays
+out of the backup even if the original returns before the next check. Outside
+that exception, a planned creation adds no backup entry.
 For a whole file the Agent
 compares the content hash and permissions it observed. For a symbolic link it
 compares the stored target. For a shared settings file it guards the bytes and
 permissions of the version it read to prepare the edit. A missing entry must still
-be missing when the Agent creates it.
+be missing when the Agent creates it, with one exception. When the plan found
+nothing at the path and a step that the write waits for runs earlier in the
+same run, the step may create an entry there, such as a file that a clone
+supplies. The write then backs up and replaces whatever the Agent finds, and a
+removal backs up and removes it. With no explicit mode, the write makes an
+executable file it finds 0644 and keeps other permissions, as a planned write
+does. An entry the plan found keeps the usual check.
 
 For a replacement or removal, the executor moves the entry aside and checks the
 entry it actually moved. A reader can briefly find the path empty during replacement.
@@ -178,7 +188,8 @@ apply locally and through the SSH executor.
 If the entry changed, the operation fails and asks for a fresh plan. The executor
 restores an unexpected entry if it can do so without overwriting another save.
 If it cannot restore the entry, it keeps it separately from the run's backup and
-reports its recovery path. A new occupant stays in place. Removing a link or
+reports its recovery path. A new occupant stays in place, except where the
+write accepts what a step creates, as described above. Removing a link or
 restoring it leaves its target alone. If several settings share a refused write,
 each affected operation fails, even if the new occupant has the requested values.
 Operations on other files still verify independently.
