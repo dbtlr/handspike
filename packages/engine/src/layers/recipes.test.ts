@@ -328,6 +328,11 @@ test.each([
     /recipes\.broken\.steps\.s\.inputs\.DIR.*unknown input path\. Declare it in recipes\.broken\.inputs/u,
   ],
   [
+    'a plain path in place of an exposure',
+    'recipes: {broken: {steps: {}, expose: {dir: /srv/lit}}}',
+    /recipes\.broken\.expose\.dir.*expected <use>\.<name>, or \{value: <text>, requires: \[<step>\]\}/u,
+  ],
+  [
     'an exposed step the recipe lacks',
     `recipes:\n  broken:\n    inputs: [dir]\n    steps:\n      s: {inputs: {DIR: "\${dir}"}, check: "exit 0", apply: "exit 0"}\n    expose:\n      dir: {value: "\${dir}", requires: [clone]}\n`,
     /recipes\.broken\.expose\.dir\.requires.*clone is not a step of recipe broken/u,
@@ -399,7 +404,17 @@ use:
   },
 );
 
-test('a step cannot require an absent step', async () => {
+test.each([
+  ['unused definition', ''],
+  [
+    'unused binding',
+    'use: {old: {recipe: gone}, user: {recipe: noop, with: {dir: {ref: old.thing}}}}',
+  ],
+  [
+    'consumed binding',
+    'use: {old: {recipe: gone}, user: {recipe: t3-project, with: {directory: {ref: old.thing}}}}',
+  ],
+])('an exposed value cannot require an absent step (%s)', async (_, uses) => {
   await expect(
     placed(`recipes:
   gone:
@@ -407,9 +422,129 @@ test('a step cannot require an absent step', async () => {
       s: {state: absent, check: "exit 1", down: "exit 0"}
     expose:
       thing: {value: /srv, requires: [s]}
-use:
-  old: {recipe: gone}
-  user: {recipe: t3-project, with: {directory: {ref: old.thing}}}
+  noop:
+    inputs: [dir]
+    steps:
+      check: {check: "exit 0", apply: "exit 0"}
+${uses}
 `),
-  ).rejects.toThrow(/user\.register.*requires step old\.s, which is absent/u);
+  ).rejects.toThrow(/recipes\.gone\.expose\.thing\.requires.*requires step s, which is absent/u);
+});
+
+test('each placed step traces its uses, their scopes and the references it waits for', async () => {
+  const { read, write } = checkout();
+  write('base', library);
+  write('base', 'projects: /home/user/projects\n', 'variables.yaml');
+  write('tag-dev', direct);
+  const { placements } = await read();
+  expect(placements.get('api.editor.register')).toEqual({
+    uses: [
+      {
+        at: 'use.api',
+        recipe: 'development-project',
+        recipeScopes: ['base'],
+        scopes: ['tag-dev'],
+      },
+      {
+        at: 'use.api.compose.editor',
+        recipe: 't3-project',
+        recipeScopes: ['base'],
+        scopes: ['tag-dev'],
+      },
+    ],
+    at: 'recipes.t3-project.steps.register',
+    requires: [
+      {
+        step: 'api.source.clone',
+        through: [
+          'recipes.git-checkout.expose.directory',
+          'recipes.development-project.expose.source',
+          'use.api.compose.editor.with.directory',
+        ],
+      },
+    ],
+  });
+  expect(placements.get('api.source.clone')).toEqual({
+    uses: [
+      {
+        at: 'use.api',
+        recipe: 'development-project',
+        recipeScopes: ['base'],
+        scopes: ['tag-dev'],
+      },
+      {
+        at: 'recipes.development-project.use.source',
+        recipe: 'git-checkout',
+        recipeScopes: ['base'],
+        scopes: ['base'],
+      },
+    ],
+    at: 'recipes.git-checkout.steps.clone',
+    requires: [],
+  });
+  expect(placements.get('notes-editor.register')?.requires).toEqual([]);
+  expect([...placements.keys()].toSorted()).toEqual([
+    'api.editor.register',
+    'api.env.sync',
+    'api.source.clone',
+    'cli.source.clone',
+    'cli.tools.toolchain',
+    'notes-editor.register',
+  ]);
+});
+
+test('a nested addition traces through the named recipe that declares it', async () => {
+  const { read, write } = checkout();
+  write('base', library);
+  write('base', 'projects: /home/user/projects\n', 'variables.yaml');
+  write('tag-dev', extracted);
+  const placement = (await read()).placements.get('api.project.editor.register');
+  expect(placement?.uses.map(({ at, scopes }) => ({ at, scopes }))).toEqual([
+    { at: 'use.api', scopes: ['tag-dev'] },
+    { at: 'recipes.python-workstation-project.use.project', scopes: ['tag-dev'] },
+    { at: 'recipes.python-workstation-project.use.project.compose.editor', scopes: ['tag-dev'] },
+  ]);
+  expect(placement?.requires).toEqual([
+    {
+      step: 'api.project.source.clone',
+      through: [
+        'recipes.git-checkout.expose.directory',
+        'recipes.development-project.expose.source',
+        'recipes.python-workstation-project.use.project.compose.editor.with.directory',
+      ],
+    },
+  ]);
+});
+
+test('tags that agree on a use place the same steps in either order and name both scopes', async () => {
+  const repo = makeScratchDirectory('recipes-tags');
+  const files = {
+    'base/recipes.yaml': library,
+    'base/variables.yaml': 'projects: /home/user/projects\n',
+    'tag-a/recipes.yaml': direct,
+    'tag-b/recipes.yaml': direct,
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(repo, 'layers', path, '..'), { recursive: true });
+    writeFileSync(join(repo, 'layers', path), text);
+  }
+  const host = (tags: string[]) => hostSchema.parse({ name: 'node-a', os: 'debian', tags });
+  const one = await compose(repo, host(['a', 'b']));
+  const other = await compose(repo, host(['b', 'a']));
+  expect([...other.scripts]).toEqual([...one.scripts]);
+  expect([...other.placements]).toEqual([...one.placements]);
+  expect(one.placements.get('api.env.sync')?.uses[0]?.scopes).toEqual(['tag-a', 'tag-b']);
+});
+
+test('a standalone or repeated step has no placement', async () => {
+  const { read, write } = checkout();
+  write('base', 'solo: {check: "exit 0", apply: "exit 0"}\n', 'scripts.yaml');
+  write(
+    'base',
+    'many:\n  steps:\n    s: {check: "exit 0", apply: "exit 0"}\n  entries:\n    one: {}\n',
+    'repeats.yaml',
+  );
+  const composed = await read();
+  expect([...composed.scripts.keys()].toSorted()).toEqual(['many.one.s', 'solo']);
+  expect(composed.placements.size).toBe(0);
 });

@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite';
 import type { DriftReason } from '@handspike/api/drift.js';
 import { logIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
-import type { HoldReason, PlanRequest, PlanView } from '@handspike/api/requests.js';
+import type { HoldReason, PlanRequest, PlanView, RecipeTrace } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { currentCaptureSourceIds } from '@handspike/engine/capture/sources/index.js';
@@ -78,6 +78,8 @@ export type PlannedOperation = Elevation & {
   readonly description: string;
   /** The plan's changes this operation carries out, which the Hub logs with the run. */
   readonly changes?: readonly PlanRow[] | undefined;
+  /** Which uses and scopes placed the operation's step, when a recipe placed it. */
+  readonly trace?: RecipeTrace | undefined;
 };
 
 export type { HoldReason } from '@handspike/api/requests.js';
@@ -87,6 +89,8 @@ export type HeldOperation = Elevation & {
   readonly id: string;
   readonly description: string;
   readonly reason: HoldReason;
+  /** Which uses and scopes placed the operation's step, when a recipe placed it. */
+  readonly trace?: RecipeTrace | undefined;
 };
 
 export type LocalPlanRequest = PlanRequest & { readonly identity?: boolean | undefined };
@@ -150,6 +154,41 @@ const rowOf = ({ action, detail, item, provider }: Change): PlanRow => ({
 // The operations of one script step. The read of its outputs runs the step's check, so it needs
 // what the step's own operation needs.
 const scriptIds = (name: string) => [scriptThing(name), scriptOutputsThing(name)];
+
+/** A producer's output read keeps its own prerequisites. Only its down waits for consumers. */
+function recipeTraces({ placements, scripts }: Composed, operations: readonly Operation[]) {
+  const traces = new Map<string, RecipeTrace>();
+  if (!placements.size) {
+    return traces;
+  }
+  const steps = new Map([...scripts.values()].map((step) => [scriptThing(step.name), step]));
+  const requirements = new Map(operations.map(({ id, requires }) => [id, requires]));
+  for (const [name, trace] of placements) {
+    const id = scriptThing(name);
+    const read = scriptOutputsThing(name);
+    traces.set(id, trace);
+    if (!requirements.has(read)) {
+      continue;
+    }
+    traces.set(read, trace);
+    const requires = [...trace.requires];
+    for (const required of requirements.get(id) ?? []) {
+      const consumer = steps.get(required);
+      if (consumer?.state !== 'absent') {
+        continue;
+      }
+      const binding = Object.entries(consumer.inputs).find(
+        ([, input]) => typeof input !== 'string' && input.step === name,
+      );
+      if (binding) {
+        const at = placements.get(consumer.name)?.at ?? `scripts.yaml: ${consumer.name}`;
+        requires.push({ step: consumer.name, through: [`${at}.inputs.${binding[0]}`] });
+      }
+    }
+    traces.set(id, { ...trace, requires });
+  }
+  return traces;
+}
 
 /** Use the same prerequisites at plan time and immediately before pushing.
  * Only read inventory for work that needs it. Historical answers never release a hold. */
@@ -540,6 +579,7 @@ async function planFor(
     ? unusedChecks(changes, split.run)
     : new Set<string>();
   const descriptionOf = (id: string): string => described.get(id) ?? id;
+  const traced = recipeTraces(composed, operations);
   const carriedBy = Map.groupBy(changes, ({ op }) => op?.id);
   return {
     kind: 'planned',
@@ -556,6 +596,7 @@ async function planFor(
         id,
         needsSudo: reason.kind === 'attended' ? needs.get(id) : undefined,
         reason,
+        trace: traced.get(id),
       })),
       node,
       plannedAt,
@@ -572,6 +613,7 @@ async function planFor(
           needsSudo: needs.get(operation.id),
           operation,
           permissionKeys: requirements.get(operation.id)?.permissionKeys,
+          trace: traced.get(operation.id),
         })),
       sudo,
     },
@@ -716,6 +758,7 @@ export function planView(nodePlan: NodePlan, next = cliNext): PlanView {
         elevation,
         checkAs,
         operation: { inputs: _inputs, ...operation },
+        trace,
       }) => ({
         again,
         checkAs,
@@ -723,6 +766,7 @@ export function planView(nodePlan: NodePlan, next = cliNext): PlanView {
         elevation,
         needsSudo,
         operation,
+        ...(trace && { trace }),
       }),
     ),
   };

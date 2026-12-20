@@ -124,12 +124,32 @@ const choices = {
   elevation: z.enum(['user', 'sudo', 'root']).optional(),
   needsSudo: z.enum(['declared', 'discovered']).optional(),
 };
+const placingUseSchema = z.object({
+  at: z.string(),
+  recipe: z.string(),
+  recipeScopes: names,
+  scopes: names,
+});
+const requirementSchema = z.object({ step: z.string(), through: names });
+
+/** The uses and scopes that placed this operation, its declaration in recipes.yaml (`at`),
+ * and the source of each prerequisite. The trace contains names and locations only. */
+export const recipeTraceSchema = z.object({
+  at: z.string(),
+  requires: z.array(requirementSchema),
+  uses: z.array(placingUseSchema),
+});
+
+export type RecipeTrace = WireOf<typeof recipeTraceSchema>;
+
 export const heldOperationSchema = z.object({
   description: z.string(),
   id: z.string(),
   network: networkChecks.optional(),
   ...choices,
   reason: holdReasonSchema,
+  /** Set when a recipe placed the operation's step. */
+  trace: recipeTraceSchema.optional(),
 });
 
 /** An operation the plan sends, with what the formula says it does. */
@@ -139,6 +159,8 @@ export const plannedOperationSchema = z.object({
   description: z.string(),
   ...choices,
   operation: operationViewSchema,
+  /** Set when a recipe placed the operation's step. */
+  trace: recipeTraceSchema.optional(),
 });
 
 /** A plan as `node plan` shows it and the plan request answers it: no operation carries inputs. */
