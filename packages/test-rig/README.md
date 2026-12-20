@@ -233,7 +233,7 @@ downloads. Run this file alone from the repository root.
 Allow several minutes for downloads and two scheduled backups. The
 [server pilot](../../docs/server-pilot.md) creates a disposable standard
 account and enables lingering on the guest. It pairs by approval, installs
-a user service and timer, checks optional registration against a local
+Node.js through mise and starts a user service in one plan and one apply, adds a timer, checks optional registration against a local
 stand-in and interrupts the relay twice. Save the `[server pilot]` lines
 with the test result. The test removes the account on exit. Run
 `bun run rig:down` and close the tmux session even after a failure.

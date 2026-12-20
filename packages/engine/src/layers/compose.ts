@@ -209,7 +209,11 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
   const variables = composeVariables(variableMaps, origins);
   const composed = await composeFiles(repo, parts, variables, origins);
   const recipes = composeRecipes(recipeParts, variables, origins);
-  if (packageParts.length) {
+  const packages =
+    packageParts.length || recipes.packages.size
+      ? composePackages(packageParts, origins, recipes.packages)
+      : undefined;
+  if (packages) {
     for (const name of ['packages.homebrew', 'packages.xcode', 'packages.mise']) {
       if (scriptParts.has(name) || recipes.steps.has(name)) {
         throw new InvalidFleetFileError(scriptParts.has(name) ? 'scripts.yaml' : 'recipes.yaml', [
@@ -238,7 +242,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
           ),
         }
       : {}),
-    ...(packageParts.length ? { packages: composePackages(packageParts, origins) } : {}),
+    ...(packages ? { packages } : {}),
     scripts: composeScripts(scriptParts, variables, origins, {
       repeats: composeRepeats(repeatParts, variables, origins),
       recipes: recipes.steps,
