@@ -318,6 +318,7 @@ export default defineConfig({
           'apps/agent/src/runs/scripts-round-trip.test.ts',
           'apps/agent/src/runs/keys-round-trip.test.ts',
           'apps/agent/src/runs/recipe-natives-round-trip.test.ts',
+          'apps/agent/src/runs/recipe-packages-round-trip.test.ts',
           'apps/agent/src/runs/updates-round-trip.test.ts',
           'apps/agent/src/runs/connection-round-trip.test.ts',
           'apps/agent/src/runs/round-trip-fixture.ts',

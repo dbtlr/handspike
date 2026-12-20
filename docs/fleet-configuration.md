@@ -674,8 +674,8 @@ places two workspaces on a disposable Debian Node with its own T3 Code server.
 
 ## Compose named recipes
 
-Use `recipes.yaml` to name a combination of script steps, files, links and
-shared settings once and use it for several projects, each with its own
+Use `recipes.yaml` to name a combination of script steps, packages, files,
+links and shared settings once and use it for several projects, each with its own
 additions. A scope's `recipes.yaml` holds
 `recipes`, the named recipes, and `use`, the uses this Node places. Every name
 here belongs to the fleet. Handspike has no built-in checkout, directory,
@@ -800,12 +800,17 @@ A recipe holds these fields:
   `{step: <name>, output: <output>}` takes an output from another step of the
   same recipe. `{ref: <use>.<name>}` takes a value that one of the recipe's own
   uses exposes.
+- `packages` maps recipe-local names to packages. A package takes the fields
+  an item in [`packages.yaml`](packages.md) takes: `manager`, `name`,
+  `version`, `state`, `options`, `autoUpdate` and `changesNetwork`. In `name`
+  and `version`, `${name}` inserts one of the recipe's inputs. Manager-wide
+  settings and `setup` stay in `packages.yaml`.
 - `use` maps names to uses of other recipes, which the recipe contains.
 - `expose` maps names to the values the recipe offers the uses that place it.
-  An exposed value is either `{value: <text>, requires: [<step>, ...]}`, with text that
-  names the recipe's inputs and the steps of the recipe that must succeed
-  before the value holds, or `<use>.<name>`, a value that one of its own uses
-  exposes.
+  An exposed value is either `{value: <text>, requires: [<name>, ...]}`, with
+  text that names the recipe's inputs and the steps and packages of the recipe
+  that must succeed before the value holds, or `<use>.<name>`, a value that
+  one of its own uses exposes.
 - `files` maps destinations to files, links and removals, as
   [`files.yaml`](files-and-links.md) does. A file gives its text in `content`
   and can set a `mode`. A link gives `link`, and a removal gives
@@ -818,7 +823,8 @@ A recipe holds these fields:
 In a destination, a link target, `content`, a key's `path` and each string in
 a key's `value`, `${name}` inserts one of the recipe's inputs and `$${` writes
 a literal `${`, as in a step's environment input. A recipe declares at least
-one of its steps, uses, files or keys.
+one of its steps, uses, files, keys or packages. The packages, steps, keys,
+uses and additions of one recipe cannot share a name.
 
 ### Use a recipe
 
@@ -919,6 +925,68 @@ declared link, and a recipe setting in a file that another writer edits keeps
 that writer's entries with `hold: contain`. The Hub fixes every destination
 before anything runs, so a step output can never choose one.
 
+### Wait for a package
+
+A recipe can declare the package that its steps need. A step waits for a
+package when its environment input takes a value that a reference exposes,
+and the exposed value `requires` the package. This recipe installs a Node.js
+runtime through mise, and a service step waits for it:
+
+```yaml
+# layers/base/recipes.yaml
+recipes:
+  node-runtime:
+    inputs: [version]
+    packages:
+      node: {manager: mise, name: node, version: "${version}"}
+    expose:
+      runtime: {value: "${version}", requires: [node]}
+  web-service:
+    inputs: [runtime]
+    steps:
+      start:
+        inputs: {RUNTIME: "${runtime}"}
+        check: 'systemctl --user is-active --quiet web.service'
+        apply: 'systemctl --user restart web.service'
+```
+
+```yaml
+# layers/tag-web/recipes.yaml
+use:
+  runtime: {recipe: node-runtime, with: {version: "24.11.1"}}
+  web: {recipe: web-service, with: {runtime: {ref: runtime.runtime}}}
+```
+
+The use places the package `mise:node`, the same item that
+`items: [{manager: mise, name: node, version: "24.11.1"}]` in `packages.yaml`
+declares, and the step `web.start`. On a Node without the runtime, one plan
+and one apply run the mise setup step, install Node.js, and then run
+`web.start`. The package keeps its manager, kind and name on the Node. Its
+inventory, version bounds, release-age rule, sudo and network authorization
+and `autoUpdate` policy are the ones a package in `packages.yaml` has.
+Declaring `node-runtime` as a use of `web-service`, or adding it to a use
+through `compose`, places the same package with the same prerequisites.
+
+The step waits for what the package itself waits for, such as the mise setup
+step. A package the plan finds installed within its bounds is settled, so the
+plan has no package operation and the step runs normally. If the plan cannot
+judge the package, because its inventory or capture is missing, or holds it,
+for example for sudo, an attended network change or another account's
+installation, the plan holds the step and names the package. If the install
+fails, the run skips the step and names the package that failed.
+
+Only a reference makes a step wait. A step that takes no such value keeps the
+usual order of a run, which puts script steps before packages, even when the
+same recipe declares the package. The same holds for a recipe file, link or
+setting: it waits for a package when its text names an input that a use bound
+with `{ref: …}` and the reference requires the package. A package's own text
+cannot name such an input.
+
+Two uses, or a use and `packages.yaml`, can declare one package. When the
+declarations are identical the package is placed once, and the plan names every
+place that declares it. When they differ, planning fails and names both
+sources. An exposed value cannot require a package with `state: absent`.
+
 ### Name a combination
 
 When a combination becomes common, move it into a recipe. This replaces the
@@ -1013,9 +1081,17 @@ Planning fails and names the place in `recipes.yaml` when:
 - uses reference each other in a cycle, or a recipe uses itself, directly or
   through other recipes,
 - a recipe's text names an input the recipe does not declare,
-- an exposed value requires a step the recipe does not have,
+- an exposed value requires a step or package the recipe does not have, or one
+  with `state: absent`,
+- a package has a field or a value that `packages.yaml` refuses, such as an
+  unknown field or `autoUpdate` without a version range. The message names
+  the package in `recipes.yaml`,
+- a package's text names an input bound to a reference that waits for a step
+  or a package,
+- two places declare one package differently, whether two uses or a use and
+  `packages.yaml`. The message names both,
 - steps take outputs from each other in a cycle,
-- an addition, a use and a step of one recipe share a name,
+- an addition, a use, a package, a key and a step of one recipe share a name,
 - a placed step's full name is also a step in `scripts.yaml` or a step that
   `repeats.yaml` places,
 - a recipe file has no `content`, sets `template`, or combines a link, a
@@ -1029,20 +1105,24 @@ Planning fails and names the place in `recipes.yaml` when:
   is in a file managed whole, or it overlaps another key or uses another
   format in the same file,
 - a placed key's full name is also a key in `keys.yaml`,
-- a scope supplies `packages.yaml` and a placed step uses a package setup
-  name (`packages.homebrew`, `packages.xcode` or `packages.mise`).
+- a Node declares packages, in `packages.yaml` or a recipe, and a placed step
+  uses a package setup name (`packages.homebrew`, `packages.xcode` or
+  `packages.mise`).
 
 The Hub checks every named recipe, used or not, with empty inputs.
 
 ### See where a step comes from
 
 The plan shows the origin of each operation that a recipe places: each step,
-file, link and setting. Under the
+package, file, link and setting. Under the
 operation, `placed by` lists each use that placed the step, outermost first.
 For each use it gives the scopes that declared it and the recipe it names,
 with the scopes that recipe came from. The line ends with the recipe declaration, such as a step or
 `recipes.app-config.files.${directory}/app.toml`.
-Each `waits for` line names a step that must succeed first. For a step
+When several uses, or a use and `packages.yaml`, declare one package
+identically, `also placed by` and `also declared in packages.yaml` lines name
+the others. Each `waits for` line names a step, or a package, that must
+succeed first. For a step
 output it identifies the input that consumes it. For a recipe reference
 it shows the chain of references, producer first. When both steps are
 absent, the consumer waits for the read of the producer's outputs. The
@@ -1059,6 +1139,8 @@ gives the same facts as the `trace` of each operation in `run` and `held`.
 The `at` field names a declaration in `recipes.yaml`. Each `requires` entry
 names the prerequisite step and the input or references that explain it.
 A standalone consumer's input is identified by its location in `scripts.yaml`.
-A trace never shows an input value, a check or an output. The plan digest leaves the trace out, like
+A package that a step waits for appears as `waits for package mise:node`, and
+as a requirement with `kind: package` in the JSON. A trace never shows an
+input value, a check or an output. The plan digest leaves the trace out, like
 the descriptions. Moving a use to another scope without changing its steps
 keeps the digest, because the push is the same.

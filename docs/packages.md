@@ -14,6 +14,16 @@ Linux. apt manages Debian packages on a Linux Node that has apt.
 Put `packages.yaml` in a [scope](fleet-configuration.md#select-scopes-with-tags).
 Each item names its `manager`. One file can declare items for every manager.
 
+A named [recipe](fleet-configuration.md#declare-a-recipe) can also declare
+packages, with the fields an item takes. The Hub places each one as an
+ordinary item with the same identity, so a package declared by a recipe and
+one in `packages.yaml` are one package when their declarations agree, and
+planning fails when they differ. Manager-wide settings and `setup` stay in
+`packages.yaml`. A [step that takes a reference](fleet-configuration.md#wait-for-a-package)
+requiring a recipe's package waits for it in the same apply. The Node must
+still satisfy that package's prerequisites, such as the setup step of its
+manager.
+
 Use `changesNetwork: true` on an item or a custom setup step when the change
 affects connectivity. The operation requires a reviewed digest and
 [fresh connection checks](network-recovery.md). Omit `autoUpdate: true`
@@ -431,7 +441,8 @@ The fleet can replace a default Bash step under `setup` in `packages.yaml`.
 The keys are `xcode`, `homebrew` and `mise`. Each replacement supplies a
 complete `check` and `apply` pair with the script step's account and timeout
 options. Leave the step names `packages.xcode`, `packages.homebrew` and
-`packages.mise` free in `scripts.yaml` when using `packages.yaml`.
+`packages.mise` free in `scripts.yaml` and `recipes.yaml` when a Node declares
+packages, in `packages.yaml` or in a recipe.
 Keep updates to the tools in the setup recipe. A fleet can check a required
 tool version and supply its update command without changing package policy.
 

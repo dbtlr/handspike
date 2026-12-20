@@ -1,5 +1,6 @@
 import { scriptData } from '../capture/sources/scripts.js';
 import { operation } from '../formula/formula.js';
+import { packageFormula } from '../formulas/packages.js';
 import {
   scriptDigest,
   scriptOutputs,
@@ -12,7 +13,7 @@ import type { Script } from '../layers/scripts.js';
 import { observed } from './types.js';
 import type { Planner, Change } from './types.js';
 
-type Step = Omit<Script, 'needsFacts' | 'prerequisites'>;
+type Step = Omit<Script, 'needsFacts' | 'prerequisites' | 'packagePrerequisites'>;
 
 /**
  * Each script operation's requirements, and the producers of each step: the steps whose outputs
@@ -117,8 +118,16 @@ export const scriptsPlanner: Planner = {
     const prerequisites = new Map(
       [...scripts.values()].map((step) => [step.name, step.prerequisites ?? []]),
     );
+    // A step waits for the operation of each package a reference made it wait for. The packages
+    // planner plans that operation, so a run without it drops the requirement.
+    const packageOperations = new Map(
+      [...scripts.values()].map((step) => [
+        step.name,
+        (step.packagePrerequisites ?? []).map((key) => `${packageFormula.name}:${key}`),
+      ]),
+    );
     const steps = [...scripts.values()].map(
-      ({ needsFacts: _facts, prerequisites: _after, ...step }) => {
+      ({ needsFacts: _facts, prerequisites: _after, packagePrerequisites: _packages, ...step }) => {
         // An explicit default keeps that shape.
         if (step.elevation === 'user') {
           delete step.elevation;
@@ -203,7 +212,8 @@ export const scriptsPlanner: Planner = {
         });
         continue;
       }
-      const op = operation(scriptStep, step, requires.get(id));
+      const packages = packageOperations.get(step.name) ?? [];
+      const op = operation(scriptStep, step, [...(requires.get(id) ?? []), ...packages]);
       changes.push({
         provider: 'scripts',
         action: step.state === 'absent' ? 'remove' : seen.has(op.id) ? 'update' : 'install',
@@ -213,6 +223,9 @@ export const scriptsPlanner: Planner = {
           ? {}
           : { recheckOnly: seen.get(op.id)?.verifiedIn ? 'proof' : 'input' }),
         op,
+        ...(packages.length
+          ? { plannedBy: Object.fromEntries(packages.map((each) => [each, 'packages'])) }
+          : {}),
       });
     }
     return changes;

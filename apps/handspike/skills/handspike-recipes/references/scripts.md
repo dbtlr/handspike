@@ -214,11 +214,11 @@ use:
 
 - **Placed steps.** The Hub expands every use into ordinary script steps before planning: `api.clone`, `api.env.sync`, `api.editor.register` and `notes.register`. A recipe's own `use` nests other recipes, and each name joins with dots, such as `api.source.clone`.
 - **Inputs.** A use's `with` gives each input text or a reference. In a recipe, `${name}` names only its own inputs, never a fleet variable. Text in a top-level use can name fleet variables.
-- **References.** `expose` offers `{value, requires}`: a value the Hub knows, and the recipe's steps that must succeed before it holds. In `compose`, `{ref: directory}` takes what the use being added to exposes. Elsewhere `{ref: <use>.<name>}` names a sibling use. A reference passes the value and makes the step wait; it passes no ownership. Here both API steps wait for the clone, not for each other, and `notes.register` waits for nothing.
+- **References.** `expose` offers `{value, requires}`: a value the Hub knows, and the recipe's steps and packages that must succeed before it holds. In `compose`, `{ref: directory}` takes what the use being added to exposes. Elsewhere `{ref: <use>.<name>}` names a sibling use. A reference passes the value and makes the step wait; it passes no ownership. Here both API steps wait for the clone, not for each other, and `notes.register` waits for nothing.
 - **Known before it runs.** A use takes only text or a reference, never a step output, so no result on the Node can change what the plan targets.
 - **Scopes.** A narrower scope replaces a recipe, or a use with its `with` and `compose`, as a whole. To add a recipe to a use on one Node, restate the whole use in `layers/host-<node>/recipes.yaml`; other Nodes keep the shared use. Two tags that declare one use or recipe differently fail the plan, naming both tags, until the Node declares it. `null` withdraws a use and leaves what it made in place. A use has no `state` yet.
 - **Plan trace.** Under each placed operation, the plan prints `placed by` with each use, its scopes and its recipe, and `waits for` with each prerequisite and the references that carried it. JSON gives the same as `trace`. Read it to check that a step comes from the use and scope you meant.
-- **Planning fails**, naming the place in `recipes.yaml`, for an unknown recipe, use or exposed name, a missing or unknown input, a value that is neither text nor a reference, recursive use, a reference or step cycle, or names that collide. An exposed value cannot require an absent step, even when nothing uses it.
+- **Planning fails**, naming the place in `recipes.yaml`, for an unknown recipe, use or exposed name, a missing or unknown input, a value that is neither text nor a reference, recursive use, a reference or step cycle, or names that collide. An exposed value cannot require an absent step or package, even when nothing uses it.
 
 `docs/fleet-configuration.md` in the Handspike repository has the full rules, and shows that moving a combination into its own recipe plans the same work.
 
@@ -261,6 +261,37 @@ use:
 - **Placed targets.** The use places `site.clone`, the files `~/projects/site/app.toml` and `~/.config/app/current`, and the setting `site.config.editor`. A file keeps its destination, and a setting is named like a step.
 - **Waits.** Each declaration whose text names `directory`, a reference, waits for `site.clone`. One apply clones, then writes, links and edits, and verifies each. A file the clone supplies is backed up and replaced. A failed clone skips all three, and a held clone holds them. A settled checkout is not cloned again.
 - **Same rules.** A recipe file cannot share a destination with `files.yaml`, `files/` or another use, and nothing goes beneath a declared link. A setting with `hold: contain` keeps the entries other writers put in that file.
+
+### Wait for a package in a recipe
+
+A recipe can declare `packages`, a map of recipe-local names to items that take the fields of an item in `packages.yaml`: `manager`, `name`, `version`, `state`, `options`, `autoUpdate` and `changesNetwork`. In `name` and `version`, `${name}` names the recipe's inputs. Manager-wide settings and `setup` stay in `packages.yaml`. A step, file, link or key waits for a package only through a reference: an `expose` entry lists the package in `requires`, and the consumer takes that value through a `{ref: …}` input. Nothing else makes a script step wait for a package, because script steps run before packages.
+
+`layers/tag-runtime/recipes.yaml`:
+```yaml
+recipes:
+  node-runtime:
+    inputs: [version]
+    packages:
+      node: {manager: mise, name: node, version: "${version}"}
+    expose:
+      runtime: {value: "${version}", requires: [node]}
+  node-service:
+    inputs: [runtime]
+    steps:
+      start:
+        inputs: {RUNTIME: "${runtime}"}
+        check: 'systemctl --user is-active --quiet app.service'
+        apply: 'systemctl --user restart app.service'
+use:
+  runtime: {recipe: node-runtime, with: {version: "24"}}
+  service: {recipe: node-service, with: {runtime: {ref: runtime.runtime}}}
+```
+
+- **Placed package.** The use places the item `mise:node`, which keeps its manager, kind and name on the Node. Two uses, or a use and `packages.yaml`, that declare one package identically place it once. Declarations that differ fail the plan, naming both sources.
+- **Waits.** `service.start` waits for the install, and for the mise setup step that the install waits for. One plan and one apply set up mise, install Node.js and start the service. A package already installed within its bounds adds no operation, and the step plans normally.
+- **Held and failed.** A package the plan cannot judge, or holds, holds the step and names the package. A failed install skips the step and names the package.
+- **Order.** A step with no such reference keeps its place before packages, even when its recipe declares the package. Declaration order never makes a step wait.
+- **Trace.** The plan shows `waits for package mise:node` and the chain of references.
 
 ## Choose the account
 

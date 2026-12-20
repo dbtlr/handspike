@@ -85,8 +85,9 @@ function acceptingWhatAppears(op: Operation): Operation {
 
 /**
  * Settles the requirements one planner's change has on the operations the scripts planner plans,
- * once that planner has planned. A step it left out of the run is settled, so the requirement on
- * it is already true. When a step the change waits for is in the run, a file or link write that
+ * and a step's requirements on the operations the packages planner plans, once the planners have
+ * planned. A step or package it left out of the run is settled, so the requirement on it is
+ * already true. When a step the change waits for is in the run, a file or link write that
  * found nothing at its path may find what that step creates there, so it replaces that too.
  */
 function connectPrerequisites(changes: readonly Change[]): Change[] {
@@ -94,13 +95,16 @@ function connectPrerequisites(changes: readonly Change[]): Change[] {
   return changes.map((change) => {
     const { op, plannedBy = {} } = change;
     const onSteps = Object.keys(plannedBy).filter((id) => plannedBy[id] === 'scripts');
-    if (op === undefined || onSteps.length === 0) {
+    // A package the plan leaves out is settled too. A step that waits for it plans normally.
+    const onPackages = Object.keys(plannedBy).filter((id) => plannedBy[id] === 'packages');
+    if (op === undefined || onSteps.length + onPackages.length === 0) {
       return change;
     }
-    const settled = onSteps.filter((id) => !inRun.has(id));
+    const settled = [...onSteps, ...onPackages].filter((id) => !inRun.has(id));
+    const settledSteps = onSteps.filter((id) => !inRun.has(id));
     const foundNothing = isMap(op.inputs) && op.inputs.replaces === null;
     const connected =
-      settled.length < onSteps.length && foundNothing ? acceptingWhatAppears(op) : op;
+      settledSteps.length < onSteps.length && foundNothing ? acceptingWhatAppears(op) : op;
     return settled.length
       ? { ...change, op: connected, satisfied: [...(change.satisfied ?? []), ...settled] }
       : { ...change, op: connected };

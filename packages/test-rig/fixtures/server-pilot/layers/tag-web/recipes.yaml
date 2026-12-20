@@ -1,0 +1,9 @@
+use:
+  runtime:
+    recipe: node-runtime
+    with: { version: '24.11.1' }
+  pilot:
+    recipe: pilot-service
+    with:
+      release: '${release}'
+      runtime: { ref: runtime.runtime }

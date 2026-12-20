@@ -163,7 +163,7 @@ const scriptIds = (name: string) => [scriptThing(name), scriptOutputsThing(name)
  * producer's output read keeps its own prerequisites. Only its down waits for consumers.
  */
 function recipeTraces(
-  { placements, scripts, nativePlacements, keys }: Composed,
+  { placements, scripts, nativePlacements, keys, packages }: Composed,
   operations: readonly Operation[],
 ) {
   const traces = new Map<string, RecipeTrace>();
@@ -175,6 +175,18 @@ function recipeTraces(
     const key = keys?.get(name);
     if (key) {
       traces.set(`${settingsKey.name}:${keySubject(key)}`, trace);
+    }
+  }
+  // A package keeps its identity on the Node. Every use that declares it, and every scope of
+  // `packages.yaml` that declares it the same way, shows in its trace.
+  for (const [key, { placements: declaring, declaredIn }] of packages?.sources ?? []) {
+    const [first, ...others] = declaring;
+    if (first) {
+      traces.set(`${packageFormula.name}:${key}`, {
+        ...first,
+        ...(others.length ? { also: others.map(({ at, uses }) => ({ at, uses })) } : {}),
+        ...(declaredIn.length ? { declaredIn } : {}),
+      });
     }
   }
   if (!placements.size) {

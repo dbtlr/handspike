@@ -8,6 +8,7 @@ import { childPath } from '../executor/path.js';
 import { readSource } from '../fleet/disk.js';
 import { operation } from '../formula/formula.js';
 import { filesFile, filesLink } from '../formulas/files.js';
+import { packageFormula } from '../formulas/packages.js';
 import { scriptThing } from '../formulas/scripts.js';
 import type { Composed } from '../layers/compose.js';
 import { substituteText } from '../layers/variables.js';
@@ -49,16 +50,22 @@ function declared(composed: Composed): Map<string, { copy?: string; data?: strin
 }
 
 /**
- * The step operations a file, link or key that a recipe placed waits for, each named for the
- * scripts planner that plans it. A declaration no recipe placed waits for nothing.
+ * The operations a file, link or key that a recipe placed waits for: a step's, named for the
+ * scripts planner that plans it, or a package's, named for the packages planner. A declaration
+ * no recipe placed waits for nothing.
  */
 export function placedRequirements(
-  placement: { requires: readonly { step: string }[] } | undefined,
+  placement: { requires: readonly { step: string; kind?: 'package' | undefined }[] } | undefined,
 ): Pick<Change, 'plannedBy'> & { requires: string[] } {
-  const requires = [...new Set(placement?.requires.map(({ step }) => scriptThing(step)))];
-  return requires.length
-    ? { requires, plannedBy: Object.fromEntries(requires.map((id) => [id, 'scripts'])) }
-    : { requires };
+  const plannedBy = new Map(
+    (placement?.requires ?? []).map(({ step, kind }) =>
+      kind === 'package'
+        ? ([`${packageFormula.name}:${step}`, 'packages'] as const)
+        : ([scriptThing(step), 'scripts'] as const),
+    ),
+  );
+  const requires = [...plannedBy.keys()];
+  return requires.length ? { requires, plannedBy: Object.fromEntries(plannedBy) } : { requires };
 }
 
 /** The home-relative paths the layers own, which capture reads. */

@@ -20,7 +20,7 @@ runs. The Hub expands named recipes into ordinary declarations first. A
 reference between them carries a known value and the work that must succeed
 first, never ownership of a target. A result discovered on the Node can feed
 another step, but it cannot add work, redirect a declared target or change
-the dependency graph. For each step, file, link and setting of a named
+the dependency graph. For each step, package, file, link and setting of a named
 recipe, the plan identifies the uses and scopes that placed it and the recipe
 references or step outputs that make it wait. It omits the values they carry. Regrouping declarations
 preserves their checks, inputs and prerequisites. Step names follow the grouping, so the Agent can retire

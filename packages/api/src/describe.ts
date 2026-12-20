@@ -141,19 +141,30 @@ export const describeBehind = (record: BehindRecord): string =>
 
 const scopes = (list: readonly string[]) => list.join(' and ');
 
+const placedBy = (uses: readonly RecipeTrace['uses'][number][]) =>
+  uses
+    .map(
+      (use) =>
+        `${use.at} in ${scopes(use.scopes)} (recipe ${use.recipe} from ${scopes(use.recipeScopes)})`,
+    )
+    .join(' › ');
+
 /** The lines under an operation that say which uses placed its step and why it waits. */
 function traceLines(trace: RecipeTrace | undefined): string[] {
   if (trace === undefined) {
     return [];
   }
-  const uses = trace.uses.map(
-    (use) =>
-      `${use.at} in ${scopes(use.scopes)} (recipe ${use.recipe} from ${scopes(use.recipeScopes)})`,
-  );
   return [
-    `    placed by ${uses.join(' › ')}, at ${trace.at}`,
+    `    placed by ${placedBy(trace.uses)}, at ${trace.at}`,
+    ...(trace.also ?? []).map(
+      (other) => `    also placed by ${placedBy(other.uses)}, at ${other.at}`,
+    ),
+    ...(trace.declaredIn?.length
+      ? [`    also declared in packages.yaml in ${scopes(trace.declaredIn)}`]
+      : []),
     ...trace.requires.map(
-      ({ step, through }) => `    waits for ${step} through ${through.join(' › ')}`,
+      ({ kind, step, through }) =>
+        `    waits for ${kind === 'package' ? 'package ' : ''}${step} through ${through.join(' › ')}`,
     ),
   ];
 }

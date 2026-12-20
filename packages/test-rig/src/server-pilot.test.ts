@@ -30,7 +30,7 @@ async function listen(cwd: string, script: string) {
 test('the managed account can restore a new sample from the declared backup command', async () => {
   const home = makeScratchDirectory('pilot');
   const { jobs, packages, scripts } = await composeNode(recipe, 'node-a');
-  expect(packages?.items).toMatchObject([{ manager: 'mise', name: 'node', version: '24.11.1' }]);
+  expect(packages?.items).toEqual([]);
   expect(scripts.size).toBe(0);
   const job = jobs!.get('backup')!;
   expect(job.availability).toBe('session');
@@ -58,6 +58,19 @@ test('the managed account can restore a new sample from the declared backup comm
   expect(readFileSync(join(restore, 'sample'), 'utf8')).toBe('offline');
 });
 
+test('the web tag declares the runtime in a recipe and the service step waits for it', async () => {
+  const checkout = makeScratchDirectory('pilot');
+  cpSync(recipe, checkout, { recursive: true });
+  appendFileSync(join(checkout, 'fleet/hosts/node-a.yaml'), 'tags: [web]\n');
+  const { packages, placements, scripts } = await composeNode(checkout, 'node-a');
+  expect(packages?.items).toMatchObject([{ manager: 'mise', name: 'node', version: '24.11.1' }]);
+  expect(scripts.get('pilot.web')?.packagePrerequisites).toEqual(['mise:node']);
+  expect(scripts.get('pilot.web')?.inputs.RUNTIME).toBe('24.11.1');
+  expect(placements.get('pilot.web')?.requires).toMatchObject([
+    { kind: 'package', step: 'mise:node' },
+  ]);
+});
+
 test('a new release changes the served file and the service check together, without monitoring', async () => {
   const checkout = makeScratchDirectory('pilot');
   cpSync(recipe, checkout, { recursive: true });
@@ -65,8 +78,8 @@ test('a new release changes the served file and the service check together, with
   const version = async () => {
     const config = await composeNode(checkout, 'node-a');
     const release = (await renderFiles(config)).find((file) => file.path === '~/pilot/version');
-    expect([...config.scripts.keys()]).toEqual(['web']);
-    return { expected: config.scripts.get('web')?.inputs.RELEASE, text: release?.content };
+    expect([...config.scripts.keys()]).toEqual(['pilot.web']);
+    return { expected: config.scripts.get('pilot.web')?.inputs.RELEASE, text: release?.content };
   };
   expect(await version()).toEqual({ expected: 'v1', text: 'v1\n' });
   writeFileSync(join(checkout, 'layers/base/variables.yaml'), 'release: v2\n');
@@ -79,7 +92,7 @@ test('the optional step registers once and refuses conflicting monitoring data',
   appendFileSync(join(home, 'fleet/hosts/node-a.yaml'), 'tags: [web, monitor]\n');
   const config = await composeNode(home, 'node-a');
   const step = config.scripts.get('register')!;
-  expect(step?.inputs.ENDPOINT).toEqual({ output: 'endpoint', step: 'web' });
+  expect(step?.inputs.ENDPOINT).toEqual({ output: 'endpoint', step: 'pilot.web' });
 
   const monitor = await listen(home, join(recipe, '../monitor.mjs'));
   const registry = `${monitor.url}/services/pilot`;

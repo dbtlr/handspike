@@ -47,26 +47,30 @@ handspike-hub node jobs node-a
 handspike-hub node activity node-a
 ```
 
-1. Start with the base scope. Wait for current inventory, package and
-   scheduler observations. Check that the plan puts mise setup before
-   Node.js, writes the service files and schedules the backup. Nothing
-   should be held or need sudo. After apply, compare the mise row in
-   `handspike state` on the guest with
+1. Add `tags: [web]` in `fleet/hosts/node-a.yaml`. The
+   [runtime recipe](../packages/test-rig/fixtures/server-pilot/layers/base/recipes.yaml)
+   declares Node.js through mise. The
+   [web scope](../packages/test-rig/fixtures/server-pilot/layers/tag-web/recipes.yaml)
+   uses it and gives its exposed `runtime` to the service step, which takes
+   the value through a [reference](fleet-configuration.md#wait-for-a-package).
+   The service step needs inventory answers for systemctl and curl. Wait for
+   current inventory, package and scheduler observations. Check that the one
+   plan puts mise setup before Node.js, writes the service files, schedules
+   the backup and lists `pilot.web`, which waits for `packages.item:mise:node`.
+   Nothing should be held or need sudo. After one apply, compare the mise row
+   in `handspike state` on the guest with
    `~/.local/bin/mise exec -- node --version`. Both should identify 24.11.1.
-2. Add `tags: [web]` in `fleet/hosts/node-a.yaml`. The
-   [service step](../packages/test-rig/fixtures/server-pilot/layers/tag-web/scripts.yaml)
-   needs inventory answers for systemctl and curl. Wait for the Agent
-   to receive the new checks and report. Apply and read
-   `http://127.0.0.1:18080` on the guest. Expect `v1`. The process reads
+   Read `http://127.0.0.1:18080` on the guest. Expect `v1`. The process reads
    the release once at startup. The test checks its PID, account, cgroup
-   and executable against the running unit and mise.
-3. Let the timer archive the sample. Extract `sample` from
+   and executable against the running unit and mise. The step's apply fails
+   with exit 34 unless the runtime is already installed.
+2. Let the timer archive the sample. Extract `sample` from
    `~/pilot/backup.tar` into a separate directory and compare the bytes
    with `cmp`. The test never invokes the backup command itself on the
    guest. Repeat apply. Expect `nothing-to-do`, the same service PID,
    start count, backup installation and timer invocation, and zero
    registrations.
-4. Add the `monitor` tag alongside `web`. The
+3. Add the `monitor` tag alongside `web`. The
    [registration step](../packages/test-rig/fixtures/server-pilot/layers/tag-monitor/scripts.yaml)
    takes the endpoint from a fresh service check. The guest-local
    [stand-in](../packages/test-rig/fixtures/monitor.mjs) records every
@@ -84,7 +88,8 @@ supplies both the version file and the expected HTTP response.
 
 - **Before delivery**, the rig cuts the relay and waits for `reported`
   in place of `ready`. The Hub plans v2 from its last observations.
-  Apply exits 75 with `not-pushed`, leaving the Node behind as
+  The plan has no package operation, because Node.js is installed, so
+  `pilot.web` runs without waiting for one. Apply exits 75 with `not-pushed`, leaving the Node behind as
   `unreached`. Change the sample while disconnected. Restore and compare
   the new backup while v1 still responds. Reopen the relay. Without
   another apply, check that the same offline occurrence reaches the
@@ -113,6 +118,7 @@ keeps program output local.
 | --- | --- |
 | web check 20–22 | Check curl and systemctl, compare the version file with the declared release and verify the user manager is reachable. |
 | web check 23–24 | Read the live endpoint and check that the account can write its check outputs. |
+| web apply 34 | The runtime the service step expects is not the one mise runs. Compare `~/.local/bin/mise exec -- node --version` with the declared version, and check that the plan lists `packages.item:mise:node` before the step. |
 | web apply 30–33 | Inspect `systemctl --user status pilot.service` and `journalctl --user -u pilot.service`. Check the mise runtime and loopback port before retrying. |
 | register check 40 | Restore the stand-in on port 18081 and check its service URL. A failed read gives no evidence of absence. |
 | register check 41 | Inspect the conflicting endpoint or duplicate entries. The step leaves them alone. |
@@ -120,10 +126,10 @@ keeps program output local.
 
 ## Machinery gaps
 
-The planner orders script steps before package items. A script can
-depend on another script's output, but cannot require a package operation.
-The operator therefore stages this recipe in two applies, confirming
-Node.js before selecting `web`. The fleet also supplies the systemd
-enable, restart and readiness checks as Bash. There is no service lane
-to connect that lifecycle to a package or file change. The outage
+The planner still orders script steps before package items. The service step
+waits for Node.js only because it takes a reference that requires the
+recipe's package, so the one apply installs the runtime first. A script that
+takes no such reference keeps its place ahead of every package. The fleet also
+supplies the systemd enable, restart and readiness checks as Bash. There is no
+service lane to connect that lifecycle to a package or file change. The outage
 controls and independent start count are test instrumentation.

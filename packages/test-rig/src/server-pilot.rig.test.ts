@@ -23,7 +23,9 @@ const node = nodeIdentitySchema.parse('node-a');
 const account = 'hspilot';
 const fixtures = join(import.meta.dirname, '../fixtures');
 const wait = { interval: 1500, timeout: 150000 };
-const web = 'scripts.step:web';
+const web = 'scripts.step:pilot.web';
+const runtimeInstall = 'packages.item:mise:node';
+const miseSetup = 'scripts.step:packages.mise';
 const register = 'scripts.step:register';
 const release = 'files.file:~/pilot/version';
 const endpoint = 'http://127.0.0.1:18080';
@@ -219,7 +221,7 @@ const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync('state/log/agent.db', { readOnly: true });
 const rows = db.prepare("SELECT payload FROM log_entry WHERE kind = 'operation' ORDER BY sequence").all();
 console.log(JSON.stringify(rows.map(row => JSON.parse(row.payload))
-  .filter(entry => entry.run === process.argv[1] && entry.operation === 'scripts.step:web')
+  .filter(entry => entry.run === process.argv[1] && entry.operation === 'scripts.step:pilot.web')
   .map(entry => entry.status)));
 db.close();
 `;
@@ -278,18 +280,28 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       `systemd-run --user --unit=pilot-agent --working-directory="$PWD" "$PWD/handspike-agent" serve --listen 127.0.0.1:0 --state "$PWD/state" --check-in-interval 10`,
     );
     await expect.poll(list, wait).toMatchObject([{ node, state: 'ready' }]);
+    // One plan and one apply. The service step takes a reference to the runtime recipe, so it
+    // waits for the mise install although the planner runs scripts before packages.
+    tags('web');
     await planFor(
       'files.file:~/.config/systemd/user/pilot.service',
       'files.file:~/pilot/server.mjs',
       release,
-      'scripts.step:packages.mise',
-      'packages.item:mise:node',
+      miseSetup,
+      runtimeInstall,
       'jobs.schedule:backup',
+      web,
     );
+    expect(JSON.parse(success(await hub('inventory', node)))).toMatchObject({
+      inventory: {
+        account,
+        facts: { 'program:curl': { status: 'yes' }, 'program:systemctl': { status: 'yes' } },
+      },
+    });
     const setup = completed(await apply());
-    expect(setup.operations.find((op) => op.id === 'packages.item:mise:node')?.requires).toContain(
-      'scripts.step:packages.mise',
-    );
+    const waits = (id: string) => setup.operations.find((op) => op.id === id)?.requires;
+    expect(waits(runtimeInstall)).toContain(miseSetup);
+    expect(waits(web)).toEqual([runtimeInstall]);
     await settled();
     const state = stateAnswerSchema.parse(JSON.parse(await run('./handspike state --format json')));
     expect(state.packages?.mise?.rows).toContainEqual(
@@ -310,19 +322,6 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
         .toBe(0);
     };
     await monitor();
-
-    // The planner runs scripts before packages. Select the service after confirming
-    // the package, so a failed runtime install cannot start a broken service.
-    tags('web');
-    await planFor(web);
-    expect(JSON.parse(success(await hub('inventory', node)))).toMatchObject({
-      inventory: {
-        account,
-        facts: { 'program:curl': { status: 'yes' }, 'program:systemctl': { status: 'yes' } },
-      },
-    });
-    completed(await apply());
-    await settled();
     const initial = await observe(guest, 'v1', ['v1'], false);
     await restore(guest, 'original');
     const schedule = async () => {
@@ -358,7 +357,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
     };
     await repeat(false);
     console.info(
-      `[server pilot] ${account} served v1 on Node.js ${installed}. Restored the scheduled backup. Repeat left service and timer unchanged, with no registration.`,
+      `[server pilot] One plan and one apply installed Node.js ${installed} through mise, then started ${account}'s v1 service. Restored the scheduled backup. A clean repeat changed nothing, with no registration.`,
     );
 
     tags('web, monitor');
@@ -388,6 +387,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
     relay.hold(true);
     await expect.poll(list, wait).toMatchObject([{ state: 'reported' }]);
     version('v2');
+    // Node.js is installed, so no package operation is planned and the step waits for nothing.
     await planFor(release, web, register);
     const missed = await apply();
     expect(missed.code, missed.stderr + missed.stdout).toBe(75);

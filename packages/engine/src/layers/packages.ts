@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { z } from 'zod';
 
+import { InvalidFleetFileError } from '../fleet/repo.js';
 import {
   aptItem,
   brewItem,
@@ -9,6 +12,7 @@ import {
   packageKey,
   canAutoUpdate,
 } from '../packages/schema.js';
+import type { PlacedPackage, Placement } from './recipes.js';
 import { scriptDefaults, scriptInputs } from './scripts.js';
 import type { Script } from './scripts.js';
 import { selectValue, scopedField } from './values.js';
@@ -121,7 +125,22 @@ export const packageDocument = z
 
 export type PackageDocument = z.output<typeof packageDocument>;
 
-export function composePackages(parts: Scoped<PackageDocument>[], origins: Origin[]) {
+/** An item as `packages.yaml` and a recipe's `packages` declare it. */
+export const packageItem = item;
+export type DeclaredPackage = z.output<typeof item>;
+
+/** Where each package comes from: the places in `recipes.yaml` that declare it, and the scopes of `packages.yaml` that do. */
+export type PackageSources = ReadonlyMap<string, { placements: Placement[]; declaredIn: string[] }>;
+
+/**
+ * Composes the scopes' `packages.yaml`. `placed` holds the packages recipe uses declare, by key,
+ * which join the others as one package each. A package declared in both places must agree.
+ */
+export function composePackages(
+  parts: Scoped<PackageDocument>[],
+  origins: Origin[],
+  placed: ReadonlyMap<string, PlacedPackage> = new Map(),
+) {
   const declarations = new Map<string, Scoped<PackageDocument['items'][number]>[]>();
   for (const { scope, value } of parts) {
     for (const entry of value.items) {
@@ -131,6 +150,33 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
       declarations.set(key, choices);
     }
   }
+  // The effective item for a key, and the scopes of `packages.yaml` it came from. An item a recipe
+  // also declares must be the same item.
+  const picked = new Map<string, { value: DeclaredPackage; scopes: string[] }>();
+  const pick = (key: string) => {
+    const known = picked.get(key);
+    if (known) {
+      return known;
+    }
+    const choices = declarations.get(key);
+    const recipe = placed.get(key);
+    let chosen: { value: DeclaredPackage; scopes: string[] };
+    if (choices) {
+      const found: Origin[] = [];
+      chosen = { value: selectValue(choices, ['packages', key], found), scopes: [] };
+      origins.push(...found);
+      chosen.scopes = found[0]?.scopes ?? [];
+      if (recipe && !isDeepStrictEqual(chosen.value, recipe.item)) {
+        throw new InvalidFleetFileError('packages.yaml', [
+          `package ${key} is declared differently by ${chosen.scopes.map((scope) => `layers/${scope}/packages.yaml`).join(' and ')} and by ${recipe.sources.join(' and ')}. Declare it the same way, or in one place`,
+        ]);
+      }
+    } else {
+      chosen = { value: recipe!.item, scopes: [] };
+    }
+    picked.set(key, chosen);
+    return chosen;
+  };
   const reports = scopedField(parts, (doc) => doc.inventory);
   const ages = scopedField(parts, (doc) => doc.mise?.minimumReleaseAge);
   const minimumReleaseAge = ages.length
@@ -151,14 +197,21 @@ export function composePackages(parts: Scoped<PackageDocument>[], origins: Origi
     aptElevation: elevations.length
       ? selectValue(elevations, ['packages', 'apt', 'elevation'], origins)
       : defaultAptElevation,
-    items: [...declarations].map(([key, choices]) => {
-      const selected = selectValue(choices, ['packages', key], origins);
-      return selected.manager === 'mise' &&
+    items: [...declarations.keys(), ...[...placed.keys()].filter((key) => !declarations.has(key))]
+      .map((key) => pick(key))
+      .map(({ value: selected }) =>
+        selected.manager === 'mise' &&
         selected.state === 'present' &&
         !selected.options &&
         minimumReleaseAge !== undefined
-        ? { ...selected, options: { minimumReleaseAge } }
-        : selected;
-    }),
+          ? { ...selected, options: { minimumReleaseAge } }
+          : selected,
+      ),
+    sources: new Map(
+      [...placed].map(([key, { placements }]) => [
+        key,
+        { placements, declaredIn: picked.get(key)?.scopes ?? [] },
+      ]),
+    ) satisfies PackageSources,
   };
 }

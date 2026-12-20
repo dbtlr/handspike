@@ -130,12 +130,23 @@ const placingUseSchema = z.object({
   recipeScopes: names,
   scopes: names,
 });
-const requirementSchema = z.object({ step: z.string(), through: names });
+/** What must succeed first: a step by name, or, when `kind` is `package`, a package by its key, such as `mise:node`. */
+const requirementSchema = z.object({
+  kind: z.literal('package').optional(),
+  step: z.string(),
+  through: names,
+});
+
+const otherPlacementSchema = z.object({ at: z.string(), uses: z.array(placingUseSchema) });
 
 /** The uses and scopes that placed this operation, its declaration in recipes.yaml (`at`),
  * and the source of each prerequisite. The trace contains names and locations only. */
 export const recipeTraceSchema = z.object({
+  /** Other uses that place the same package, identically, each with its declaration. */
+  also: z.array(otherPlacementSchema).optional(),
   at: z.string(),
+  /** The scopes whose `packages.yaml` declare the same package, identically. */
+  declaredIn: names.optional(),
   requires: z.array(requirementSchema),
   uses: z.array(placingUseSchema),
 });

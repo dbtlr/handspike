@@ -131,11 +131,13 @@ export const scriptInputs = fields.extend({ name: body }).superRefine((step, ctx
     }
   }
 });
-// The Hub plans with `prerequisites`, the steps a reference made this one wait for. Like
-// `needsFacts`, they never reach the Agent as a step field.
+// The Hub plans with `prerequisites`, the steps a reference made this one wait for, and
+// `packagePrerequisites`, the packages it made it wait for, each by its key on the Node, such as
+// `mise:node`. Like `needsFacts`, they never reach the Agent as a step field.
 const recipeStep = scriptInputs.safeExtend({
   needsFacts: declaration.shape.needsFacts,
   prerequisites: z.array(body).optional(),
+  packagePrerequisites: z.array(z.string()).optional(),
 });
 export type Script = z.output<typeof recipeStep>;
 // Withdrawal only forgets a check. It carries no executable body.
