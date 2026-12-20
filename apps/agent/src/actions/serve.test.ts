@@ -1365,7 +1365,7 @@ test('an update call that stages the Agent answers at once, lets the working ope
         attended: false,
         barrier: false,
         formula: 'files.file',
-        formulaVersion: 3,
+        formulaVersion: 4,
         id: 'files.file:~/.profile',
         inputs: { content: 'true\n', path: '~/.profile', replaces: null, syntax: 'bash' },
         requires: [],

@@ -100,7 +100,7 @@ export function nodeReporter(
         completedAttempts: [],
         drift: shape.drift,
         entries: fresh,
-        formulas: shape.formulas ?? [{ name: 'files.file', version: 3 }],
+        formulas: shape.formulas ?? [{ name: 'files.file', version: 4 }],
         instance,
         intervalSeconds: 900,
         log: { createdAt: at(-60_000), identity: log, origin: { kind: 'first-start' } },

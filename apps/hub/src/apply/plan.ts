@@ -11,6 +11,7 @@ import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
+import { filesFile, filesLink } from '@handspike/engine/formulas/files.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { jobFormula } from '@handspike/engine/formulas/jobs.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
@@ -19,6 +20,7 @@ import {
   scriptOutputsThing,
   scriptThing,
 } from '@handspike/engine/formulas/scripts.js';
+import { settingsKey } from '@handspike/engine/formulas/settings.js';
 import { policyId } from '@handspike/engine/formulas/updates.js';
 import {
   passwordlessSudoSchema,
@@ -34,6 +36,7 @@ import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import { observed as captured } from '@handspike/engine/plan/types.js';
 import type { Change, Observations } from '@handspike/engine/plan/types.js';
+import { subject as keySubject } from '@handspike/engine/settings/schema.js';
 import { cliNext, sudoCommand } from '@handspike/service/sudo.js';
 
 import { accessRoute } from '../database/access-routes.js';
@@ -155,9 +158,25 @@ const rowOf = ({ action, detail, item, provider }: Change): PlanRow => ({
 // what the step's own operation needs.
 const scriptIds = (name: string) => [scriptThing(name), scriptOutputsThing(name)];
 
-/** A producer's output read keeps its own prerequisites. Only its down waits for consumers. */
-function recipeTraces({ placements, scripts }: Composed, operations: readonly Operation[]) {
+/**
+ * The trace of each operation a recipe placed: its steps, and its files, links and keys. A
+ * producer's output read keeps its own prerequisites. Only its down waits for consumers.
+ */
+function recipeTraces(
+  { placements, scripts, nativePlacements, keys }: Composed,
+  operations: readonly Operation[],
+) {
   const traces = new Map<string, RecipeTrace>();
+  // An operation's id is its formula and its subject: a destination, or a key in its file.
+  for (const [path, trace] of nativePlacements?.files ?? []) {
+    traces.set(`${filesFile.name}:${path}`, trace).set(`${filesLink.name}:${path}`, trace);
+  }
+  for (const [name, trace] of nativePlacements?.keys ?? []) {
+    const key = keys?.get(name);
+    if (key) {
+      traces.set(`${settingsKey.name}:${keySubject(key)}`, trace);
+    }
+  }
   if (!placements.size) {
     return traces;
   }
@@ -629,7 +648,8 @@ function unusedChecks(changes: readonly Change[], run: readonly RunOperation[]) 
     ),
   );
   const renew = run.some((op) => op.formula === 'scripts.step' && !extra.has(op.id));
-  const required = new Set<string>();
+  // A write that waits for a step comes ahead of it in the run, and is never omitted.
+  const required = new Set(run.flatMap((op) => (extra.has(op.id) ? [] : op.requires)));
   const omitted = new Set<string>();
   // Script operations are in dependency order.
   for (const op of run.toReversed()) {

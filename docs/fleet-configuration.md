@@ -87,8 +87,9 @@ targets, shared setting values, standalone and repeated step inputs, and
 [repeat entry](#repeat-steps-for-each-entry) values. They also work in the
 `with` text of a top-level [recipe use](#use-a-recipe) and its additions.
 Inside a named recipe, `${name}` names a recipe input. After substitution the
-normal rules for that field still apply. Names, destination paths, selectors, grants, and Bash
-source stay literal. There are no conditional expressions.
+normal rules for that field still apply. Names, selectors, grants, and Bash
+source stay literal. So do destination paths, except in a named recipe, where
+a destination can name a recipe input. There are no conditional expressions.
 
 Text supplied under `files/` stays literal unless a scope opts in for that
 destination in `files.yaml`. For example, use the following declaration
@@ -673,8 +674,9 @@ places two workspaces on a disposable Debian Node with its own T3 Code server.
 
 ## Compose named recipes
 
-Use `recipes.yaml` to name a combination of script steps once and use it for
-several projects, each with its own additions. A scope's `recipes.yaml` holds
+Use `recipes.yaml` to name a combination of script steps, files, links and
+shared settings once and use it for several projects, each with its own
+additions. A scope's `recipes.yaml` holds
 `recipes`, the named recipes, and `use`, the uses this Node places. Every name
 here belongs to the fleet. Handspike has no built-in checkout, directory,
 editor or toolchain recipe.
@@ -804,8 +806,19 @@ A recipe holds these fields:
   names the recipe's inputs and the steps of the recipe that must succeed
   before the value holds, or `<use>.<name>`, a value that one of its own uses
   exposes.
+- `files` maps destinations to files, links and removals, as
+  [`files.yaml`](files-and-links.md) does. A file gives its text in `content`
+  and can set a `mode`. A link gives `link`, and a removal gives
+  `state: absent`. `content` is the only source of a recipe file's text:
+  nothing under `files/` supplies it. The `template` flag has no meaning in a
+  recipe.
+- `keys` maps names to shared settings, with the `path`, `format`, `key`,
+  `hold` and `value` fields of [`keys.yaml`](#manage-a-shared-setting).
 
-A recipe declares its steps, its uses or both.
+In a destination, a link target, `content`, a key's `path` and each string in
+a key's `value`, `${name}` inserts one of the recipe's inputs and `$${` writes
+a literal `${`, as in a step's environment input. A recipe declares at least
+one of its steps, uses, files or keys.
 
 ### Use a recipe
 
@@ -835,6 +848,76 @@ A step's output is discovered when it runs. A step can still pass an output
 to another step with `{step, output}`, but a use takes only text or a
 reference, so an output can never choose a use's target or add work to the
 plan.
+
+### Place files and settings in a checkout
+
+A file, link or setting waits for the steps that its text references. When
+its text names an input that the use bound with `{ref: …}`, it waits for the
+steps that reference requires, exactly as a step that consumes the input
+does. This recipe writes a configuration file and an editor setting inside a
+checkout, and links a stable path to the checkout. The checkout path is
+relative to the home folder, where steps run, and the recipe exposes it in the
+`~/` form that a destination needs:
+
+```yaml
+# layers/base/recipes.yaml
+recipes:
+  home-checkout:
+    inputs: [path, remote]
+    steps:
+      clone:
+        inputs: {DIR: "${path}", REMOTE: "${remote}"}
+        check: 'test -d "$DIR/.git"'
+        apply: 'GIT_TERMINAL_PROMPT=0 git clone -- "$REMOTE" "$DIR"'
+    expose:
+      directory: {value: "~/${path}", requires: [clone]}
+  app-config:
+    inputs: [directory, name]
+    files:
+      "${directory}/app.toml": {content: "name = \"${name}\"\n", mode: "0600"}
+      "~/.config/app/current": {link: "${directory}"}
+    keys:
+      editor:
+        path: "${directory}/.vscode/settings.json"
+        format: json
+        key: [extensions]
+        hold: contain
+        value: ["${name}.lint"]
+```
+
+```yaml
+# layers/tag-dev/recipes.yaml
+use:
+  site:
+    recipe: home-checkout
+    with: {path: projects/site, remote: "https://example.com/org/site.git"}
+    compose:
+      config: {recipe: app-config, with: {directory: {ref: directory}, name: site}}
+```
+
+The use places the step `site.clone`, the files `~/projects/site/app.toml`
+and `~/.config/app/current`, and the setting `site.config.editor`. A file or
+link keeps its destination as its name, and a setting is named like a step.
+All three wait for `site.clone`, because their text names `directory`. A
+declaration whose text names no reference waits for nothing and keeps the
+usual order of a run. Declaring `app-config` under the `use` of another recipe
+places the same targets with the same prerequisites.
+
+One apply clones the checkout, then writes the file, the link and the setting,
+and verifies each. When the clone itself supplies `app.toml`, the write backs
+up the cloned file and replaces it. A removal that the recipe declares in the
+checkout takes a file the clone supplies in the same apply, and backs it up.
+When the checkout already exists and its
+check passes, the plan writes what differs and runs no clone. If the clone
+fails, the run skips each declaration that waits for it and names the failed
+step. If the clone is held, for example for sudo, the plan holds each
+declaration that waits for it and names the held step.
+
+A recipe file composes with `files.yaml`, `files/` and `keys.yaml` under their
+rules. Two sources cannot declare one destination, nothing goes beneath a
+declared link, and a recipe setting in a file that another writer edits keeps
+that writer's entries with `hold: contain`. The Hub fixes every destination
+before anything runs, so a step output can never choose one.
 
 ### Name a combination
 
@@ -935,6 +1018,17 @@ Planning fails and names the place in `recipes.yaml` when:
 - an addition, a use and a step of one recipe share a name,
 - a placed step's full name is also a step in `scripts.yaml` or a step that
   `repeats.yaml` places,
+- a recipe file has no `content`, sets `template`, or combines a link, a
+  removal and content,
+- a placed destination or key path is not under `~/`, or a placed
+  destination, link target or key path holds a `..` part. The message names
+  the use and the declaration in `recipes.yaml`,
+- two uses, or a use and a scope's `files.yaml` or `files/`, declare one
+  destination after normalization. The message names both,
+- a placed file, link, removal or key is beneath a declared link, a placed key
+  is in a file managed whole, or it overlaps another key or uses another
+  format in the same file,
+- a placed key's full name is also a key in `keys.yaml`,
 - a scope supplies `packages.yaml` and a placed step uses a package setup
   name (`packages.homebrew`, `packages.xcode` or `packages.mise`).
 
@@ -942,10 +1036,12 @@ The Hub checks every named recipe, used or not, with empty inputs.
 
 ### See where a step comes from
 
-The plan shows the origin of each operation that a recipe places. Under the
+The plan shows the origin of each operation that a recipe places: each step,
+file, link and setting. Under the
 operation, `placed by` lists each use that placed the step, outermost first.
 For each use it gives the scopes that declared it and the recipe it names,
-with the scopes that recipe came from. The line ends with the recipe step.
+with the scopes that recipe came from. The line ends with the recipe declaration, such as a step or
+`recipes.app-config.files.${directory}/app.toml`.
 Each `waits for` line names a step that must succeed first. For a step
 output it identifies the input that consumes it. For a recipe reference
 it shows the chain of references, producer first. When both steps are

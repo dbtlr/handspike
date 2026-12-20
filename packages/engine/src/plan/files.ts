@@ -8,6 +8,7 @@ import { childPath } from '../executor/path.js';
 import { readSource } from '../fleet/disk.js';
 import { operation } from '../formula/formula.js';
 import { filesFile, filesLink } from '../formulas/files.js';
+import { scriptThing } from '../formulas/scripts.js';
 import type { Composed } from '../layers/compose.js';
 import { substituteText } from '../layers/variables.js';
 import { document, looseRecord } from './schemas.js';
@@ -45,6 +46,19 @@ function declared(composed: Composed): Map<string, { copy?: string; data?: strin
     targets.set(target, { data: key });
   }
   return new Map([...targets].toSorted(([a], [b]) => a.localeCompare(b)));
+}
+
+/**
+ * The step operations a file, link or key that a recipe placed waits for, each named for the
+ * scripts planner that plans it. A declaration no recipe placed waits for nothing.
+ */
+export function placedRequirements(
+  placement: { requires: readonly { step: string }[] } | undefined,
+): Pick<Change, 'plannedBy'> & { requires: string[] } {
+  const requires = [...new Set(placement?.requires.map(({ step }) => scriptThing(step)))];
+  return requires.length
+    ? { requires, plannedBy: Object.fromEntries(requires.map((id) => [id, 'scripts'])) }
+    : { requires };
 }
 
 /** The home-relative paths the layers own, which capture reads. */
@@ -95,7 +109,11 @@ export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
       rendered.push({ path, content, executable: false, source: `layers/*/${data}.yaml, merged` });
     }
   }
-  return rendered;
+  // A recipe's content is already resolved. The template flag has no meaning there.
+  for (const [path, { content, at }] of composed.recipeFiles ?? []) {
+    rendered.push({ path, content, executable: false, source: `recipes.yaml: ${at}` });
+  }
+  return rendered.toSorted((a, b) => a.path.localeCompare(b.path));
 }
 
 /**
@@ -146,6 +164,7 @@ export const filesPlanner: Planner = {
       (observed<FilesObservation>(observations, 'files')?.files ?? []).map((f) => [f.path, f]),
     );
     const changes: Change[] = [];
+    const waits = (path: string) => placedRequirements(composed.nativePlacements?.files.get(path));
     for (const [path, entry] of composed.entries) {
       if (!('state' in entry || 'link' in entry)) {
         continue;
@@ -157,13 +176,19 @@ export const filesPlanner: Planner = {
         continue;
       }
       if ('state' in entry) {
-        if (now?.exists) {
+        const { requires, ...plannedBy } = waits(path);
+        // A step the removal waits for may create the entry, so `plan` keeps a removal that
+        // found nothing when that step is in the run.
+        if (now?.exists || requires.length > 0) {
           changes.push({
             provider: 'files',
             action: 'remove',
             item: path,
-            detail: `remove ${now.type === 'symlink' ? 'link' : 'file'} (backed up)`,
-            op: operation(filesFile, { path, state: 'absent', ...previous(now) }),
+            detail: now?.exists
+              ? `remove ${now.type === 'symlink' ? 'link' : 'file'} (backed up)`
+              : 'remove what a step it waits for creates here (backed up)',
+            op: operation(filesFile, { path, state: 'absent', ...previous(now) }, requires),
+            ...plannedBy,
           });
         }
         continue;
@@ -174,12 +199,14 @@ export const filesPlanner: Planner = {
         continue;
       }
       const convert = now?.exists && now.type !== 'symlink';
+      const { requires, ...plannedBy } = waits(path);
       changes.push({
         provider: 'files',
         item: path,
         action: convert ? 'convert' : now?.exists ? 'update' : 'install',
         detail: `${convert ? 'replace file with ' : ''}link to ${target}${now?.exists ? ' (backed up)' : ''}`,
-        op: operation(filesLink, { path, target, ...previous(now) }),
+        op: operation(filesLink, { path, target, ...previous(now) }, requires),
+        ...plannedBy,
       });
     }
     for (const file of await renderFiles(composed)) {
@@ -220,6 +247,7 @@ export const filesPlanner: Planner = {
         continue;
       }
       const exists = now?.exists === true;
+      const { requires, ...plannedBy } = waits(file.path);
       // Set the bits whenever they differ from the source, in either direction.
       const mode =
         requested !== undefined
@@ -240,12 +268,12 @@ export const filesPlanner: Planner = {
               ? `${file.source}; replaces the current file (backed up)`
               : file.source) +
           (requested === undefined ? '' : `; mode ${requested.toString(8).padStart(4, '0')}`),
-        op: operation(filesFile, {
-          path: file.path,
-          content: file.content,
-          ...previous(now),
-          ...mode,
-        }),
+        op: operation(
+          filesFile,
+          { path: file.path, content: file.content, ...previous(now), ...mode },
+          requires,
+        ),
+        ...plannedBy,
       });
     }
     return changes.toSorted((a, b) => a.item.localeCompare(b.item));

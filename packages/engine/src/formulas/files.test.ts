@@ -23,7 +23,7 @@ import { recheckOf, recordOf } from '../formula/drift-testing.js';
 import { operation } from '../formula/formula.js';
 import type { Operation } from '../formula/formula.js';
 import { runOperations } from '../formula/run.js';
-import { filesFile } from './files.js';
+import { filesFile, filesLink } from './files.js';
 import type { FileInputs } from './files.js';
 import { builtInFormulas } from './index.js';
 
@@ -53,7 +53,7 @@ test('files.file is a user formula named for the path, described as a write', ()
   const op = write({ path: '~/.zshrc', content: 'x' });
   expect(op.id).toBe('files.file:~/.zshrc');
   expect(filesFile.describe(op.inputs as FileInputs)).toBe('write ~/.zshrc');
-  expect([filesFile.privilege, filesFile.version]).toEqual(['user', 3]);
+  expect([filesFile.privilege, filesFile.version]).toEqual(['user', 4]);
   expect(() => operation(filesFile, { path: '/etc/x', content: '', replaces: null })).toThrow();
 });
 
@@ -126,6 +126,76 @@ test('a file where the plan saw none is changed since the plan too', async () =>
   const [result] = await run(dir, [write({ path: '~/.zshrc', content: 'new\n' })]).results;
   expect(result?.status).toBe('failed');
   expect(result?.detail).toContain('changed since the plan');
+});
+
+test('a file that a step earlier in the run may create is backed up and replaced', async () => {
+  const dir = home();
+  writeFileSync(join(dir, '.zshrc'), 'from the step\n');
+  const [result] = await run(dir, [write({ path: '~/.zshrc', content: 'new\n', mayAppear: true })])
+    .results;
+  expect(result).toMatchObject({ status: 'completed' });
+  expect(result?.detail).toContain('backup in ~/backups/home/.zshrc');
+  expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe('new\n');
+  expect(readFileSync(join(dir, 'backups/home/.zshrc'), 'utf8')).toBe('from the step\n');
+  // When the step leaves nothing there, the file is written as new.
+  const empty = home();
+  const [written] = await run(empty, [
+    write({ path: '~/.zshrc', content: 'new\n', mayAppear: true }),
+  ]).results;
+  expect(written).toMatchObject({ status: 'completed' });
+  expect(readFileSync(join(empty, '.zshrc'), 'utf8')).toBe('new\n');
+});
+
+test('a write over an executable file a step created makes it non-executable, as a planned write does', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'run.sh'), 'from the step\n');
+  chmodSync(join(dir, 'run.sh'), 0o755);
+  const [result] = await run(dir, [write({ path: '~/run.sh', content: 'new\n', mayAppear: true })])
+    .results;
+  expect(result).toMatchObject({ status: 'completed' });
+  expect(statSync(join(dir, 'run.sh')).mode & 0o777).toBe(0o644);
+  // A file the step created without the executable bit keeps its permissions.
+  const quiet = home();
+  writeFileSync(join(quiet, 'conf'), 'from the step\n');
+  chmodSync(join(quiet, 'conf'), 0o600);
+  await run(quiet, [write({ path: '~/conf', content: 'new\n', mayAppear: true })]).results;
+  expect(statSync(join(quiet, 'conf')).mode & 0o777).toBe(0o600);
+});
+
+test('a file a step created with the declared bytes but executable is still made non-executable', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'run.sh'), 'new\n');
+  chmodSync(join(dir, 'run.sh'), 0o755);
+  const [result] = await run(dir, [write({ path: '~/run.sh', content: 'new\n', mayAppear: true })])
+    .results;
+  expect(result?.status).toBe('completed');
+  expect(result?.detail).not.toBe('already holds');
+  expect(statSync(join(dir, 'run.sh')).mode & 0o777).toBe(0o644);
+  // The same bytes without the executable bit already hold.
+  const quiet = home();
+  writeFileSync(join(quiet, 'conf'), 'new\n');
+  chmodSync(join(quiet, 'conf'), 0o600);
+  const [held] = await run(quiet, [write({ path: '~/conf', content: 'new\n', mayAppear: true })])
+    .results;
+  expect(held?.detail).toBe('already holds');
+  expect(statSync(join(quiet, 'conf')).mode & 0o777).toBe(0o600);
+});
+
+test('only a write that expects nothing there accepts what a step may create', () => {
+  expect(() =>
+    write({ path: '~/.zshrc', content: 'new\n', replaces: sha256('old\n'), mayAppear: true }),
+  ).toThrow();
+});
+
+test('a link that a step earlier in the run may displace replaces what it finds, backed up', async () => {
+  const dir = home();
+  writeFileSync(join(dir, 'current'), 'from the step\n');
+  const [result] = await run(dir, [
+    operation(filesLink, { path: '~/current', target: '~/real', replaces: null, mayAppear: true }),
+  ]).results;
+  expect(result).toMatchObject({ status: 'completed' });
+  expect(lstatSync(join(dir, 'current')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(dir, 'backups/home/current'), 'utf8')).toBe('from the step\n');
 });
 
 test('a file deleted since the plan is changed since the plan, and nothing is written', async () => {

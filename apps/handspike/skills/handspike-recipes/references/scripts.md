@@ -222,6 +222,46 @@ use:
 
 `docs/fleet-configuration.md` in the Handspike repository has the full rules, and shows that moving a combination into its own recipe plans the same work.
 
+### Place files and settings in a recipe
+
+A recipe can also hold `files` and `keys`, which take the fields of `files.yaml` and `keys.yaml`. A file gives its text inline in `content`, with an optional `mode`. A link gives `link`, and a removal gives `state: absent`. In a destination, a link target, `content`, a key's `path` and the strings of a key's `value`, `${name}` names the recipe's inputs and `$${` writes a literal `${`. There is no `template` flag: pass a value through an input. A destination must be under `~/`, so expose a checkout's path in that form.
+
+`layers/tag-web/recipes.yaml`:
+```yaml
+recipes:
+  home-checkout:
+    inputs: [path, remote]
+    steps:
+      clone:
+        inputs: {DIR: "${path}", REMOTE: "${remote}"}
+        check: 'test -d "$DIR/.git"'
+        apply: 'GIT_TERMINAL_PROMPT=0 git clone -- "$REMOTE" "$DIR"'
+    expose:
+      directory: {value: "~/${path}", requires: [clone]}
+  app-config:
+    inputs: [directory, name]
+    files:
+      "${directory}/app.toml": {content: "name = \"${name}\"\n", mode: "0600"}
+      "~/.config/app/current": {link: "${directory}"}
+    keys:
+      editor:
+        path: "${directory}/.vscode/settings.json"
+        format: json
+        key: [extensions]
+        hold: contain
+        value: ["${name}.lint"]
+use:
+  site:
+    recipe: home-checkout
+    with: {path: projects/site, remote: "https://example.com/org/site.git"}
+    compose:
+      config: {recipe: app-config, with: {directory: {ref: directory}, name: site}}
+```
+
+- **Placed targets.** The use places `site.clone`, the files `~/projects/site/app.toml` and `~/.config/app/current`, and the setting `site.config.editor`. A file keeps its destination, and a setting is named like a step.
+- **Waits.** Each declaration whose text names `directory`, a reference, waits for `site.clone`. One apply clones, then writes, links and edits, and verifies each. A file the clone supplies is backed up and replaced. A failed clone skips all three, and a held clone holds them. A settled checkout is not cloned again.
+- **Same rules.** A recipe file cannot share a destination with `files.yaml`, `files/` or another use, and nothing goes beneath a declared link. A setting with `hold: contain` keeps the entries other writers put in that file.
+
 ## Choose the account
 
 | `elevation` | Apply and down run as | Check runs as |

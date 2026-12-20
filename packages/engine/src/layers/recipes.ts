@@ -1,4 +1,12 @@
+import { z } from 'zod';
+
+import { isTable } from '../capture/home.js';
+import { declaredPath } from '../executor/path.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { declaredKey, keyFields } from '../settings/schema.js';
+import type { DeclaredKey } from '../settings/schema.js';
+import { fileMode, linkTarget } from './files.js';
+import type { FileEntry } from './files.js';
 import { orderScripts, recipeStepDeclarationOf, scriptStep } from './scripts.js';
 import type { RecipeStepDeclaration, Script } from './scripts.js';
 import { checkName, isMap, selectValue } from './values.js';
@@ -7,8 +15,8 @@ import { substituteText, substituteWith } from './variables.js';
 import type { Variables } from './variables.js';
 
 // `recipes.yaml` declares named recipes and the uses that place them. The Hub expands every use
-// into ordinary script steps before planning, so each step's targets and the steps it waits for
-// are known before anything runs. A reference passes a known value and the steps that must
+// into ordinary script steps, files, links and shared settings before planning, so each
+// declaration's targets and the steps it waits for are known before anything runs. A reference passes a known value and the steps that must
 // succeed first. It never passes ownership: only the step that declares a target manages it.
 
 /** A use's value for one input: known text, or a reference to a value another use exposes. */
@@ -16,11 +24,18 @@ type Binding = string | { ref: string };
 type Use = { recipe: string; with: Record<string, Binding>; compose: Record<string, Use> };
 /** A value a recipe exposes to its callers, or the name of one its own use exposes. */
 type Exposure = { value: string; requires: string[] } | { from: string };
+/** A file a recipe declares, as in `files.yaml`, with its content written inline. */
+type NativeFile = { content: string; mode?: number } | { link: string } | { state: 'absent' };
+/** A shared setting a recipe declares, as in `keys.yaml`. Its path is text that names inputs. */
+type NativeKey = Omit<DeclaredKey, 'path' | 'value'> & { path: string; value: unknown };
 type Definition = {
   inputs: string[];
   steps: Record<string, RecipeStepDeclaration>;
   use: Record<string, Use>;
   expose: Record<string, Exposure>;
+  /** By destination text, which names the recipe's inputs. */
+  files: Record<string, NativeFile>;
+  keys: Record<string, NativeKey>;
 };
 export type RecipeParts = {
   definitions: Map<string, Scoped<Definition>[]>;
@@ -44,9 +59,22 @@ export type PlacingUse = { at: string; scopes: string[]; recipe: string; recipeS
  */
 export type Placement = { uses: PlacingUse[]; at: string; requires: Requirement[] };
 
+/** A file, link or removal a use places, at its normalized destination under `~/`. */
+export type PlacedFile = { entry: FileEntry; content?: string; placement: Placement };
+/** A shared setting a use places, named by its uses and its name. */
+export type PlacedKey = { key: DeclaredKey; placement: Placement };
+/** A use's file or setting with its text resolved, before its paths are checked. */
+type Native<T> = { name: string; value: T; placement: Placement };
+
 /** A value known when the Hub plans, and the placed steps that must succeed before it holds. */
 type Known = { text: string; after: Requirement[] };
-type Placed = { steps: Script[]; placements: Map<string, Placement>; exposes: Map<string, Known> };
+type Placed = {
+  steps: Script[];
+  placements: Map<string, Placement>;
+  exposes: Map<string, Known>;
+  files: Native<NativeFile>[];
+  keys: Native<NativeKey>[];
+};
 /** An effective declaration and the scopes it came from. */
 type Selected<T> = { value: T; scopes: string[] };
 type Definitions = ReadonlyMap<string, Selected<Definition>>;
@@ -130,11 +158,65 @@ function readExposure(where: string, raw: unknown): Exposure {
   return { value: raw.value, requires };
 }
 
+const nativeFile = z.union([
+  z.strictObject({ content: z.string(), mode: z.string().optional() }),
+  z.strictObject({ link: z.string() }),
+  z.strictObject({ state: z.literal('absent') }),
+]);
+
+function readFile(where: string, raw: unknown): NativeFile {
+  if (isMap(raw) && Object.hasOwn(raw, 'template')) {
+    throw new Error(
+      `${where}: template has no meaning in a recipe. Pass the value through an input and name it with \${<input>} in content`,
+    );
+  }
+  const parsed = nativeFile.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(
+      `${where}: expected content with an optional mode (quoted octal), a link path, or state: absent`,
+    );
+  }
+  const file = parsed.data;
+  if ('content' in file && file.mode !== undefined) {
+    return { content: file.content, mode: fileMode(`${where}.mode`, file.mode) };
+  }
+  return 'content' in file ? { content: file.content } : file;
+}
+
+// The path is text until the use's inputs are known. The rest is checked as `keys.yaml` checks it.
+const nativeKey = keyFields
+  .extend({ path: z.string() })
+  .refine(({ hold, value }) => hold !== 'contain' || Array.isArray(value) || isTable(value), {
+    message: 'contain needs a map or list',
+  });
+
+function readKey(where: string, raw: unknown): NativeKey {
+  const parsed = nativeKey.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(
+      `${where}: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'key'} ${i.message}`).join(', ')}. A key holds path, format, key, hold and value`,
+    );
+  }
+  return parsed.data;
+}
+
+function readNatives<T>(where: string, raw: unknown, read: (at: string, value: unknown) => T) {
+  if (raw === undefined) {
+    return {};
+  }
+  if (!isMap(raw)) {
+    throw new Error(`${where}: expected a map`);
+  }
+  return Object.fromEntries(
+    Object.entries(raw).map(([key, value]) => [key, read(`${where}.${key}`, value)]),
+  );
+}
+
 function readDefinition(where: string, raw: unknown): Definition {
   if (!isMap(raw)) {
-    throw new Error(`${where}: expected a map with inputs, steps, use and expose`);
+    throw new Error(`${where}: expected a map with inputs, steps, use, expose, files and keys`);
   }
-  onlyFields(where, raw, ['inputs', 'steps', 'use', 'expose'], 'recipe');
+  onlyFields(where, raw, ['inputs', 'steps', 'use', 'expose', 'files', 'keys'], 'recipe');
   const inputs = raw.inputs ?? [];
   if (!Array.isArray(inputs) || !inputs.every((input) => typeof input === 'string')) {
     throw new Error(`${where}.inputs: expected a list of input names`);
@@ -146,8 +228,8 @@ function readDefinition(where: string, raw: unknown): Definition {
   if (duplicate !== undefined) {
     throw new Error(`${where}: duplicate input ${duplicate}`);
   }
-  if (raw.steps === undefined && raw.use === undefined) {
-    throw new Error(`${where}: declare its steps, its uses or both`);
+  if ([raw.steps, raw.use, raw.files, raw.keys].every((part) => part === undefined)) {
+    throw new Error(`${where}: declare its steps, uses, files or keys`);
   }
   return {
     inputs,
@@ -159,6 +241,10 @@ function readDefinition(where: string, raw: unknown): Definition {
     ),
     expose: names(`${where}.expose`, raw.expose, 'exposed value', (name, value) =>
       readExposure(`${where}.expose.${name}`, value),
+    ),
+    files: readNatives(`${where}.files`, raw.files, readFile),
+    keys: names(`${where}.keys`, raw.keys, 'key', (name, value) =>
+      readKey(`${where}.keys.${name}`, value),
     ),
   };
 }
@@ -319,6 +405,8 @@ function placeUse(
   );
   const steps = [...base.steps];
   const placements = new Map(base.placements);
+  const files = [...base.files];
+  const keys = [...base.keys];
   for (const [name, addition] of Object.entries(use.compose)) {
     const at = `${where}.compose.${name}`;
     for (const [kind, taken] of [
@@ -347,8 +435,10 @@ function placeUse(
     for (const [step, placement] of added.placements) {
       placements.set(step, placement);
     }
+    files.push(...added.files);
+    keys.push(...added.keys);
   }
-  return { steps, placements, exposes: base.exposes };
+  return { steps, placements, exposes: base.exposes, files, keys };
 }
 
 function bindInputs(
@@ -426,6 +516,40 @@ function placeRecipe(
   );
   const steps = [...placed.values()].flatMap((use) => use.steps);
   const placements = new Map([...placed.values()].flatMap((use) => [...use.placements]));
+  const files = [...placed.values()].flatMap((use) => use.files);
+  const keys = [...placed.values()].flatMap((use) => use.keys);
+  // A file or key waits for the steps that the references in its text require.
+  const native = (at: string) => {
+    const after: Requirement[] = [];
+    const text = (value: string, field: string) => {
+      const known = resolve(value, field);
+      after.push(...known.after);
+      return known.text;
+    };
+    return { text, placement: () => ({ uses: trail, at, requires: distinct(after) }) };
+  };
+  for (const [destination, declaration] of Object.entries(recipe.files)) {
+    const at = `${where}.files.${destination}`;
+    const { text, placement } = native(at);
+    const path = text(destination, at);
+    const value =
+      'content' in declaration
+        ? { ...declaration, content: text(declaration.content, `${at}.content`) }
+        : 'link' in declaration
+          ? { link: text(declaration.link, `${at}.link`) }
+          : declaration;
+    files.push({ name: path, value, placement: placement() });
+  }
+  for (const [key, declaration] of Object.entries(recipe.keys)) {
+    const at = `${where}.keys.${key}`;
+    const { text, placement } = native(at);
+    const value = {
+      ...declaration,
+      path: text(declaration.path, `${at}.path`),
+      value: resolveLeaves(declaration.value, (leaf) => text(leaf, `${at}.value`)),
+    };
+    keys.push({ name: `${prefix}.${key}`, value, placement: placement() });
+  }
   for (const [step, declaration] of Object.entries(recipe.steps)) {
     const at = `${where}.steps.${step}`;
     const after: Requirement[] = [];
@@ -488,7 +612,90 @@ function placeRecipe(
       ]),
     });
   }
-  return { steps, placements, exposes };
+  return { steps, placements, exposes, files, keys };
+}
+
+/** A setting's value with `text` applied to each string in it. Map keys stay as written. */
+function resolveLeaves(value: unknown, text: (leaf: string) => string): unknown {
+  if (typeof value === 'string') {
+    return text(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => resolveLeaves(item, text));
+  }
+  if (isMap(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, resolveLeaves(item, text)]),
+    );
+  }
+  return value;
+}
+
+/** The use that placed a declaration and the declaration itself, for a message. */
+export const placedAt = ({ uses, at }: Placement) =>
+  uses.length ? `${uses.at(-1)!.at} at ${at}` : at;
+
+/** A destination under `~/`, or a refusal naming the use and the declaration. */
+function homePath(path: string, source: string, what: string) {
+  let normalized: string;
+  try {
+    normalized = declaredPath(path);
+  } catch (error) {
+    throw new InvalidFleetFileError(source, [
+      error instanceof Error ? error.message : String(error),
+    ]);
+  }
+  if (!normalized.startsWith('~/')) {
+    throw new InvalidFleetFileError(source, [`${what} ${JSON.stringify(path)} must be under ~/`]);
+  }
+  return normalized;
+}
+
+/** Check the paths of the files and keys the Node's uses place, and name each placed one once. */
+function checkNatives(files: Native<NativeFile>[], keys: Native<NativeKey>[]) {
+  const placedFiles = new Map<string, PlacedFile>();
+  for (const { name, value, placement } of files) {
+    const source = `recipes.yaml: ${placedAt(placement)}`;
+    const path = homePath(name, source, 'the destination');
+    const prior = placedFiles.get(path);
+    if (prior) {
+      throw new InvalidFleetFileError('recipes.yaml', [
+        `${path} is declared by ${placedAt(prior.placement)} and by ${placedAt(placement)}. Declare it once`,
+      ]);
+    }
+    let entry: FileEntry;
+    if ('link' in value) {
+      try {
+        entry = { link: linkTarget(path, value.link) };
+      } catch (error) {
+        throw new InvalidFleetFileError(`${source}.link`, [
+          error instanceof Error ? error.message : String(error),
+        ]);
+      }
+    } else if ('state' in value) {
+      entry = value;
+    } else {
+      entry = value.mode === undefined ? {} : { mode: value.mode };
+    }
+    placedFiles.set(path, {
+      entry,
+      ...('content' in value ? { content: value.content } : {}),
+      placement,
+    });
+  }
+  const placedKeys = new Map<string, PlacedKey>();
+  for (const { name, value, placement } of keys) {
+    const source = `recipes.yaml: ${placedAt(placement)}`;
+    const key = declaredKey.safeParse({ ...value, path: homePath(value.path, source, 'the path') });
+    if (!key.success) {
+      throw new InvalidFleetFileError(
+        source,
+        key.error.issues.map((issue) => issue.message),
+      );
+    }
+    placedKeys.set(name, { key: key.data, placement });
+  }
+  return { files: placedFiles, keys: placedKeys };
 }
 
 const byName = (steps: Script[]) => new Map(steps.map((step) => [step.name, step]));
@@ -503,8 +710,9 @@ function selectScoped<T>(parts: Scoped<T>[], path: ValuePath, origins: Origin[])
 
 /**
  * Check every effective recipe on its own, then place the Node's uses as ordinary script steps,
- * named by use, nested use or addition, and step, such as `api.source.clone`. Each placed step
- * has a placement that says which uses and scopes placed it and why it waits.
+ * named by use, nested use or addition, and step, such as `api.source.clone`, and as files and
+ * keys. A file keeps its destination, and a key is named like a step. Each placed declaration has
+ * a placement that says which uses and scopes placed it and why it waits.
  */
 export function composeRecipes(parts: RecipeParts, variables: Variables, origins: Origin[]) {
   const definitions = new Map(
@@ -518,6 +726,7 @@ export function composeRecipes(parts: RecipeParts, variables: Variables, origins
   // A recipe no Node uses is still checked, with an empty value for each input.
   for (const [name, selected] of definitions) {
     const blank = new Map(selected.value.inputs.map((input) => [input, { text: '', after: [] }]));
+    // Paths need the inputs, so only placed files and keys are checked for them.
     const placed = placeRecipe(definitions, name, selected, `recipes.${name}`, blank, [name], []);
     const steps = byName(placed.steps);
     orderScripts(steps, new Map([...steps.keys()].map((step) => [step, 'recipes.yaml'])));
@@ -545,8 +754,13 @@ export function composeRecipes(parts: RecipeParts, variables: Variables, origins
     (name) => scopes.get(name) ?? [],
     [],
   );
+  const all = [...placed.values()];
   return {
-    steps: byName([...placed.values()].flatMap((use) => use.steps)),
-    placements: new Map([...placed.values()].flatMap((use) => [...use.placements])),
+    steps: byName(all.flatMap((use) => use.steps)),
+    placements: new Map(all.flatMap((use) => [...use.placements])),
+    ...checkNatives(
+      all.flatMap((use) => use.files),
+      all.flatMap((use) => use.keys),
+    ),
   };
 }

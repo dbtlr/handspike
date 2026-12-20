@@ -37,7 +37,7 @@ const writeFile = (name: string, content: string): RunOperation => ({
   attended: false,
   barrier: false,
   formula: 'files.file',
-  formulaVersion: 3,
+  formulaVersion: 4,
   id: `files.file:~/${name}`,
   inputs: { content, path: `~/${name}`, replaces: null },
   requires: [],
@@ -110,7 +110,7 @@ test('a file changed by hand after its run completed is reported as drift, and t
       {
         detail: expect.stringContaining('found'),
         formula: 'files.file',
-        formulaVersion: 3,
+        formulaVersion: 4,
         outcome: 'drifted',
         since: drifted.checkedAt,
         thing,
@@ -123,7 +123,7 @@ test('a file changed by hand after its run completed is reported as drift, and t
       {
         detail: drifted.things[0]?.detail,
         formula: 'files.file',
-        formulaVersion: 3,
+        formulaVersion: 4,
         heardAt: expect.any(String),
         outcome: 'drifted',
         since: drifted.checkedAt,
@@ -267,7 +267,7 @@ test('a conversion replaces the drift check and removing the entry retires it', 
     const link = {
       ...write,
       formula: 'files.link',
-      formulaVersion: 1,
+      formulaVersion: 2,
       id: 'files.link:~/entry',
       inputs: { path: '~/entry', replaces: sha256('original'), target: '~/target' },
     };

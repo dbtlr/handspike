@@ -69,32 +69,47 @@ export function composeKeys(
         `${name}: ${key.error.issues.map((i) => i.message).join(', ')}`,
       ]);
     }
-    const location = key.data;
-    const { path } = location;
-    const conflict = (why: string) =>
-      new InvalidFleetFileError('layers/*/keys.yaml', [`${name} at ${path} ${why}`]);
-    if (files.has(path)) {
-      throw conflict('is also managed as a whole file, link or removal');
+    const conflict = keyConflict(name, key.data, keys, (path) => files.has(path), entries);
+    if (conflict !== undefined) {
+      throw new InvalidFleetFileError('layers/*/keys.yaml', [conflict]);
     }
-    for (const [file, entry] of entries) {
-      if ('link' in entry && path.startsWith(`${file}/`)) {
-        throw conflict(`is under the declared link ${file}`);
-      }
-    }
-    for (const [other, prior] of keys) {
-      if (prior.path !== path) {
-        continue;
-      }
-      if (prior.format !== location.format) {
-        throw conflict(`uses a different format from ${other}`);
-      }
-      if (overlap(location.key, prior.key)) {
-        throw conflict(`overlaps the key of ${other}`);
-      }
-    }
-    keys.set(name, location);
+    keys.set(name, key.data);
   }
   return keys;
+}
+
+/**
+ * Why the key `name` cannot join `keys`, or undefined when it can: its file is managed whole, it is
+ * under a declared link, or another key in its file uses another format or overlaps it.
+ */
+export function keyConflict(
+  name: string,
+  location: DeclaredKey,
+  keys: ReadonlyMap<string, DeclaredKey>,
+  wholeFile: (path: string) => boolean,
+  entries: ReadonlyMap<string, FileEntry>,
+): string | undefined {
+  const { path } = location;
+  if (wholeFile(path)) {
+    return `${name} at ${path} is also managed as a whole file, link or removal`;
+  }
+  for (const [file, entry] of entries) {
+    if ('link' in entry && path.startsWith(`${file}/`)) {
+      return `${name} at ${path} is under the declared link ${file}`;
+    }
+  }
+  for (const [other, prior] of keys) {
+    if (prior.path !== path) {
+      continue;
+    }
+    if (prior.format !== location.format) {
+      return `${name} at ${path} uses a different format from ${other}`;
+    }
+    if (overlap(location.key, prior.key)) {
+      return `${name} at ${path} overlaps the key of ${other}`;
+    }
+  }
+  return undefined;
 }
 
 function overlap(a: string[], b: string[]) {

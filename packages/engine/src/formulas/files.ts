@@ -12,19 +12,31 @@ export const requestedFileMode = permissions.min(
   'the owner must be able to read the file so the Agent can verify its contents and check for drift',
 );
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
-const destination = z.strictObject({
+const destinationFields = z.strictObject({
   /** Home-relative: `~/.profile`. */
   path: z.string().startsWith('~/'),
   /** The captured file hash, link target hash or absence. */
   replaces: z.union([z.string(), z.strictObject({ targetHash: digest })]).nullable(),
   replacesMode: permissions.optional(),
+  /**
+   * Set when the plan saw nothing at the path and a step this change waits for runs earlier in
+   * the run, so the step may create something there. Whatever is there then is backed up and
+   * replaced.
+   */
+  mayAppear: z.literal(true).optional(),
 });
-const fileInputs = destination.extend({
-  content: z.string(),
-  mode: requestedFileMode.optional(),
-  /** Syntax-check the content with this shell before writing. */
-  syntax: z.enum(['zsh', 'bash']).optional(),
-});
+const mayAppearAlone = (inputs: { replaces: unknown; mayAppear?: true | undefined }) =>
+  inputs.mayAppear === undefined || inputs.replaces === null;
+const onlyOverAbsence = 'mayAppear needs replaces: null';
+const destination = destinationFields.refine(mayAppearAlone, onlyOverAbsence);
+const fileInputs = destinationFields
+  .extend({
+    content: z.string(),
+    mode: requestedFileMode.optional(),
+    /** Syntax-check the content with this shell before writing. */
+    syntax: z.enum(['zsh', 'bash']).optional(),
+  })
+  .refine(mayAppearAlone, onlyOverAbsence);
 
 export type FileInputs = z.infer<typeof fileInputs>;
 
@@ -114,6 +126,9 @@ async function inspect(ctx: FormulaContext, shown: string): Promise<Probed<Entry
 }
 
 function expected(inputs: Destination, found: Entry) {
+  if (inputs.mayAppear) {
+    return true;
+  }
   if (!found.exists) {
     return inputs.replaces === null;
   }
@@ -141,13 +156,16 @@ async function change(ctx: FormulaContext, inputs: Destination, found: Entry, ne
   return backup === null ? '' : `; backup in ${backup}`;
 }
 
-const fileOperation = z.union([fileInputs, destination.extend({ state: z.literal('absent') })]);
+const fileOperation = z.union([
+  fileInputs,
+  destinationFields.extend({ state: z.literal('absent') }).refine(mayAppearAlone, onlyOverAbsence),
+]);
 type FileOperation = z.infer<typeof fileOperation>;
 
 /** One file write, or explicit absence of either kind of entry at this path. */
 export const filesFile: Formula<FileOperation, Entry> = {
   name: 'files.file',
-  version: 3,
+  version: 4,
   privilege: 'user',
   inputs: fileOperation,
   subject: (inputs) => inputs.path,
@@ -159,7 +177,10 @@ export const filesFile: Formula<FileOperation, Entry> = {
       : found.exists &&
         'sha256' in found &&
         found.sha256 === sha256(inputs.content) &&
-        (inputs.mode === undefined || inputs.mode === (found.mode & 0o777)),
+        // With no mode, an executable file a step created does not hold yet: `apply` makes it 0644.
+        (inputs.mode === undefined
+          ? !(inputs.mayAppear && (found.mode & 0o111) !== 0)
+          : inputs.mode === (found.mode & 0o777)),
   drift: {
     recorded: fileRecorded,
     record: (inputs) =>
@@ -191,19 +212,24 @@ export const filesFile: Formula<FileOperation, Entry> = {
         return { ok: false, detail: `${inputs.syntax} -n rejected it: ${errorLines(checked)}` };
       }
     }
-    const mode = inputs.mode ?? (found.exists && 'mode' in found ? found.mode & 0o777 : 0o644);
+    const kept = found.exists && 'mode' in found ? found.mode & 0o777 : 0o644;
+    // The plan sets the mode over an executable file it saw. A file a step created was not seen,
+    // so the same rule applies here: a source that is not executable makes the file 0644.
+    const mode = inputs.mode ?? (inputs.mayAppear && (kept & 0o111) !== 0 ? 0o644 : kept);
     const saved = await change(ctx, inputs, found, { content: inputs.content, mode });
     return { ok: true, detail: `wrote ${Buffer.byteLength(inputs.content)} bytes${saved}` };
   },
 };
 
-const linkInputs = destination.extend({ target: z.string() });
-const linkRecorded = z.strictObject({ path: destination.shape.path, targetHash: digest });
+const linkInputs = destinationFields
+  .extend({ target: z.string() })
+  .refine(mayAppearAlone, onlyOverAbsence);
+const linkRecorded = z.strictObject({ path: destinationFields.shape.path, targetHash: digest });
 type LinkInputs = z.infer<typeof linkInputs>;
 
 export const filesLink: Formula<LinkInputs, Entry> = {
   name: 'files.link',
-  version: 1,
+  version: 2,
   privilege: 'user',
   inputs: linkInputs,
   subject: (inputs) => inputs.path,

@@ -35,7 +35,7 @@ const write = (
   attended: false,
   barrier: false,
   formula: 'files.file',
-  formulaVersion: 3,
+  formulaVersion: 4,
   id: idOf(name),
   inputs: { content: extra.content ?? `${name}\n`, path: `~/${name}`, replaces: null, ...extra },
   requires: requires.map(idOf),

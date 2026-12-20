@@ -4,7 +4,7 @@ import { settingsKey } from '../formulas/settings.js';
 import { target } from '../settings/hold.js';
 import { subject } from '../settings/schema.js';
 import { ancestorConflict } from '../settings/values.js';
-import { ownedFilePaths } from './files.js';
+import { ownedFilePaths, placedRequirements } from './files.js';
 import type { Change, Planner } from './types.js';
 
 /** A matching value needs an operation too until the Agent is checking this exact declaration. */
@@ -39,12 +39,16 @@ export const keysPlanner: Planner = {
         observed?.state === 'conflict' && current
           ? 'contain conflicts with another writer'
           : `${input.hold} ${input.key.join('.')}`;
+      const { requires, ...plannedBy } = placedRequirements(
+        composed.nativePlacements?.keys.get(name),
+      );
       changes.push({
         provider: 'keys',
         action: observed?.state === 'missing' ? 'install' : 'update',
         item,
         detail,
-        op: operation(settingsKey, input),
+        op: operation(settingsKey, input, requires),
+        ...plannedBy,
       });
     }
     const files = ownedFilePaths(composed);
