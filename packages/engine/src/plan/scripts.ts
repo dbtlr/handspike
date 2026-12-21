@@ -1,7 +1,10 @@
 import { scriptData } from '../capture/sources/scripts.js';
+import type { ScriptObservation } from '../capture/sources/scripts.js';
 import { operation } from '../formula/formula.js';
 import {
   scriptDigest,
+  scriptMove,
+  scriptMoveThing,
   scriptOutputs,
   scriptOutputsThing,
   scriptStep,
@@ -63,6 +66,101 @@ function scriptGraph(
   return { producersOf, requires };
 }
 
+/** The step as it would be declared under `name`, with each producer under the name `nameOf` gives. */
+function renamed(step: Step, name: string, nameOf: (producer: string) => string): Step {
+  const inputs = Object.fromEntries(
+    Object.entries(step.inputs).map(([key, input]) => [
+      key,
+      typeof input === 'string' ? input : { ...input, step: nameOf(input.step) },
+    ]),
+  );
+  return { ...step, name, inputs };
+}
+
+type Moved = ReadonlyMap<string, ScriptObservation & { readonly name: string }>;
+
+/**
+ * The steps whose kept check moves to a new name, each by its new name with the check kept under
+ * its old one. A step moves when no check is kept under its name, and its declaration, given an
+ * old name and its producers their old names, has the digest of a check kept under a name no
+ * longer declared. Producers come before their consumers in `steps`, so pairing again after each
+ * round lets a consumer of a moved producer move too. A pairing is made only when the step and the
+ * kept check each have exactly one candidate, and every pairing is checked again under the final
+ * names: one that turns out ambiguous is dropped, with both its names, and pairing starts over.
+ */
+function pairMoves(
+  steps: readonly Step[],
+  rows: readonly ScriptObservation[],
+  markers: readonly string[],
+): Moved {
+  const prefix = `${scriptStep.name}:`;
+  const declared = new Set(steps.map(({ name }) => name));
+  const kept = new Set([...rows.map(({ thing }) => thing), ...markers]);
+  const leaving = rows.flatMap((row) => {
+    const name = row.thing.slice(prefix.length);
+    return row.verifiedIn === undefined && row.thing.startsWith(prefix) && !declared.has(name)
+      ? [{ ...row, name }]
+      : [];
+  });
+  const arriving = steps.filter(
+    (step) => step.state === 'present' && !kept.has(scriptThing(step.name)),
+  );
+  const excluded = new Set<string>();
+  for (;;) {
+    const moved = new Map<string, (typeof leaving)[number]>();
+    const oldName = (name: string) => moved.get(name)?.name ?? name;
+    // Each step's candidates among the checks no longer declared, under the names so far.
+    const candidates = (step: Step) =>
+      leaving.filter(
+        (row) =>
+          !excluded.has(row.thing) && scriptDigest(renamed(step, row.name, oldName)) === row.digest,
+      );
+    const unique = (pairs: readonly (readonly [Step, typeof leaving])[]) => {
+      const claims = new Map<string, number>();
+      for (const [, found] of pairs) {
+        for (const row of found) {
+          claims.set(row.thing, (claims.get(row.thing) ?? 0) + 1);
+        }
+      }
+      return pairs.flatMap(([step, found]) =>
+        found.length === 1 && claims.get(found[0]!.thing) === 1
+          ? [[step.name, found[0]!] as const]
+          : [],
+      );
+    };
+    // A round pairs the steps not yet moved with the checks not yet taken.
+    const round = () => {
+      const taken = new Set([...moved.values()].map(({ thing }) => thing));
+      return unique(
+        arriving
+          .filter(({ name }) => !excluded.has(name) && !moved.has(name))
+          .map(
+            (step) => [step, candidates(step).filter(({ thing }) => !taken.has(thing))] as const,
+          ),
+      );
+    };
+    for (let found = round(); found.length > 0; found = round()) {
+      for (const [name, row] of found) {
+        moved.set(name, row);
+      }
+    }
+    const final = unique(
+      arriving
+        .filter(({ name }) => !excluded.has(name))
+        .map((step) => [step, candidates(step)] as const),
+    );
+    const ambiguous = [...moved].filter(
+      ([name, row]) => !final.some(([other, found]) => other === name && found.thing === row.thing),
+    );
+    if (ambiguous.length === 0) {
+      return moved;
+    }
+    for (const [name, row] of ambiguous) {
+      excluded.add(name).add(row.thing);
+    }
+  }
+}
+
 /** Every id `ids` require, directly or through others, with `ids` themselves. */
 function closure(ids: Iterable<string>, requires: ReadonlyMap<string, readonly string[]>) {
   const all = new Set<string>();
@@ -110,10 +208,10 @@ function runOrder(ids: readonly string[], requires: ReadonlyMap<string, readonly
 
 export const scriptsPlanner: Planner = {
   provider: 'scripts',
-  async plan(composed, observations, _home, finishingRun, discovered) {
+  async plan(composed, observations, _home, finishingRun, discovered, holds) {
     const { scripts } = composed;
     const data = observed<unknown>(observations, 'scripts');
-    const { steps: current, markers } =
+    const { steps: current, markers = [] } =
       data === undefined ? { steps: [], markers: [] } : scriptData.parse(data);
     const seen = new Map(current.map((row) => [row.thing, row]));
     // Keep the digest and the operation on the shape version 1 read, so a digest kept by an
@@ -151,6 +249,16 @@ export const scriptsPlanner: Planner = {
       },
     );
     const { producersOf, requires } = scriptGraph(steps, prerequisites);
+    // A step that only changed its name keeps its check, and how it fared, under the new name. An
+    // Agent that cannot move a check retires it and checks the step again under the new name.
+    const moved: Moved =
+      holds?.(scriptMove) === true ? pairMoves(steps, current, markers) : new Map();
+    const byName = new Map(steps.map((step) => [step.name, step]));
+    const moveId = (name: string) => scriptMoveThing(moved.get(name)!.name, name);
+    for (const [name, row] of moved) {
+      const thing = scriptThing(name);
+      seen.set(thing, { ...row, digest: scriptDigest(byName.get(name)!), thing });
+    }
     const needed = new Set<string>();
     // A changed producer can change its consumers, so visit producers first.
     for (const step of steps) {
@@ -182,12 +290,33 @@ export const scriptsPlanner: Planner = {
       requires,
     );
     const changes: Change[] = [];
-    // Verified absence leaves nothing to retire. A refused check leaves a marker.
+    for (const [name, row] of moved) {
+      const step = byName.get(name)!;
+      const move = { from: { name: row.name, digest: row.digest }, step };
+      changes.push({
+        provider: 'scripts',
+        action: 'move',
+        item: name,
+        detail: scriptMove.describe(move),
+        op: operation(
+          scriptMove,
+          move,
+          producersOf(step)
+            .filter((producer) => moved.has(producer))
+            .map(moveId),
+        ),
+      });
+    }
+    // Verified absence leaves nothing to retire. A refused check leaves a marker. A moved check
+    // is kept under its new name.
     const monitored = new Set(markers);
     for (const row of current) {
       if (row.verifiedIn === undefined) {
         monitored.add(row.thing);
       }
+    }
+    for (const row of moved.values()) {
+      monitored.delete(row.thing);
     }
     for (const thing of monitored) {
       if (!thing.startsWith(`${scriptStep.name}:`)) {
@@ -231,6 +360,7 @@ export const scriptsPlanner: Planner = {
       const op = operation(scriptStep, step, [
         ...(requires.get(id) ?? []),
         ...placed.map((each) => each.id),
+        ...(moved.has(step.name) ? [moveId(step.name)] : []),
       ]);
       changes.push({
         provider: 'scripts',

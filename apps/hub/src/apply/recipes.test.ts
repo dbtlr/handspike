@@ -136,14 +136,19 @@ function fleet(document: string) {
   });
 }
 
+/** The script formulas an Agent at this version holds. */
+const agentFormulas = [
+  { name: 'scripts.step', version: 2 },
+  { name: 'scripts.outputs', version: 1 },
+  { name: 'scripts.move', version: 1 },
+];
+/** The script formulas an Agent from before moves holds. */
+const olderAgentFormulas = agentFormulas.filter(({ name }) => name !== 'scripts.move');
+
 /** One Hub's database, where each Node reports once, so plans of one state share a basis. */
-function hub() {
+function hub(formulas = agentFormulas) {
   const database = openDatabase(join(makeScratchDirectory('hub-recipes'), 'hub.db'));
   onTestFinished(() => database.close());
-  const formulas = [
-    { name: 'scripts.step', version: 2 },
-    { name: 'scripts.outputs', version: 1 },
-  ];
   const paired = new Set<string>();
   return (checkout: string, observed?: Record<string, unknown>, who = node) => {
     const reporter = nodeReporter(database, who);
@@ -622,4 +627,94 @@ test('an operation held back keeps the trace of its step', async () => {
   expect(describePlan(view)).toContain(
     '    placed by use.web in tag-dev (recipe service from base), at recipes.service.steps.unit',
   );
+});
+
+// Extracting a combination into a named recipe renames its steps. The Node keeps each check under
+// its new name, with how it last fared, and nothing runs again.
+
+/** The scripts capture of a Node on which every step `checkout` declares has settled. */
+async function settledOn(checkout: string) {
+  const composed = await compose(
+    checkout,
+    hostSchema.parse({ name: 'node-a', os: 'debian', tags: ['dev'] }),
+  );
+  const steps = [...composed.scripts.values()].map(
+    ({ needsFacts: _facts, prerequisites: _after, ...step }) => ({
+      digest: scriptDigest(step),
+      status: 'settled',
+      thing: scriptThing(step.name),
+    }),
+  );
+  return { scripts: { data: { steps }, provider: 'scripts', status: 'captured', summary: '' } };
+}
+
+/** The id of a move of the kept check of `from` to `to`. */
+const id = ([from, to]: string[]) => `scripts.move:${JSON.stringify([from, to])}`;
+
+test('extracting the API setup into a named recipe moves its checks and runs nothing', async () => {
+  const before = await settledOn(fleet(forms.direct));
+  const planned = await plan(fleet(forms.extracted), before);
+  const moves = [
+    ['api.source.clone', 'api.project.source.clone'],
+    ['api.env.sync', 'api.project.env.sync'],
+    ['api.editor.register', 'api.project.editor.register'],
+  ];
+  expect(planned.run.map(({ operation }) => [operation.id, operation.requires])).toEqual([
+    [id(moves[0]!), []],
+    [id(moves[1]!), [id(moves[0]!)]],
+    [id(moves[2]!), [id(moves[0]!)]],
+  ]);
+  // Each move is routine: it needs no sudo and no operator, so it also reaches a Node that was away.
+  expect(planned.run.every(({ operation }) => !operation.attended)).toBe(true);
+  expect(planned.held).toEqual([]);
+  const text = describePlan(planViewSchema.parse(planView(planned))).join('\n');
+  for (const [from, to] of moves) {
+    expect(text).toContain(`  move scripts ${to}: move the kept check of ${from} to ${to}`);
+  }
+  // The move shows the uses that now place the step.
+  expect(traces(planned)[id(moves[1]!)]?.uses.map(({ at: where }) => where)).toEqual([
+    'use.api',
+    'recipes.python-workstation-project.use.project',
+    'recipes.python-workstation-project.use.project.compose.env',
+  ]);
+  // Moving back is a move too.
+  const back = await plan(fleet(forms.direct), await settledOn(fleet(forms.extracted)));
+  expect(back.run.map(({ operation }) => operation.id).toSorted()).toEqual(
+    moves.map(([from, to]) => id([to!, from!])).toSorted(),
+  );
+});
+
+test('an Agent from before moves is planned the retirement and a check-first install', async () => {
+  const before = await settledOn(fleet(forms.direct));
+  const older = await hub(olderAgentFormulas)(fleet(forms.extracted), before);
+  if (older.kind !== 'planned') {
+    throw new Error(JSON.stringify(older));
+  }
+  expect(older.plan.run.map(({ operation }) => operation.id).toSorted()).toEqual([
+    'scripts.step:api.editor.register',
+    'scripts.step:api.env.sync',
+    'scripts.step:api.project.editor.register',
+    'scripts.step:api.project.env.sync',
+    'scripts.step:api.project.source.clone',
+    'scripts.step:api.source.clone',
+  ]);
+  expect(older.plan.run.every(({ operation }) => operation.formula === 'scripts.step')).toBe(true);
+  expect(older.plan.held).toEqual([]);
+});
+
+test('a target that changes along with the grouping is retired and checked again, not moved', async () => {
+  const before = await settledOn(fleet(forms.direct));
+  const planned = await plan(
+    fleet(forms.extracted.replace('projects/api', 'projects/api-2')),
+    before,
+  );
+  expect(planned.run.some(({ operation }) => operation.formula === 'scripts.move')).toBe(false);
+  expect(planned.changes.map(({ action, item }) => `${action} ${item}`).toSorted()).toEqual([
+    'install api.project.editor.register',
+    'install api.project.env.sync',
+    'install api.project.source.clone',
+    'remove api.editor.register',
+    'remove api.env.sync',
+    'remove api.source.clone',
+  ]);
 });

@@ -4,8 +4,19 @@ import type { Executor } from '../executor/executor.js';
 import { NeedsSudoError } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { checkPermission, permissionIssue } from '../inventory/permissions.js';
-import { dependencies, recordedScript, scriptInputs, scriptOperation } from '../layers/scripts.js';
-import type { Script, ScriptOperation, RecordedScript } from '../layers/scripts.js';
+import {
+  dependencies,
+  recordedScript,
+  scriptInputs,
+  scriptMoveOperation,
+  scriptOperation,
+} from '../layers/scripts.js';
+import type {
+  Script,
+  ScriptMoveOperation,
+  ScriptOperation,
+  RecordedScript,
+} from '../layers/scripts.js';
 import { environment, readOutputs } from './script-outputs.js';
 
 // Bash 3.2 has no wait -n. Job control gives the script its own process group,
@@ -249,6 +260,69 @@ export const scriptStep: Formula<ScriptOperation, number> = {
     };
   },
   drift,
+};
+
+/** The id of the move of a step's kept check from its old name to its new one. */
+export const scriptMoveThing = (from: string, to: string) =>
+  `scripts.move:${JSON.stringify([from, to])}`;
+
+/** The old and new step names a move's id carries, or undefined for any other id. */
+export function scriptMoveNames(id: string): { from: string; to: string } | undefined {
+  const prefix = 'scripts.move:';
+  if (!id.startsWith(prefix)) {
+    return undefined;
+  }
+  try {
+    const names: unknown = JSON.parse(id.slice(prefix.length));
+    if (
+      Array.isArray(names) &&
+      names.length === 2 &&
+      typeof names[0] === 'string' &&
+      typeof names[1] === 'string'
+    ) {
+      return { from: names[0], to: names[1] };
+    }
+  } catch {
+    // Not a move's id.
+  }
+  return undefined;
+}
+
+/**
+ * Version 1 carries the check the Agent keeps for a step over to the step's new name, when only
+ * the name changed. It runs nothing on the Node: it finds the kept check by its old name and
+ * digest, and its completion keeps the step's recorded form under the new name with how the check
+ * last fared (`Kept` `move`). An Agent that keeps no such check fails it, and keeps what it has.
+ */
+export const scriptMove: Formula<ScriptMoveOperation, true> = {
+  name: 'scripts.move',
+  version: 1,
+  privilege: 'user',
+  inputs: scriptMoveOperation,
+  subject: ({ from, step }) => JSON.stringify([from.name, step.name]),
+  describe: ({ from, step }) => `move the kept check of ${from.name} to ${step.name}`,
+  probe: async (ctx, { from, step }) => {
+    const kept = ctx.previous?.get(scriptThing(from.name));
+    const recorded =
+      kept?.formula === scriptStep.name ? recordedScript.safeParse(kept.recorded).data : undefined;
+    if (recorded === undefined || recorded.name !== from.name || recorded.digest !== from.digest) {
+      return {
+        known: false,
+        reason: `the Agent keeps no check of ${from.name} as planned, so there is nothing to move`,
+        findings: kept === undefined ? null : { formula: kept.formula, unchecked: kept.unchecked },
+      };
+    }
+    return { known: true, found: true, detail: `kept the check of ${from.name} as ${step.name}` };
+  },
+  check: (_move, found) => found,
+  apply: () => Promise.reject(new Error('a move runs nothing on the Node')),
+  drift: 'none',
+  moves: ({ from, step }) => ({
+    from: scriptThing(from.name),
+    to: scriptThing(step.name),
+    formula: scriptStep,
+    inputs: step,
+  }),
 };
 
 export const scriptOutputsThing = (name: string) => `scripts.outputs:${name}`;

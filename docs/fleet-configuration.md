@@ -584,8 +584,10 @@ checkout:
 
 Withdrawing an entry is the same as removing its steps from the Fleet
 configuration. Its resources stay in place, and if the Agent still monitors
-the steps, the next plan shows operations to stop monitoring them. To remove
-what an entry placed, [declare it absent](#remove-an-entry).
+the steps, the next plan shows operations to stop monitoring them. When the
+same edit adds an entry whose steps are identical under new names, the plan
+[moves](#name-a-combination) their checks instead. To remove what an entry
+placed, [declare it absent](#remove-an-entry).
 
 ### Remove an entry
 
@@ -1120,9 +1122,34 @@ use:
     with: {path: "${projects}/api", remote: "https://example.com/org/api.git"}
 ```
 
-The new grouping renames the steps, such as `api.project.source.clone`. The
-next plan stops monitoring the old names, which removes nothing, and checks
-each new name once. A settled Node's checks pass, so nothing runs again.
+The new grouping renames the steps, such as `api.project.source.clone`, so
+plans stay readable. When a plan stops declaring a step name and declares a new
+one for an otherwise identical step, it shows a move instead of a removal and
+an install:
+
+```text
+  move scripts api.project.source.clone: move the kept check of api.source.clone to api.project.source.clone
+```
+
+An identical step has the same check, `apply` and `down`, the same inputs after
+substitution, the same account and timeouts, and outputs from the same producers
+under their new names. On a move, the Agent keeps the step's check under the new
+name, with its last drift result and when it was first seen, and the Hub
+renames its drift record. Nothing runs on the Node, and its next drift report
+names the step by its new name. A move needs no operator, so a Node that was
+away when you edited the recipe also gets the move. Files, links, keys, packages and
+jobs are named by their targets, not by their uses, so a regrouping leaves them
+as they were.
+
+A changed step is not moved. For example, a new path or remote changes the step's
+inputs. The plan then stops monitoring the old name, which removes nothing, and
+checks the new name before it runs `apply`. The plan also uses that pair for a step it
+cannot match exactly once: two identical steps renamed together, a check
+that was never recorded, or a consumer whose producer moved in an earlier run
+that stopped before the consumer's own move. An Agent from before moves gets the same pair. It
+reports no `scripts.move` formula, and the plan checks only what the Agent
+holds. A settled Node's checks pass, so nothing runs again either way, but the
+step's drift history starts again under its new name.
 
 ### Compose recipes across scopes
 

@@ -213,6 +213,18 @@ export type Formula<Inputs = unknown, Found = unknown> = {
    * release keeps a recorded form of what was installed, never `'none'`.
    */
   drift?: Drift<Inputs, Found, any> | 'none';
+  /**
+   * For a formula that carries what another formula keeps over to a new thing, such as a script
+   * step's check to the step's new name: the thing kept now, the thing to keep it as, and the
+   * other formula's operation inputs, whose recorded form replaces what was kept. A completed
+   * operation of such a formula keeps a `move` (`keep`), and nothing of its own.
+   */
+  moves?(inputs: Inputs): {
+    readonly from: string;
+    readonly to: string;
+    readonly formula: Formula;
+    readonly inputs: unknown;
+  };
 };
 
 /**

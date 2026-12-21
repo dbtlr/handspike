@@ -31,6 +31,13 @@ export function scriptChecks(store: Pick<KeptStore, 'all'>) {
       return captureScripts(rows, verified, failed);
     },
     ended: (run: string, operation: RunOperation, kept: Kept) => {
+      // A moved check is the same check: one a cancelled pass left unchecked stays unchecked.
+      if (kept.kind === 'move') {
+        if (failed.delete(kept.from)) {
+          failed.add(kept.to);
+        }
+        return;
+      }
       if (operation.formula !== scriptStep.name) {
         return;
       }

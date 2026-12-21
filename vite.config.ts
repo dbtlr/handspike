@@ -305,8 +305,9 @@ export default defineConfig({
         // The recipe natives round trip commits a Git repository to clone, and reads what the run
         // wrote, linked and backed up in the home. The recipe packages round trip has its scripted
         // install write a marker file, and reads what the step wrote. The recipe jobs round trip
-        // checks which files stood in the home when the schedule was installed. Their shared
-        // fixture makes the home.
+        // checks which files stood in the home when the schedule was installed. The recipe moves
+        // round trip writes the fleet's extracted recipe and changes files in the home by hand.
+        // Their shared fixture makes the home.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
@@ -323,6 +324,7 @@ export default defineConfig({
           'apps/agent/src/runs/recipe-natives-round-trip.test.ts',
           'apps/agent/src/runs/recipe-packages-round-trip.test.ts',
           'apps/agent/src/runs/recipe-jobs-round-trip.test.ts',
+          'apps/agent/src/runs/recipe-moves-round-trip.test.ts',
           'apps/agent/src/runs/updates-round-trip.test.ts',
           'apps/agent/src/runs/connection-round-trip.test.ts',
           'apps/agent/src/runs/round-trip-fixture.ts',

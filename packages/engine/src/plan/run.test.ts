@@ -30,7 +30,7 @@ const runOrder = [
   'jobs.schedule',
 ];
 /** Formulas that share the place of another in `runOrder`. */
-const sharing = ['scripts.outputs'];
+const sharing = ['scripts.move', 'scripts.outputs'];
 
 /** An operation of a formula, by hand: planning reads only its formula, id, and requirements. */
 const of = (formula: string, subject = 'x'): Operation => ({

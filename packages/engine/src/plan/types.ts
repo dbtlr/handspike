@@ -3,7 +3,15 @@ import type { CaptureOutcome } from '../capture/types.js';
 import type { Operation } from '../formula/formula.js';
 import type { Composed } from '../layers/compose.js';
 
-export const actions = ['install', 'update', 'convert', 'remove', 'missing', 'unmanaged'] as const;
+export const actions = [
+  'install',
+  'update',
+  'convert',
+  'move',
+  'remove',
+  'missing',
+  'unmanaged',
+] as const;
 
 /**
  * One difference between desired and observed state.
@@ -11,6 +19,8 @@ export const actions = ['install', 'update', 'convert', 'remove', 'missing', 'un
  * - `install`: declared, not on the host. Apply will add it.
  * - `update`: declared, on the host, different. Apply will change it.
  * - `convert`: on the host, but installed another way than declared. Apply will take it over.
+ * - `move`: on the host under another name, declared the same way under this one. Apply carries
+ *   what handspike keeps for it over to this name, and changes nothing on the host.
  * - `remove`: on the host, owned by handspike, and no longer declared. Apply will remove it.
  * - `missing`: declared, not on the host, and apply cannot add it (no remote to clone, say).
  * - `unmanaged`: on the host, not declared. `handspike adopt` promotes, reverts, or ignores it.
@@ -50,6 +60,9 @@ export function observed<T>(observations: Observations, provider: string): T | u
   return outcome?.status === 'captured' ? (outcome.data as T) : undefined;
 }
 
+/** Whether the Node's Agent holds a formula at a version. */
+export type AgentHolds = (formula: { readonly name: string; readonly version: number }) => boolean;
+
 /**
  * Turns composed layers plus observations into the changes for one capture source. Runs on the
  * controller. A change it makes names, in `plannedBy`, the planner of each thing it requires of
@@ -63,6 +76,10 @@ export type Planner = {
    * `undefined` when that Node's home is not known, as for a stored capture of another Node; the
    * declaration is then compared as written. Every caller passes it, so none skips the form by
    * leaving it out.
+   *
+   * `holds` says whether the Node's Agent holds a formula at a version. A planner that can plan
+   * the same change two ways plans the newer way only for an Agent that holds its formula. Absent,
+   * it plans for an Agent that holds only what every supported Agent holds.
    */
   plan(
     composed: Composed,
@@ -70,6 +87,7 @@ export type Planner = {
     home: string | undefined,
     finishingRun?: string,
     discovered?: ReadonlyMap<string, string>,
+    holds?: AgentHolds,
   ): Promise<Change[]>;
 };
 

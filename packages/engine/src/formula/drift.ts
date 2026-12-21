@@ -15,10 +15,20 @@ import type { Drift, Formula, FormulaContext } from './formula.js';
  * - `retire`: the operation removed the thing; forget what was kept for it.
  * - `refused`: the recorded form held what redaction would change, so nothing of it is kept. The
  *   thing is reported as unchecked, with the reason, until a later operation on it.
+ * - `move`: what was kept for `from` is kept for `to` instead, with this recorded form, keeping
+ *   how it fared when last checked again. The operation's own id names neither.
  * - `none`: the formula keeps nothing; what was kept for the thing stays as it was.
  */
 export type Kept =
   | { kind: 'record'; formula: string; formulaVersion: number; recorded: unknown }
+  | {
+      kind: 'move';
+      from: string;
+      to: string;
+      formula: string;
+      formulaVersion: number;
+      recorded: unknown;
+    }
   | { kind: 'retire' }
   | { kind: 'refused'; formula: string; formulaVersion: number; reason: string }
   | { kind: 'none' };
@@ -60,6 +70,17 @@ export type Rechecked = {
  * never holds the recorded form. It never throws, so keeping never fails an operation.
  */
 export function keep(formula: Formula, inputs: unknown, found: unknown, home: string): Kept {
+  if (formula.moves !== undefined) {
+    // A move keeps only a recorded form the other formula would keep, and otherwise leaves what
+    // was kept where it was.
+    try {
+      const { from, to, formula: target, inputs: targetInputs } = formula.moves(inputs);
+      const kept = keep(target, targetInputs, found, home);
+      return kept.kind === 'record' ? { ...kept, from, kind: 'move', to } : { kind: 'none' };
+    } catch {
+      return { kind: 'none' };
+    }
+  }
   if (formula.drift === 'none') {
     return { kind: 'none' };
   }
