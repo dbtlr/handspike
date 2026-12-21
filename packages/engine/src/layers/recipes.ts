@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { isTable } from '../capture/home.js';
 import { declaredPath } from '../executor/path.js';
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import { jobName, jobSchema } from '../jobs/schema.js';
+import type { Job } from '../jobs/schema.js';
 import { packageKey } from '../packages/schema.js';
 import { declaredKey, keyFields } from '../settings/schema.js';
 import type { DeclaredKey } from '../settings/schema.js';
@@ -35,6 +37,16 @@ type NativeFile = { content: string; mode?: number } | { link: string } | { stat
 type NativeKey = Omit<DeclaredKey, 'path' | 'value'> & { path: string; value: unknown };
 /** A package a recipe declares, as an item in `packages.yaml`. Its `name` and `version` are text. */
 type NativePackage = Record<string, unknown>;
+// A job's `command`, each of `args` and `log` are text that names inputs, checked as `jobs.yaml`
+// checks them once a use resolves it. Every other field is literal and checked as `jobs.yaml` does.
+const nativeJob = z.strictObject({
+  ...jobSchema.shape,
+  command: z.string(),
+  args: z.array(z.string()).optional(),
+  log: z.string(),
+});
+/** A scheduled job a recipe declares, as in `jobs.yaml`, with its text not yet resolved. */
+type NativeJob = z.output<typeof nativeJob>;
 type Definition = {
   inputs: string[];
   steps: Record<string, RecipeStepDeclaration>;
@@ -45,6 +57,8 @@ type Definition = {
   keys: Record<string, NativeKey>;
   /** By recipe-local name. */
   packages: Record<string, NativePackage>;
+  /** By the job's name on the Node, which is text that names the recipe's inputs. */
+  jobs: Record<string, NativeJob>;
 };
 export type RecipeParts = {
   definitions: Map<string, Scoped<Definition>[]>;
@@ -53,12 +67,14 @@ export type RecipeParts = {
 };
 
 /**
- * A placed step or package that must succeed first, and the references that carried that
- * requirement, the producer's first. A step is named as the Hub places it. A package, marked by
- * `kind`, is named by its key on the Node, such as `mise:node`. Each reference names a place in
+ * A placed declaration that must succeed first, and the references that carried that requirement,
+ * the producer's first. A step is named as the Hub places it. `kind` marks the others: a package
+ * by its key on the Node, such as `mise:node`, a file or link by its destination, such as
+ * `~/bin/report`, and a key by its name as the Hub places it. Each reference names a place in
  * `recipes.yaml`, such as `use.api.compose.editor.with.directory`.
  */
-export type Requirement = { step: string; through: string[]; kind?: 'package' };
+export type Requirement = { step: string; through: string[]; kind?: RequirementKind };
+export type RequirementKind = 'package' | 'file' | 'link' | 'key';
 /**
  * One use that places a step: where it is declared, the scopes whose declaration of it took
  * effect, the recipe it names and the scopes that recipe's effective definition came from.
@@ -74,6 +90,8 @@ export type Placement = { uses: PlacingUse[]; at: string; requires: Requirement[
 export type PlacedFile = { entry: FileEntry; content?: string; placement: Placement };
 /** A shared setting a use places, named by its uses and its name. */
 export type PlacedKey = { key: DeclaredKey; placement: Placement };
+/** A scheduled job a use places, by its name on the Node. */
+export type PlacedJob = { job: Job; placement: Placement };
 /** A use's file, setting or package with its text resolved, before it is checked. */
 type Native<T> = { name: string; value: T; placement: Placement };
 /** A package with its text resolved. Whether it is a valid item is checked only for a placed use. */
@@ -95,6 +113,7 @@ type Placed = {
   files: Native<NativeFile>[];
   keys: Native<NativeKey>[];
   packages: Native<ResolvedPackage>[];
+  jobs: Native<NativeJob>[];
 };
 /** An effective declaration and the scopes it came from. */
 type Selected<T> = { value: T; scopes: string[] };
@@ -241,6 +260,16 @@ function readPackage(where: string, raw: unknown): NativePackage {
   return raw;
 }
 
+function readJob(where: string, raw: unknown): NativeJob {
+  const parsed = nativeJob.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(
+      `${where}: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'job'} ${i.message}`).join(', ')}. A job holds command, args, log, schedule, account, availability and catchUp`,
+    );
+  }
+  return parsed.data;
+}
+
 function readNatives<T>(where: string, raw: unknown, read: (at: string, value: unknown) => T) {
   if (raw === undefined) {
     return {};
@@ -256,13 +285,13 @@ function readNatives<T>(where: string, raw: unknown, read: (at: string, value: u
 function readDefinition(where: string, raw: unknown): Definition {
   if (!isMap(raw)) {
     throw new Error(
-      `${where}: expected a map with inputs, steps, use, expose, files, keys and packages`,
+      `${where}: expected a map with inputs, steps, use, expose, files, keys, packages and jobs`,
     );
   }
   onlyFields(
     where,
     raw,
-    ['inputs', 'steps', 'use', 'expose', 'files', 'keys', 'packages'],
+    ['inputs', 'steps', 'use', 'expose', 'files', 'keys', 'packages', 'jobs'],
     'recipe',
   );
   const inputs = raw.inputs ?? [];
@@ -276,8 +305,12 @@ function readDefinition(where: string, raw: unknown): Definition {
   if (duplicate !== undefined) {
     throw new Error(`${where}: duplicate input ${duplicate}`);
   }
-  if ([raw.steps, raw.use, raw.files, raw.keys, raw.packages].every((part) => part === undefined)) {
-    throw new Error(`${where}: declare its steps, uses, files, keys or packages`);
+  if (
+    [raw.steps, raw.use, raw.files, raw.keys, raw.packages, raw.jobs].every(
+      (part) => part === undefined,
+    )
+  ) {
+    throw new Error(`${where}: declare its steps, uses, files, keys, packages or jobs`);
   }
   return {
     inputs,
@@ -297,6 +330,7 @@ function readDefinition(where: string, raw: unknown): Definition {
     packages: names(`${where}.packages`, raw.packages, 'package', (name, value) =>
       readPackage(`${where}.packages.${name}`, value),
     ),
+    jobs: readNatives(`${where}.jobs`, raw.jobs, readJob),
   };
 }
 
@@ -354,27 +388,60 @@ const namesOf = (requirements: Requirement[], kind: 'step' | 'package') =>
     .filter((each) => (each.kind ?? 'step') === kind)
     .map((each) => each.step);
 
+/** What names a requirable declaration in its recipe, as the Hub places it. */
+type RequirementContext = {
+  at: string;
+  /** The step and key names of this use start with this. */
+  prefix: string;
+  packageKeys: ReadonlyMap<string, string>;
+  /** The destination a file declared under this text has on the Node. */
+  destination: (text: string) => string;
+};
+
 /**
  * The kinds of declaration an exposed value can require, each with the recipe's declarations of
- * that kind. A recipe's declarations of every kind share one set of names, so a name finds one.
- * Another kind of declaration that can be waited for needs one more entry here.
+ * that kind. A name finds one: step, package and key names share one set, and a file is named by
+ * its destination as the recipe writes it, which no other name can equal. Another kind of
+ * declaration that can be waited for needs one more entry here.
  */
 const requirable = [
   {
     kind: 'step',
-    declared: (recipe: Definition): Record<string, { state?: unknown }> => recipe.steps,
-    requirement: (name: string, through: string): Requirement => ({
-      step: name,
-      through: [through],
+    declared: (recipe: Definition): Record<string, object> => recipe.steps,
+    requirement: (name: string, _declaration: object, ctx: RequirementContext): Requirement => ({
+      step: `${ctx.prefix}.${name}`,
+      through: [ctx.at],
     }),
   },
   {
     kind: 'package',
-    declared: (recipe: Definition): Record<string, { state?: unknown }> => recipe.packages,
-    requirement: (key: string, through: string): Requirement => ({
-      step: key,
-      through: [through],
+    declared: (recipe: Definition): Record<string, object> => recipe.packages,
+    requirement: (name: string, _declaration: object, ctx: RequirementContext): Requirement => ({
+      step: ctx.packageKeys.get(name)!,
+      through: [ctx.at],
       kind: 'package',
+    }),
+  },
+  {
+    kind: 'file',
+    declared: (recipe: Definition): Record<string, object> => recipe.files,
+    requirement: (
+      destination: string,
+      declaration: object,
+      ctx: RequirementContext,
+    ): Requirement => ({
+      step: ctx.destination(destination),
+      through: [ctx.at],
+      kind: 'link' in declaration ? 'link' : 'file',
+    }),
+  },
+  {
+    kind: 'key',
+    declared: (recipe: Definition): Record<string, object> => recipe.keys,
+    requirement: (name: string, _declaration: object, ctx: RequirementContext): Requirement => ({
+      step: `${ctx.prefix}.${name}`,
+      through: [ctx.at],
+      kind: 'key',
     }),
   },
 ] as const;
@@ -500,6 +567,7 @@ function placeUse(
   const files = [...base.files];
   const keys = [...base.keys];
   const packages = [...base.packages];
+  const jobs = [...base.jobs];
   for (const [name, addition] of Object.entries(use.compose)) {
     const at = `${where}.compose.${name}`;
     for (const [kind, taken] of declarations(recipe)) {
@@ -528,8 +596,9 @@ function placeUse(
     files.push(...added.files);
     keys.push(...added.keys);
     packages.push(...added.packages);
+    jobs.push(...added.jobs);
   }
-  return { steps, placements, exposes: base.exposes, files, keys, packages };
+  return { steps, placements, exposes: base.exposes, files, keys, packages, jobs };
 }
 
 function bindInputs(
@@ -616,7 +685,8 @@ function placeRecipe(
   const files = [...placed.values()].flatMap((use) => use.files);
   const keys = [...placed.values()].flatMap((use) => use.keys);
   const packages = [...placed.values()].flatMap((use) => use.packages);
-  // A file, key or step waits for what the references in its text require.
+  const jobs = [...placed.values()].flatMap((use) => use.jobs);
+  // A file, key, job or step waits for what the references in its text require.
   const native = (at: string) => {
     const after: Requirement[] = [];
     const text = (value: string, field: string) => {
@@ -647,6 +717,20 @@ function placeRecipe(
       value: resolveLeaves(declaration.value, (leaf) => text(leaf, `${at}.value`)),
     };
     keys.push({ name: `${prefix}.${key}`, value, placement: placement() });
+  }
+  for (const [key, declaration] of Object.entries(recipe.jobs)) {
+    const at = `${where}.jobs.${key}`;
+    const { text, placement } = native(at);
+    const jobId = text(key, at);
+    const value: NativeJob = {
+      ...declaration,
+      command: text(declaration.command, `${at}.command`),
+      ...(declaration.args
+        ? { args: declaration.args.map((arg, index) => text(arg, `${at}.args.${index}`)) }
+        : {}),
+      log: text(declaration.log, `${at}.log`),
+    };
+    jobs.push({ name: jobId, value, placement: placement() });
   }
   // The key a package has on the Node, by its name in this recipe, for what requires it.
   const packageKeys = new Map<string, string>();
@@ -699,6 +783,11 @@ function placeRecipe(
     // Output bindings already order the run. Only recipe references need extra prerequisites.
     const prerequisites = namesOf(after, 'step');
     const packagePrerequisites = namesOf(after, 'package');
+    const nativePrerequisites = distinct(after).flatMap((each) =>
+      each.kind === 'file' || each.kind === 'link' || each.kind === 'key'
+        ? [{ step: each.step, kind: each.kind }]
+        : [],
+    );
     steps.push(
       scriptStep(`recipes.yaml: ${at}`, {
         ...declaration,
@@ -706,6 +795,7 @@ function placeRecipe(
         inputs: environment,
         ...(prerequisites.length ? { prerequisites } : {}),
         ...(packagePrerequisites.length ? { packagePrerequisites } : {}),
+        ...(nativePrerequisites.length ? { nativePrerequisites } : {}),
       }),
     );
     placements.set(`${prefix}.${step}`, {
@@ -721,29 +811,40 @@ function placeRecipe(
       exposes.set(exposed, refOf(value.from, at));
       continue;
     }
+    const context: RequirementContext = {
+      at,
+      prefix,
+      packageKeys,
+      destination: (text) => {
+        const resolved = resolve(text, `${at}.requires`).text;
+        try {
+          return declaredPath(resolved);
+        } catch {
+          return resolved;
+        }
+      },
+    };
     const required = value.requires.map((each): Requirement => {
       const found = requirable.find(({ declared }) => Object.hasOwn(declared(recipe), each));
       if (!found) {
         throw invalid(
           `${at}.requires`,
-          `${each} is not a step of recipe ${name}. Name a step or a package of the recipe: ${listed([...Object.keys(recipe.steps), ...Object.keys(recipe.packages)])}`,
+          `${each} is not a step of recipe ${name}. Name a step, package, key, file or link of the recipe: ${listed([...Object.keys(recipe.steps), ...Object.keys(recipe.packages), ...Object.keys(recipe.keys), ...Object.keys(recipe.files).filter((destination) => !('state' in recipe.files[destination]!))])}`,
         );
       }
-      if (found.declared(recipe)[each]!.state === 'absent') {
+      const declaration = found.declared(recipe)[each]!;
+      if ('state' in declaration && declaration.state === 'absent') {
         throw invalid(
           `${at}.requires`,
           `exposed value requires ${found.kind} ${each}, which is absent`,
         );
       }
-      return found.requirement(
-        found.kind === 'package' ? packageKeys.get(each)! : `${prefix}.${each}`,
-        at,
-      );
+      return found.requirement(each, declaration, context);
     });
     const known = crossed(resolve(value.value, `${at}.value`), at);
     exposes.set(exposed, { text: known.text, after: distinct([...known.after, ...required]) });
   }
-  return { steps, placements, exposes, files, keys, packages };
+  return { steps, placements, exposes, files, keys, packages, jobs };
 }
 
 /** A setting's value with `text` applied to each string in it. Map keys stay as written. */
@@ -860,6 +961,45 @@ function checkPackages(packages: Native<ResolvedPackage>[]) {
   return placed;
 }
 
+const jobProblems: Record<string, string> = {
+  command: 'command must be an absolute path with no ~, . or .. segments',
+  log: 'log must be a path with no . or .. segments, under ~/ or absolute',
+};
+
+/**
+ * Checks each job the Node's uses place as `jobs.yaml` checks one, once its text is resolved, and
+ * names each placed one once. The job's name has the rule of a name in `jobs.yaml`.
+ */
+function checkJobs(jobs: Native<NativeJob>[]) {
+  const placed = new Map<string, PlacedJob>();
+  for (const { name, value, placement } of jobs) {
+    const source = `recipes.yaml: ${placedAt(placement)}`;
+    if (!jobName.safeParse(name).success) {
+      throw new InvalidFleetFileError(source, [
+        `the job name ${JSON.stringify(name)} must start with a lowercase letter and hold at most 48 lowercase letters, digits and hyphens`,
+      ]);
+    }
+    const job = jobSchema.safeParse(value);
+    if (!job.success) {
+      throw new InvalidFleetFileError(
+        source,
+        job.error.issues.map((issue) => {
+          const field = String(issue.path[0] ?? '');
+          return `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${jobProblems[field] ?? issue.message}`;
+        }),
+      );
+    }
+    const prior = placed.get(name);
+    if (prior) {
+      throw new InvalidFleetFileError('recipes.yaml', [
+        `job ${name} is declared by ${placedAt(prior.placement)} and by ${placedAt(placement)}. Name each job once`,
+      ]);
+    }
+    placed.set(name, { job: job.data, placement });
+  }
+  return placed;
+}
+
 const byName = (steps: Script[]) => new Map(steps.map((step) => [step.name, step]));
 
 /** The effective value among `parts` and the scopes it came from, which `origins` also records. */
@@ -925,5 +1065,6 @@ export function composeRecipes(parts: RecipeParts, variables: Variables, origins
       all.flatMap((use) => use.keys),
     ),
     packages: checkPackages(all.flatMap((use) => use.packages)),
+    jobs: checkJobs(all.flatMap((use) => use.jobs)),
   };
 }

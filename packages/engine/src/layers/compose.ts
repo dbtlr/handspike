@@ -11,7 +11,7 @@ import { addFiles, composeFiles, fileDeclarations } from './files.js';
 import type { FileParts, FileEntry, Content, Declaration, LayerFile } from './files.js';
 import { addKeys, composeKeys } from './keys.js';
 import type { KeyParts } from './keys.js';
-import { addRecipeNatives } from './natives.js';
+import { addRecipeJobs, addRecipeNatives } from './natives.js';
 import type { NativePlacements, RecipeFile } from './natives.js';
 import { composePackages, packageDocument } from './packages.js';
 import type { PackageDocument } from './packages.js';
@@ -222,6 +222,17 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
       }
     }
   }
+  const jobs = addRecipeJobs(
+    jobParts.size
+      ? new Map(
+          [...jobParts.keys()]
+            .toSorted()
+            .map((id) => [id, selectValue(jobParts.get(id)!, ['jobs', id], origins)]),
+        )
+      : undefined,
+    jobParts,
+    recipes.jobs,
+  );
   const natives = addRecipeNatives(
     parts,
     composed.entries,
@@ -233,15 +244,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     host,
     grants,
     layers,
-    ...(jobParts.size
-      ? {
-          jobs: new Map(
-            [...jobParts.keys()]
-              .toSorted()
-              .map((id) => [id, selectValue(jobParts.get(id)!, ['jobs', id], origins)]),
-          ),
-        }
-      : {}),
+    ...(jobs.size ? { jobs } : {}),
     ...(packages ? { packages } : {}),
     scripts: composeScripts(scriptParts, variables, origins, {
       repeats: composeRepeats(repeatParts, variables, origins),
@@ -254,7 +257,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     variables,
     keys: natives.keys,
     ...(natives.recipeFiles.size ? { recipeFiles: natives.recipeFiles } : {}),
-    ...(recipes.files.size || recipes.keys.size
+    ...(recipes.files.size || recipes.keys.size || recipes.jobs.size
       ? { nativePlacements: natives.nativePlacements }
       : {}),
   };

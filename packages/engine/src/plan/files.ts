@@ -10,8 +10,11 @@ import { operation } from '../formula/formula.js';
 import { filesFile, filesLink } from '../formulas/files.js';
 import { packageFormula } from '../formulas/packages.js';
 import { scriptThing } from '../formulas/scripts.js';
+import { settingsKey } from '../formulas/settings.js';
 import type { Composed } from '../layers/compose.js';
+import type { Requirement } from '../layers/recipes.js';
 import { substituteText } from '../layers/variables.js';
+import { subject as keySubject } from '../settings/schema.js';
 import { document, looseRecord } from './schemas.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
@@ -50,22 +53,55 @@ function declared(composed: Composed): Map<string, { copy?: string; data?: strin
 }
 
 /**
- * The operations a file, link or key that a recipe placed waits for: a step's, named for the
- * scripts planner that plans it, or a package's, named for the packages planner. A declaration
- * no recipe placed waits for nothing.
+ * The operation a requirement waits for, and the planner that plans it. A key is named by its
+ * file and key on the Node, so the configuration must hold the key the requirement names.
+ */
+export function requiredOperation(
+  composed: Pick<Composed, 'keys'>,
+  { step, kind }: Pick<Requirement, 'step' | 'kind'>,
+): { id: string; planner: string } {
+  switch (kind) {
+    case undefined: {
+      return { id: scriptThing(step), planner: 'scripts' };
+    }
+    case 'package': {
+      return { id: `${packageFormula.name}:${step}`, planner: 'packages' };
+    }
+    case 'file': {
+      return { id: `${filesFile.name}:${step}`, planner: 'files' };
+    }
+    case 'link': {
+      return { id: `${filesLink.name}:${step}`, planner: 'files' };
+    }
+    case 'key': {
+      const key = composed.keys?.get(step);
+      if (key === undefined) {
+        throw new Error(`a requirement names key ${step}, which the configuration does not hold`);
+      }
+      return { id: `${settingsKey.name}:${keySubject(key)}`, planner: 'keys' };
+    }
+    default: {
+      return kind satisfies never;
+    }
+  }
+}
+
+/**
+ * The operations a file, link, key or job that a recipe placed waits for, each named for the
+ * planner that plans it. A declaration no recipe placed waits for nothing.
  */
 export function placedRequirements(
-  placement: { requires: readonly { step: string; kind?: 'package' | undefined }[] } | undefined,
+  placement: { requires: readonly Pick<Requirement, 'step' | 'kind'>[] } | undefined,
+  composed: Pick<Composed, 'keys'>,
 ): Pick<Change, 'plannedBy'> & { requires: string[] } {
-  const plannedBy = new Map(
-    (placement?.requires ?? []).map(({ step, kind }) =>
-      kind === 'package'
-        ? ([`${packageFormula.name}:${step}`, 'packages'] as const)
-        : ([scriptThing(step), 'scripts'] as const),
-    ),
+  const planned = new Map(
+    (placement?.requires ?? []).map((each) => {
+      const { id, planner } = requiredOperation(composed, each);
+      return [id, planner] as const;
+    }),
   );
-  const requires = [...plannedBy.keys()];
-  return requires.length ? { requires, plannedBy: Object.fromEntries(plannedBy) } : { requires };
+  const requires = [...planned.keys()];
+  return requires.length ? { requires, plannedBy: Object.fromEntries(planned) } : { requires };
 }
 
 /** The home-relative paths the layers own, which capture reads. */
@@ -171,7 +207,8 @@ export const filesPlanner: Planner = {
       (observed<FilesObservation>(observations, 'files')?.files ?? []).map((f) => [f.path, f]),
     );
     const changes: Change[] = [];
-    const waits = (path: string) => placedRequirements(composed.nativePlacements?.files.get(path));
+    const waits = (path: string) =>
+      placedRequirements(composed.nativePlacements?.files.get(path), composed);
     for (const [path, entry] of composed.entries) {
       if (!('state' in entry || 'link' in entry)) {
         continue;

@@ -1,6 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { hostSchema } from '@handspike/engine/fleet/schema.js';
+import { compose } from '@handspike/engine/layers/compose.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
@@ -98,4 +100,34 @@ test('the named recipe example places the steps and prerequisites the skill name
     'api.editor.register': { DIR: '/srv/work/api', after: ['api.clone'] },
     'notes.register': { DIR: '/srv/documents/notes', after: [] },
   });
+});
+
+// The skill says its recipe job keeps its own name and waits for the executable and the package.
+test('the recipe job example places the job the skill names, waiting for the file and the package', async () => {
+  const checkout = makeScratchDirectory('recipes-job-example');
+  const files = new Map([
+    [
+      'layers/tag-reports/recipes.yaml',
+      skillExample('references/scripts.md').files.get('layers/tag-reports/recipes.yaml')!,
+    ],
+    ['fleet/hosts/node-a.yaml', 'name: node-a\nos: debian\ntags: [reports]\n'],
+  ]);
+  for (const [path, text] of files) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    writeFileSync(join(checkout, path), text);
+  }
+  const composed = await compose(
+    checkout,
+    hostSchema.parse({ name: 'node-a', os: 'debian', tags: ['reports'] }),
+  );
+  expect(composed.jobs?.get('report-api')).toMatchObject({
+    command: '/home/user/bin/report',
+    args: ['/srv/data/api.json'],
+    log: '~/report-api.log',
+  });
+  expect(
+    composed.nativePlacements?.jobs
+      .get('report-api')
+      ?.requires.map(({ kind, step }) => `${kind ?? 'step'} ${step}`),
+  ).toEqual(['file ~/bin/report', 'package apt:jq']);
 });

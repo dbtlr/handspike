@@ -1,6 +1,5 @@
 import { scriptData } from '../capture/sources/scripts.js';
 import { operation } from '../formula/formula.js';
-import { packageFormula } from '../formulas/packages.js';
 import {
   scriptDigest,
   scriptOutputs,
@@ -10,10 +9,14 @@ import {
 } from '../formulas/scripts.js';
 import { dependencies } from '../layers/scripts.js';
 import type { Script } from '../layers/scripts.js';
+import { requiredOperation } from './files.js';
 import { observed } from './types.js';
 import type { Planner, Change } from './types.js';
 
-type Step = Omit<Script, 'needsFacts' | 'prerequisites' | 'packagePrerequisites'>;
+type Step = Omit<
+  Script,
+  'needsFacts' | 'prerequisites' | 'packagePrerequisites' | 'nativePrerequisites'
+>;
 
 /**
  * Each script operation's requirements, and the producers of each step: the steps whose outputs
@@ -107,7 +110,8 @@ function runOrder(ids: readonly string[], requires: ReadonlyMap<string, readonly
 
 export const scriptsPlanner: Planner = {
   provider: 'scripts',
-  async plan({ scripts }, observations, _home, finishingRun, discovered) {
+  async plan(composed, observations, _home, finishingRun, discovered) {
+    const { scripts } = composed;
     const data = observed<unknown>(observations, 'scripts');
     const { steps: current, markers } =
       data === undefined ? { steps: [], markers: [] } : scriptData.parse(data);
@@ -118,16 +122,27 @@ export const scriptsPlanner: Planner = {
     const prerequisites = new Map(
       [...scripts.values()].map((step) => [step.name, step.prerequisites ?? []]),
     );
-    // A step waits for the operation of each package a reference made it wait for. The packages
-    // planner plans that operation, so a run without it drops the requirement.
-    const packageOperations = new Map(
+    // A step waits for the operation of each package, file, link and key a reference made it wait
+    // for. Another planner plans that operation, so a run without it drops the requirement.
+    const placedOperations = new Map(
       [...scripts.values()].map((step) => [
         step.name,
-        (step.packagePrerequisites ?? []).map((key) => `${packageFormula.name}:${key}`),
+        [
+          ...(step.packagePrerequisites ?? []).map(
+            (key) => ({ step: key, kind: 'package' }) as const,
+          ),
+          ...(step.nativePrerequisites ?? []),
+        ].map((each) => requiredOperation(composed, each)),
       ]),
     );
     const steps = [...scripts.values()].map(
-      ({ needsFacts: _facts, prerequisites: _after, packagePrerequisites: _packages, ...step }) => {
+      ({
+        needsFacts: _facts,
+        prerequisites: _after,
+        packagePrerequisites: _packages,
+        nativePrerequisites: _natives,
+        ...step
+      }) => {
         // An explicit default keeps that shape.
         if (step.elevation === 'user') {
           delete step.elevation;
@@ -212,8 +227,11 @@ export const scriptsPlanner: Planner = {
         });
         continue;
       }
-      const packages = packageOperations.get(step.name) ?? [];
-      const op = operation(scriptStep, step, [...(requires.get(id) ?? []), ...packages]);
+      const placed = placedOperations.get(step.name) ?? [];
+      const op = operation(scriptStep, step, [
+        ...(requires.get(id) ?? []),
+        ...placed.map((each) => each.id),
+      ]);
       changes.push({
         provider: 'scripts',
         action: step.state === 'absent' ? 'remove' : seen.has(op.id) ? 'update' : 'install',
@@ -223,8 +241,8 @@ export const scriptsPlanner: Planner = {
           ? {}
           : { recheckOnly: seen.get(op.id)?.verifiedIn ? 'proof' : 'input' }),
         op,
-        ...(packages.length
-          ? { plannedBy: Object.fromEntries(packages.map((each) => [each, 'packages'])) }
+        ...(placed.length
+          ? { plannedBy: Object.fromEntries(placed.map((each) => [each.id, each.planner])) }
           : {}),
       });
     }

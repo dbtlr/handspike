@@ -1,9 +1,11 @@
 import { InvalidFleetFileError } from '../fleet/repo.js';
+import type { Job } from '../jobs/schema.js';
 import type { DeclaredKey } from '../settings/schema.js';
 import type { FileEntry, FileParts } from './files.js';
 import { keyConflict } from './keys.js';
 import { placedAt } from './recipes.js';
-import type { Placement, PlacedFile, PlacedKey } from './recipes.js';
+import type { Placement, PlacedFile, PlacedJob, PlacedKey } from './recipes.js';
+import type { Scoped } from './values.js';
 
 // The files, links and shared settings that recipe uses place join the ones `files.yaml`,
 // `files/` and `keys.yaml` declare, under the same rules. A conflict names both sources.
@@ -11,13 +13,36 @@ import type { Placement, PlacedFile, PlacedKey } from './recipes.js';
 /** A file a recipe writes: its content, and the use and declaration in `recipes.yaml` it comes from. */
 export type RecipeFile = { content: string; at: string };
 
-/** Why each file and key a recipe placed is in the plan: by destination, and by key name. */
+/** Why each file, key and job a recipe placed is in the plan: by destination, key name and job name. */
 export type NativePlacements = {
   files: ReadonlyMap<string, Placement>;
   keys: ReadonlyMap<string, Placement>;
+  jobs: ReadonlyMap<string, Placement>;
 };
 
 const invalid = (problem: string) => new InvalidFleetFileError('recipes.yaml', [problem]);
+
+/**
+ * The jobs of `jobs.yaml`, by name, with the jobs the uses place. A name the scopes' `jobs.yaml`
+ * and a use both declare is refused, naming both. `declared` holds the effective job of each name.
+ */
+export function addRecipeJobs(
+  declared: ReadonlyMap<string, Job> | undefined,
+  parts: ReadonlyMap<string, Scoped<Job>[]>,
+  placed: ReadonlyMap<string, PlacedJob>,
+) {
+  const jobs = new Map(declared);
+  for (const [name, { job, placement }] of placed) {
+    if (jobs.has(name)) {
+      const scopes = (parts.get(name) ?? []).map(({ scope }) => `layers/${scope}/jobs.yaml`);
+      throw invalid(
+        `job ${name} is declared in ${scopes.join(' and ')} and by ${placedAt(placement)}. Name each job once`,
+      );
+    }
+    jobs.set(name, job);
+  }
+  return new Map([...jobs.keys()].toSorted().map((name) => [name, jobs.get(name)!]));
+}
 
 /**
  * Adds the placed files and keys to the composed `entries` and `keys`. Refuses a destination
@@ -28,7 +53,11 @@ export function addRecipeNatives(
   parts: FileParts,
   entries: ReadonlyMap<string, FileEntry>,
   keys: ReadonlyMap<string, DeclaredKey>,
-  placed: { files: ReadonlyMap<string, PlacedFile>; keys: ReadonlyMap<string, PlacedKey> },
+  placed: {
+    files: ReadonlyMap<string, PlacedFile>;
+    keys: ReadonlyMap<string, PlacedKey>;
+    jobs: ReadonlyMap<string, PlacedJob>;
+  },
 ) {
   const origin = (path: string) => {
     const recipe = placed.files.get(path);
@@ -104,6 +133,7 @@ export function addRecipeNatives(
     nativePlacements: {
       files: new Map([...placed.files].map(([path, { placement }]) => [path, placement])),
       keys: new Map([...placed.keys].map(([name, { placement }]) => [name, placement])),
+      jobs: new Map([...placed.jobs].map(([name, { placement }]) => [name, placement])),
     },
   };
 }

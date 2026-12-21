@@ -119,7 +119,8 @@ grant takes effect on the next request. Invalid configuration never grants acces
 
 ## Schedule jobs
 
-Declare recurring commands in [jobs.yaml](scheduled-jobs.md). Apply changes
+Declare recurring commands in [jobs.yaml](scheduled-jobs.md), or in a
+[named recipe](#schedule-a-job-from-a-recipe). Apply changes
 explicitly, including removal after withdrawal. Check [job status and history](activity.md#check-a-scheduled-job)
 on the Hub.
 
@@ -675,7 +676,7 @@ places two workspaces on a disposable Debian Node with its own T3 Code server.
 ## Compose named recipes
 
 Use `recipes.yaml` to name a combination of script steps, packages, files,
-links and shared settings once and use it for several projects, each with its own
+links, shared settings and scheduled jobs once and use it for several projects, each with its own
 additions. A scope's `recipes.yaml` holds
 `recipes`, the named recipes, and `use`, the uses this Node places. Every name
 here belongs to the fleet. Handspike has no built-in checkout, directory,
@@ -781,7 +782,8 @@ use:
     with: {directory: "${documents}/notes"}
 ```
 
-The Hub places every use as ordinary script steps before it plans. Each step
+The Hub places every use as ordinary declarations before it plans. In this
+example they are all script steps. Each step
 is named by its uses and its step, joined with dots: `api.source.clone`,
 `api.env.sync`, `api.editor.register`, `cli.source.clone`,
 `cli.tools.toolchain` and `notes-editor.register`. Each has its own plan line,
@@ -808,9 +810,11 @@ A recipe holds these fields:
 - `use` maps names to uses of other recipes, which the recipe contains.
 - `expose` maps names to the values the recipe offers the uses that place it.
   An exposed value is either `{value: <text>, requires: [<name>, ...]}`, with
-  text that names the recipe's inputs and the steps and packages of the recipe
-  that must succeed before the value holds, or `<use>.<name>`, a value that
-  one of its own uses exposes.
+  text that names the recipe's inputs and the declarations of the recipe that
+  must succeed before the value holds, or `<use>.<name>`, a value that one of
+  its own uses exposes. `requires` names a step, a package or a key by its
+  name, and a file or link by its destination exactly as the recipe writes it,
+  such as `"${directory}/app.toml"`.
 - `files` maps destinations to files, links and removals, as
   [`files.yaml`](files-and-links.md) does. A file gives its text in `content`
   and can set a `mode`. A link gives `link`, and a removal gives
@@ -819,12 +823,19 @@ A recipe holds these fields:
   recipe.
 - `keys` maps names to shared settings, with the `path`, `format`, `key`,
   `hold` and `value` fields of [`keys.yaml`](#manage-a-shared-setting).
+- `jobs` maps job names to scheduled jobs, with every field of a job in
+  [`jobs.yaml`](scheduled-jobs.md): `command`, `args`, `log`, `schedule`,
+  `account`, `availability` and `catchUp`. The key is the job's name on the
+  Node.
 
-In a destination, a link target, `content`, a key's `path` and each string in
-a key's `value`, `${name}` inserts one of the recipe's inputs and `$${` writes
-a literal `${`, as in a step's environment input. A recipe declares at least
-one of its steps, uses, files, keys or packages. The packages, steps, keys,
-uses and additions of one recipe cannot share a name.
+In a destination, a link target, `content`, a key's `path`, each string in a
+key's `value`, a job's key, `command`, each item of `args` and `log`,
+`${name}` inserts one of the recipe's inputs and `$${` writes a literal `${`,
+as in a step's environment input. A job's `schedule`, `account`,
+`availability` and `catchUp` are literal. A recipe declares at least one of
+its steps, uses, files, keys, packages or jobs. The packages, steps, keys,
+uses and additions of one recipe cannot share a name. A job's key is not one
+of those names, so it can equal a step's name.
 
 ### Use a recipe
 
@@ -840,9 +851,10 @@ reference:
 - Outside `compose`, `{ref: <use>.<name>}` names a value that another use at
   the same level exposes.
 
-A reference passes a value the Hub knows when it plans, and the steps that
-must succeed before that value holds. It passes no ownership. Only the step
-that declares a target manages it. Here `api.env.sync` and
+A reference passes a value the Hub knows when it plans, and the work that
+must succeed before that value holds. Here that work is steps. It can also be
+packages, files, links and keys, as later sections show. A reference passes
+no ownership. Only the step that declares a target manages it. Here `api.env.sync` and
 `api.editor.register` each wait for `api.source.clone`, and neither waits for
 the other. If the plan runs either consumer, it checks the clone first in the
 same run. If the clone fails, both consumers are skipped. If the environment
@@ -859,8 +871,7 @@ plan.
 
 A file, link or setting waits for the steps that its text references. When
 its text names an input that the use bound with `{ref: …}`, it waits for the
-steps that reference requires, exactly as a step that consumes the input
-does. This recipe writes a configuration file and an editor setting inside a
+steps that reference requires. This recipe writes a configuration file and an editor setting inside a
 checkout, and links a stable path to the checkout. The checkout path is
 relative to the home folder, where steps run, and the recipe exposes it in the
 `~/` form that a destination needs:
@@ -987,6 +998,100 @@ declarations are identical the package is placed once, and the plan names every
 place that declares it. When they differ, planning fails and names both
 sources. An exposed value cannot require a package with `state: absent`.
 
+### Schedule a job from a recipe
+
+A recipe can schedule the command it installs. A job waits for what its text
+references. When its key, `command`, an item of `args` or `log` names an input
+that the use bound with `{ref: …}`, the job waits for what that reference
+requires. This recipe writes a report script and installs jq, which the
+script needs. A second recipe schedules the script every night:
+
+```yaml
+# layers/base/recipes.yaml
+recipes:
+  report-tool:
+    inputs: [home]
+    packages:
+      jq: {manager: apt, name: jq}
+    files:
+      "~/bin/report": {content: "#!/bin/sh\nexec jq . \"$1\"\n", mode: "0755"}
+    expose:
+      command: {value: "${home}/bin/report", requires: ["~/bin/report", jq]}
+  nightly-report:
+    inputs: [command, project]
+    jobs:
+      "report-${project}":
+        command: "${command}"
+        args: ["/srv/data/${project}.json"]
+        log: "~/report-${project}.log"
+        schedule: {at: ["02:30"]}
+```
+
+```yaml
+# layers/tag-reports/recipes.yaml
+use:
+  reports:
+    recipe: report-tool
+    with: {home: /home/user}
+    compose:
+      nightly: {recipe: nightly-report, with: {command: {ref: command}, project: api}}
+```
+
+The use places the package `apt:jq`, the file `~/bin/report` and the job
+`report-api`. The job waits for the file and the package, because its
+`command` names `command`. On a Node with none of them, one apply writes
+the script, installs jq, then installs the schedule. Declaring
+`nightly-report` under the `use` of another recipe places the same job with
+the same prerequisites.
+
+The job's key, after substitution, is its name on the Node. The name does not
+come from the uses, so regrouping recipes keeps the job and its history. Two
+uses that produce one job name, or a use and a `jobs.yaml` job with that
+name, fail the plan, and the message names both. After substitution every
+field follows its rule in [`jobs.yaml`](scheduled-jobs.md). For example,
+`command` must be an absolute path, and Handspike does not expand `~/` in it.
+The plan shows the command and its arguments, as it does for a job in
+`jobs.yaml`.
+
+A recipe job keeps every other rule of a scheduled job. An operator applies
+each schedule change. A job with `availability: unattended` or an `account`
+needs the same one-run sudo, and a job with an `account` needs the same
+`--approve-jobs`. A job that the configuration names through a recipe is never
+planned for removal.
+
+### Know how each declaration is named and waits
+
+A recipe can declare five kinds of target. Each kind joins what the matching
+file of a scope declares, and its fields follow that file's rules. A name or
+destination that a recipe and that file both declare fails the plan. Packages
+are the exception: identical declarations of one package agree.
+
+| Declaration | Name on the Node | How `requires` names it |
+| --- | --- | --- |
+| `steps` | Its uses and its name, such as `site.clone` | By its name |
+| `packages` | Its manager and name, such as `apt:jq` | By its recipe-local name |
+| `files`, with links and removals | Its destination, such as `~/bin/report` | By its destination as the recipe writes it. A removal cannot be required. |
+| `keys` | Its uses and its name, such as `site.config.editor` | By its name |
+| `jobs` | Its key after substitution, such as `report-api` | It cannot be required. |
+
+A declaration waits through a reference. When its text names an input bound
+with `{ref: …}`, it waits for every step, package, file, link and key that
+the reference requires. A
+package's own text cannot name such an input. A step also waits for each step
+whose output it takes with `{step, output}`. A declaration that names no
+reference and takes no output waits for nothing and keeps the usual order of
+a run.
+
+A prerequisite that the plan finds settled adds no operation, and what waits
+for it plans normally. One case differs: when a step waits for a settled
+step, the run checks that step again first. A file, link, key or job that
+waits for a settled step adds no such check. A file that already matches and a package installed
+within its bounds are settled. A held prerequisite holds what waits for it,
+and the plan names it. A file or link that the plan cannot write, such as a
+destination where a folder stands, holds what waits for it, with the reason.
+When a prerequisite fails, the run skips what waits for it and names the
+failed operation.
+
 ### Name a combination
 
 When a combination becomes common, move it into a recipe. This replaces the
@@ -1071,7 +1176,8 @@ A step that a recipe reference requires cannot be absent.
 
 Planning fails and names the place in `recipes.yaml` when:
 
-- a name of a recipe, use, addition, step, input or exposed value uses a
+- a name of a recipe, use, addition, step, package, key, input or exposed
+  value uses a
   character other than ASCII letters, digits, `-` and `_`,
 - a field is not one this section lists,
 - a use names an unknown recipe, leaves out one of its inputs, or supplies an
@@ -1081,13 +1187,13 @@ Planning fails and names the place in `recipes.yaml` when:
 - uses reference each other in a cycle, or a recipe uses itself, directly or
   through other recipes,
 - a recipe's text names an input the recipe does not declare,
-- an exposed value requires a step or package the recipe does not have, or one
-  with `state: absent`,
+- an exposed value requires a step, package, key, file or link the recipe
+  does not have, or one with `state: absent`,
 - a package has a field or a value that `packages.yaml` refuses, such as an
   unknown field or `autoUpdate` without a version range. The message names
   the package in `recipes.yaml`,
-- a package's text names an input bound to a reference that waits for a step
-  or a package,
+- a package's text names an input bound to a reference that waits for
+  anything: a step, package, file, link or key,
 - two places declare one package differently, whether two uses or a use and
   `packages.yaml`. The message names both,
 - steps take outputs from each other in a cycle,
@@ -1105,6 +1211,12 @@ Planning fails and names the place in `recipes.yaml` when:
   is in a file managed whole, or it overlaps another key or uses another
   format in the same file,
 - a placed key's full name is also a key in `keys.yaml`,
+- a placed job's name breaks the job name rule after substitution, its
+  `command` is not an absolute path, or it has a field or value that
+  `jobs.yaml` refuses. The message names the use and the job in
+  `recipes.yaml`,
+- two uses, or a use and a scope's `jobs.yaml`, declare one job name. The
+  message names both,
 - a Node declares packages, in `packages.yaml` or a recipe, and a placed step
   uses a package setup name (`packages.homebrew`, `packages.xcode` or
   `packages.mise`).
@@ -1114,15 +1226,15 @@ The Hub checks every named recipe, used or not, with empty inputs.
 ### See where a step comes from
 
 The plan shows the origin of each operation that a recipe places: each step,
-package, file, link and setting. Under the
+package, file, link, setting and job. Under the
 operation, `placed by` lists each use that placed the step, outermost first.
 For each use it gives the scopes that declared it and the recipe it names,
 with the scopes that recipe came from. The line ends with the recipe declaration, such as a step or
 `recipes.app-config.files.${directory}/app.toml`.
 When several uses, or a use and `packages.yaml`, declare one package
 identically, `also placed by` and `also declared in packages.yaml` lines name
-the others. Each `waits for` line names a step, or a package, that must
-succeed first. For a step
+the others. Each `waits for` line names a step, package, file, link or key
+that must succeed first. For a step
 output it identifies the input that consumes it. For a recipe reference
 it shows the chain of references, producer first. When both steps are
 absent, the consumer waits for the read of the producer's outputs. The
@@ -1140,7 +1252,12 @@ The `at` field names a declaration in `recipes.yaml`. Each `requires` entry
 names the prerequisite step and the input or references that explain it.
 A standalone consumer's input is identified by its location in `scripts.yaml`.
 A package that a step waits for appears as `waits for package mise:node`, and
-as a requirement with `kind: package` in the JSON. A trace never shows an
-input value, a check or an output. The plan digest leaves the trace out, like
+as a requirement with `kind: package` in the JSON. A file, link or key appears
+the same way, as `waits for file ~/bin/report`, `waits for link …` or
+`waits for key site.config.editor`, with `kind` set to `file`, `link` or
+`key`. A key is named as the Hub places it. A trace never shows a check or
+an output. It shows no input value either, except inside a name the plan
+already shows: a file or link requirement gives the resolved destination, so
+an input that the destination names appears there. The plan digest leaves the trace out, like
 the descriptions. Moving a use to another scope without changing its steps
 keeps the digest, because the push is the same.

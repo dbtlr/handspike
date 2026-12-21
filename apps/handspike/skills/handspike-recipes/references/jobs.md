@@ -46,3 +46,8 @@ report:
   left the Node behind. The old job may still run until verified removed.
   On the Hub use `handspike-hub node jobs node-a` for the latest status and
   `handspike-hub node activity node-a` for history.
+- To schedule a command that a recipe installs, declare the job in that
+  recipe and pass the command through a reference whose exposed value
+  requires the executable and its package. The job waits only through that
+  reference. See
+  [Schedule a job from a recipe](scripts.md#schedule-a-job-from-a-recipe).
