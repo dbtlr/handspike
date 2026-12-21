@@ -14,6 +14,7 @@ import { localExecutor } from '@handspike/engine/executor/local.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import type { ScriptedProgram } from '@handspike/engine/executor/scripted.js';
 import { recheck } from '@handspike/engine/formula/drift.js';
+import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
@@ -263,6 +264,11 @@ export type RoundTrip = {
 export type RoundTripOptions = {
   readonly programs?: Record<string, ScriptedProgram>;
   readonly agentClock?: () => Date;
+  /**
+   * The formulas the Agent holds and reports, every built-in formula unless given, as an older
+   * Agent that lacks a newer formula would.
+   */
+  readonly formulas?: ReadonlyMap<string, Formula>;
   readonly authorize?: RunQueueOptions['authorize'];
   /**
    * A checkout of the Fleet configuration. With it the Hub names each Node its capture scope and
@@ -305,6 +311,7 @@ export async function startRoundTrip(
     withdrawAttempts,
     programs,
     agentClock = () => new Date(),
+    formulas = builtInFormulas,
   }: RoundTripOptions = {},
 ): Promise<RoundTrip> {
   if (fleet !== undefined) {
@@ -535,7 +542,7 @@ export async function startRoundTrip(
                         clock: agentClock,
                         // As `serve` does: a pass abandoned at its bound stops its program.
                         executor: scripted ?? localExecutor(host, stop),
-                        formulas: builtInFormulas,
+                        formulas,
                         recheck,
                         retired: retiredFormulas,
                         store,
@@ -547,7 +554,7 @@ export async function startRoundTrip(
                 },
               }),
           facts: () => ({
-            formulas: [...builtInFormulas.values()].map(({ name, version: at }) => ({
+            formulas: [...formulas.values()].map(({ name, version: at }) => ({
               name,
               version: at,
             })),
@@ -590,7 +597,7 @@ export async function startRoundTrip(
           clock: agentClock,
           endAtStart,
           executor,
-          formulas: builtInFormulas,
+          formulas,
           // Without `drift`, the round trips prove the protocol and keep nothing.
           kept: store ?? { apply: () => {} },
           loop,

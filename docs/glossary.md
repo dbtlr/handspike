@@ -164,6 +164,10 @@ _Avoid_: Foreign, unknown
 **Drift**:
 A departure from the state an operation previously reached on a Node.
 
+**Move**:
+A planned change that keeps a script step's check and drift history under a new step name, when only the step's name changed. Nothing runs on the Node.
+_Avoid_: Rename, re-key
+
 **Outdated**:
 A package manager reports a newer release than the installed one. This says nothing about drift or permission to upgrade.
 

@@ -71,6 +71,47 @@ test('a retire forgets the thing, and none leaves what was kept as it was', () =
   ]);
 });
 
+test('a move keeps the thing under its new name with its outcome and since, and survives a restart', () => {
+  const kept = open();
+  const from = 'scripts.step:api.env.sync';
+  const to = 'scripts.step:api.project.env.sync';
+  kept.apply(from, { ...record({ name: 'api.env.sync' }, 2), formula: 'scripts.step' }, at);
+  kept.apply(
+    'scripts.step:cli.source.clone',
+    { ...record({ name: 'cli' }, 2), formula: 'scripts.step' },
+    at,
+  );
+  const drift = { detail: 'found 2', outcome: 'drifted', since: at } as const;
+  kept.setOutcome(from, kept.all()[0]!.keptAt, drift);
+  kept.apply(
+    'scripts.move:["api.env.sync","api.project.env.sync"]',
+    {
+      formula: 'scripts.step',
+      formulaVersion: 2,
+      from,
+      kind: 'move',
+      recorded: { name: 'api.project.env.sync' },
+      to,
+    },
+    later,
+  );
+  const moved = {
+    drift,
+    formula: 'scripts.step',
+    formulaVersion: 2,
+    keptAt: later,
+    recorded: { name: 'api.project.env.sync' },
+    thing: to,
+  };
+  // The sibling is left as it was, and nothing is kept under the move's own id.
+  expect(kept.all().map(({ thing }) => thing)).toEqual([
+    'scripts.step:api.project.env.sync',
+    'scripts.step:cli.source.clone',
+  ]);
+  expect(kept.all()[0]).toEqual(moved);
+  expect(open(later).all()[0]).toEqual(moved);
+});
+
 test('a refused recorded form is kept as a marker with its reason', () => {
   const kept = open();
   kept.apply('brew.formula:jq', record({ installed: true }), at);

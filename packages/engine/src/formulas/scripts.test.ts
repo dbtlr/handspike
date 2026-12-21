@@ -22,7 +22,7 @@ import { scriptInputs, scriptDefaults } from '../layers/scripts.js';
 import { planRun } from '../plan/run.js';
 import { scriptsPlanner } from '../plan/scripts.js';
 import { builtInFormulas } from './index.js';
-import { scriptStep } from './scripts.js';
+import { scriptDigest, scriptMove, scriptStep } from './scripts.js';
 
 function fixture() {
   const home = makeScratchDirectory('script-home');
@@ -703,4 +703,74 @@ test('a root check, apply and down get HANDSPIKE_STATE through the elevated laun
     'down absent',
     'check absent',
   ]);
+});
+
+test('a move keeps the step’s check under its new name without running it, and only as planned', async () => {
+  const home = makeScratchDirectory('script-move');
+  const executor = localExecutor(programHost(home), new AbortController().signal);
+  // The check and apply would leave a trace if either ran.
+  const declared = (name: string) =>
+    scriptInputs.parse({
+      ...scriptDefaults,
+      name,
+      check: 'echo check >> "$HOME/ran"; exit 1',
+      apply: 'echo apply >> "$HOME/ran"',
+    });
+  const old = declared('api.source.clone');
+  const step = declared('api.project.source.clone');
+  const oldThing = 'scripts.step:api.source.clone';
+  const recorded = scriptStep.drift !== 'none' && scriptStep.drift?.record(old, 0, home);
+  const move = (digest: string) => ({ from: { name: old.name, digest }, step });
+  const runMove = async (previous: ReadonlyMap<string, KeptThing>, digest: string) => {
+    const kept: Kept[] = [];
+    const [result] = await runOperations(
+      {
+        formulas: builtInFormulas,
+        executor,
+        backupDir: join(home, 'backup'),
+        previous,
+        secrets: [],
+        starting: async () => {},
+        ended(_result, _index, entry) {
+          kept.push(entry);
+        },
+      },
+      [operation(scriptMove, move(digest))],
+    );
+    return { kept, result };
+  };
+  const keptOld = new Map([
+    [oldThing, { formula: 'scripts.step', formulaVersion: 2, recorded, thing: oldThing }],
+  ]);
+  const moved = await runMove(keptOld, scriptDigest(old));
+  expect(moved.result).toMatchObject({
+    detail: 'kept the check of api.source.clone as api.project.source.clone',
+    id: 'scripts.move:["api.source.clone","api.project.source.clone"]',
+    operation: 'move the kept check of api.source.clone to api.project.source.clone',
+    status: 'completed',
+  });
+  expect(moved.kept).toEqual([
+    {
+      formula: 'scripts.step',
+      formulaVersion: 2,
+      from: oldThing,
+      kind: 'move',
+      recorded: { ...(recorded as object), digest: scriptDigest(step), name: step.name },
+      to: 'scripts.step:api.project.source.clone',
+    },
+  ]);
+  expect(existsSync(join(home, 'ran'))).toBe(false);
+  // A check kept with another digest, or none at all, is not the one the Hub planned to move.
+  for (const [previous, digest] of [
+    [keptOld, scriptDigest(step)],
+    [new Map<string, KeptThing>(), scriptDigest(old)],
+  ] as const) {
+    const refused = await runMove(previous, digest);
+    expect(refused.result).toMatchObject({ status: 'failed' });
+    expect(refused.result?.detail).toContain(
+      'the Agent keeps no check of api.source.clone as planned, so there is nothing to move',
+    );
+    expect(refused.kept).toEqual([{ kind: 'none' }]);
+  }
+  expect(existsSync(join(home, 'ran'))).toBe(false);
 });

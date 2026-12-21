@@ -151,6 +151,13 @@ export const scriptOperation = z.union([
   z.strictObject({ name: body, retire: z.literal(true) }),
 ]);
 export type ScriptOperation = z.output<typeof scriptOperation>;
+// A move names the check the Agent keeps now by its step's old name and digest, and carries the
+// step as declared under its new name, whose recorded form replaces it.
+export const scriptMoveOperation = z.strictObject({
+  from: z.strictObject({ name: body, digest: recordedScript.shape.digest }),
+  step: scriptInputs,
+});
+export type ScriptMoveOperation = z.output<typeof scriptMoveOperation>;
 type Declaration = z.output<typeof declaration>;
 export type RepeatedDeclaration = z.output<typeof repeatedStep>;
 export type RecipeStepDeclaration = z.output<typeof recipeStepDeclaration>;

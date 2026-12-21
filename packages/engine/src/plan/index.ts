@@ -10,7 +10,7 @@ import { jobsPlanner } from './jobs.js';
 import { keysPlanner } from './keys.js';
 import { packagesPlanner } from './packages.js';
 import { scriptsPlanner } from './scripts.js';
-import type { Change, Observations, Planner } from './types.js';
+import type { AgentHolds, Change, Observations, Planner } from './types.js';
 
 /** One planner per capture source, in the order capture runs them. */
 export const planners: readonly Planner[] = [
@@ -34,13 +34,17 @@ export async function plan(
   /** Only this pending run may use evidence from a check the Agent retired. */
   finishingRun?: string,
   discovered?: ReadonlyMap<string, string>,
+  /** Whether the Node's Agent holds a formula, for a planner that can plan a change two ways. */
+  holds?: AgentHolds,
 ): Promise<Change[]> {
   const named = only ?? [];
   const selected =
     named.length === 0 ? planners : planners.filter((p) => named.includes(p.provider));
   const changes: Change[] = [];
   for (const planner of selected) {
-    changes.push(...(await planner.plan(composed, observations, home, finishingRun, discovered)));
+    changes.push(
+      ...(await planner.plan(composed, observations, home, finishingRun, discovered, holds)),
+    );
   }
   return mergeSameOperation(
     connectPrerequisites(

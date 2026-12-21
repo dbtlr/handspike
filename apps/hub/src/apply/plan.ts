@@ -17,6 +17,7 @@ import { jobFormula } from '@handspike/engine/formulas/jobs.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import {
   checkAccount,
+  scriptMoveNames,
   scriptOutputsThing,
   scriptThing,
 } from '@handspike/engine/formulas/scripts.js';
@@ -198,6 +199,14 @@ function recipeTraces(
   }
   const steps = new Map([...scripts.values()].map((step) => [scriptThing(step.name), step]));
   const requirements = new Map(operations.map(({ id, requires }) => [id, requires]));
+  // A move of a step's kept check is traced to the uses that place the step under its new name.
+  for (const { id } of operations) {
+    const move = scriptMoveNames(id);
+    const trace = move === undefined ? undefined : placements.get(move.to);
+    if (trace !== undefined) {
+      traces.set(id, { ...trace, requires: [] });
+    }
+  }
   for (const [name, trace] of placements) {
     const id = scriptThing(name);
     const read = scriptOutputsThing(name);
@@ -408,6 +417,9 @@ async function planFor(
     inspection && !inspection.failedAt ? inspection.inventory : undefined,
     reported.home,
   );
+  const heldFormulas = new Set(reported.formulas.map(({ name, version }) => `${name}\n${version}`));
+  // A change the Agent can take two ways, such as a renamed step's check, is planned the way the
+  // Agent holds a formula for.
   const found = await plan(
     composed,
     observed.observations,
@@ -415,6 +427,7 @@ async function planFor(
     reported.home,
     finishingRun,
     discovered,
+    ({ name, version }) => heldFormulas.has(`${name}\n${version}`),
   );
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
   const again = await againChanges(
@@ -513,7 +526,6 @@ async function planFor(
       ...(network.has(op.id) && { network: network.get(op.id) }),
     }),
   );
-  const heldFormulas = new Set(reported.formulas.map(({ name, version }) => `${name}\n${version}`));
   const requirements = new Map(
     [...composed.scripts.values()].flatMap((step) =>
       scriptIds(step.name).map(

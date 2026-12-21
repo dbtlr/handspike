@@ -10,6 +10,7 @@ import { canonicalJson } from '@handspike/api/json.js';
 import type { ReportEntry } from '@handspike/api/report.js';
 import { operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js';
 import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
+import { scriptMove, scriptMoveNames, scriptThing } from '@handspike/engine/formulas/scripts.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
 import {
@@ -690,8 +691,17 @@ export function runFolder(database: Database): RunFolder {
     `SELECT 1 AS found FROM answered_place
      WHERE node = ? AND log = ? AND sequence = ? AND digest <> ? LIMIT 1`,
   );
-  const findOperation = database.query<{ status: OperationStatus }, [string, string]>(
-    'SELECT status FROM run_operation WHERE run = ? AND operation = ?',
+  const findOperation = database.query<
+    { status: OperationStatus; formula: string },
+    [string, string]
+  >('SELECT status, formula FROM run_operation WHERE run = ? AND operation = ?');
+  // A completed move of a step's kept check carries the Node's latest drift, and its lost
+  // coverage, for the step over to its new name, as the Agent carries its kept check.
+  const rekeyDrift = database.query<never, [string, string, string]>(
+    'UPDATE OR REPLACE node_drift_thing SET thing = ? WHERE node = ? AND thing = ?',
+  );
+  const rekeyRetired = database.query<never, [string, string, string]>(
+    'UPDATE OR REPLACE node_retired_thing SET thing = ? WHERE node = ? AND thing = ?',
   );
   const markWorking = database.query(
     `UPDATE run_operation
@@ -786,7 +796,8 @@ export function runFolder(database: Database): RunFolder {
       if (acceptedRunOf(payload.run) === undefined) {
         return;
       }
-      if (findOperation.get(payload.run, payload.operation) === null) {
+      const recorded = findOperation.get(payload.run, payload.operation);
+      if (recorded === null) {
         return;
       }
       if (payload.status === 'working') {
@@ -812,6 +823,15 @@ export function runFolder(database: Database): RunFolder {
         payload.run,
         payload.operation,
       );
+      const move =
+        payload.status === 'completed' && recorded.formula === scriptMove.name
+          ? scriptMoveNames(payload.operation)
+          : undefined;
+      if (move !== undefined) {
+        const [from, to] = [scriptThing(move.from), scriptThing(move.to)];
+        rekeyDrift.run(to, node, from);
+        rekeyRetired.run(to, node, from);
+      }
     };
 
     return {

@@ -23,9 +23,12 @@ another step, but it cannot add work, redirect a declared target or change
 the dependency graph. For each step, package, file, link, setting and job of a named
 recipe, the plan identifies the uses and scopes that placed it and the recipe
 references or step outputs that make it wait. It omits the values they carry. Regrouping declarations
-preserves their checks, inputs and prerequisites. Step names follow the grouping, so the Agent can retire
-old checks and run the same checks under new names.
-[Recipe checks](../packages/engine/src/layers/recipes.test.ts) · [Recipe plans](../apps/hub/src/apply/recipes.test.ts)
+preserves their checks, inputs and prerequisites. Step names follow the grouping. When a plan replaces
+a step name with a new name for an otherwise identical step, it shows a move. The Agent then keeps the
+step's check, with its drift history, under the new name, and the Hub renames its drift record. When
+the plan cannot pair the names exactly once, or the Agent does not hold the move formula, the plan
+retires the old check and checks the new name first.
+[Recipe checks](../packages/engine/src/layers/recipes.test.ts) · [Recipe plans](../apps/hub/src/apply/recipes.test.ts) · [Moves](../apps/agent/src/runs/recipe-moves-round-trip.test.ts)
 
 ## A report can finish an apply
 

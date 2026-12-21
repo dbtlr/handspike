@@ -53,7 +53,9 @@ export type KeptStore = {
   /**
    * Applies what a completed operation on `thing` keeps, at `at`: `record` replaces the thing's
    * row and clears its outcome, `refused` replaces it with a marker naming the reason, `retire`
-   * forgets it, and `none` leaves it as it was.
+   * forgets it, and `none` leaves it as it was. A `move` names its own things: the row kept for
+   * `from` becomes the row of `to`, with the new recorded form and its outcome, detail and since
+   * as they were, and `thing`, the move's own id, is kept for nothing.
    */
   readonly apply: (thing: string, kept: Kept, at: string) => void;
   /** Every thing kept, ordered by `thing`. */
@@ -206,6 +208,9 @@ function openedStore(database: Database): KeptStore {
     'INSERT OR REPLACE INTO kept_thing (thing, formula, formula_version, recorded, unchecked, kept_at) VALUES (?, ?, ?, ?, ?, ?)',
   );
   const remove = database.query<never, [string]>('DELETE FROM kept_thing WHERE thing = ?');
+  const rekey = database.query<never, [string, string, number, string, string, string]>(
+    'UPDATE kept_thing SET thing = ?, formula = ?, formula_version = ?, recorded = ?, unchecked = NULL, kept_at = ? WHERE thing = ?',
+  );
   const select = database.query<Row, []>(
     'SELECT thing, formula, formula_version, recorded, unchecked, kept_at, outcome, detail, since, formula_retired_at FROM kept_thing ORDER BY thing',
   );
@@ -238,6 +243,7 @@ function openedStore(database: Database): KeptStore {
     checked,
     replace,
     remove,
+    rekey,
     select,
     mark,
     outcome,
@@ -272,6 +278,19 @@ function openedStore(database: Database): KeptStore {
       }
       case 'retire': {
         remove.run(thing);
+        return;
+      }
+      case 'move': {
+        // The new name had no check of its own when the move was planned.
+        remove.run(kept.to);
+        rekey.run(
+          kept.to,
+          kept.formula,
+          kept.formulaVersion,
+          canonicalJson(kept.recorded, 'recorded'),
+          at,
+          kept.from,
+        );
         return;
       }
       case 'none': {
