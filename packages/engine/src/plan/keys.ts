@@ -41,6 +41,7 @@ export const keysPlanner: Planner = {
           : `${input.hold} ${input.key.join('.')}`;
       const { requires, ...plannedBy } = placedRequirements(
         composed.nativePlacements?.keys.get(name),
+        composed,
       );
       changes.push({
         provider: 'keys',

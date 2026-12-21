@@ -43,9 +43,9 @@ export async function plan(
     changes.push(...(await planner.plan(composed, observations, home, finishingRun, discovered)));
   }
   return mergeSameOperation(
-    (selected.some(({ provider }) => provider === 'scripts')
-      ? connectPrerequisites(changes)
-      : changes
+    connectPrerequisites(
+      changes,
+      selected.map(({ provider }) => provider),
     ).filter((change) => !removesNothing(change)),
   );
 }
@@ -84,30 +84,48 @@ function acceptingWhatAppears(op: Operation): Operation {
 }
 
 /**
- * Settles the requirements one planner's change has on the operations the scripts planner plans,
- * and a step's requirements on the operations the packages planner plans, once the planners have
- * planned. A step or package it left out of the run is settled, so the requirement on it is
- * already true. When a step the change waits for is in the run, a file or link write that
- * found nothing at its path may find what that step creates there, so it replaces that too.
+ * Settles the requirements a change has on operations another planner plans, once the planners
+ * have planned: a recipe's file, link, key, step, package or job on the step, package, file, link
+ * or key a reference made it wait for. An operation the plan leaves out of the run is settled, so
+ * the requirement on it is already true. The exception is a file the files planner reports it
+ * cannot write (`missing`, with no operation): that holds what waits for it, with the reason.
+ * A requirement on a planner that is not selected stays, for `planRun` to drop. When a step the
+ * change waits for is in the run, a file or link write that found nothing at its path may find
+ * what that step creates there, so it replaces that too.
  */
-function connectPrerequisites(changes: readonly Change[]): Change[] {
+function connectPrerequisites(changes: readonly Change[], providers: readonly string[]): Change[] {
   const inRun = new Set(changes.flatMap(({ op }) => (op === undefined ? [] : [op.id])));
+  const cannotPlan = new Map(
+    changes.flatMap((change) =>
+      change.op === undefined && change.action === 'missing'
+        ? [[`${change.provider}:${change.item}`, change.detail] as const]
+        : [],
+    ),
+  );
   return changes.map((change) => {
     const { op, plannedBy = {} } = change;
-    const onSteps = Object.keys(plannedBy).filter((id) => plannedBy[id] === 'scripts');
-    // A package the plan leaves out is settled too. A step that waits for it plans normally.
-    const onPackages = Object.keys(plannedBy).filter((id) => plannedBy[id] === 'packages');
-    if (op === undefined || onSteps.length + onPackages.length === 0) {
+    const judged = Object.keys(plannedBy).filter((id) => providers.includes(plannedBy[id]!));
+    if (op === undefined || judged.length === 0) {
       return change;
     }
-    const settled = [...onSteps, ...onPackages].filter((id) => !inRun.has(id));
+    const onSteps = judged.filter((id) => plannedBy[id] === 'scripts');
+    const settled = judged.filter((id) => !inRun.has(id));
     const settledSteps = onSteps.filter((id) => !inRun.has(id));
     const foundNothing = isMap(op.inputs) && op.inputs.replaces === null;
     const connected =
       settledSteps.length < onSteps.length && foundNothing ? acceptingWhatAppears(op) : op;
-    return settled.length
-      ? { ...change, op: connected, satisfied: [...(change.satisfied ?? []), ...settled] }
-      : { ...change, op: connected };
+    const unwritable = settled.flatMap((id) => {
+      const reason = cannotPlan.get(`${plannedBy[id]}:${id.slice(id.indexOf(':') + 1)}`);
+      return reason === undefined ? [] : [`${id.slice(id.indexOf(':') + 1)}: ${reason}`];
+    })[0];
+    return {
+      ...change,
+      op: connected,
+      ...(settled.length ? { satisfied: [...(change.satisfied ?? []), ...settled] } : {}),
+      ...(unwritable !== undefined && change.hold === undefined
+        ? { hold: `blocked:waiting for ${unwritable}` }
+        : {}),
+    };
   });
 }
 

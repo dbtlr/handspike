@@ -130,9 +130,12 @@ const placingUseSchema = z.object({
   recipeScopes: names,
   scopes: names,
 });
-/** What must succeed first: a step by name, or, when `kind` is `package`, a package by its key, such as `mise:node`. */
+/**
+ * What must succeed first: a step by name, or, by `kind`, a package by its key, such as
+ * `mise:node`, a file or link by its destination, such as `~/bin/report`, or a key by its name.
+ */
 const requirementSchema = z.object({
-  kind: z.literal('package').optional(),
+  kind: z.enum(['package', 'file', 'link', 'key']).optional(),
   step: z.string(),
   through: names,
 });

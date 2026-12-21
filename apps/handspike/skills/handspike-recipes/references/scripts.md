@@ -214,11 +214,11 @@ use:
 
 - **Placed steps.** The Hub expands every use into ordinary script steps before planning: `api.clone`, `api.env.sync`, `api.editor.register` and `notes.register`. A recipe's own `use` nests other recipes, and each name joins with dots, such as `api.source.clone`.
 - **Inputs.** A use's `with` gives each input text or a reference. In a recipe, `${name}` names only its own inputs, never a fleet variable. Text in a top-level use can name fleet variables.
-- **References.** `expose` offers `{value, requires}`: a value the Hub knows, and the recipe's steps and packages that must succeed before it holds. In `compose`, `{ref: directory}` takes what the use being added to exposes. Elsewhere `{ref: <use>.<name>}` names a sibling use. A reference passes the value and makes the step wait; it passes no ownership. Here both API steps wait for the clone, not for each other, and `notes.register` waits for nothing.
+- **References.** `expose` offers `{value, requires}`: a value the Hub knows, and the recipe's steps, packages, files, links and keys that must succeed before it holds. In `compose`, `{ref: directory}` takes what the use being added to exposes. Elsewhere `{ref: <use>.<name>}` names a sibling use. A reference passes the value and makes the step wait; it passes no ownership. Here both API steps wait for the clone, not for each other, and `notes.register` waits for nothing.
 - **Known before it runs.** A use takes only text or a reference, never a step output, so no result on the Node can change what the plan targets.
 - **Scopes.** A narrower scope replaces a recipe, or a use with its `with` and `compose`, as a whole. To add a recipe to a use on one Node, restate the whole use in `layers/host-<node>/recipes.yaml`; other Nodes keep the shared use. Two tags that declare one use or recipe differently fail the plan, naming both tags, until the Node declares it. `null` withdraws a use and leaves what it made in place. A use has no `state` yet.
 - **Plan trace.** Under each placed operation, the plan prints `placed by` with each use, its scopes and its recipe, and `waits for` with each prerequisite and the references that carried it. JSON gives the same as `trace`. Read it to check that a step comes from the use and scope you meant.
-- **Planning fails**, naming the place in `recipes.yaml`, for an unknown recipe, use or exposed name, a missing or unknown input, a value that is neither text nor a reference, recursive use, a reference or step cycle, or names that collide. An exposed value cannot require an absent step or package, even when nothing uses it.
+- **Planning fails**, naming the place in `recipes.yaml`, for an unknown recipe, use or exposed name, a missing or unknown input, a value that is neither text nor a reference, recursive use, a reference or step cycle, or names that collide. An exposed value cannot require an absent step, package, file or link, even when nothing uses it.
 
 `docs/fleet-configuration.md` in the Handspike repository has the full rules, and shows that moving a combination into its own recipe plans the same work.
 
@@ -264,7 +264,7 @@ use:
 
 ### Wait for a package in a recipe
 
-A recipe can declare `packages`, a map of recipe-local names to items that take the fields of an item in `packages.yaml`: `manager`, `name`, `version`, `state`, `options`, `autoUpdate` and `changesNetwork`. In `name` and `version`, `${name}` names the recipe's inputs. Manager-wide settings and `setup` stay in `packages.yaml`. A step, file, link or key waits for a package only through a reference: an `expose` entry lists the package in `requires`, and the consumer takes that value through a `{ref: …}` input. Nothing else makes a script step wait for a package, because script steps run before packages.
+A recipe can declare `packages`, a map of recipe-local names to items that take the fields of an item in `packages.yaml`: `manager`, `name`, `version`, `state`, `options`, `autoUpdate` and `changesNetwork`. In `name` and `version`, `${name}` names the recipe's inputs. Manager-wide settings and `setup` stay in `packages.yaml`. A step, file, link, key or job waits for a package only through a reference: an `expose` entry lists the package in `requires`, and the consumer takes that value through a `{ref: …}` input. Nothing else makes a script step wait for a package, because script steps run before packages.
 
 `layers/tag-runtime/recipes.yaml`:
 ```yaml
@@ -292,6 +292,41 @@ use:
 - **Held and failed.** A package the plan cannot judge, or holds, holds the step and names the package. A failed install skips the step and names the package.
 - **Order.** A step with no such reference keeps its place before packages, even when its recipe declares the package. Declaration order never makes a step wait.
 - **Trace.** The plan shows `waits for package mise:node` and the chain of references.
+
+### Schedule a job from a recipe
+
+A recipe can declare `jobs`, a map of job names to jobs that take every field of a job in [`jobs.yaml`](jobs.md). The key is the job's name on the Node. In the key, in `command`, in each item of `args` and in `log`, `${name}` names the recipe's inputs and `$${` writes a literal `${`. `schedule`, `catchUp`, `availability` and `account` are literal. `expose.requires` can name a recipe file or link by its destination as the recipe writes it, and a key by its name, as well as a step or a package.
+
+`layers/tag-reports/recipes.yaml`:
+```yaml
+recipes:
+  report-tool:
+    inputs: [home]
+    packages:
+      jq: {manager: apt, name: jq}
+    files:
+      "~/bin/report": {content: "#!/bin/sh\nexec jq . \"$1\"\n", mode: "0755"}
+    expose:
+      command: {value: "${home}/bin/report", requires: ["~/bin/report", jq]}
+  nightly-report:
+    inputs: [command, project]
+    jobs:
+      "report-${project}":
+        command: "${command}"
+        args: ["/srv/data/${project}.json"]
+        log: "~/report-${project}.log"
+        schedule: {at: ["02:30"]}
+use:
+  reports:
+    recipe: report-tool
+    with: {home: /home/user}
+    compose:
+      nightly: {recipe: nightly-report, with: {command: {ref: command}, project: api}}
+```
+
+- **Placed job.** The use places `report-api`, an ordinary scheduled job with that name. The name comes from the key, not from the uses, so moving the job into another recipe keeps it. Two uses that produce one name, or a use and `jobs.yaml` with that name, fail the plan, naming both.
+- **Waits.** The job's `command` names `command`, a reference that requires the file `~/bin/report` and the package `apt:jq`. One apply writes the executable, installs jq, then installs the schedule. A settled file or package adds no operation. A held one holds the job, and a failed one skips it, each with the reason. A job whose text names no reference waits for nothing.
+- **Same rules.** After substitution, the name, the absolute `command` and every other field follow the `jobs.yaml` rules. A system job needs the same one-run sudo, and a job with an `account` needs the same `--approve-jobs`. The plan shows the command and arguments, `placed by` and `waits for file ~/bin/report`.
 
 ## Choose the account
 

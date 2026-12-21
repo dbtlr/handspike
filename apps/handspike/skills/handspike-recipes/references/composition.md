@@ -42,8 +42,8 @@ editor:
 
 Variables compose like any map, so a Node tagged `design` gets `light`. Refer to one as `${editor.theme}`.
 
-- **Where references work:** rendered JSON and TOML values, file modes, link targets, key values, inputs of standalone and repeated steps, repeat entry values, text in the `with` of a top-level recipe use or its additions, and plain files marked `template: true` in `files.yaml`. Inside a named recipe, step inputs, file destinations, link targets, file content and key paths and values can name only the recipe’s inputs. Pass fleet variables through `with`.
-- **Where they never work:** names, tags, grants and Bash source, and destination paths outside a named recipe.
+- **Where references work:** rendered JSON and TOML values, file modes, link targets, key values, inputs of standalone and repeated steps, repeat entry values, text in the `with` of a top-level recipe use or its additions, and plain files marked `template: true` in `files.yaml`. Inside a named recipe, step inputs, file destinations, link targets, file content, key paths and values, a package's name and version, and a job's key, command, arguments and log can name only the recipe’s inputs. Pass fleet variables through `with`.
+- **Where they never work:** tags, grants and Bash source. Names and destination paths take none either, except inside a named recipe, where a file destination, a package's name and a job's key can name the recipe's inputs.
 - **Types:** a reference that fills a whole structured value keeps the variable's type. Inside text it supplies text.
 - **Once:** substitution happens once, and values are never evaluated. Write `$${HOME}` for a literal `${HOME}` in a field that substitutes.
 - **Missing:** a reference to a variable that does not exist fails the plan, naming the variable and the declaration.

@@ -138,6 +138,11 @@ const recipeStep = scriptInputs.safeExtend({
   needsFacts: declaration.shape.needsFacts,
   prerequisites: z.array(body).optional(),
   packagePrerequisites: z.array(z.string()).optional(),
+  // The files, links and keys a reference made it wait for: a file or link by its destination, a key
+  // by its name as the Hub places it.
+  nativePrerequisites: z
+    .array(z.strictObject({ step: z.string(), kind: z.enum(['file', 'link', 'key']) }))
+    .optional(),
 });
 export type Script = z.output<typeof recipeStep>;
 // Withdrawal only forgets a check. It carries no executable body.

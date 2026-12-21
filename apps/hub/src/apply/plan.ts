@@ -177,6 +177,10 @@ function recipeTraces(
       traces.set(`${settingsKey.name}:${keySubject(key)}`, trace);
     }
   }
+  // A job is named on the Node by its name, which no use builds from its own name.
+  for (const [name, trace] of nativePlacements?.jobs ?? []) {
+    traces.set(`${jobFormula.name}:${name}`, trace);
+  }
   // A package keeps its identity on the Node. Every use that declares it, and every scope of
   // `packages.yaml` that declares it the same way, shows in its trace.
   for (const [key, { placements: declaring, declaredIn }] of packages?.sources ?? []) {

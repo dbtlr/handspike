@@ -117,8 +117,10 @@ export function describeHoldReason(reason: HoldReason): string {
       if (reason.jobApproval) {
         return 'Recurring commands as another account need explicit approval. Review the plan with --sudo --approve-jobs, then pipe the password to apply with --approve-jobs --digest <digest> --sudo-stdin --yes.';
       }
-      if (reason.operation.startsWith('jobs:')) {
-        return reason.operation.slice('jobs:'.length);
+      for (const prefix of ['jobs:', 'blocked:']) {
+        if (reason.operation.startsWith(prefix)) {
+          return reason.operation.slice(prefix.length);
+        }
       }
       const packageHold = describePackageHold(reason.operation);
       if (packageHold !== undefined) {
@@ -164,7 +166,7 @@ function traceLines(trace: RecipeTrace | undefined): string[] {
       : []),
     ...trace.requires.map(
       ({ kind, step, through }) =>
-        `    waits for ${kind === 'package' ? 'package ' : ''}${step} through ${through.join(' › ')}`,
+        `    waits for ${kind === undefined ? '' : `${kind} `}${step} through ${through.join(' › ')}`,
     ),
   ];
 }

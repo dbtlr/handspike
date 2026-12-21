@@ -4,7 +4,9 @@ import { sha256 } from '../capture/files.js';
 import { declaredPath } from '../executor/path.js';
 import { stableJson } from '../settings/values.js';
 
-const name = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/u);
+/** The rule for a job's name on the Node, in `jobs.yaml` and after a recipe's text is resolved. */
+export const jobName = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/u);
+const name = jobName;
 const unique = (values: string[]) => new Set(values).size === values.length;
 export const weekdays = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 const schedule = z.union([

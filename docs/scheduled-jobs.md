@@ -1,7 +1,11 @@
 # Schedule a command on a Node
 
 Put `jobs.yaml` in a [Fleet scope](fleet-configuration.md#select-scopes-with-tags).
-The scope selects the Nodes. A narrower declaration replaces the entire job,
+The scope selects the Nodes. A named recipe can also declare jobs. Such a job
+waits for what its references require, such as an executable that the recipe
+writes. See
+[Schedule a job from a recipe](fleet-configuration.md#schedule-a-job-from-a-recipe).
+A narrower declaration replaces the entire job,
 including its account and schedule. Resolve a disagreement between tags by
 declaring the job at Node scope.
 

@@ -2,6 +2,7 @@ import { operation } from '../formula/formula.js';
 import { jobFormula } from '../formulas/jobs.js';
 import { jobState } from '../jobs/schema.js';
 import type { Job, JobState } from '../jobs/schema.js';
+import { placedRequirements } from './files.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
@@ -23,7 +24,8 @@ function unavailable(job: Job | null, state: JobState | undefined, needsUserMana
 
 export const jobsPlanner: Planner = {
   provider: 'jobs',
-  async plan({ host, jobs }, observations) {
+  async plan(composed, observations) {
+    const { host, jobs } = composed;
     const data = observed<unknown>(observations, 'jobs');
     const state = data === undefined ? undefined : jobState.parse(data);
     const installed = new Map(state?.rows.map((row) => [row.name, row]));
@@ -41,12 +43,17 @@ export const jobsPlanner: Planner = {
       }
       // Retiring a systemd user timer also requires the user manager.
       const reason = unavailable(job, state, host.os === 'debian' && row?.system === false);
+      // A job waits for what its recipe's text references. Only a recipe places such a job.
+      const { requires, ...plannedBy } = job
+        ? placedRequirements(composed.nativePlacements?.jobs.get(name), composed)
+        : { requires: [] };
       changes.push({
         provider: 'jobs',
         item: name,
         action: job ? (row ? 'update' : 'install') : 'remove',
         detail: jobFormula.describe(input),
-        op: { ...operation(jobFormula, input), attended: true },
+        op: { ...operation(jobFormula, input, requires), attended: true },
+        ...plannedBy,
         ...(reason ? { hold: `jobs:${reason}` } : {}),
       });
     }
