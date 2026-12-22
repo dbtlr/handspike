@@ -325,21 +325,24 @@ run every command as root without a password, as
 `user ALL=(ALL) NOPASSWD: ALL` does. The operator sets that rule on the Node.
 On such a Node, work that needs root waits for nobody:
 
-- Steps with `elevation: sudo` or `root`, apt changes and system schedules run
-  without one-run authorization. The plan sends them as routine work, so they
-  also run when a Node that was away catches up, and a failure leaves
-  independent work running.
-- An operator still starts every [schedule change](scheduled-jobs.md#choose-the-account-and-approve-changes),
-  and a job for another account still needs `--approve-jobs`. A
-  [network change](network-recovery.md) still needs its reviewed digest.
+- Steps with `elevation: sudo` or `root` and apt changes run without one-run
+  authorization. The plan sends them as routine work, so they also run when a
+  Node that was away catches up, and a failure leaves independent work running.
+- System schedules need no password either, but every
+  [schedule change](scheduled-jobs.md#choose-the-account-and-approve-changes)
+  stays attended: an operator starts it, catch-up leaves it, and its failure
+  stops the run. A job for another account still needs `--approve-jobs`.
+- A [network change](network-recovery.md) stays attended and still needs its
+  reviewed digest.
 - apt items with `autoUpdate: true` [upgrade on schedule](packages.md#schedule-package-upgrades).
 - Each scheduled check-in runs a root step's check as root, so the step
   reports drift. Such a check must change nothing, because it runs at every
   check-in, and sudo may log each one. Set `checkAs: user` to keep a check out
   of root.
 
-When the Node's configuration has work that needs root, the Hub asks the Agent
-at check-in whether the Node has full passwordless sudo. The Agent answers from
+The Hub asks the Agent at check-in whether the Node has full passwordless sudo
+when the Node's configuration has work that needs root, when a system schedule
+is installed there, and when earlier work was found to need sudo. The Agent answers from
 sudo's own list of rules, without a prompt and without running anything as
 root. `handspike-hub node inventory node-a` shows the answer as
 `fullPasswordlessSudo`: `allowed`, `password-required` or `unknown`. Only
@@ -352,6 +355,7 @@ The Agent reads the rules again just before it acts. If the answer is no longer
 `allowed`, the operation fails as needing sudo before its body or check runs,
 and later plans hold it. Once the Node allows it again, the next apply an
 operator starts runs it without a password. Catch-up leaves it to that apply.
+When the operation completes there, it is ordinary work again.
 
 To be asked again before work runs as root, change the Node's sudo rules.
 Handspike has no setting that holds this work on a Node with full passwordless
@@ -419,7 +423,10 @@ for a passwordless command. A one-run authorization cannot satisfy
 a missing standing rule.
 
 An `elevation: sudo` step that lists its commands this way runs without one-run
-authorization when the Node allows all of them. List every command the step
+authorization when the Node allows all of them. The plan sends it as routine
+work, so it also runs in catch-up, and a failure leaves independent work
+running. On a Node that does not allow all of them the step stays held, even
+with one-run authorization. List every command the step
 runs through sudo. One that the list leaves out can ask for a password partway
 through the step. An `elevation: root` step runs its whole body as root, so
 only full passwordless sudo releases it.
@@ -460,11 +467,11 @@ new plan before trying again.
 
 The Hub checks the Agent's support before sending the password. The Agent
 validates once with `sudo -k -A -v` before starting any operation. A check
-that never calls the helper cannot confirm the password. On a Node with
-[full passwordless sudo](#use-full-passwordless-sudo) that check needs no password, so the run goes ahead without
-using the one you supplied. On any other account where sudo validation is
-passwordless, Handspike stops the authorized run before
-any operation. Authorized runs require the system sudo, Perl with Socket and POSIX, and ps on Debian or
+that never calls the helper cannot confirm the password. The run then goes
+ahead without the password, so one that a run does not need never stops it.
+Work that does need a password fails as needing sudo before its body runs, and
+its detail says that the password could not be confirmed. If that happens, check
+the account's `verifypw` option in the sudo rules. Authorized runs require the system sudo, Perl with Socket and POSIX, and ps on Debian or
 macOS. The helper checks the local socket peer and the process ancestry.
 Sudo policy still controls each command. Use the normal per-terminal or
 per-parent sudo timestamps on these Nodes. Avoid shared global timestamps
@@ -480,11 +487,12 @@ reach the helper. Its failure or timeout alone does not establish a need.
 An unavailable validation program also stops the run before changes. Read the
 operation details with `handspike state --run <run>`. A discovered need stays
 with that Node, formula and subject across restarts. Reports can advance
-independent work. Only authorized completion clears the discovery. Until then,
-an apply an operator starts can still run the work when the Agent has since
-reported full passwordless sudo. A declared
-need stays in the recipe. A known need is attended, so its failure in an
-authorized run stops all remaining work. No later run or check-in receives
+independent work. The discovery clears when the work completes in an authorized
+run, or in an apply an operator starts after the Agent has reported full
+passwordless sudo. A declared
+need stays in the recipe. A known need that waits for authorization is attended,
+so its failure in an authorized run stops all remaining work. A need that the
+Node's own sudo rules meet is routine. No later run or check-in receives
 the password.
 
 ### Pass a result to another step

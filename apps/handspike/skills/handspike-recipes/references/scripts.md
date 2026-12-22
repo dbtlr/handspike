@@ -173,7 +173,7 @@ refresh:
   apply: /usr/bin/sudo -k -n -u root -- /usr/local/sbin/refresh-example --scope shared
 ```
 
-The Agent lists policy without executing the command. A denial, a password requirement, an inconclusive listing or a missing answer holds the step and its consumers. Compare the numbered declaration with local policy, wait for the new capture scope at check-in and refresh with `handspike-hub node inventory node-a --refresh`. Plan again. The Agent checks again at apply. One-run approval cannot replace a standing rule. An `elevation: sudo` step that lists every command it runs through sudo needs no one-run approval where the Node allows them all. An `elevation: root` step still does, unless the Node has full passwordless sudo.
+The Agent lists policy without executing the command. A denial, a password requirement, an inconclusive listing or a missing answer holds the step and its consumers. Compare the numbered declaration with local policy, wait for the new capture scope at check-in and refresh with `handspike-hub node inventory node-a --refresh`. Plan again. The Agent checks again at apply. One-run approval cannot replace a standing rule. An `elevation: sudo` step that lists every command it runs through sudo needs no one-run approval where the Node allows them all, and runs in catch-up there. Elsewhere it stays held, even with one-run approval. An `elevation: root` step still does, unless the Node has full passwordless sudo.
 
 When the command is dynamic, omit the list and let the script check. Use `sudo -k -A` for a command that may need a password and handle errors explicitly.
 

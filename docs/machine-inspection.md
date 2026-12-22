@@ -72,8 +72,8 @@ successful publication has no inventory to read. If its first inspections failed
   immediate entries on `PATH`, in common system and user binary directories,
   under `/opt`, in Homebrew Cellars and in standard macOS application folders.
   A directory entry alone does not prove the software works.
-- `fullPasswordlessSudo` appears when the Node's configuration has work that
-  needs root. It says whether the managed account has
+- `fullPasswordlessSudo` appears when the Hub [asks for it](fleet-configuration.md#use-full-passwordless-sudo),
+  because the Node has work that needs root. It says whether the managed account has
   [full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo):
   `allowed`, `password-required` or `unknown`.
 - `issues` names gaps. Each entry in `facts` has a status of `yes`, `no` or

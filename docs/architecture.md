@@ -56,12 +56,13 @@ other Nodes. A new way to ask for work must preserve those distinctions.
 [Request checks](../apps/handspike/src/hub/requests.test.ts)
 
 The Agent works as the managed account. Discovering a need for sudo grants
-no permission to use it, and neither the Hub nor the Agent ever changes a
-Node's sudo rules.
+no permission to use it, and neither the Hub nor the Agent ever changes the
+managed account's sudo rules.
 One-run sudo authorization expires with the run. An operator who gives the
 managed account full passwordless sudo has granted standing permission: work
 that needs root then runs without a password in applies, catch-up, scheduled
-upgrades and drift checks. The Hub plans from the Agent's latest reading of
+upgrades and drift checks. An operator still starts every change to a
+scheduled job, and approves a job for another account and a network change. The Hub plans from the Agent's latest reading of
 sudo's rules, and the Agent reads them again before it acts. An answer it
 cannot establish grants nothing. Independent work, such as
 scheduled package upgrades, stays within the permission the Node actually

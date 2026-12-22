@@ -336,7 +336,8 @@ apt installs and upgrades from its package index, the lists that
 index once, as part of its first apt install or upgrade, through sudo like
 the change itself. When the refresh fails, that operation fails, and the rest
 of the run follows the ordinary rules for a failed operation: under the
-default `apt.elevation`, the operation is attended, so the run stops. A
+default `apt.elevation`, the operation is attended, so the run stops. On a Node
+with full passwordless sudo it is routine, so independent work continues. A
 removal needs no refresh.
 
 Between runs, Handspike reads the index that is already on the Node. Debian's
@@ -356,7 +357,7 @@ the value, as for `inventory`.
 | `apt.elevation` | What the Hub does |
 | --- | --- |
 | `sudo` (default) | Treats every apt change as a declared need for sudo: holds it until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks it attended. On a Node with [full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo), sends it with ordinary work. |
-| `user` | Treats the Node's sudo rules as granting `apt-get` to the managed account without a password, so the need for authorization is unknown. Sends apt changes with ordinary work. A change that asks the password helper for a password fails as needing sudo, and from then on the Hub holds it as a discovered need until an authorized apply completes it. |
+| `user` | Treats the Node's sudo rules as granting `apt-get` to the managed account without a password, so the need for authorization is unknown. Sends apt changes with ordinary work. A change that asks the password helper for a password fails as needing sudo, and from then on the Hub holds it as a [discovered need](fleet-configuration.md#authorize-one-apply) until an apply completes it: an authorized one, or one an operator starts once the Node has full passwordless sudo. |
 
 Choose `user` for a Node whose rules let the managed account run `apt-get`
 without a password, and not every command. The Node's sudo rule
