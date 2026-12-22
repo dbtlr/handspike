@@ -142,7 +142,9 @@ only in a project alone. The same version constraints, release ages and
 manager holds apply as on an operator apply.
 
 With the default apt elevation an eligible change waits for an authorized
-apply. With `apt.elevation: user` the Agent can refresh the index and upgrade
+apply, unless the Node has
+[full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo).
+Then the Agent refreshes the index and upgrades on its own. With `apt.elevation: user` the Agent can refresh the index and upgrade
 through an existing passwordless rule. It checks the preferred candidate
 again after refreshing. A password request holds work for an operator.
 The Agent never retains an apply password for the next check.
@@ -353,11 +355,11 @@ the value, as for `inventory`.
 
 | `apt.elevation` | What the Hub does |
 | --- | --- |
-| `sudo` (default) | Treats every apt change as a declared need for sudo: holds it until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks it attended. |
+| `sudo` (default) | Treats every apt change as a declared need for sudo: holds it until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks it attended. On a Node with [full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo), sends it with ordinary work. |
 | `user` | Treats the Node's sudo rules as granting `apt-get` to the managed account without a password, so the need for authorization is unknown. Sends apt changes with ordinary work. A change that asks the password helper for a password fails as needing sudo, and from then on the Hub holds it as a discovered need until an authorized apply completes it. |
 
-Choose `user` for a Node where the managed account may run apt without a
-password. The Node's sudo rule
+Choose `user` for a Node whose rules let the managed account run `apt-get`
+without a password, and not every command. The Node's sudo rule
 must let the account set `DEBIAN_FRONTEND` for `apt-get`, as
 `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` does. Without `SETENV`,
 sudo refuses the variable and every change fails. Handspike reads apt state
@@ -455,7 +457,9 @@ On a Mac without Homebrew, the Hub checks the paired Agent's current
 inspection for Git and the Xcode Command Line Tools. It plans missing
 developer tools before Homebrew and Homebrew before packages. Use the
 [one-run sudo approval](fleet-configuration.md#authorize-one-apply) for setup
-that requires it.
+that requires it. A Mac with
+[full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo)
+needs no approval.
 
 Use an existing Homebrew installation in place, including one outside the
 Agent's PATH. When another account owns Homebrew, warn and leave ownership and

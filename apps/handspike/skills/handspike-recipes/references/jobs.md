@@ -41,7 +41,9 @@ report:
   digest to `handspike apply --approve-jobs --digest <digest> --sudo-stdin --yes`.
   Supply sudo input privately through the CLI. Never put a password in a
   recipe or MCP request. A system schedule for the managed account needs
-  sudo without the additional job approval.
+  sudo without the additional job approval. On a Node with full passwordless
+  sudo, leave out `--sudo` and `--sudo-stdin`. A named account still needs
+  `--approve-jobs` and the digest.
 - Withdrawal plans removal. Review and apply it even if a previous apply
   left the Node behind. The old job may still run until verified removed.
   On the Hub use `handspike-hub node jobs node-a` for the latest status and

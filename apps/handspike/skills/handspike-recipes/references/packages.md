@@ -73,13 +73,13 @@ apt:
   elevation: sudo
 ```
 
-apt changes always run `apt-get` through sudo. `apt.elevation` chooses only when the Hub needs a person for them. `sudo`, the default, holds every apt install, upgrade and removal until an operator authorizes one apply, so hand that apply to the operator. `user` says that the Node's sudo rules let the managed account run apt-get without a password, such as `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get`, so apt changes go out with ordinary work; a change that asks for a password then holds for authorization. A narrower scope replaces `apt.elevation`, as it does `inventory`.
+apt changes always run `apt-get` through sudo. `apt.elevation` chooses only when the Hub needs a person for them. `sudo`, the default, holds every apt install, upgrade and removal until an operator authorizes one apply, so hand that apply to the operator. On a Node with full passwordless sudo nothing is held for this. `user` says that the Node's sudo rules let the managed account run apt-get without a password, such as `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get`, so apt changes go out with ordinary work; a change that asks for a password then holds for authorization. A narrower scope replaces `apt.elevation`, as it does `inventory`.
 
 handspike never lets apt remove a package as a side effect. An install or upgrade that would remove another package fails. When removing a `state: absent` package would also remove packages that depend on it, the plan holds the item and names them: declare those absent too, or withdraw the absence. handspike never changes an `apt-mark hold`: an item whose package is held is held while it needs a change, until the operator runs `sudo apt-mark unhold`. When dpkg reports an interrupted run, every apt change holds until the operator runs `sudo dpkg --configure -a`.
 
 ## Delegate upgrades only when requested
 
-Only `autoUpdate: true` on `latest` or a range grants permission after an operator applies the recipe. A short mise selector such as `"22"` qualifies. A pin or an explicit equality term such as `=22.4.1` cannot opt in. Inclusive bounds such as `>=18 <=18.9` can. The Agent never installs a missing item independently. Default apt elevation still requires one-run approval.
+Only `autoUpdate: true` on `latest` or a range grants permission after an operator applies the recipe. A short mise selector such as `"22"` qualifies. A pin or an explicit equality term such as `=22.4.1` cannot opt in. Inclusive bounds such as `>=18 <=18.9` can. The Agent never installs a missing item independently. Default apt elevation still requires one-run approval, except on a Node with full passwordless sudo, where the Agent upgrades on schedule.
 
 Set the interval on the Node in whole seconds. This example checks every six hours. Omit the field for daily checks.
 
@@ -102,7 +102,7 @@ The Agent reports packages against the selection the Hub last gave it. After you
 
 ## Prepare Homebrew
 
-When a Mac has no Homebrew, the plan installs the developer tools, then Homebrew, then the packages, using the inventory facts `xcode-tools`, `git` and `homebrew`. The plan holds package work while a fact is unknown. Both default installers call sudo, so a person must authorize that apply.
+When a Mac has no Homebrew, the plan installs the developer tools, then Homebrew, then the packages, using the inventory facts `xcode-tools`, `git` and `homebrew`. The plan holds package work while a fact is unknown. Both default installers call sudo, so a person must authorize that apply unless the Mac has full passwordless sudo.
 
 When Homebrew is present but the managed account cannot write to it, the plan holds package work and asks the operator to fix ownership or grant write access. Sudo does not release that hold, and handspike never installs a second Homebrew. Preparing the account and its Homebrew is the operator's job, not a recipe's.
 

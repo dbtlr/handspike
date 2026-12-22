@@ -282,6 +282,10 @@ Work eligible to run unattended, including during catch-up.
 Work that requires a run an operator starts and follows.
 _Avoid_: Manual, privileged
 
+**Full passwordless sudo**:
+A Node's sudo rules letting the managed account run every command as root without a password.
+_Avoid_: Root access, admin rights
+
 ## Workspaces
 
 **Workspace**:

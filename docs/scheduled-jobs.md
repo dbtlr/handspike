@@ -79,7 +79,8 @@ The default `availability: session` uses the managed account's login
 environment. On macOS this requires a desktop session. On Linux it requires
 a reachable systemd user manager. Handspike leaves lingering as configured.
 For execution without a login, set `availability: unattended`. Installing
-or removing this system schedule needs [one-run sudo](fleet-configuration.md#authorize-one-apply).
+or removing this system schedule needs [one-run sudo](fleet-configuration.md#authorize-one-apply),
+or a Node with [full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo).
 The command still runs as the managed account unless you specify `account`.
 
 This example needs a separately approved recurring command as root.
@@ -112,6 +113,9 @@ after another tool replaces it.
    supplies approval for a recurring command. Creating, changing or
    reinstalling a named-account job needs a fresh reviewed digest. The
    scheduled process receives no sudo password.
+
+On a Node with full passwordless sudo, leave out `--sudo` and `--sudo-stdin`.
+A named-account job still needs `--approve-jobs` and the reviewed digest.
 
 Every schedule change needs an operator apply, including a managed-account
 job. If the Node was away, apply again after reconnection. Check the

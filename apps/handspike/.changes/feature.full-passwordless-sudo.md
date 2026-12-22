@@ -1,0 +1,4 @@
+- Run elevated steps, apt changes and system schedules without a typed password on a Node whose sudo rules let the managed account run every command as root without one. This also covers catch-up after an outage and scheduled apt upgrades. Schedule changes, jobs for another account and network changes keep their own approval.
+- Report drift for steps whose check runs as root on such a Node.
+- Release an `elevation: sudo` step without one-run authorization when it lists its commands under `passwordlessSudo` and the Node allows them all.
+- Show `fullPasswordlessSudo` in `node inventory` when a Node has work that needs root.

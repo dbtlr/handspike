@@ -334,7 +334,7 @@ use:
 
 - **Placed job.** The use places `report-api`, an ordinary scheduled job with that name. The name comes from the key, not from the uses, so moving the job into another recipe keeps it. Two uses that produce one name, or a use and `jobs.yaml` with that name, fail the plan, naming both.
 - **Waits.** The job's `command` names `command`, a reference that requires the file `~/bin/report` and the package `apt:jq`. One apply writes the executable, installs jq, then installs the schedule. A settled file or package adds no operation. A held one holds the job, and a failed one skips it, each with the reason. A job whose text names no reference waits for nothing.
-- **Same rules.** After substitution, the name, the absolute `command` and every other field follow the `jobs.yaml` rules. A system job needs the same one-run sudo, and a job with an `account` needs the same `--approve-jobs`. The plan shows the command and arguments, `placed by` and `waits for file ~/bin/report`.
+- **Same rules.** After substitution, the name, the absolute `command` and every other field follow the `jobs.yaml` rules. A system job needs the same sudo, and a job with an `account` needs the same `--approve-jobs`. The plan shows the command and arguments, `placed by` and `waits for file ~/bin/report`.
 
 ## Read the plan
 
