@@ -22,7 +22,7 @@ const loginInputs = z.strictObject({
 
 export type LoginInputs = z.infer<typeof loginInputs>;
 
-/** Who the login is, and whether its sudo ran a command without asking a password (null: not asked). */
+/** Who the login is, and whether its sudo ran a command as root without asking a password (null: not asked). */
 export type LoginFound = { account: string; sudo: boolean | null };
 
 /**
@@ -47,7 +47,7 @@ export const accessLogin: Formula<LoginInputs, LoginFound> = {
     if (!inputs.sudo) {
       return { known: true, found: { account, sudo: null } };
     }
-    const sudo = await ctx.executor.run('sudo', ['-k', '-n', '/bin/sh', '-c', ':']);
+    const sudo = await ctx.executor.run('sudo', ['-k', '-n', '-u', 'root', '/bin/sh', '-c', ':']);
     return { known: true, found: { account, sudo: sudo?.code === 0 } };
   },
   check: (inputs, found) =>

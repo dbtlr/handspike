@@ -86,8 +86,8 @@ if [[ -z $label ]]; then
   echo "Software Update offered no Command Line Tools for Xcode. Install them on the Node, then plan again." >&2
   exit 3
 fi
-${root}/usr/bin/sudo -k -A ${root}/usr/sbin/softwareupdate --install "$label" || exit 3
-${root}/usr/bin/sudo -k -A ${root}/usr/bin/xcode-select --switch ${root}/Library/Developer/CommandLineTools || exit 3
+${root}/usr/bin/sudo -k -A -u root ${root}/usr/sbin/softwareupdate --install "$label" || exit 3
+${root}/usr/bin/sudo -k -A -u root ${root}/usr/bin/xcode-select --switch ${root}/Library/Developer/CommandLineTools || exit 3
 `;
   return { check: `${state}\ntools_state\n`, apply };
 }

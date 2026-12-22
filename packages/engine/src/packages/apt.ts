@@ -1,4 +1,5 @@
 import type { Executor } from '../executor/executor.js';
+import { asRoot } from '../executor/sudo.js';
 import type { AptItem, AptObservation, PackageUpdate } from './schema.js';
 import { comparisons, debianRelease, within } from './versions.js';
 
@@ -31,13 +32,12 @@ export const dpkgFormat = `\${Package}\\t\${Architecture}\\t\${Version}\\t\${db:
 const aptGetOptions = ['-o', 'APT::Cmd::Pattern-Only=true', '-o', 'APT::Get::Purge=false'];
 
 /**
- * What every change runs through sudo, before its own arguments: noninteractive, keeping a
+ * What every change runs through sudo as root, before its own arguments: noninteractive, keeping a
  * configuration file the operator changed, and waiting up to two minutes for another apt or dpkg
  * to release its lock. It never lets apt change a held package.
  */
 export const aptGetPrefix = [
-  '-k',
-  '-A',
+  ...asRoot,
   'DEBIAN_FRONTEND=noninteractive',
   aptTools.aptGet,
   '-y',

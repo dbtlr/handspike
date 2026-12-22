@@ -1,7 +1,7 @@
 import { sha256 } from '../capture/files.js';
 import { redactText } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
-import { requireSudo } from '../executor/sudo.js';
+import { asRoot, requireSudo } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { checkPermission, permissionIssue } from '../inventory/permissions.js';
 import {
@@ -84,8 +84,7 @@ async function bash(
       const result = await executor.run(
         '/usr/bin/sudo',
         [
-          '-k',
-          '-A',
+          ...asRoot,
           '--',
           '/bin/bash',
           '--noprofile',

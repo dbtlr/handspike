@@ -1,6 +1,6 @@
 import type { Executor } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
-import { requireSudo } from '../executor/sudo.js';
+import { asRoot, requireSudo } from '../executor/sudo.js';
 import { managerEnv, waitUntil, startWait } from '../formulas/adoption/service.js';
 import type { SystemName } from '../formulas/adoption/shared.js';
 
@@ -26,7 +26,7 @@ export async function change(
     await requireSudo(executor);
   }
   const result = system
-    ? await executor.run('/usr/bin/sudo', ['-k', '-A', '--', program, ...args], options)
+    ? await executor.run('/usr/bin/sudo', [...asRoot, '--', program, ...args], options)
     : await executor.run(program, args, options);
   if (result?.code !== 0) {
     throw new Error(`could not change the schedule with ${program}`);

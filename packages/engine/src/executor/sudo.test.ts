@@ -56,7 +56,7 @@ test.each([
   const result = await authorizeSudo(base, 'fake-value', stop.signal);
   expect('reason' in result ? result.reason : 'accepted').toBe(expected);
   expect(calls).toHaveLength(1);
-  expect(calls[0]?.slice(-4)).toEqual(['/usr/bin/sudo', '-k', '-A', '-v']);
+  expect(calls[0]?.slice(-6)).toEqual(['/usr/bin/sudo', '-k', '-A', '-u', 'root', '-v']);
   expect(JSON.stringify(calls)).not.toContain('fake-value');
   stop.abort();
   if ('executor' in result) {

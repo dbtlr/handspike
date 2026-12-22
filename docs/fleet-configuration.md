@@ -291,12 +291,14 @@ whole step, so omitting the field there restores the default.
 | `root` | Root | Root unless the step sets `checkAs: user` |
 
 Use `sudo` when the program needs the managed account's files and only some
-commands need privilege. In a script, use `sudo -k -A` for those commands.
-The `-k` ignores cached authorization and avoids updating it. The `-A`
-selects the password helper. Use `root` only when the entire step should run
-as root. The working directory remains the managed account's home. Sudo
-sets the root environment, including its own rules for `HOME` and `PATH`.
-Handspike supplies explicit inputs and the check's output directory to Bash.
+commands need privilege. In a script, use `sudo -k -A -u root` for those
+commands. The `-k` ignores cached authorization and avoids updating it. The
+`-A` selects the password helper. The `-u root` names root, because a
+`runas_default` in the Node's sudo rules otherwise chooses the account. Use
+`root` only when the entire step should run as root. The working directory
+remains the managed account's home. Sudo sets the root environment, including
+its own rules for `HOME` and `PATH`. Handspike supplies explicit inputs and the
+check's output directory to Bash.
 Reserve `SUDO_ASKPASS`, `HANDSPIKE_ENV`, `HANDSPIKE_OUTPUTS` and
 `HANDSPIKE_STATE` for Handspike.
 
@@ -322,7 +324,11 @@ when the managed account can verify the result on its own.
 
 A Node has full passwordless sudo when its sudo rules let the managed account
 run every command as root without a password, as
-`user ALL=(ALL) NOPASSWD: ALL` does. The operator sets that rule on the Node.
+`user ALL=(ALL) NOPASSWD: ALL` does. `Defaults !authenticate` gives the same to
+a rule for every command that has no `PASSWD` tag, with one exception: a step
+that lists its commands under `passwordlessSudo` stays held there, because the
+Agent cannot verify a single listed command under that setting. The operator
+sets these rules on the Node.
 On such a Node, work that needs root waits for nobody:
 
 - Steps with `elevation: sudo` or `root` and apt changes run without one-run
@@ -438,8 +444,8 @@ through the step. An `elevation: root` step runs its whole body as root, so
 only full passwordless sudo releases it.
 
 For a dynamic command, omit the declaration and check inside the script.
-Use `sudo -k -A` to let the helper report a need for authorization. Translate
-other unexpected failures to an explicit error exit, especially in a check.
+Use `sudo -k -A -u root` to let the helper report a need for authorization.
+Translate other unexpected failures to an explicit error exit, especially in a check.
 Handspike reports the phase and exit without copying script output.
 
 ### Authorize one apply
@@ -472,7 +478,7 @@ push. If the selection, state or authorization choice changed, review the
 new plan before trying again.
 
 The Hub checks the Agent's support before sending the password. The Agent
-validates once with `sudo -k -A -v` before starting any operation. A check
+validates once with `sudo -k -A -u root -v` before starting any operation. A check
 that never calls the helper cannot confirm the password. On a Node with full
 passwordless sudo the Agent skips this and never uses the password. Anywhere
 else the run then goes ahead without the password, so one that a run does not

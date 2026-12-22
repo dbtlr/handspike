@@ -75,6 +75,97 @@ test.each([
   expect(executor.calls).toEqual([['/usr/bin/sudo', '-k', '-n', '-ll']]);
 });
 
+// `Defaults !authenticate` turns the password off for an entry that carries no tag of its own. sudo
+// lists it once, above the entries, and leaves it out of their options.
+const defaults = (settings: string, entries: string[], bound = '') =>
+  debian(...entries)
+    .replace('env_reset, mail_badpass, use_pty', settings)
+    .replace(
+      '\n\nUser user',
+      `${bound && `\n\nRunas and Command-specific defaults for user:\n    ${bound}`}\n\nUser user`,
+    );
+const untagged = rule(undefined, ['ALL']);
+const visudo = 'Defaults!/usr/sbin/visudo env_keep+="SUDO_EDITOR EDITOR VISUAL"';
+
+test('full passwordless sudo: Defaults that ask for no password, as sudo 1.9.16p2 lists them', async () => {
+  const listing = `Matching Defaults entries for user on node-a:
+    !authenticate
+
+Sudoers entry: sudoers
+    RunAsUsers: ALL
+    Commands:
+\tALL
+`;
+  expect(await checkFullPasswordlessSudo(sudoListing(listing))).toBe('allowed');
+});
+
+test.each([
+  ['among other settings', defaults('env_reset, !authenticate, use_pty', [untagged]), 'allowed'],
+  [
+    'with an environment allowance',
+    defaults('!authenticate', [rule('setenv', ['ALL'])]),
+    'allowed',
+  ],
+  ['with settings for one command', defaults('!authenticate', [untagged], visudo), 'allowed'],
+  ['set again later', defaults('authenticate, !authenticate', [untagged]), 'allowed'],
+  ['taken back later', defaults('!authenticate, authenticate', [untagged]), 'password-required'],
+  [
+    'under a rule that asks for a password',
+    defaults('!authenticate', [rule('authenticate', ['ALL'])]),
+    'password-required',
+  ],
+  [
+    'with one command that still needs a password',
+    defaults('!authenticate', [untagged, rule('authenticate', ['/usr/sbin/visudo'])]),
+    'password-required',
+  ],
+  ['for one command', defaults('!authenticate', [rule(undefined, ['/usr/bin/id'])]), 'denied'],
+  [
+    'only in the text of another setting',
+    defaults('badpass_message="no, !authenticate, sorry"', [untagged]),
+    'password-required',
+  ],
+  [
+    'beside a quoted setting that names it',
+    defaults(String.raw`!authenticate, badpass_message="a \"b\", authenticate, c"`, [untagged]),
+    'allowed',
+  ],
+  [
+    'after a quote that does not close',
+    defaults('badpass_message="no, !authenticate', [untagged]),
+    'unknown',
+  ],
+  [
+    'with a password for one command’s settings',
+    defaults('!authenticate', [untagged], 'Defaults!/usr/sbin/visudo authenticate'),
+    'unknown',
+  ],
+  [
+    'with a password for one account’s settings',
+    defaults('!authenticate', [untagged], 'Defaults>root authenticate'),
+    'unknown',
+  ],
+  [
+    'only for one command’s settings',
+    defaults('env_reset', [untagged], 'Defaults!/usr/bin/id !authenticate'),
+    'unknown',
+  ],
+  [
+    'beside a rule with its own tag, whatever settings one command has',
+    defaults('env_reset', [everything], 'Defaults!/usr/bin/id authenticate'),
+    'allowed',
+  ],
+  ['on a second line', defaults('env_reset,\n    !authenticate', [untagged]), 'unknown'],
+  [
+    'in a form it does not know',
+    defaults('!authenticate, authenticate=always', [untagged]),
+    'unknown',
+  ],
+  ['under an unfamiliar heading', `Defaults: !authenticate\n\n${macos(untagged)}`, 'unknown'],
+])('no password by default: %s', async (_name, listing, answer) => {
+  expect(await checkFullPasswordlessSudo(sudoListing(listing))).toBe(answer);
+});
+
 test('a listing that sudo refuses or qualifies leaves the answer unknown', async () => {
   const refused = sudoListing('', { code: 1, stderr: 'sudo: a password is required\n' });
   expect(await checkFullPasswordlessSudo(refused)).toBe('unknown');

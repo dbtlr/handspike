@@ -361,8 +361,8 @@ test.each(['root', 'user'] as const)(
           return executor.run(program, args, options);
         }
         elevated += 1;
-        expect(args.slice(0, 4)).toEqual(['-k', '-A', '--', '/bin/bash']);
-        return executor.run('/bin/bash', args.slice(4), options);
+        expect(args.slice(0, 6)).toEqual(['-k', '-A', '-u', 'root', '--', '/bin/bash']);
+        return executor.run('/bin/bash', args.slice(6), options);
       },
     } satisfies Executor;
     const step = {
@@ -681,7 +681,7 @@ test('a root check, apply and down get HANDSPIKE_STATE through the elevated laun
     sudoAuthorized: true,
     run: async (program, args, options) =>
       program === '/usr/bin/sudo'
-        ? executor.run('/bin/bash', args.slice(4), options)
+        ? executor.run('/bin/bash', args.slice(6), options)
         : executor.run(program, args, options),
   } satisfies Executor;
   const step = {
@@ -727,7 +727,7 @@ function passwordless(executor: Executor, listing: () => string = () => everythi
         return { code: 0, stderr: '', stdout: listing() };
       }
       elevated.push(args);
-      return executor.run('/bin/bash', args.slice(4), options);
+      return executor.run('/bin/bash', args.slice(6), options);
     },
   } satisfies Executor;
   return { elevated, through };
