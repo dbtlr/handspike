@@ -66,6 +66,49 @@ function inputShape(input: Script['inputs'][string], step: Script, recipe: Effec
   return producer === undefined ? `text ${input}` : `from ${stepLabel(producer, recipe)}`;
 }
 
+/**
+ * The values a step takes from other steps, or `undefined` when one is an output, which only a run
+ * can know.
+ */
+function valuesTaken(step: Script, recipe: EffectiveRecipe): string[] | undefined {
+  const values: string[] = [];
+  for (const input of Object.values(step.inputs)) {
+    if (typeof input !== 'string') {
+      return undefined;
+    }
+    if (inputShape(input, step, recipe).startsWith('from ')) {
+      values.push(input);
+    }
+  }
+  return values.toSorted();
+}
+
+/** The values taken by the steps of each shape. Undefined when one of them is known only in a run. */
+function valuesByShape(recipe: EffectiveRecipe) {
+  const shapes = new Map<string, string[] | undefined>();
+  for (const step of Object.values(recipe.scripts)) {
+    const shape = JSON.stringify(stepShape(step, recipe));
+    const values = valuesTaken(step, recipe);
+    const others = shapes.has(shape) ? shapes.get(shape) : [];
+    shapes.set(
+      shape,
+      values && others ? [...others, JSON.stringify(values)].toSorted() : undefined,
+    );
+  }
+  return shapes;
+}
+
+/** Steps of one shape that take other values from the same steps, such as a remote for a folder. */
+function valueDifferences(want: EffectiveRecipe, got: EffectiveRecipe) {
+  const actual = valuesByShape(got);
+  return [...valuesByShape(want)].flatMap(([shape, expected]) => {
+    const values = actual.get(shape);
+    return expected === undefined || values === undefined || isDeepStrictEqual(expected, values)
+      ? []
+      : [`  reference: ${expected.join(', ')}\n  candidate: ${values.join(', ')}`];
+  });
+}
+
 /** Names a step by what it works on, because its name is the writer's own. */
 function stepLabel(name: string, recipe: EffectiveRecipe): string {
   const step = recipe.scripts[name]!;
@@ -154,6 +197,12 @@ export function differences(
         found.push(
           `${node}: ${part} differ\n  reference: ${JSON.stringify(expected[part])}\n  candidate: ${JSON.stringify(actual[part])}`,
         );
+      }
+    }
+    if (isDeepStrictEqual(expected.scripts, actual.scripts)) {
+      const values = valueDifferences(want, got);
+      if (values.length > 0) {
+        found.push(`${node}: values taken from other steps differ\n${values.join('\n')}`);
       }
     }
   }

@@ -306,6 +306,17 @@ test('a plain path where a reference is needed is a difference for a step and fo
   ]);
 });
 
+test('another value of the same prerequisite is a difference', async () => {
+  const remote = edited('mixed-projects', shared, [
+    `directory: { value: '\${path}', requires: [clone] }`,
+    `directory: { value: '\${remote}', requires: [clone] }`,
+  ]);
+  expect(await changedParts('mixed-projects', remote)).toEqual([
+    'node-a: values taken from other steps differ',
+    'node-b: values taken from other steps differ',
+  ]);
+});
+
 test('a registration that also waits for the environment is a difference', async () => {
   const chained = edited(
     'mixed-projects',

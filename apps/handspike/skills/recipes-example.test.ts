@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { hostSchema } from '@handspike/engine/fleet/schema.js';
@@ -72,6 +72,29 @@ test.each([
   });
   expect(result.exitCode).toBe(3);
 });
+
+// uv looks for a relative UV_PROJECT_ENVIRONMENT under the project. Steps run in the home folder.
+test.each(['check', 'apply'] as const)(
+  'the environment %s names the folder its down removes, for a project under the home folder',
+  (body) => {
+    const home = makeScratchDirectory('recipe-uv');
+    writeFileSync(
+      join(home, 'uv'),
+      '#!/bin/sh\nprintf %s "$UV_PROJECT_ENVIRONMENT" > "$HOME/named"\n',
+      { mode: 0o755 },
+    );
+    const environment = (dir: string) => {
+      Bun.spawnSync(['/bin/bash', '-c', definitions['uv-environment']!.steps.sync![body]], {
+        cwd: home,
+        env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, DIR: dir, VENV_DIR: `${dir}/.venv` },
+        timeout: 5000,
+      });
+      return readFileSync(join(home, 'named'), 'utf8');
+    };
+    expect(environment('work/api')).toBe(join(home, 'work/api/.venv'));
+    expect(environment('/srv/work/api')).toBe('/srv/work/api/.venv');
+  },
+);
 
 /** The page's example checkout with these Nodes, each a Debian Node with the scopes its tags name. */
 function exampleFleet(nodes: Record<string, string>): string {

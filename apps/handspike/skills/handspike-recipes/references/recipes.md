@@ -44,6 +44,8 @@ recipes:
       sync:
         inputs: {DIR: "${directory}", VENV_DIR: "${directory}/${venv}"}
         check: |
+          # uv looks for a relative folder under the project, not under the home folder.
+          case "$VENV_DIR" in /*) ;; *) VENV_DIR="$PWD/$VENV_DIR" ;; esac
           export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
           if test "$HANDSPIKE_STATE" = absent; then test -e "$VENV_DIR" && exit 0; exit 1; fi
           report=$(uv sync --locked --check --no-python-downloads --directory "$DIR" 2>&1) && exit 0
@@ -52,6 +54,8 @@ recipes:
             *) exit 3 ;;
           esac
         apply: |
+          # uv looks for a relative folder under the project, not under the home folder.
+          case "$VENV_DIR" in /*) ;; *) VENV_DIR="$PWD/$VENV_DIR" ;; esac
           export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
           uv sync --locked --no-python-downloads --directory "$DIR"
         down: |
@@ -204,7 +208,7 @@ Two tags that declare one use or recipe differently fail the plan, naming both t
 
 These are different requests:
 
-- **Withdraw** stops handspike managing something and leaves it in place. Write `null` for a use. For an addition, restate the use without it: `compose` takes no `null`.
+- **Withdraw** stops handspike managing something and leaves it in place, except a job and a key value the Agent added, which go. Write `null` for a use. For an addition, restate the use without it: `compose` takes no `null`.
 - **Remove** takes it off the Node. Set `state: absent` on the use, or on one addition, and keep the rest of the declaration.
 
 Here `node-a` removes the API's editor registration, keeps its checkout and environment, and stops managing the notes registration, which stays in the editor:

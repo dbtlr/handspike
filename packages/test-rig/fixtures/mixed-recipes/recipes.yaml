@@ -66,6 +66,8 @@ recipes:
       sync:
         inputs: { DIR: '${directory}', VENV_DIR: '${directory}/${venv}' }
         check: |
+          # uv looks for a relative folder under the project, not under the home folder.
+          case "$VENV_DIR" in /*) ;; *) VENV_DIR="$PWD/$VENV_DIR" ;; esac
           export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
           if test "$HANDSPIKE_STATE" = absent; then test -e "$VENV_DIR" && exit 0; exit 1; fi
           report=$(uv sync --locked --check --no-python-downloads --directory "$DIR" 2>&1) && exit 0
@@ -74,6 +76,8 @@ recipes:
             *) exit 3 ;;
           esac
         apply: |
+          # uv looks for a relative folder under the project, not under the home folder.
+          case "$VENV_DIR" in /*) ;; *) VENV_DIR="$PWD/$VENV_DIR" ;; esac
           export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
           uv sync --locked --no-python-downloads --directory "$DIR"
         down: |

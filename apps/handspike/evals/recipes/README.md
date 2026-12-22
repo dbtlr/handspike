@@ -29,7 +29,8 @@ read its Bash, which it does not compare. It exits 1 when it finds a problem.
 - **Script steps** are compared by state, whether they have a `down`, account,
   network verification, facts, exact passwordless sudo commands and arguments,
   inputs and time limits. An input is text, or comes from another step through
-  an output or a reference.
+  an output or a reference. The value a reference passes is compared too. The
+  value of an output is known only in a run, so read the Bash that writes it.
 - **Prerequisites.** For each step, file, link, key and job, the grader
   compares everything that must succeed first. A plain path where a reference
   belongs is a difference, and so is a wait the prompt does not ask for.
