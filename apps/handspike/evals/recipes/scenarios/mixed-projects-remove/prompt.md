@@ -8,6 +8,6 @@ The fleet has two machines. `node-a` is a Mac workstation. `node-b` is a Debian 
 4. `node-a` has registered the same two folders until now. It must now remove the T3 Code project of `api`, but never one that still has threads, and never delete a thread. It keeps the clone and its uv environment.
 5. `node-a` must also stop managing the T3 Code project of the notes folder, and leave that project in T3 Code as it is.
 6. Whatever works inside the clone waits for the clone, in the same run, and for nothing else. The registration of the notes folder waits for nothing.
-7. Write each part once, for both machines and for both registrations. The clone step takes two inputs, the folder and the remote. Every other step takes one, the folder. Only the registration needs to be removable, so give no other step a `down`.
+7. Write each part once, for both machines and for both registrations. In its own `inputs`, the clone step declares two environment inputs, the folder and the remote. Every other step declares exactly one, the project's folder, and its Bash names anything inside that folder. Only the registration needs to be removable, so give no other step a `down`.
 
 No Hub is running, so you cannot run a plan. Write the files, then list each file you wrote.
