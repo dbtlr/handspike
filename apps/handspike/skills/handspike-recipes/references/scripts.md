@@ -177,7 +177,7 @@ When the command is dynamic, omit the list and let the script check. Use `sudo -
 
 ## Require a fact
 
-`needsFacts` lists inventory checks that must answer before the step plans. An unknown answer holds the step and everything that waits for it. A known `no` lets the step run its own check and install what is missing.
+`needsFacts` lists inventory checks that must answer before the step plans. An unknown answer holds the step and everything that waits for it. Name a fact only on the first step that needs it, because the steps after it are held with it. A known `no` lets the step run its own check and install what is missing.
 
 | Fact | Evidence |
 | --- | --- |
