@@ -82,8 +82,9 @@ function requiresOf({ scripts, keys, entries, nativePlacements }: Composed) {
 }
 
 /**
- * Every part of a composed configuration is named here, so a part the recipe format gains fails
- * the type check until the effective recipe carries it, or this says why it does not.
+ * Every top-level part of a composed configuration is named here, so one the recipe format gains
+ * fails the type check until the effective recipe carries it, or this says why it does not. A kind
+ * added inside `nativePlacements` does not fail it: add that to `requiresOf`.
  */
 function checkFieldsGraded(composed: Composed) {
   const {

@@ -9,7 +9,7 @@ import type { EffectiveRecipe } from './effective.js';
  * are the writer's own choices, so they are read by a person, not compared. Every field of a step
  * is named here, so a field the recipe format gains fails the type check until this compares it.
  */
-function stepShape(step: Script, recipe: EffectiveRecipe) {
+export function stepShape(step: Script, recipe: EffectiveRecipe) {
   const {
     name,
     check: _check,

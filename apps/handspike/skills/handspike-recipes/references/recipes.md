@@ -111,7 +111,7 @@ recipes:
 
 - **Inputs.** `${name}` names only the recipe's own inputs, never a fleet variable. A use supplies every input in `with`.
 - **Expose.** `{value, requires}` offers a value the Hub knows, and the recipe's steps, packages, files, links and keys that must succeed before it holds. `<use>.<name>` passes on a value that one of the recipe's own uses exposes, as `python-project` does.
-- **Requirements of this example.** The operator puts git, uv with a Python it can use, rustup and T3 Code on the managed account's PATH, and prepares curl and jq with the [read-only T3 Code client](workspaces.md#register-a-t3-code-project). The checks recognize the drift messages of uv 0.14.0 and rustup 1.29.4 and exit 3 on any other failure. The clone check requires an exact match with a local remote URL. An unfinished clone keeps its marker and blocks what waits for it until someone repairs the checkout.
+- **Requirements of this example.** The API has a current `uv.lock`, and the CLI names its toolchain in a toolchain file. The operator puts git, uv with a Python it can use, rustup and T3 Code on the managed account's PATH, and prepares curl and jq with the [read-only T3 Code client](workspaces.md#register-a-t3-code-project). The checks recognize the drift messages of uv 0.14.0 and rustup 1.29.4 and exit 3 on any other failure. The clone check requires an exact match with a local remote URL. An unfinished clone keeps its marker and blocks what waits for it until someone repairs the checkout.
 
 ## Combine parts on a use
 
@@ -152,9 +152,10 @@ A value in `with` is text or a reference:
 | --- | --- | --- |
 | `documents/notes`, or text with a fleet variable in a top-level use | Nothing in the configuration makes the target. | Waits for nothing. |
 | `{ref: directory}` in `compose` | The use you add to exposes the value. | Waits for what the value `requires`. |
+| `"${directory}/backend"` in a use inside a recipe | The text names an input of that recipe, and its use bound the input to a reference. This passes a subfolder of a checkout. | Waits for what that reference requires. |
 | `{ref: api.directory}` elsewhere | A use at the same level exposes the value. | Waits for what the value `requires`. |
 
-**Only a reference makes a use wait.** The API's path written out as text would give `api.env.sync` the right folder and nothing to wait for. Pass a reference whenever another part makes the target.
+**Only a reference makes a use wait,** directly or through an input bound to one. The API's path written out as text would give `api.env.sync` the right folder and nothing to wait for. Pass a reference whenever another part makes the target.
 
 Bind each part to the reference it needs, not to the part before it. `api.env.sync` and `api.editor.register` both wait for `api.clone` and not for each other, so a failed environment leaves the registration running. If the clone fails, both are skipped.
 
@@ -182,13 +183,13 @@ The named form renames the steps, such as `api.clone` to `api.project.clone`. Fo
 - its producer moved in an earlier run that stopped before the step's own move, or
 - the Agent has no `scripts.move` formula.
 
-Files, links, keys, packages and jobs are named by their targets, so regrouping leaves them alone.
+Handspike tracks files, links, keys, packages and jobs by their targets, so regrouping leaves them alone, although a key's name in the plan follows its uses.
 
 ## Share a target
 
 Declare each target once and let every consumer reference it. A reference passes a value and a prerequisite, never ownership: only the declaration that manages the checkout can remove it, and `notes` can never create or remove the notes folder. Packages are the one exception to declaring once: identical declarations of one package agree.
 
-Handspike compares text. Write one folder the same way everywhere, because `work/api` and `./work/api` look like two targets.
+Handspike compares the inputs of script steps as text. Write one folder the same way everywhere, because `work/api` and `./work/api` look like two targets.
 
 ## Change one Node
 
@@ -231,6 +232,7 @@ What each does to what a use placed:
 
 - **Consumers first.** The plan refuses an absent step while a present step, file, link, key or job still waits for it, and names both with the scopes of their uses. Declare the consuming steps absent too, or withdraw what waits. When all are absent, the consumers' downs run first, and if one fails, the step it waits for stays.
 - **Whole use.** `state: absent` on `api` itself would remove the registration, the environment and then the checkout. `git-checkout` above has no `down`, so planning refuses that. Copy the `down` of the `clone` step in the [workspace example](workspaces.md#declare-the-steps-once), which takes the same inputs and refuses a checkout that holds local work.
+- **What the account shares.** A `down` can reach past its own project, and the plan cannot see that. The `down` of `rustup-toolchain` uninstalls the toolchain for the whole account, also when another project uses it, and without a toolchain file it uninstalls the account's default. Remove that part only when nothing else on the account needs the toolchain. Otherwise withdraw it.
 - **Where `state` goes.** Only a top-level use and its additions take `state`, not a use inside a recipe's definition. Set it on the use, not on a step inside the recipe: planning checks each recipe on its own, and refuses one whose absent step still has a present consumer in it, even when the whole use is absent. An addition inside an absent use cannot be `present`.
 
 ## Place files and settings in a recipe

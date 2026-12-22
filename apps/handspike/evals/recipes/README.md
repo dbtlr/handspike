@@ -34,8 +34,8 @@ read its Bash, which it does not compare. It exits 1 when it finds a problem.
   compares everything that must succeed first. A plain path where a reference
   belongs is a difference, and so is a wait the prompt does not ask for.
 - **Reuse.** A scenario whose prompt asks to write something once holds a
-  `reuse.json`. The candidate can then write no more script steps than the
-  reference does, whether it shares them through a repeat or a named recipe.
+  `reuse.json`. The same script steps must then share one text as in the
+  reference, whether through a repeat or a named recipe.
   `folder` names a folder the candidate must write only once.
 
 `compare.test.ts` keeps each reference checkout valid as the recipe format
@@ -45,7 +45,9 @@ changes, and holds candidates the grader must refuse.
 
 A change that adds a field or a kind of declaration to the recipe format also
 extends the grader, or an eval passes when the agent leaves the field out. A
-new script step field fails the type check in `compare.ts`, and a new part of
-the composed configuration fails it in `effective.ts`. Compare the field, or
+new script step field fails the type check in `compare.ts`, and a new top-level
+part of the composed configuration fails it in `effective.ts`. No check sees a
+new kind of placement inside `nativePlacements`, which says what a declaration
+waits for: add it to `requiresOf` in `effective.ts`. Compare the field, or
 say there why the writer is free to choose it. Add a candidate that leaves it
 out to `compare.test.ts`.

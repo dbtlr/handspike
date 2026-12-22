@@ -487,6 +487,19 @@ test('a second recipe for a step the first already declares is not shared', asyn
   ]);
 });
 
+test('a project that gets another part in place of its own does not share steps as asked', async () => {
+  const toolchain = 'tools: { recipe: rustup-toolchain, with: { directory: { ref: directory } } }';
+  for (const part of ['t3-project', 'uv-environment']) {
+    const swapped = edited('mixed-projects', shared, [
+      toolchain,
+      toolchain.replace('rustup-toolchain', part),
+    ]);
+    expect(await reuse('mixed-projects', swapped)).toEqual([
+      expect.stringContaining('Steps do not share their text as they do in the reference.'),
+    ]);
+  }
+});
+
 test('a step shared through a repeat or through a named recipe is shared either way', async () => {
   expect(await reuse('workspaces', workspacesAsNamedRecipes())).toEqual([]);
 });
