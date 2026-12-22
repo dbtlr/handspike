@@ -94,6 +94,12 @@ that names the stage and the procedure. Every entry of a step has a subject such
 step. When a Node comes back after the procedure stopped, each step it had not
 started is `skipped`, and the step it was running keeps its own outcome.
 
+A stage that rolls out declarations logs the changes an apply would, with the
+same subjects and providers. The `detail` of each `planned` entry starts with
+the stage and the procedure, such as `stage clients of procedure
+update-service: `. An operation that waits for its stage gets a `held` entry
+when an apply or a catch-up finds it, with a reason that names the stage.
+
 A change that is not in the run gets no `planned` entry: one the Hub cannot
 apply, such as `missing` or `unmanaged`, and one whose operation the plan
 held, which has its `held` entry instead and gets its `planned` entry with

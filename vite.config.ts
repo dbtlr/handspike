@@ -163,11 +163,13 @@ export default defineConfig({
       {
         // The Hub's plan and apply write a checkout of the Fleet configuration for their tests, and
         // take the per-Node push lock, a lock file in a folder only the Hub's account can enter, with
-        // the platform's fs and path modules. The tests of the CLI's requests and of procedures change
-        // that checkout.
+        // the platform's fs and path modules. The tests of the CLI's requests, of procedures and
+        // of their rollouts change that checkout.
         files: [
           'apps/hub/src/apply/*.test.ts',
           'apps/hub/src/procedures/*.test.ts',
+          'apps/hub/src/rollouts/*.test.ts',
+          'apps/hub/src/rollouts/fixture.ts',
           'apps/hub/src/actions/procedure.test.ts',
           'apps/hub/src/requests/*.test.ts',
           'apps/hub/src/apply/fixture.ts',
@@ -325,6 +327,8 @@ export default defineConfig({
           'apps/agent/src/runs/drift-round-trip.test.ts',
           'apps/agent/src/runs/scripts-round-trip.test.ts',
           'apps/agent/src/runs/procedures-round-trip.test.ts',
+          'apps/agent/src/runs/mixed-stages-round-trip.test.ts',
+          'apps/agent/src/runs/rollout-round-trip.test.ts',
           'apps/agent/src/runs/keys-round-trip.test.ts',
           'apps/agent/src/runs/recipe-natives-round-trip.test.ts',
           'apps/agent/src/runs/recipe-packages-round-trip.test.ts',

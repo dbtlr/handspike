@@ -115,20 +115,33 @@ after another tool replaces it.
    scheduled process receives no sudo password.
 
 On a Node with full passwordless sudo, leave out `--sudo` and `--sudo-stdin`.
-A named-account job still needs `--approve-jobs` and the reviewed digest.
+In an apply, a named-account job still needs `--approve-jobs` and the reviewed
+digest.
 
-Every schedule change needs an operator apply, including a managed-account
-job. If the Node was away, apply again after reconnection. Check the
+An operator starts every schedule change, including one to a managed-account
+job. Either an apply delivers it, or a
+[procedure's rollout stage](procedures.md#roll-out-declarations-in-a-stage)
+that lists the job. The digest of the procedure's plan then approves the
+change, for a named-account job too, with no `--approve-jobs`. The plan marks
+each job it would change. A procedure carries no sudo password, so a system
+schedule needs a Node with full passwordless sudo. If the Node was away for
+an apply or for a procedure's last stage, apply to the Node after it
+reconnects: catch-up never changes a job. Check the
 [latest occurrence and activity history](activity.md#check-a-scheduled-job).
 The Hub waits for evidence before calling a time missed. It never receives
 command output.
 
 ## Withdraw a job
 
-Remove it from the effective recipe and inspect the plan. Apply to stop
-future starts. System schedules need sudo for removal. Only Handspike's
-own schedules are removed. An invocation already running can finish. If
-removal reports that the job may still be active, apply again after it ends
-to finish unregistering the schedule. Check for verified absence on the Hub.
-Until then, assume the old schedule may still run. Logs and history survive
-withdrawal.
+Remove it from the effective recipe and inspect the plan. Apply to stop future
+starts. A job that a procedure's stage lists is [held until the stage releases
+its removal](procedures.md#what-a-listing-holds). When you delete the only
+declaration of a job that a stage lists as `job: <name>`, take that entry off
+the list in the same edit. Remove the stage too when the job was its only
+entry, and the procedure's file when that stage was its only stage. System
+schedules need sudo
+for removal. Only Handspike's own schedules are removed. An invocation already
+running can finish. If removal reports that the job may still be active, apply
+again after it ends to finish unregistering the schedule. Check for verified
+absence on the Hub. Until then, assume the old schedule may still run. Logs
+and history survive withdrawal.

@@ -8,7 +8,7 @@ import { runStore } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import { applyLocked, markPlan, settleRuns, stateMoved } from './apply.js';
 import type { ApplyContext } from './apply.js';
-import { nothingLeftToDo, planNode } from './plan.js';
+import { nothingOwed, planNode, workOf } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
 // The report path of the apply: after the Hub records a report from a Node that is
@@ -83,7 +83,8 @@ export function applyFinisher(c: FinisherContext): Finisher {
   // Whether the latest end of a run of `node` was recorded less than half of `report`'s check-in
   // interval before `heardAt`, when the Hub heard the report, and the run, when it was. The wait
   // does not hold a Node marked `unreached` since that end: a push made after it never reached the
-  // Agent, so the run that ended is not what the Node is behind for.
+  // Agent, so the run that ended is not what the Node is behind for. A mark for the run that ended
+  // is no such push: the Agent had taken it.
   function inWait(node: NodeIdentity, report: Report, heardAt: number) {
     const last = runs.lastEnded(node);
     const waitMs = report.intervalSeconds * 500;
@@ -92,7 +93,9 @@ export function applyFinisher(c: FinisherContext): Finisher {
     }
     const held = behind.get(node);
     const unreachedSince =
-      held?.reason === 'unreached' && Date.parse(held.recordedAt) >= Date.parse(last.endedAt);
+      held?.reason === 'unreached' &&
+      held.run !== last.run &&
+      Date.parse(held.recordedAt) >= Date.parse(last.endedAt);
     return unreachedSince ? undefined : last;
   }
 
@@ -137,7 +140,7 @@ export function applyFinisher(c: FinisherContext): Finisher {
     if (stateMoved(c, plan)) {
       return;
     }
-    if (nothingLeftToDo(plan)) {
+    if (nothingOwed(plan)) {
       await applyLocked(c, plan);
       return;
     }
@@ -149,9 +152,18 @@ export function applyFinisher(c: FinisherContext): Finisher {
           : 'ended with every operation completed, and changes remain';
       markPlan(c, plan, () => {
         if (plan.held.some((entry) => entry.needsSudo)) {
-          behind.mark(node, 'held', 'The Node needs sudo.', ended.run, c.now(), true);
+          const work = workOf(plan);
+          behind.mark(node, 'held', 'The Node needs sudo.', ended.run, c.now(), true, work);
         } else {
-          behind.mark(node, 'incomplete', `Run ${ended.run} ${left}.`, ended.run, c.now());
+          behind.mark(
+            node,
+            'incomplete',
+            `Run ${ended.run} ${left}.`,
+            ended.run,
+            c.now(),
+            false,
+            workOf(plan),
+          );
         }
       });
       return;

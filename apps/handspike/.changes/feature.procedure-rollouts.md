@@ -1,0 +1,2 @@
+- Teach the `handspike-recipes` skill to roll out a change in order. A procedure stage takes `rollout` in place of `steps` and lists recipe uses, steps, packages, files, shared settings or jobs. An edit to one of them then waits for its stage: `handspike plan` shows it as held and names the procedure and the stage, and `handspike apply` sends everything else.
+- Exit 0 from `handspike apply` when all that is left for the Node waits for a stage of a procedure.

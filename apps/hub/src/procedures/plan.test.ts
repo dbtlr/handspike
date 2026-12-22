@@ -14,6 +14,7 @@ import { recordAccessRoute } from '../database/access-routes.js';
 import { openDatabase } from '../database/open.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { failedNetworkChange } from '../network/fixture.js';
+import { guideBlock } from '../rollouts/fixture.js';
 import { procedureCheckout, readyNode, updateProcedure } from './fixture.js';
 import { composeProcedure, describeProcedurePlan, planProcedure } from './plan.js';
 import type { ProcedureRequest } from './plan.js';
@@ -340,11 +341,14 @@ test('a fleet variable with a sensitive name is shown redacted, and the Node rec
     PORT: '8080',
     URL: expect.stringMatching(/^app:<redacted [0-9a-f]+>@db$/u),
   });
-  const composed = await composeProcedure(checkout, {
-    from: undefined,
-    inputs: new Map(),
-    procedure: 'update',
-  });
+  const composed = await composeProcedure(
+    { checkout, database },
+    {
+      from: undefined,
+      inputs: new Map(),
+      procedure: 'update',
+    },
+  );
   expect(composed.digest).toBe(planned.digest);
   expect(composed.stages[0]?.nodes[0]?.steps[0]?.inputs).toEqual({
     PIN: '60417',
@@ -394,5 +398,7 @@ test('the example of docs/procedures.md plans as the guide shows it', async () =
     },
     { from: undefined, inputs: new Map([['version', '2.4.0']]), procedure: 'update-service' },
   );
-  expect(`${describeProcedurePlan(planned).join('\n')}\n`).toBe(block('```text\n'));
+  expect(`${describeProcedurePlan(planned).join('\n')}\n`).toBe(
+    guideBlock('update-service: 3 stage(s)'),
+  );
 });

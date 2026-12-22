@@ -1,0 +1,4 @@
+name: node-c
+os: debian
+access: user
+tags: [feed-client]

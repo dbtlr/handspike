@@ -192,7 +192,7 @@ The end of drift checks for an item whose formula Handspike has retired.
 _Avoid_: Retired drift, orphan
 
 **Behind**:
-A Node with outstanding work from an apply, including work waiting for a compatible version.
+A Node with outstanding work from an apply or from a last procedure stage it missed, including work waiting for a compatible version.
 
 **State-shift log**:
 The Agent’s ordered record of observations, operation statuses and independent activity.
@@ -343,12 +343,20 @@ A fleet’s named, ordered list of stages that an operator starts on the Hub, wi
 _Avoid_: Runbook, playbook, workflow
 
 **Stage**:
-One part of a procedure: the work for the Nodes it selects, which starts only after the stage before it has succeeded on all of its Nodes.
+One part of a procedure: steps to run on the Nodes it selects, or listed declarations to release to them. It starts only after the stage before it has succeeded on all of its Nodes.
 _Avoid_: Phase, wave
 
 **Action**:
 A procedure step with no check. Nothing can tell whether its work is already done.
 _Avoid_: Command, task
+
+**Listed declaration**:
+A declaration that a procedure stage names in its rollout, so that a change to it reaches the stage’s Nodes only when that stage releases it.
+_Avoid_: Pinned declaration, gated declaration
+
+**Release**:
+A stage’s record, made when a procedure run reaches it, of the exact text of each listed declaration that its Nodes may now take.
+_Avoid_: Version, deployment, rollout
 
 **Procedure run**:
 One start of a procedure, from the operator’s approval to the stage where it completes or stops. Each stage’s work on a Node is a run.

@@ -15,6 +15,7 @@ import type { ProcedureRunIdentity, ProcedureRunRecord } from '../database/proce
 import { localHub } from '../local/client.js';
 import { describeProcedurePlan, planProcedure, ProcedureRefusedError } from '../procedures/plan.js';
 import {
+  describeCatchUp,
   describeStage,
   describeStatus,
   describeSummary,
@@ -217,7 +218,7 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
         `${procedure} stopped. ${status.reason ?? ''}${left.length === 0 ? '' : ` Not started: ${left.join(', ')}.`}`,
       );
     }
-    await out.info(`${procedure} completed.`);
+    await out.info([`${procedure} completed.`, ...describeCatchUp(status)].join('\n'));
   } finally {
     database.close();
   }

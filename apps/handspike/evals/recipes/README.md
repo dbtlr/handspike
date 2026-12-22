@@ -40,6 +40,10 @@ read its Bash, which it does not compare. It exits 1 when it finds a problem.
   difference. The procedure's name and its inputs are compared too, because the
   operator types them, so a prompt gives both. Stage and step names are the
   writer's.
+- **Rollout stages** are compared by what each lists on each Node, and by what a
+  use lists. A use holds a part it gains later, so listing its parts singly is a
+  difference, and a use where the reference has a single entry is not. The use's
+  name is the writer's.
 - **Reuse.** A scenario whose prompt asks to write something once holds a
   `reuse.json`. The same script steps must then share one text as in the
   reference, whether through a repeat or a named recipe.

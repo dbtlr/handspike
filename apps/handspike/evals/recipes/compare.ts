@@ -156,13 +156,15 @@ function comparable(recipe: EffectiveRecipe) {
     grants: _grants,
     ...host
   } = recipe.host as Record<string, unknown>;
-  const packages = recipe.packages as { items?: unknown[] } | undefined;
+  const packages = recipe.packages as { items?: unknown[]; sources?: unknown } | undefined;
+  // Where the writer declared each package: the scopes and the names of its uses, which are free.
+  const { sources: _sources, ...declared } = packages ?? {};
   return {
     host,
     grants: recipe.grants,
     jobs: recipe.jobs,
     packages:
-      packages === undefined ? undefined : { ...packages, items: packages.items?.toSorted(byJson) },
+      packages === undefined ? undefined : { ...declared, items: declared.items?.toSorted(byJson) },
     keys: Object.values((recipe.keys ?? {}) as Record<string, unknown>).toSorted(byJson),
     scripts: Object.values(recipe.scripts)
       .map((step) => stepShape(step, recipe))

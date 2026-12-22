@@ -1,0 +1,7 @@
+use:
+  feed-client:
+    recipe: feed-client
+    with: { version: '${feed.version}', port: '${feed.port}' }
+    compose:
+      sync: { recipe: feed-sync, with: { command: { ref: command } } }
+  tools: { recipe: feed-tools, with: { version: '${feed.version}' } }

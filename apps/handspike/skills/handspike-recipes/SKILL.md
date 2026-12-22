@@ -27,7 +27,7 @@ To set up something with several parts, such as a project with a checkout, a too
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 
-For work that happens once per occasion and in order, such as updating a server and then its clients, write [a procedure](references/procedures.md). The order between Nodes exists nowhere else: a declaration never waits for another Node.
+For work that happens once per occasion and in order, such as updating a server and then its clients, write [a procedure](references/procedures.md). When an edit to the declarations themselves must reach one Node before another, list them in [its rollout stages](references/procedures.md#roll-out-declarations-in-order). The order between Nodes exists nowhere else: a declaration never waits for another Node on its own.
 
 Handspike has no lane yet for services, backups or secrets. Use a script step for a stateful need from that list, a procedure for one that an operator starts, and tell the operator about anything secret.
 

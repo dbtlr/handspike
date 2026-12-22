@@ -21,7 +21,7 @@ import { sshRoutes } from '../database/ssh-routes.js';
 import { stateMoved } from './apply.js';
 import { planDigest } from './digest.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
-import { holdBack, isAttended, nothingLeftToDo, planNode, planView } from './plan.js';
+import { holdBack, isAttended, nothingOwed, planNode, planView } from './plan.js';
 import type { HoldReason, NodePlan, PlanOutcome } from './plan.js';
 import { hasOpenRootWork } from './standing-sudo.js';
 
@@ -96,7 +96,7 @@ test('a Node whose files match has nothing to do', async () => {
     },
   });
   const result = await planned(nodeACheckout());
-  expect(nothingLeftToDo(result)).toBe(true);
+  expect(nothingOwed(result)).toBe(true);
 });
 
 test('refuses a Node the checkout does not declare', async () => {
@@ -173,7 +173,7 @@ test('an attended operation is held in a report’s plan', async () => {
   const result = await planned(nodeACheckout({ '.zshrc': 'a\n' }), 'report', sudoFiles);
   expect(result.run).toEqual([]);
   expect(result.held).toEqual([expect.objectContaining({ reason: { kind: 'attended' } })]);
-  expect(nothingLeftToDo(result)).toBe(false);
+  expect(nothingOwed(result)).toBe(false);
 });
 
 test('an operation whose formula the Agent lacks is held, naming the formula and version', async () => {
@@ -332,7 +332,7 @@ test('plans again an unchecked thing whose formula version is no longer held, th
     id: 'files.file:~/.zshrc',
   });
   expect(result.run[0]?.again).toBe('formula-version-lost');
-  expect(nothingLeftToDo(result)).toBe(false);
+  expect(nothingOwed(result)).toBe(false);
   const lines = describePlan(planView(result));
   expect(lines[0]).toBe('node-a: 1 change(s) to apply.');
   expect(lines.join('\n')).toContain('planned again: its formula version is no longer held');
@@ -371,7 +371,7 @@ test.each(['drifted', 'unrecognized', 'unchecked'] as const)(
       ]),
       observed: settledZshrc('a\n'),
     });
-    expect(nothingLeftToDo(await planned(nodeACheckout({ '.zshrc': 'a\n' })))).toBe(true);
+    expect(nothingOwed(await planned(nodeACheckout({ '.zshrc': 'a\n' })))).toBe(true);
   },
 );
 
@@ -380,7 +380,7 @@ test('does not plan again a thing the configuration no longer declares', async (
     drift: lostSnapshot([versionLost('files.file:~/.gone')]),
     observed: settledZshrc('a\n'),
   });
-  expect(nothingLeftToDo(await planned(nodeACheckout({ '.zshrc': 'a\n' })))).toBe(true);
+  expect(nothingOwed(await planned(nodeACheckout({ '.zshrc': 'a\n' })))).toBe(true);
 });
 
 test('a plan a report starts does not plan again from drift', async () => {
@@ -388,7 +388,7 @@ test('a plan a report starts does not plan again from drift', async () => {
     drift: lostSnapshot([versionLost('files.file:~/.zshrc')]),
     observed: settledZshrc('a\n'),
   });
-  expect(nothingLeftToDo(await planned(nodeACheckout({ '.zshrc': 'a\n' }), 'report'))).toBe(true);
+  expect(nothingOwed(await planned(nodeACheckout({ '.zshrc': 'a\n' }), 'report'))).toBe(true);
 });
 
 test('shows that the Agent left out more drift when every thing its snapshot names lost its formula version', async () => {
