@@ -466,6 +466,13 @@ test('steps and a folder written out for each project and Node are not shared', 
   ]);
 });
 
+test('a variable named like the folder is not a second copy of it', async () => {
+  const checkout = edited('mixed-projects', 'layers/base/variables.yaml', ['projects:', 'work:']);
+  const file = join(checkout, shared);
+  writeFileSync(file, readFileSync(file, 'utf8').replaceAll('projects.root', 'work.root'));
+  expect(await reuse('mixed-projects', checkout)).toEqual([]);
+});
+
 test('a second recipe for a step the first already declares is not shared', async () => {
   const text = readFileSync(join(reference('mixed-projects'), shared), 'utf8');
   const copied = text.slice(text.indexOf('  git-checkout:'), text.indexOf('  uv-environment:'));

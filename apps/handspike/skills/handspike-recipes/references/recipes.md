@@ -192,7 +192,12 @@ Handspike compares text. Write one folder the same way everywhere, because `work
 
 ## Change one Node
 
-A narrower scope replaces a recipe, or a use with its `with` and `compose`, as a whole. To add or change a part on one Node, restate the whole use in `layers/host-<node>/recipes.yaml`. Other Nodes keep the shared one. Two tags that declare one use or recipe differently fail the plan, naming both tags, until the Node declares it.
+A narrower scope replaces a recipe, or a use with its `with` and `compose`, as a whole. In `layers/host-<node>/recipes.yaml`:
+
+- **To add a part on one Node,** declare a use of its own that references the shared one, such as `api-editor: {recipe: t3-project, with: {directory: {ref: api.directory}}}`. The shared use stays as it is.
+- **To change or drop a part,** restate the whole use. Other Nodes keep the shared one.
+
+Two tags that declare one use or recipe differently fail the plan, naming both tags, until the Node declares it.
 
 ## Withdraw or remove
 
@@ -257,7 +262,7 @@ use:
 
 - **Placed targets.** The use places `site.clone`, the files `~/work/site/app.toml` and `~/.config/app/current`, and the setting `site.config.editor`. A file keeps its destination, and a setting is named like a step.
 - **Waits.** Each declaration whose text names `directory`, which the use bound to a reference, waits for `site.clone`. One apply clones, then writes, links and edits, and verifies each. A file the clone supplies is backed up and replaced. A failed clone skips all three, and a held clone holds them. A settled checkout is not cloned again.
-- **Same rules.** A recipe file cannot share a destination with `files.yaml`, `files/` or another use, and nothing goes beneath a declared link. A setting with `hold: contain` keeps the entries other writers put in that file.
+- **Same rules.** A recipe file cannot share a destination with `files.yaml`, `files/` or another use, and nothing goes beneath a declared link. The Agent creates missing parent folders. A setting with `hold: contain` keeps the entries other writers put in that file.
 
 ## Wait for a package in a recipe
 

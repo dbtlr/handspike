@@ -136,6 +136,8 @@ checkout:
 
 - **Placed steps.** Each entry becomes ordinary script steps named `<repeat>.<entry>.<step>`, such as `checkout.tool.clone`, each with its own plan line, check and drift report. Steps take every field a `scripts.yaml` step takes.
 - **Inputs.** `{entry: dir}` passes the entry's `dir`. `{step: clone, output: path}` names a step of the same repeat and reads that step in the same entry. A `scripts.yaml` step can read a placed step by its full name, such as `{step: checkout.tool.clone, output: path}`.
+- **Files.** One `repeats.yaml` can hold `entries` beside `inputs` and `steps`. A scope that holds only `entries` adds to the wider scopes' entries, or replaces the ones it names.
+- **Folders.** A relative path such as `work/tool` starts at the managed account's home folder, where every body runs.
 - **Scopes.** A narrower scope replaces a repeat's `inputs` and `steps` together, and replaces an entry as a whole. `null` withdraws an entry: its steps stop being monitored and what they made stays. Tags that disagree about either need the Node to settle it.
 - **Names.** Repeat, entry and step names, and the inputs a repeat declares, use only ASCII letters, digits, `-` and `_`. A repeat input cannot be named `state`.
 - **Absent entries.** `state: absent` on an entry runs the `down` of each of its steps with the entry's values, consumers first. Every step of the repeat needs a `down`, or planning refuses the entry. A narrower scope that removes an entry restates its values. Keep the absence until every Node that held the entry has applied it, then replace a narrower absent entry with `null`; deleting it would bring the broader present entry back. [Remove a workspace](workspaces.md#remove-a-workspace) shows a whole entry.
@@ -175,7 +177,7 @@ When the command is dynamic, omit the list and let the script check. Use `sudo -
 
 ## Require a fact
 
-`needsFacts` lists inventory checks that must answer before the step plans. An unknown answer holds the step and every step that consumes its outputs. A known `no` lets the step run its own check and install what is missing.
+`needsFacts` lists inventory checks that must answer before the step plans. An unknown answer holds the step and everything that waits for it. A known `no` lets the step run its own check and install what is missing.
 
 | Fact | Evidence |
 | --- | --- |

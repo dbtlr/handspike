@@ -11,12 +11,16 @@ function stepPlaces(recipes: Record<string, EffectiveRecipe>): string[] {
   ].toSorted();
 }
 
+/** Every text in a document. A map key counts only as a path, because a name is free. */
 function textsIn(value: unknown): string[] {
   if (typeof value === 'string') {
     return [value];
   }
   return value !== null && typeof value === 'object'
-    ? Object.entries(value).flatMap(([key, field]) => [key, ...textsIn(field)])
+    ? Object.entries(value).flatMap(([key, field]) => [
+        ...(key.includes('/') ? [key] : []),
+        ...textsIn(field),
+      ])
     : [];
 }
 
