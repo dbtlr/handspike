@@ -355,8 +355,16 @@ A use added to one particular use of a named recipe, without editing the recipe.
 _Avoid_: Extension, override, mixin
 
 **Recipe reference**:
-A `{ref: …}` that supplies a use or a recipe step with a value known at planning time and the steps that must succeed first. The declaration that manages the target keeps ownership. A step output becomes available during execution.
+A `{ref: …}` that supplies a use or a recipe step with a value known at planning time and the declarations that must succeed first: steps, packages, files, links or keys. The declaration that manages the target keeps ownership. A step output becomes available during execution.
 _Avoid_: Output, link, binding
+
+**Withdraw**:
+To stop declaring something. Handspike stops managing it and leaves files, links, packages and what steps made in place. A withdrawn job is removed, and so is a key value the Agent added and can still verify.
+_Avoid_: Uninstall, delete
+
+**Remove**:
+To declare something absent, so that Handspike takes it off the Node. A script step is removed by its down.
+_Avoid_: Withdraw, retire
 
 **Down**:
 The part of a script step that removes what the step manages when its absence is declared.

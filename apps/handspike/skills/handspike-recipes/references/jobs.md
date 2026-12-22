@@ -50,4 +50,4 @@ report:
   recipe and pass the command through a reference whose exposed value
   requires the executable and its package. The job waits only through that
   reference. See
-  [Schedule a job from a recipe](scripts.md#schedule-a-job-from-a-recipe).
+  [Schedule a job from a recipe](recipes.md#schedule-a-job-from-a-recipe).

@@ -1,6 +1,6 @@
 ---
 name: handspike-recipes
-description: Use when writing or changing a handspike Fleet configuration, the checkout holding fleet/hosts and layers/, to declare what a Node should have, such as packages, scheduled jobs, dotfiles, settings in a JSON, TOML or YAML file, or Bash steps, or when a handspike plan refuses or holds a declaration.
+description: Use when writing or changing a handspike Fleet configuration, the checkout holding fleet/hosts and layers/, to declare what a Node should have, such as packages, scheduled jobs, dotfiles, settings in a JSON, TOML or YAML file, Bash steps, or projects that combine a checkout with tools and an editor, or when a handspike plan refuses or holds a declaration.
 ---
 
 # Write handspike recipes
@@ -21,7 +21,9 @@ Take the first that fits. Declare the state that should hold, and let handspike 
 
 1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md). Use [scheduled jobs](references/jobs.md) for recurring commands on macOS and Debian.
 2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
-3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md). To place the same steps once for each of several things, [repeat them for each entry](references/scripts.md#repeat-steps-for-each-entry). To name a combination once and add parts to one use of it, [compose named recipes](references/scripts.md#compose-named-recipes). What a workspace holds is the fleet's choice. [The workspace example](references/workspaces.md) is one fleet's Git, mise and T3 Code setup, with removal.
+3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md). To place the same steps once for each of several things, [repeat them for each entry](references/scripts.md#repeat-steps-for-each-entry).
+
+To set up something with several parts, such as a project with a checkout, a toolchain and an editor registration, or to make one declaration wait for another, name the parts and combine them in [named recipes](references/recipes.md). What a project or workspace holds is the fleet's choice, and each can hold different parts. When every project gets the same Git, mise and optional T3 Code steps, start from [the workspace example](references/workspaces.md).
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 

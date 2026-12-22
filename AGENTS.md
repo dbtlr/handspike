@@ -46,6 +46,8 @@ A test keeps its files in a folder from `makeScratchDirectory(prefix)` of `@hand
 
 Test the executor, formulas, and lane adapters in a real scratch folder. Script the results of programs they run, never the filesystem. Do not substitute an in-memory filesystem. When a test relies on how a native tool behaves, check that behavior against the real tool.
 
+A change that adds a field or a kind of declaration to the recipe format also extends the recipe eval grader and the `handspike-recipes` skill, and reruns the evals the change touches. `apps/handspike/evals/recipes/README.md` says how.
+
 ## Rules
 
 - [Principles](docs/principles.md) and [architecture](docs/architecture.md) are the only binding design guidance. Check choices against the principles and changes across components against the architecture. Use the [glossary](docs/glossary.md) for terminology. A managed machine is a Node.
