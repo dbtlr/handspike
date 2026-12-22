@@ -35,7 +35,8 @@ items:
   - {manager: apt, name: example-route, version: latest, changesNetwork: true}
 ```
 
-A [procedure's](procedures.md) step takes the same marker. The digest of the
+A [procedure's](procedures.md) step takes the same marker, and a package or
+step that a procedure's stage lists keeps its own. The digest of the
 procedure's plan is then the approval, and the checks below follow the change. A
 failed one stops the procedure and leaves the hold.
 

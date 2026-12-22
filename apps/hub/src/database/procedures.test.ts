@@ -234,6 +234,44 @@ test('a procedure’s run leaves the Node’s apply alone: its end starts no wai
   expect(discoveredNeeds(database, nodeA).size).toBe(0);
 });
 
+test('a rollout stage’s run carries the Node’s configuration: its end starts the wait, and its need for sudo is the Node’s', () => {
+  const run = newRun();
+  const [first, ...rest] = run.stages;
+  store.record({ ...run, stages: [{ ...first!, rollout: true }, ...rest] }, at(1));
+  const id = 'scripts.step:tool.install';
+  const part = sent(run, { ...step, formula: 'scripts.step', id });
+  const report = (status: string, more = {}) => ({
+    kind: 'operation' as const,
+    payload: { detail: 'it', operation: id, run: part, status, ...more },
+  });
+  reporter.report({
+    extra: [accepted(part), report('failed', { reason: 'needs-sudo' }), ended(part)],
+  });
+  expect(runStore(database).lastEnded(nodeA)).toMatchObject({ lacking: 1, run: part });
+  expect([...discoveredNeeds(database, nodeA)]).toEqual([[id, 'scripts.step']]);
+});
+
+test('a stage records what it lists, a Node’s planned part and a Node it went on without', () => {
+  const run = newRun();
+  const listed = [{ name: 'file ~/tool', text: 'a'.repeat(64), thing: 'files.file:~/tool' }];
+  const nodes = [nodeA, nodeB].map((node) => ({ listed, node, steps: [] }));
+  store.record({ ...run, stages: [{ name: 'clients', nodes, rollout: true }] }, at(1));
+  const part = { problems: [{ detail: 'it waits', name: 'file ~/tool' }], sends: false };
+  store.planned(run.identity, 0, nodeA, part);
+  store.miss(run.identity, 0, nodeB, 'behind');
+  expect(store.get(run.identity)?.stages).toEqual([
+    {
+      name: 'clients',
+      nodes: [
+        { listed, node: nodeA, part, run: undefined, steps: [] },
+        { listed, missed: 'behind', node: nodeB, run: undefined, steps: [] },
+      ],
+      rollout: true,
+      state: 'pending',
+    },
+  ]);
+});
+
 test('a network change in a procedure holds the Node without marking it behind', () => {
   const run = newRun();
   store.record(run, at(1));

@@ -6,7 +6,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { composeNodeVariables } from '../layers/compose.js';
 import { loadProcedure, procedureNames, stageNodes, stageSteps } from './procedures.js';
-import type { StageSelector } from './procedures.js';
+import type { StageSelector, StepStage } from './procedures.js';
 import { findHost, loadFleet } from './repo.js';
 
 // The file format of docs/procedures.md, "Write a procedure".
@@ -24,6 +24,37 @@ const load = async (text: string) => loadProcedure(checkout({ 'update.yaml': tex
 
 const stage = (steps: string, on = '{node: node-a}') =>
   `stages: [{name: only, on: ${on}, steps: [${steps}]}]`;
+
+const rollout = (entries: string) =>
+  `stages: [{name: only, on: {node: node-a}, rollout: [${entries}]}]`;
+
+test('a rollout stage reads each kind of entry, with a file and a package as the Node names them', async () => {
+  const { stages } = await load(`stages:
+  - name: clients
+    on: {tag: client}
+    rollout:
+      - use: api.source
+      - step: site.clone
+      - package: "brew:formula:homebrew/core/jq"
+      - file: "~/bin//report"
+      - key: site.config.editor
+      - job: report-api
+`);
+  expect(stages).toEqual([
+    {
+      name: 'clients',
+      on: { tag: 'client' },
+      rollout: [
+        { kind: 'use', name: 'api.source' },
+        { kind: 'step', name: 'site.clone' },
+        { kind: 'package', name: 'brew:formula:jq' },
+        { kind: 'file', name: '~/bin/report' },
+        { kind: 'key', name: 'site.config.editor' },
+        { kind: 'job', name: 'report-api' },
+      ],
+    },
+  ]);
+});
 
 test('a procedure reads its inputs, its stages and their steps in the order written', async () => {
   const procedure = await load(`inputs: [version, build-id]
@@ -118,10 +149,41 @@ test.each([
     /lowercase letter/u,
   ],
   [
-    'a rollout stage',
-    'stages: [{name: a, on: {node: n}, rollout: {}, steps: [{name: s, apply: x}]}]',
-    /rollout/u,
+    'a stage with both steps and rollout',
+    'stages: [{name: a, on: {node: n}, rollout: [{use: x}], steps: [{name: s, apply: x}]}]',
+    /stage a: .*either steps or rollout/u,
   ],
+  [
+    'a stage with neither steps nor rollout',
+    'stages: [{name: a, on: {node: n}}]',
+    /stage a: .*either steps or rollout/u,
+  ],
+  ['an empty rollout', rollout(''), /stage only: rollout/u],
+  ['a rollout entry that is text', rollout('site'), /stage only, rollout entry #1: .*use, step/u],
+  ['a rollout entry of no kind', rollout('{recipe: site}'), /rollout entry #1: .*use, step/u],
+  ['a rollout entry of two kinds', rollout('{use: a, step: b}'), /rollout entry #1: .*use, step/u],
+  ['a second entry without a name', rollout("{use: a}, {job: ''}"), /rollout entry #2: /u],
+  [
+    'a rollout entry that takes an input',
+    `inputs: [name]\n${rollout(`{package: "apt:\${name}"}`)}`,
+    /rollout entry package apt:\$\{name\}: .*cannot use the procedure's inputs/u,
+  ],
+  [
+    'a package without its manager',
+    rollout('{package: jq}'),
+    /entry package jq: .*apt:<name>, mise:<name> or brew:<kind>:<name>/u,
+  ],
+  [
+    'a Homebrew package without its kind',
+    rollout('{package: "brew:jq"}'),
+    /entry package brew:jq/u,
+  ],
+  [
+    'a file outside the home folder',
+    rollout('{file: /etc/hosts}'),
+    /entry file \/etc\/hosts: .*~\//u,
+  ],
+  ['a use with an empty part', rollout('{use: api..source}'), /entry use api\.\.source: /u],
   ['no selector', 'stages: [{name: a, steps: [{name: s, apply: x}]}]', /stage a.*\bon\b/u],
   ['two selectors', stage('{name: go, apply: go}', '{node: n, tag: t}'), /stage only.*\bon\b/u],
   ['no steps', stage(''), /stage only.*steps/u],
@@ -201,7 +263,7 @@ const twoNodes = {
 test('a stage selects one Node by name or every Node with the tag, in order of name', async () => {
   const fleet = await loadFleet(fleetWith(twoNodes));
   const select = (on: StageSelector) =>
-    stageNodes(fleet, 'update', { name: 'only', on, steps: [] }).map(({ name }) => name);
+    stageNodes(fleet, 'update', { name: 'only', on }).map(({ name }) => name);
   expect(select({ node: 'node-b' })).toEqual(['node-b']);
   expect(select({ tag: 'server' })).toEqual(['node-a', 'node-b']);
   expect(() => select({ node: 'node-c' })).toThrow(/stage only: selects no Node.*node-c/u);
@@ -231,7 +293,7 @@ stages:
     'layers/host-node-b/variables.yaml': 'paths: {root: /data}\n',
   });
   const fleet = await loadFleet(repo);
-  const [only] = (await loadProcedure(repo, 'update')).stages;
+  const [only] = (await loadProcedure(repo, 'update')).stages as StepStage[];
   // The value itself looks like a reference, and is data.
   const value = `\${port}`;
   const steps = async (name: string) => {
@@ -257,7 +319,8 @@ test('a reference to neither an input nor a variable of the Node is refused', as
   const procedure = await load(stage(`{name: go, inputs: {A: "\${missing}"}, apply: x}`));
   const host = findHost(await loadFleet(repo), 'node-a');
   const variables = await composeNodeVariables(repo, host);
-  expect(() => stageSteps(variables, host, 'update', procedure.stages[0]!, new Map())).toThrow(
+  const [only] = procedure.stages as StepStage[];
+  expect(() => stageSteps(variables, host, 'update', only!, new Map())).toThrow(
     /fleet\/procedures\/update\.yaml: stage only, step go\.inputs\.A.*missing.*node-a/u,
   );
 });

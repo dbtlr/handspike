@@ -1,0 +1,10 @@
+stages:
+  - name: server
+    on: { node: node-a }
+    rollout:
+      - use: feed-server
+  - name: clients
+    on: { tag: feed-client }
+    rollout:
+      - use: feed-client
+      - package: 'apt:feed-tools'

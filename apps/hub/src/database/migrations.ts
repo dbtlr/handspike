@@ -896,6 +896,69 @@ export const migrations: readonly Migration[] = [
         WHERE procedure_run IS NOT NULL;
     `,
   },
+  {
+    name: 'Procedure releases',
+    number: 23,
+    // What the rollout stages of procedures released, by the names of the procedure and the stage:
+    // for each thing a stage lists, the digest of its text on each Node, or NULL for a Node that
+    // does not declare it. `entries` holds the list entries that named the thing, so that a part a
+    // use no longer places can still be told to be the use's. `procedure_missed` holds the Nodes a
+    // last stage finished without, until each matches what it released. `stage_held` holds the
+    // operations a stage already held when an apply left the Node behind, which that apply does not
+    // owe. It is NULL for a Node that is behind only for a stage it missed.
+    // On a stage's Node, `listed` names what a rollout stage delivers, `part` says, once it is
+    // planned, whether there is work to send and what keeps the Node from matching, and `missed`
+    // why the stage finished without it.
+    sql: `
+      CREATE TABLE procedure_release (
+        procedure TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        procedure_run TEXT NOT NULL REFERENCES procedure_run (identity),
+        ${instant('released_at')},
+        PRIMARY KEY (procedure, stage)
+      ) STRICT, WITHOUT ROWID;
+      CREATE TABLE procedure_release_text (
+        procedure TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        thing TEXT NOT NULL,
+        node TEXT NOT NULL,
+        name TEXT NOT NULL,
+        text TEXT,
+        entries TEXT NOT NULL CHECK (json_valid(entries) AND json_type(entries) = 'array'),
+        PRIMARY KEY (procedure, stage, thing, node),
+        FOREIGN KEY (procedure, stage) REFERENCES procedure_release (procedure, stage)
+      ) STRICT, WITHOUT ROWID;
+      CREATE TABLE procedure_missed (
+        node TEXT NOT NULL,
+        procedure TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        PRIMARY KEY (node, procedure, stage)
+      ) STRICT, WITHOUT ROWID;
+
+      ALTER TABLE node_behind ADD COLUMN stage_held TEXT DEFAULT '[]'
+        CHECK (stage_held IS NULL OR json_valid(stage_held));
+      ALTER TABLE procedure_stage ADD COLUMN work TEXT NOT NULL DEFAULT 'steps'
+        CHECK (work IN ('steps', 'rollout'));
+      ALTER TABLE procedure_stage_node ADD COLUMN listed TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(listed));
+      ALTER TABLE procedure_stage_node ADD COLUMN part TEXT
+        CHECK (part IS NULL OR json_valid(part));
+      ALTER TABLE procedure_stage_node ADD COLUMN missed TEXT
+        CHECK (missed IN ('behind', 'unpaired'));
+    `,
+  },
+  {
+    name: 'Work an apply owes',
+    number: 24,
+    // `owed` holds the operations an apply still owes a Node that is behind, so that it stays behind
+    // for them, and for nothing else, once a stage has come to hold them. It takes the place of
+    // `stage_held`, from which work edited after the apply cannot be told apart. It is NULL for a Node
+    // marked before this, which may be owed anything.
+    sql: `
+      ALTER TABLE node_behind DROP COLUMN stage_held;
+      ALTER TABLE node_behind ADD COLUMN owed TEXT CHECK (owed IS NULL OR json_valid(owed));
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

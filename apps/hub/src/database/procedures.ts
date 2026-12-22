@@ -33,9 +33,27 @@ export type ProcedureRunState = 'running' | 'completed' | 'stopped';
  */
 export type StageState = 'pending' | 'waiting' | 'running' | 'completed' | 'stopped';
 
+// One declaration a rollout stage lists for a Node, as the approval has it: the digest of its text, or
+// null for one the Node is not to have.
+const recordedListed = z.array(
+  z.object({ name: z.string(), text: z.string().nullable(), thing: z.string() }),
+);
+export type RecordedListed = z.infer<typeof recordedListed>[number];
+
+// What the Hub found when it planned the stage's part for a Node: whether it has anything to send, and
+// what keeps the Node from coming to match its list.
+const partProblem = z.object({ detail: z.string(), name: z.string().optional() });
+const recordedPart = z.object({ problems: z.array(partProblem), sends: z.boolean() });
+export type RecordedPart = z.infer<typeof recordedPart>;
+
+/** Why a last stage finished without a Node: it is behind and catches up, or is no Node yet. */
+export type Missed = 'behind' | 'unpaired';
+
 type StageNode = {
   readonly node: NodeIdentity;
   readonly steps: readonly RecordedStep[];
+  /** What a rollout stage lists for the Node. */
+  readonly listed?: readonly RecordedListed[];
 };
 
 /** A procedure run as the Hub records it, before anything of it runs. */
@@ -48,7 +66,12 @@ export type NewProcedureRun = {
   /** The true values, which the record holds only redacted, and encrypted in the store. */
   readonly inputs: Readonly<Record<string, string>>;
   /** The stages the run covers, in order. */
-  readonly stages: readonly { readonly name: string; readonly nodes: readonly StageNode[] }[];
+  readonly stages: readonly {
+    readonly name: string;
+    readonly nodes: readonly StageNode[];
+    /** Whether it rolls out declarations. */
+    readonly rollout?: boolean;
+  }[];
 };
 
 export type ProcedureRunRecord = {
@@ -66,12 +89,18 @@ export type ProcedureRunRecord = {
   readonly stages: readonly {
     readonly name: string;
     readonly state: StageState;
+    readonly rollout?: true;
     readonly nodes: readonly (StageNode & {
+      /** Set once the Node's part of a rollout stage is planned. */
+      readonly part?: RecordedPart;
+      readonly missed?: Missed;
       /** The last run that sent the stage to the Node. */
       readonly run: RunIdentity | undefined;
     })[];
   }[];
 };
+
+type StageRecord = ProcedureRunRecord['stages'][number];
 
 /** The stage of a procedure run whose work on a Node a run is. */
 export type ProcedureStageRef = { readonly run: ProcedureRunIdentity; readonly stage: number };
@@ -93,6 +122,15 @@ export type ProcedureStore = {
     stage: number,
     state: 'waiting' | 'running' | 'completed',
   ) => void;
+  /** Records the part of a rollout stage planned for `node`, before any of it is sent. */
+  planned: (
+    run: ProcedureRunIdentity,
+    stage: number,
+    node: NodeIdentity,
+    part: RecordedPart,
+  ) => void;
+  /** Records that a last stage goes on without `node`. */
+  miss: (run: ProcedureRunIdentity, stage: number, node: NodeIdentity, missed: Missed) => void;
   complete: (run: ProcedureRunIdentity, at: string) => void;
   /** Stops a run still going at the stage it reached, for `reason`. */
   stop: (run: ProcedureRunIdentity, reason: string, at: string) => void;
@@ -147,8 +185,16 @@ type ProcedureRow = {
   started_at: string;
   ended_at: string | null;
 };
-type StageRow = { stage: number; name: string; state: StageState };
-type NodeRow = { stage: number; node: string; steps: string; run: string | null };
+type StageRow = { stage: number; name: string; state: StageState; work: 'rollout' | 'steps' };
+type NodeRow = {
+  stage: number;
+  node: string;
+  steps: string;
+  listed: string;
+  part: string | null;
+  missed: Missed | null;
+  run: string | null;
+};
 
 export function procedureStore(database: Database): ProcedureStore {
   const sealed = hubStore(database);
@@ -157,10 +203,11 @@ export function procedureStore(database: Database): ProcedureStore {
      VALUES (?, (SELECT COALESCE(MAX(recorded), 0) + 1 FROM procedure_run), ?, ?, ?, ?, 'running', ?)`,
   );
   const insertStage = database.query(
-    `INSERT INTO procedure_stage (procedure_run, stage, name, state) VALUES (?, ?, ?, 'pending')`,
+    `INSERT INTO procedure_stage (procedure_run, stage, name, state, work)
+     VALUES (?, ?, ?, 'pending', ?)`,
   );
   const insertNode = database.query(
-    'INSERT INTO procedure_stage_node (procedure_run, stage, node, steps) VALUES (?, ?, ?, ?)',
+    'INSERT INTO procedure_stage_node (procedure_run, stage, node, steps, listed) VALUES (?, ?, ?, ?, ?)',
   );
   const find = database.query<ProcedureRow, [string]>(
     'SELECT * FROM procedure_run WHERE identity = ?',
@@ -176,10 +223,10 @@ export function procedureStore(database: Database): ProcedureStore {
     "SELECT identity FROM procedure_run WHERE state = 'running' ORDER BY recorded",
   );
   const stagesOf = database.query<StageRow, [string]>(
-    'SELECT stage, name, state FROM procedure_stage WHERE procedure_run = ? ORDER BY stage',
+    'SELECT stage, name, state, work FROM procedure_stage WHERE procedure_run = ? ORDER BY stage',
   );
   const nodesOf = database.query<NodeRow, [string]>(
-    `SELECT stage, node, steps,
+    `SELECT stage, node, steps, listed, part, missed,
        (SELECT identity FROM run
         WHERE run.procedure_run = each.procedure_run AND run.procedure_stage = each.stage
           AND run.node = each.node
@@ -188,6 +235,12 @@ export function procedureStore(database: Database): ProcedureStore {
   );
   const setStage = database.query(
     'UPDATE procedure_stage SET state = ? WHERE procedure_run = ? AND stage = ?',
+  );
+  const setPart = database.query(
+    'UPDATE procedure_stage_node SET part = ? WHERE procedure_run = ? AND stage = ? AND node = ?',
+  );
+  const setMissed = database.query(
+    'UPDATE procedure_stage_node SET missed = ? WHERE procedure_run = ? AND stage = ? AND node = ?',
   );
   const stopStage = database.query(
     `UPDATE procedure_stage SET state = 'stopped' WHERE procedure_run = ?1 AND stage =
@@ -214,6 +267,23 @@ export function procedureStore(database: Database): ProcedureStore {
     'SELECT given_up_at FROM run WHERE identity = ?',
   );
 
+  const readNode = (row: NodeRow, rollout: boolean): StageRecord['nodes'][number] => ({
+    ...(rollout && { listed: recordedListed.parse(JSON.parse(row.listed)) }),
+    ...(row.missed !== null && { missed: row.missed }),
+    ...(row.part !== null && { part: recordedPart.parse(JSON.parse(row.part)) }),
+    node: nodeIdentitySchema.parse(row.node),
+    run: row.run === null ? undefined : runIdentitySchema.parse(row.run),
+    steps: recordedSteps.parse(JSON.parse(row.steps)),
+  });
+  const readStage = ({ name, state, work }: StageRow, nodes: readonly NodeRow[]): StageRecord => {
+    const rollout = work === 'rollout';
+    return {
+      ...(rollout && { rollout }),
+      name,
+      nodes: nodes.map((node) => readNode(node, rollout)),
+      state,
+    };
+  };
   const read = (row: ProcedureRow): ProcedureRunRecord => {
     const nodes = Map.groupBy(nodesOf.all(row.identity), ({ stage }) => stage);
     return {
@@ -224,15 +294,9 @@ export function procedureStore(database: Database): ProcedureStore {
       inputs: inputValues.parse(JSON.parse(row.inputs)),
       procedure: row.procedure,
       reason: row.reason ?? undefined,
-      stages: stagesOf.all(row.identity).map(({ name, stage, state }) => ({
-        name,
-        nodes: (nodes.get(stage) ?? []).map(({ node, run, steps }) => ({
-          node: nodeIdentitySchema.parse(node),
-          run: run === null ? undefined : runIdentitySchema.parse(run),
-          steps: recordedSteps.parse(JSON.parse(steps)),
-        })),
-        state,
-      })),
+      stages: stagesOf
+        .all(row.identity)
+        .map((stage) => readStage(stage, nodes.get(stage.stage) ?? [])),
       startedAt: row.started_at,
       state: row.state,
     };
@@ -242,10 +306,16 @@ export function procedureStore(database: Database): ProcedureStore {
     const { digest, from, identity, inputs, procedure, stages } = run;
     const shown = canonicalJson(redactValue(inputs));
     insertRun.run(identity, procedure, digest, from ?? null, shown, at);
-    for (const [stage, { name, nodes }] of stages.entries()) {
-      insertStage.run(identity, stage, name);
-      for (const { node, steps } of nodes) {
-        insertNode.run(identity, stage, node, canonicalJson(recordedSteps.parse(steps)));
+    for (const [stage, { name, nodes, rollout }] of stages.entries()) {
+      insertStage.run(identity, stage, name, rollout === true ? 'rollout' : 'steps');
+      for (const { listed = [], node, steps } of nodes) {
+        insertNode.run(
+          identity,
+          stage,
+          node,
+          canonicalJson(recordedSteps.parse(steps)),
+          canonicalJson(recordedListed.parse(listed)),
+        );
       }
     }
     sealed.put(sealedEntry(identity), canonicalJson(inputs));
@@ -280,6 +350,12 @@ export function procedureStore(database: Database): ProcedureStore {
     givenUp: (run) => typeof findGivenUp.get(run)?.given_up_at === 'string',
     latest: (name) => one(findLatest.get(name)),
     list: () => listLatest.all().map(read),
+    miss: (run, stage, node, missed) => {
+      setMissed.run(missed, run, stage, node);
+    },
+    planned: (run, stage, node, part) => {
+      setPart.run(canonicalJson(recordedPart.parse(part)), run, stage, node);
+    },
     record: (run, at) => {
       assertInstant('at', at);
       record.immediate(run, at);

@@ -74,7 +74,7 @@ async function fixture(
   const file = (name: string) => join(trip.agent.home, name);
   const ask = async (from?: string, version = '2.4.0') => {
     const request = { from, inputs: new Map([['version', version]]), procedure: 'update' };
-    const { digest } = await composeProcedure(fleet, request);
+    const { digest } = await composeProcedure({ checkout: fleet, database: hub.database }, request);
     return runner.start({ ...request, digest });
   };
   const status = (run: ProcedureRunIdentity) =>

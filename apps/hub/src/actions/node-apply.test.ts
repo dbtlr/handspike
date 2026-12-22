@@ -24,6 +24,8 @@ import { runStore } from '../database/runs.js';
 import { serveLocallyForTest } from '../local/fixture.js';
 import { failedNetworkChange } from '../network/fixture.js';
 import { networkRecovery } from '../network/recovery.js';
+import { release } from '../rollouts/fixture.js';
+import { recordMissed } from '../rollouts/missed.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 
 // `handspike-hub node apply`: the Hub's database, the serving Hub's local socket over it with the
@@ -209,6 +211,48 @@ test('a plan whose every operation is held pushes nothing, says so, and marks th
   expect(JSON.parse(mock.stdout.text)).toMatchObject({ node: 'node-a', outcome: 'held' });
   expect(pushes).toBe(0);
   expect(behind()?.reason).toBe('held');
+});
+
+const listedFile = {
+  'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+  'fleet/procedures/update.yaml':
+    'stages: [{name: only, on: {node: node-a}, rollout: [{file: "~/.zshrc"}]}]',
+  'layers/base/files/.zshrc': 'a\n',
+};
+
+test('an apply with nothing left but work for a stage exits 0, says so, and leaves the Node not behind', async () => {
+  const { code, mock } = await apply(writeCheckout(listedFile), '--yes');
+  expect(code).toBe(0);
+  expect(mock.stderr.text).toContain('it waits for stage only of procedure update to release it');
+  expect(mock.stderr.text).toContain(
+    'Nothing was pushed: what is left for node-a waits for stage only of procedure update.',
+  );
+  expect(pushes).toBe(0);
+  expect(behind()).toBeUndefined();
+});
+
+test('an apply with nothing left but work for a stage exits 0 on a Node that is behind, and says that it is', async () => {
+  const checkout = writeCheckout(listedFile);
+  const opened = openDatabase(database);
+  await release(opened, checkout, { stage: 'only' });
+  recordMissed(opened, nodeA, { procedure: 'update', stage: 'only' }, 'unreached', at(1));
+  opened.close();
+  writeFileSync(join(checkout, 'layers/base/files/.zshrc'), 'edited\n');
+  const { code, mock } = await apply(checkout, '--yes');
+  expect(code).toBe(0);
+  expect(mock.stderr.text).toContain(
+    'Nothing was pushed: what is left for node-a waits for stage only of procedure update. node-a is behind (unreached)',
+  );
+  expect(pushes).toBe(0);
+  expect(behind()?.reason).toBe('unreached');
+});
+
+test('an apply that sent everything a stage does not hold exits 0', async () => {
+  const checkout = writeCheckout({ ...listedFile, 'layers/base/files/.other': 'b\n' });
+  const { code, mock } = await apply(checkout, '--yes');
+  expect(code).toBe(0);
+  expect(mock.stderr.text).toContain('1 operation(s) wait for a stage of a procedure.');
+  expect(pushes).toBe(1);
 });
 
 test('a plan with nothing to do says so, pushes nothing, and clears the behind record', async () => {

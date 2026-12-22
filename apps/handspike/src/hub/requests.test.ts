@@ -8,6 +8,7 @@ import { runsPath } from '@handspike/api/paths.js';
 // The Hub's own modules are imported here alone: this test proves the CLI and the Hub fit together,
 // so it serves a real Hub (AGENTS.md). Nothing the CLI runs imports them.
 import { at, nodeReporter, writeCheckout } from '@handspike/hub/src/apply/fixture.js';
+import { behindStore } from '@handspike/hub/src/database/behind.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
@@ -628,6 +629,36 @@ test('plan --sudo previews the authorized selection without a password or apply 
   expect(preview.digest).not.toBe(ordinary.digest);
   expect(pushes).toEqual([]);
   expect(runStore(database).list(nodeA)).toEqual([]);
+});
+
+test('a change a procedure’s stage lists is held on the Node’s own CLI, which names the stage and exits 0', async () => {
+  writeFleet(['apply']);
+  mkdirSync(join(checkout, 'fleet/procedures'), { recursive: true });
+  writeFileSync(
+    join(checkout, 'fleet/procedures/update.yaml'),
+    'stages: [{name: only, on: {node: node-a}, rollout: [{file: "~/.zshrc"}]}]\n',
+  );
+  const plan = await cli(['plan']);
+  expect(plan.mock.stderr.text).toContain(
+    'it waits for stage only of procedure update to release it',
+  );
+  const { code, mock } = await cli(['apply', '--yes']);
+  expect(code, mock.stderr.text).toBe(0);
+  expect(mock.stderr.text).toContain(
+    'what is left for node-a waits for stage only of procedure update.',
+  );
+  expect(JSON.parse(mock.stdout.text)).toMatchObject({ behind: null, outcome: 'held' });
+
+  // A Node that is behind exits the same way, and the command says that it is. The mark is later than
+  // the plan, which does not clear it.
+  const later = new Date(Date.now() + 60_000).toISOString();
+  behindStore(database).mark(nodeA, 'unreached', 'The Agent did not answer.', undefined, later);
+  const again = await cli(['apply', '--yes']);
+  expect(again.code, again.mock.stderr.text).toBe(0);
+  expect(again.mock.stderr.text).toContain(
+    'waits for stage only of procedure update. node-a is behind (unreached)',
+  );
+  expect(pushes).toEqual([]);
 });
 
 test('apply --yes cannot supply the digest for --approve-jobs', async () => {

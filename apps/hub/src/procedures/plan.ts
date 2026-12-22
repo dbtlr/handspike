@@ -6,28 +6,39 @@ import { canonicalJson } from '@handspike/api/json.js';
 import { maxRunBytes, maxRunOperations, runOperationSchema } from '@handspike/api/run.js';
 import type { NetworkChecks, RunOperation } from '@handspike/api/run.js';
 import { redactText, redactValue } from '@handspike/engine/capture/redact.js';
-import { loadProcedure, stageNodes, stageSteps } from '@handspike/engine/fleet/procedures.js';
+import {
+  isRollout,
+  loadProcedure,
+  selects,
+  stageNodes,
+  stageSteps,
+} from '@handspike/engine/fleet/procedures.js';
 import { loadFleet } from '@handspike/engine/fleet/repo.js';
+import { readRollouts } from '@handspike/engine/fleet/rollouts.js';
+import type { ListedStage } from '@handspike/engine/fleet/rollouts.js';
 import { operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { procedureStep, procedureThing } from '@handspike/engine/formulas/procedures.js';
-import { permissionKey } from '@handspike/engine/inventory/permissions.js';
 import { composeNodeVariables } from '@handspike/engine/layers/compose.js';
 import type { ProcedureStepInputs } from '@handspike/engine/layers/scripts.js';
 import type { Variables } from '@handspike/engine/layers/variables.js';
 import { EX_DATAERR, escapeControlCharacters, FatalError } from '@loomcli/core';
 
-import { networkChecksFor } from '../apply/plan.js';
-import { readInventory } from '../database/inventory.js';
+import { networkChecksFor, networkChecksProblem } from '../apply/plan.js';
+import { releaseStore } from '../database/releases.js';
 import type { RunChange } from '../database/runs.js';
-import { sshRoutes } from '../database/ssh-routes.js';
-import { startProblems } from './readiness.js';
+import { listedThings, sameStage } from '../rollouts/gate.js';
+import type { ListedThing } from '../rollouts/gate.js';
+import { isPaired } from '../rollouts/missed.js';
+import { describeListed, listedNetworkProblem, missingSudo, previewPart } from './listed.js';
+import type { ShownListed } from './listed.js';
+import { notReady, startProblems } from './readiness.js';
 import { describeInputs } from './status.js';
 
 // The plan of a procedure run: the stages it covers, the Nodes each selects and each step as its
-// Node receives it. The digest binds only what the folder and the operator say, so nothing the Hub
-// observes of a Node changes it.
+// Node receives it. The digest binds only what the folder and the operator say, and what a rollout
+// stage released last, so nothing the Hub observes of a Node changes it.
 
 export type ProcedureRequest = {
   readonly procedure: string;
@@ -54,13 +65,24 @@ type NodeSteps = {
   readonly steps: readonly ProcedureStepInputs[];
   /** The same steps filled in with redacted inputs and variables, to show. */
   readonly shown: readonly ProcedureStepInputs[];
+  /** What a rollout stage lists for the Node, in place of steps. */
+  readonly listed: readonly ListedThing[];
 };
 
 /** What the folder says a run is: the stages it covers, from the one it starts at. */
 export type ComposedProcedure = {
   readonly digest: string;
   readonly from: string;
-  readonly stages: readonly { readonly name: string; readonly nodes: readonly NodeSteps[] }[];
+  readonly stages: readonly {
+    readonly name: string;
+    readonly nodes: readonly NodeSteps[];
+    /** Set for a stage that rolls out declarations. */
+    readonly rollout?: ListedStage;
+    /** The Nodes a stage before it selects, one the run skips included. */
+    readonly follows: ReadonlySet<string>;
+  }[];
+  /** Every rollout stage of the fleet, as this reading of the folder has them. */
+  readonly rollouts: readonly ListedStage[];
 };
 
 const sha256 = (value: unknown): string =>
@@ -87,13 +109,32 @@ function checkInputs(declared: readonly string[], { inputs, procedure }: Procedu
   }
 }
 
+// What the stage released last tells what its Nodes are to lose, which the folder no longer says.
+function composeRollout(
+  database: Database,
+  rollouts: readonly ListedStage[],
+  procedure: string,
+  name: string,
+) {
+  const rollout = rollouts.find((each) => sameStage(each, { procedure, stage: name }))!;
+  const nodes = [...listedThings(rollout, releaseStore(database).of(rollout))].map(
+    ([node, things]) => ({
+      listed: things.filter(({ apart }) => !apart),
+      node: nodeIdentitySchema.parse(node),
+      shown: [],
+      steps: [],
+    }),
+  );
+  return { name, nodes, rollout };
+}
+
 /**
  * Reads the procedure from the folder and fills in the stages the run covers for each Node they
  * select. Checks the whole file, but selects Nodes and fills in steps only from the stage the run
  * starts at. Throws for whatever makes the procedure impossible to run as written.
  */
 export async function composeProcedure(
-  checkout: string,
+  { checkout, database }: Pick<PlanSettings, 'checkout' | 'database'>,
   request: ProcedureRequest,
 ): Promise<ComposedProcedure> {
   const { from, inputs, procedure: name } = request;
@@ -110,21 +151,35 @@ export async function composeProcedure(
   }
   const fleet = await loadFleet(checkout);
   const hidden = redactedByName(inputs);
+  // A list of any procedure can clash with this one's, so a rollout reads them all.
+  const rollouts = procedure.stages.some(isRollout) ? await readRollouts(checkout) : [];
   const stages = await Promise.all(
-    covered.map(async (stage) => ({
-      name: stage.name,
-      nodes: await Promise.all(
-        stageNodes(fleet, name, stage).map(async (host) => {
-          // One reading fills in both, so the plan shows what its digest approves.
-          const variables = await composeNodeVariables(checkout, host);
-          return {
-            node: nodeIdentitySchema.parse(host.name),
-            shown: stageSteps(redactedByName(variables), host, name, stage, hidden),
-            steps: stageSteps(variables, host, name, stage, inputs),
+    covered.map(async (stage, index) => {
+      const before = procedure.stages.slice(0, start + index);
+      const follows = new Set(
+        fleet.hosts
+          .filter((host) => before.some((each) => selects(each, host)))
+          .map((host) => host.name),
+      );
+      return isRollout(stage)
+        ? Object.assign(composeRollout(database, rollouts, name, stage.name), { follows })
+        : {
+            follows,
+            name: stage.name,
+            nodes: await Promise.all(
+              stageNodes(fleet, name, stage).map(async (host) => {
+                // One reading fills in both, so the plan shows what its digest approves.
+                const variables = await composeNodeVariables(checkout, host);
+                return {
+                  listed: [],
+                  node: nodeIdentitySchema.parse(host.name),
+                  shown: stageSteps(redactedByName(variables), host, name, stage, hidden),
+                  steps: stageSteps(variables, host, name, stage, inputs),
+                };
+              }),
+            ),
           };
-        }),
-      ),
-    })),
+    }),
   );
   const digest = sha256({
     from: first.name,
@@ -132,10 +187,14 @@ export async function composeProcedure(
     procedure: name,
     stages: stages.map((stage) => ({
       name: stage.name,
-      nodes: stage.nodes.map(({ node, steps }) => ({ node, steps })),
+      nodes: stage.nodes.map(({ listed, node, steps }) =>
+        'rollout' in stage
+          ? { listed: listed.map(({ text, thing }) => ({ text, thing })), node }
+          : { node, steps },
+      ),
     })),
   });
-  return { digest, from: first.name, stages };
+  return { digest, from: first.name, rollouts, stages };
 }
 
 /**
@@ -151,15 +210,11 @@ export function networkProblem(
   if (step === undefined) {
     return undefined;
   }
-  const what = `step ${step.name} of stage ${step.stage} changes the network of ${node}, whose connection check needs`;
-  const checks = networkChecksFor(database, node);
-  if (checks === 'access') {
-    return `${what} the operator's administrator identity file, and a procedure takes none. Make that change with handspike-hub node apply ${node} --identity-file FILE`;
-  }
-  if (checks === 'adoption' && sshRoutes(database).get(node)?.managedAccount === undefined) {
-    return `${what} the managed account for its SSH login, which the Hub does not know. To record it, adopt it again with handspike-hub node adopt`;
-  }
-  return undefined;
+  const lacks = networkChecksProblem(database, node, networkChecksFor(database, node));
+  return (
+    lacks &&
+    `step ${step.name} of stage ${step.stage} changes the network of ${node}, whose connection check needs ${lacks}`
+  );
 }
 
 /**
@@ -206,8 +261,9 @@ function checkStage(
   database: Database,
   { name, nodes }: ComposedProcedure['stages'][number],
 ): void {
-  for (const { node, steps } of nodes) {
-    const problem = networkProblem(database, node, steps);
+  for (const { listed, node, steps } of nodes) {
+    const problem =
+      networkProblem(database, node, steps) ?? listedNetworkProblem(database, node, name, listed);
     if (problem !== undefined) {
       throw new ProcedureRefusedError(`${problem}.`);
     }
@@ -234,32 +290,18 @@ function sudoProblems(
   if (!steps.some((step) => step.elevation !== undefined || step.passwordlessSudo !== undefined)) {
     return [];
   }
-  const stored = readInventory(database, node);
-  const answers = stored?.failedAt === undefined ? stored?.inventory : undefined;
   return steps.flatMap((step) => {
     const elevated = step.elevation === 'sudo' || step.elevation === 'root';
     const listed = step.passwordlessSudo ?? [];
     // Rules for the commands a `sudo` step lists stand in for full passwordless sudo.
-    const full =
-      elevated && !(step.elevation === 'sudo' && listed.length > 0)
-        ? [['full passwordless sudo', answers?.fullPasswordlessSudo] as const]
-        : [];
-    const commands = listed.map(
-      (call, index) =>
-        [
-          `passwordless sudo for its command #${String(index + 1)}`,
-          answers?.passwordlessSudo?.[permissionKey(call)],
-        ] as const,
-    );
-    const missing = [...full, ...commands].filter(([, answer]) => answer !== 'allowed');
-    return missing.length === 0
+    const missing = missingSudo(database, node, {
+      commands: listed,
+      full: elevated && !(step.elevation === 'sudo' && listed.length > 0),
+    });
+    return missing === undefined
       ? []
       : [
-          `${node}: step ${step.name} of stage ${step.stage} needs ${missing
-            .map(([what, answer]) => `${what} (${answer ?? 'the Node has not answered yet'})`)
-            .join(
-              ' and ',
-            )}. A procedure carries no password, so the step fails if sudo asks for one.`,
+          `${node}: step ${step.name} of stage ${step.stage} needs ${missing}. A procedure carries no password, so the step fails if sudo asks for one.`,
         ];
   });
 }
@@ -288,6 +330,8 @@ export type ProcedurePlan = {
     readonly nodes: readonly {
       readonly node: NodeIdentity;
       readonly steps: readonly ShownStep[];
+      /** The declarations a rollout stage lists for the Node, in place of steps. */
+      readonly listed?: readonly ShownListed[];
     }[];
   }[];
   readonly warnings: readonly string[];
@@ -312,6 +356,12 @@ function showStep(database: Database, node: NodeIdentity, step: ProcedureStepInp
   };
 }
 
+type PlanSettings = {
+  readonly checkout: string;
+  readonly database: Database;
+  readonly version: string;
+};
+
 /** Refuses a run that some Node could not be sent as written. */
 export function checkStages(database: Database, { stages }: ComposedProcedure): void {
   for (const stage of stages) {
@@ -319,42 +369,84 @@ export function checkStages(database: Database, { stages }: ComposedProcedure): 
   }
 }
 
+/**
+ * The Nodes a run can finish without: those that only its last stage selects, when that stage rolls
+ * out declarations. What they miss reaches them through catch-up.
+ */
+export function mayMiss({ stages }: ComposedProcedure): ReadonlySet<NodeIdentity> {
+  const last = stages.at(-1);
+  const needed = new Set(
+    stages.flatMap((stage) =>
+      stage === last && stage.rollout !== undefined ? [] : stage.nodes.map(({ node }) => node),
+    ),
+  );
+  return new Set(last?.nodes.flatMap(({ node }) => (needed.has(node) ? [] : [node])));
+}
+
 /** The plan to show of a procedure composed from the folder, or the refusal of one that cannot run. */
-function viewProcedure(
-  { database, version }: { readonly database: Database; readonly version: string },
+async function viewProcedure(
+  { checkout, database, version }: PlanSettings,
   { inputs, procedure }: ProcedureRequest,
   composed: ComposedProcedure,
-): ProcedurePlan {
+): Promise<ProcedurePlan> {
   checkStages(database, composed);
   const each = composed.stages.flatMap(({ nodes }) => nodes);
+  const absent = mayMiss(composed);
+  const away = [...absent].flatMap((node) => {
+    const problem = notReady(database, node);
+    const later = isPaired(database, node)
+      ? 'it catches up'
+      : 'it takes what the stage released with its first apply as a Node';
+    return problem === undefined
+      ? []
+      : [`${problem}. The last stage finishes without it, and ${later}.`];
+  });
+  const context = { checkout, database, stages: composed.rollouts };
+  const previews = await Promise.all(
+    composed.stages.map(async ({ nodes, rollout }, index) => {
+      const earlier = composed.stages.slice(0, index).flatMap((stage) => stage.rollout ?? []);
+      return Promise.all(
+        nodes.map(async ({ listed, node }) =>
+          rollout === undefined ? undefined : previewPart(context, node, rollout, listed, earlier),
+        ),
+      );
+    }),
+  );
   return {
     digest: composed.digest,
     from: composed.from,
     inputs: Object.fromEntries(redactedByName(inputs)),
     procedure,
-    stages: composed.stages.map(({ name, nodes }) => ({
+    stages: composed.stages.map(({ name, nodes }, index) => ({
       name,
-      nodes: nodes.map(({ node, shown }) => ({
-        node,
-        steps: shown.map((step) => showStep(database, node, step)),
-      })),
+      nodes: nodes.map(({ node, shown }, position) => {
+        const listed = previews[index]?.[position]?.listed;
+        return {
+          ...(listed !== undefined && { listed }),
+          node,
+          steps: shown.map((step) => showStep(database, node, step)),
+        };
+      }),
     })),
     warnings: [
       ...startProblems(
         { database, version },
         each.map(({ node }) => node),
+        absent,
       ),
+      ...away,
       ...each.flatMap(({ node, steps }) => sudoProblems(database, node, steps)),
+      ...previews.flat().flatMap((preview) => preview?.warnings ?? []),
     ],
   };
 }
 
 /** Plans a procedure from the checkout. Records nothing and sends nothing. */
 export async function planProcedure(
-  context: { readonly checkout: string; readonly database: Database; readonly version: string },
+  context: PlanSettings,
   request: ProcedureRequest,
 ): Promise<ProcedurePlan> {
-  return viewProcedure(context, request, await composeProcedure(context.checkout, request));
+  return viewProcedure(context, request, await composeProcedure(context, request));
 }
 
 const networkText: Readonly<Record<NetworkChecks, string>> = {
@@ -384,7 +476,11 @@ export function describeProcedurePlan(plan: ProcedurePlan): string[] {
     ...describeInputs(plan.inputs),
     ...plan.stages.flatMap(({ name, nodes }) => [
       `Stage ${name}:`,
-      ...nodes.flatMap(({ node, steps }) => [`  ${node}`, ...steps.flatMap(describeStep)]),
+      ...nodes.flatMap(({ listed = [], node, steps }) => [
+        `  ${node}`,
+        ...steps.flatMap(describeStep),
+        ...listed.flatMap((each) => describeListed(each, networkText)),
+      ]),
     ]),
     ...(plan.warnings.length === 0
       ? []

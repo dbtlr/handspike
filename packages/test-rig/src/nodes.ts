@@ -70,7 +70,11 @@ export async function pairAndServe(
   const asked = z.object({ code: z.string() }).parse(JSON.parse(request));
   must(await approve(asked.code), 'The approval');
   must(await pair(''), 'The pairing');
-  return guest.leave(
+  return serveAgent(guest);
+}
+
+/** Leaves the Agent of a paired guest serving, as `pairAndServe` does, such as after a stop. */
+export const serveAgent = (guest: Guest): GuestProgram =>
+  guest.leave(
     'HOME="$PWD/home" exec ./handspike-agent serve --listen 127.0.0.1:0 --state "$PWD/state" --check-in-interval 10',
   );
-}

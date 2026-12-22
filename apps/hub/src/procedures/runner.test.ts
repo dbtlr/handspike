@@ -164,7 +164,7 @@ const request = (over: { from?: string; version?: string; procedure?: string } =
 });
 
 async function start(checkout: string, over: Parameters<typeof request>[0] = {}) {
-  const { digest } = await composeProcedure(checkout, request(over));
+  const { digest } = await composeProcedure({ checkout, database }, request(over));
   return runner.start({ ...request(over), digest });
 }
 
@@ -314,7 +314,7 @@ test('a digest other than the plan’s is refused, and nothing starts', async ()
   addNode(nodeB);
   const checkout = procedureCheckout();
   serve(checkout);
-  const { digest } = await composeProcedure(checkout, request());
+  const { digest } = await composeProcedure({ checkout, database }, request());
   expect(await runner.start({ ...request({ version: '2.5.0' }), digest })).toEqual({
     outcome: 'plan-changed',
   });

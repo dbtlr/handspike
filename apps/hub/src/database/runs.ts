@@ -155,8 +155,9 @@ export type RunStore = {
   /**
    * The run of `node` whose end the Hub recorded last, a pushed run or one the Hub carries out
    * itself, with when the Hub recorded the end and how many of its operations failed or were
-   * skipped; `undefined` when no run of the Node has ended. A lost run's end counts. A
-   * procedure's run does not: it is no attempt at the Node's configuration.
+   * skipped; `undefined` when no run of the Node has ended. A lost run's end counts, and
+   * so does the end of a rollout stage's run. A run of a stage's steps is left out: it is no attempt
+   * at the Node's configuration.
    */
   lastEnded: (
     node: NodeIdentity,
@@ -353,6 +354,11 @@ function readOperation(row: OperationRow): RecordedOperation {
   };
 }
 
+/** A run that carries out declarations of the Node: an apply, or a rollout stage's part. */
+const carriesConfiguration = `(procedure_run IS NULL OR EXISTS (SELECT 1 FROM procedure_stage AS each
+  WHERE each.procedure_run = run.procedure_run AND each.stage = run.procedure_stage
+    AND each.work = 'rollout'))`;
+
 export function isRetirement(operation: { formula: string; inputs: unknown }) {
   const { inputs } = operation;
   return (
@@ -374,7 +380,7 @@ export function discoveredNeeds(database: Database, node: NodeIdentity) {
         SELECT operation, formula, reason,
           row_number() OVER (PARTITION BY formula, operation ORDER BY recorded DESC) AS position
         FROM run_operation JOIN run ON run.identity = run_operation.run
-        WHERE node = ? AND procedure_run IS NULL AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
+        WHERE node = ? AND formula <> 'procedures.step' AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
       ) WHERE position = 1 AND reason = 'needs-sudo'`)
     .all(node);
   return new Map(rows.map((row) => [row.operation, row.formula]));
@@ -413,7 +419,7 @@ export function runStore(database: Database): RunStore {
   >(
     `SELECT identity, ended_at, (SELECT COUNT(*) FROM run_operation
        WHERE run = run.identity AND status IN ('failed', 'skipped')) AS lacking
-     FROM run WHERE node = ?1 AND ended_at IS NOT NULL AND procedure_run IS NULL
+     FROM run WHERE node = ?1 AND ended_at IS NOT NULL AND ${carriesConfiguration}
      UNION ALL
      SELECT identity, ended_at, (SELECT COUNT(*) FROM hub_run_operation
        WHERE run = hub_run.identity AND status IN ('failed', 'skipped')) AS lacking

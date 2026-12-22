@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { nodeIdentitySchema, runIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
+import { z } from 'zod';
 
 import { runStore } from './runs.js';
 
@@ -43,6 +44,7 @@ export type BehindStore = {
     run: RunIdentity | undefined,
     at: string,
     needsSudo?: boolean,
+    work?: AppliedWork,
   ) => void;
   /**
    * Ends the mark of `node` after a plan that started at `plannedAt` found nothing left to do, in
@@ -51,7 +53,16 @@ export type BehindStore = {
    */
   clear: (node: NodeIdentity, plannedAt: string) => 'cleared' | 'kept';
   get: (node: NodeIdentity) => BehindRecord | undefined;
+  /** Whether an apply owes `node` one of `staged`, the operations that wait for a stage now. */
+  owes: (node: NodeIdentity, staged: readonly string[]) => boolean;
 };
+
+/**
+ * The ids of a plan's operations when an apply marks its Node: those the apply owes, and those that
+ * wait for a stage of a procedure, which it does not. A mark without them, as for a stage the Node
+ * missed, owes nothing of its own and leaves what an earlier apply owes.
+ */
+export type AppliedWork = { readonly owed: readonly string[]; readonly staged: readonly string[] };
 
 type BehindRow = {
   needs_sudo: number;
@@ -61,21 +72,42 @@ type BehindRow = {
   run: string | null;
   since: string;
   recorded_at: string;
+  owed: string | null;
 };
+
+const operationIds = z.array(z.string());
+
+// Work an earlier apply owes stays owed when a stage has come to hold it since. `before` is undefined
+// for a Node marked by a Hub that did not record what it owed, which may be any of it.
+const owedAfter = (before: readonly string[] | undefined, { owed, staged }: AppliedWork) => [
+  ...new Set([...owed, ...staged.filter((id) => before?.includes(id) ?? true)]),
+];
 
 export function behindStore(database: Database): BehindStore {
   const runs = runStore(database);
   const upsert = database.query(
-    `INSERT INTO node_behind (node, reason, detail, run, since, recorded_at,needs_sudo)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?5,?6)
+    `INSERT INTO node_behind (node, reason, detail, run, since, recorded_at,needs_sudo,owed)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?5,?6,?7)
      ON CONFLICT (node) DO UPDATE SET
-       reason = excluded.reason, needs_sudo=excluded.needs_sudo,
+       reason = excluded.reason, needs_sudo=excluded.needs_sudo, owed=excluded.owed,
        detail = excluded.detail,
        run = excluded.run,
        recorded_at = MAX(recorded_at, excluded.recorded_at)`,
   );
   const find = database.query<BehindRow, [string]>('SELECT * FROM node_behind WHERE node = ?');
   const remove = database.query('DELETE FROM node_behind WHERE node = ?');
+
+  // What the run of the mark completed is delivered, whatever an edit made of its declaration since.
+  const owedOf = ({ owed, reason, run }: BehindRow): readonly string[] | undefined => {
+    if (owed === null) {
+      return undefined;
+    }
+    const pushed = run !== null && (reason === 'applying' || reason === 'unreached');
+    const operations = pushed ? runs.get(runIdentitySchema.parse(run))?.operations : undefined;
+    return operationIds
+      .parse(JSON.parse(owed))
+      .filter((id) => !operations?.some((op) => op.id === id && op.status === 'completed'));
+  };
 
   const clear = database.transaction(
     (node: NodeIdentity, plannedAt: string): 'cleared' | 'kept' => {
@@ -110,9 +142,22 @@ export function behindStore(database: Database): BehindStore {
             since: row.since,
           };
     },
-    mark: (node, reason, detail, run, at, needsSudo) => {
+    mark: (node, reason, detail, run, at, needsSudo, work) => {
       assertInstant('at', at);
-      upsert.run(node, reason, detail, run ?? null, at, needsSudo ? 1 : 0);
+      database
+        .transaction(() => {
+          const row = find.get(node);
+          const before = row === null ? [] : owedOf(row);
+          const owed = work === undefined ? before : owedAfter(before, work);
+          const recorded = owed === undefined ? null : JSON.stringify(owed);
+          upsert.run(node, reason, detail, run ?? null, at, needsSudo ? 1 : 0, recorded);
+        })
+        .immediate();
+    },
+    owes: (node, staged) => {
+      const row = find.get(node);
+      const owed = row === null ? [] : owedOf(row);
+      return staged.some((id) => owed?.includes(id) ?? true);
     },
   };
 }

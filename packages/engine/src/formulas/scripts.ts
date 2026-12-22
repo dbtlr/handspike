@@ -339,10 +339,11 @@ export const scriptMove: Formula<ScriptMoveOperation, true> = {
 export const scriptOutputsThing = (name: string) => `scripts.outputs:${name}`;
 
 /**
- * Reads the outputs of an absent step for the downs of its absent consumers, which run before the
- * step's own down. It runs the step's check as `scripts.step` does, and the outputs stay in the
- * run when the check exits 0 or 2, both of which mean the step is still there. It changes nothing
- * and keeps nothing.
+ * Reads the outputs of a step for its consumers without ever running its apply or down. It runs the
+ * step's check as `scripts.step` does, changes nothing and keeps nothing. For an absent step, whose
+ * absent consumers' downs run before its own, the outputs stay in the run when the check exits 0 or
+ * 2, both of which mean the step is still there. A present step, which a procedure's stage keeps
+ * from being applied, must hold: any other exit fails the read.
  */
 export const scriptOutputs: Formula<Exclude<ScriptOperation, { retire: true }>, number> = {
   name: 'scripts.outputs',
@@ -350,11 +351,17 @@ export const scriptOutputs: Formula<Exclude<ScriptOperation, { retire: true }>, 
   privilege: 'user',
   inputs: scriptInputs,
   subject: (step) => step.name,
-  describe: (step) => `read the outputs of ${step.name} for the downs of its consumers`,
+  describe: (step) =>
+    `read the outputs of ${step.name} for ${step.state === 'absent' ? 'the downs of its consumers' : 'its consumers'}`,
   probe: async (ctx, step) => {
     const probed = await checkStep(ctx, step);
     if (!probed.known || probed.detail !== undefined) {
       return probed;
+    }
+    if (step.state === 'present' && probed.found !== 0) {
+      throw new Error(
+        `the check of ${step.name} exited ${String(probed.found)}, so it has no outputs to read, and its apply does not run here`,
+      );
     }
     const detail =
       probed.found === 1 ? `${step.name} is already absent` : `read the outputs of ${step.name}`;

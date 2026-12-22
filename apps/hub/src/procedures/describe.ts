@@ -1,11 +1,20 @@
+import { thingsOfId } from '@handspike/engine/plan/declarations.js';
+
 import { networkDetail } from '../database/network-hold.js';
 import type { NetworkHold } from '../database/network-hold.js';
-import type { ProcedureRunRecord, RecordedStep } from '../database/procedures.js';
+import type { ProcedureRunRecord, RecordedListed, RecordedStep } from '../database/procedures.js';
 import type { RunRecord } from '../database/runs.js';
 import { stepDigest } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
 
 // The sentences that say why a procedure stopped.
+
+/**
+ * A problem with a Fleet file without the file's text. A YAML problem quotes the file from its first
+ * line break on. The record outlives that text, which can hold a secret, so it keeps only the file,
+ * the problem and its place.
+ */
+export const withoutSource = (message: string): string => message.replace(/:?\n[^]*$/u, '');
 
 type Before = ProcedureRunRecord['stages'][number];
 type After = ComposedProcedure['stages'][number];
@@ -16,6 +25,17 @@ function stageChanges(before: Before, after: After): string[] {
   const is = new Map(after.nodes.map(({ node, steps }) => [node, steps]));
   const joined = [...is.keys()].filter((node) => !was.has(node));
   const left = [...was.keys()].filter((node) => !is.has(node));
+  const lists = new Map(after.nodes.map(({ listed, node }) => [node, listed]));
+  const relisted = before.nodes.flatMap(({ listed: approved = [], node }) => {
+    const texts = new Map(lists.get(node)?.map(({ text, thing }) => [thing, text]));
+    const listed =
+      approved.length === texts.size && approved.every(({ thing }) => texts.has(thing));
+    return lists.has(node) && !listed
+      ? [`what stage ${name} lists changed on ${node}`]
+      : approved
+          .filter(({ text, thing }) => texts.has(thing) && texts.get(thing) !== text)
+          .map((each) => `${each.name} of stage ${name} changed on ${node}`);
+  });
   const changed = [...is].flatMap(([node, steps]) => {
     const approved = was.get(node);
     if (approved === undefined) {
@@ -34,6 +54,7 @@ function stageChanges(before: Before, after: After): string[] {
     ...(joined.length > 0 ? [`stage ${name} now selects ${joined.join(', ')}`] : []),
     ...(left.length > 0 ? [`stage ${name} no longer selects ${left.join(', ')}`] : []),
     ...changed,
+    ...relisted,
   ];
 }
 
@@ -54,12 +75,16 @@ export function describeNodeFailure(
   steps: readonly RecordedStep[],
   { node, operations, outcome }: Pick<RunRecord, 'node' | 'operations' | 'outcome'>,
   hold: NetworkHold | null,
+  /** Names the operation at a position; a step by default. */
+  nameOf?: (position: number) => string,
 ): string {
   // The operations are the steps, in the same order.
   const position = operations.findIndex(({ status }) => status !== 'completed');
   const failed = operations[position];
   const step = steps[position];
-  const what = `${step?.action === true ? 'action' : 'step'} ${step?.name ?? String(position + 1)}`;
+  const what =
+    nameOf?.(position) ??
+    `${step?.action === true ? 'action' : 'step'} ${step?.name ?? String(position + 1)}`;
   const recovery =
     hold === null ? '' : `. ${node} has a network recovery hold. ${networkDetail(hold)}`;
   if (failed?.status === 'failed' && failed.outcomeUnknown) {
@@ -75,4 +100,26 @@ export function describeNodeFailure(
     return `${what} failed on ${node}: ${failed.detail ?? 'no detail'}${recovery}`;
   }
   return `${node} did not start ${what}: ${failed?.detail ?? 'no detail'}${recovery}`;
+}
+
+/** The name of the listed declaration an operation carries out, or its id for a read outside the list. */
+export function listedName(listed: readonly RecordedListed[], id: string): string {
+  const things = thingsOfId(id);
+  return listed.find(({ thing }) => things.includes(thing))?.name ?? id;
+}
+
+/** Why a rollout stage's part for one Node, which ended, did not complete. */
+export function describePartFailure(
+  listed: readonly RecordedListed[],
+  run: Pick<RunRecord, 'node' | 'operations' | 'outcome'>,
+  hold: NetworkHold | null,
+): string {
+  // Independent operations go on past a failure, so the first one short of its end may only have
+  // waited for the one that failed.
+  const operations = run.operations.toSorted(
+    (a, b) => Number(b.status === 'failed') - Number(a.status === 'failed'),
+  );
+  return describeNodeFailure([], { ...run, operations }, hold, (position) =>
+    listedName(listed, operations[position]?.id ?? ''),
+  );
 }

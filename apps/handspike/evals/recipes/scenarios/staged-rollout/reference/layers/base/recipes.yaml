@@ -1,0 +1,27 @@
+recipes:
+  feed-server:
+    inputs: [version, port]
+    packages:
+      server: { manager: apt, name: feed-server, version: '${version}' }
+    files:
+      '~/.config/feed/server.conf': { content: "port = ${port}\n" }
+  feed-client:
+    inputs: [version, port]
+    packages:
+      client: { manager: apt, name: feed-client, version: '${version}' }
+    files:
+      '~/.config/feed/client.conf': { content: "server = node-a:${port}\n" }
+    expose:
+      command: { value: /usr/bin/feed-client, requires: [client] }
+  feed-sync:
+    inputs: [command]
+    jobs:
+      feed-sync:
+        command: '${command}'
+        args: [sync]
+        log: ~/feed-sync.log
+        schedule: { everyMinutes: 15 }
+  feed-tools:
+    inputs: [version]
+    packages:
+      tools: { manager: apt, name: feed-tools, version: '${version}' }

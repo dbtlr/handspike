@@ -119,11 +119,22 @@ function textOf(bytes: Uint8Array): string | null {
   }
 }
 
+// The files of each composition, by its sources: a copy edited between two reads would otherwise give
+// a plan bytes other than the ones a release or an approval was compared with.
+const renderings = new WeakMap<Composed['files'], Promise<OwnedFile[]>>();
+
 /**
  * Only an opted-in template expands variables in plain text. Invalid UTF-8 has no content
- * here. Rendered data gets a handspike header where the format allows one.
+ * here. Rendered data gets a handspike header where the format allows one. One composition is
+ * rendered once.
  */
 export async function renderFiles(composed: Composed): Promise<OwnedFile[]> {
+  const rendering = renderings.get(composed.files) ?? render(composed);
+  renderings.set(composed.files, rendering);
+  return rendering;
+}
+
+async function render(composed: Composed): Promise<OwnedFile[]> {
   const rendered: OwnedFile[] = [];
   for (const [path, { copy, data }] of declared(composed)) {
     if (copy !== undefined) {

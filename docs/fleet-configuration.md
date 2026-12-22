@@ -10,6 +10,9 @@ checkout to install it for Claude Code and for agents that read `.agents/skills/
 Work that must happen in order across Nodes, such as updating a server before
 its clients, goes in a [procedure](procedures.md). A procedure's steps are
 run when an operator starts it, and are not part of any Node's configuration.
+A procedure can also [list declarations](procedures.md#roll-out-declarations-in-a-stage)
+of this folder. An edit to a listed declaration starts no run and reaches
+none of that stage's Nodes until the stage releases it.
 
 Keep [additional accounts and SSH device keys](server-access.md) in a separate
 server recipe. The Hub reads it only when an operator selects it with
@@ -245,6 +248,8 @@ view:
 Editing the checkout alone starts no run. If an earlier apply left the Node
 behind, the Hub plans again from the current checkout when it finishes that
 apply. New or edited routine steps can run then without another apply request.
+A step that a procedure's stage lists is the exception: it waits for
+[that stage to release it](procedures.md#what-a-listing-holds).
 
 Set `changesNetwork: true` on a step whose apply or down affects connectivity.
 The Hub shows the checks and requires a reviewed digest. See

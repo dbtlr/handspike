@@ -1,14 +1,18 @@
 import type { Database } from 'bun:sqlite';
 
+import { describeHoldReason } from '@handspike/api/describe.js';
 import type { DriftReason } from '@handspike/api/drift.js';
 import { logIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import type { HoldReason, PlanRequest, PlanView, RecipeTrace } from '@handspike/api/requests.js';
+import { splitHolds } from '@handspike/api/requests.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { currentCaptureSourceIds } from '@handspike/engine/capture/sources/index.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
 import { HostNotFoundError } from '@handspike/engine/fleet/repo.js';
+import { readRollouts } from '@handspike/engine/fleet/rollouts.js';
+import type { ListedStage } from '@handspike/engine/fleet/rollouts.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { filesFile, filesLink } from '@handspike/engine/formulas/files.js';
@@ -18,7 +22,9 @@ import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import {
   checkAccount,
   scriptMoveNames,
+  scriptOutputs,
   scriptOutputsThing,
+  scriptStep,
   scriptThing,
 } from '@handspike/engine/formulas/scripts.js';
 import { settingsKey } from '@handspike/engine/formulas/settings.js';
@@ -33,6 +39,7 @@ import { jobState } from '@handspike/engine/jobs/schema.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
 import { packageKey, packageObservation } from '@handspike/engine/packages/schema.js';
+import { thingsOf, touchedBy } from '@handspike/engine/plan/declarations.js';
 import { plan } from '@handspike/engine/plan/index.js';
 import { planRun } from '@handspike/engine/plan/run.js';
 import { observed as captured } from '@handspike/engine/plan/types.js';
@@ -42,12 +49,18 @@ import { cliNext, sudoCommand } from '@handspike/service/sudo.js';
 
 import { accessRoute } from '../database/access-routes.js';
 import { behindStore } from '../database/behind.js';
+import type { AppliedWork } from '../database/behind.js';
 import { readInventory } from '../database/inventory.js';
 import { plannedRecovery } from '../database/network-hold.js';
+import { releaseStore } from '../database/releases.js';
+import type { StageRef } from '../database/releases.js';
 import { discoveredNeeds, isRetirement } from '../database/runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
+import { stageGate } from '../rollouts/gate.js';
+import type { ListedThing } from '../rollouts/gate.js';
+import { readInstead } from '../rollouts/reads.js';
 import { observationsFromState } from './observations.js';
 import { aptElevations, connectSetup, preparePackages } from './packages.js';
 import { hasFullPasswordlessSudo } from './standing-sudo.js';
@@ -116,6 +129,11 @@ export type NodePlan = {
   readonly cannotApply: readonly PlanRow[];
   readonly run: readonly PlannedOperation[];
   readonly held: readonly HeldOperation[];
+  /** The last stages the Node missed: whether it now matches what each released. */
+  readonly missed?: {
+    readonly matched: readonly StageRef[];
+    readonly owed: readonly StageRef[];
+  };
 };
 
 /** Why the Hub makes no plan for a Node. */
@@ -146,6 +164,38 @@ export type PlanContext = {
   readonly now: () => string;
   /** The formulas the Hub describes and classifies operations by; the engine's by default. */
   readonly formulas?: ReadonlyMap<string, Formula>;
+};
+
+/** One declaration a stage lists for a Node, with the work its part has for it. */
+export type PartDeclaration = Pick<ListedThing, 'name' | 'thing'> & {
+  /** The ids of the operations that carry it out: none when the Node matches it. */
+  readonly operations: readonly string[];
+  /** Why the Node cannot come to match it in this stage. */
+  readonly problem?: string;
+};
+
+/** What a stage sends one Node, planned from the Node's latest report. */
+export type PartOutcome =
+  | {
+      readonly kind: 'planned';
+      readonly run: readonly PlannedOperation[];
+      readonly declarations: readonly PartDeclaration[];
+      /** The Node's state the part was planned from. */
+      readonly basis: NodePlan['basis'];
+    }
+  | { readonly kind: 'refused'; readonly refusal: PlanRefusal };
+
+/** A plan's context with the lists already read, whose compositions the plan then uses. */
+export type PartContext = PlanContext & {
+  readonly stages: readonly ListedStage[];
+  /** Plans each listed step as unsettled, when what the Node last reported of it can be old. */
+  readonly recheckSteps?: boolean;
+};
+
+type PlannedWithParts = {
+  readonly kind: 'planned';
+  readonly plan: NodePlan;
+  readonly declarations: readonly PartDeclaration[];
 };
 
 /** The operating system a Node's declared `os` reports as its platform. */
@@ -280,6 +330,20 @@ export function networkChecksFor(database: Database, node: NodeIdentity) {
   return sshRoutes(database).get(node) ? 'adoption' : 'agent';
 }
 
+/** What a procedure lacks for the connection checks that follow a network change on `node`, if any. */
+export function networkChecksProblem(
+  database: Database,
+  node: NodeIdentity,
+  checks: RunOperation['network'],
+): string | undefined {
+  if (checks === 'access') {
+    return `the operator's administrator identity file, and a procedure takes none. Make that change with handspike-hub node apply ${node} --identity-file FILE`;
+  }
+  return checks === 'adoption' && sshRoutes(database).get(node)?.managedAccount === undefined
+    ? `the managed account for its SSH login, which the Hub does not know. To record it, adopt it again with handspike-hub node adopt`
+    : undefined;
+}
+
 /** Whether an operation needs a person: its formula wants more than the user account, or it says so. */
 export function isAttended(op: Operation, formulas: ReadonlyMap<string, Formula>): boolean {
   const privilege = formulas.get(op.formula)?.privilege;
@@ -321,10 +385,20 @@ export function holdBack(
   };
 }
 
-/** Whether the plan sends nothing and holds nothing: the Node matches its configuration. */
-export const nothingLeftToDo = (p: NodePlan): boolean => p.run.length === 0 && p.held.length === 0;
+/** The ids of what an apply of the plan owes the Node, and of what waits for a stage of a procedure. */
+export function workOf({ held, run }: Pick<NodePlan, 'held' | 'run'>): AppliedWork {
+  const { owed, staged } = splitHolds(held);
+  return {
+    owed: [...run.map(({ operation }) => operation.id), ...owed.map(({ id }) => id)],
+    staged: staged.map(({ id }) => id),
+  };
+}
 
-const refused = (refusal: PlanRefusal): PlanOutcome => ({ kind: 'refused', refusal });
+/** Whether an apply is done with the Node: what is left, if anything, waits for a stage. */
+export const nothingOwed = (p: NodePlan): boolean =>
+  p.run.length === 0 && splitHolds(p.held).owed.length === 0;
+
+const refused = (refusal: PlanRefusal) => ({ kind: 'refused' as const, refusal });
 
 /**
  * Plans for `node` from its composed configuration, its stored state, and the home folder and
@@ -343,7 +417,7 @@ export async function planNode(
   const plannedAt = context.now();
   const formulas = context.formulas ?? builtInFormulas;
   try {
-    return await planFor(
+    const planned = await planFor(
       context,
       formulas,
       node,
@@ -351,6 +425,7 @@ export async function planNode(
       plannedAt,
       startedBy === 'operator' ? request : {},
     );
+    return planned.kind === 'refused' ? planned : { kind: 'planned', plan: planned.plan };
   } catch (error) {
     return refused({
       detail: error instanceof Error ? error.message : String(error),
@@ -359,23 +434,69 @@ export async function planNode(
   }
 }
 
+/**
+ * Plans the part of `stage` for `node`: only operations on what the stage lists for it, and the reads
+ * of outputs they take from settled steps outside the list. It holds nothing for the stage itself, so
+ * it reads the same before the stage releases, as a preview, and after. The approval of the procedure
+ * stands in for each approval an apply would ask for, and sudo gets no password. A preview names the
+ * stages that come `earlier`, whose work is done when this one runs. Changes nothing.
+ */
+export async function planPart(
+  context: PartContext,
+  node: NodeIdentity,
+  stage: StageRef,
+  earlier: readonly StageRef[] = [],
+): Promise<PartOutcome> {
+  const formulas = context.formulas ?? builtInFormulas;
+  try {
+    const request = { approveJobs: true };
+    const at = context.now();
+    const planned = await planFor(context, formulas, node, 'operator', at, request, stage, earlier);
+    if (planned.kind === 'refused') {
+      return planned;
+    }
+    const { basis, run } = planned.plan;
+    return { basis, declarations: planned.declarations, kind: 'planned', run };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { kind: 'refused', refusal: { detail, kind: 'planning-failed' } };
+  }
+}
+
 async function planFor(
-  { checkout, database }: PlanContext,
+  { checkout, database, recheckSteps = false, stages }: PlanContext & Partial<PartContext>,
   formulas: ReadonlyMap<string, Formula>,
   node: NodeIdentity,
   startedBy: StartedBy,
   plannedAt: string,
   { approveJobs = false, identity = false, sudo = false }: LocalPlanRequest,
-): Promise<PlanOutcome> {
+  part?: StageRef,
+  earlier: readonly StageRef[] = [],
+): Promise<ReturnType<typeof refused> | PlannedWithParts> {
   let composed;
   try {
-    composed = await composeNode(checkout, node);
+    // Planning adds package setup to the steps, which must not reach another plan of the reading.
+    const read = stages?.find((each) => each.nodes.has(node))?.nodes.get(node)?.composed;
+    composed =
+      read === undefined
+        ? await composeNode(checkout, node)
+        : { ...read, scripts: new Map(read.scripts) };
   } catch (error) {
     if (error instanceof HostNotFoundError) {
       return refused({ detail: error.message, kind: 'not-declared' });
     }
     throw error;
   }
+  // Every plan reads every procedure's lists, and none is made while one of them cannot be read.
+  const gate = stageGate(
+    database,
+    stages ?? (await readRollouts(checkout, new Map([[node, composed]]))),
+    node,
+  );
+  const mine = new Map(part && gate.listed(part).map((each) => [each.thing, each]));
+  const inPart = (op: Operation) => touchedBy(op).some(({ thing }) => mine.has(thing));
+  const early = new Set(earlier.flatMap((stage) => gate.listed(stage).map(({ thing }) => thing)));
+  const waitsForStage = (op: Operation) => gate.hold(op, part && [part]);
   const reported = lastReports(database).get(node);
   const stored = nodeStateStore(database).get(node);
   if (reported === undefined || stored === undefined) {
@@ -420,6 +541,13 @@ async function planFor(
     inspection && !inspection.failedAt ? inspection.inventory : undefined,
     reported.home,
   );
+  // The planner plans a step in this map as unsettled, whatever the Node last reported of it.
+  const unproven = new Map(discovered);
+  for (const { declaration, thing } of recheckSteps ? mine.values() : []) {
+    if (declaration?.kind === 'step') {
+      unproven.set(thing, scriptStep.name);
+    }
+  }
   const heldFormulas = new Set(reported.formulas.map(({ name, version }) => `${name}\n${version}`));
   // A change the Agent can take two ways, such as a renamed step's check, is planned the way the
   // Agent holds a formula for.
@@ -429,7 +557,7 @@ async function planFor(
     undefined,
     reported.home,
     finishingRun,
-    discovered,
+    unproven,
     ({ name, version }) => heldFormulas.has(`${name}\n${version}`),
   );
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
@@ -440,9 +568,23 @@ async function planFor(
     lost.things,
     observed.observations,
   );
-  const changes = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
-  connectSetup(changes, setup);
-  const operations = planRun(changes);
+  const all = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
+  connectSetup(all, setup);
+  // A settled step that waits for its stage still supplies its consumers, and never runs its apply.
+  const changes = readInstead(
+    all,
+    (op) => waitsForStage(op) !== undefined || (part !== undefined && !inPart(op)),
+  );
+  const { operations, outside } =
+    part === undefined
+      ? { operations: planRun(changes), outside: new Set<string>() }
+      : partOf(planRun(changes), inPart, (op) =>
+          touchedBy(op).some(({ thing }) => early.has(thing)),
+        );
+  const missed = releaseStore(database).missed(node);
+  const unsettled = new Set(
+    all.flatMap((change) => (change.recheckOnly === undefined ? thingsOf(change) : [])),
+  );
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
   const packagesChangingNetwork = new Set(
     composed.packages?.items
@@ -521,7 +663,8 @@ async function planFor(
     operations.map((op) => {
       const checks = network.get(op.id);
       const detail = describeOperation(formulas, op);
-      if (!checks) {
+      // A procedure's plan says itself what follows a network change.
+      if (!checks || part !== undefined) {
         return [op.id, detail] as const;
       }
       const ssh = {
@@ -566,6 +709,12 @@ async function planFor(
   const overLimit = checks && !passwordlessSudoSchema.safeParse(checks).success;
   // Propagate missing prerequisites first. Authorization cannot release those holds.
   const prerequisites = holdBack(toSend, (op): HoldReason | undefined => {
+    const waits: HoldReason | undefined = outside.has(op.id)
+      ? { kind: 'requires-held', operation: op.id }
+      : waitsForStage(op);
+    if (waits !== undefined) {
+      return waits;
+    }
     if (!heldFormulas.has(`${op.formula}\n${op.formulaVersion}`)) {
       return { formula: op.formula, kind: 'formula-not-held', version: op.formulaVersion };
     }
@@ -604,6 +753,10 @@ async function planFor(
       return { kind: 'requires-held', operation: hold };
     }
     const required = requirements.get(op.id);
+    if (part !== undefined) {
+      // Sudo decides itself: a procedure warns, and sends the work without a password.
+      return inventoryHold({ needsFacts: required?.needsFacts });
+    }
     if (overLimit && required?.permissionKeys?.length) {
       return {
         kind: 'requires-held',
@@ -631,21 +784,42 @@ async function planFor(
         operation: 'approval to install a recurring command as another account',
       };
     }
-    return (!sudo && needs.has(op.id)) || (startedBy === 'report' && op.attended)
+    return (!sudo && part === undefined && needs.has(op.id)) ||
+      (startedBy === 'report' && op.attended)
       ? { kind: 'attended' }
       : undefined;
   });
   const omitted = split.held.some(
     ({ id, reason }) =>
       (reason.kind === 'attended' && needs.has(id)) ||
-      (reason.kind === 'requires-held' && reason.sudoPermission !== undefined),
+      (reason.kind === 'requires-held' &&
+        (reason.sudoPermission !== undefined || reason.rollout !== undefined)),
   )
     ? unusedChecks(changes, split.run)
     : new Set<string>();
   const descriptionOf = (id: string): string => described.get(id) ?? id;
   const traced = recipeTraces(composed, operations);
   const carriedBy = Map.groupBy(changes, ({ op }) => op?.id);
+  const declare = ({ name, thing }: ListedThing): PartDeclaration => {
+    const acts = new Set(
+      operations.flatMap((op) =>
+        touchedBy(op).some((each) => each.thing === thing) ? [op.id] : [],
+      ),
+    );
+    const held = split.held.find(({ id }) => acts.has(id));
+    const left = changes.find((change) => !change.op && thingsOf(change).includes(thing));
+    const problem =
+      held === undefined ? left?.detail : describePartHold(held.reason, node, outside, described);
+    return {
+      name,
+      operations: split.run.flatMap(({ id }) => (acts.has(id) ? [id] : [])),
+      ...(problem !== undefined && { problem }),
+      thing,
+    };
+  };
+  const declarations = [...mine.values()].map(declare);
   return {
+    declarations,
     kind: 'planned',
     plan: {
       ...(identity && { identity: true as const }),
@@ -663,6 +837,12 @@ async function planFor(
         reason,
         trace: traced.get(id),
       })),
+      ...(missed.length > 0 && {
+        missed: {
+          matched: missed.filter((stage) => gate.matches(stage, unsettled)),
+          owed: missed.filter((stage) => !gate.matches(stage, unsettled)),
+        },
+      }),
       node,
       plannedAt,
       recovery: plannedRecovery(database, node),
@@ -683,6 +863,68 @@ async function planFor(
       sudo,
     },
   };
+}
+
+/**
+ * The operations of a stage's part among `operations`: those `inPart` names, the reads of outputs
+ * they take, and what else they wait for. That last is work outside the list that is not settled,
+ * so it is never sent, and `outside` holds what waits for it. `delivered` names work that another
+ * stage has done by then.
+ */
+function partOf(
+  operations: readonly Operation[],
+  inPart: (op: Operation) => boolean,
+  delivered: (op: Operation) => boolean,
+) {
+  const byId = new Map(operations.map((op) => [op.id, op]));
+  const kept = new Set<string>();
+  const outside = new Set<string>();
+  const keep = (op: Operation) => {
+    if (kept.has(op.id)) {
+      return;
+    }
+    kept.add(op.id);
+    if (!inPart(op) && op.formula !== scriptOutputs.name) {
+      outside.add(op.id);
+      return;
+    }
+    for (const id of op.requires) {
+      const required = byId.get(id);
+      if (required !== undefined && !delivered(required)) {
+        keep(required);
+      }
+    }
+  };
+  const listed = operations.filter(inPart);
+  for (const op of listed) {
+    keep(op);
+  }
+  // Package work waits for a new update policy without naming it.
+  const policy = byId.get(policyId);
+  if (policy !== undefined && listed.some((op) => op.formula === packageFormula.name)) {
+    keep(policy);
+  }
+  return {
+    operations: operations
+      .filter(({ id }) => kept.has(id))
+      .map(({ requires, ...op }): Operation => {
+        const left = requires.filter((id) => kept.has(id));
+        return Object.assign(op, { requires: outside.has(op.id) ? [] : left });
+      }),
+    outside,
+  };
+}
+
+function describePartHold(
+  reason: HoldReason,
+  node: NodeIdentity,
+  outside: ReadonlySet<string>,
+  described: ReadonlyMap<string, string>,
+): string {
+  const id = reason.kind === 'requires-held' ? reason.operation : '';
+  return outside.has(id)
+    ? `it waits for work this stage does not list: ${described.get(id) ?? id}. Apply ${node} first`
+    : describeHoldReason(reason);
 }
 
 // A held consumer cannot use fresh outputs. Renew one-run proofs together
@@ -810,7 +1052,7 @@ async function againChanges(
 }
 
 /** The plan without the inputs of its operations, as `node plan` and the plan request give it. */
-export function planView(nodePlan: NodePlan, next = cliNext): PlanView {
+export function planView({ missed: _missed, ...nodePlan }: NodePlan, next = cliNext): PlanView {
   return {
     ...nodePlan,
     ...(!nodePlan.sudo && nodePlan.held.some((entry) => entry.needsSudo)

@@ -451,6 +451,29 @@ The test prints the key lines of its proof, each on a line that starts with `[pr
 
 The test removes the guest folder, `~/handspike-procedures`, at the end. Run `bun run rig:down` and close the tmux session afterward.
 
+### Prove a rollout across two Nodes
+
+The rollout test, `src/rollout.rig.test.ts`, proves the [rollout stages](../../docs/procedures.md#roll-out-declarations-in-a-stage) of a procedure with the shipped programs on two real Nodes at once: `node-a` is the Debian guest and `node-b` the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. It downloads nothing onto the guests.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/rollout.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+The test prints the key lines of its proof, each on a line that starts with `[rollout]`. One recipe use places a file and a step on both Nodes. The procedure lists it for `node-a` in its first stage, and for every Node tagged `client`, which is `node-b`, in its last. The test checks that:
+
+1. `node apply node-b` sends an unlisted file, holds the listed ones for their stage, and leaves `node-b` not behind.
+2. When an apply is made while the Agent of `node-b` is off, catch-up sends the unlisted edit when it returns, and holds the listed ones.
+3. `procedure run` delivers the listed declarations to both Nodes, and nothing else that is pending on `node-a`.
+4. An edit to the use reaches neither Node by itself.
+5. With the Agent of `node-b` off, `procedure run` exits 0 and names `node-b`. `procedure status` shows it as still to catch up.
+6. When the Agent of `node-b` starts again, the Node takes the release with no other command, and applies the step once.
+
+The test removes the guest folder, `~/handspike-rollout`, at the end. Run `bun run rig:down` and close the tmux session afterward.
+
 ### Prove mixed-tool recipes
 
 The mixed recipe test, `src/mixed-recipes.rig.test.ts`, proves the [named recipe example](../../docs/fleet-configuration.md#compose-named-recipes) with real Git, uv, rustup and T3 Code, on each test machine. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. To run one guest, add `-t linux` or `-t macos`. The guests need the downloads of the workspace test, plus the pinned uv and rustup in `src/toolchains.ts` and a toolchain from the Rust release server.

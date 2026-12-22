@@ -1,12 +1,21 @@
 import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { thingsOfId } from '@handspike/engine/plan/declarations.js';
 import { escapeControlCharacters } from '@loomcli/core';
 
 import { procedureStore } from '../database/procedures.js';
-import type { ProcedureRunRecord, ProcedureRunState, StageState } from '../database/procedures.js';
+import type {
+  ProcedureRunRecord,
+  ProcedureRunState,
+  RecordedStep,
+  StageState,
+} from '../database/procedures.js';
+import { releaseStore } from '../database/releases.js';
 import { runStore } from '../database/runs.js';
 import type { RecordedOperation, RunRecord } from '../database/runs.js';
+import { sameStage } from '../rollouts/gate.js';
+import { isPaired } from '../rollouts/missed.js';
 
 // What a procedure run did, read from the Hub's database: how far each stage got, and each step's
 // status on each Node as the latest report left it, so a Node that reports after the procedure
@@ -20,7 +29,19 @@ type NodeOutcome =
   | 'completed'
   | 'failed'
   /** The Hub cannot tell: the Node went away, or its Agent restarted while a step ran. */
-  | 'unknown';
+  | 'unknown'
+  /** The last stage finished without the Node, which has yet to match what the stage released. */
+  | 'to-catch-up'
+  | 'caught-up'
+  /** The same for a machine that was not paired. */
+  | 'skipped';
+
+/** The status of one listed declaration on a Node: `held` when the stage cannot bring it about. */
+type ListedStatus = {
+  readonly name: string;
+  readonly status: StepStatus['status'] | 'held';
+  readonly detail?: string;
+};
 
 type StepStatus = {
   readonly name: string;
@@ -50,8 +71,12 @@ export type ProcedureStatus = {
       /** The run whose entries the Node's activity audit log holds. */
       readonly run?: RunIdentity;
       readonly steps: readonly StepStatus[];
+      /** The declarations a rollout stage lists for the Node, in place of steps. */
+      readonly listed?: readonly ListedStatus[];
     }[];
   }[];
+  /** The Nodes the last stage finished without that have yet to match what it released. */
+  readonly catchUp: readonly NodeIdentity[];
 };
 
 /** The latest run of one procedure, as the list of procedures shows it. */
@@ -73,11 +98,100 @@ function outcomeOf(run: RunRecord | undefined, givenUp: boolean): NodeOutcome {
   return run.operations.some(({ outcomeUnknown }) => outcomeUnknown) ? 'unknown' : 'failed';
 }
 
+// The status of an operation, with one an Agent's stop cut short told apart.
+const statusOf = ({ detail, neverRan, outcomeUnknown, status }: RecordedOperation) => ({
+  ...(detail !== undefined && { detail }),
+  status: outcomeUnknown || neverRan ? ('interrupted' as const) : status,
+});
+
+function stepStatus(
+  { action, name }: RecordedStep,
+  operation: RecordedOperation | undefined,
+): StepStatus {
+  return {
+    action,
+    name,
+    ...(operation === undefined ? { status: 'pending' } : statusOf(operation)),
+  };
+}
+
+type RecordedNode = ProcedureRunRecord['stages'][number]['nodes'][number];
+
+// Furthest from done first, so that one declaration of two operations shows what it still lacks.
+const byProgress: readonly ListedStatus['status'][] = [
+  'held',
+  'failed',
+  'interrupted',
+  'skipped',
+  'working',
+  'pending',
+  'completed',
+];
+
+function listedStatuses(
+  { listed = [], missed, part }: RecordedNode,
+  run: RunRecord | undefined,
+): ListedStatus[] {
+  return listed.flatMap(({ name, text, thing }): ListedStatus[] => {
+    // A problem without a name keeps the whole part from the Node.
+    const problem =
+      part?.problems.find((each) => each.name === name) ??
+      part?.problems.find((each) => each.name === undefined);
+    const found: Omit<ListedStatus, 'name'>[] = [
+      ...(problem === undefined ? [] : [{ detail: problem.detail, status: 'held' as const }]),
+      ...(run?.operations ?? []).filter(({ id }) => thingsOfId(id).includes(thing)).map(statusOf),
+    ];
+    const [first] = found.toSorted(
+      (a, b) => byProgress.indexOf(a.status) - byProgress.indexOf(b.status),
+    );
+    if (first !== undefined) {
+      return [{ ...first, name }];
+    }
+    if (text === null) {
+      return [];
+    }
+    const settled = part !== undefined && missed === undefined;
+    return [
+      settled
+        ? { detail: 'already holds', name, status: 'completed' }
+        : { name, status: 'pending' },
+    ];
+  });
+}
+
+function partOutcome(
+  { missed, part }: RecordedNode,
+  run: RunRecord | undefined,
+  givenUp: boolean,
+  owes: boolean,
+): NodeOutcome {
+  if (missed === 'unpaired') {
+    return 'skipped';
+  }
+  if (missed !== undefined) {
+    return owes ? 'to-catch-up' : 'caught-up';
+  }
+  if (part === undefined || (part.sends && (run === undefined || run.outcome === 'refused'))) {
+    return 'not-started';
+  }
+  const outcome = part.sends ? outcomeOf(run, givenUp) : 'completed';
+  return outcome === 'completed' && part.problems.length > 0 ? 'failed' : outcome;
+}
+
 /** How `record` stands now. */
 export function procedureStatus(database: Database, record: ProcedureRunRecord): ProcedureStatus {
   const runs = runStore(database);
   const store = procedureStore(database);
+  const releases = releaseStore(database);
+  const owes = (node: NodeIdentity, stage: string) =>
+    releases.missed(node).some((each) => sameStage(each, { procedure: record.procedure, stage }));
   return {
+    catchUp: record.stages.flatMap(({ name, nodes }) =>
+      nodes.flatMap(({ missed, node }) => {
+        const owed = missed === 'unpaired' ? !isPaired(database, node) : owes(node, name);
+        return missed !== undefined && owed ? [node] : [];
+      }),
+    ),
     digest: record.digest,
     ...(record.endedAt !== undefined && { endedAt: record.endedAt }),
     ...(record.from !== undefined && { from: record.from }),
@@ -86,23 +200,25 @@ export function procedureStatus(database: Database, record: ProcedureRunRecord):
     ...(record.reason !== undefined && { reason: record.reason }),
     stages: record.stages.map(({ name, nodes, state }) => ({
       name,
-      nodes: nodes.map(({ node, run: identity, steps }) => {
+      nodes: nodes.map((each) => {
+        const { node, run: identity, steps } = each;
         const run = identity === undefined ? undefined : runs.get(identity);
+        const givenUp = identity !== undefined && store.givenUp(identity);
+        if (each.listed !== undefined) {
+          return {
+            listed: listedStatuses(each, run),
+            node,
+            outcome: partOutcome(each, run, givenUp, owes(node, name)),
+            ...(identity !== undefined && { run: identity }),
+            steps: [],
+          };
+        }
         return {
           node,
-          outcome: outcomeOf(run, identity !== undefined && store.givenUp(identity)),
+          outcome: outcomeOf(run, givenUp),
           ...(identity !== undefined && { run: identity }),
-          steps: steps.map(({ action, name: step }, index): StepStatus => {
-            // A run holds one operation for each step, in the same order.
-            const operation = run?.operations[index];
-            const interrupted = operation?.outcomeUnknown === true || operation?.neverRan === true;
-            return {
-              action,
-              ...(operation?.detail !== undefined && { detail: operation.detail }),
-              name: step,
-              status: interrupted ? 'interrupted' : (operation?.status ?? 'pending'),
-            };
-          }),
+          // A run holds one operation for each step, in the same order.
+          steps: steps.map((step, index) => stepStatus(step, run?.operations[index])),
         };
       }),
       state,
@@ -133,10 +249,13 @@ export const describeSummary = ({
   `${procedure}: ${state}, started ${startedAt}${endedAt === undefined ? '' : `, ended ${endedAt}`}.`;
 
 const outcomeWords: Readonly<Record<NodeOutcome, string>> = {
+  'caught-up': 'caught up',
   completed: 'completed',
   failed: 'did not complete',
   'not-started': 'not started',
   running: 'running',
+  skipped: 'skipped, it was not paired',
+  'to-catch-up': 'still has to catch up',
   unknown: 'outcome unknown',
 };
 const stageWords: Readonly<Record<StageState, string>> = {
@@ -154,12 +273,18 @@ export function describeStage(
 ): string[] {
   return [
     `Stage ${name}: ${stageWords[state]}`,
-    ...nodes.flatMap(({ node, outcome, steps }) => [
+    ...nodes.flatMap(({ listed = [], node, outcome, steps }) => [
       `  ${node}: ${outcomeWords[outcome]}`,
       ...(showSteps
         ? steps.map(
             ({ action, detail, name: step, status }) =>
               `    ${step}${action ? ' (action)' : ''}: ${status}${detail === undefined ? '' : `, ${detail}`}`,
+          )
+        : []),
+      ...(showSteps
+        ? listed.map(
+            ({ detail, name: what, status }) =>
+              `    ${what}: ${status}${detail === undefined ? '' : `, ${detail}`}`,
           )
         : []),
     ]),
@@ -174,6 +299,10 @@ export const describeInputs = (inputs: Readonly<Record<string, string>>): string
   return each.length === 0 ? [] : [`Inputs: ${each.join(', ')}`];
 };
 
+/** Names the Nodes that still have to catch up, when there are any. */
+export const describeCatchUp = ({ catchUp }: Pick<ProcedureStatus, 'catchUp'>): string[] =>
+  catchUp.length === 0 ? [] : [`Still to catch up: ${catchUp.join(', ')}.`];
+
 /** The whole run as lines for a person, why it stopped last. */
 export function describeStatus(status: ProcedureStatus): string[] {
   return [
@@ -181,6 +310,7 @@ export function describeStatus(status: ProcedureStatus): string[] {
     ...describeInputs(status.inputs),
     ...(status.from === undefined ? [] : [`Started from stage ${status.from}.`]),
     ...status.stages.flatMap((stage) => describeStage(stage)),
+    ...describeCatchUp(status),
     ...(status.reason === undefined ? [] : [`It stopped: ${status.reason}`]),
   ];
 }

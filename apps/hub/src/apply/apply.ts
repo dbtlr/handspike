@@ -1,16 +1,18 @@
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { splitHolds } from '@handspike/api/requests.js';
 
 import { recordApplyHolds } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
 import type { BehindReason } from '../database/behind.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
+import { releaseStore } from '../database/releases.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import type { Recovery } from '../network/recovery.js';
 import { localIdentity } from '../network/ssh.js';
 import type { PushRefusal, RunPusher } from '../runs/push.js';
 import { notAtVersionDetail } from '../update/describe.js';
-import { inventoryCheck, networkChecksFor, nothingLeftToDo } from './plan.js';
+import { inventoryCheck, networkChecksFor, nothingOwed, workOf } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
 import { hasFullPasswordlessSudo } from './standing-sudo.js';
@@ -123,7 +125,7 @@ export async function applyPlan(
     }
     const unsettled = await settleRuns(c, node);
     if (unsettled !== undefined) {
-      return notPushed(c, node, unsettled, unsettled.kind, unsettled.run);
+      return notPushed(c, plan, unsettled, unsettled.kind, unsettled.run);
     }
     if (plan.recovery) {
       if (
@@ -144,18 +146,19 @@ export async function applyPlan(
   }
 }
 
-const heldDetail = (held: readonly HeldOperation[]): string =>
-  `${String(held.length)} operation(s) are held back and not sent.`;
+const heldDetail = ({ held }: NodePlan): string =>
+  `${String(splitHolds(held).owed.length)} operation(s) are held back and not sent.`;
 
-// Records that `node` is behind for `reason`, and answers that nothing was pushed.
+// Records that the Node of `plan` is behind for `reason`, and answers that nothing was pushed.
 function notPushed(
   c: ApplyContext,
-  node: NodeIdentity,
+  plan: NodePlan,
   refusal: ApplyRefusal,
   reason: BehindReason,
   run: RunIdentity | undefined,
 ): ApplyResult {
-  behindStore(c.database).mark(node, reason, behindDetail(refusal), run, c.now());
+  const detail = behindDetail(refusal);
+  behindStore(c.database).mark(plan.node, reason, detail, run, c.now(), false, workOf(plan));
   return { behind: true, kind: 'not-pushed', refusal };
 }
 
@@ -182,10 +185,19 @@ function behindDetail(refusal: ApplyRefusal): string {
   }
 }
 
+/** Whether the Node has reported since the state `basis` names. */
+export function basisMoved(
+  database: ApplyContext['database'],
+  node: NodeIdentity,
+  basis: NodePlan['basis'],
+): boolean {
+  const state = nodeStateStore(database).get(node);
+  return state?.log !== basis.log || (state.sequence ?? 0) !== basis.sequence;
+}
+
 /** Whether the Node's stored state is no longer the one `plan` was made from. */
 export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): boolean {
-  const state = nodeStateStore(c.database).get(plan.node);
-  if (state?.log !== plan.basis.log || (state.sequence ?? 0) !== plan.basis.sequence) {
+  if (basisMoved(c.database, plan.node, plan.basis)) {
     return true;
   }
   if (
@@ -214,9 +226,29 @@ export function markPlan(c: ApplyContext, plan: NodePlan, mark: () => void) {
 }
 
 /**
+ * Clears the Node of a plan that an apply owes nothing more. A hold for a stage neither marks a Node
+ * nor clears one, so the Node stays behind while it does not match what a stage it missed released,
+ * and while a stage has come to hold work that an earlier apply still owed.
+ */
+function settleOwed(c: ApplyContext, plan: NodePlan): 'cleared' | 'kept' {
+  const { node, plannedAt } = plan;
+  const behind = behindStore(c.database);
+  return c.database
+    .transaction(() => {
+      const owes = (plan.missed?.owed.length ?? 0) > 0 || behind.owes(node, workOf(plan).staged);
+      const result = owes ? 'kept' : behind.clear(node, plannedAt);
+      if (result === 'cleared' || plan.held.length > 0) {
+        recordApplyHolds(c.database, plan, c.now());
+      }
+      return result;
+    })
+    .immediate();
+}
+
+/**
  * Applies `plan` under the Node's push lock, which the caller holds after `settleRuns` found no run
- * in progress. A plan of a state the Node has left changes nothing. Otherwise a plan with nothing
- * left to do clears the Node, and one that only holds operations marks it `held`. Otherwise it
+ * in progress. A plan of a state the Node has left changes nothing. Otherwise a plan that owes the
+ * Node nothing clears it, as `settleOwed` says, and one that only holds operations marks it `held`. Otherwise it
  * reads the Node's runs once more, which a run the Hub carries out itself may have joined since
  * `settleRuns`, and pushes the run. The Node is marked `applying` just before the run is recorded,
  * and `unreached` when the Agent refuses the push or gives no answer.
@@ -243,17 +275,12 @@ export async function applyLocked(
       refusal: { kind: 'state-moved' },
     };
   }
-  if (nothingLeftToDo(plan)) {
-    const cleared = c.database
-      .transaction(() => {
-        const result = behind.clear(node, plan.plannedAt);
-        if (result === 'cleared') {
-          recordApplyHolds(c.database, plan, c.now());
-        }
-        return result;
-      })
-      .immediate();
-    return { behind: cleared, kind: 'nothing-to-do' };
+  releaseStore(c.database).caughtUp(node, plan.missed?.matched ?? [], plan.plannedAt);
+  if (nothingOwed(plan)) {
+    const cleared = settleOwed(c, plan);
+    return plan.held.length > 0
+      ? { held: plan.held, kind: 'all-held' }
+      : { behind: cleared, kind: 'nothing-to-do' };
   }
   const needsSudo = plan.held.some((entry) => entry.needsSudo);
   if (plan.run.length === 0) {
@@ -261,11 +288,12 @@ export async function applyLocked(
       behind.mark(
         node,
         'held',
-        needsSudo ? 'The Node needs sudo.' : heldDetail(plan.held),
+        needsSudo ? 'The Node needs sudo.' : heldDetail(plan),
         // Keep the run whose one-run checks still cover this pending apply.
         needsSudo ? behind.get(node)?.run : undefined,
         c.now(),
         needsSudo,
+        workOf(plan),
       );
     });
     return { held: plan.held, kind: 'all-held' };
@@ -273,7 +301,7 @@ export async function applyLocked(
   const carried = runStore(c.database).inProgress(node);
   if (carried !== undefined) {
     const refusal: ApplyRefusal = { kind: 'run-in-progress', ...carried };
-    return notPushed(c, node, refusal, refusal.kind, refusal.run);
+    return notPushed(c, plan, refusal, refusal.kind, refusal.run);
   }
   const result = await c.pusher.pushRun(
     node,
@@ -299,6 +327,7 @@ export async function applyLocked(
             run,
             c.now(),
             needsSudo,
+            workOf(plan),
           );
         });
       },
@@ -315,7 +344,7 @@ export async function applyLocked(
     return result;
   }
   if (result.kind === 'not-pushed') {
-    return refusedPush(c, node, result.reason);
+    return refusedPush(c, plan, result.reason);
   }
   const { outcome, run } = result;
   if (outcome === 'refused' || outcome === 'withdrawn') {
@@ -323,12 +352,12 @@ export async function applyLocked(
   }
   if (outcome === 'refused') {
     const refusal = runStore(c.database).get(run)?.refusal ?? 'refused';
-    return notPushed(c, node, { kind: 'agent-refused', refusal, run }, 'unreached', run);
+    return notPushed(c, plan, { kind: 'agent-refused', refusal, run }, 'unreached', run);
   }
   if (outcome === 'unanswered' || outcome === 'withdrawn' || outcome === 'pending') {
     return notPushed(
       c,
-      node,
+      plan,
       { kind: 'no-answer', outcome: outcome === 'withdrawn' ? 'withdrawn' : 'unanswered', run },
       'unreached',
       run,
@@ -338,17 +367,17 @@ export async function applyLocked(
 }
 
 // The push refused before it recorded anything: those the Hub can finish later mark the Node behind.
-function refusedPush(c: ApplyContext, node: NodeIdentity, reason: PushRefusal): ApplyResult {
+function refusedPush(c: ApplyContext, plan: NodePlan, reason: PushRefusal): ApplyResult {
   switch (reason.kind) {
     case 'unanswered-run': {
-      return notPushed(c, node, reason, 'unanswered-run', reason.run);
+      return notPushed(c, plan, reason, 'unanswered-run', reason.run);
     }
     case 'not-at-hub-version': {
-      return notPushed(c, node, reason, 'not-at-hub-version', undefined);
+      return notPushed(c, plan, reason, 'not-at-hub-version', undefined);
     }
     default: {
       return {
-        behind: behindStore(c.database).get(node) !== undefined,
+        behind: behindStore(c.database).get(plan.node) !== undefined,
         kind: 'not-pushed',
         refusal: reason,
       };

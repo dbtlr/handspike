@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
+  describeAllHeld,
   describeNotPushed,
   describeOperationChange,
   describePlan,
@@ -20,7 +21,7 @@ import type {
   PlanView,
   RunRecord,
 } from '@handspike/api/requests.js';
-import { needsNetworkApproval } from '@handspike/api/requests.js';
+import { needsNetworkApproval, splitHolds } from '@handspike/api/requests.js';
 import { failForSudo, passwordFrom, sudoOutcome, SudoInputError } from '@handspike/service/sudo.js';
 import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
@@ -288,11 +289,12 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
       return;
     }
     case 'held': {
-      await out.info(
-        `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
-      );
+      await out.info(describeAllHeld(answer.held, node, answer.behind));
       await out.results({ ...result, outcome: 'held' });
       failForSudo(sudoOutcome(answer.plan));
+      if (splitHolds(answer.held).owed.length === 0) {
+        return;
+      }
       throw new ApplyHeldError(`Every operation for ${node} is held back; none was sent.`);
     }
     case 'not-pushed': {
@@ -366,7 +368,8 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
     return;
   }
   failForSudo(sudoResult);
-  const ending = describeRunEnding(followed.record, node, answer.held.length);
+  const { owed, staged } = splitHolds(answer.held);
+  const ending = describeRunEnding(followed.record, node, owed.length, staged.length);
   await out.info(ending.lines.join('\n'));
   if (ending.failure?.kind === 'not-completed') {
     throw new RunNotCompletedError(ending.failure.message);

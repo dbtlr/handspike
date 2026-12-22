@@ -1,8 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { loadProcedure, procedureNames, stageNodes } from '@handspike/engine/fleet/procedures.js';
-import type { Procedure, Stage } from '@handspike/engine/fleet/procedures.js';
+import {
+  isRollout,
+  loadProcedure,
+  procedureNames,
+  stageNodes,
+} from '@handspike/engine/fleet/procedures.js';
+import type { Procedure, StepStage } from '@handspike/engine/fleet/procedures.js';
 import { loadFleet } from '@handspike/engine/fleet/repo.js';
+import { readRollouts } from '@handspike/engine/fleet/rollouts.js';
+import type { ListedNode } from '@handspike/engine/fleet/rollouts.js';
 import { composeNodeVariables } from '@handspike/engine/layers/compose.js';
 import type { ProcedureStep } from '@handspike/engine/layers/scripts.js';
 import type { Variables } from '@handspike/engine/layers/variables.js';
@@ -23,14 +30,38 @@ type EffectiveStep = {
   readonly apply: string;
 };
 
-/** What a procedure comes to: its stages in order, and each Node's steps in each. */
+/**
+ * What a rollout stage lists for a Node, by what each declaration manages. `together` holds what a use
+ * lists: the use then keeps a part it gains later in the same stage, which a single entry does not.
+ */
+type EffectiveRollout = {
+  readonly together: readonly string[];
+  readonly singly: readonly string[];
+};
+
+/** What a procedure comes to: its stages in order, and each Node's steps or listed declarations in each. */
 export type EffectiveProcedure = {
   readonly inputs: readonly string[];
   readonly stages: readonly {
     readonly name: string;
-    readonly nodes: Readonly<Record<string, readonly EffectiveStep[]>>;
+    readonly nodes: Readonly<Record<string, readonly EffectiveStep[] | EffectiveRollout>>;
   }[];
 };
+
+/** A step is named by the text its Node gets, because its name is the writer's. */
+function effectiveRollout({ declared, listed }: ListedNode): EffectiveRollout {
+  const together: string[] = [];
+  const singly: string[] = [];
+  for (const [thing, entries] of listed) {
+    const { kind, value } = declared.get(thing)!;
+    const target =
+      kind === 'step'
+        ? `step (${Object.values(value.inputs).map(String).toSorted().join(', ')})`
+        : thing;
+    (entries.some((entry) => entry.startsWith('use ')) ? together : singly).push(target);
+  }
+  return { singly: singly.toSorted(), together: together.toSorted() };
+}
 
 /**
  * An input as its Node gets it, with each procedure input as its position in the procedure's list,
@@ -39,7 +70,7 @@ export type EffectiveProcedure = {
 function inputOf(
   input: ProcedureStep['inputs'][string],
   { inputs }: Procedure,
-  stage: Stage,
+  stage: StepStage,
   variables: Variables,
 ): string {
   if (typeof input !== 'string') {
@@ -66,7 +97,7 @@ function inputOf(
 function effectiveStep(
   step: ProcedureStep,
   procedure: Procedure,
-  stage: Stage,
+  stage: StepStage,
   variables: Variables,
 ): EffectiveStep {
   const {
@@ -114,6 +145,7 @@ export async function effectiveProcedures(
   for (const host of fleet.hosts) {
     variables.set(host.name, await composeNodeVariables(checkout, host));
   }
+  const rollouts = await readRollouts(checkout);
   const found: Record<string, EffectiveProcedure> = {};
   for (const name of await procedureNames(checkout)) {
     const procedure = await loadProcedure(checkout, name);
@@ -122,6 +154,19 @@ export async function effectiveProcedures(
     found[name] = {
       inputs,
       stages: stages.map((stage) => {
+        if (isRollout(stage)) {
+          const { name: stageName, on: _on, rollout: _rollout, ...more } = stage;
+          more satisfies Record<PropertyKey, never>;
+          const listed = rollouts.find(
+            (each) => each.procedure === name && each.stage === stageName,
+          )!;
+          return {
+            name: stageName,
+            nodes: Object.fromEntries(
+              [...listed.nodes].map(([node, each]) => [node, effectiveRollout(each)]),
+            ),
+          };
+        }
         const { name: stageName, on: _on, steps, ...more } = stage;
         more satisfies Record<PropertyKey, never>;
         return {
@@ -143,7 +188,36 @@ export async function effectiveProcedures(
 const stepShape = ({ name: _name, check: _check, apply: _apply, ...shape }: EffectiveStep) => shape;
 
 const stageShape = ({ nodes }: EffectiveProcedure['stages'][number]) =>
-  Object.fromEntries(Object.entries(nodes).map(([node, steps]) => [node, steps.map(stepShape)]));
+  Object.fromEntries(
+    Object.entries(nodes).map(([node, work]) => [
+      node,
+      'together' in work ? work : work.map(stepShape),
+    ]),
+  );
+
+/**
+ * Whether a candidate lists on a Node what the reference does. A use in place of a single entry
+ * agrees, because it holds the same and what the use gains later. A single entry in place of a use
+ * does not.
+ */
+function sameRollout(want: EffectiveRollout, got: EffectiveRollout): boolean {
+  const all = ({ singly, together }: EffectiveRollout) => [...singly, ...together].toSorted();
+  return (
+    got.singly.every((target) => want.singly.includes(target)) &&
+    isDeepStrictEqual(all(want), all(got))
+  );
+}
+
+type StageShape = ReturnType<typeof stageShape>;
+
+const sameStage = (want: StageShape, got: StageShape): boolean =>
+  isDeepStrictEqual(Object.keys(want).toSorted(), Object.keys(got).toSorted()) &&
+  Object.entries(want).every(([node, expected]) => {
+    const actual = got[node]!;
+    return 'together' in expected && 'together' in actual
+      ? sameRollout(expected, actual)
+      : isDeepStrictEqual(expected, actual);
+  });
 
 /**
  * Each way a candidate's procedures differ from the reference's, as sentences. A prompt names each
@@ -179,7 +253,7 @@ export function procedureDifferences(
     for (const [index, stage] of want.stages.entries()) {
       const expected = stageShape(stage);
       const actual = stageShape(got.stages[index]!);
-      if (!isDeepStrictEqual(expected, actual)) {
+      if (!sameStage(expected, actual)) {
         found.push(
           `procedure ${name}: stage ${index + 1} differs\n  reference: ${JSON.stringify(expected)}\n  candidate: ${JSON.stringify(actual)}`,
         );

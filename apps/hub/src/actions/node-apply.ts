@@ -1,4 +1,5 @@
 import {
+  describeAllHeld,
   describeNotPushed,
   describeOperationChange,
   describePlan,
@@ -7,7 +8,7 @@ import {
 } from '@handspike/api/describe.js';
 import { followRun } from '@handspike/api/follow.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
-import { needsNetworkApproval } from '@handspike/api/requests.js';
+import { needsNetworkApproval, splitHolds } from '@handspike/api/requests.js';
 import type {
   ApplyAnswer,
   ApplyRefusal,
@@ -223,9 +224,7 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
         return;
       }
       case 'held': {
-        await out.info(
-          `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`,
-        );
+        await out.info(describeAllHeld(answer.held, node, answer.behind));
         const sudoResult = sudoOutcome(view, undefined, next);
         await out.results({
           behind: behindNow(),
@@ -236,6 +235,9 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
           ...sudoResult,
         });
         failForSudo(sudoResult);
+        if (splitHolds(answer.held).owed.length === 0) {
+          return;
+        }
         // Nothing was pushed and the Node is behind: exit as for a push the Agent did not accept.
         throw new ApplyHeldError(`Every operation for ${node} is held back; none was sent.`);
       }
@@ -284,7 +286,7 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
       return;
     }
     failForSudo(sudoResult);
-    await finish(out, node, followed.record, answer.held.length);
+    await finish(out, node, followed.record, answer.held);
   } finally {
     database.close();
   }
@@ -295,9 +297,10 @@ async function finish(
   out: { info: (message: string) => Promise<void> },
   node: NodeIdentity,
   record: RunRecord,
-  held: number,
+  held: Parameters<typeof splitHolds>[0],
 ): Promise<void> {
-  const ending = describeRunEnding(record, node, held);
+  const { owed, staged } = splitHolds(held);
+  const ending = describeRunEnding(record, node, owed.length, staged.length);
   await out.info(ending.lines.join('\n'));
   if (ending.failure?.kind === 'not-completed') {
     throw new RunNotCompletedError(ending.failure.message);

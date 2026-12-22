@@ -341,6 +341,16 @@ test('a run that ends after an apply never reached the Agent still starts the wa
   expect(behind()).toMatchObject({ reason: 'incomplete' });
 });
 
+test('a run whose own push was marked as never answered starts the wait when it ends, even at the instant of the mark', async () => {
+  // The Agent had taken the push, so the run that ended is what the Node is behind for.
+  const run = endedRun('failed');
+  behindStore(database).mark(nodeA, 'unreached', 'The push got no answer.', run, at(4));
+  clock = at(6);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()).toMatchObject({ reason: 'incomplete' });
+});
+
 test('the end of a run the Hub carries out itself starts the wait too', async () => {
   markBehind();
   const run = newRunIdentity();

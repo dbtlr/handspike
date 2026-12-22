@@ -88,6 +88,17 @@ export const planRowSchema = z.object({
   provider: z.string(),
 });
 
+/**
+ * The stage of a procedure that lists the declaration and has yet to release it. `unknownParts`
+ * marks a withdrawal held because no release covers all the stage lists now, so the Hub cannot tell
+ * whether a use it lists placed the thing.
+ */
+const rolloutSchema = z.object({
+  procedure: z.string(),
+  stage: z.string(),
+  unknownParts: z.literal(true).optional(),
+});
+
 /** Why the Hub holds an operation back. */
 export const holdReasonSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('attended') }),
@@ -96,17 +107,43 @@ export const holdReasonSchema = z.discriminatedUnion('kind', [
     kind: z.literal('formula-not-held'),
     version: z.number().int(),
   }),
-  // Keep a readable prerequisite for older CLIs that ignore fact or jobApproval.
+  // Keep a readable prerequisite for older CLIs that ignore fact, jobApproval or rollout.
   z.object({
     fact: z.string().optional(),
     jobApproval: z.literal(true).optional(),
     kind: z.literal('requires-held'),
     operation: z.string(),
+    rollout: rolloutSchema.optional(),
     sudoPermission: z.enum(['denied', 'password-required', 'unknown', 'missing']).optional(),
   }),
 ]);
 
 export type HoldReason = WireOf<typeof holdReasonSchema>;
+
+/**
+ * Parts what a plan holds into the operations that wait for a stage of a procedure, with those held
+ * behind them, and the others. The first kind says nothing about the Node being behind.
+ */
+export function splitHolds<T extends { readonly id: string; readonly reason: HoldReason }>(
+  held: readonly T[],
+): { readonly staged: readonly T[]; readonly owed: readonly T[] } {
+  const waits = new Set<string>();
+  for (let before = -1; before < waits.size;) {
+    before = waits.size;
+    for (const { id, reason } of held) {
+      if (
+        reason.kind === 'requires-held' &&
+        (reason.rollout !== undefined || waits.has(reason.operation))
+      ) {
+        waits.add(id);
+      }
+    }
+  }
+  return {
+    owed: held.filter(({ id }) => !waits.has(id)),
+    staged: held.filter(({ id }) => waits.has(id)),
+  };
+}
 
 /** An operation of a run as an answer gives it: without its inputs. */
 export const operationViewSchema = z.object({

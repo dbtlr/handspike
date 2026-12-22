@@ -1,3 +1,4 @@
+import { splitHolds } from './requests.js';
 import type {
   ApplyRefusal,
   BehindRecord,
@@ -111,6 +112,13 @@ export function describeHoldReason(reason: HoldReason): string {
       return `the Agent does not hold formula ${reason.formula} at version ${String(reason.version)}`;
     }
     case 'requires-held': {
+      if (reason.rollout) {
+        const { procedure, stage, unknownParts } = reason.rollout;
+        const named = `stage ${stage} of procedure ${procedure}`;
+        return unknownParts === true
+          ? `${named} has not released all it lists yet, so the Hub cannot tell whether a use it lists placed this, and holds every withdrawal on the stage’s Nodes. Review it on the Hub with handspike-hub procedure plan ${procedure}`
+          : `it waits for ${named} to release it. Review it on the Hub with handspike-hub procedure plan ${procedure}`;
+      }
       if (reason.sudoPermission) {
         return reason.operation;
       }
@@ -140,6 +148,27 @@ export function describeHoldReason(reason: HoldReason): string {
 /** The sentence that says the Node is behind, why, and since when. */
 export const describeBehind = (record: BehindRecord): string =>
   `${record.node} is behind (${record.reason}) since ${record.since}: ${record.detail}`;
+
+/**
+ * What an apply that pushed nothing says when it holds all that is left for `node`. When that waits
+ * only for stages of procedures, it names them, and says apart whether the Node is behind.
+ */
+export function describeAllHeld(
+  held: Parameters<typeof splitHolds>[0],
+  node: string,
+  behind: BehindRecord | null,
+): string {
+  if (splitHolds(held).owed.length > 0) {
+    return `Nothing was pushed: every operation is held back. ${node} is behind until they can be sent.`;
+  }
+  const stages = new Set(
+    held.flatMap(({ reason }) =>
+      reason.kind === 'requires-held' && reason.rollout !== undefined ? [reason.operation] : [],
+    ),
+  );
+  const waits = `Nothing was pushed: what is left for ${node} waits for ${[...stages].join(' and ')}.`;
+  return behind === null ? waits : `${waits} ${describeBehind(behind)}`;
+}
 
 const scopes = (list: readonly string[]) => list.join(' and ');
 
@@ -339,8 +368,16 @@ export type RunEnding = {
   readonly failure?: { readonly kind: 'not-completed' | 'held'; readonly message: string };
 };
 
-/** How `record`, a run of `node` that ended, reads, when the plan held `held` operations back. */
-export function describeRunEnding(record: RunRecord, node: string, held: number): RunEnding {
+/**
+ * How `record`, a run of `node` that ended, reads, when the plan held `held` operations back and left
+ * `staged` more to a stage of a procedure, which leaves the Node no less up to date.
+ */
+export function describeRunEnding(
+  record: RunRecord,
+  node: string,
+  held: number,
+  staged = 0,
+): RunEnding {
   const count = (status: RecordedOperation['status']) =>
     record.operations.filter((operation) => operation.status === status).length;
   const [completed, failed, skipped] = [count('completed'), count('failed'), count('skipped')];
@@ -349,6 +386,9 @@ export function describeRunEnding(record: RunRecord, node: string, held: number)
   ];
   if (held > 0) {
     lines.push(`${String(held)} operation(s) were held back and not sent.`);
+  }
+  if (staged > 0) {
+    lines.push(`${String(staged)} operation(s) wait for a stage of a procedure.`);
   }
   if (record.outcome === 'lost') {
     // The operations the loss decided carry its reason, and took their status when the run ended.

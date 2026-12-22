@@ -4,22 +4,26 @@ import { join } from 'node:path';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 import { z } from 'zod';
 
+import { declaredPath } from '../executor/path.js';
 import { readDocument } from '../layers/read.js';
 import { describeIssue, procedureStep, procedureStepInputs } from '../layers/scripts.js';
 import type { ProcedureStep, ProcedureStepInputs } from '../layers/scripts.js';
 import { isMap } from '../layers/values.js';
 import { substituteWith } from '../layers/variables.js';
 import type { Variables } from '../layers/variables.js';
+import { canonicalPackageName } from '../packages/schema.js';
 import { sourceInfo } from './disk.js';
 import { InvalidFleetFileError } from './repo.js';
 import type { Fleet } from './repo.js';
 import { fleetName } from './schema.js';
 import type { Host } from './schema.js';
 
-// The procedures of a fleet: ordered stages of steps, one file each under `fleet/procedures`, as
-// docs/procedures.md describes them. A procedure is no part of a Node's configuration, so nothing
-// composes it into a scope.
+// The procedures of a fleet: ordered stages, one file each under `fleet/procedures`, as
+// docs/procedures.md describes them. A stage runs steps of its own or rolls out declarations of the
+// Nodes' configuration. A procedure is no part of a Node's configuration, so nothing composes it
+// into a scope.
 
+export const procedureFolder = 'fleet/procedures';
 const folder = 'fleet/procedures';
 
 /** A procedure's name, which is its file's, and a stage's. */
@@ -33,11 +37,21 @@ export const procedureNameSchema = z
 /** The Nodes of a stage: one by its name, or every one that declares a tag. */
 export type StageSelector = { readonly node: string } | { readonly tag: string };
 
-export type Stage = {
+const entryKinds = ['use', 'step', 'package', 'file', 'key', 'job'] as const;
+/** One entry of a `rollout` list: a recipe use, or one declaration, as the plan names it. */
+export type RolloutEntry = {
+  readonly kind: (typeof entryKinds)[number];
   readonly name: string;
-  readonly on: StageSelector;
-  readonly steps: readonly ProcedureStep[];
 };
+
+type StageHead = { readonly name: string; readonly on: StageSelector };
+/** A stage that runs steps, which are work of one procedure run. */
+export type StepStage = StageHead & { readonly steps: readonly ProcedureStep[] };
+/** A stage that delivers changes to the declarations it lists. */
+export type RolloutStage = StageHead & { readonly rollout: readonly RolloutEntry[] };
+export type Stage = StepStage | RolloutStage;
+
+export const isRollout = (stage: Stage): stage is RolloutStage => 'rollout' in stage;
 
 export type Procedure = {
   readonly name: string;
@@ -76,8 +90,13 @@ const stageFields = z.strictObject({
     [z.strictObject({ node: fleetName }), z.strictObject({ tag: fleetName })],
     'expected {node: <name>} or {tag: <name>}',
   ),
-  steps: z.array(z.unknown()).min(1),
+  rollout: z.array(z.unknown()).min(1).optional(),
+  steps: z.array(z.unknown()).min(1).optional(),
 });
+const entryFields = z.union(
+  entryKinds.map((kind) => z.strictObject({ [kind]: z.string().min(1) })),
+  `expected one of ${entryKinds.join(', ')} with a name, such as {use: <name>}`,
+);
 
 // Reads `value` by `schema`, or throws with every issue after `where`.
 function read<T extends z.ZodType>(schema: T, value: unknown, where = ''): z.output<T> {
@@ -134,9 +153,67 @@ function checkReferences(steps: readonly ProcedureStep[], where: (step: string) 
   }
 }
 
+// The name as the plan has it on the Node, so that one spelled another way cannot miss it.
+function entryName(kind: RolloutEntry['kind'], name: string): string {
+  if (name.includes('${')) {
+    throw new Error(
+      `a rollout cannot use the procedure's inputs, because a Node that was away catches up from the folder, where they do not exist. Write the name itself`,
+    );
+  }
+  switch (kind) {
+    case 'use': {
+      if (!name.split('.').every((part) => /^[A-Za-z0-9_-]+$/u.test(part))) {
+        throw new Error('expected the name of a use, with a dot before each use inside it');
+      }
+      return name;
+    }
+    case 'package': {
+      const brew = /^brew:(formula|cask|tap):(.+)$/u.exec(name);
+      if (brew !== null) {
+        return `brew:${brew[1]!}:${canonicalPackageName(brew[1] as 'formula' | 'cask' | 'tap', brew[2]!)}`;
+      }
+      if (!/^(?:apt|mise):./u.test(name)) {
+        throw new Error('expected apt:<name>, mise:<name> or brew:<kind>:<name>');
+      }
+      return name;
+    }
+    case 'file': {
+      const path = declaredPath(name);
+      if (!path.startsWith('~/')) {
+        throw new Error('expected a destination under ~/');
+      }
+      return path;
+    }
+    default: {
+      return name;
+    }
+  }
+}
+
+function readEntry(value: unknown, position: number, stageAt: string): RolloutEntry {
+  const at = `${stageAt}, rollout entry`;
+  const [kind, name] = Object.entries(
+    read(entryFields, value, `${at} #${String(position + 1)}: `),
+  )[0] as [RolloutEntry['kind'], string];
+  try {
+    return { kind, name: entryName(kind, name) };
+  } catch (error) {
+    throw new Error(
+      `${at} ${kind} ${name}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
 function readStage(value: unknown, position: number): Stage {
   const stageAt = `stage ${named(value, position)}`;
-  const { name, on, steps: raw } = read(stageFields, value, `${stageAt}: `);
+  const { name, on, rollout, steps: raw } = read(stageFields, value, `${stageAt}: `);
+  if (rollout !== undefined && raw === undefined) {
+    return { name, on, rollout: rollout.map((entry, index) => readEntry(entry, index, stageAt)) };
+  }
+  if (raw === undefined || rollout !== undefined) {
+    throw new Error(`${stageAt}: a stage has either steps or rollout, and never both`);
+  }
   const where = (step: string) => `${stageAt}, step ${step}: `;
   const steps = raw.map((step, index) => procedureStep(where(named(step, index)), step));
   refuseRepeats(
@@ -182,11 +259,16 @@ export async function loadProcedure(repo: string, name: string): Promise<Procedu
   return readDocument(repo, join(repo, folder, `${name}.yaml`), (raw) => readProcedure(name, raw));
 }
 
-const selects = ({ on }: Pick<Stage, 'on'>, host: Host): boolean =>
+/** Whether `on` selects `host`. */
+export const selects = ({ on }: Pick<Stage, 'on'>, host: Host): boolean =>
   'node' in on ? host.name === on.node : host.tags.includes(on.tag);
 
 /** The Nodes `stage` selects, by name. Refuses a stage that selects none. */
-export function stageNodes(fleet: Fleet, procedure: string, stage: Stage): Host[] {
+export function stageNodes(
+  fleet: Fleet,
+  procedure: string,
+  stage: Pick<Stage, 'name' | 'on'>,
+): Host[] {
   const { name, on } = stage;
   const selected = fleet.hosts
     .filter((host) => selects(stage, host))
@@ -212,7 +294,7 @@ export function stageSteps(
   variables: Variables,
   host: Host,
   procedure: string,
-  stage: Stage,
+  stage: StepStage,
   inputs: ReadonlyMap<string, string>,
 ): ProcedureStepInputs[] {
   return stage.steps.map((step) => {
@@ -246,8 +328,8 @@ export function stageSteps(
 
 /**
  * What the procedures that select `host` need of its sudo rules: whether any of their steps is
- * elevated, and the commands they list. A procedure that does not read is left out, since its plan
- * says so and the Node's own configuration does not depend on it.
+ * elevated, and the commands they list. A procedure that does not read is left out, since every plan
+ * then refuses and says so.
  */
 export async function procedureSudo(repo: string, host: Host) {
   const loaded = await Promise.allSettled(
@@ -256,7 +338,7 @@ export async function procedureSudo(repo: string, host: Host) {
   const steps = loaded
     .flatMap((each) => (each.status === 'fulfilled' ? each.value.stages : []))
     .filter((stage) => selects(stage, host))
-    .flatMap((stage) => stage.steps);
+    .flatMap((stage) => (isRollout(stage) ? [] : stage.steps));
   return {
     commands: steps.flatMap((step) => step.passwordlessSudo ?? []),
     elevated: steps.some(({ elevation }) => elevation === 'sudo' || elevation === 'root'),

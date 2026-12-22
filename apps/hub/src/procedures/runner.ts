@@ -14,17 +14,26 @@ import { runStore } from '../database/runs.js';
 import type { RunRecord } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import type { RunPusher } from '../runs/push.js';
-import { describeChange, describeNodeFailure } from './describe.js';
+import {
+  describeChange,
+  describeNodeFailure,
+  describePartFailure,
+  withoutSource,
+} from './describe.js';
+import { listedNetworkProblem } from './listed.js';
+import { finishWithout, recordRelease, sendPart } from './part.js';
+import type { RolloutReading } from './part.js';
 import {
   checkStages,
   composeProcedure,
+  mayMiss,
   networkProblem,
   plannedChanges,
   stageOperations,
   stepDigest,
 } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
-import { startProblems, waitsFor } from './readiness.js';
+import { oldPackageCapture, startProblems, waitsFor } from './readiness.js';
 import type { StartAnswer, StartRequest } from './start.js';
 
 // Running procedures in the serving Hub. The database says how far each run got, and is written
@@ -69,6 +78,8 @@ export type ProcedureRunner = {
 };
 
 type StageNodes = ComposedProcedure['stages'][number]['nodes'];
+/** A stage as the folder has it now. */
+type StageReading = { readonly nodes: StageNodes; readonly rollout?: RolloutReading };
 
 /** How a move on a stage ended: go on from what the database says now, or stop for a reason. */
 type Move = { readonly kind: 'go-on' } | { readonly kind: 'stop'; readonly reason: string };
@@ -81,6 +92,12 @@ const sentence = (...clauses: readonly string[]): string =>
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+const releaseAll = (locks: ReadonlyMap<NodeIdentity, ExclusiveLock>): void => {
+  for (const lock of locks.values()) {
+    lock.release();
+  }
+};
 
 /** Nothing of these runs was carried out: the push was refused, never arrived or was withdrawn. */
 const neverRan = (run: RunRecord | undefined): boolean =>
@@ -120,7 +137,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   async function readStage(
     record: ProcedureRunRecord,
     index: number,
-  ): Promise<{ readonly nodes: StageNodes } | { readonly reason: string }> {
+  ): Promise<StageReading | { readonly reason: string }> {
     if (checkout === undefined) {
       return {
         reason:
@@ -135,33 +152,45 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     }
     let composed: ComposedProcedure;
     try {
-      composed = await composeProcedure(checkout, {
-        from: record.from,
-        inputs,
-        procedure: record.procedure,
-      });
+      composed = await composeProcedure(
+        { checkout, database },
+        {
+          from: record.from,
+          inputs,
+          procedure: record.procedure,
+        },
+      );
     } catch (error) {
-      // A YAML problem quotes the file from its first line break on. The record outlives the file's
-      // text, which can hold a secret, so it keeps only the file, the problem and its place.
-      const problem = messageOf(error).replace(/:?\n[^]*$/u, '');
+      const problem = withoutSource(messageOf(error));
       return {
         reason: `The Fleet configuration changed since the approval, and the procedure can no longer be planned: ${problem}`,
       };
     }
     const stage = composed.stages[index];
     return composed.digest === record.digest && stage !== undefined
-      ? { nodes: stage.nodes }
+      ? {
+          nodes: stage.nodes,
+          ...(stage.rollout !== undefined && {
+            rollout: {
+              follows: stage.follows,
+              stage: stage.rollout,
+              stages: composed.rollouts,
+            },
+          }),
+        }
       : { reason: describeChange(record, composed) };
   }
 
   // Why `node` can never be sent the stage, so that waiting for it would serve nothing.
-  function cannotSend({ node, steps }: StageNodes[number]): string | undefined {
+  function cannotSend({ listed, node, steps }: StageNodes[number], stage: string) {
     const hold = networkHold(database, node);
     // The hold of a change still at work ends with its run, which the stage waits for.
     if (hold !== null && hold.run !== runs.inProgress(node)?.run) {
       return `${node} has a network recovery hold. ${networkDetail(hold)}`;
     }
-    return networkProblem(database, node, steps);
+    return (
+      networkProblem(database, node, steps) ?? listedNetworkProblem(database, node, stage, listed)
+    );
   }
 
   // Settles a run of `node` whose push got no answer, so that it cannot keep the Node busy. A lock
@@ -180,24 +209,40 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     }
   }
 
-  // The push locks of every Node, or of none when one is taken or one of them is no longer free.
-  function lockAll(nodes: readonly NodeIdentity[]): Map<NodeIdentity, ExclusiveLock> | undefined {
+  // The push lock of each Node that is free to be sent a stage now.
+  function lockFree(nodes: readonly NodeIdentity[]): Map<NodeIdentity, ExclusiveLock> {
     const locks = new Map<NodeIdentity, ExclusiveLock>();
     for (const node of nodes) {
-      const lock = takePushLock(pushLocks, node);
+      const lock =
+        waitsFor(context, node) === undefined ? takePushLock(pushLocks, node) : undefined;
       if (lock !== undefined) {
         locks.set(node, lock);
       }
     }
+    return locks;
+  }
+
+  // The push locks of the Nodes that are free now, or `undefined` while another pusher, which may only
+  // be planning, holds one of theirs.
+  function lockIdle(nodes: readonly NodeIdentity[]): Map<NodeIdentity, ExclusiveLock> | undefined {
+    const locks = lockFree(nodes);
+    if (nodes.every((node) => locks.has(node) || waitsFor(context, node) !== undefined)) {
+      return locks;
+    }
+    releaseAll(locks);
+    return undefined;
+  }
+
+  // The push locks of every Node, or of none when one is taken or one of them is no longer free.
+  function lockAll(nodes: readonly NodeIdentity[]): Map<NodeIdentity, ExclusiveLock> | undefined {
+    const locks = lockFree(nodes);
     if (
       locks.size === nodes.length &&
       nodes.every((node) => waitsFor(context, node) === undefined)
     ) {
       return locks;
     }
-    for (const lock of locks.values()) {
-      lock.release();
-    }
+    releaseAll(locks);
     return undefined;
   }
 
@@ -205,16 +250,22 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   async function send(
     record: ProcedureRunRecord,
     index: number,
-    nodes: StageNodes,
+    { nodes, rollout }: StageReading,
     locks: ReadonlyMap<NodeIdentity, ExclusiveLock>,
   ): Promise<void> {
+    const at = { run: record.identity, stage: index };
     const sent = await Promise.allSettled(
       nodes.map(async ({ node, steps }) => {
         try {
+          if (rollout !== undefined && checkout !== undefined) {
+            const admit = () => !stopped;
+            await sendPart({ admit, checkout, database, now, pusher }, at, rollout, node);
+            return;
+          }
           await pusher.pushRun(node, stageOperations(database, node, steps), {
             admit: () => !stopped,
             changes: plannedChanges(steps),
-            procedure: { run: record.identity, stage: index },
+            procedure: at,
           });
         } finally {
           locks.get(node)?.release();
@@ -226,6 +277,67 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         throw each.reason;
       }
     }
+  }
+
+  // Releases a rollout stage and sends it to the Nodes whose `locks` it holds. The folder may have
+  // changed while the stage waited, so it is compared again: what the stage releases is what the
+  // approval binds. A Node whose package capture that reading makes old is not Ready for the stage:
+  // the last stage goes on without it, as without its other Nodes, and another releases nothing yet.
+  async function rollOut(
+    record: ProcedureRunRecord,
+    index: number,
+    locks: ReadonlyMap<NodeIdentity, ExclusiveLock>,
+    last: boolean,
+  ): Promise<{ readonly reason: string } | { readonly old: ReadonlyMap<NodeIdentity, string> }> {
+    let read: Awaited<ReturnType<typeof readStage>>;
+    const old = new Map<NodeIdentity, string>();
+    try {
+      read = await readStage(record, index);
+      if (!('reason' in read) && read.rollout !== undefined && !isStopped()) {
+        for (const node of locks.keys()) {
+          const problem = oldPackageCapture(context, node, read.rollout.stage);
+          if (problem !== undefined) {
+            old.set(node, problem);
+          }
+        }
+        if (old.size > 0 && !last) {
+          releaseAll(locks);
+          return { old };
+        }
+        const without = read.nodes
+          .map(({ node }) => node)
+          .filter((node) => !locks.has(node) || old.has(node));
+        const at = { run: record.identity, stage: index };
+        recordRelease({ database, now }, at, read.rollout.stage, without);
+      }
+    } catch (error) {
+      releaseAll(locks);
+      throw error;
+    }
+    if ('reason' in read || isStopped()) {
+      releaseAll(locks);
+      return 'reason' in read ? read : { old: new Map() };
+    }
+    for (const node of old.keys()) {
+      locks.get(node)?.release();
+    }
+    const nodes = read.nodes.filter(({ node }) => locks.has(node) && !old.has(node));
+    await send(record, index, { ...read, nodes }, locks);
+    return { old: new Map() };
+  }
+
+  // The locks a stage opens with, or `undefined` while it still waits. The last stage waits for no Node,
+  // only for a push another command has under way to one of them, and not past the limit.
+  function lockFor(
+    nodes: readonly NodeIdentity[],
+    last: boolean,
+    allFree: boolean,
+    over: boolean,
+  ): Map<NodeIdentity, ExclusiveLock> | undefined {
+    if (last) {
+      return over ? lockFree(nodes) : lockIdle(nodes);
+    }
+    return allFree ? lockAll(nodes) : undefined;
   }
 
   // Opens a stage: compares, waits, and sends it to all of its Nodes. Until the stage is recorded as
@@ -240,19 +352,44 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       return notStarted(read.reason);
     }
     const identities = read.nodes.map(({ node }) => node);
+    const last = read.rollout !== undefined && index === record.stages.length - 1;
     const began = elapsed();
+    // The Nodes whose package capture was old, each until the Hub hears from it again.
+    const old = new Map<NodeIdentity, { heardAt: string | undefined; problem: string }>();
+    const waitsForCapture = (node: NodeIdentity) => {
+      const known = old.get(node);
+      return known?.heardAt === reports.get(node)?.heardAt ? known?.problem : undefined;
+    };
     while (!isStopped()) {
       const time = elapsed();
-      const [never] = read.nodes.flatMap((each) => cannotSend(each) ?? []);
+      const [never] = read.nodes.flatMap((each) => cannotSend(each, name) ?? []);
       if (never !== undefined) {
         return notStarted(never);
       }
-      const waiting = identities.flatMap((node) => waitsFor(context, node) ?? []);
-      const locks = waiting.length === 0 ? lockAll(identities) : undefined;
+      const waiting = last
+        ? []
+        : identities.flatMap((node) => waitsFor(context, node) ?? waitsForCapture(node) ?? []);
+      const locks = lockFor(identities, last, waiting.length === 0, time - began >= limitMs);
+      if (locks !== undefined && read.rollout !== undefined) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
+        const rolled = await rollOut(record, index, locks, last);
+        if ('reason' in rolled) {
+          return notStarted(rolled.reason);
+        }
+        if (rolled.old.size === 0) {
+          return goOn;
+        }
+        for (const [node, problem] of rolled.old) {
+          old.set(node, { heardAt: reports.get(node)?.heardAt, problem });
+        }
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
+        await pause();
+        continue;
+      }
       if (locks !== undefined) {
         store.advance(record.identity, index, 'running');
         // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
-        await send(record, index, read.nodes, locks);
+        await send(record, index, read, locks);
         return goOn;
       }
       if (time - began >= limitMs) {
@@ -272,13 +409,20 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   // reached, as when the Hub died between two pushes. What it remembers here is only how long it has
   // waited, so each wait starts again when the Hub does.
   async function settle(record: ProcedureRunRecord, index: number): Promise<Move> {
-    const { name } = record.stages[index]!;
+    const { name, rollout = false } = record.stages[index]!;
+    const last = rollout && index === record.stages.length - 1;
     const away = new Map<RunIdentity, { heardAt: string | undefined; since: number }>();
     const tries = new Map<NodeIdentity, { count: number; next: number }>();
     const began = elapsed();
-    let steps: StageNodes | undefined;
+    let reading: StageReading | undefined;
     // Why the stage cannot be sent to a Node nothing of it reached.
     const unsendable = new Map<NodeIdentity, string>();
+
+    // The last stage leaves a Node it did not reach, or that stayed away, to catch up when it returns.
+    const leaveOut = (node: NodeIdentity): void => {
+      const stage = { procedure: record.procedure, stage: name };
+      finishWithout({ database, now }, { run: record.identity, stage: index }, stage, node);
+    };
 
     // A Node away longer than the limit is given up on, unless the Hub heard from it since.
     const watch = (node: NodeIdentity, run: RunIdentity, time: number): void => {
@@ -294,33 +438,45 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     };
 
     // Sends the stage again to a Node that never had it, waiting longer after each refusal.
-    const sendAgain = async (node: NodeIdentity, time: number): Promise<void> => {
-      if (steps === undefined) {
-        const read = await readStage(record, index);
-        if ('reason' in read) {
-          unsendable.set(node, read.reason);
+    const sendAgain = async (
+      node: NodeIdentity,
+      time: number,
+      canLeaveOut: boolean,
+    ): Promise<void> => {
+      if (reading === undefined) {
+        const found = await readStage(record, index);
+        if ('reason' in found) {
+          unsendable.set(node, found.reason);
         } else {
-          steps = read.nodes;
+          reading = found;
         }
         // A step may have failed on another Node meanwhile, so the next look decides.
         return;
       }
-      const planned = steps.filter((each) => each.node === node);
-      const never = planned.flatMap((each) => cannotSend(each) ?? [])[0];
+      const read = reading;
+      const planned = { ...read, nodes: read.nodes.filter((each) => each.node === node) };
+      const never = planned.nodes.flatMap((each) => cannotSend(each, name) ?? [])[0];
       if (never !== undefined) {
         unsendable.set(node, never);
         return;
       }
       const tried = tries.get(node) ?? { count: 0, next: began };
-      const locks =
-        time >= tried.next && waitsFor(context, node) === undefined ? lockAll([node]) : undefined;
+      const old = read.rollout && oldPackageCapture(context, node, read.rollout.stage);
+      if (old !== undefined) {
+        // Old for this reading of the folder. The Node captures for the folder as it is by then.
+        reading = undefined;
+      }
+      const notYet = waitsFor(context, node) ?? old;
+      const locks = time >= tried.next && notYet === undefined ? lockAll([node]) : undefined;
       if (locks !== undefined) {
         tries.set(node, { count: tried.count + 1, next: time + pollMs * 2 ** tried.count });
         await send(record, index, planned, locks);
+      } else if (time - began >= limitMs && canLeaveOut) {
+        leaveOut(node);
       } else if (time - began >= limitMs) {
         unsendable.set(
           node,
-          `the Hub could not send it to ${node} within ${limit}: ${waitsFor(context, node) ?? 'its Agent did not accept it'}`,
+          `the Hub could not send it to ${node} within ${limit}: ${notYet ?? 'its Agent did not accept it'}`,
         );
       }
     };
@@ -330,26 +486,62 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       const { nodes } = store.get(record.identity)!.stages[index]!;
       const failures: string[] = [];
       const unsent: NodeIdentity[] = [];
+      const stuck = new Set<NodeIdentity>();
+      const leftOut: NodeIdentity[] = [];
       let going = 0;
-      // Whether a Node still at work can no longer succeed: it was given up on, or a step failed.
+      // Whether a Node still at work can no longer succeed: it was given up on, a step failed, or it
+      // cannot come to match what the stage lists. The last stage goes on without one it gave up on,
+      // unless the Hub already knew of a listed declaration that catch-up could not apply there either.
       let lost = false;
       for (const each of nodes) {
         const { node } = each;
         const run = each.run === undefined ? undefined : runs.get(each.run);
-        if (run !== undefined && store.givenUp(run.run)) {
+        const hold = networkHold(database, node);
+        const problems = (each.part?.problems ?? []).map(({ detail, name: what }) =>
+          what === undefined ? detail : `${what} cannot be delivered to ${node}: ${detail}`,
+        );
+        if (each.missed !== undefined) {
+          continue;
+        }
+        if (problems.length > 0) {
+          stuck.add(node);
+        }
+        if (
+          last &&
+          !stuck.has(node) &&
+          run !== undefined &&
+          store.givenUp(run.run) &&
+          run.operations.every(({ status }) => status !== 'failed')
+        ) {
+          leftOut.push(node);
+        } else if (run !== undefined && store.givenUp(run.run)) {
           failures.push(
             `${node} went away and did not return within ${limit}, so its outcome is unknown until it reports`,
+            ...problems,
           );
+        } else if (each.part?.sends === false) {
+          failures.push(...problems);
         } else if (run === undefined || neverRan(run)) {
           unsent.push(node);
         } else if (run.endedAt === undefined) {
           going += 1;
           watch(node, run.run, time);
           lost ||=
-            store.givenUp(run.run) || run.operations.some(({ status }) => status === 'failed');
+            (!last && store.givenUp(run.run)) ||
+            problems.length > 0 ||
+            run.operations.some(({ status }) => status === 'failed');
         } else if (run.operations.some(({ status }) => status !== 'completed')) {
-          failures.push(describeNodeFailure(each.steps, run, networkHold(database, node)));
+          failures.push(
+            each.listed === undefined
+              ? describeNodeFailure(each.steps, run, hold)
+              : describePartFailure(each.listed, run, hold),
+          );
+        } else {
+          failures.push(...problems);
         }
+      }
+      for (const node of leftOut) {
+        leaveOut(node);
       }
       // A stage that failed on one Node is new work for none.
       const failed = lost || failures.length > 0 || unsendable.size > 0;
@@ -361,6 +553,12 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
           ...left.map((node) => `the stage never reached ${node}`),
         ];
         if (reasons.length > 0) {
+          // The stage is released, so a last stage's Node that nothing of it reached is behind.
+          for (const node of last ? unsent : []) {
+            if (!stuck.has(node)) {
+              leaveOut(node);
+            }
+          }
           return stopFor(`Stage ${name} did not succeed: ${sentence(...reasons)}`);
         }
         store.advance(record.identity, index, 'completed');
@@ -369,7 +567,9 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
       await Promise.all([
         ...nodes.map(async ({ node }) => settleUnanswered(node)),
-        ...(failed ? [] : left.map(async (node) => sendAgain(node, time))),
+        ...(failed
+          ? []
+          : left.map(async (node) => sendAgain(node, time, last && !stuck.has(node)))),
       ]);
       // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
       await pause();
@@ -446,7 +646,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       }
       let composed: ComposedProcedure;
       try {
-        composed = await composeProcedure(checkout, request);
+        composed = await composeProcedure({ checkout, database }, request);
         if (composed.digest !== digest) {
           return { outcome: 'plan-changed' };
         }
@@ -462,6 +662,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       const problems = startProblems(
         context,
         composed.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node)),
+        mayMiss(composed),
       );
       if (problems.length > 0) {
         return { outcome: 'refused', problems };
@@ -474,9 +675,10 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
           identity,
           inputs: Object.fromEntries(request.inputs),
           procedure: request.procedure,
-          stages: composed.stages.map(({ name, nodes }) => ({
+          stages: composed.stages.map(({ name, nodes, rollout }) => ({
             name,
-            nodes: nodes.map(({ node, steps }) => ({
+            nodes: nodes.map(({ listed, node, steps }) => ({
+              listed: listed.map(({ name: what, text, thing }) => ({ name: what, text, thing })),
               node,
               steps: steps.map((step) => ({
                 action: step.check === undefined,
@@ -484,6 +686,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
                 name: step.name,
               })),
             })),
+            rollout: rollout !== undefined,
           })),
         },
         now(),

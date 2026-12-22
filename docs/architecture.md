@@ -44,7 +44,8 @@ Both the Node and the folder can change while it sleeps.
 
 On a later report the Hub plans again from the current folder and fresh
 observations. **Later edits to routine work can reach a behind Node without
-another apply.** Attended work waits for an operator. A report from a settled
+another apply.** An edit to a declaration that a procedure lists is the
+exception: it waits for its stage's release. Attended work waits for an operator. A report from a settled
 Node can reveal drift without starting an apply.
 [Both cases](../apps/agent/src/runs/scripts-round-trip.test.ts)
 
@@ -55,17 +56,29 @@ another. The Hub alone holds that order. An Agent receives each stage as an
 ordinary run for its own Node and learns nothing about the other Nodes.
 
 One approval covers a whole procedure run. It binds the procedure, its input
-values, the Nodes of each stage and each step as its Node will receive it.
+values, the Nodes of each stage, each step as its Node will receive it,
+each listed declaration as its Node composes it and each part that a stage's
+last release recorded and the Node no longer declares.
 The Hub compares the folder with the approval again before each stage and
 stops at a difference. It never follows an edit made after the approval, and
 it never asks for a second approval part way.
-[What the digest binds](../apps/hub/src/procedures/plan.test.ts)
+[What the digest binds](../apps/hub/src/procedures/plan.test.ts) · [For listed declarations](../apps/hub/src/procedures/rollout-plan.test.ts)
 
 A stage starts only after the stage before it has succeeded on every one of
 its Nodes. A failure, a Node that stays away or an outcome the Hub cannot
 establish stops the procedure. It starts no later stage, and nothing
 resumes it but a new approval.
 [Stages and stops](../apps/hub/src/procedures/runner.test.ts)
+
+A declaration that a procedure stage lists reaches a Node only as that stage
+has released it. Every path that plans for a Node applies the hold: an
+operator's plan, a request from the Node's CLI and catch-up. A procedure
+file the Hub cannot read refuses every plan and never drops a hold. A stage's part
+for a Node carries only its listed declarations, because the approval binds
+only those. The Hub records a release before it sends the stage's work, and
+no failure withdraws it: only a later release replaces it. A Node that
+misses a last stage is behind and catches up from the release.
+[What a list holds](../apps/hub/src/rollouts/holds.test.ts) · [Holds and Nodes that are behind](../apps/hub/src/rollouts/behind.test.ts) · [Releases and the last stage](../apps/hub/src/procedures/rollout-runner.test.ts) · [Drift and catch-up](../apps/agent/src/runs/rollout-round-trip.test.ts) · [Across two Nodes](../packages/test-rig/src/rollout.rig.test.ts)
 
 A procedure's step is work of one procedure run, never a declaration of a
 Node's state. No check-in monitors it, no catch-up delivers it, and a report
@@ -95,7 +108,9 @@ that needs root then runs without a password in applies, catch-up, scheduled
 upgrades and drift checks. An operator still starts every change to a
 scheduled job, and approves a job for another account and a network change. The
 approval of a procedure run is that approval for the network changes its
-steps declare, and the proof of a fresh connection still follows each one. The Hub plans from the Agent's latest reading of
+steps declare, and for the job changes, the jobs for another account and the
+network changes in the declarations its stages list. The proof of a fresh
+connection still follows each network change. The Hub plans from the Agent's latest reading of
 sudo's rules. Before acting, the Agent reads them again or leaves the refusal to
 sudo itself. An answer it cannot establish grants nothing. Independent work, such as
 scheduled package upgrades, stays within the permission the Node actually

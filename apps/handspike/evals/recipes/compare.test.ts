@@ -55,6 +55,37 @@ test('apply granted in the Node file agrees with apply granted by a scope', asyn
   ).toEqual([]);
 });
 
+test('a use that places a package from another scope agrees', async () => {
+  const checkout = copyOf('staged-rollout');
+  const file = join(checkout, 'layers/tag-feed-server/recipes.yaml');
+  mkdirSync(join(checkout, 'layers/host-node-a'));
+  cpSync(file, join(checkout, 'layers/host-node-a/recipes.yaml'));
+  rmSync(file);
+  expect(
+    differences(
+      await effectiveRecipes(reference('staged-rollout')),
+      await effectiveRecipes(checkout),
+    ),
+  ).toEqual([]);
+});
+
+test('a job that does not wait for the package of its program is a difference', async () => {
+  const checkout = copyOf('staged-rollout');
+  const file = join(checkout, clientUse);
+  const text = readFileSync(file, 'utf8');
+  const literal = text.replace('{ ref: command }', '/usr/bin/feed-client');
+  expect(literal).not.toBe(text);
+  writeFileSync(file, literal);
+  const found = differences(
+    await effectiveRecipes(reference('staged-rollout')),
+    await effectiveRecipes(checkout),
+  );
+  expect(found.map((line) => line.split('\n')[0])).toEqual([
+    'node-b: waits differ',
+    'node-c: waits differ',
+  ]);
+});
+
 test('a different mode or file text is a difference', async () => {
   const checkout = copyOf('mac-pilot');
   writeFileSync(join(checkout, 'layers/base/files.yaml'), '"~/.vimrc": {mode: "0644"}\n');
@@ -614,4 +645,97 @@ test.each([
   ],
 ])('a procedure that %s is a difference', async (_what, edit, found) => {
   expect(await procedureFindings(edit)).toContain(`procedure update-notes: ${found}`);
+});
+
+const rolloutFile = 'fleet/procedures/roll-out-feed.yaml';
+
+/** What the grader finds when the reference's rollout is changed by `edit`. */
+async function rolloutFindings(
+  edit: (text: string) => string,
+  more: Readonly<Record<string, string>> = {},
+): Promise<string[]> {
+  const checkout = copyOf('staged-rollout');
+  const file = join(checkout, rolloutFile);
+  const text = readFileSync(file, 'utf8');
+  const changed = edit(text);
+  expect(changed).not.toBe(text);
+  writeFileSync(file, changed);
+  for (const [path, content] of Object.entries(more)) {
+    writeFileSync(join(checkout, path), content);
+  }
+  const want = await effectiveProcedures(reference('staged-rollout'));
+  return procedureDifferences(want, await effectiveProcedures(checkout)).map(
+    (line) => line.split('\n')[0]!,
+  );
+}
+
+const clientUse = 'layers/tag-feed-client/recipes.yaml';
+const singly = `      - package: 'apt:feed-client'
+      - file: ~/.config/feed/client.conf
+      - job: feed-sync
+`;
+
+test('a rollout with other stage and use names, and an entry the use covers already, agrees', async () => {
+  const uses = readFileSync(join(reference('staged-rollout'), clientUse), 'utf8');
+  expect(
+    await rolloutFindings(
+      (text) =>
+        text
+          .replace('name: server', 'name: first')
+          .replace('{ node: node-a }', '{ tag: feed-server }')
+          .replace('- use: feed-client\n', `- use: client\n${singly}`),
+      { [clientUse]: uses.replace('  feed-client:\n', '  client:\n') },
+    ),
+  ).toEqual([]);
+});
+
+test('a rollout that lists a use where the reference lists its one package agrees', async () => {
+  expect(
+    await rolloutFindings((text) => text.replace("package: 'apt:feed-tools'", 'use: tools')),
+  ).toEqual([]);
+});
+
+const clientStage = / {2}- name: clients\n[^]*$/u;
+
+test.each([
+  [
+    'lists the parts of a use singly',
+    (text: string) => text.replace('      - use: feed-client\n', singly),
+    'stage 2 differs',
+  ],
+  [
+    'lists a package where the reference lists the use',
+    (text: string) => text.replace('use: feed-server', "package: 'apt:feed-server'"),
+    'stage 1 differs',
+  ],
+  [
+    'drops an entry',
+    (text: string) => text.replace("      - package: 'apt:feed-tools'\n", ''),
+    'stage 2 differs',
+  ],
+  [
+    'lists for one client only',
+    (text: string) => text.replace('{ tag: feed-client }', '{ node: node-b }'),
+    'stage 2 differs',
+  ],
+  ['leaves the clients unlisted', (text: string) => text.replace(clientStage, ''), 'stages differ'],
+  [
+    'rolls out the clients first',
+    (text: string) => {
+      const last = clientStage.exec(text)![0];
+      return text.replace(last, '').replace('stages:\n', `stages:\n${last}`);
+    },
+    'stage 1 differs',
+  ],
+  [
+    'runs a step of its own in place of the rollout',
+    (text: string) =>
+      text.replace(
+        'rollout:\n      - use: feed-server',
+        'steps:\n      - {name: install, apply: apt-get install feed-server}',
+      ),
+    'stage 1 differs',
+  ],
+])('a rollout that %s is a difference', async (_what, edit, found) => {
+  expect(await rolloutFindings(edit)).toContain(`procedure roll-out-feed: ${found}`);
 });

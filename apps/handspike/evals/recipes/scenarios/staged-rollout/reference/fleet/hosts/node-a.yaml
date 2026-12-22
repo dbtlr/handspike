@@ -1,0 +1,4 @@
+name: node-a
+os: debian
+access: user
+tags: [feed-server]

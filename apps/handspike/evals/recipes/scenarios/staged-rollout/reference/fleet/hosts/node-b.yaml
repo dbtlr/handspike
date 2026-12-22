@@ -1,0 +1,4 @@
+name: node-b
+os: debian
+access: user
+tags: [feed-client]
