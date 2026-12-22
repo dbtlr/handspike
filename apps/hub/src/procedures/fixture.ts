@@ -44,7 +44,7 @@ export const procedureCheckout = (files: Readonly<Record<string, string>> = {}) 
     ...files,
   });
 
-export const procedureFormulas = [{ name: 'procedures.step', version: 1 }];
+export const procedureFormulas = [{ name: 'procedures.step', version: 2 }];
 
 /** Opens an Agent connection for `node` that answered the Hub's probe, and gives what closes it. */
 export function connect(database: Database, node: NodeIdentity) {

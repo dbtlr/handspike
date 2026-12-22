@@ -37,9 +37,10 @@ read its Bash, which it does not compare. It exits 1 when it finds a problem.
 - **Procedures** are compared stage by stage, in order: the Nodes each stage
   selects, and each of its steps on each Node. A step is compared as a script step
   is, and by whether it has a check, so a checked step written as an action is a
-  difference. The procedure's name and its inputs are compared too, because the
-  operator types them, so a prompt gives both. Stage and step names are the
-  writer's.
+  difference. What a failed step does is compared as it comes out, whether
+  `onFailure` says it or the downs decide it. The procedure's name and its
+  inputs are compared too, because the operator types them, so a prompt gives
+  both. Stage and step names are the writer's.
 - **Rollout stages** are compared by what each lists on each Node, and by what a
   use lists. A use holds a part it gains later, so listing its parts singly is a
   difference, and a use where the reference has a single entry is not. The use's

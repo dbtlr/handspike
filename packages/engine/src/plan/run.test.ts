@@ -42,8 +42,8 @@ const of = (formula: string, subject = 'x'): Operation => ({
 });
 
 test('every built-in formula has a place in the order of a run', () => {
-  // A procedure's step is never in a Node's own plan, so it has no place in that order.
-  const planned = [...builtInFormulas.keys()].filter((name) => name !== 'procedures.step');
+  // A procedure's step and its down are never in a Node's own plan, so they have no place in that order.
+  const planned = [...builtInFormulas.keys()].filter((name) => !name.startsWith('procedures.'));
   expect([...runOrder, ...sharing].toSorted()).toEqual(planned.toSorted());
 });
 

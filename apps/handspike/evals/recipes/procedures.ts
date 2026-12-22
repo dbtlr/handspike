@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import {
+  failureChoice,
   isRollout,
   loadProcedure,
   procedureNames,
   stageNodes,
 } from '@handspike/engine/fleet/procedures.js';
-import type { Procedure, StepStage } from '@handspike/engine/fleet/procedures.js';
+import type { FailureChoice, Procedure, StepStage } from '@handspike/engine/fleet/procedures.js';
 import { loadFleet } from '@handspike/engine/fleet/repo.js';
 import { readRollouts } from '@handspike/engine/fleet/rollouts.js';
 import type { ListedNode } from '@handspike/engine/fleet/rollouts.js';
@@ -19,6 +20,8 @@ type EffectiveStep = {
   readonly name: string;
   /** Whether nothing can tell that the step's work is done. */
   readonly action: boolean;
+  /** Whether a rollback takes the step's work back. */
+  readonly down: boolean;
   readonly inputs: readonly string[];
   readonly elevation: string;
   readonly checkAs: string | undefined;
@@ -42,6 +45,8 @@ type EffectiveRollout = {
 /** What a procedure comes to: its stages in order, and each Node's steps or listed declarations in each. */
 export type EffectiveProcedure = {
   readonly inputs: readonly string[];
+  /** What a failed step does, whether the file says so or leaves it to the default. */
+  readonly onFailure: FailureChoice;
   readonly stages: readonly {
     readonly name: string;
     readonly nodes: Readonly<Record<string, readonly EffectiveStep[] | EffectiveRollout>>;
@@ -104,6 +109,7 @@ function effectiveStep(
     name,
     check,
     apply,
+    down,
     inputs,
     // An output matters through the step that takes it.
     outputs: _outputs,
@@ -119,6 +125,7 @@ function effectiveStep(
   return {
     name,
     action: check === undefined,
+    down: down !== undefined,
     inputs: Object.values(inputs)
       .map((input) => inputOf(input, procedure, stage, variables))
       .toSorted(),
@@ -149,10 +156,11 @@ export async function effectiveProcedures(
   const found: Record<string, EffectiveProcedure> = {};
   for (const name of await procedureNames(checkout)) {
     const procedure = await loadProcedure(checkout, name);
-    const { name: _name, inputs, stages, ...unhandled } = procedure;
+    const { name: _name, inputs, onFailure: _onFailure, stages, ...unhandled } = procedure;
     unhandled satisfies Record<PropertyKey, never>;
     found[name] = {
       inputs,
+      onFailure: failureChoice(procedure),
       stages: stages.map((stage) => {
         if (isRollout(stage)) {
           const { name: stageName, on: _on, rollout: _rollout, ...more } = stage;
@@ -240,6 +248,11 @@ export function procedureDifferences(
     if (!isDeepStrictEqual(want.inputs, got.inputs)) {
       found.push(
         `procedure ${name}: inputs differ\n  reference: ${want.inputs.join(', ')}\n  candidate: ${got.inputs.join(', ')}`,
+      );
+    }
+    if (want.onFailure !== got.onFailure) {
+      found.push(
+        `procedure ${name}: what a failed step does differs\n  reference: ${want.onFailure}\n  candidate: ${got.onFailure}`,
       );
     }
     if (want.stages.length !== got.stages.length) {

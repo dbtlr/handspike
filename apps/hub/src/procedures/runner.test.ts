@@ -350,13 +350,13 @@ test('one Node that fails a check of the start keeps the whole run from starting
   });
   agents
     .get(nodeB)!
-    .report({ formulas: [{ name: 'procedures.step', version: 1 }], version: '0.3.0' });
+    .report({ formulas: [{ name: 'procedures.step', version: 2 }], version: '0.3.0' });
   expect(await start(checkout)).toMatchObject({
     problems: [expect.stringMatching(/version 0\.3\.0.*node update node-b/u)],
   });
   expect(pushes).toEqual([]);
   // The stages before the one the run starts from are left alone.
-  agents.get(nodeB)!.report({ formulas: [{ name: 'procedures.step', version: 1 }] });
+  agents.get(nodeB)!.report({ formulas: [{ name: 'procedures.step', version: 2 }] });
   goAway(nodeA);
   expect((await start(checkout, { from: 'clients' })).outcome).toBe('started');
 });

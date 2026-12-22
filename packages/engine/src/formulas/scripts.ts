@@ -137,17 +137,17 @@ function goneProducer(ctx: FormulaContext, step: Script | RecordedScript) {
   return dependencies(step).find((input) => !ctx.outputs.has(input.step))?.step;
 }
 
-export async function probe(
+/**
+ * Runs a step's check and gives its exit, 0, 1 or 2. Any other fails. The outputs it wrote are kept
+ * for the run when `keepsOutputs` says so of the exit.
+ */
+export async function runCheck(
   ctx: FormulaContext,
   step: Script | RecordedScript,
-): Promise<Probed<number>> {
+  keepsOutputs: (code: number) => boolean,
+): Promise<number> {
   const { executor } = ctx;
   ctx.outputs.delete(step.name);
-  // Its down has nothing left to aim at, and it leaves no outputs for its own consumers.
-  const gone = goneProducer(ctx, step);
-  if (gone !== undefined) {
-    return { known: true, found: 1, detail: `already holds: its producer ${gone} is absent` };
-  }
   const env = environment(ctx, step);
   let outputs;
   const directory = await executor.temporaryDirectory();
@@ -164,7 +164,7 @@ export async function probe(
     if (code !== 0 && code !== 1 && code !== 2) {
       throw new Error(`check exited ${code}. ${failureAdvice}`);
     }
-    if (code === 0 || ('state' in step && step.state === 'absent' && code === 2)) {
+    if (keepsOutputs(code)) {
       outputs = await readOutputs(executor, directory, step.outputs);
     }
   } finally {
@@ -173,7 +173,22 @@ export async function probe(
   if (outputs) {
     ctx.outputs.set(step.name, outputs);
   }
-  return { known: true, found: code };
+  return code;
+}
+
+export async function probe(
+  ctx: FormulaContext,
+  step: Script | RecordedScript,
+): Promise<Probed<number>> {
+  const absent = 'state' in step && step.state === 'absent';
+  // Its down has nothing left to aim at, and it leaves no outputs for its own consumers.
+  const gone = goneProducer(ctx, step);
+  if (gone !== undefined) {
+    ctx.outputs.delete(step.name);
+    return { known: true, found: 1, detail: `already holds: its producer ${gone} is absent` };
+  }
+  const found = await runCheck(ctx, step, (code) => code === 0 || (absent && code === 2));
+  return { known: true, found };
 }
 
 // Only the declaration goes into the digest, never the values a check produced.

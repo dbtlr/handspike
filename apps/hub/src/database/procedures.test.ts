@@ -62,7 +62,7 @@ const step: RunOperation = {
   attended: false,
   barrier: false,
   formula: 'procedures.step',
-  formulaVersion: 1,
+  formulaVersion: 2,
   id: 'procedures.step:update.server.install',
   inputs: {},
   requires: [],
