@@ -23,6 +23,7 @@ import { planDigest } from './digest.js';
 import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
 import { holdBack, isAttended, nothingLeftToDo, planNode, planView } from './plan.js';
 import type { HoldReason, NodePlan, PlanOutcome } from './plan.js';
+import { hasOpenRootWork } from './standing-sudo.js';
 
 const nodeA = nodeIdentitySchema.parse('node-a');
 let database: Database;
@@ -857,6 +858,218 @@ test('a system schedule removal requires one-run sudo alone and warns until veri
   expect(await planNode(context, nodeA, 'report', request)).toMatchObject({
     plan: { run: [], sudo: false },
   });
+});
+
+// Publishes what the Agent of node-a last answered about its sudo rules, as each inspection does.
+function sudoRules() {
+  const agent = nodeCredentials(database).pairingHashes(nodeA)!.agentCredentialSha256;
+  const publish = inventoryRecorder(database, () => at(4));
+  let sequence = 0;
+  return (rules: object | null) => {
+    sequence += 1;
+    publish(agent, {
+      inventory: rules && {
+        account: 'user',
+        architecture: 'arm64',
+        collectedAt: at(1),
+        cores: 2,
+        cpu: 'arm64',
+        disks: [],
+        facts: {},
+        groups: [],
+        issues: [],
+        locations: [],
+        memoryBytes: 2048,
+        platform: 'Linux',
+        release: '13',
+        software: [],
+        ...rules,
+      },
+      sequence,
+    });
+  };
+}
+const ids = (entries: readonly { id: string }[]) => entries.map(({ id }) => id);
+const sent = (result: NodePlan) => ids(result.run.map(({ operation }) => operation));
+
+test.each(['operator', 'report'] as const)(
+  'full passwordless sudo sends elevated steps as routine work for a plan started by the %s',
+  async (startedBy) => {
+    nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+    const rules = sudoRules();
+    const checkout = writeCheckout({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+      'layers/base/scripts.yaml': `
+whole: {elevation: root, check: 'true', apply: 'true'}
+partly: {elevation: sudo, check: 'true', apply: 'true'}
+`,
+    });
+    const both = ['scripts.step:partly', 'scripts.step:whole'];
+    for (const answer of [
+      {},
+      { fullPasswordlessSudo: 'password-required' },
+      { fullPasswordlessSudo: 'denied' },
+      { fullPasswordlessSudo: 'unknown' },
+    ]) {
+      rules(answer);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each answer replaces the last.
+      const held = await planned(checkout, startedBy);
+      expect(ids(held.held).toSorted()).toEqual(both);
+      expect(held.run).toEqual([]);
+    }
+    rules({ fullPasswordlessSudo: 'allowed' });
+    const ready = await planned(checkout, startedBy);
+    expect(sent(ready).toSorted()).toEqual(both);
+    expect(ready.held).toEqual([]);
+    expect(ready.run.map(({ operation }) => operation.attended)).toEqual([false, false]);
+    expect(planView(ready).next).toBeUndefined();
+    expect(describePlan(planView(ready)).join('\n')).toContain('full passwordless sudo');
+    // An answer that changed, or an inspection that failed, before the push stops it.
+    expect(stateMoved({ database }, ready)).toBe(false);
+    rules({ fullPasswordlessSudo: 'password-required' });
+    expect(stateMoved({ database }, ready)).toBe(true);
+    rules({ fullPasswordlessSudo: 'allowed' });
+    rules(null);
+    expect(stateMoved({ database }, ready)).toBe(true);
+    expect((await planned(checkout, startedBy)).run).toEqual([]);
+  },
+);
+
+test('full passwordless sudo leaves a system schedule and a network change to an operator', async () => {
+  nodeReporter(database, nodeA).report({
+    formulas: [...jobFormulas, ...recipeFormulas],
+    observed: syncObservation(true, false),
+  });
+  sudoRules()({ fullPasswordlessSudo: 'allowed' });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml':
+      "route: {elevation: root, changesNetwork: true, check: 'true', apply: 'true'}\n",
+  });
+  // Removing the installed schedule needs root, though nothing declares it any more.
+  expect(hasOpenRootWork(database, nodeA)).toBe(true);
+  const ordinary = await planned(checkout);
+  expect(ordinary.held).toEqual([]);
+  expect(ordinary.run).toMatchObject([
+    { operation: { attended: true, barrier: true, id: 'scripts.step:route', network: 'agent' } },
+    { operation: { attended: true, id: 'jobs.schedule:sync' } },
+  ]);
+  const report = await planned(checkout, 'report');
+  expect(report.run).toEqual([]);
+  expect(ids(report.held)).toEqual(['scripts.step:route', 'jobs.schedule:sync']);
+});
+
+test('full passwordless sudo still asks approval for a job of another account', async () => {
+  nodeReporter(database, nodeA).report({
+    formulas: jobFormulas,
+    observed: {
+      jobs: {
+        data: { accounts: ['root'], rows: [], session: false, zone: 'UTC' },
+        provider: 'jobs',
+        status: 'captured',
+        summary: 'no jobs',
+      },
+    },
+  });
+  sudoRules()({ fullPasswordlessSudo: 'allowed' });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/jobs.yaml': JSON.stringify({
+      sync: { ...sync, account: 'root', availability: 'unattended', log: '/var/log/sync.log' },
+    }),
+  });
+  expect((await planned(checkout)).held).toMatchObject([
+    { id: 'jobs.schedule:sync', reason: { jobApproval: true } },
+  ]);
+  const approved = await planNode({ checkout, database, now: () => at(5) }, nodeA, 'operator', {
+    approveJobs: true,
+  });
+  expect(approved).toMatchObject({
+    plan: { held: [], run: [{ operation: { attended: true, id: 'jobs.schedule:sync' } }] },
+  });
+});
+
+test('allowed commands release only an elevation: sudo step that lists them, and nothing else does', async () => {
+  nodeReporter(database, nodeA).report({ formulas: recipeFormulas });
+  const rules = sudoRules();
+  const call = { args: ['reload'], command: '/usr/bin/example' };
+  const step = { apply: 'true', check: 'true', passwordlessSudo: [call] };
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': JSON.stringify({
+      listed: { ...step, elevation: 'sudo' },
+      unlisted: { apply: 'true', check: 'true', elevation: 'sudo' },
+      whole: { ...step, elevation: 'root' },
+    }),
+  });
+  const key = sha256(JSON.stringify(['/usr/bin/example', 'reload']));
+  rules({ fullPasswordlessSudo: 'denied', passwordlessSudo: { [key]: 'allowed' } });
+  for (const startedBy of ['operator', 'report'] as const) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one database.
+    const result = await planned(checkout, startedBy);
+    expect(sent(result)).toEqual(['scripts.step:listed']);
+    expect(result.run[0]?.operation.attended).toBe(false);
+  }
+  rules({ fullPasswordlessSudo: 'denied', passwordlessSudo: { [key]: 'password-required' } });
+  const authorized = await planNode({ checkout, database, now: () => at(5) }, nodeA, 'operator', {
+    sudo: true,
+  });
+  expect(authorized).toMatchObject({
+    plan: {
+      held: [{ id: 'scripts.step:listed' }, { id: 'scripts.step:whole' }],
+      run: [{ operation: { id: 'scripts.step:unlisted' } }],
+    },
+  });
+});
+
+test('a need found by an earlier run waits for an operator’s apply, then clears', async () => {
+  const reporter = nodeReporter(database, nodeA);
+  reporter.report({ formulas: recipeFormulas });
+  const rules = sudoRules();
+  rules({ fullPasswordlessSudo: 'allowed' });
+  const checkout = writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': "one: {elevation: root, check: 'true', apply: 'true'}",
+  });
+  const [first] = (await planned(checkout)).run;
+  const record = (status: 'failed' | 'completed', authorized: boolean) => {
+    const run = newRunIdentity();
+    const { id } = first!.operation;
+    runStore(database).recordPending(
+      nodeA,
+      run,
+      reporter.log,
+      [first!.operation],
+      at(1),
+      authorized,
+    );
+    reporter.report({
+      extra: [
+        { kind: 'run', payload: { event: 'accepted', operations: [id], run } },
+        { kind: 'operation', payload: { operation: id, run, status: 'working' } },
+        {
+          kind: 'operation',
+          payload: {
+            detail: 'example',
+            operation: id,
+            run,
+            status,
+            ...(status === 'failed' ? { reason: 'needs-sudo' } : {}),
+          },
+        },
+        { kind: 'run', payload: { event: 'ended', run } },
+      ],
+      formulas: recipeFormulas,
+    });
+  };
+  expect(hasOpenRootWork(database, nodeA)).toBe(false);
+  record('failed', true);
+  expect(hasOpenRootWork(database, nodeA)).toBe(true);
+  expect((await planned(checkout, 'report')).run).toEqual([]);
+  expect(sent(await planned(checkout))).toEqual(['scripts.step:one']);
+  record('completed', true);
+  expect(hasOpenRootWork(database, nodeA)).toBe(false);
+  expect(sent(await planned(checkout, 'report'))).toEqual(['scripts.step:one']);
 });
 
 test('standing permission checks use current evidence for the exact arguments and survive one-run approval', async () => {

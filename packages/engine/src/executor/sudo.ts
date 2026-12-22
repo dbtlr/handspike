@@ -1,14 +1,28 @@
 import { unlinkSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 
+import { checkFullPasswordlessSudo } from '../inventory/permissions.js';
 import { askpass, superviseSudo } from './askpass.js';
 import type { Executor } from './executor.js';
 import { childPath } from './path.js';
 
+const unconfirmed =
+  'needs sudo, and the supplied password could not be confirmed because sudo never asked for it. Check the verifypw option in the sudo rules of the managed account';
+
 export class NeedsSudoError extends Error {
-  constructor() {
-    super('needs sudo');
+  constructor(executor?: Pick<Executor, 'sudoUnconfirmed'>) {
+    super(executor?.sudoUnconfirmed ? unconfirmed : 'needs sudo');
     this.name = 'NeedsSudoError';
+  }
+}
+
+/**
+ * Lets work that needs root go on only with one-run authorization or full passwordless sudo, which
+ * it reads from sudo's rules each time, so a rule removed since the plan stops the work here.
+ */
+export async function requireSudo(executor: Executor): Promise<void> {
+  if (!executor.sudoAuthorized && (await checkFullPasswordlessSudo(executor)) !== 'allowed') {
+    throw new NeedsSudoError(executor);
   }
 }
 
@@ -33,12 +47,12 @@ export function discoveryExecutor(base: Executor): Executor {
           });
         } catch (error) {
           if (await base.stat(`${helper}.requested`)) {
-            throw new NeedsSudoError();
+            throw new NeedsSudoError(base);
           }
           throw error;
         }
         if (await base.stat(`${helper}.requested`)) {
-          throw new NeedsSudoError();
+          throw new NeedsSudoError(base);
         }
         return result;
       } finally {
@@ -133,11 +147,20 @@ export function withSudo(base: Executor, password: string, signal?: AbortSignal)
 export type Validation =
   | { executor: Executor }
   | { reason: 'sudo-password-refused' | 'sudo-validation-failed' };
+
+/**
+ * Validates `password` once and gives the executor of the run it came with. A password that sudo
+ * does not ask for is dropped unused: under full passwordless sudo nothing needs it, and otherwise
+ * only the work that still needs one fails.
+ */
 export async function authorizeSudo(
   base: Executor,
   password: string,
   signal: AbortSignal,
 ): Promise<Validation> {
+  if ((await checkFullPasswordlessSudo(base)) === 'allowed') {
+    return { executor: discoveryExecutor(base) };
+  }
   try {
     const { result, answered } = await supervised(
       base,
@@ -150,6 +173,9 @@ export async function authorizeSudo(
     );
     if (answered && result?.code === 0 && !signal.aborted) {
       return { executor: withSudo(base, password, signal) };
+    }
+    if (!answered && result?.code === 0 && !signal.aborted) {
+      return { executor: discoveryExecutor({ ...base, sudoUnconfirmed: true }) };
     }
     if (answered && result?.code === 1) {
       return { reason: 'sudo-password-refused' };

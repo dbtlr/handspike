@@ -251,6 +251,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
             localExecutor(host, stop),
             checks?.needsFacts ?? [],
             checks?.passwordlessSudo,
+            checks?.fullPasswordlessSudo,
           );
         },
         path: paths.inventorySequence,

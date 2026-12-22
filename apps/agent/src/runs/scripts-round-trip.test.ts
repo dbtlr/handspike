@@ -1,9 +1,12 @@
 import { readdirSync, unlinkSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { RunOptions, RunResult } from '@handspike/engine/executor/executor.js';
+import type { ScriptedProgram } from '@handspike/engine/executor/scripted.js';
 import { withSudo } from '@handspike/engine/executor/sudo.js';
 import { permissionKey } from '@handspike/engine/inventory/permissions.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
+import { hasOpenRootWork } from '@handspike/hub/src/apply/standing-sudo.js';
 import { behindStore } from '@handspike/hub/src/database/behind.js';
 import { nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { inventoryRecorder } from '@handspike/hub/src/database/inventory.js';
@@ -14,7 +17,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 
 import type { RunQueueOptions } from './queue.js';
-import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
+import { node, now, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 
 // The example from docs/fleet-configuration.md. Renaming view to copy below also
 // exercises a consumer that sorts before its producer in the Agent's kept store.
@@ -45,7 +48,28 @@ view:
     cp "$SOURCE" "$HOME/.tool-view"
 `;
 
-async function fixture(scripts: string, authorize?: RunQueueOptions['authorize']) {
+const emptyInventory = {
+  account: 'user',
+  architecture: 'arm64',
+  collectedAt: '2026-12-17T12:00:00.000Z',
+  cores: 2,
+  cpu: 'arm64',
+  disks: [],
+  facts: {},
+  groups: ['staff'],
+  issues: [],
+  locations: [],
+  memoryBytes: 2048,
+  platform: 'Linux',
+  release: '13',
+  software: [],
+};
+
+async function fixture(
+  scripts: string,
+  authorize?: RunQueueOptions['authorize'],
+  programs?: Record<string, ScriptedProgram>,
+) {
   const fleet = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\ntags: [dev]\ngrants: [apply]',
     'layers/base/variables.yaml': 'tool: {version: "2.1"}',
@@ -56,6 +80,7 @@ async function fixture(scripts: string, authorize?: RunQueueOptions['authorize']
     authorize,
     drift: true,
     fleet,
+    ...(programs === undefined ? {} : { programs }),
   });
   onTestFinished(async () => stopRoundTrip(trip));
   const { agent, hub } = trip;
@@ -849,6 +874,101 @@ other:
     'private argument',
   );
 }, 15000);
+
+// Runs Bash for real in the scratch home.
+const bash = (args: readonly string[], options?: RunOptions): RunResult => {
+  const ran = Bun.spawnSync(['/bin/bash', ...args], {
+    cwd: options?.cwd ?? '/',
+    env: { HOME: options?.cwd ?? '/', PATH: '/usr/bin:/bin', ...options?.env },
+    stdin: Buffer.from(options?.input ?? ''),
+  });
+  return { code: ran.exitCode, stderr: '', stdout: ran.stdout.toString() };
+};
+
+// Bash and sudo on a Node whose rules allow everything without a password while `allowed` answers
+// true. What sudo runs as root runs here as this account.
+const passwordlessPrograms = (allowed: () => boolean): Record<string, ScriptedProgram> => ({
+  '/bin/bash': bash,
+  '/usr/bin/sudo': (args, options) => {
+    if (!args.includes('-ll')) {
+      return bash(args.slice(4), options);
+    }
+    return allowed()
+      ? {
+          code: 0,
+          stderr: '',
+          stdout:
+            '\nSudoers entry:\n    RunAsUsers: ALL\n    Options: !authenticate\n    Commands:\n\tALL\n',
+        }
+      : { code: 1, stderr: 'sudo: a password is required\n', stdout: '' };
+  },
+});
+
+const rootStep = (name: string) =>
+  `${name}: {elevation: root, check: 'test -e ${name}', apply: 'touch ${name}'}\n`;
+
+test('a Node with full passwordless sudo catches up on root work, reports its drift, and holds it once the rule goes', async () => {
+  let allowed = true;
+  const { agent, apply, behind, edit, hub, plan, runs, schedule, trip } = await fixture(
+    rootStep('one'),
+    undefined,
+    passwordlessPrograms(() => allowed),
+  );
+  const credential = nodeCredentials(hub.database).pairingHashes(node)!.agentCredentialSha256;
+  const publish = inventoryRecorder(hub.database, now);
+  let sequence = 0;
+  // The Agent's inspection publishes this at each check-in.
+  const inspect = () => {
+    sequence += 1;
+    publish(credential, {
+      inventory: {
+        ...emptyInventory,
+        fullPasswordlessSudo: allowed ? 'allowed' : 'password-required',
+      },
+      sequence,
+    });
+  };
+  expect((await plan()).plan.held).toMatchObject([{ needsSudo: 'declared' }]);
+  inspect();
+  expect(await apply()).toMatchObject([{ status: 'completed' }]);
+  await until(() => behind() === undefined, 'the apply clears the Node');
+
+  // Root work edited in while the Node is away reaches it in catch-up, with no password.
+  edit(rootStep('one') + rootStep('two'));
+  await trip.stopAgent();
+  const answer = await hub.cli().apply((await plan()).digest);
+  expect(answer.outcome).toBe('not-pushed');
+  await trip.restartAgent();
+  hub.advanceClock(900000);
+  await schedule();
+  await until(() => existsSync(join(agent.home, 'two')), 'catch-up runs the root step');
+  await until(() => behind() === undefined, 'catch-up clears the Node');
+  await trip.agent.queue.idle();
+
+  // The root check runs at a check-in, so removing what the step made is drift.
+  unlinkSync(join(agent.home, 'two'));
+  expect((await schedule())?.things).toMatchObject([
+    { outcome: 'drifted', thing: 'scripts.step:two' },
+  ]);
+
+  // The rule goes after the plan. The operation fails before its Bash, and later plans hold it.
+  const before = runs().length;
+  allowed = false;
+  expect(await apply()).toMatchObject([{ reason: 'needs-sudo', status: 'failed' }]);
+  expect(existsSync(join(agent.home, 'two'))).toBe(false);
+  inspect();
+  expect((await plan()).plan).toMatchObject({ held: [{ id: 'scripts.step:two' }], run: [] });
+
+  // Once the rule is back, catch-up still leaves the work to an operator's apply.
+  allowed = true;
+  inspect();
+  hub.advanceClock(900000);
+  await schedule();
+  expect(runs()).toHaveLength(before + 1);
+  expect(await apply()).toMatchObject([{ status: 'completed' }]);
+  expect(existsSync(join(agent.home, 'two'))).toBe(true);
+  expect(hasOpenRootWork(hub.database, node)).toBe(false);
+}, 30000);
 
 const networkRecipe = `
 route:

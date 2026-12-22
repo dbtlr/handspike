@@ -6,7 +6,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { programHost } from './contract-suite.js';
 import { createLocalExecutor, localExecutor } from './local.js';
-import { discoveryExecutor, authorizeSudo, withSudo } from './sudo.js';
+import { discoveryExecutor, authorizeSudo, requireSudo, withSudo } from './sudo.js';
 
 test('the broker refuses a direct helper call, preserves program input and leaves no helper', async () => {
   const home = makeScratchDirectory('askpass');
@@ -37,13 +37,15 @@ test('a failing supervisor cannot echo the password into results or errors', asy
 
 test.each([
   [0, true, 'accepted'],
-  [0, false, 'sudo-validation-failed'],
   [1, true, 'sudo-password-refused'],
   [1, false, 'sudo-validation-failed'],
 ] as const)('validation exit %i with helper %s gives %s', async (code, answered, expected) => {
   const home = makeScratchDirectory('sudo-check');
   const calls: string[][] = [];
   const base = createLocalExecutor(home, async (program, args, options) => {
+    if (args.includes('-ll')) {
+      return { code: 1, stderr: 'sudo: a password is required\n', stdout: '' };
+    }
     calls.push([program, ...args]);
     if (answered) {
       writeFileSync(join(dirname(options!.env!.SUDO_ASKPASS!), 'answered'), '');
@@ -61,6 +63,52 @@ test.each([
     await expect(result.executor.run('anything', [])).rejects.toThrow(/ended/u);
   }
   expect(readdirSync(home)).toEqual([]);
+});
+
+test('a password that full passwordless sudo makes unnecessary is never handed to a program', async () => {
+  const calls: string[][] = [];
+  const base = createLocalExecutor(
+    makeScratchDirectory('sudo-unneeded'),
+    async (program, args, options) => {
+      calls.push([program, ...args, options?.input ?? '']);
+      return {
+        code: 0,
+        stderr: '',
+        stdout: args.includes('-ll')
+          ? '\nSudoers entry:\n    RunAsUsers: ALL\n    Options: !authenticate\n    Commands:\n\tALL\n'
+          : '',
+      };
+    },
+  );
+  const result = await authorizeSudo(base, 'fake-value', new AbortController().signal);
+  if (!('executor' in result)) {
+    throw new Error(result.reason);
+  }
+  await requireSudo(result.executor);
+  await result.executor.run('anything', []);
+  expect(calls.flat()).not.toContain('-v');
+  expect(JSON.stringify(calls)).not.toContain('fake-value');
+});
+
+test('a password sudo never asked for leaves the run going, and work that needs one says why it failed', async () => {
+  const calls: string[][] = [];
+  const base = createLocalExecutor(
+    makeScratchDirectory('sudo-unconfirmed'),
+    async (program, args, options) => {
+      calls.push([program, ...args]);
+      expect(program === '/usr/bin/perl' || !options?.input).toBe(true);
+      return { code: 0, stderr: '', stdout: '' };
+    },
+  );
+  const result = await authorizeSudo(base, 'fake-value', new AbortController().signal);
+  if (!('executor' in result)) {
+    throw new Error(result.reason);
+  }
+  expect(await result.executor.run('ordinary', [])).toMatchObject({ code: 0 });
+  expect(calls.at(-1)).toEqual(['ordinary']);
+  await expect(requireSudo(result.executor)).rejects.toThrow(
+    /needs sudo.*password.*could not be confirmed.*verifypw/u,
+  );
 });
 
 test('a timeout preserves a helper request, while a timeout alone proves nothing', async () => {

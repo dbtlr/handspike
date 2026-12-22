@@ -86,6 +86,8 @@ export function scriptedApt() {
      * one, and runs the helper the run gives it.
      */
     password: false,
+    /** The account may run every command as root without a password, as sudo's rules list it. */
+    passwordless: false,
     /** The version a refresh makes the index offer, by package. */
     published: new Map<string, string>(),
     fail: new Map<string, RunResult | undefined>(),
@@ -295,6 +297,13 @@ export function scriptedApt() {
     throw new Error(`unscripted apt-get ${args.join(' ')}`);
   };
   const sudo: ScriptedProgram = (args, options) => {
+    if (args.join(' ') === '-k -n -ll') {
+      return state.passwordless
+        ? ok(
+            '\nSudoers entry:\n    RunAsUsers: ALL\n    Options: !authenticate\n    Commands:\n\tALL\n',
+          )
+        : { code: 1, stdout: '', stderr: 'sudo: a password is required\n' };
+    }
     const prefix = aptGetPrefix.join(' ');
     if (args.slice(0, aptGetPrefix.length).join(' ') !== prefix) {
       throw new Error(`unscripted sudo ${args.join(' ')}`);

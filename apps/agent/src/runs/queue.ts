@@ -19,6 +19,7 @@ import type { RunContext } from '@handspike/engine/formula/run.js';
 import { keptPackage, packageFormula } from '@handspike/engine/formulas/packages.js';
 import { appliedPolicy, policyId } from '@handspike/engine/formulas/updates.js';
 import { authorizationHold } from '@handspike/engine/formulas/upgrades.js';
+import { checkFullPasswordlessSudo } from '@handspike/engine/inventory/permissions.js';
 import { packageKey } from '@handspike/engine/packages/schema.js';
 
 import type { CheckInLoop } from '../report/check-in.js';
@@ -354,6 +355,16 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       }
       loop.reportNow();
     } else {
+      // A package change that completes settles the need or hold for sudo recorded for it, when the
+      // run came with a password or the Node has full passwordless sudo.
+      const needs = options.kept.packageNeeds?.() ?? [];
+      const mayElevate =
+        validated.executor.sudoAuthorized === true ||
+        validated.executor.sudoUnconfirmed === true ||
+        (run.operations.some(
+          (op) => needs.includes(op.id) || op.id.startsWith(`${packageFormula.name}:apt:`),
+        ) &&
+          (await checkFullPasswordlessSudo(validated.executor)) === 'allowed');
       const versions = run.operations.some((op) => op.formula === packageFormula.name)
         ? capturedVersions(log.latestObserved().get('packages')?.payload)
         : undefined;
@@ -412,14 +423,11 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
                     options.kept.packageSudo?.(operation, true);
                   }
                   if (result.status === 'completed') {
-                    if (validated.executor.sudoAuthorized) {
+                    if (mayElevate) {
                       options.kept.packageSudo?.(operation, false);
                     }
                     // Only the next live check can confirm that a candidate or range hold ended.
-                    if (
-                      !run.dropped &&
-                      (kept.kind === 'retire' || validated.executor.sudoAuthorized)
-                    ) {
+                    if (!run.dropped && (kept.kind === 'retire' || mayElevate)) {
                       agentActivity(log).observeHold(
                         operation,
                         null,

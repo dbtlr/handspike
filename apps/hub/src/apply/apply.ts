@@ -13,6 +13,7 @@ import { notAtVersionDetail } from '../update/describe.js';
 import { inventoryCheck, networkChecksFor, nothingLeftToDo } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
+import { hasFullPasswordlessSudo } from './standing-sudo.js';
 
 // Pushing a plan to a Node: one pusher at a time, the Node recorded as behind before
 // any run of the apply is recorded, and a run pushed only when no run of the Node is in progress.
@@ -195,6 +196,9 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
   ) {
     return true;
   }
+  if (plan.fullPasswordlessSudo && !hasFullPasswordlessSudo(c.database, plan.node)) {
+    return true;
+  }
   const inventoryHold = inventoryCheck(c.database, plan.node);
   return plan.run.some((entry) => inventoryHold(entry) !== undefined);
 }
@@ -277,6 +281,7 @@ export async function applyLocked(
     {
       ...(sudoPassword === undefined ? {} : { sudoPassword }),
       admit: () => c.admit?.() !== false && !stateMoved(c, plan),
+      authorized: plan.fullPasswordlessSudo === true,
       changes: plan.run.flatMap(({ operation, changes = [] }) =>
         changes.map((change) => ({ ...change, operation: operation.id })),
       ),

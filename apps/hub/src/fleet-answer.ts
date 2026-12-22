@@ -133,17 +133,21 @@ const omissionNotice: Record<Omission, (node: string) => string> = {
  * it. Says why it leaves something out through `warn`, once for each reason a Node has for each
  * thing: a reason that has not changed since the last one said is not said again, so a steady state
  * does not warn on every report. A Node that gets the thing again is said afresh the next time it
- * gets none. A lookup that takes longer than `boundMs`, as when a file in the checkout never
+ * gets none. The capture scope also asks for full passwordless sudo while `hasOpenRootWork` says the
+ * Node has work that needs it. A lookup that takes longer than `boundMs`, as when a file in the checkout never
  * finishes reading, is given up as naming neither, with a reason that names the bound.
  */
 export function fleetAnswerSource({
   boundMs = fleetAnswerBoundMs,
   checkout,
+  hasOpenRootWork = () => false,
   lookup = nodeFleetAnswer,
   warn,
 }: {
   readonly boundMs?: number;
   readonly checkout: string;
+  /** Whether a Node has work that needs root beyond what the checkout declares for it. */
+  readonly hasOpenRootWork?: (node: NodeIdentity) => boolean;
   readonly lookup?: (node: string, checkout: string) => Promise<NodeFleetAnswer>;
   readonly warn: (message: string) => void;
 }): (node: NodeIdentity) => Promise<FleetAnswer> {
@@ -162,7 +166,10 @@ export function fleetAnswerSource({
         warn(`${omissionNotice[omission](node)}: ${reason}`);
       }
     }
-    return answer;
+    const { captureScope: scope } = answer;
+    return scope && !scope.fullPasswordlessSudo && hasOpenRootWork(node)
+      ? { ...answer, captureScope: { ...scope, fullPasswordlessSudo: true } }
+      : answer;
   };
 }
 

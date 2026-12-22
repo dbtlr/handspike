@@ -58,6 +58,8 @@ export const inventorySchema = z.strictObject({
   software: z.array(
     z.strictObject({ path: text.min(1), kind: z.enum(['executable', 'application', 'directory']) }),
   ),
+  /** Whether the account may run every command as root without a password, when the Hub asks. */
+  fullPasswordlessSudo: permissionSchema.optional(),
   passwordlessSudo: z.record(z.string().regex(/^[a-f0-9]{64}$/u), permissionSchema).optional(),
   facts: z.record(factNameSchema, answer),
   issues: z.array(text),

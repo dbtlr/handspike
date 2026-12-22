@@ -292,6 +292,29 @@ test('a broken link outside PATH cannot hold a recipe asking about PATH', async 
   expect(result.issues.some((issue) => issue.includes('/tool'))).toBe(true);
 });
 
+test('an inspection answers for full passwordless sudo only when asked', async () => {
+  const executor = scriptedExecutor(makeScratchDirectory('asked-sudo'), {
+    '/bin/sh': () => ({ code: 0, stderr: '', stdout: output() }),
+    '/usr/bin/sudo': () => ({
+      code: 0,
+      stderr: '',
+      stdout: `User user may run the following commands on node-a:
+
+Sudoers entry:
+    RunAsUsers: ALL
+    Options: !authenticate
+    Commands:
+\tALL
+`,
+    }),
+  });
+  expect(await inspectLocally(executor, [])).not.toHaveProperty('fullPasswordlessSudo');
+  expect(executor.calls).toHaveLength(1);
+  expect(await inspectLocally(executor, [], [], true)).toMatchObject({
+    fullPasswordlessSudo: 'allowed',
+  });
+});
+
 test('legacy sudo must confirm the exact command and a matching passwordless entry', async () => {
   const calls = [
     { command: '/usr/bin/example', args: ['reload', 'a'] },

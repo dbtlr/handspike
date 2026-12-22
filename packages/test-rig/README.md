@@ -256,7 +256,12 @@ before pairing. Pairing leaves the account’s permissions unchanged.
 The test checks that independent work can proceed while a command lacks a
 verified grant, revokes a grant between plan and apply, then restores it.
 It also checks that authorizing one run cannot override local policy or
-authorize a later run. The test removes the guest account, marker directory
+authorize a later run. A rule for one command then releases only the elevated
+step that lists it. With full passwordless sudo a root step runs in an
+ordinary apply, a system schedule installs and leaves the same way, and the
+root step reports drift at a scheduled check-in and, with an apt install
+on Debian, lands in catch-up after the Node was away. The apt install needs
+network access. The test removes the guest account, marker directory
 and temporary rules on exit. Use fresh guests after an interrupted test.
 
 ### Verify additional accounts and SSH keys

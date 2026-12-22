@@ -48,6 +48,8 @@ import { declaredPath, executorPath } from './path.js';
 export type Executor = {
   /** Available only during an authorized operation. Never serialized as a run option. */
   readonly sudoAuthorized?: boolean;
+  /** The run came with a password that sudo never asked for, so no program receives it. */
+  readonly sudoUnconfirmed?: boolean;
   /** The home folder of the account the executor acts as, as `executorPath` gives it. */
   home: string;
   /** A fresh private folder under home. The caller removes it when finished. */

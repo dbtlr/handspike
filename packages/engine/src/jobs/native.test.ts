@@ -152,10 +152,11 @@ test('only an approved unattended job can ask for a system folder and it must re
     stat: () => ok('root'),
   });
   await expect(changeJob(executor, input)).rejects.toThrow('needs sudo');
-  expect(executor.calls).toEqual([]);
+  // It read sudo's rules and ran nothing else.
+  expect(executor.calls).toEqual([['/usr/bin/sudo', '-k', '-n', '-ll']]);
   const authorized = { ...executor, sudoAuthorized: true };
   await expect(changeJob(authorized, input)).rejects.toThrow(/id/);
-  expect(executor.calls.some(([name]) => name === '/usr/bin/sudo')).toBe(false);
+  expect(executor.calls.filter(([name]) => name === '/usr/bin/sudo')).toHaveLength(1);
   root = true;
   await expect(changeJob(authorized, input)).rejects.toThrow(/folder|mkdir/);
 });

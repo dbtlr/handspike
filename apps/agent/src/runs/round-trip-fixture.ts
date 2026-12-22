@@ -18,6 +18,7 @@ import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
+import { hasOpenRootWork } from '@handspike/hub/src/apply/standing-sudo.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
@@ -136,7 +137,8 @@ export async function until(
   }
 }
 
-// A real host whose programs run with a plain PATH, for the local executor in a scratch home.
+// A real host whose programs run with a plain PATH, for the local executor in a scratch home. The
+// machine's own sudo never runs, whatever its rules allow. A test that needs sudo scripts it.
 function scratchHost(home: string): Host {
   const handle = processHandle();
   return {
@@ -144,7 +146,7 @@ function scratchHost(home: string): Host {
     home,
     platform,
     spawn: (command, args, options) =>
-      handle.spawn(command, args, {
+      handle.spawn(command === '/usr/bin/sudo' ? '/usr/bin/false' : command, args, {
         ...options,
         cwd: options?.cwd ?? '/',
         env: options?.env ?? {},
@@ -369,7 +371,13 @@ export async function startRoundTrip(
     // Stopped before the database closes: the closers run in reverse.
     closers.push(async () => finisher?.stop());
     const source =
-      fleet === undefined ? undefined : fleetAnswerSource({ checkout: fleet, warn: () => {} });
+      fleet === undefined
+        ? undefined
+        : fleetAnswerSource({
+            checkout: fleet,
+            hasOpenRootWork: (name) => hasOpenRootWork(database, name),
+            warn: () => {},
+          });
     const hubServe = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => undefined,

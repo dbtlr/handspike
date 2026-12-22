@@ -5,6 +5,19 @@ import { ownedFilePaths } from '../plan/files.js';
 import { subject } from '../settings/schema.js';
 import type { Composed } from './compose.js';
 
+// Whether anything declared runs as root: an elevated step, an apt change, a system schedule, or the
+// default setup of Homebrew.
+const needsRoot = ({ host, jobs, packages, scripts }: Composed): boolean =>
+  [...scripts.values(), ...Object.values(packages?.setup ?? {})].some(
+    (step) => step.elevation && step.elevation !== 'user',
+  ) ||
+  [...(jobs?.values() ?? [])].some((job) => job.availability === 'unattended') ||
+  (packages?.items ?? []).some(
+    (item) =>
+      (item.manager === 'apt' && packages?.aptElevation !== 'user') ||
+      (item.manager === 'brew' && host.os === 'darwin'),
+  );
+
 /** Everything capture needs from the layers: declared paths and inspection checks, without setting values. */
 export const captureScope = (composed: Composed): CaptureScope => {
   const checks = new Set([...composed.scripts.values()].flatMap((step) => step.needsFacts ?? []));
@@ -14,6 +27,7 @@ export const captureScope = (composed: Composed): CaptureScope => {
     ),
   );
   return {
+    ...(needsRoot(composed) ? { fullPasswordlessSudo: true } : {}),
     ...(commands.size ? { passwordlessSudo: [...commands.values()] } : {}),
     ...(checks.size ? { needsFacts: [...checks].toSorted() } : {}),
     files: ownedFilePaths(composed),

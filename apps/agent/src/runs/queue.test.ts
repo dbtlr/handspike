@@ -2,18 +2,21 @@ import { newInstanceIdentity, newRunIdentity } from '@handspike/api/identity.js'
 import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { reportSchema } from '@handspike/api/report.js';
 import type { Report, ReportEntry } from '@handspike/api/report.js';
-import { maxHeldRuns } from '@handspike/api/run.js';
+import { maxHeldRuns, runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { redactString } from '@handspike/engine/capture/redact.js';
 import { createLocalExecutor } from '@handspike/engine/executor/local.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import { withSudo } from '@handspike/engine/executor/sudo.js';
 import type { Kept } from '@handspike/engine/formula/drift.js';
+import { operation as planOperation } from '@handspike/engine/formula/formula.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { policyId, updateFormula } from '@handspike/engine/formulas/updates.js';
+import { authorizationHold } from '@handspike/engine/formulas/upgrades.js';
 import { scriptedApt } from '@handspike/engine/packages/apt-fixture.js';
+import { packageItem } from '@handspike/engine/packages/schema.js';
 import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
@@ -1440,6 +1443,67 @@ test('a disconnected barrier times out locally, blocks the queue and survives re
     await restarted.queue.network({ action: 'continue', operation: networkStep.id, run }),
   ).toBe(false);
 });
+
+test.each([
+  ['full passwordless sudo', true, undefined, true],
+  ['full passwordless sudo, and only a hold,', true, undefined, true],
+  ['a password that sudo never asked for', false, 'one-run', true],
+  ['no permission', false, undefined, false],
+] as const)(
+  'a completed apt change with %s settles its earlier need and scheduled hold: %s',
+  async (name, passwordless, sudoPassword, settles) => {
+    const kept = openKeptStore({
+      now: '2026-11-30T00:00:00.000Z',
+      paths,
+      platform,
+      warn: () => {},
+    });
+    const apt = scriptedApt();
+    apt.install('example', '18.1');
+    apt.state.passwordless = passwordless;
+    const change = planOperation(
+      packageFormula,
+      packageItem.parse({ manager: 'apt', name: 'example', state: 'present' }),
+    );
+    kept.packageSudo(change.id, !name.includes('only a hold'));
+    // Sudo validates without asking its helper, as when the account's only rule is passwordless.
+    const programs = {
+      ...apt.programs,
+      '/usr/bin/perl': () => ({ code: 0, stderr: '', stdout: '' }),
+    };
+    const started = start({
+      executor: scriptedExecutor(paths.folder, programs),
+      formulas: [packageFormula],
+      kept,
+    });
+    try {
+      await started.loop.idle();
+      const at = '2026-11-30T00:00:00.000Z';
+      agentActivity(started.loop.log()).observeHold(change.id, { reason: authorizationHold }, at);
+      const run = newRunIdentity();
+      started.queue.push({
+        log: currentLog(started.loop),
+        operations: [runOperationSchema.parse({ ...change, attended: false, barrier: false })],
+        run,
+        ...(sudoPassword === undefined ? {} : { sudoPassword }),
+      });
+      await started.queue.idle();
+      expect(started.loop.log().runEntries(run)).toContainEqual(
+        expect.objectContaining({ payload: expect.objectContaining({ status: 'completed' }) }),
+      );
+      expect(kept.packageNeeds()).toEqual(settles ? [] : [change.id]);
+      const cleared = started.loop
+        .log()
+        .readSince(0, 100)
+        .filter(({ payload }) => JSON.stringify(payload).includes('"cleared"'));
+      expect(cleared).toHaveLength(settles ? 1 : 0);
+    } finally {
+      controller.abort();
+      await started.queue.idle();
+      kept.close();
+    }
+  },
+);
 
 test('a previously delegated upgrade stays paused offline across restart until release', async () => {
   const at = '2026-11-30T00:00:00.000Z';

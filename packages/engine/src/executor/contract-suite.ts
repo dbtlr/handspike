@@ -137,7 +137,9 @@ export function localFixture(): Fixture {
 
 /**
  * The part of Loom's host the local executor reads, spawning real programs from `/` with only the
- * environment given, so a test states the account's environment.
+ * environment given, so a test states the account's environment. The machine's own sudo never runs:
+ * its rules differ, and a continuous integration runner's allow everything without a password. A test
+ * that needs sudo scripts it.
  */
 export function programHost(home: string, path = '/usr/bin:/bin'): LoomHost {
   const handle = processHandle();
@@ -145,7 +147,7 @@ export function programHost(home: string, path = '/usr/bin:/bin'): LoomHost {
     home,
     env: { PATH: path, KEEP: 'kept' },
     spawn: (command, args, options) =>
-      handle.spawn(command, args, {
+      handle.spawn(command === '/usr/bin/sudo' ? '/usr/bin/false' : command, args, {
         ...options,
         cwd: options?.cwd ?? '/',
         env: options?.env ?? {},

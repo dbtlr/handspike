@@ -2,6 +2,7 @@ import { NeedsSudoError } from '../executor/sudo.js';
 import { keep } from '../formula/drift.js';
 import type { FormulaContext } from '../formula/formula.js';
 import type { formulaPass } from '../formula/run.js';
+import { checkFullPasswordlessSudo } from '../inventory/permissions.js';
 import { aptAdapter } from '../packages/apt.js';
 import { brewOffer, matchesPackage } from '../packages/brew.js';
 import { miseAdapter, miseOverride } from '../packages/mise.js';
@@ -180,7 +181,14 @@ export async function readUpgrade(
   if (!canAutoUpdate(item)) {
     return unknown;
   }
-  const needsSudo = discovered || (item.manager === 'apt' && elevation === 'sudo');
+  // A discovered need waits for an operator's apply, whatever the Node allows now.
+  const needsSudo =
+    discovered ||
+    (item.manager === 'apt' &&
+      elevation === 'sudo' &&
+      (await pass.formulaCtx.memo('full-passwordless-sudo', async () =>
+        checkFullPasswordlessSudo(pass.formulaCtx.executor),
+      )) !== 'allowed');
   try {
     const offer =
       item.manager === 'apt'

@@ -51,16 +51,18 @@ export function permissionIssue(index: number, answer: Exclude<Permission, 'allo
   return `Expected passwordless sudo for declaration #${String(index + 1)}, but ${observed}. Check the managed account’s sudo policy and the exact command and arguments in scripts.yaml, then refresh inventory and plan again.`;
 }
 
+// Without a terminal sudo wraps a listing at 80 columns, unless COLUMNS names a width.
+const listingOptions = { env: { COLUMNS: '1000000', LC_ALL: 'C' }, timeoutMs: 2000 };
+
 // Listing may succeed because a different command is passwordless. Only the
 // authentication option on sudo's own matching rule establishes this answer.
 export async function checkPermission(executor: Executor, call: SudoCommand): Promise<Permission> {
   const args = [call.command, ...call.args];
-  const options = { env: { LC_ALL: 'C' }, timeoutMs: 2000 };
   try {
     const result = await executor.run(
       '/usr/bin/sudo',
       ['-k', '-n', '-ll', '-u', 'root', '--', ...args],
-      options,
+      listingOptions,
     );
     if (!result || result.stderr) {
       return 'unknown';
@@ -69,7 +71,7 @@ export async function checkPermission(executor: Executor, call: SudoCommand): Pr
     if (refused) {
       // sudo 1.9.13 through p2 (including macOS) checks the path twice
       // in list mode with arguments. Its exit 1 cannot establish denial.
-      const version = await executor.run('/usr/bin/sudo', ['-V'], options);
+      const version = await executor.run('/usr/bin/sudo', ['-V'], listingOptions);
       if (!version || version.code !== 0 || !/^Sudo version [0-9]/u.test(version.stdout)) {
         return 'unknown';
       }
@@ -79,10 +81,13 @@ export async function checkPermission(executor: Executor, call: SudoCommand): Pr
     }
     if (refused || (result.code === 0 && result.stdout === `${args.join(' ')}\n`)) {
       // Older sudo on macOS prints only the command. Get its rule separately.
-      const listing = await executor.run('/usr/bin/sudo', ['-k', '-n', '-ll'], options);
-      return listing?.code === 0 && !listing.stderr
-        ? listedPermission(listing.stdout, call, refused)
-        : 'unknown';
+      const listing = await executor.run('/usr/bin/sudo', ['-k', '-n', '-ll'], listingOptions);
+      if (listing?.code !== 0 || listing.stderr) {
+        return 'unknown';
+      }
+      return fullPermission(listing.stdout) === 'allowed'
+        ? 'allowed'
+        : listedPermission(listing.stdout, call, refused);
     }
     if (result.code !== 0) {
       return 'unknown';
@@ -104,6 +109,51 @@ export async function checkPermission(executor: Executor, call: SudoCommand): Pr
   } catch {
     return 'unknown';
   }
+}
+
+/**
+ * Whether sudo's rules let the account run every command as root without a password. Reads sudo's
+ * own listing, without a prompt, and runs no other command. Only `allowed` establishes it.
+ */
+export async function checkFullPasswordlessSudo(executor: Executor): Promise<Permission> {
+  try {
+    const listing = await executor.run('/usr/bin/sudo', ['-k', '-n', '-ll'], listingOptions);
+    return listing?.code === 0 && !listing.stderr ? fullPermission(listing.stdout) : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+// sudoers takes the last matching rule, so a password rule after the one for every command decides
+// for its own commands. A rule with a condition this does not know leaves the answer unknown.
+function fullPermission(listing: string): Permission {
+  const entries = listing.split(/\nSudoers entry:[^\n]*\n/u).slice(1);
+  if (!entries.length) {
+    return 'unknown';
+  }
+  for (const entry of entries.toReversed()) {
+    const [runAs, ...rest] = entry.trimEnd().split('\n');
+    const start = rest.indexOf('    Commands:');
+    const commands = rest.slice(start + 1);
+    const settings = rest.slice(0, start).filter((line) => !line.startsWith('    RunAsGroups: '));
+    const options = settings.flatMap((line) => line.replace(/^ {4}Options: /u, '').split(', '));
+    if (
+      start === -1 ||
+      !/^ {4}RunAsUsers: (?:ALL|root)$/u.test(runAs ?? '') ||
+      options.some((option) => !['authenticate', '!authenticate', 'setenv'].includes(option)) ||
+      !commands.length ||
+      !commands.every((command) => /^\t[^!]/u.test(command))
+    ) {
+      return 'unknown';
+    }
+    if (!options.includes('!authenticate') || options.includes('authenticate')) {
+      return 'password-required';
+    }
+    if (commands.includes('\tALL')) {
+      return 'allowed';
+    }
+  }
+  return 'denied';
 }
 
 function authentication(lines: string[]): Permission {

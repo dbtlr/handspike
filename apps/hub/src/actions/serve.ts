@@ -15,6 +15,7 @@ import type { ActionHandler, StandardSchemaV1 } from '@loomcli/core';
 import Package from '../../package.json' with { type: 'json' };
 import { applyFinisher } from '../apply/finisher.js';
 import { holdStalePending, pushLockFolder } from '../apply/push-lock.js';
+import { hasOpenRootWork } from '../apply/standing-sudo.js';
 import type { serveCommand } from '../commands/serve.js';
 import { agentConnections } from '../database/agent-connections.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
@@ -394,6 +395,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         : {
             fleetAnswerFor: fleetAnswerSource({
               checkout,
+              hasOpenRootWork: (node) => hasOpenRootWork(database, node),
               warn: (message) => {
                 void out.warn(message);
               },

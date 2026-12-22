@@ -50,6 +50,7 @@ import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { composeNode } from '../fleet-node.js';
 import { observationsFromState } from './observations.js';
 import { aptElevations, connectSetup, preparePackages } from './packages.js';
+import { hasFullPasswordlessSudo } from './standing-sudo.js';
 
 // The Hub's plan for one Node: what the Node's composed configuration changes on it, from
 // the state it last reported, and the run of operations that carries the changes out. A plan is
@@ -104,6 +105,8 @@ export type NodePlan = {
   readonly recovery?: PlanView['recovery'];
   readonly approveJobs?: boolean;
   readonly sudo?: boolean;
+  /** Set when the Node's full passwordless sudo released work that needs root. */
+  readonly fullPasswordlessSudo?: true;
   readonly node: NodeIdentity;
   readonly plannedAt: string;
   /** The Node's state the plan was made from: its current log and the last sequence folded in. */
@@ -473,7 +476,10 @@ async function planFor(
     }
   }
   for (const step of composed.scripts.values()) {
-    if (step.elevation && step.elevation !== 'user') {
+    // Standing rules for each command a step lists stand in for the authorization of its sudo
+    // calls: the step is held until the Node allows them all.
+    const listed = step.elevation === 'sudo' && step.passwordlessSudo?.length;
+    if (step.elevation && step.elevation !== 'user' && !listed) {
       for (const id of scriptIds(step.name)) {
         needs.set(id, 'declared');
       }
@@ -484,6 +490,17 @@ async function planFor(
   for (const [id, elevation] of apt) {
     if (elevation === 'sudo') {
       needs.set(id, 'declared');
+    }
+  }
+  // Full passwordless sudo meets a need, which leaves the work routine. One found by an earlier run
+  // waits for an operator's apply, so catch-up never repeats work that failed for want of sudo.
+  const met = operations.filter(
+    (op) => needs.has(op.id) && (startedBy === 'operator' || discovered.get(op.id) !== op.formula),
+  );
+  const released = met.length > 0 && hasFullPasswordlessSudo(database, node);
+  if (released) {
+    for (const { id } of met) {
+      needs.delete(id);
     }
   }
   for (const id of needs.keys()) {
@@ -636,6 +653,7 @@ async function planFor(
       basis: { log: logIdentitySchema.parse(stored.log), sequence: stored.sequence ?? 0 },
       cannotApply: changes.filter((change) => change.op === undefined).map(rowOf),
       changes: changes.filter(({ op }) => !op || !omitted.has(op.id)).map(rowOf),
+      ...(released && { fullPasswordlessSudo: true as const }),
       held: split.held.map(({ id, reason }) => ({
         ...choices.get(id),
         ...(network.has(id) && { network: network.get(id) }),

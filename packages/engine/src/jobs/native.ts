@@ -6,7 +6,7 @@ import { sha256 } from '../capture/files.js';
 import { readText } from '../executor/executor.js';
 import type { Executor } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
-import { NeedsSudoError } from '../executor/sudo.js';
+import { NeedsSudoError, requireSudo } from '../executor/sudo.js';
 import { systemName } from '../formulas/adoption/shared.js';
 import { installationFiles, systemFolders } from './installation.js';
 import { renderRunner, zoneReader } from './runner.js';
@@ -197,8 +197,11 @@ async function retire(executor: Executor, input: JobInput) {
     if (retired || data.row.name !== input.name) {
       continue;
     }
-    if (data.row.system && (!input.system || !executor.sudoAuthorized)) {
-      throw new NeedsSudoError();
+    if (data.row.system) {
+      if (!input.system) {
+        throw new NeedsSudoError();
+      }
+      await requireSudo(executor);
     }
     const native = manager(executor, data, files.directory);
     const publisher = installationFiles(executor, data.row.system);
@@ -248,8 +251,8 @@ async function currentZone(executor: Executor) {
 }
 
 export async function changeJob(executor: Executor, input: JobInput): Promise<void> {
-  if (input.system && !executor.sudoAuthorized) {
-    throw new NeedsSudoError();
+  if (input.system) {
+    await requireSudo(executor);
   }
   const { job, name } = input;
   if (!job) {
