@@ -62,7 +62,8 @@ for (const kind of ['linux', 'macos'] as const) {
         JSON.stringify({
           failure: {
             ...common,
-            args: ['-c', 'echo private-output >&2; exit 23'],
+            // The change log shows the declared arguments, so only the output holds the whole text.
+            args: ['-c', 'echo private-""output >&2; exit 23'],
             command: '/bin/sh',
             log: '~/failure.log',
           },
