@@ -1,0 +1,121 @@
+recipes:
+  git-checkout:
+    inputs: [path, remote]
+    steps:
+      clone:
+        inputs: { DIR: '${path}', REMOTE: '${remote}' }
+        check: |
+          test -e "$DIR/.git" || exit 1
+          # Git keeps .git when checkout fails. Only a completed clone clears this flag.
+          git -C "$DIR" config --local --get handspike.cloning >/dev/null
+          test "$?" = 1 || exit 3
+          git -C "$DIR" config --local --get-regexp '^remote\..*\.url$' |
+            cut -d ' ' -f 2- | grep -Fxq -- "$REMOTE" || exit 3
+        apply: |
+          GIT_TERMINAL_PROMPT=0 git clone -c handspike.cloning=true -- "$REMOTE" "$DIR" || exit 3
+          git -C "$DIR" rev-parse --verify 'HEAD^{commit}' >/dev/null || exit 3
+          git -C "$DIR" config --local --unset handspike.cloning
+        down: |
+          # Delete only the checkout the check matched, and only when everything in it is
+          # also somewhere else. A Git command that fails stops the step.
+          # A trailing slash would make test -L and rm follow a symbolic link.
+          while test "$DIR" != "${DIR%/}"; do DIR=${DIR%/}; done
+          if test -z "$DIR" || test -L "$DIR" || test ! -d "$DIR/.git" || test -L "$DIR/.git"; then
+            echo "$DIR is not a checkout with its own .git folder. Left in place." >&2
+            exit 3
+          fi
+          top=$(git -C "$DIR" rev-parse --show-toplevel) || exit 3
+          here=$(cd -P -- "$DIR" && pwd -P) || exit 3
+          test "$top" = "$here" || { echo "Git reads $DIR as part of $top. Left in place." >&2; exit 3; }
+          urls=$(git -C "$DIR" config --local --get-regexp '^remote\..*\.url$') || exit 3
+          cut -d ' ' -f 2- <<< "$urls" | grep -Fxq -- "$REMOTE" ||
+            { echo "$DIR has no remote $REMOTE. Left in place." >&2; exit 3; }
+          found=0
+          report() {
+            test -n "$2" || return 0
+            found=1
+            printf '%s:\n' "$1" >&2
+            head -n 10 <<< "$2" | sed 's/^/  /' >&2
+          }
+          out=$(git -C "$DIR" status --porcelain --untracked-files=all --ignored --ignore-submodules=none) || exit 3
+          report "Changed, untracked or ignored files" "$out"
+          out=$(git -C "$DIR" ls-files -v) || exit 3
+          report "Files Git is told not to check" "$(grep -v '^H ' <<< "$out")"
+          out=$(git -C "$DIR" stash list) || exit 3
+          report "Stash entries" "$out"
+          out=$(git -C "$DIR" worktree list --porcelain) || exit 3
+          report "Other worktrees" "$(grep '^worktree ' <<< "$out" | tail -n +2)"
+          # Every local ref counts, tags too. The stash is reported above.
+          out=$(git -C "$DIR" rev-list --oneline --exclude=refs/stash --all HEAD --not --remotes --) || exit 3
+          report "Commits that no remote-tracking branch holds" "$out"
+          test "$found" = 0 || { echo "Left $DIR in place." >&2; exit 1; }
+          rm -r -- "$DIR"
+    expose:
+      directory: { value: '${path}', requires: [clone] }
+  development-project:
+    inputs: [path, remote]
+    use:
+      source:
+        recipe: git-checkout
+        with: { path: '${path}', remote: '${remote}' }
+    expose:
+      source: source.directory
+  uv-environment:
+    inputs: [directory, venv]
+    steps:
+      sync:
+        inputs: { DIR: '${directory}', VENV_DIR: '${directory}/${venv}' }
+        check: |
+          export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
+          if test "$HANDSPIKE_STATE" = absent; then test -e "$VENV_DIR" && exit 0; exit 1; fi
+          report=$(uv sync --locked --check --no-python-downloads --directory "$DIR" 2>&1) && exit 0
+          case "$report" in
+            *"error: The environment is outdated;"*) exit 2 ;;
+            *) exit 3 ;;
+          esac
+        apply: |
+          export UV_PROJECT_ENVIRONMENT="$VENV_DIR"
+          uv sync --locked --no-python-downloads --directory "$DIR"
+        down: |
+          case "$VENV_DIR" in "$DIR"/?*) ;; *) exit 3 ;; esac
+          rm -r -- "$VENV_DIR"
+  rustup-toolchain:
+    inputs: [directory]
+    steps:
+      toolchain:
+        inputs: { DIR: '${directory}' }
+        check: |
+          cd "$DIR" || exit 3
+          report=$(RUSTUP_AUTO_INSTALL=0 rustup show active-toolchain 2>&1) && exit 0
+          case "$report" in
+            *"specifies an uninstalled toolchain"*) exit 1 ;;
+            *) exit 3 ;;
+          esac
+        apply: 'cd "$DIR" && rustup toolchain install'
+        down: |
+          cd "$DIR" || exit 3
+          active=$(RUSTUP_AUTO_INSTALL=0 rustup show active-toolchain 2>/dev/null | cut -d ' ' -f 1)
+          test -n "$active" || exit 3
+          rustup toolchain uninstall "$active"
+  t3-project:
+    inputs: [directory]
+    steps:
+      register:
+        inputs: { DIR: '${directory}' }
+        check: |
+          root=$(cd -- "$DIR" && pwd) || exit 3
+          projects=$(curl -qfsS --config "$HOME/.config/t3/projects.curl" --request GET --noproxy '*' --max-time 10) || exit 3
+          count=$(jq -er --arg root "$root" '
+            .projects | select(type == "array" and all(.[];
+              (.workspaceRoot | type == "string") and has("deletedAt")))
+            | map(select(.deletedAt == null and .workspaceRoot == $root)) | length
+          ' <<< "$projects") || exit 3
+          case $count in 1) exit 0 ;; 0) exit 1 ;; *) exit 3 ;; esac
+        apply: 't3 project add "$DIR"'
+        down: |
+          root=$(cd -- "$DIR" && pwd) || exit 3
+          # Without --force, T3 Code refuses a project that still has threads.
+          t3 project remove "$root" || {
+            echo "T3 Code kept the project at $root. This step never deletes threads." >&2
+            exit 3
+          }

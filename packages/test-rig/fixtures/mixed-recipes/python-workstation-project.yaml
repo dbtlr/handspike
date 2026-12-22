@@ -1,0 +1,10 @@
+python-workstation-project:
+  inputs: [path, remote]
+  use:
+    project:
+      recipe: development-project
+      with: { path: '${path}', remote: '${remote}' }
+      compose:
+        env: { recipe: uv-environment, with: { directory: { ref: source }, venv: .venv-api } }
+        editor: { recipe: t3-project, with: { directory: { ref: source } } }
+  expose: { source: project.source }
