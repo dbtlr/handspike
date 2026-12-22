@@ -423,6 +423,27 @@ The test checks that:
 
 The test stops the T3 Code servers and Agents, and removes the guest folder and the bundle, at the end. It leaves the Debian packages installed. Run `bun run rig:down` and close the tmux session afterward.
 
+### Prove mixed-tool recipes
+
+The mixed recipe test, `src/mixed-recipes.rig.test.ts`, proves the [named recipe example](../../docs/fleet-configuration.md#compose-named-recipes) with real Git, uv, rustup and T3 Code, on each test machine. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. To run one guest, add `-t linux` or `-t macos`. The guests need the downloads of the workspace test, plus the pinned uv and rustup in `src/toolchains.ts` and a toolchain from the Rust release server.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/mixed-recipes.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+The test prints the key lines of its proof, each on a line that starts with `[mixed recipes`. Two Nodes share each guest, each with its own home folder, state folder, T3 Code server and Agent, which has the Node's tools on its PATH. The operator installs the tools and makes a Python API and a Rust CLI with bare Git remotes on the guest. The recipes in `fixtures/mixed-recipes/` follow the fleet guide, add a `down` to each step, and let `uv-environment` take its environment folder as a `venv` input, which it passes as `UV_PROJECT_ENVIRONMENT`. Its check treats an existing folder as present when the step is absent, and its apply downloads no Python; `python-workstation-project` passes `venv: .venv-api`. On each test machine the test checks that:
+
+1. One plan places the API's checkout, environment and editor registration, the CLI's checkout and toolchain, and the registration of an existing notes folder. The editor steps wait only for the API checkout, nothing registers the CLI and nothing creates the notes folder.
+2. With `node-b` offline, `node-a` applies. A change to the API's environment addition then reaches `node-a` as one more apply. When `node-b` returns, it runs only the current plan, so it has the new environment folder and never the old one. Both Nodes then plan nothing and a second apply does nothing.
+3. Declaring only the API's editor addition absent removes that registration. The checkout's `.git`, the environment and `uv.lock` keep their inodes and change times, and the CLI's toolchain is still the active one.
+4. Moving the API into a named recipe plans three moves and no other operation. Nothing is reinstalled, the T3 Code project keeps its id, and a deleted environment is reported as drift under the new step name and repaired.
+5. With the API absent and a thread in its T3 Code project, the editor down fails, the environment goes, and the engine skips the checkout's down, so the checkout stays. With the CLI absent and an unsaved file in its checkout, the toolchain goes and the clone down refuses until the file is removed.
+6. Declaring the notes registration absent removes the project and leaves the folder and its file.
+
 ### Prove automatic upgrades while disconnected
 
 Run these cases separately, **each on a fresh guest**. Start the rig as
