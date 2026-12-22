@@ -28,7 +28,12 @@ a step name with a new name for an otherwise identical step, it shows a move. Th
 step's check, with its drift history, under the new name, and the Hub renames its drift record. When
 the plan cannot pair the names exactly once, or the Agent does not hold the move formula, the plan
 retires the old check and checks the new name first.
-[Recipe checks](../packages/engine/src/layers/recipes.test.ts) · [Recipe plans](../apps/hub/src/apply/recipes.test.ts) · [Moves](../apps/agent/src/runs/recipe-moves-round-trip.test.ts)
+Only explicit absence on the declaration that manages a step's target removes it.
+The plan refuses that removal while a present declaration still waits for the
+target, and refuses an absent step whose check, check account and inputs match a
+present one, naming both sources. When a consumer and its target are both
+absent, the consumer goes first, and a failed consumer keeps the target.
+[Recipe checks](../packages/engine/src/layers/recipes.test.ts) · [Removal checks](../packages/engine/src/layers/recipe-removal.test.ts) · [Recipe plans](../apps/hub/src/apply/recipes.test.ts) · [Moves](../apps/agent/src/runs/recipe-moves-round-trip.test.ts) · [Removals](../apps/agent/src/runs/recipe-removal-round-trip.test.ts)
 
 ## A report can finish an apply
 

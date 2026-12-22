@@ -309,8 +309,13 @@ test.each([
   ],
   [
     'an unknown field',
-    'use:\n  api: {recipe: t3-project, with: {directory: /srv}, state: absent}\n',
-    /use\.api.*state/u,
+    'use:\n  api: {recipe: t3-project, with: {directory: /srv}, ensure: absent}\n',
+    /use\.api.*unknown field ensure/u,
+  ],
+  [
+    'a state other than present or absent',
+    'use:\n  api: {recipe: t3-project, with: {directory: /srv}, state: gone}\n',
+    /use\.api\.state: expected present or absent/u,
   ],
   [
     'an unknown reference',
@@ -405,18 +410,16 @@ use:
 );
 
 test.each([
-  ['unused definition', ''],
+  ['an unused definition', ''],
   [
-    'unused binding',
+    'a binding no step consumes',
     'use: {old: {recipe: gone}, user: {recipe: noop, with: {dir: {ref: old.thing}}}}',
   ],
-  [
-    'consumed binding',
-    'use: {old: {recipe: gone}, user: {recipe: t3-project, with: {directory: {ref: old.thing}}}}',
-  ],
-])('an exposed value cannot require an absent step (%s)', async (_, uses) => {
-  await expect(
-    placed(`recipes:
+])(
+  'an exposed value can require an absent step when nothing present waits for it (%s)',
+  async (_, uses) => {
+    await expect(
+      placed(`recipes:
   gone:
     steps:
       s: {state: absent, check: "exit 1", down: "exit 0"}
@@ -428,7 +431,23 @@ test.each([
       check: {check: "exit 0", apply: "exit 0"}
 ${uses}
 `),
-  ).rejects.toThrow(/recipes\.gone\.expose\.thing\.requires.*requires step s, which is absent/u);
+    ).resolves.toBeDefined();
+  },
+);
+
+test('a present step cannot wait for an absent step, and the refusal names both and their scopes', async () => {
+  await expect(
+    placed(`recipes:
+  gone:
+    steps:
+      s: {state: absent, check: "exit 1", down: "exit 0"}
+    expose:
+      thing: {value: /srv, requires: [s]}
+use: {old: {recipe: gone}, user: {recipe: t3-project, with: {directory: {ref: old.thing}}}}
+`),
+  ).rejects.toThrow(
+    'step user.register, placed by use.user in tag-dev at recipes.t3-project.steps.register, waits for step old.s, placed by use.old in tag-dev at recipes.gone.steps.s, which is absent. A target is removed only when nothing present still requires it: declare user.register absent too, so it is removed first, or keep old.s present',
+  );
 });
 
 test('each placed step traces its uses, their scopes and the references it waits for', async () => {

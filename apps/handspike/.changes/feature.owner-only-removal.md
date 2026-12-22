@@ -1,0 +1,4 @@
+- Add `state: absent` to a recipe use and to one addition in its `compose`, which removes the script steps it places, consumers first, and leaves what other uses manage. An addition such as an editor registration can be removed while the checkout and environment it waits for stay.
+- Refuse a plan that removes a step while a present step, file, link, key or job still waits for it through a recipe reference, naming both declarations with the uses and scopes that placed them.
+- Refuse a plan with an absent step whose check, account and inputs equal a present step's, from `scripts.yaml`, a repeat entry or a recipe use, naming both and their scopes. Two workspace entries with one `dir` and `remote`, one of them absent, no longer let the absent entry's downs remove the present entry's checkout.
+- Let an exposed value require an absent step, so a recipe can remove a checkout together with the consumers that reference it.
