@@ -348,14 +348,17 @@ root. `handspike-hub node inventory node-a` shows the answer as
 `fullPasswordlessSudo`: `allowed`, `password-required` or `unknown`. Only
 `allowed` releases work. The Agent answers `unknown` when it cannot list the
 rules, and when a rule carries a condition it does not interpret, such as a
-negated command. After changing the rules, run
+negated command. After changing the rules, or declaring the first work that
+needs root, let the Agent check in, run
 `handspike-hub node inventory node-a --refresh` and plan again.
 
 The Agent reads the rules again just before it acts. If the answer is no longer
 `allowed`, the operation fails as needing sudo before its body or check runs,
 and later plans hold it. Once the Node allows it again, the next apply an
 operator starts runs it without a password. Catch-up leaves it to that apply.
-When the operation completes there, it is ordinary work again.
+When the operation completes there, it is ordinary work again. For an apt change
+the Agent leaves this last check to sudo, which refuses `apt-get` before it
+changes anything.
 
 To be asked again before work runs as root, change the Node's sudo rules.
 Handspike has no setting that holds this work on a Node with full passwordless
@@ -467,11 +470,13 @@ new plan before trying again.
 
 The Hub checks the Agent's support before sending the password. The Agent
 validates once with `sudo -k -A -v` before starting any operation. A check
-that never calls the helper cannot confirm the password. The run then goes
-ahead without the password, so one that a run does not need never stops it.
-Work that does need a password fails as needing sudo before its body runs, and
-its detail says that the password could not be confirmed. If that happens, check
-the account's `verifypw` option in the sudo rules. Authorized runs require the system sudo, Perl with Socket and POSIX, and ps on Debian or
+that never calls the helper cannot confirm the password. On a Node with full
+passwordless sudo the Agent skips this and never uses the password. Anywhere
+else the run then goes ahead without the password, so one that a run does not
+need never stops it. Work that does need a password fails as needing sudo
+before its body runs, and its detail says that the password could not be
+confirmed. If that happens, check the account's `verifypw` option in the sudo
+rules. Authorized runs require the system sudo, Perl with Socket and POSIX, and ps on Debian or
 macOS. The helper checks the local socket peer and the process ancestry.
 Sudo policy still controls each command. Use the normal per-terminal or
 per-parent sudo timestamps on these Nodes. Avoid shared global timestamps

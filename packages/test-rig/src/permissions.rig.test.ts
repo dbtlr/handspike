@@ -380,12 +380,30 @@ for (const kind of ['linux', 'macos'] as const) {
         expect((await apply(true)).code).toBe(0);
         success(await guest.run(`test -f ${placed}2`));
 
-        // Scheduled check-ins now run the root check, and report what it finds.
+        // Later proofs wait for scheduled check-ins, which report the scheduler and run root checks.
         writeFileSync(
           join(host, 'node-a.yaml'),
           `name: node-a\nos: ${linux ? 'debian' : 'darwin'}\naccess: user\ncheckInInterval: 10\n`,
         );
         await refresh();
+
+        // A system schedule installs and leaves with an ordinary apply that an operator starts.
+        const jobs = join(base, 'jobs.yaml');
+        for (const schedule of [
+          "sync: {command: /usr/bin/true, log: ~/sync.log, availability: unattended, schedule: {at: ['03:00']}}\n",
+          '{}\n',
+        ]) {
+          writeFileSync(jobs, schedule);
+          // oxlint-disable-next-line eslint/no-await-in-loop -- install, then remove.
+          await expect.poll(planIds, wait).toEqual({ held: [], run: ['jobs.schedule:sync'] });
+          // oxlint-disable-next-line eslint/no-await-in-loop -- install, then remove.
+          expect(await apply()).toMatchObject({
+            code: 0,
+            operations: [{ id: 'jobs.schedule:sync', status: 'completed' }],
+          });
+        }
+
+        // Scheduled check-ins now run the root check, and report what it finds.
         const drifted = async () => {
           const state = stateAnswerSchema.parse(JSON.parse(success(await cli('state'))));
           return state.drift?.things.map(({ outcome, thing }) => [thing, outcome]);
@@ -410,6 +428,8 @@ for (const kind of ['linux', 'macos'] as const) {
         relay.hold(false);
         const arrived = `test -f ${placed}2 && test -f ${placed}3${linux ? ' && dpkg -s hello' : ''}`;
         await expect.poll(async () => (await guest.run(arrived)).code, wait).toBe(0);
+        // The run has ended and reported once nothing is left to plan.
+        await expect.poll(planIds, wait).toEqual({ held: [], run: [] });
         if (linux) {
           await root('DEBIAN_FRONTEND=noninteractive apt-get purge -y -q hello');
         }
