@@ -5,6 +5,7 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { effectiveRecipes } from '../evals/recipes/effective.js';
+import { effectiveProcedures } from '../evals/recipes/procedures.js';
 import { examplesIn, skill } from './examples.js';
 
 /** The skill's own Markdown files, leaving out the command references an install generates. */
@@ -38,6 +39,7 @@ test('the skill holds examples in every file but the command references', () => 
     'references/jobs.md',
     'references/keys.md',
     'references/packages.md',
+    'references/procedures.md',
     'references/recipes.md',
     'references/scripts.md',
     'references/workspaces.md',
@@ -47,7 +49,7 @@ test('the skill holds examples in every file but the command references', () => 
 test.each(examples)('every YAML block in $name names its file in the checkout', ({ example }) => {
   expect(example.uncaptioned).toBe(0);
   for (const path of example.files.keys()) {
-    expect(path).toMatch(/^(fleet\/hosts|layers\/[a-z0-9-]+)\//);
+    expect(path).toMatch(/^(fleet\/(hosts|procedures)|layers\/[a-z0-9-]+)\//);
   }
 });
 
@@ -63,4 +65,7 @@ test.each(examples)('the example checkout in $name composes for each Node', asyn
   }
   const recipes = await effectiveRecipes(checkout);
   expect(Object.keys(recipes).length).toBeGreaterThan(0);
+  // A procedure the example declares must be one the Hub can plan on the example's own Nodes.
+  const declared = [...files.keys()].filter((path) => path.startsWith('fleet/procedures/'));
+  expect(Object.keys(await effectiveProcedures(checkout))).toHaveLength(declared.length);
 });

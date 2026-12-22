@@ -22,6 +22,7 @@ import { hasOpenRootWork } from '@handspike/hub/src/apply/standing-sudo.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
+import { runsToEnd } from '@handspike/hub/src/database/procedures.js';
 import { reportRecorder } from '@handspike/hub/src/database/reports.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import type { RunRecord } from '@handspike/hub/src/database/runs.js';
@@ -29,6 +30,8 @@ import { fleetAnswerSource } from '@handspike/hub/src/fleet-answer.js';
 import { hubApp } from '@handspike/hub/src/http/app.js';
 import type { CheckSsh } from '@handspike/hub/src/network/recovery.js';
 import { networkRecovery } from '@handspike/hub/src/network/recovery.js';
+import { procedureRunner } from '@handspike/hub/src/procedures/runner.js';
+import type { ProcedureRunner } from '@handspike/hub/src/procedures/runner.js';
 import { requestHandlers } from '@handspike/hub/src/requests/requests.js';
 import { agentLinks } from '@handspike/hub/src/runs/links.js';
 import { runPusher } from '@handspike/hub/src/runs/push.js';
@@ -217,6 +220,12 @@ export type LiveHub = {
   readonly resumeRequests: () => void;
   /** Cuts the Node's Agent connection from the Hub's side, as a broken network would. */
   readonly cutConnection: () => void;
+  /**
+   * Runs procedures as `serve` does, going on with each one left going. A second call stands for a
+   * Hub that restarted: it stops the runner before it. `elapsed` is the clock its waits are measured
+   * by.
+   */
+  readonly serveProcedures: (elapsed?: () => number) => Promise<ProcedureRunner>;
   /** Called after the Hub records each report, before the finisher's work. */
   afterReport: (() => void) | undefined;
   readonly stop: () => Promise<void>;
@@ -398,9 +407,11 @@ export async function startRoundTrip(
         recovery,
         warn: () => {},
       }),
+      runsToEnd: runsToEnd(database),
       ...(source === undefined ? {} : { fleetAnswerFor: source }),
       version,
     });
+    let procedures: ProcedureRunner | undefined;
     let paused = false;
     let pauseConnection = false;
     // The Hub's side of the Node's newest Agent connection, which `cutConnection` cuts.
@@ -470,7 +481,24 @@ export async function startRoundTrip(
       resumeRequests: () => {
         paused = false;
       },
+      serveProcedures: async (elapsed) => {
+        await procedures?.stop();
+        procedures = procedureRunner({
+          checkout: fleet,
+          database,
+          ...(elapsed === undefined ? {} : { elapsed }),
+          now: hubNow,
+          pollMs: 5,
+          pushLocks,
+          pusher,
+          version,
+          warn: () => {},
+        });
+        procedures.resume();
+        return procedures;
+      },
       stop: async () => {
+        await procedures?.stop();
         stopRecovery.abort();
         await hubServer.stop(true);
       },

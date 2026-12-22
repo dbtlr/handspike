@@ -69,6 +69,21 @@ export async function composeGrants(
   return choices.length && selectValue(choices, ['grants', 'apply'], origins) ? ['apply'] : [];
 }
 
+/** The variables the Node's scopes compose, without reading anything else the scopes declare. */
+export async function composeNodeVariables(repo: string, host: Host): Promise<Variables> {
+  const parts: Scoped<unknown>[] = [];
+  sourceInfo(repo, join(repo, 'layers'));
+  for (const scope of layerNames(host)) {
+    const folder = join(repo, 'layers', scope);
+    sourceInfo(repo, folder);
+    const source = join(folder, 'variables.yaml');
+    if (sourceInfo(repo, source)) {
+      parts.push({ scope, value: await readDocument(repo, source, checkVariables) });
+    }
+  }
+  return composeVariables(parts, []);
+}
+
 export type Composed = {
   /** The Hub checkout used for this composition. */
   repo: string;

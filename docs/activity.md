@@ -30,7 +30,7 @@ wrong, so follow `position` even when the times go backwards.
 
 | Source | Match entries by | What happened |
 | --- | --- | --- |
-| `operator` | Node, `run` and `subject` | The Hub pushed an apply or continued one after a report. A `planned` entry names a change the run carries out ([Read what a run changed](#read-what-a-run-changed)). The Agent logs `working` before waiting for the Hub's acknowledgment. It can only start the operation after that acknowledgment. |
+| `operator` | Node, `run` and `subject` | The Hub pushed an apply, continued one after a report, or sent a stage of a procedure. A `planned` entry names a change the run carries out ([Read what a run changed](#read-what-a-run-changed)). The Agent logs `working` before waiting for the Hub's acknowledgment. It can only start the operation after that acknowledgment. |
 | `agent` | Node, `log` and `attempt` | The Agent logged `started` locally. The start's sequence in its state-shift log identifies the attempt. It has no Hub run. |
 | `job` | Node and the `name`, `installation` and `scheduledAt` in `occurrence` | The Node's scheduler handled a due time. Follow the occurrence across Agent restarts and log changes. |
 
@@ -86,6 +86,13 @@ share a subject. Follow the run and subject to that operation's `working`,
 Hub records the `planned` entries before it sends the push, so a push the
 Agent refused or never received still shows its changes, each followed by
 `skipped`.
+
+A stage of a [procedure](procedures.md) is a run too. Each of its steps gets a
+`planned` entry with the provider `procedures`, the action `run`, and a `detail`
+that names the stage and the procedure. Every entry of a step has a subject such as
+`procedures.step:update-service.server.install`: the procedure, the stage and the
+step. When a Node comes back after the procedure stopped, each step it had not
+started is `skipped`, and the step it was running keeps its own outcome.
 
 A change that is not in the run gets no `planned` entry: one the Hub cannot
 apply, such as `missing` or `unmanaged`, and one whose operation the plan

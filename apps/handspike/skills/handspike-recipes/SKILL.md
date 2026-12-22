@@ -1,6 +1,6 @@
 ---
 name: handspike-recipes
-description: Use when writing or changing a handspike Fleet configuration, the checkout holding fleet/hosts and layers/, to declare what a Node should have, such as packages, scheduled jobs, dotfiles, settings in a JSON, TOML or YAML file, Bash steps, or projects that combine a checkout with tools and an editor, or when a handspike plan refuses or holds a declaration.
+description: Use when writing or changing a handspike Fleet configuration, the checkout holding fleet/hosts and layers/, to declare what a Node should have, such as packages, scheduled jobs, dotfiles, settings in a JSON, TOML or YAML file, Bash steps, or projects that combine a checkout with tools and an editor, to write a procedure that does ordered one-time work across Nodes, such as updating a server before its clients, or when a handspike plan refuses or holds a declaration.
 ---
 
 # Write handspike recipes
@@ -27,12 +27,15 @@ To set up something with several parts, such as a project with a checkout, a too
 
 Keep each recipe small. A step that grows into a long Bash program, or that tracks versions, schedules or releases on its own, is invented machinery: the missing lane belongs in handspike. Write the smallest step that holds the state today, and tell the operator which lane it stands in for.
 
-Handspike has no lane yet for services, backups or secrets, and no procedures (ordered, one-off runs). Use a script step for a stateful need from that list, and tell the operator about anything stateless or secret.
+For work that happens once per occasion and in order, such as updating a server and then its clients, write [a procedure](references/procedures.md). The order between Nodes exists nowhere else: a declaration never waits for another Node.
+
+Handspike has no lane yet for services, backups or secrets. Use a script step for a stateful need from that list, a procedure for one that an operator starts, and tell the operator about anything secret.
 
 ## Lay out the checkout
 
 ```text
 fleet/hosts/<node>.yaml        one file per Node
+fleet/procedures/<name>.yaml   one file per procedure
 layers/base/                   every Node
 layers/os-darwin/              each macOS Node (os-debian for Debian)
 layers/tag-<tag>/              each Node that lists the tag

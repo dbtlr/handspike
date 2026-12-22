@@ -3,6 +3,7 @@ import { filesFile, filesLink } from './files.js';
 import { handspikeBinary } from './handspike.js';
 import { jobFormula } from './jobs.js';
 import { packageFormula } from './packages.js';
+import { procedureStep } from './procedures.js';
 import { scriptMove, scriptOutputs, scriptStep } from './scripts.js';
 import { settingsKey } from './settings.js';
 import { updateFormula } from './updates.js';
@@ -17,6 +18,7 @@ export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
     scriptStep,
     scriptOutputs,
     scriptMove,
+    procedureStep,
     packageFormula,
     jobFormula,
     updateFormula,

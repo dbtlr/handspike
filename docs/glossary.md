@@ -254,7 +254,7 @@ _Avoid_: Job, batch
 
 **Operation**:
 One change in a run, carried out by a formula.
-_Avoid_: Action, task, unit
+_Avoid_: Task, unit
 
 **Operation status**:
 Where an operation stands in its run, such as working, completed or skipped.
@@ -335,8 +335,24 @@ A value declared once in the Fleet configuration and named from other declaratio
 _Avoid_: Parameter, setting
 
 **Step**:
-A named piece of work in a recipe, with a check and an apply.
+A named piece of work in a recipe or a procedure, with an apply and, except for an action, a check.
 _Avoid_: Task, job
+
+**Procedure**:
+A fleet’s named, ordered list of stages that an operator starts on the Hub, with a value for each of its inputs.
+_Avoid_: Runbook, playbook, workflow
+
+**Stage**:
+One part of a procedure: the work for the Nodes it selects, which starts only after the stage before it has succeeded on all of its Nodes.
+_Avoid_: Phase, wave
+
+**Action**:
+A procedure step with no check. Nothing can tell whether its work is already done.
+_Avoid_: Command, task
+
+**Procedure run**:
+One start of a procedure, from the operator’s approval to the stage where it completes or stops. Each stage’s work on a Node is a run.
+_Avoid_: Execution, job
 
 **Repeat**:
 A named group of steps declared once and placed once for each of its entries.

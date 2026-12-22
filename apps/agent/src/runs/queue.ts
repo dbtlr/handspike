@@ -14,7 +14,7 @@ import type {
 import type { Executor } from '@handspike/engine/executor/executor.js';
 import { authorizeSudo, discoveryExecutor } from '@handspike/engine/executor/sudo.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
-import { runOperations } from '@handspike/engine/formula/run.js';
+import { RunEndedError, runOperations } from '@handspike/engine/formula/run.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
 import { keptPackage, packageFormula } from '@handspike/engine/formulas/packages.js';
 import { appliedPolicy, policyId } from '@handspike/engine/formulas/updates.js';
@@ -50,6 +50,9 @@ import { checkPackages } from './updates.js';
 // cannot be appended does: the run is left unended, and the next start ends it from the log. The kept state is the Node's, not the log's, so an operation that finishes
 // after a move aside still keeps it.
 //
+// When an answer ends a run, because the procedure it belongs to stopped while the Node was away, the
+// operation that is working finishes, and every one not started is logged as skipped.
+//
 // When the loop moves the log aside, the Agent lets the operation or program call that is working
 // finish, starts nothing more, drops every run it holds, and writes nothing about them into the new
 // log. When the Agent stops on purpose, it lets the operation or program call that is working
@@ -58,7 +61,14 @@ import { checkPackages } from './updates.js';
 /** What the run queue uses of the check-in loop. */
 export type RunsLoop = Pick<
   CheckInLoop,
-  'checkInLogged' | 'dropDrift' | 'fail' | 'log' | 'onMovedAside' | 'reportNow' | 'untilHeld'
+  | 'checkInLogged'
+  | 'dropDrift'
+  | 'fail'
+  | 'log'
+  | 'onEndRuns'
+  | 'onMovedAside'
+  | 'reportNow'
+  | 'untilHeld'
 >;
 
 /** What the run queue uses of the kept desired state. */
@@ -130,7 +140,13 @@ type HeldRun = {
   readonly operations: readonly RunOperation[];
   /** Set when the log is moved aside: nothing more of the run starts or is logged. */
   dropped: boolean;
+  /** Set when the Hub ends the run: no further operation of it starts, and each is logged skipped. */
+  ended: boolean;
 };
+
+/** The detail of an operation the Agent skips because the Hub ended its run. */
+export const endedByHubDetail =
+  'The procedure stopped while the Node was away, so the Agent did not start this step.';
 
 // Thrown from the runner's hooks to stop a run without logging anything more about it.
 class RunStoppedError extends Error {
@@ -204,6 +220,12 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       delete run.sudoPassword;
     }
     held = [];
+  });
+
+  loop.onEndRuns((runs) => {
+    for (const run of held) {
+      run.ended ||= runs.includes(run.run);
+    }
   });
 
   // The runs held at start end once the capture of the check-in at start has logged, in the log
@@ -476,6 +498,9 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
                 gated = index;
                 throw new RunStoppedError();
               }
+              if (run.ended) {
+                throw new RunEndedError(endedByHubDetail);
+              }
               let entry: LogEntry;
               try {
                 entry = append(log, 'operation', {
@@ -501,6 +526,10 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
               if (stopping()) {
                 gated = index;
                 throw new RunStoppedError();
+              }
+              // The answer that opened the gate may be the one that ended the run.
+              if (run.ended) {
+                throw new RunEndedError(endedByHubDetail);
               }
             },
           },
@@ -581,6 +610,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       held.push({
         access: new AbortController(),
         dropped: false,
+        ended: false,
         log: log.identity.identity,
         operations: push.operations,
         run: push.run,

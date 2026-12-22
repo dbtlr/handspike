@@ -1,8 +1,10 @@
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { maxRequestBytes } from '@handspike/api/requests.js';
+import type { Stopping } from '@handspike/api/requests.js';
 import { versionCheck } from '@handspike/api/version-middleware.js';
 import type { VersionPolicy } from '@handspike/api/version.js';
+import { procedureNameSchema } from '@handspike/engine/fleet/procedures.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -10,12 +12,14 @@ import { z } from 'zod';
 
 import type { InventoryRefreshAnswer } from '../inventory/refresh.js';
 import type { Recovery } from '../network/recovery.js';
+import { startRequestSchema } from '../procedures/start.js';
+import type { StartAnswer, StartRequest } from '../procedures/start.js';
 import type { OperatorRequests } from '../requests/requests.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
-import { localRoute } from './paths.js';
+import { localProcedureRoute, localRoute } from './paths.js';
 
 // What the serving Hub serves on its local socket: the work of `node apply`,
-// `node update` and `node inventory --refresh`, each through code the serving Hub already runs.
+// `node update`, `node inventory --refresh` and `procedure run`, each through code the serving Hub already runs.
 
 /** The work the local socket hands the serving Hub. */
 export type LocalAppSettings = {
@@ -28,6 +32,8 @@ export type LocalAppSettings = {
   readonly update: (node: NodeIdentity) => Promise<OperatorUpdateAnswer>;
   /** The inventory refresh for a Node. */
   readonly inventory: (node: NodeIdentity) => Promise<InventoryRefreshAnswer>;
+  /** Starts a procedure; answers before any of it runs. */
+  readonly startProcedure: (request: StartRequest) => Promise<StartAnswer>;
   /** Warns the Hub's operator, as of work that failed. */
   readonly warn: (message: string) => void;
 };
@@ -107,6 +113,43 @@ export function localApp(settings: LocalAppSettings): Hono {
     localRoute('inventory'),
     forNode(async (node, context) => context.json(await settings.inventory(node))),
   );
+  app.post(localProcedureRoute, limited, async (context) => {
+    const body: unknown = await context.req.json().catch(() => null);
+    const request = startRequestSchema.safeParse(body);
+    const procedure = procedureNameSchema.safeParse(context.req.param('procedure'));
+    if (!procedure.success) {
+      return notFound(context);
+    }
+    if (!request.success) {
+      return context.json({ code: 'malformed' } as const, 400);
+    }
+    try {
+      const { digest, from, inputs } = request.data;
+      const answer = await settings.startProcedure({
+        digest,
+        from,
+        inputs: new Map(Object.entries(inputs)),
+        procedure: procedure.data,
+      });
+      switch (answer.outcome) {
+        case 'no-fleet': {
+          return context.json({ code: 'no_fleet_configuration' } as const, 503);
+        }
+        case 'stopping': {
+          return context.json({ code: 'stopping' } satisfies Stopping, 503);
+        }
+        default: {
+          return context.json(answer);
+        }
+      }
+    } catch (error) {
+      // The warning names the procedure and the error, never the input values.
+      settings.warn(
+        `The Hub failed to start the procedure ${procedure.data}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return context.json({ code: 'failed' } as const, 500);
+    }
+  });
   if (settings.verify) {
     const verify = settings.verify;
     app.post(

@@ -132,6 +132,38 @@ export const scriptInputs = fields.extend({ name: body }).superRefine((step, ctx
     }
   }
 });
+
+// A procedure's step is one run's work, never a declaration of state, so it has no state to declare,
+// nothing to undo, and no check-in that could collect facts for it. Without a check it is an action.
+const procedureFields = fields.omit({ down: true, state: true }).extend({
+  apply: body,
+  check: body.optional(),
+  name: body,
+});
+function checkProcedureStep(
+  step: Pick<z.output<typeof procedureFields>, 'checkAs' | 'elevation' | 'inputs' | 'outputs'>,
+  ctx: z.RefinementCtx,
+) {
+  if (!validOverride(step)) {
+    ctx.addIssue({ code: 'custom', message: 'checkAs requires root elevation' });
+  }
+  if (new Set(step.outputs).size !== step.outputs.length) {
+    ctx.addIssue({ code: 'custom', message: 'duplicate output name' });
+  }
+  for (const key of step.outputs) {
+    if (Object.hasOwn(step.inputs, key)) {
+      ctx.addIssue({ code: 'custom', message: `output ${key} collides with an environment input` });
+    }
+  }
+}
+const procedureDeclaration = procedureFields.superRefine(checkProcedureStep);
+export type ProcedureStep = z.output<typeof procedureDeclaration>;
+/** A procedure's step as its Node receives it, named by its procedure and stage. */
+export const procedureStepInputs = procedureFields
+  .extend({ procedure: body, stage: body })
+  .superRefine(checkProcedureStep);
+export type ProcedureStepInputs = z.output<typeof procedureStepInputs>;
+
 // The Hub plans with `prerequisites`, the steps a reference made this one wait for, and
 // `packagePrerequisites`, the packages it made it wait for, each by its key on the Node, such as
 // `mise:node`. Like `needsFacts`, they never reach the Agent as a step field.
@@ -164,18 +196,19 @@ export type RepeatedDeclaration = z.output<typeof repeatedStep>;
 export type RecipeStepDeclaration = z.output<typeof recipeStepDeclaration>;
 export type ScriptParts = Map<string, Scoped<Declaration>[]>;
 
-const describeIssue = (issue: z.core.$ZodIssue) =>
+export const describeIssue = (issue: z.core.$ZodIssue) =>
   issue.path.length ? `${issue.path.join('.')}: ${issue.message}` : issue.message;
 
 function parseDeclaration<T extends z.ZodType>(
   schema: T,
   name: string,
   value: unknown,
+  defaults: Readonly<Record<string, unknown>> = scriptDefaults,
 ): z.output<T> {
   if (isMap(value) && isMap(value.inputs) && Object.hasOwn(value.inputs, '__proto__')) {
     throw new Error(`${name}: __proto__ cannot be passed as an environment input`);
   }
-  const parsed = schema.safeParse(isMap(value) ? { ...scriptDefaults, ...value } : value);
+  const parsed = schema.safeParse(isMap(value) ? { ...defaults, ...value } : value);
   if (!parsed.success) {
     throw new Error(`${name}: ${parsed.error.issues.map(describeIssue).join(', ')}`);
   }
@@ -198,6 +231,23 @@ export function repeatedDeclaration(name: string, value: unknown): RepeatedDecla
 
 export function recipeStepDeclarationOf(name: string, value: unknown): RecipeStepDeclaration {
   return parseDeclaration(recipeStepDeclaration, name, value);
+}
+
+const { state: _state, ...procedureDefaults } = scriptDefaults;
+
+/** Reads one step of a procedure's stage. `where` names it in an error. */
+export function procedureStep(where: string, value: unknown): ProcedureStep {
+  for (const field of ['state', 'down', 'needsFacts']) {
+    if (isMap(value) && Object.hasOwn(value, field)) {
+      throw new Error(`${where}a procedure's step has no ${field}`);
+    }
+  }
+  return parseDeclaration(
+    procedureDeclaration,
+    where.replace(/: $/u, ''),
+    value,
+    procedureDefaults,
+  );
 }
 
 /** Check a composed step whose environment inputs are final. `source` names it in an error. */

@@ -10,7 +10,7 @@ import { scriptedExecutor } from '../executor/scripted.js';
 import type { Kept } from './drift.js';
 import { operation } from './formula.js';
 import type { Formula, Operation } from './formula.js';
-import { combineOperations, describeOperation, runOperations } from './run.js';
+import { combineOperations, describeOperation, RunEndedError, runOperations } from './run.js';
 import type { RunContext } from './run.js';
 
 type Inputs = { key: string; value: string };
@@ -1113,4 +1113,65 @@ test('a failed operation that is neither attended nor a barrier stops nothing it
     op('t.set', 'b'),
   ]);
   expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
+});
+
+test('a caller that ends the run skips the operation about to start and every one not yet started', async () => {
+  const { calls, formula } = machine();
+  const set = formula('test.set');
+  const ctx = context([set], {
+    starting: async (_id, _description, index) => {
+      if (index === 1) {
+        throw new RunEndedError('the procedure stopped');
+      }
+    },
+  });
+  // The third waits for the second, and the last only for the first.
+  const results = await runOperations(ctx, [
+    operation(set, { key: 'one', value: 'x' }),
+    operation(set, { key: 'two', value: 'x' }, ['test.set:one']),
+    operation(set, { key: 'three', value: 'x' }, ['test.set:two']),
+    operation(set, { key: 'four', value: 'x' }, ['test.set:one']),
+  ]);
+  expect(calls).toEqual(['probe one', 'apply one', 'probe one']);
+  expect(results.map(({ detail, status }) => [status, detail])).toEqual([
+    ['completed', 'set one'],
+    ['skipped', 'the procedure stopped'],
+    ['skipped', 'the procedure stopped'],
+    ['skipped', 'the procedure stopped'],
+  ]);
+});
+
+test('a caller that ends the run once keeps the rest of a batch from starting, and what had started completes', async () => {
+  const { calls, formula, state } = machine();
+  const batches: string[][] = [];
+  const many = formula('t.many', {
+    async applyMany(_ctx, items) {
+      batches.push(items.map(({ inputs: { key } }) => key));
+      for (const { inputs: i } of items) {
+        state[i.key] = i.value;
+      }
+      return { ok: true, detail: 'applied' };
+    },
+  });
+  const ctx = context([many], {
+    starting: async (_id, _description, index) => {
+      if (index === 1) {
+        throw new RunEndedError('the procedure stopped');
+      }
+    },
+  });
+  const results = await runOperations(ctx, [
+    op('t.many', 'a'),
+    op('t.many', 'b'),
+    op('t.many', 'c'),
+    op('t.many', 'd'),
+  ]);
+  expect(batches).toEqual([['a']]);
+  expect(calls).toEqual(['probe a', 'probe a']);
+  expect(results.map(({ detail, status }) => [status, detail])).toEqual([
+    ['completed', 'applied'],
+    ['skipped', 'the procedure stopped'],
+    ['skipped', 'the procedure stopped'],
+    ['skipped', 'the procedure stopped'],
+  ]);
 });

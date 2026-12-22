@@ -428,6 +428,29 @@ The test checks that:
 
 The test stops the T3 Code servers and Agents, and removes the guest folder and the bundle, at the end. It leaves the Debian packages installed. Run `bun run rig:down` and close the tmux session afterward.
 
+### Prove a procedure across two Nodes
+
+The procedure test, `src/procedures.rig.test.ts`, proves [procedures](../../docs/procedures.md) with the shipped programs on two real Nodes at once: `node-a` is the Debian guest and `node-b` the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. It downloads nothing onto the guests.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/procedures.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+The test prints the key lines of its proof, each on a line that starts with `[procedures]`. The procedure's first stage works on `node-a` and its second on every Node tagged `client`, which is `node-b`. The test checks that:
+
+1. `procedure plan` stops warning once both Nodes are Ready.
+2. With the Hub stopped and started again while `node-a` works on the first stage, `node-b` has run nothing. The same run then goes on, runs each step once, and exits 0.
+3. `node activity` shows each step of `node-a` planned and completed before anything of `node-b` is recorded, and holds no step output.
+4. When a step of the second stage fails, `procedure run` exits 65, the step below it is skipped, and `procedure status` shows the stage as stopped.
+5. With the cause fixed, a new plan and run with `--from clients` complete, and `node-a` runs nothing more.
+6. A change to what a step did is neither reported nor repaired at a later check-in.
+
+The test removes the guest folder, `~/handspike-procedures`, at the end. Run `bun run rig:down` and close the tmux session afterward.
+
 ### Prove mixed-tool recipes
 
 The mixed recipe test, `src/mixed-recipes.rig.test.ts`, proves the [named recipe example](../../docs/fleet-configuration.md#compose-named-recipes) with real Git, uv, rustup and T3 Code, on each test machine. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. To run one guest, add `-t linux` or `-t macos`. The guests need the downloads of the workspace test, plus the pinned uv and rustup in `src/toolchains.ts` and a toolchain from the Rust release server.

@@ -34,6 +34,12 @@ read its Bash, which it does not compare. It exits 1 when it finds a problem.
 - **Prerequisites.** For each step, file, link, key and job, the grader
   compares everything that must succeed first. A plain path where a reference
   belongs is a difference, and so is a wait the prompt does not ask for.
+- **Procedures** are compared stage by stage, in order: the Nodes each stage
+  selects, and each of its steps on each Node. A step is compared as a script step
+  is, and by whether it has a check, so a checked step written as an action is a
+  difference. The procedure's name and its inputs are compared too, because the
+  operator types them, so a prompt gives both. Stage and step names are the
+  writer's.
 - **Reuse.** A scenario whose prompt asks to write something once holds a
   `reuse.json`. The same script steps must then share one text as in the
   reference, whether through a repeat or a named recipe.
@@ -46,7 +52,8 @@ changes, and holds candidates the grader must refuse.
 
 A change that adds a field or a kind of declaration to the recipe format also
 extends the grader, or an eval passes when the agent leaves the field out. A
-new script step field fails the type check in `compare.ts`, and a new top-level
+new script step field fails the type check in `compare.ts`, a new field of a
+procedure, a stage or its steps fails it in `procedures.ts`, and a new top-level
 part of the composed configuration fails it in `effective.ts`. No check sees a
 new kind of placement inside `nativePlacements`, which says what a declaration
 waits for: add it to `requiresOf` in `effective.ts`. Compare the field, or

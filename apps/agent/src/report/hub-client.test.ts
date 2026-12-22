@@ -1,5 +1,5 @@
 import { newCredential } from '@handspike/api/credential.js';
-import { newInstanceIdentity, newLogIdentity } from '@handspike/api/identity.js';
+import { newInstanceIdentity, newLogIdentity, newRunIdentity } from '@handspike/api/identity.js';
 import { reportPath } from '@handspike/api/paths.js';
 import type { Report } from '@handspike/api/report.js';
 import { versionHeader } from '@handspike/api/version.js';
@@ -184,4 +184,13 @@ test('an answer naming a check-in interval outside the bounds does not parse, so
     kind: 'no-answer',
     reason: expect.stringMatching(/did not parse/u),
   });
+});
+
+test('a recorded answer gives the runs the Hub ends, and nothing when it ends none', async () => {
+  const run = newRunIdentity();
+  expect(await send(answering(200, { endRuns: [run], log, outcome: 'recorded' }))).toEqual({
+    endRuns: [run],
+    kind: 'recorded',
+  });
+  expect(await send(answering(200, { log, outcome: 'recorded' }))).toEqual({ kind: 'recorded' });
 });

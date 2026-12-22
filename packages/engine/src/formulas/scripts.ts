@@ -44,12 +44,15 @@ case $? in
 esac
 `;
 
-const failureAdvice =
-  'Check the script in scripts.yaml or package setup, its inputs and the managed account’s local sudo policy.';
+export const failureAdvice =
+  'Check the script in scripts.yaml, package setup or the procedure, its inputs and the managed account’s local sudo policy.';
 
 // Standing rules for every command a step lists release its sudo calls. Only one-run authorization
 // or full passwordless sudo releases a body that runs as root.
-async function requirePermissions(executor: Executor, step: Script) {
+export async function requirePermissions(
+  executor: Executor,
+  step: Pick<Script, 'elevation' | 'passwordlessSudo'>,
+) {
   const listed = step.elevation === 'sudo' && step.passwordlessSudo?.length;
   if (step.elevation && step.elevation !== 'user' && !listed) {
     await requireSudo(executor);
@@ -63,7 +66,7 @@ async function requirePermissions(executor: Executor, step: Script) {
   }
 }
 
-async function bash(
+export async function bash(
   executor: Executor,
   source: string,
   env: Record<string, string>,
@@ -134,7 +137,10 @@ function goneProducer(ctx: FormulaContext, step: Script | RecordedScript) {
   return dependencies(step).find((input) => !ctx.outputs.has(input.step))?.step;
 }
 
-async function probe(ctx: FormulaContext, step: Script | RecordedScript): Promise<Probed<number>> {
+export async function probe(
+  ctx: FormulaContext,
+  step: Script | RecordedScript,
+): Promise<Probed<number>> {
   const { executor } = ctx;
   ctx.outputs.delete(step.name);
   // Its down has nothing left to aim at, and it leaves no outputs for its own consumers.
@@ -216,6 +222,13 @@ const drift: Drift<ScriptOperation, number, RecordedScript> = {
   holds: (_step, code) => code === 0,
 };
 
+export function describePermissions({ passwordlessSudo }: Pick<Script, 'passwordlessSudo'>) {
+  const count = passwordlessSudo?.length;
+  return count
+    ? `, verify ${String(count)} passwordless sudo command${count === 1 ? '' : 's'}`
+    : '';
+}
+
 // A check needs the authorization and standing permissions its step declares.
 async function checkStep(ctx: FormulaContext, step: Script) {
   await requirePermissions(ctx.executor, step);
@@ -234,11 +247,7 @@ export const scriptStep: Formula<ScriptOperation, number> = {
     if ('retire' in step) {
       return `stop monitoring ${step.name}`;
     }
-    const count = step.passwordlessSudo?.length;
-    const permissions = count
-      ? `, verify ${String(count)} passwordless sudo command${count === 1 ? '' : 's'}`
-      : '';
-    return `check ${step.name} and run ${step.state === 'absent' ? 'down' : 'apply'} if needed (${step.elevation ?? 'user'}, check as ${checkAccount(step)}${permissions})`;
+    return `check ${step.name} and run ${step.state === 'absent' ? 'down' : 'apply'} if needed (${step.elevation ?? 'user'}, check as ${checkAccount(step)}${describePermissions(step)})`;
   },
   probe: async (ctx, step) => ('retire' in step ? { known: true, found: 0 } : checkStep(ctx, step)),
   check: (step, code) => 'retire' in step || code === (step.state === 'absent' ? 1 : 0),

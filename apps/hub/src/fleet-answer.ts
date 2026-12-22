@@ -7,7 +7,9 @@ import {
   namedCaptureScope,
 } from '@handspike/api/report.js';
 import type { NamedCaptureScope } from '@handspike/api/report.js';
-import { passwordlessSudoSchema } from '@handspike/engine/inventory/permissions.js';
+import { procedureSudo } from '@handspike/engine/fleet/procedures.js';
+import { passwordlessSudoSchema, permissionKey } from '@handspike/engine/inventory/permissions.js';
+import type { SudoCommand } from '@handspike/engine/inventory/permissions.js';
 import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
 
@@ -36,11 +38,20 @@ const omissions = [
   'checkInInterval',
   'needsFacts',
   'passwordlessSudo',
+  'procedureSudo',
 ] as const;
 
 /** One Node's answer from the Fleet configuration, with the reason for each thing it leaves out. */
 export type NodeFleetAnswer = FleetAnswer & {
   readonly reasons: Readonly<Partial<Record<Omission, string>>>;
+};
+
+// The distinct commands to ask sudo about, or why there are too many.
+const sudoChecks = (commands: readonly SudoCommand[]) => {
+  const distinct = new Map(commands.map((call) => [permissionKey(call), call]));
+  return passwordlessSudoSchema
+    .optional()
+    .safeParse(distinct.size === 0 ? undefined : [...distinct.values()]);
 };
 
 /**
@@ -49,6 +60,7 @@ export type NodeFleetAnswer = FleetAnswer & {
  *
  * - its capture scope, with the files in one fixed order, so one configuration always gives one
  *   scope, or none, with the reason, when the scope passes the bounds of `captureScopeSchema`. It
+ *   also asks for the sudo rules that the steps of the procedures selecting the Node need. It
  *   is named with the fixed workspace root older Agents require (`namedCaptureScope`);
  * - its check-in interval: the number its file sets, `null` when the file leaves it out or sets it
  *   empty, or none, with the reason, when the file sets a number `checkInIntervalSchema` refuses.
@@ -59,18 +71,24 @@ export type NodeFleetAnswer = FleetAnswer & {
  */
 export async function nodeFleetAnswer(node: string, checkout: string): Promise<NodeFleetAnswer> {
   let composed: Awaited<ReturnType<typeof composeNode>>;
+  let procedures: Awaited<ReturnType<typeof procedureSudo>>;
   try {
     composed = await composeNode(checkout, node);
+    procedures = await procedureSudo(checkout, composed.host);
   } catch (error) {
     return { reasons: { configuration: error instanceof Error ? error.message : String(error) } };
   }
   // Valid lists on individual steps can exceed the bound once composed. Withdraw
   // those extra checks without keeping stale file and key locations on the Agent.
-  const { needsFacts, passwordlessSudo, ...declared } = captureScope(composed);
-  const commands = passwordlessSudoSchema.optional().safeParse(passwordlessSudo);
+  const { needsFacts, passwordlessSudo: own = [], ...declared } = captureScope(composed);
+  // The steps of a procedure need the Node's sudo rules known before its plan. They never push out
+  // the checks that the Node's own configuration waits for.
+  const both = sudoChecks([...own, ...procedures.commands]);
+  const commands = both.success ? both : sudoChecks(own);
   const checks = needsFactsSchema.safeParse(needsFacts ?? []);
   const scope = captureScopeSchema.safeParse({
     ...declared,
+    ...(procedures.elevated ? { fullPasswordlessSudo: true } : {}),
     ...(commands.success && commands.data ? { passwordlessSudo: commands.data } : {}),
     ...(checks.success && checks.data.length ? { needsFacts: checks.data } : {}),
     files: [...(declared.files ?? [])].toSorted(),
@@ -88,6 +106,9 @@ export async function nodeFleetAnswer(node: string, checkout: string): Promise<N
       ...(commands.success
         ? {}
         : { passwordlessSudo: commands.error.issues.map((issue) => issue.message).join(', ') }),
+      ...(both.success || !commands.success
+        ? {}
+        : { procedureSudo: both.error.issues.map((issue) => issue.message).join(', ') }),
       ...(checks.success
         ? {}
         : { needsFacts: checks.error.issues.map((issue) => issue.message).join(', ') }),
@@ -126,6 +147,8 @@ const omissionNotice: Record<Omission, (node: string) => string> = {
     `The combined inventory checks for Node ${node} exceed the limit. Only built-in checks will run`,
   passwordlessSudo: (node) =>
     `The combined sudo checks for Node ${node} exceed the limit. No sudo checks will run`,
+  procedureSudo: (node) =>
+    `The sudo checks of the procedures that select Node ${node} exceed the limit. Only those of its own configuration will run`,
 };
 
 /**

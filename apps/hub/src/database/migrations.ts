@@ -844,6 +844,58 @@ export const migrations: readonly Migration[] = [
       ) STRICT, WITHOUT ROWID;
     `,
   },
+  {
+    name: 'Procedure runs',
+    number: 22,
+    // One row for each start of a procedure, its stages in order, and the Nodes and step names of
+    // each stage. `inputs` holds the input values redacted; the true values are an encrypted entry
+    // of the store until the run ends. A stage's work on a Node is a row of `run`, which names the
+    // procedure run and the stage. `given_up_at` marks such a run whose Node stayed away too long:
+    // the Agent is told to end it when the Node returns.
+    sql: `
+      CREATE TABLE procedure_run (
+        identity TEXT PRIMARY KEY,
+        recorded INTEGER NOT NULL UNIQUE CHECK (recorded >= 1),
+        procedure TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        from_stage TEXT,
+        inputs TEXT NOT NULL CHECK (json_valid(inputs) AND json_type(inputs) = 'object'),
+        state TEXT NOT NULL CHECK (state IN ('running', 'completed', 'stopped')),
+        reason TEXT,
+        ${instant('started_at')},
+        ${optionalInstant('ended_at')},
+        CHECK ((state = 'running') = (ended_at IS NULL)),
+        CHECK ((state = 'stopped') = (reason IS NOT NULL))
+      ) STRICT, WITHOUT ROWID;
+      CREATE INDEX procedure_run_of_name ON procedure_run (procedure, recorded);
+
+      CREATE TABLE procedure_stage (
+        procedure_run TEXT NOT NULL REFERENCES procedure_run (identity),
+        stage INTEGER NOT NULL CHECK (stage >= 0),
+        name TEXT NOT NULL,
+        state TEXT NOT NULL
+          CHECK (state IN ('pending', 'waiting', 'running', 'completed', 'stopped')),
+        PRIMARY KEY (procedure_run, stage)
+      ) STRICT, WITHOUT ROWID;
+
+      CREATE TABLE procedure_stage_node (
+        procedure_run TEXT NOT NULL,
+        stage INTEGER NOT NULL,
+        node TEXT NOT NULL,
+        steps TEXT NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array'),
+        PRIMARY KEY (procedure_run, stage, node),
+        FOREIGN KEY (procedure_run, stage) REFERENCES procedure_stage (procedure_run, stage)
+      ) STRICT, WITHOUT ROWID;
+      CREATE INDEX procedure_stage_of_node ON procedure_stage_node (node);
+
+      ALTER TABLE run ADD COLUMN procedure_run TEXT REFERENCES procedure_run (identity);
+      ALTER TABLE run ADD COLUMN procedure_stage INTEGER
+        CHECK ((procedure_stage IS NULL) = (procedure_run IS NULL));
+      ALTER TABLE run ADD COLUMN ${optionalInstant('given_up_at')};
+      CREATE INDEX run_of_procedure ON run (procedure_run, procedure_stage, node, recorded)
+        WHERE procedure_run IS NOT NULL;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

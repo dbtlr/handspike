@@ -1,3 +1,4 @@
+import type { Database } from 'bun:sqlite';
 import { resolve } from 'node:path';
 
 import { EX_USAGE, FatalError } from '@loomcli/core';
@@ -13,8 +14,9 @@ import type {
 import { trustedNodes } from '../database/node-list.js';
 import type { TrustedNode } from '../database/node-list.js';
 import { openDatabase } from '../database/open.js';
+import { procedureStore } from '../database/procedures.js';
 import { exportKey, resetStore, restoreKey, rotateKey } from '../store/keys.js';
-import { confirmRestore } from '../store/state.js';
+import { confirmRestore, underWriteLock } from '../store/state.js';
 import { databasePathFrom } from './serve.js';
 
 // The `store` commands. Each opens the database without the store's check, because it
@@ -113,6 +115,19 @@ function describeTrusted(node: TrustedNode): string {
   return `${node.node}: paired at ${node.pairedAt}${again}.`;
 }
 
+// The copy may say that a procedure still runs which went on, or ended, after the copy was made. To
+// go on from it could run an action a second time under one approval.
+function stopRestoredProcedures(database: Database, at: string): void {
+  const procedures = procedureStore(database);
+  for (const run of procedures.running()) {
+    procedures.stop(
+      run,
+      'The database was restored from a copy, so the Hub does not know what ran after it was made.',
+      at,
+    );
+  }
+}
+
 export const confirmStoreRestore: ActionHandler<typeof confirmRestoreCommand> = async ({
   host,
   options,
@@ -123,7 +138,14 @@ export const confirmStoreRestore: ActionHandler<typeof confirmRestoreCommand> = 
   let confirmed: boolean;
   try {
     nodes = trustedNodes(database);
-    ({ confirmed } = confirmRestore(database));
+    // One transaction, so no Hub finds the restore confirmed and the procedure still going.
+    ({ confirmed } = underWriteLock(database, () => {
+      const ended = confirmRestore(database);
+      if (ended.confirmed) {
+        stopRestoredProcedures(database, new Date().toISOString());
+      }
+      return ended;
+    }));
   } finally {
     database.close();
   }
