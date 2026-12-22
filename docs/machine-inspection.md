@@ -75,7 +75,7 @@ successful publication has no inventory to read. If its first inspections failed
 - `fullPasswordlessSudo` appears when the Hub [asks for it](fleet-configuration.md#use-full-passwordless-sudo),
   because the Node has work that needs root. It says whether the managed account has
   [full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo):
-  `allowed`, `password-required` or `unknown`.
+  `allowed`, `password-required`, `denied` or `unknown`.
 - `issues` names gaps. Each entry in `facts` has a status of `yes`, `no` or
   `unknown`. An unknown answer includes a reason. Where available,
   `lastKnown` gives the previous successful answer and date separately.

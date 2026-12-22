@@ -345,20 +345,23 @@ when the Node's configuration has work that needs root, when a system schedule
 is installed there, and when earlier work was found to need sudo. The Agent answers from
 sudo's own list of rules, without a prompt and without running anything as
 root. `handspike-hub node inventory node-a` shows the answer as
-`fullPasswordlessSudo`: `allowed`, `password-required` or `unknown`. Only
-`allowed` releases work. The Agent answers `unknown` when it cannot list the
+`fullPasswordlessSudo`: `allowed`, `password-required`, `denied` or `unknown`.
+Only `allowed` releases work. `denied` means that the rules allow certain
+commands without a password and no others. The Agent answers `unknown` when it cannot list the
 rules, and when a rule carries a condition it does not interpret, such as a
 negated command. After changing the rules, or declaring the first work that
 needs root, let the Agent check in, run
 `handspike-hub node inventory node-a --refresh` and plan again.
 
-The Agent reads the rules again just before it acts. If the answer is no longer
+The Agent reads the rules again just before an elevated step, a system schedule
+or a scheduled apt upgrade. If the answer is no longer
 `allowed`, the operation fails as needing sudo before its body or check runs,
 and later plans hold it. Once the Node allows it again, the next apply an
 operator starts runs it without a password. Catch-up leaves it to that apply.
 When the operation completes there, it is ordinary work again. For an apt change
-the Agent leaves this last check to sudo, which refuses `apt-get` before it
-changes anything.
+in an apply the Agent leaves this last check to sudo, which refuses `apt-get`
+before it changes anything. A `user` step that calls sudo itself learns the
+answer from that call, partway through its body.
 
 To be asked again before work runs as root, change the Node's sudo rules.
 Handspike has no setting that holds this work on a Node with full passwordless

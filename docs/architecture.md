@@ -63,8 +63,8 @@ managed account full passwordless sudo has granted standing permission: work
 that needs root then runs without a password in applies, catch-up, scheduled
 upgrades and drift checks. An operator still starts every change to a
 scheduled job, and approves a job for another account and a network change. The Hub plans from the Agent's latest reading of
-sudo's rules, and the Agent reads them again before it acts. An answer it
-cannot establish grants nothing. Independent work, such as
+sudo's rules. Before acting, the Agent reads them again or leaves the refusal to
+sudo itself. An answer it cannot establish grants nothing. Independent work, such as
 scheduled package upgrades, stays within the permission the Node actually
 received. An edit on the Hub cannot revoke that permission while the Node
 is offline. [Offline checks](../apps/agent/src/runs/updates-round-trip.test.ts)

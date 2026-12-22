@@ -355,11 +355,15 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       }
       loop.reportNow();
     } else {
-      // A completed package change clears a need found earlier when this run was allowed to meet it.
+      // A package change that completes settles the need or hold for sudo recorded for it, when the
+      // run came with a password or the Node has full passwordless sudo.
       const needs = options.kept.packageNeeds?.() ?? [];
       const mayElevate =
         validated.executor.sudoAuthorized === true ||
-        (run.operations.some((op) => needs.includes(op.id)) &&
+        validated.executor.sudoUnconfirmed === true ||
+        (run.operations.some(
+          (op) => needs.includes(op.id) || op.id.startsWith(`${packageFormula.name}:apt:`),
+        ) &&
           (await checkFullPasswordlessSudo(validated.executor)) === 'allowed');
       const versions = run.operations.some((op) => op.formula === packageFormula.name)
         ? capturedVersions(log.latestObserved().get('packages')?.payload)

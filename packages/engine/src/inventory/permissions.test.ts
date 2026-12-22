@@ -82,6 +82,23 @@ test('a listing that sudo refuses or qualifies leaves the answer unknown', async
   expect(await checkFullPasswordlessSudo(qualified)).toBe('unknown');
 });
 
+test('a long rule is read whole, though sudo wraps its listing for a narrow or unknown terminal', async () => {
+  const long =
+    '/usr/bin/systemctl restart example-application-server.service example-worker.service';
+  const executor = scriptedExecutor(makeScratchDirectory('wide-sudo'), {
+    '/usr/bin/sudo': (_args, options) => {
+      const wide = Number(options?.env?.COLUMNS ?? 80) > long.length + 8;
+      const shown = wide ? long : long.replace(' example-worker', '\n        example-worker');
+      return {
+        code: 0,
+        stderr: '',
+        stdout: macos(everything, rule('!authenticate', [shown], 'root')),
+      };
+    },
+  });
+  expect(await checkFullPasswordlessSudo(executor)).toBe('allowed');
+});
+
 test('old sudo on macOS confirms one command through a rule for every command', async () => {
   const listing = macos(group, everything);
   const executor = scriptedExecutor(makeScratchDirectory('old-sudo-all'), {

@@ -14,6 +14,7 @@ import type { Formula } from '@handspike/engine/formula/formula.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { policyId, updateFormula } from '@handspike/engine/formulas/updates.js';
+import { authorizationHold } from '@handspike/engine/formulas/upgrades.js';
 import { scriptedApt } from '@handspike/engine/packages/apt-fixture.js';
 import { packageItem } from '@handspike/engine/packages/schema.js';
 import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
@@ -1443,9 +1444,14 @@ test('a disconnected barrier times out locally, blocks the queue and survives re
   ).toBe(false);
 });
 
-test.each([true, false])(
-  'a completed package change clears a need found earlier only with permission (passwordless %s)',
-  async (passwordless) => {
+test.each([
+  ['full passwordless sudo', true, undefined, true],
+  ['full passwordless sudo, and only a hold,', true, undefined, true],
+  ['a password that sudo never asked for', false, 'one-run', true],
+  ['no permission', false, undefined, false],
+] as const)(
+  'a completed apt change with %s settles its earlier need and scheduled hold: %s',
+  async (name, passwordless, sudoPassword, settles) => {
     const kept = openKeptStore({
       now: '2026-11-30T00:00:00.000Z',
       paths,
@@ -1459,25 +1465,38 @@ test.each([true, false])(
       packageFormula,
       packageItem.parse({ manager: 'apt', name: 'example', state: 'present' }),
     );
-    kept.packageSudo(change.id, true);
+    kept.packageSudo(change.id, !name.includes('only a hold'));
+    // Sudo validates without asking its helper, as when the account's only rule is passwordless.
+    const programs = {
+      ...apt.programs,
+      '/usr/bin/perl': () => ({ code: 0, stderr: '', stdout: '' }),
+    };
     const started = start({
-      executor: scriptedExecutor(paths.folder, apt.programs),
+      executor: scriptedExecutor(paths.folder, programs),
       formulas: [packageFormula],
       kept,
     });
     try {
       await started.loop.idle();
+      const at = '2026-11-30T00:00:00.000Z';
+      agentActivity(started.loop.log()).observeHold(change.id, { reason: authorizationHold }, at);
       const run = newRunIdentity();
       started.queue.push({
         log: currentLog(started.loop),
         operations: [runOperationSchema.parse({ ...change, attended: false, barrier: false })],
         run,
+        ...(sudoPassword === undefined ? {} : { sudoPassword }),
       });
       await started.queue.idle();
       expect(started.loop.log().runEntries(run)).toContainEqual(
         expect.objectContaining({ payload: expect.objectContaining({ status: 'completed' }) }),
       );
-      expect(kept.packageNeeds()).toEqual(passwordless ? [] : [change.id]);
+      expect(kept.packageNeeds()).toEqual(settles ? [] : [change.id]);
+      const cleared = started.loop
+        .log()
+        .readSince(0, 100)
+        .filter(({ payload }) => JSON.stringify(payload).includes('"cleared"'));
+      expect(cleared).toHaveLength(settles ? 1 : 0);
     } finally {
       controller.abort();
       await started.queue.idle();
