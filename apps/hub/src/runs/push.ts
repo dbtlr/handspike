@@ -82,6 +82,8 @@ export type RunPusherSettings = {
 
 export type PushOptions = {
   readonly sudoPassword?: string;
+  /** Whether the run may act as root without a password, so completing work clears its need for sudo. */
+  readonly authorized?: boolean;
   /** The changes the run carries out, logged with the run when it is recorded. */
   readonly changes?: readonly RunChange[];
   /**
@@ -356,7 +358,7 @@ export function runPusher({
         push.log,
         push.operations,
         now(),
-        push.sudoPassword !== undefined,
+        push.sudoPassword !== undefined || options.authorized === true,
         options.changes,
       );
       const outcome = unreached ?? (await pushToAgent(target, push));

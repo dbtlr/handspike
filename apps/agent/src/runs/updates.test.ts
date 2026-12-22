@@ -193,6 +193,27 @@ test('default elevation, a package hold and a discovered password request surviv
   expect(apt.state.packages.get('example')?.version).toBe('18.1');
 });
 
+test('full passwordless sudo upgrades apt on schedule, and stops as soon as the rules change', async () => {
+  const apt = scriptedApt();
+  const { approve, check, entries } = fixture(apt);
+  apt.install('example', '18.1');
+  apt.state.index.set('example', '18.2');
+  apt.state.passwordless = true;
+  approve([aptItem], 60);
+  await check(60);
+  expect(apt.state.packages.get('example')?.version).toBe('18.2');
+  expect(entries().at(-1)?.payload).toMatchObject({ event: 'completed' });
+  apt.changesSince();
+  apt.state.index.set('example', '18.3');
+  apt.state.passwordless = false;
+  await check(120);
+  expect(apt.changesSince()).toEqual([]);
+  expect(entries().at(-1)?.payload).toMatchObject({ reason: expect.stringContaining('sudo') });
+  apt.state.passwordless = true;
+  await check(180);
+  expect(apt.state.packages.get('example')?.version).toBe('18.3');
+});
+
 test('an unavailable candidate, failed refresh or missing item grants nothing, and a failed write keeps the old check', async () => {
   const apt = scriptedApt();
   const { approve, check, entries, kept } = fixture(apt);

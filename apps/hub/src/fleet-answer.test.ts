@@ -335,6 +335,65 @@ test('only selected, distinct sudo checks reach the paired Agent with no script 
   });
 });
 
+test.each([
+  ['a root step', { 'scripts.yaml': "a: {elevation: root, check: 'true', apply: 'true'}" }, true],
+  [
+    'an absent sudo step',
+    { 'scripts.yaml': "a: {state: absent, elevation: sudo, check: 'true', down: 'true'}" },
+    true,
+  ],
+  ['an ordinary step', { 'scripts.yaml': "a: {check: 'true', apply: 'true'}" }, false],
+  ['an apt item', { 'packages.yaml': 'items: [{manager: apt, name: jq}]' }, true],
+  [
+    'an apt item on a Node whose rules cover apt-get',
+    { 'packages.yaml': 'items: [{manager: apt, name: jq}]\napt: {elevation: user}' },
+    false,
+  ],
+  ['a mise tool', { 'packages.yaml': 'items: [{manager: mise, name: node}]' }, false],
+  [
+    'a system schedule',
+    {
+      'jobs.yaml':
+        "sync: {command: /bin/sync, log: /tmp/sync.log, availability: unattended, schedule: {at: ['02:00']}}",
+    },
+    true,
+  ],
+  [
+    'a session schedule',
+    { 'jobs.yaml': "sync: {command: /bin/sync, log: /tmp/sync.log, schedule: {at: ['02:00']}}" },
+    false,
+  ],
+])(
+  'the Agent is asked for full passwordless sudo only for root work: %s',
+  async (_n, base, asks) => {
+    const dir = checkout({
+      ...nodeA,
+      ...Object.fromEntries(
+        Object.entries(base).map(([name, text]) => [`layers/base/${name}`, text]),
+      ),
+    });
+    const answer = await nodeFleetAnswer('node-a', dir);
+    expect(answer.reasons).toEqual({});
+    expect(answer.captureScope?.fullPasswordlessSudo).toBe(asks ? true : undefined);
+  },
+);
+
+test('the Agent is also asked while a Node has root work its configuration does not declare', async () => {
+  let open = true;
+  const source = fleetAnswerSource({
+    checkout: checkout(nodeA),
+    hasOpenRootWork: () => open,
+    warn: () => {},
+  });
+  const nodeId = nodeIdentitySchema.parse('node-a');
+  expect((await source(nodeId)).captureScope).toEqual({
+    ...defaultScope,
+    fullPasswordlessSudo: true,
+  });
+  open = false;
+  expect((await source(nodeId)).captureScope).toEqual(defaultScope);
+});
+
 test('excess sudo checks leave the rest of the capture scope intact', async () => {
   const count = 9;
   const step = (start: number) => ({

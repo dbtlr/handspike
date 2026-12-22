@@ -18,6 +18,7 @@ import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
 import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
+import { hasOpenRootWork } from '@handspike/hub/src/apply/standing-sudo.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
@@ -369,7 +370,13 @@ export async function startRoundTrip(
     // Stopped before the database closes: the closers run in reverse.
     closers.push(async () => finisher?.stop());
     const source =
-      fleet === undefined ? undefined : fleetAnswerSource({ checkout: fleet, warn: () => {} });
+      fleet === undefined
+        ? undefined
+        : fleetAnswerSource({
+            checkout: fleet,
+            hasOpenRootWork: (name) => hasOpenRootWork(database, name),
+            warn: () => {},
+          });
     const hubServe = hubApp({
       authenticate: authenticateWith(nodeCredentials(database)),
       readiness: () => undefined,

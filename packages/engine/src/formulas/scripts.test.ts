@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -702,6 +702,114 @@ test('a root check, apply and down get HANDSPIKE_STATE through the elevated laun
     'check absent',
     'down absent',
     'check absent',
+  ]);
+});
+
+const everything = `User user may run the following commands on node-a:
+
+Sudoers entry: /etc/sudoers.d/user
+    RunAsUsers: ALL
+    Options: !authenticate
+    Commands:
+\tALL
+`;
+
+// A Node whose sudo rules answer `listing` and let the account run anything without a password.
+function passwordless(executor: Executor, listing: () => string = () => everything) {
+  const elevated: (readonly string[])[] = [];
+  const through = {
+    ...executor,
+    run: async (program, args, options) => {
+      if (program !== '/usr/bin/sudo') {
+        return executor.run(program, args, options);
+      }
+      if (args.includes('-ll')) {
+        return { code: 0, stderr: '', stdout: listing() };
+      }
+      elevated.push(args);
+      return executor.run('/bin/bash', args.slice(4), options);
+    },
+  } satisfies Executor;
+  return { elevated, through };
+}
+const rootStep = {
+  name: 'mark',
+  elevation: 'root',
+  check: 'echo check >> log; test -e mark',
+  apply: 'echo apply >> log; touch mark',
+};
+
+test('full passwordless sudo runs a root step without a password and checks it for drift', async () => {
+  const { home, run, kept, executor } = fixture();
+  const { elevated, through } = passwordless(executor);
+  expect(await run([rootStep], discoveryExecutor(through))).toMatchObject([
+    { status: 'completed' },
+  ]);
+  expect(log(home)).toEqual(['check', 'apply', 'check']);
+  expect(elevated.length).toBeGreaterThan(0);
+  const row = kept.get('scripts.step:mark');
+  if (row?.kind !== 'record') {
+    throw new Error('no check');
+  }
+  const outcome = async (from: Executor) =>
+    (
+      await recheck(
+        builtInFormulas,
+        discoveryExecutor(from),
+        [{ ...row, thing: 'scripts.step:mark' }],
+        { detailLength: 128 },
+      )
+    )[0]?.outcome;
+  expect(await outcome(through)).toBe('holds');
+  rmSync(join(home, 'mark'));
+  expect(await outcome(through)).toBe('drifted');
+  const { through: revoked } = passwordless(executor, () => everything.replace('!auth', 'auth'));
+  expect(await outcome(revoked)).toBe('unchecked');
+});
+
+test.each(['sudo', 'root'])(
+  'a rule removed before a %s step runs fails it as needing sudo before any Bash',
+  async (elevation) => {
+    const { home, run, executor } = fixture();
+    const { through } = passwordless(executor, () => everything.replace('!auth', 'auth'));
+    expect(await run([{ ...rootStep, elevation }], discoveryExecutor(through))).toMatchObject([
+      { status: 'failed', reason: 'needs-sudo' },
+    ]);
+    expect(existsSync(join(home, 'log'))).toBe(false);
+  },
+);
+
+test.each(['sudo', 'root'])(
+  'a rule removed during the check of a %s step prevents the change',
+  async (elevation) => {
+    const { home, run, executor } = fixture();
+    const { through } = passwordless(executor, () =>
+      existsSync(join(home, 'log')) ? everything.replace('!auth', 'auth') : everything,
+    );
+    expect(await run([{ ...rootStep, elevation }], discoveryExecutor(through))).toMatchObject([
+      { status: 'failed', reason: 'needs-sudo' },
+    ]);
+    expect(log(home)).toEqual(['check']);
+  },
+);
+
+test('allowed commands release only an elevation: sudo step that lists them', async () => {
+  const { run, executor } = fixture();
+  const { through } = passwordless(executor, () => matchingRule);
+  const listed = { ...permissionStep, check: 'test -e done', apply: 'touch done' };
+  expect(
+    await run(
+      [
+        { ...listed, elevation: 'sudo' },
+        { ...listed, elevation: 'root', name: 'whole' },
+        { ...listed, elevation: 'sudo', name: 'unlisted', passwordlessSudo: undefined },
+      ],
+      discoveryExecutor(through),
+    ),
+  ).toMatchObject([
+    { status: 'completed' },
+    { status: 'failed', reason: 'needs-sudo' },
+    { status: 'failed', reason: 'needs-sudo' },
   ]);
 });
 

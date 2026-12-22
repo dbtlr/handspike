@@ -1,7 +1,7 @@
 import { sha256 } from '../capture/files.js';
 import { redactText } from '../capture/redact.js';
 import type { Executor } from '../executor/executor.js';
-import { NeedsSudoError } from '../executor/sudo.js';
+import { requireSudo } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { checkPermission, permissionIssue } from '../inventory/permissions.js';
 import {
@@ -47,7 +47,13 @@ esac
 const failureAdvice =
   'Check the script in scripts.yaml or package setup, its inputs and the managed account’s local sudo policy.';
 
+// Standing rules for every command a step lists release its sudo calls. Only one-run authorization
+// or full passwordless sudo releases a body that runs as root.
 async function requirePermissions(executor: Executor, step: Script) {
+  const listed = step.elevation === 'sudo' && step.passwordlessSudo?.length;
+  if (step.elevation && step.elevation !== 'user' && !listed) {
+    await requireSudo(executor);
+  }
   for (const [index, call] of (step.passwordlessSudo ?? []).entries()) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- stop on the first missing permission.
     const answer = await checkPermission(executor, call);
@@ -65,6 +71,9 @@ async function bash(
   action: string,
   account: 'user' | 'root',
 ) {
+  if (account === 'root') {
+    await requireSudo(executor);
+  }
   const deadline = performance.now() + seconds * 1000;
   const invoke = async (args: string[]) => {
     const timeoutMs = deadline - performance.now();
@@ -72,9 +81,6 @@ async function bash(
       throw new Error(`${action} timed out`);
     }
     if (account === 'root') {
-      if (!executor.sudoAuthorized) {
-        throw new NeedsSudoError();
-      }
       const result = await executor.run(
         '/usr/bin/sudo',
         [
@@ -213,9 +219,6 @@ const drift: Drift<ScriptOperation, number, RecordedScript> = {
 
 // A check needs the authorization and standing permissions its step declares.
 async function checkStep(ctx: FormulaContext, step: Script) {
-  if (step.elevation && step.elevation !== 'user' && !ctx.executor.sudoAuthorized) {
-    throw new NeedsSudoError();
-  }
   await requirePermissions(ctx.executor, step);
   return probe(ctx, step);
 }

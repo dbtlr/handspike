@@ -1,6 +1,6 @@
 import type { Executor } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
-import { NeedsSudoError } from '../executor/sudo.js';
+import { requireSudo } from '../executor/sudo.js';
 import { managerEnv, waitUntil, startWait } from '../formulas/adoption/service.js';
 import type { SystemName } from '../formulas/adoption/shared.js';
 
@@ -14,7 +14,7 @@ export type Scheduler = {
   reload(): Promise<void>;
 };
 
-/** Changes run through one-run sudo only in the system domain. Never echo program output. */
+/** Changes run through sudo only in the system domain. Never echo program output. */
 export async function change(
   executor: Executor,
   system: boolean,
@@ -22,8 +22,8 @@ export async function change(
   args: string[],
   options: { input?: string; env?: Record<string, string> } = {},
 ) {
-  if (system && !executor.sudoAuthorized) {
-    throw new NeedsSudoError();
+  if (system) {
+    await requireSudo(executor);
   }
   const result = system
     ? await executor.run('/usr/bin/sudo', ['-k', '-A', '--', program, ...args], options)

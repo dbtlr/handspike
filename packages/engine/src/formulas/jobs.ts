@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 
-import { NeedsSudoError } from '../executor/sudo.js';
+import { requireSudo } from '../executor/sudo.js';
 import type { Formula, FormulaContext, Drift } from '../formula/formula.js';
 import { changeJob, readJobs } from '../jobs/native.js';
 import { jobInput, jobDigest, installedJob } from '../jobs/schema.js';
@@ -39,8 +39,8 @@ export const jobFormula: Formula<JobInput, Found> = {
         row.system === (job.availability === 'unattended')
       : !row,
   async apply({ executor }, input, found) {
-    if ((input.system || found?.system) && !executor.sudoAuthorized) {
-      throw new NeedsSudoError();
+    if (input.system || found?.system) {
+      await requireSudo(executor);
     }
     await changeJob(executor, input);
     return { ok: true, detail: input.job ? 'Installed schedule' : 'Removed schedule' };

@@ -218,6 +218,9 @@ export function describePlan(plan: PlanView): string[] {
       ]),
     );
   }
+  if (plan.fullPasswordlessSudo) {
+    lines.push('This Node has full passwordless sudo: work that needs root waits for no password.');
+  }
   if (plan.held.length > 0) {
     lines.push(
       `Held, not sent (${String(plan.held.length)}):`,

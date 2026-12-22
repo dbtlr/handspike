@@ -185,6 +185,8 @@ export const planViewSchema = z.object({
   /** The changes that have no operation: the Hub reports them and cannot apply them. */
   cannotApply: z.array(planRowSchema),
   changes: z.array(planRowSchema),
+  /** Set when the Node's full passwordless sudo released work that needs root. */
+  fullPasswordlessSudo: z.literal(true).optional(),
   held: z.array(heldOperationSchema),
   identity: z.literal(true).optional(),
   next: z.string().optional(),

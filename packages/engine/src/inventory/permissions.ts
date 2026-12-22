@@ -80,9 +80,12 @@ export async function checkPermission(executor: Executor, call: SudoCommand): Pr
     if (refused || (result.code === 0 && result.stdout === `${args.join(' ')}\n`)) {
       // Older sudo on macOS prints only the command. Get its rule separately.
       const listing = await executor.run('/usr/bin/sudo', ['-k', '-n', '-ll'], options);
-      return listing?.code === 0 && !listing.stderr
-        ? listedPermission(listing.stdout, call, refused)
-        : 'unknown';
+      if (listing?.code !== 0 || listing.stderr) {
+        return 'unknown';
+      }
+      return fullPermission(listing.stdout) === 'allowed'
+        ? 'allowed'
+        : listedPermission(listing.stdout, call, refused);
     }
     if (result.code !== 0) {
       return 'unknown';
@@ -104,6 +107,54 @@ export async function checkPermission(executor: Executor, call: SudoCommand): Pr
   } catch {
     return 'unknown';
   }
+}
+
+/**
+ * Whether sudo's rules let the account run every command as root without a password. Reads sudo's
+ * own listing, without a prompt, and runs no other command. Only `allowed` establishes it.
+ */
+export async function checkFullPasswordlessSudo(executor: Executor): Promise<Permission> {
+  try {
+    const listing = await executor.run('/usr/bin/sudo', ['-k', '-n', '-ll'], {
+      env: { LC_ALL: 'C' },
+      timeoutMs: 2000,
+    });
+    return listing?.code === 0 && !listing.stderr ? fullPermission(listing.stdout) : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+// sudoers takes the last matching rule, so a password rule after the one for every command decides
+// for its own commands. A rule with a condition this does not know leaves the answer unknown.
+function fullPermission(listing: string): Permission {
+  const entries = listing.split(/\nSudoers entry:[^\n]*\n/u).slice(1);
+  if (!entries.length) {
+    return 'unknown';
+  }
+  for (const entry of entries.toReversed()) {
+    const [runAs, ...rest] = entry.trimEnd().split('\n');
+    const start = rest.indexOf('    Commands:');
+    const commands = rest.slice(start + 1);
+    const settings = rest.slice(0, start).filter((line) => !line.startsWith('    RunAsGroups: '));
+    const options = settings.flatMap((line) => line.replace(/^ {4}Options: /u, '').split(', '));
+    if (
+      start === -1 ||
+      !/^ {4}RunAsUsers: (?:ALL|root)$/u.test(runAs ?? '') ||
+      options.some((option) => !['authenticate', '!authenticate', 'setenv'].includes(option)) ||
+      !commands.length ||
+      !commands.every((command) => /^\t[^!]/u.test(command))
+    ) {
+      return 'unknown';
+    }
+    if (!options.includes('!authenticate') || options.includes('authenticate')) {
+      return 'password-required';
+    }
+    if (commands.includes('\tALL')) {
+      return 'allowed';
+    }
+  }
+  return 'denied';
 }
 
 function authentication(lines: string[]): Permission {

@@ -265,6 +265,7 @@ export const captureScopeSchema = z.object({
     )
     .max(maxCaptureScopeFiles)
     .refine((files) => new Set(files).size === files.length, 'A file is named more than once.'),
+  fullPasswordlessSudo: z.boolean().optional(),
   jobs: z
     .array(z.string().regex(/^[a-z_][a-z0-9_-]{0,63}$/u))
     .max(maxCaptureScopeFiles)
