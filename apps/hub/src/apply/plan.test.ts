@@ -946,6 +946,8 @@ test('full passwordless sudo leaves a system schedule and a network change to an
     'layers/base/scripts.yaml':
       "route: {elevation: root, changesNetwork: true, check: 'true', apply: 'true'}\n",
   });
+  // Removing the installed schedule needs root, though nothing declares it any more.
+  expect(hasOpenRootWork(database, nodeA)).toBe(true);
   const ordinary = await planned(checkout);
   expect(ordinary.held).toEqual([]);
   expect(ordinary.run).toMatchObject([

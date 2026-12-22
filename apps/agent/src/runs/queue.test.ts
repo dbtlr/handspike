@@ -2,18 +2,20 @@ import { newInstanceIdentity, newRunIdentity } from '@handspike/api/identity.js'
 import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { reportSchema } from '@handspike/api/report.js';
 import type { Report, ReportEntry } from '@handspike/api/report.js';
-import { maxHeldRuns } from '@handspike/api/run.js';
+import { maxHeldRuns, runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { redactString } from '@handspike/engine/capture/redact.js';
 import { createLocalExecutor } from '@handspike/engine/executor/local.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import { withSudo } from '@handspike/engine/executor/sudo.js';
 import type { Kept } from '@handspike/engine/formula/drift.js';
+import { operation as planOperation } from '@handspike/engine/formula/formula.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import type { RunContext } from '@handspike/engine/formula/run.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
 import { policyId, updateFormula } from '@handspike/engine/formulas/updates.js';
 import { scriptedApt } from '@handspike/engine/packages/apt-fixture.js';
+import { packageItem } from '@handspike/engine/packages/schema.js';
 import { scanFolder, textsHolding } from '@handspike/testing/leaks.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
@@ -1440,6 +1442,49 @@ test('a disconnected barrier times out locally, blocks the queue and survives re
     await restarted.queue.network({ action: 'continue', operation: networkStep.id, run }),
   ).toBe(false);
 });
+
+test.each([true, false])(
+  'a completed package change clears a need found earlier only with permission (passwordless %s)',
+  async (passwordless) => {
+    const kept = openKeptStore({
+      now: '2026-11-30T00:00:00.000Z',
+      paths,
+      platform,
+      warn: () => {},
+    });
+    const apt = scriptedApt();
+    apt.install('example', '18.1');
+    apt.state.passwordless = passwordless;
+    const change = planOperation(
+      packageFormula,
+      packageItem.parse({ manager: 'apt', name: 'example', state: 'present' }),
+    );
+    kept.packageSudo(change.id, true);
+    const started = start({
+      executor: scriptedExecutor(paths.folder, apt.programs),
+      formulas: [packageFormula],
+      kept,
+    });
+    try {
+      await started.loop.idle();
+      const run = newRunIdentity();
+      started.queue.push({
+        log: currentLog(started.loop),
+        operations: [runOperationSchema.parse({ ...change, attended: false, barrier: false })],
+        run,
+      });
+      await started.queue.idle();
+      expect(started.loop.log().runEntries(run)).toContainEqual(
+        expect.objectContaining({ payload: expect.objectContaining({ status: 'completed' }) }),
+      );
+      expect(kept.packageNeeds()).toEqual(passwordless ? [] : [change.id]);
+    } finally {
+      controller.abort();
+      await started.queue.idle();
+      kept.close();
+    }
+  },
+);
 
 test('a previously delegated upgrade stays paused offline across restart until release', async () => {
   const at = '2026-11-30T00:00:00.000Z';

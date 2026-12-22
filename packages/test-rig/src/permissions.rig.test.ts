@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { planAnswerSchema, runRecordSchema } from '@handspike/api/requests.js';
+import { planAnswerSchema, runRecordSchema, stateAnswerSchema } from '@handspike/api/requests.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 import { z } from 'zod';
@@ -44,6 +44,8 @@ function success(result: CommandResult) {
   expect(result.code, result.stderr).toBe(0);
   return result.stdout;
 }
+
+const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id);
 
 const applySchema = z.object({ outcome: z.string(), record: runRecordSchema.optional() });
 
@@ -90,12 +92,19 @@ for (const kind of ['linux', 'macos'] as const) {
         );
       const linux = kind === 'linux';
       const home = linux ? '/home/hspermission' : '/Users/hspermission';
-      const policy = async (allowed: boolean, defaults = 'listpw=never, verifypw=always') => {
-        const rules = [
-          `Defaults:${name} ${defaults}`,
-          `${name} ALL=(root) PASSWD: /usr/bin/id -u`,
-          ...(allowed ? [`${name} ALL=(root) NOPASSWD: ${touch} ${marker}`] : []),
-        ];
+      const policy = async (
+        allowed: boolean | 'everything',
+        defaults = 'listpw=never, verifypw=always',
+      ) => {
+        const rules =
+          allowed === 'everything'
+            ? // The defaults and the order an operator gets by adding one line for the account.
+              [`${name} ALL=(ALL) ALL`, `${name} ALL=(ALL) NOPASSWD: ALL`]
+            : [
+                `Defaults:${name} ${defaults}`,
+                `${name} ALL=(root) PASSWD: /usr/bin/id -u`,
+                ...(allowed ? [`${name} ALL=(root) NOPASSWD: ${touch} ${marker}`] : []),
+              ];
         await root(`umask 077
           printf '%s\\n' ${rules.map(shellWord).join(' ')} > /etc/sudoers.d/handspike-permissions.tmp
           chmod 440 /etc/sudoers.d/handspike-permissions.tmp
@@ -295,8 +304,13 @@ for (const kind of ['linux', 'macos'] as const) {
         expect((await preview()).plan.held[0]?.needsSudo).toBe('discovered');
         await policy(true, 'listpw=never, verifypw=never');
         success(await guest.run('sudo -k -n -v'));
+        // Sudo never asks for the supplied password, so nothing receives it.
         expect((await apply(true)).operations).toMatchObject([
-          { reason: 'sudo-validation-failed', status: 'skipped' },
+          {
+            detail: expect.stringMatching(/could not be confirmed.*verifypw/u),
+            reason: 'needs-sudo',
+            status: 'failed',
+          },
         ]);
         success(await guest.run('test ! -e "$HOME/first"'));
         await policy(true);
@@ -308,6 +322,97 @@ for (const kind of ['linux', 'macos'] as const) {
         ]);
         success(await guest.run('test ! -e "$HOME/again"'));
         await noAccess();
+
+        // A rule for one command releases only the elevated step that lists it.
+        const placed = '/var/handspike-permissions/placed';
+        const listed = {
+          apply: `${script.apply} && touch listed`,
+          check: 'test -f listed',
+          elevation: 'sudo',
+          passwordlessSudo: script.passwordlessSudo,
+        };
+        const whole = {
+          apply: `test "$(id -u)" = 0 && touch ${placed}`,
+          check: `test "$(id -u)" = 0 || exit 3; test -f ${placed}`,
+          elevation: 'root',
+        };
+        const elevated = { ...settled, listed, whole };
+        const planIds = async () => {
+          const { plan } = await preview();
+          return { held: ids(plan.held), run: ids(plan.run.map((row) => row.operation)) };
+        };
+        declare(elevated);
+        await refresh();
+        await expect.poll(planIds, wait).toMatchObject({ held: ['scripts.step:whole'] });
+        expect((await planIds()).run).toContain('scripts.step:listed');
+        expect((await apply()).operations).toContainEqual(
+          expect.objectContaining({ id: 'scripts.step:listed', status: 'completed' }),
+        );
+        success(await guest.run(`test -f "$HOME/listed" && test ! -e ${placed}`));
+
+        // Full passwordless sudo releases the root step, and removing it stops the approved plan.
+        await policy('everything');
+        const released = async () => {
+          await refresh();
+          return (await preview()).plan.fullPasswordlessSudo;
+        };
+        await expect.poll(released, wait).toBe(true);
+        expect(await planIds()).toEqual({ held: [], run: ['scripts.step:whole'] });
+        const reviewed = await preview();
+        await policy(true);
+        expect((await apply(false, reviewed.digest)).operations).toMatchObject([
+          { id: 'scripts.step:whole', reason: 'needs-sudo', status: 'failed' },
+        ]);
+        success(await guest.run(`test ! -e ${placed}`));
+        await refresh();
+        expect((await planIds()).held).toEqual(['scripts.step:whole']);
+        await policy('everything');
+        await expect.poll(released, wait).toBe(true);
+        expect(await apply()).toMatchObject({
+          code: 0,
+          operations: [{ id: 'scripts.step:whole', status: 'completed' }],
+        });
+        success(await guest.run(`test -f ${placed} && test ! -O ${placed}`));
+
+        // A password the Node does not need leaves the run going.
+        const second = { ...whole, apply: `touch ${placed}2`, check: `test -f ${placed}2` };
+        declare({ ...elevated, second });
+        expect((await apply(true)).code).toBe(0);
+        success(await guest.run(`test -f ${placed}2`));
+
+        // Scheduled check-ins now run the root check, and report what it finds.
+        writeFileSync(
+          join(host, 'node-a.yaml'),
+          `name: node-a\nos: ${linux ? 'debian' : 'darwin'}\naccess: user\ncheckInInterval: 10\n`,
+        );
+        await refresh();
+        const drifted = async () => {
+          const state = stateAnswerSchema.parse(JSON.parse(success(await cli('state'))));
+          return state.drift?.things.map(({ outcome, thing }) => [thing, outcome]);
+        };
+        await expect.poll(drifted, wait).toEqual([]);
+        await root(`rm ${placed}2`);
+        await expect.poll(drifted, wait).toEqual([['scripts.step:second', 'drifted']]);
+
+        // Root work declared while the Node is away reaches it in catch-up, with no command there.
+        const third = { ...whole, apply: `touch ${placed}3`, check: `test -f ${placed}3` };
+        relay.hold(true);
+        declare({ ...elevated, second, third });
+        if (linux) {
+          writeFileSync(
+            join(base, 'packages.yaml'),
+            'inventory: false\nitems: [{manager: apt, name: hello}]\n',
+          );
+        }
+        await expect
+          .poll(async () => (await hub('apply', node, '--yes')).stdout, wait)
+          .toContain('not-pushed');
+        relay.hold(false);
+        const arrived = `test -f ${placed}2 && test -f ${placed}3${linux ? ' && dpkg -s hello' : ''}`;
+        await expect.poll(async () => (await guest.run(arrived)).code, wait).toBe(0);
+        if (linux) {
+          await root('DEBIAN_FRONTEND=noninteractive apt-get purge -y -q hello');
+        }
         if (agent.output().includes(password)) {
           throw new Error('Password in Agent output');
         }

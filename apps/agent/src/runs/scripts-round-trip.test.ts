@@ -6,6 +6,7 @@ import type { ScriptedProgram } from '@handspike/engine/executor/scripted.js';
 import { withSudo } from '@handspike/engine/executor/sudo.js';
 import { permissionKey } from '@handspike/engine/inventory/permissions.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
+import { hasOpenRootWork } from '@handspike/hub/src/apply/standing-sudo.js';
 import { behindStore } from '@handspike/hub/src/database/behind.js';
 import { nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { inventoryRecorder } from '@handspike/hub/src/database/inventory.js';
@@ -966,6 +967,7 @@ test('a Node with full passwordless sudo catches up on root work, reports its dr
   expect(runs()).toHaveLength(before + 1);
   expect(await apply()).toMatchObject([{ status: 'completed' }]);
   expect(existsSync(join(agent.home, 'two'))).toBe(true);
+  expect(hasOpenRootWork(hub.database, node)).toBe(false);
 }, 30000);
 
 const networkRecipe = `
