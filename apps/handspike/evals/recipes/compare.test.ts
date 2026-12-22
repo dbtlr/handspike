@@ -6,6 +6,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { differences } from './compare.js';
 import { effectiveRecipes } from './effective.js';
+import { reuseProblems } from './reuse.js';
 
 const scenarios = join(import.meta.dirname, 'scenarios');
 const reference = (scenario: string) => join(scenarios, scenario, 'reference');
@@ -225,4 +226,291 @@ test('a workspace step without a down, or a removed entry left present, is a dif
       await effectiveRecipes(kept),
     ).map((line) => line.split('\n')[0]),
   ).toEqual(['node-a: scripts differ']);
+});
+
+/** A copy of a scenario's reference with one file's text changed. The text must be there. */
+function edited(scenario: string, path: string, ...changes: [from: string, to: string][]): string {
+  const checkout = copyOf(scenario);
+  const file = join(checkout, path);
+  let text = readFileSync(file, 'utf8');
+  for (const [from, to] of changes) {
+    expect(text).toContain(from);
+    text = text.replace(from, () => to);
+  }
+  writeFileSync(file, text);
+  return checkout;
+}
+
+/** The first line of each difference between a scenario's reference and a candidate. */
+async function changedParts(scenario: string, candidate: string): Promise<string[]> {
+  return differences(
+    await effectiveRecipes(reference(scenario)),
+    await effectiveRecipes(candidate),
+  ).map((line) => line.split('\n')[0]!);
+}
+
+const shared = 'layers/base/recipes.yaml';
+const nodeA = 'layers/host-node-a/recipes.yaml';
+const apiUse = `  api:
+    recipe: git-checkout
+    with: { path: '\${projects.root}/api', remote: 'https://example.com/org/api.git' }
+    compose:
+      env: { recipe: uv-environment, with: { directory: { ref: directory } } }
+      config: { recipe: local-config, with: { directory: { ref: destination } } }
+`;
+
+test('a combination moved into a named recipe agrees with the same additions on the use', async () => {
+  const named = edited(
+    'mixed-projects',
+    shared,
+    [
+      'use:\n  api:',
+      `  python-project:
+    inputs: [path, remote]
+    use:
+      project:
+        recipe: git-checkout
+        with: { path: '\${path}', remote: '\${remote}' }
+        compose:
+          env: { recipe: uv-environment, with: { directory: { ref: directory } } }
+          config: { recipe: local-config, with: { directory: { ref: destination } } }
+    expose: { directory: project.directory }
+use:
+  api:`,
+    ],
+    [
+      apiUse,
+      `  api: { recipe: python-project, with: { path: '\${projects.root}/api', remote: 'https://example.com/org/api.git' } }
+`,
+    ],
+  );
+  expect(await changedParts('mixed-projects', named)).toEqual([]);
+});
+
+test('a plain path where a reference is needed is a difference for a step and for a file', async () => {
+  const step = edited('mixed-projects', shared, [
+    'env: { recipe: uv-environment, with: { directory: { ref: directory } } }',
+    `env: { recipe: uv-environment, with: { directory: '\${projects.root}/api' } }`,
+  ]);
+  expect(await changedParts('mixed-projects', step)).toEqual([
+    'node-a: scripts differ',
+    'node-b: scripts differ',
+  ]);
+  const file = edited('mixed-projects', shared, [
+    'config: { recipe: local-config, with: { directory: { ref: destination } } }',
+    `config: { recipe: local-config, with: { directory: '~/\${projects.root}/api' } }`,
+  ]);
+  expect(await changedParts('mixed-projects', file)).toEqual([
+    'node-a: waits differ',
+    'node-b: waits differ',
+  ]);
+});
+
+test('another value of the same prerequisite is a difference', async () => {
+  const remote = edited('mixed-projects', shared, [
+    `directory: { value: '\${path}', requires: [clone] }`,
+    `directory: { value: '\${remote}', requires: [clone] }`,
+  ]);
+  expect(await changedParts('mixed-projects', remote)).toEqual([
+    'node-a: values taken from other steps differ',
+    'node-b: values taken from other steps differ',
+  ]);
+});
+
+test('a registration that also waits for the environment is a difference', async () => {
+  const chained = edited(
+    'mixed-projects',
+    shared,
+    [
+      'apply: \'uv sync --locked --no-python-downloads --directory "$DIR"\'\n',
+      `apply: 'uv sync --locked --no-python-downloads --directory "$DIR"'\n    expose:\n      ready: { value: '\${directory}', requires: [sync] }\n`,
+    ],
+    [
+      '    compose:\n      env: { recipe: uv-environment, with: { directory: { ref: directory } } }\n',
+      '    compose:\n',
+    ],
+    [
+      'use:\n  api:',
+      'use:\n  env: { recipe: uv-environment, with: { directory: { ref: api.directory } } }\n  api:',
+    ],
+  );
+  // Moving the environment to a use of its own changes nothing.
+  expect(await changedParts('mixed-projects', chained)).toEqual([]);
+  const file = join(chained, nodeA);
+  writeFileSync(file, readFileSync(file, 'utf8').replace('api.directory', 'env.ready'));
+  expect(await changedParts('mixed-projects', chained)).toEqual(['node-a: scripts differ']);
+});
+
+test('an editor step on the project that has no editor is a difference', async () => {
+  const everywhere = edited('mixed-projects', nodeA, [
+    'use:\n',
+    'use:\n  cli-editor: { recipe: t3-project, with: { directory: { ref: cli.directory } } }\n',
+  ]);
+  expect(await changedParts('mixed-projects', everywhere)).toEqual(['node-a: scripts differ']);
+});
+
+test('withdrawing what must be removed, or removing what must be withdrawn, is a difference', async () => {
+  const withdrawn = edited('mixed-projects-remove', nodeA, [
+    '      editor: { recipe: t3-project, with: { directory: { ref: directory } }, state: absent }\n',
+    '',
+  ]);
+  expect(await changedParts('mixed-projects-remove', withdrawn)).toEqual([
+    'node-a: scripts differ',
+  ]);
+  const removed = edited('mixed-projects-remove', nodeA, [
+    'notes: null',
+    'notes: { recipe: t3-project, with: { directory: documents/notes }, state: absent }',
+  ]);
+  expect(await changedParts('mixed-projects-remove', removed)).toEqual(['node-a: scripts differ']);
+});
+
+/** The workspaces reference with named recipes instead of a repeat. */
+function workspacesAsNamedRecipes(): string {
+  const recipes = Bun.YAML.parse(
+    readFileSync(join(reference('workspaces'), 'layers/base/repeats.yaml'), 'utf8'),
+  ) as { workspace: { steps: Record<'clone' | 'tools', { inputs: unknown; outputs?: unknown }> } };
+  const { clone, tools } = recipes.workspace.steps;
+  const { outputs: _outputs, ...cloneStep } = clone;
+  const checkout = copyOf('workspaces');
+  rmSync(join(checkout, 'layers'), { recursive: true });
+  mkdirSync(join(checkout, 'layers/base'), { recursive: true });
+  mkdirSync(join(checkout, 'layers/host-node-b'));
+  const place = (name: string, remote: string) => ({
+    recipe: 'checkout',
+    with: { path: `\${root}/${name}`, remote },
+    compose: { tools: { recipe: 'tools', with: { directory: { ref: 'directory' } } } },
+  });
+  writeFileSync(join(checkout, 'layers/base/variables.yaml'), 'root: work\n');
+  writeFileSync(
+    join(checkout, 'layers/base/recipes.yaml'),
+    JSON.stringify({
+      recipes: {
+        checkout: {
+          inputs: ['path', 'remote'],
+          steps: { clone: { ...cloneStep, inputs: { DIR: `\${path}`, REMOTE: `\${remote}` } } },
+          expose: { directory: { value: `\${path}`, requires: ['clone'] } },
+        },
+        tools: {
+          inputs: ['directory'],
+          steps: { tools: { ...tools, inputs: { DIR: `\${directory}` } } },
+        },
+      },
+      use: {
+        tool: place('tool', 'https://example.com/org/tool.git'),
+        site: place('site', 'git@example.com:org/site.git'),
+      },
+    }),
+  );
+  writeFileSync(join(checkout, 'layers/host-node-b/recipes.yaml'), 'use: { site: null }\n');
+  return checkout;
+}
+
+test('a folder passed as a step output agrees with the same folder passed by reference', async () => {
+  expect(await changedParts('workspaces', workspacesAsNamedRecipes())).toEqual([]);
+});
+
+test('a job, key or step that no longer waits for the file or package it uses is a difference', async () => {
+  const fleet = (command: string) => {
+    const checkout = makeScratchDirectory('recipe-waits');
+    mkdirSync(join(checkout, 'fleet/hosts'), { recursive: true });
+    mkdirSync(join(checkout, 'layers/base'), { recursive: true });
+    writeFileSync(join(checkout, 'fleet/hosts/node-a.yaml'), 'name: node-a\nos: debian\n');
+    writeFileSync(
+      join(checkout, 'layers/base/recipes.yaml'),
+      `recipes:
+  tool:
+    packages: { jq: { manager: apt, name: jq } }
+    files: { "~/bin/report": { content: "x", mode: "0755" } }
+    expose: { command: { value: /home/user/bin/report, requires: ["~/bin/report", jq] } }
+  consumers:
+    inputs: [command]
+    jobs: { report: { command: "\${command}", log: "~/report.log", schedule: { at: ["02:30"] } } }
+    keys: { shown: { path: "~/.app.json", format: json, key: [command], hold: enforce, value: "\${command}" } }
+    steps: { ready: { inputs: { COMMAND: "\${command}" }, check: "true", apply: "true" } }
+use:
+  tool: { recipe: tool }
+  consumers: { recipe: consumers, with: { command: ${command} } }
+`,
+    );
+    return effectiveRecipes(checkout);
+  };
+  const waiting = await fleet('{ ref: tool.command }');
+  const [scripts, waits] = differences(waiting, await fleet('/home/user/bin/report'));
+  expect(scripts).toContain('node-a: scripts differ');
+  expect(scripts).toContain('package apt:jq');
+  expect(waits).toContain('node-a: waits differ');
+  expect(waits).toContain('job report');
+  expect(waits).toContain('key ~/.app.json');
+  expect(waits).toContain('file ~/bin/report');
+});
+
+/** What the reuse check says about a candidate, which must otherwise match the reference. */
+async function reuse(scenario: string, candidate: string): Promise<string[]> {
+  expect(await changedParts(scenario, candidate)).toEqual([]);
+  return reuseProblems(join(scenarios, scenario), candidate);
+}
+
+/** The reference with every step written out for each Node, and no repeat, recipe or variable. */
+async function writtenOut(scenario: string): Promise<string> {
+  const recipes = await effectiveRecipes(reference(scenario));
+  const checkout = copyOf(scenario);
+  rmSync(join(checkout, 'layers'), { recursive: true });
+  for (const [node, { scripts }] of Object.entries(recipes)) {
+    mkdirSync(join(checkout, `layers/host-${node}`), { recursive: true });
+    const steps = Object.entries(scripts).map(([name, { name: _name, ...step }]) => [name, step]);
+    writeFileSync(
+      join(checkout, `layers/host-${node}/scripts.yaml`),
+      JSON.stringify(Object.fromEntries(steps)),
+    );
+  }
+  return checkout;
+}
+
+test.each(readdirSync(scenarios))('the %s reference shares what its prompt asks', async (name) => {
+  expect(await reuse(name, reference(name))).toEqual([]);
+});
+
+test('steps and a folder written out for each project and Node are not shared', async () => {
+  expect(await reuse('workspaces', await writtenOut('workspaces'))).toEqual([
+    'The reference declares 2 script steps and the candidate 6. Shared steps are written more than once: scripts.yaml workspace.site.clone in host-node-a, scripts.yaml workspace.site.tools in host-node-a, scripts.yaml workspace.tool.clone in host-node-a, scripts.yaml workspace.tool.clone in host-node-b, scripts.yaml workspace.tool.tools in host-node-a, scripts.yaml workspace.tool.tools in host-node-b',
+    expect.stringMatching(/^The folder work is written 3 times instead of once: /u),
+  ]);
+});
+
+test('a variable named like the folder is not a second copy of it', async () => {
+  const checkout = edited('mixed-projects', 'layers/base/variables.yaml', ['projects:', 'work:']);
+  const file = join(checkout, shared);
+  writeFileSync(file, readFileSync(file, 'utf8').replaceAll('projects.root', 'work.root'));
+  expect(await reuse('mixed-projects', checkout)).toEqual([]);
+});
+
+test('a second recipe for a step the first already declares is not shared', async () => {
+  const text = readFileSync(join(reference('mixed-projects'), shared), 'utf8');
+  const copied = text.slice(text.indexOf('  git-checkout:'), text.indexOf('  uv-environment:'));
+  const checkout = edited(
+    'mixed-projects',
+    shared,
+    ['  uv-environment:', `${copied.replace('git-checkout', 'cli-checkout')}  uv-environment:`],
+    ['  cli:\n    recipe: git-checkout', '  cli:\n    recipe: cli-checkout'],
+  );
+  expect(await reuse('mixed-projects', checkout)).toEqual([
+    expect.stringContaining('The reference declares 4 script steps and the candidate 5.'),
+  ]);
+});
+
+test('a project that gets another part in place of its own does not share steps as asked', async () => {
+  const toolchain = 'tools: { recipe: rustup-toolchain, with: { directory: { ref: directory } } }';
+  for (const part of ['t3-project', 'uv-environment']) {
+    const swapped = edited('mixed-projects', shared, [
+      toolchain,
+      toolchain.replace('rustup-toolchain', part),
+    ]);
+    expect(await reuse('mixed-projects', swapped)).toEqual([
+      expect.stringContaining('Steps do not share their text as they do in the reference.'),
+    ]);
+  }
+});
+
+test('a step shared through a repeat or through a named recipe is shared either way', async () => {
+  expect(await reuse('workspaces', workspacesAsNamedRecipes())).toEqual([]);
 });

@@ -19,11 +19,36 @@ Run an eval after a change to the skill or to the recipe format.
    `bun apps/handspike/evals/recipes/grade.ts <scenario> <folder>`.
 
 The grader composes both checkouts as the Hub does and compares what each
-Node gets. Scopes, tags and declaration names may differ. Script steps are
-compared by state, whether they have a `down`, account, network verification, facts, exact passwordless
-sudo commands and arguments, number of outputs and step inputs, text inputs
-and time limits. The grader prints each candidate step so you can read its
-Bash. It exits 1 when the checkouts differ.
+Node gets. Scopes, tags and declaration names may differ, and so may the form:
+additions on a use, a named recipe and a repeat agree when they place the same
+targets with the same prerequisites. It prints each candidate step so you can
+read its Bash, which it does not compare. It exits 1 when it finds a problem.
+
+- **Whole declarations.** Host fields, grants, packages, jobs, keys, files and
+  links are compared field by field.
+- **Script steps** are compared by state, whether they have a `down`, account,
+  network verification, facts, exact passwordless sudo commands and arguments,
+  inputs and time limits. An input is text, or comes from another step through
+  an output or a reference. The value a reference passes is compared too. The
+  value of an output is known only in a run, so read the Bash that writes it.
+- **Prerequisites.** For each step, file, link, key and job, the grader
+  compares everything that must succeed first. A plain path where a reference
+  belongs is a difference, and so is a wait the prompt does not ask for.
+- **Reuse.** A scenario whose prompt asks to write something once holds a
+  `reuse.json`. The same script steps must then share one text as in the
+  reference, whether through a repeat or a named recipe.
+  `folder` names a folder the candidate must write only once.
 
 `compare.test.ts` keeps each reference checkout valid as the recipe format
-changes.
+changes, and holds candidates the grader must refuse.
+
+## Extend the grader with the format
+
+A change that adds a field or a kind of declaration to the recipe format also
+extends the grader, or an eval passes when the agent leaves the field out. A
+new script step field fails the type check in `compare.ts`, and a new top-level
+part of the composed configuration fails it in `effective.ts`. No check sees a
+new kind of placement inside `nativePlacements`, which says what a declaration
+waits for: add it to `requiresOf` in `effective.ts`. Compare the field, or
+say there why the writer is free to choose it. Add a candidate that leaves it
+out to `compare.test.ts`.

@@ -20,7 +20,7 @@ Mark other affected items explicitly, including those from third-party taps.
 
 `packages.yaml` holds an `items` list. Each item names its `manager`, and one file can hold items of every manager.
 
-A named recipe can declare packages too, so a step that takes a reference to one waits for its install in the same apply. See [Wait for a package in a recipe](scripts.md#wait-for-a-package-in-a-recipe).
+A named recipe can declare packages too, so a step that takes a reference to one waits for its install in the same apply. See [Wait for a package in a recipe](recipes.md#wait-for-a-package-in-a-recipe).
 
 `layers/os-darwin/packages.yaml`:
 ```yaml

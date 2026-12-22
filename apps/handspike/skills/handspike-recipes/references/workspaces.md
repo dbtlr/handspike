@@ -2,7 +2,7 @@
 
 Read this when Nodes should hold checkouts of projects that already exist, one folder per workspace, with the tools each project asks mise for, and optionally a T3 Code project for each, or should remove one of them.
 
-The operator bootstraps a workspace with its own tools: the repository, its first files and any shared records. The fleet places it on each Node with a [repeat](scripts.md#repeat-steps-for-each-entry): the steps once, one entry per workspace. Handspike ships no workspace lane and no built-in workspace. The steps below are one fleet's choice, so change them when the fleet needs something else. When projects need different parts, such as a toolchain for one and an editor for another, [compose named recipes](scripts.md#compose-named-recipes) instead.
+The operator bootstraps a workspace with its own tools: the repository, its first files and any shared records. The fleet places it on each Node with a [repeat](scripts.md#repeat-steps-for-each-entry): the steps once, one entry per workspace. Handspike ships no workspace lane and no built-in workspace. The steps below are one fleet's choice, so change them when the fleet needs something else. When projects need different parts, such as a toolchain for one and an editor for another, [combine named recipes](recipes.md) instead.
 
 If the fleet only needs Git and mise, omit the entire `t3` step, the `t3` variable and the `tag-t3` file. For a mixed fleet, keep all three and [prepare T3 Code](#register-a-t3-code-project) only on Nodes that opt in.
 

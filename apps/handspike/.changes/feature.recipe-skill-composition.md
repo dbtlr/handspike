@@ -1,0 +1,1 @@
+- Teach composition on its own page of the `handspike-recipes` skill. It combines a checkout, a uv environment, a Rust toolchain and an editor registration differently for each project, on one use or in a named recipe. It shows when to pass a plain path or a reference, and how to withdraw or remove one part.
