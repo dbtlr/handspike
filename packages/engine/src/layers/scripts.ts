@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { InvalidFleetFileError } from '../fleet/repo.js';
 import { passwordlessSudoSchema } from '../inventory/permissions.js';
 import { needsFactsSchema } from '../inventory/schema.js';
-import { isMap, selectValue } from './values.js';
+import type { Placement } from './recipes.js';
+import { isMap, placedIn, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
 import { substituteText } from './variables.js';
 import type { Variables } from './variables.js';
@@ -212,6 +213,8 @@ export function scriptStep(source: string, step: unknown): Script {
 export type PlacedSteps = {
   repeats?: ReadonlyMap<string, Script>;
   recipes?: ReadonlyMap<string, Script>;
+  /** Why each step `recipes.yaml` places is in the plan, to name its source in a message. */
+  placements?: ReadonlyMap<string, Placement>;
 };
 
 /** Placed steps join the fleet's own steps before ordering. */
@@ -219,7 +222,7 @@ export function composeScripts(
   parts: ScriptParts,
   variables: Variables,
   origins: Origin[],
-  { repeats = new Map(), recipes = new Map() }: PlacedSteps = {},
+  { repeats = new Map(), recipes = new Map(), placements = new Map() }: PlacedSteps = {},
 ) {
   const scripts = new Map<string, Script>();
   const sources = new Map<string, string>();
@@ -253,7 +256,90 @@ export function composeScripts(
       sources.set(name, file);
     }
   }
-  return orderScripts(scripts, sources);
+  const ordered = orderScripts(scripts, sources);
+  const scopesOf = new Map(origins.map((origin) => [origin.path.join('.'), origin.scopes]));
+  const inScopes = (path: string) => {
+    const found = scopesOf.get(path) ?? [];
+    return found.length ? ` in ${found.join(', ')}` : '';
+  };
+  checkOwnership(ordered, (name) => {
+    const file = sources.get(name);
+    if (file === 'recipes.yaml') {
+      const placement = placements.get(name);
+      return `recipes.yaml ${placement ? placedIn(placement) : name}`;
+    }
+    if (file === 'repeats.yaml') {
+      const [repeat, entry] = name.split('.');
+      return `repeats.yaml ${repeat}.entries.${entry}${inScopes(`repeats.${repeat}.entries.${entry}`)}`;
+    }
+    return `scripts.yaml${inScopes(`scripts.${name}`)}`;
+  });
+  return ordered;
+}
+
+/**
+ * What a step's check observes: its Bash, the account it runs as and its inputs, with each output
+ * it takes identified by what its producer observes. Two steps that observe the same thing manage
+ * one target, whatever their names.
+ */
+function targetIdentities(scripts: ReadonlyMap<string, Script>) {
+  const identities = new Map<string, string>();
+  const identify = (step: Script): string => {
+    const known = identities.get(step.name);
+    if (known !== undefined) {
+      return known;
+    }
+    const inputs = Object.keys(step.inputs)
+      .toSorted()
+      .map((key) => {
+        const input = step.inputs[key]!;
+        return [
+          key,
+          typeof input === 'string'
+            ? input
+            : { output: input.output, from: identify(scripts.get(input.step)!) },
+        ];
+      });
+    const account = step.elevation === 'root' && !step.checkAs ? 'root' : 'user';
+    const identity = JSON.stringify({ check: step.check, account, inputs });
+    identities.set(step.name, identity);
+    return identity;
+  };
+  for (const step of scripts.values()) {
+    identify(step);
+  }
+  return identities;
+}
+
+/**
+ * Refuses an absent step that manages the target a present step declares: its down would remove
+ * what the present step still declares. Cleanup of shared state needs evidence of ownership, so
+ * the plan names both sources and leaves the choice to the operator. Handspike sees only what the
+ * declarations say: two steps that reach one target through different text look unrelated.
+ * `sourceOf` names where a step is declared.
+ */
+export function checkOwnership(
+  scripts: ReadonlyMap<string, Script>,
+  sourceOf: (name: string) => string,
+) {
+  const present = new Map<string, string>();
+  const identities = targetIdentities(scripts);
+  for (const step of scripts.values()) {
+    if (step.state === 'present' && !present.has(identities.get(step.name)!)) {
+      present.set(identities.get(step.name)!, step.name);
+    }
+  }
+  const problems = [...scripts.values()].flatMap((step) => {
+    const kept = step.state === 'absent' ? present.get(identities.get(step.name)!) : undefined;
+    return kept === undefined
+      ? []
+      : [
+          `step ${step.name}, from ${sourceOf(step.name)}, is absent, and step ${kept}, from ${sourceOf(kept)}, is present with the same check, account and inputs. Both manage one target, so the down of ${step.name} would remove what ${kept} declares. Declare the target once: withdraw one of them, or declare both absent`,
+        ];
+  });
+  if (problems.length) {
+    throw new InvalidFleetFileError('the Fleet configuration', problems);
+  }
 }
 
 export function dependencies(step: Pick<Script, 'inputs'>) {
@@ -304,10 +390,10 @@ export function orderScripts(
       if (!producer) {
         throw invalid(`requires unknown step ${name}`);
       }
-      // Removal through a reference is not planned yet, so a reference cannot rest on an absent step.
-      if (producer.state === 'absent') {
+      // An absent consumer is removed before its absent prerequisite. A present one still needs it.
+      if (producer.state === 'absent' && step.state !== 'absent') {
         throw invalid(
-          `requires step ${name}, which is absent. A reference cannot name what an absent step managed`,
+          `requires step ${name}, which is absent. Declare ${step.name} absent too, so it is removed first, or keep ${name} present`,
         );
       }
       visit(producer);

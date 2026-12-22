@@ -16,7 +16,7 @@ import { packageItem } from './packages.js';
 import type { DeclaredPackage } from './packages.js';
 import { orderScripts, recipeStepDeclarationOf, scriptStep } from './scripts.js';
 import type { RecipeStepDeclaration, Script } from './scripts.js';
-import { checkName, isMap, selectValue } from './values.js';
+import { checkName, isMap, placedIn, selectValue } from './values.js';
 import type { Origin, Scoped, ValuePath } from './values.js';
 import { substituteText, substituteWith } from './variables.js';
 import type { Variables } from './variables.js';
@@ -28,7 +28,13 @@ import type { Variables } from './variables.js';
 
 /** A use's value for one input: known text, or a reference to a value another use exposes. */
 type Binding = string | { ref: string };
-type Use = { recipe: string; with: Record<string, Binding>; compose: Record<string, Use> };
+/** `state: absent` removes what the use places. Left out, the use is present. */
+type Use = {
+  recipe: string;
+  with: Record<string, Binding>;
+  compose: Record<string, Use>;
+  state?: 'present' | 'absent';
+};
 /** A value a recipe exposes to its callers, or the name of one its own use exposes. */
 type Exposure = { value: string; requires: string[] } | { from: string };
 /** A file a recipe declares, as in `files.yaml`, with its content written inline. */
@@ -161,21 +167,31 @@ function readBinding(where: string, value: unknown): Binding {
   );
 }
 
-function readUse(where: string, raw: unknown): Use {
+/**
+ * Reads one use. Only a use in the Fleet's own `use`, and its additions, take `state`: a use inside
+ * a recipe's definition is part of that recipe in every use, so its callers decide its absence.
+ */
+function readUse(where: string, raw: unknown, takesState: boolean): Use {
   if (!isMap(raw)) {
-    throw new Error(`${where}: expected a map with recipe, and optionally with and compose`);
+    throw new Error(
+      `${where}: expected a map with recipe, and optionally with, compose${takesState ? ' and state' : ''}`,
+    );
   }
-  onlyFields(where, raw, ['recipe', 'with', 'compose'], 'use');
+  onlyFields(where, raw, ['recipe', 'with', 'compose', ...(takesState ? ['state'] : [])], 'use');
   if (typeof raw.recipe !== 'string') {
     throw new Error(`${where}.recipe: expected the name of a recipe`);
   }
+  if (raw.state !== undefined && raw.state !== 'present' && raw.state !== 'absent') {
+    throw new Error(`${where}.state: expected present or absent`);
+  }
   return {
+    ...(raw.state === undefined ? {} : { state: raw.state }),
     recipe: raw.recipe,
     with: names(`${where}.with`, raw.with, 'input', (name, value) =>
       readBinding(`${where}.with.${name}`, value),
     ),
     compose: names(`${where}.compose`, raw.compose, 'addition', (name, value) =>
-      readUse(`${where}.compose.${name}`, value),
+      readUse(`${where}.compose.${name}`, value, takesState),
     ),
   };
 }
@@ -318,7 +334,7 @@ function readDefinition(where: string, raw: unknown): Definition {
       recipeStepDeclarationOf(`${where}.steps.${name}`, value),
     ),
     use: names(`${where}.use`, raw.use, 'use', (name, value) =>
-      readUse(`${where}.use.${name}`, value),
+      readUse(`${where}.use.${name}`, value, false),
     ),
     expose: names(`${where}.expose`, raw.expose, 'exposed value', (name, value) =>
       readExposure(`${where}.expose.${name}`, value),
@@ -352,7 +368,7 @@ export function addRecipes(parts: RecipeParts, scope: string, raw: unknown) {
   }
   for (const [name, value] of Object.entries(
     names('use', raw.use, 'use', (used, declared) =>
-      declared === null ? null : readUse(`use.${used}`, declared),
+      declared === null ? null : readUse(`use.${used}`, declared, true),
     ),
   )) {
     add(parts.uses, name, value);
@@ -465,6 +481,7 @@ function placeUses(
   stack: string[],
   scopesOf: (name: string) => string[],
   trail: PlacingUse[],
+  absentFrom?: string,
 ) {
   const placed = new Map<string, Placed>();
   const visiting: string[] = [];
@@ -488,6 +505,7 @@ function placeUses(
       stack,
       scopesOf(name),
       trail,
+      absentFrom,
     );
     visiting.pop();
     placed.set(name, result);
@@ -522,7 +540,8 @@ function exposedValue(placed: Placed, recipe: string, name: string, at: string):
 
 /**
  * Places one use's recipe under `prefix`, then each addition, which can take what it exposes.
- * `scopes` declared the use, and `trail` holds the uses that enclose it.
+ * `scopes` declared the use, and `trail` holds the uses that enclose it. `absentFrom` names the
+ * enclosing use declared absent, if any: everything a use places within it is absent too.
  */
 function placeUse(
   definitions: Definitions,
@@ -534,7 +553,15 @@ function placeUse(
   stack: string[],
   scopes: string[],
   trail: PlacingUse[],
+  inheritedAbsence?: string,
 ): Placed {
+  if (inheritedAbsence !== undefined && use.state === 'present') {
+    throw invalid(
+      `${where}.state`,
+      `${inheritedAbsence} is absent, so everything it places is removed, consumers first. Leave out state here, or move this use out of ${inheritedAbsence}`,
+    );
+  }
+  const absentFrom = inheritedAbsence ?? (use.state === 'absent' ? where : undefined);
   const selected = definitions.get(use.recipe);
   if (!selected) {
     throw invalid(
@@ -561,6 +588,7 @@ function placeUse(
     inputs,
     [...stack, use.recipe],
     placing,
+    absentFrom,
   );
   const steps = [...base.steps];
   const placements = new Map(base.placements);
@@ -588,6 +616,7 @@ function placeUse(
       stack,
       scopes,
       placing,
+      absentFrom,
     );
     steps.push(...added.steps);
     for (const [step, placement] of added.placements) {
@@ -637,9 +666,31 @@ function placeRecipe(
   inputs: ReadonlyMap<string, Known>,
   stack: string[],
   trail: PlacingUse[],
+  absentFrom?: string,
 ): Placed {
   const recipe = selected.value;
   const where = `recipes.${name}`;
+  // `null` withdraws a use. An addition takes no `null`, so deleting it is its withdrawal.
+  const withdrawal = absentFrom?.includes('.compose.')
+    ? 'delete the addition from compose'
+    : 'withdraw the use with null';
+  // An absent use removes only steps: each native kind has its own removal rules.
+  if (absentFrom !== undefined) {
+    for (const [kind, declared] of [
+      ['file', recipe.files],
+      ['key', recipe.keys],
+      ['package', recipe.packages],
+      ['job', recipe.jobs],
+    ] as const) {
+      const first = Object.keys(declared)[0];
+      if (first !== undefined) {
+        throw invalid(
+          absentFrom,
+          `the use is absent, and recipe ${name} declares ${kind} ${first}, which an absent use cannot remove. An absent use removes only script steps. Instead, ${withdrawal}. That removes its jobs on the next operator apply, and each setting value the Agent added and can still verify. Its files, links, packages and what its steps made stay in place. To remove a file, link or package too, declare it with state: absent in files.yaml or packages.yaml`,
+        );
+      }
+    }
+  }
   // A recipe's text names only its own inputs. The fleet's variables reach it through a use.
   const resolve: Resolve = (text, at) => {
     const after: Requirement[] = [];
@@ -679,6 +730,7 @@ function placeRecipe(
     stack,
     () => selected.scopes,
     trail,
+    absentFrom,
   );
   const steps = [...placed.values()].flatMap((use) => use.steps);
   const placements = new Map([...placed.values()].flatMap((use) => [...use.placements]));
@@ -788,9 +840,16 @@ function placeRecipe(
         ? [{ step: each.step, kind: each.kind }]
         : [],
     );
+    if (absentFrom !== undefined && declaration.down === undefined) {
+      throw invalid(
+        absentFrom,
+        `the use is absent, and step ${step} of recipe ${name} has no down. Give the step a down, or ${withdrawal} to leave its resources in place`,
+      );
+    }
     steps.push(
       scriptStep(`recipes.yaml: ${at}`, {
         ...declaration,
+        ...(absentFrom === undefined ? {} : { state: 'absent' }),
         name: `${prefix}.${step}`,
         inputs: environment,
         ...(prerequisites.length ? { prerequisites } : {}),
@@ -833,7 +892,9 @@ function placeRecipe(
         );
       }
       const declaration = found.declared(recipe)[each]!;
-      if ('state' in declaration && declaration.state === 'absent') {
+      // A step's removal waits for its consumers' removals. Nothing plans that order for a package
+      // or a file, so neither can be required once it is absent.
+      if (found.kind !== 'step' && 'state' in declaration && declaration.state === 'absent') {
         throw invalid(
           `${at}.requires`,
           `exposed value requires ${found.kind} ${each}, which is absent`,
@@ -1002,6 +1063,56 @@ function checkJobs(jobs: Native<NativeJob>[]) {
 
 const byName = (steps: Script[]) => new Map(steps.map((step) => [step.name, step]));
 
+/**
+ * Refuses removal of a step while a present declaration still waits for it through a reference.
+ * Only explicit absence removes a target, and an absent consumer is removed first. A file, link,
+ * key or job has no absence a use can request, so it cannot wait for an absent step at all.
+ */
+function checkRemovals(placed: Omit<Placed, 'exposes'>) {
+  const steps = byName(placed.steps);
+  const problems: string[] = [];
+  const refuse = (consumer: string, source: Placement, owner: string, advice: string) => {
+    const step = steps.get(owner)!;
+    const ownerSource = placed.placements.get(step.name);
+    problems.push(
+      `${consumer}, placed by ${placedIn(source)}, waits for step ${owner}${ownerSource ? `, placed by ${placedIn(ownerSource)}` : ''}, which is absent. A target is removed only when nothing present still requires it: ${advice}, or keep ${owner} present`,
+    );
+  };
+  for (const step of placed.steps) {
+    if (step.state === 'absent') {
+      continue;
+    }
+    for (const owner of step.prerequisites ?? []) {
+      if (steps.get(owner)?.state === 'absent') {
+        refuse(
+          `step ${step.name}`,
+          placed.placements.get(step.name)!,
+          owner,
+          `declare ${step.name} absent too, so it is removed first`,
+        );
+      }
+    }
+  }
+  const natives = [
+    ...placed.files.map((file) => ({
+      label: `${'link' in file.value ? 'link' : 'state' in file.value ? 'removal' : 'file'} ${file.name}`,
+      placement: file.placement,
+    })),
+    ...placed.keys.map((key) => ({ label: `key ${key.name}`, placement: key.placement })),
+    ...placed.jobs.map((job) => ({ label: `job ${job.name}`, placement: job.placement })),
+  ];
+  for (const { label, placement } of natives) {
+    for (const required of placement.requires) {
+      if (required.kind === undefined && steps.get(required.step)?.state === 'absent') {
+        refuse(label, placement, required.step, `withdraw the use that places it`);
+      }
+    }
+  }
+  if (problems.length) {
+    throw new InvalidFleetFileError('recipes.yaml', problems);
+  }
+}
+
 /** The effective value among `parts` and the scopes it came from, which `origins` also records. */
 function selectScoped<T>(parts: Scoped<T>[], path: ValuePath, origins: Origin[]): Selected<T> {
   const found: Origin[] = [];
@@ -1030,6 +1141,7 @@ export function composeRecipes(parts: RecipeParts, variables: Variables, origins
     const blank = new Map(selected.value.inputs.map((input) => [input, { text: '', after: [] }]));
     // Paths need the inputs, so only placed files and keys are checked for them.
     const placed = placeRecipe(definitions, name, selected, `recipes.${name}`, blank, [name], []);
+    checkRemovals(placed);
     const steps = byName(placed.steps);
     orderScripts(steps, new Map([...steps.keys()].map((step) => [step, 'recipes.yaml'])));
   }
@@ -1057,6 +1169,14 @@ export function composeRecipes(parts: RecipeParts, variables: Variables, origins
     [],
   );
   const all = [...placed.values()];
+  checkRemovals({
+    steps: all.flatMap((use) => use.steps),
+    placements: new Map(all.flatMap((use) => [...use.placements])),
+    files: all.flatMap((use) => use.files),
+    keys: all.flatMap((use) => use.keys),
+    packages: [],
+    jobs: all.flatMap((use) => use.jobs),
+  });
   return {
     steps: byName(all.flatMap((use) => use.steps)),
     placements: new Map(all.flatMap((use) => [...use.placements])),

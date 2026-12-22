@@ -233,6 +233,8 @@ The down exits 3 when the folder is not the declared checkout or a Git command f
 
 Resolve what blocks the down and apply again: the plan keeps the down until it succeeds. By then `tools` and `t3` have already run their downs, so to keep the workspace after all, declare the entry present again.
 
+Give each workspace one entry. The plan refuses an absent entry with the same `dir` and `remote` as a present entry, naming both, because its downs would revoke the present entry's trust and T3 Code project and delete its checkout. The steps see the folder only as text, so the plan cannot tell that `work/site` and `./work/site`, or a symbolic link to the folder, name one checkout. Spell each `dir` the same way in every scope, and before declaring an entry absent, check that no other entry names its folder. The clone down's own checks still keep a checkout with local work, but not a clean, pushed one.
+
 Keep the absence declared until every Node that held the workspace has applied it, including Nodes that were offline. Then replace an absent entry in a narrower scope with `null`, which keeps the broader entry withdrawn on those Nodes. Deleting it would bring the broader present entry back, and the next apply would clone the workspace again. An entry that is absent where it is declared can be deleted.
 
 ## What stays outside the recipe

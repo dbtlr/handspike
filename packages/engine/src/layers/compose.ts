@@ -249,6 +249,7 @@ export async function compose(repo: string, host: Host): Promise<Composed> {
     scripts: composeScripts(scriptParts, variables, origins, {
       repeats: composeRepeats(repeatParts, variables, origins),
       recipes: recipes.steps,
+      placements: recipes.placements,
     }),
     ...composed,
     entries: natives.entries,

@@ -8,6 +8,25 @@ export type ValuePath = (string | number)[];
 // Paths use keys and final list indices, so dots in a setting name are unambiguous.
 export type Origin = { path: ValuePath; scopes: string[] };
 
+/**
+ * Where a declaration a recipe use placed comes from: the Fleet's own use, which an operator edits,
+ * with the scopes that declared it, then the innermost use when a recipe's definition nests it, and
+ * the declaration in `recipes.yaml`. An addition's own path already names its Fleet use.
+ */
+export function placedIn({ uses, at }: { uses: { at: string; scopes: string[] }[]; at: string }) {
+  const [outer] = uses;
+  const inner = uses.at(-1);
+  if (outer === undefined || inner === undefined) {
+    return at;
+  }
+  const named = (use: { at: string; scopes: string[] }) =>
+    `${use.at}${use.scopes.length ? ` in ${use.scopes.join(', ')}` : ''}`;
+  if (inner === outer || inner.at.startsWith(`${outer.at}.`)) {
+    return `${named(inner)} at ${at}`;
+  }
+  return `${named(outer)}, through ${named(inner)} at ${at}`;
+}
+
 export const isMap = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 

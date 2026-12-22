@@ -493,6 +493,29 @@ Recreating the resource alone produces no drift report for that step. The next
 apply still checks the explicit `absent` declaration before deciding whether
 to run `down` again.
 
+### Declare a target once
+
+Only explicit `state: absent` on the declaration that manages a target removes
+it. Deleting a declaration only stops monitoring it, and its resources stay.
+Cleanup of shared state needs evidence of ownership, so planning refuses an
+absent step whose check, check account and inputs equal those of a present
+step. Both manage one target, and the absent step's down would remove what the
+present step still declares. This holds across `scripts.yaml`, repeat entries
+and recipe uses, and the refusal names both steps with the file and scopes of
+each:
+
+```text
+the Fleet configuration is invalid: step workspace.retire.clone, from repeats.yaml workspace.entries.retire in host-node-a, is absent, and step workspace.keep.clone, from repeats.yaml workspace.entries.keep in host-node-a, is present with the same check, account and inputs. Both manage one target, so the down of workspace.retire.clone would remove what workspace.keep.clone declares. Declare the target once: withdraw one of them, or declare both absent. Fix the file and run handspike again.
+```
+
+An input that takes another step's output counts by what that producer
+checks. Handspike compares only what the declarations say. Two steps that
+reach one target through different text, such as `work/site` and
+`./work/site`, or through a path that only their Bash computes, look
+unrelated, and the plan cannot see that they collide. Give each target one
+spelling in one declaration, and keep the native checks in each `down` that
+protect what it removes.
+
 ## Repeat steps for each entry
 
 Use `repeats.yaml` to declare a group of script steps once and place it for
@@ -609,7 +632,9 @@ workspace:
 ```
 
 A narrower scope replaces an entry as a unit, so a scope that removes an entry
-on some Nodes restates its values. To remove it from every Node that holds it,
+on some Nodes restates its values. An absent entry whose steps manage what a
+present entry declares, such as a second entry with the same `dir` and
+`remote`, is [refused](#declare-a-target-once) before apply. To remove it from every Node that holds it,
 add `state: absent` where the entry is declared. The steps of an absent entry
 run their downs consumers first, as [absent steps in
 `scripts.yaml`](#pass-a-result-to-another-step) do. Keep the absence declared
@@ -671,6 +696,15 @@ never fetches, so a commit counts as pushed when the last fetch recorded it.
 A commit counts wherever a local ref holds it, a tag included. Nothing else in
 the checkout's Git folder is checked: a local tag on a pushed commit, local Git
 configuration and hooks go with the folder. Push or copy them first.
+
+Give each workspace one entry. Planning refuses an absent entry with the same
+`dir` and `remote` as a present one, naming both entries. The example's steps
+receive the folder only as text, so Handspike cannot tell that `work/site` and
+`./work/site`, or a symbolic link to the folder, name one checkout. An absent
+entry spelled that way would revoke the trust and the T3 Code project of the
+present entry, and its clone down still deletes a clean, pushed checkout. Write
+each `dir` the same way everywhere, and declare the entry absent only where no
+other entry names its folder.
 
 [The rig proof](../packages/test-rig/README.md#prove-workspace-placement)
 places two workspaces on a disposable Debian Node with its own T3 Code server.
@@ -1197,9 +1231,87 @@ Declare `api` in `layers/host-<node>/recipes.yaml` to settle it for that Node.
 The Node's declaration replaces both, and the plan names `host-<node>` as the
 origin of its steps.
 
-A use has no `state`, so it cannot request removal as a whole. A step the
-recipe declares with `state: absent` is absent in every use of that recipe.
-A step that a recipe reference requires cannot be absent.
+### Remove what a use placed
+
+Withdrawing a use with `null`, or deleting an addition from its `compose`,
+stops monitoring its steps and leaves their resources in place. To remove
+them, set `state: absent` on the use, or on one addition. Every step that the
+use places, through its recipe, its nested uses and its additions, becomes an
+absent step, so each needs a `down`. A step the recipe declares with
+`state: absent` is absent in every use of that recipe. Planning checks each
+recipe on its own first, so it refuses a recipe whose absent step still has a
+present consumer in that recipe, even when the whole use is absent. Take
+`state: absent` off that step and keep it on the use. Only a use under the
+Fleet's own `use`, and its additions, take `state`: a use inside a recipe's
+definition is part of that recipe, and planning refuses a `state` there.
+
+The recipes above declare no `down`, so give each step a removal reaches one
+first. For `t3-project`, `down: 't3 project remove "$DIR"'` removes the
+registration, and T3 Code refuses a project that still has threads. For
+`git-checkout`, use a down that refuses a checkout with local work, such as the
+one in the `handspike-recipes` skill's workspace example.
+
+An addition removes only what it places. Here `node-a` removes the editor
+registration and keeps the checkout and the environment that the registration
+waited for:
+
+```yaml
+# layers/host-node-a/recipes.yaml
+use:
+  api:
+    recipe: development-project
+    with: {path: "${projects}/api", remote: "https://example.com/org/api.git"}
+    compose:
+      env: {recipe: uv-environment, with: {directory: {ref: source}}}
+      editor: {recipe: t3-project, with: {directory: {ref: source}}, state: absent}
+```
+
+A reference passes no ownership, so it never removes the target it names.
+Planning refuses the removal of a step while a present declaration still waits
+for it. In this fleet the `dev` tag places a checkout and an environment that
+references it, and `node-a` declares only the checkout absent:
+
+```yaml
+# layers/tag-dev/recipes.yaml
+use:
+  site: {recipe: git-checkout, with: {path: "${projects}/site", remote: "https://example.com/org/site.git"}}
+  site-env: {recipe: uv-environment, with: {directory: {ref: site.directory}}}
+```
+
+```yaml
+# layers/host-node-a/recipes.yaml
+use:
+  site:
+    recipe: git-checkout
+    with: {path: "${projects}/site", remote: "https://example.com/org/site.git"}
+    state: absent
+```
+
+The message names both declarations, the uses that placed them and the
+scopes of those uses:
+
+```text
+recipes.yaml is invalid: step site-env.sync, placed by use.site-env in tag-dev at recipes.uv-environment.steps.sync, waits for step site.clone, placed by use.site in host-node-a at recipes.git-checkout.steps.clone, which is absent. A target is removed only when nothing present still requires it: declare site-env.sync absent too, so it is removed first, or keep site.clone present. Fix the file and run handspike again.
+```
+
+Declare the consumers absent too, or withdraw them. A file, link, setting or
+job that waits for the step must be withdrawn: a use cannot declare it
+absent. When the consumers and the step they wait for are all absent, the
+plan removes the consumers first. It reads the step's outputs with its check,
+runs each consumer's down, and runs the step's own down only after every
+consumer's down succeeded. If one fails, the step and what it manages stay,
+and the next apply tries again. The step's own down still makes its native
+checks, such as refusing a checkout that holds local work.
+
+An absent use places only steps. Its recipe and the recipes it uses must
+declare no files, links, settings, packages or jobs. Withdraw such a use
+instead. Withdrawal removes its jobs on the next operator apply, and each
+setting value the Agent added and can still verify. Its files, links, packages
+and what its steps made stay in place. To remove a file, link or package too,
+declare it with `state: absent` in `files.yaml` or `packages.yaml`. An
+addition inside an absent use cannot declare `state: present`.
+
+### Know what planning refuses
 
 Planning fails and names the place in `recipes.yaml` when:
 
@@ -1215,7 +1327,14 @@ Planning fails and names the place in `recipes.yaml` when:
   through other recipes,
 - a recipe's text names an input the recipe does not declare,
 - an exposed value requires a step, package, key, file or link the recipe
-  does not have, or one with `state: absent`,
+  does not have, or a package, file or link with `state: absent`,
+- a use sets `state` to something other than `present` or `absent`, an absent
+  use places a step with no `down` or a file, link, key, package or job, or an
+  addition inside an absent use declares `state: present`,
+- a present step, file, link, key or job waits for an absent step. The message
+  names both, with the uses and scopes that placed them,
+- an absent step has the same check, account and inputs as a present step, from
+  any file. The message names both, with their files and scopes,
 - a package has a field or a value that `packages.yaml` refuses, such as an
   unknown field or `autoUpdate` without a version range. The message names
   the package in `recipes.yaml`,

@@ -197,3 +197,42 @@ test('removing a workspace reads its clone, runs the tools and t3 downs, then th
   ]);
   expect(tool).toHaveLength(4);
 });
+
+/** The example checkout, with one more file for `node-a`. */
+async function composeWith(path: string, text: string) {
+  const checkout = makeScratchDirectory('workspace-shared');
+  for (const [file, body] of new Map([...example, [path, text]])) {
+    mkdirSync(dirname(join(checkout, file)), { recursive: true });
+    writeFileSync(join(checkout, file), body);
+  }
+  return compose(checkout, hostSchema.parse({ name: 'node-a', os: 'debian', tags: ['dev'] }));
+}
+
+test('an absent entry that names a present entry’s checkout is refused before apply, naming both entries and their scopes', async () => {
+  const refusal = composeWith(
+    'layers/host-node-a/repeats.yaml',
+    `workspace:
+  entries:
+    keep: {dir: work/site, remote: "https://example.com/site.git"}
+    retire: {dir: work/site, remote: "https://example.com/site.git", state: absent}
+`,
+  );
+  for (const name of ['clone', 'tools', 't3']) {
+    await expect(refusal).rejects.toThrow(
+      `step workspace.retire.${name}, from repeats.yaml workspace.entries.retire in host-node-a, is absent, and step workspace.keep.${name}, from repeats.yaml workspace.entries.keep in host-node-a, is present with the same check, account and inputs`,
+    );
+  }
+});
+
+test('two entries that name one folder in different words look unrelated to Handspike, as the guide says', async () => {
+  const composed = await composeWith(
+    'layers/host-node-a/repeats.yaml',
+    `workspace:
+  entries:
+    keep: {dir: work/site, remote: "https://example.com/site.git"}
+    retire: {dir: ./work/site, remote: "https://example.com/site.git", state: absent}
+`,
+  );
+  expect(composed.scripts.get('workspace.retire.clone')?.state).toBe('absent');
+  expect(composed.scripts.get('workspace.keep.clone')?.state).toBe('present');
+});
