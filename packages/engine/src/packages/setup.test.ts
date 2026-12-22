@@ -144,7 +144,7 @@ function node(platform = 'Darwin') {
   program('/usr/bin/uname', `echo ${platform}`);
   program(
     '/usr/bin/sudo',
-    '[[ $1 == -k && $2 == -A && -n $SUDO_ASKPASS ]] || exit 1\nshift 2\nexec "$@"',
+    '[[ "$1 $2 $3 $4" == "-k -A -u root" && -n $SUDO_ASKPASS ]] || exit 1\nshift 4\nexec "$@"',
   );
   program('/usr/bin/arch', 'shift\nexec "$@"');
   program('/usr/sbin/sysctl', 'exit 1');
@@ -235,9 +235,9 @@ LIST`,
       '/usr/bin/uname -s',
       '/usr/bin/xcode-select -p',
       '/usr/sbin/softwareupdate --list',
-      '/usr/bin/sudo -k -A /usr/sbin/softwareupdate --install Command Line Tools for Xcode-16.2',
+      '/usr/bin/sudo -k -A -u root /usr/sbin/softwareupdate --install Command Line Tools for Xcode-16.2',
       '/usr/sbin/softwareupdate --install Command Line Tools for Xcode-16.2',
-      '/usr/bin/sudo -k -A /usr/bin/xcode-select --switch /Library/Developer/CommandLineTools',
+      '/usr/bin/sudo -k -A -u root /usr/bin/xcode-select --switch /Library/Developer/CommandLineTools',
       '/usr/bin/xcode-select --switch /Library/Developer/CommandLineTools',
     ]);
     expect(existsSync(join(machine.root, placeholder))).toBe(false);

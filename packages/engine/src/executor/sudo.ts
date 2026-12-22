@@ -6,6 +6,12 @@ import { askpass, superviseSudo } from './askpass.js';
 import type { Executor } from './executor.js';
 import { childPath } from './path.js';
 
+/**
+ * sudo's options for work that runs as root: no cached credential, the run's password helper, and
+ * root by name, because a sudoers `runas_default` otherwise chooses the account.
+ */
+export const asRoot = ['-k', '-A', '-u', 'root'] as const;
+
 const unconfirmed =
   'needs sudo, and the supplied password could not be confirmed because sudo never asked for it. Check the verifypw option in the sudo rules of the managed account';
 
@@ -167,7 +173,7 @@ export async function authorizeSudo(
       password,
       true,
       '/usr/bin/sudo',
-      ['-k', '-A', '-v'],
+      [...asRoot, '-v'],
       { isolated: true, timeoutMs: 30000 },
       signal,
     );

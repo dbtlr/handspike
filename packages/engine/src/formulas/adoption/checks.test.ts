@@ -14,7 +14,7 @@ function runIn(programs: Record<string, ScriptedProgram>, op: ReturnType<typeof 
   return { executor, results: runWith(executor, [op], join(root, 'backups')) };
 }
 
-/** A scripted sudo for `-k -n /bin/sh -c :`, which exits `run`. */
+/** A scripted sudo for `-k -n -u root /bin/sh -c :`, which exits `run`. */
 const sudo =
   (answers: { run: number }): ScriptedProgram =>
   () =>
@@ -42,7 +42,7 @@ test('a login as the account whose sudo asks no password holds, and changes noth
   expect((await results)[0]).toMatchObject({ status: 'completed', detail: 'already holds' });
   expect(executor.calls).toEqual([
     ['id', '-un'],
-    ['sudo', '-k', '-n', '/bin/sh', '-c', ':'],
+    ['sudo', '-k', '-n', '-u', 'root', '/bin/sh', '-c', ':'],
   ]);
 });
 

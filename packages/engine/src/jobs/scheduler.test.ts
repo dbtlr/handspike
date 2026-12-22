@@ -61,7 +61,17 @@ test('a LaunchDaemon is registered only with the approved account and a root-own
       return output;
     },
     '/usr/bin/sudo': (args) => {
-      expect(args).toEqual(['-k', '-A', '--', '/bin/launchctl', 'bootstrap', 'system', path]);
+      expect(args).toEqual([
+        '-k',
+        '-A',
+        '-u',
+        'root',
+        '--',
+        '/bin/launchctl',
+        'bootstrap',
+        'system',
+        path,
+      ]);
       output = ok(
         `path = ${path}\nprogram = /usr/bin/perl\narguments = {\n/usr/bin/perl\n/a & b\n}\n`,
       );

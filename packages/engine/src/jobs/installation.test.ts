@@ -18,9 +18,9 @@ function scratchFile(name: string) {
     sudoAuthorized: true,
     run: async (program, args, options) => {
       expect(program).toBe('/usr/bin/sudo');
-      expect(args.slice(0, 4)).toEqual(['-k', '-A', '--', '/usr/bin/perl']);
+      expect(args.slice(0, 6)).toEqual(['-k', '-A', '-u', 'root', '--', '/usr/bin/perl']);
       expect(args).toContain(path);
-      return await base.run('/usr/bin/perl', args.slice(4), options);
+      return await base.run('/usr/bin/perl', args.slice(6), options);
     },
   };
   return { base, path, files: installationFiles(executor, true) };

@@ -124,13 +124,37 @@ export async function checkFullPasswordlessSudo(executor: Executor): Promise<Per
   }
 }
 
+// What an entry with no tag of its own needs. sudo asks for a password unless the Defaults it lists
+// above the entries carry `!authenticate`, where the last one decides. Settings bound to the
+// invoking account are in that list. Settings bound to a command or a run-as account come under
+// their own heading. One that names the option there, or anywhere else this does not read, leaves
+// the answer unknown.
+function untaggedPermission(preamble: string): Permission {
+  const option = /\bauthenticate\b/u;
+  if (!option.test(preamble)) {
+    return 'password-required';
+  }
+  const found = /^Matching Defaults entries for [^\n]*:\n {4}([^\n]*)([^]*)$/u.exec(preamble);
+  // sudo quotes a value that holds a space, so the text of a quoted value is never a setting.
+  const settings = found?.[1]?.replace(/"(?:\\.|[^"\\])*"/gu, '');
+  if (settings === undefined || settings.includes('"') || option.test(found?.[2] ?? '')) {
+    return 'unknown';
+  }
+  const named = settings.split(', ').filter((setting) => option.test(setting));
+  if (!named.every((setting) => /^!?authenticate$/u.test(setting))) {
+    return 'unknown';
+  }
+  return named.at(-1) === '!authenticate' ? 'allowed' : 'password-required';
+}
+
 // sudoers takes the last matching rule, so a password rule after the one for every command decides
 // for its own commands. A rule with a condition this does not know leaves the answer unknown.
 function fullPermission(listing: string): Permission {
-  const entries = listing.split(/\nSudoers entry:[^\n]*\n/u).slice(1);
+  const [preamble = '', ...entries] = listing.split(/\nSudoers entry:[^\n]*\n/u);
   if (!entries.length) {
     return 'unknown';
   }
+  const untagged = untaggedPermission(preamble);
   for (const entry of entries.toReversed()) {
     const [runAs, ...rest] = entry.trimEnd().split('\n');
     const start = rest.indexOf('    Commands:');
@@ -146,8 +170,13 @@ function fullPermission(listing: string): Permission {
     ) {
       return 'unknown';
     }
-    if (!options.includes('!authenticate') || options.includes('authenticate')) {
-      return 'password-required';
+    const permission = options.includes('authenticate')
+      ? 'password-required'
+      : options.includes('!authenticate')
+        ? 'allowed'
+        : untagged;
+    if (permission !== 'allowed') {
+      return permission;
     }
     if (commands.includes('\tALL')) {
       return 'allowed';

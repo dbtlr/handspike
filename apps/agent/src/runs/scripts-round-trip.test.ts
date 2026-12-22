@@ -885,20 +885,22 @@ const bash = (args: readonly string[], options?: RunOptions): RunResult => {
   return { code: ran.exitCode, stderr: '', stdout: ran.stdout.toString() };
 };
 
+const everything =
+  '\nSudoers entry:\n    RunAsUsers: ALL\n    Options: !authenticate\n    Commands:\n\tALL\n';
+
 // Bash and sudo on a Node whose rules allow everything without a password while `allowed` answers
 // true. What sudo runs as root runs here as this account.
 const passwordlessPrograms = (allowed: () => boolean): Record<string, ScriptedProgram> => ({
   '/bin/bash': bash,
   '/usr/bin/sudo': (args, options) => {
     if (!args.includes('-ll')) {
-      return bash(args.slice(4), options);
+      return bash(args.slice(6), options);
     }
     return allowed()
       ? {
           code: 0,
           stderr: '',
-          stdout:
-            '\nSudoers entry:\n    RunAsUsers: ALL\n    Options: !authenticate\n    Commands:\n\tALL\n',
+          stdout: everything,
         }
       : { code: 1, stderr: 'sudo: a password is required\n', stdout: '' };
   },
@@ -969,6 +971,35 @@ test('a Node with full passwordless sudo catches up on root work, reports its dr
   expect(existsSync(join(agent.home, 'two'))).toBe(true);
   expect(hasOpenRootWork(hub.database, node)).toBe(false);
 }, 30000);
+
+test('a root step runs as root on a Node whose sudo runs commands as another account by default', async () => {
+  const { agent, apply, hub } = await fixture(
+    `probe: {elevation: root, check: 'test -e account', apply: 'echo "$TEST_EFFECTIVE_ACCOUNT" > account'}\n`,
+    undefined,
+    {
+      '/bin/bash': bash,
+      // Its rules set `Defaults runas_default=builder`, which decides when a call names no account.
+      '/usr/bin/sudo': (args, options) => {
+        if (args.includes('-ll')) {
+          return { code: 0, stderr: '', stdout: everything };
+        }
+        const program = args.indexOf('/bin/bash');
+        const named = args.slice(0, program).indexOf('-u');
+        return bash(args.slice(program + 1), {
+          ...options,
+          env: { TEST_EFFECTIVE_ACCOUNT: named === -1 ? 'builder' : (args[named + 1] ?? '') },
+        });
+      },
+    },
+  );
+  const credential = nodeCredentials(hub.database).pairingHashes(node)!.agentCredentialSha256;
+  inventoryRecorder(hub.database, now)(credential, {
+    inventory: { ...emptyInventory, fullPasswordlessSudo: 'allowed' },
+    sequence: 1,
+  });
+  expect(await apply()).toMatchObject([{ status: 'completed' }]);
+  expect(readFileSync(join(agent.home, 'account'), 'utf8')).toBe('root\n');
+}, 15000);
 
 const networkRecipe = `
 route:

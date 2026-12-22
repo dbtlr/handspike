@@ -148,12 +148,12 @@ checkout:
 | `elevation` | Apply and down run as | Check runs as |
 | --- | --- | --- |
 | `user` | The managed account | The managed account |
-| `sudo` | The managed account, which calls `sudo -k -A` for single commands | The managed account |
+| `sudo` | The managed account, which calls `sudo -k -A -u root` for single commands | The managed account |
 | `root` | Root | Root, or the managed account with `checkAs: user` |
 
 Use `sudo` when the program needs the account's own files and only some commands need privilege. Use `root` only when the whole step does. Give a `root` step `checkAs: user` whenever the account can read the result, because a root check cannot run at a scheduled check-in on a Node that asks for a password. There, a `root` step waits for a person to authorize one apply. So does a `sudo` step, unless it [lists every command it runs through sudo](#check-a-standing-permission) and the Node allows them all without a password.
 
-On a Node with full passwordless sudo, a `sudo` or `root` step runs without a person, including when the Node catches up after being away. A root check then runs as root at every check-in, so it must change nothing. Write the step the same way for both kinds of Node: `sudo -k -A` works on each. Do not add or ask for a sudo rule to avoid a hold. That choice is the operator's.
+On a Node with full passwordless sudo, a `sudo` or `root` step runs without a person, including when the Node catches up after being away. A root check then runs as root at every check-in, so it must change nothing. Write the step the same way for both kinds of Node: `sudo -k -A -u root` works on each. Do not add or ask for a sudo rule to avoid a hold. That choice is the operator's.
 
 ## Check a standing permission
 
@@ -175,7 +175,7 @@ refresh:
 
 The Agent lists policy without executing the command. A denial, a password requirement, an inconclusive listing or a missing answer holds the step and its consumers. Compare the numbered declaration with local policy, wait for the new capture scope at check-in and refresh with `handspike-hub node inventory node-a --refresh`. Plan again. The Agent checks again at apply. One-run approval cannot replace a standing rule. An `elevation: sudo` step that lists every command it runs through sudo needs no one-run approval where the Node allows them all, and runs in catch-up there. Elsewhere it stays held, even with one-run approval. An `elevation: root` step always needs one-run approval, unless the Node has full passwordless sudo.
 
-When the command is dynamic, omit the list and let the script check. Use `sudo -k -A` for a command that may need a password and handle errors explicitly.
+When the command is dynamic, omit the list and let the script check. Use `sudo -k -A -u root` for a command that may need a password and handle errors explicitly.
 
 ## Require a fact
 

@@ -288,6 +288,8 @@ test('each change runs apt-get through sudo noninteractively, never letting apt 
   expect(aptGetPrefix).toEqual([
     '-k',
     '-A',
+    '-u',
+    'root',
     'DEBIAN_FRONTEND=noninteractive',
     '/usr/bin/apt-get',
     '-y',
