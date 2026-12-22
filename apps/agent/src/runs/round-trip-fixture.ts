@@ -137,7 +137,8 @@ export async function until(
   }
 }
 
-// A real host whose programs run with a plain PATH, for the local executor in a scratch home.
+// A real host whose programs run with a plain PATH, for the local executor in a scratch home. The
+// machine's own sudo never runs, whatever its rules allow. A test that needs sudo scripts it.
 function scratchHost(home: string): Host {
   const handle = processHandle();
   return {
@@ -145,7 +146,7 @@ function scratchHost(home: string): Host {
     home,
     platform,
     spawn: (command, args, options) =>
-      handle.spawn(command, args, {
+      handle.spawn(command === '/usr/bin/sudo' ? '/usr/bin/false' : command, args, {
         ...options,
         cwd: options?.cwd ?? '/',
         env: options?.env ?? {},
