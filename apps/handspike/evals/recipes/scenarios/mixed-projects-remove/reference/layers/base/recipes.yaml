@@ -1,0 +1,61 @@
+recipes:
+  git-checkout:
+    inputs: [path, remote]
+    steps:
+      clone:
+        inputs: { DIR: '${path}', REMOTE: '${remote}' }
+        check: |
+          test -e "$DIR/.git" || exit 1
+          # Git keeps .git when checkout fails. Only a completed clone clears this flag.
+          git -C "$DIR" config --local --get handspike.cloning >/dev/null
+          test "$?" = 1 || exit 3
+          git -C "$DIR" config --local --get-regexp '^remote\..*\.url$' |
+            cut -d ' ' -f 2- | grep -Fxq -- "$REMOTE" || exit 3
+        apply: |
+          GIT_TERMINAL_PROMPT=0 git clone -c handspike.cloning=true -- "$REMOTE" "$DIR" || exit 3
+          git -C "$DIR" rev-parse --verify 'HEAD^{commit}' >/dev/null || exit 3
+          git -C "$DIR" config --local --unset handspike.cloning
+    expose:
+      directory: { value: '${path}', requires: [clone] }
+  uv-environment:
+    inputs: [directory]
+    steps:
+      sync:
+        inputs: { DIR: '${directory}' }
+        check: |
+          report=$(uv sync --locked --check --no-python-downloads --directory "$DIR" 2>&1) && exit 0
+          case "$report" in
+            *"error: The environment is outdated;"*) exit 2 ;;
+            *) exit 3 ;;
+          esac
+        apply: 'uv sync --locked --no-python-downloads --directory "$DIR"'
+  t3-project:
+    inputs: [directory]
+    steps:
+      register:
+        inputs: { DIR: '${directory}' }
+        check: |
+          root=$(cd -- "$DIR" && pwd) || exit 3
+          projects=$(curl -qfsS --config "$HOME/.config/t3/projects.curl" --request GET --noproxy '*' --max-time 10) || exit 3
+          count=$(jq -er --arg root "$root" '
+            .projects | select(type == "array" and all(.[];
+              (.workspaceRoot | type == "string") and has("deletedAt")))
+            | map(select(.deletedAt == null and .workspaceRoot == $root)) | length
+          ' <<< "$projects") || exit 3
+          case $count in 1) exit 0 ;; 0) exit 1 ;; *) exit 3 ;; esac
+        apply: 't3 project add "$DIR"'
+        down: |
+          root=$(cd -- "$DIR" && pwd) || exit 3
+          # Without --force, T3 Code refuses a project that still has threads.
+          t3 project remove "$root" || {
+            echo "T3 Code kept the project at $root. This step never deletes threads." >&2
+            exit 3
+          }
+use:
+  api:
+    recipe: git-checkout
+    with: { path: work/api, remote: 'https://example.com/org/api.git' }
+    compose:
+      env: { recipe: uv-environment, with: { directory: { ref: directory } } }
+      editor: { recipe: t3-project, with: { directory: { ref: directory } } }
+  notes: { recipe: t3-project, with: { directory: documents/notes } }

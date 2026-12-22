@@ -1,0 +1,3 @@
+use:
+  api-editor: { recipe: t3-project, with: { directory: { ref: api.directory } } }
+  notes: { recipe: t3-project, with: { directory: documents/notes } }

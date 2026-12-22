@@ -1,0 +1,8 @@
+use:
+  api:
+    recipe: git-checkout
+    with: { path: work/api, remote: 'https://example.com/org/api.git' }
+    compose:
+      env: { recipe: uv-environment, with: { directory: { ref: directory } } }
+      editor: { recipe: t3-project, with: { directory: { ref: directory } }, state: absent }
+  notes: null
