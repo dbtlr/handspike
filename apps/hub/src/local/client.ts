@@ -21,13 +21,15 @@ import { NoHubDatabaseError } from '../database/open.js';
 import { inventoryRefreshAnswerSchema } from '../inventory/refresh.js';
 import type { InventoryRefreshAnswer } from '../inventory/refresh.js';
 import { verifyAnswer } from '../network/recovery.js';
+import { startAnswerSchema } from '../procedures/start.js';
+import type { startRequestSchema } from '../procedures/start.js';
 import { operatorUpdateAnswerSchema } from '../update/operator.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
-import { localPath, serveFolder, serveSocketFile } from './paths.js';
+import { localPath, localProcedurePath, serveFolder, serveSocketFile } from './paths.js';
 import type { LocalWork } from './paths.js';
 
-// A Hub command's side of the serving Hub's local socket: `node apply`, `node update`
-// and `node inventory --refresh` hand their work to the Hub serving their database, and read its
+// A Hub command's side of the serving Hub's local socket: `node apply`, `node update`,
+// `node inventory --refresh` and `procedure run` hand their work to the Hub serving their database, and read its
 // answer by its schema.
 
 /** No Hub serves the database: the socket is missing, nothing answers on it, or the Hub is stopping. */
@@ -85,6 +87,11 @@ export type LocalHub = {
     node: NodeIdentity,
     request: ApplyRequest & { readonly identity?: string | undefined; readonly digest: string },
   ) => Promise<ApplyAnswer>;
+  /** Starts a run of `procedure`; answers once it is recorded, before any of it runs. */
+  readonly startProcedure: (
+    procedure: string,
+    request: z.input<typeof startRequestSchema>,
+  ) => Promise<z.output<typeof startAnswerSchema>>;
   /** The update steps for `node`, as an operator's ask; answers once they end. */
   readonly update: (node: NodeIdentity, signal?: AbortSignal) => Promise<OperatorUpdateAnswer>;
   /** The inventory refresh for `node`; answers once the Agent has. */
@@ -105,16 +112,16 @@ export function localHub(databasePath: string, version: string): LocalHub {
   }
   const socket = serveSocketFile(serveFolder(databasePath));
 
-  async function send<Schema extends z.ZodType>(
-    node: NodeIdentity,
-    work: LocalWork,
+  async function post<Schema extends z.ZodType>(
+    path: string,
+    what: string,
     body: unknown,
     schema: Schema,
     signal?: AbortSignal,
   ): Promise<z.output<Schema>> {
     let response: Response;
     try {
-      response = await fetch(`http://localhost${localPath(node, work)}`, {
+      response = await fetch(`http://localhost${path}`, {
         body: JSON.stringify(body),
         headers: {
           'Content-Type': 'application/json',
@@ -154,15 +161,26 @@ export function localHub(databasePath: string, version: string): LocalHub {
       throw new ServingWithoutFleetError(databasePath);
     }
     throw new Error(
-      `The Hub serving ${databasePath} answered the ${work} for ${node} with HTTP ${String(response.status)}, which this command cannot read; the Hub's log may say why.`,
+      `The Hub serving ${databasePath} answered ${what} with HTTP ${String(response.status)}, which this command cannot read; the Hub's log may say why.`,
     );
   }
+
+  const send = async <Schema extends z.ZodType>(
+    node: NodeIdentity,
+    work: LocalWork,
+    body: unknown,
+    schema: Schema,
+    signal?: AbortSignal,
+  ): Promise<z.output<Schema>> =>
+    post(localPath(node, work), `the ${work} for ${node}`, body, schema, signal);
 
   return {
     apply: async (node, request) => send(node, 'apply', request, applyAnswerSchema),
     inventory: async (node, signal) =>
       send(node, 'inventory', {}, inventoryRefreshAnswerSchema, signal),
     plan: async (node, request) => send(node, 'plan', request, planAnswerSchema),
+    startProcedure: async (procedure, request) =>
+      post(localProcedurePath(procedure), `the start of ${procedure}`, request, startAnswerSchema),
     update: async (node, signal) => send(node, 'update', {}, operatorUpdateAnswerSchema, signal),
     verify: async (node, identity, signal) =>
       send(node, 'verify-network', { identity }, verifyAnswer, signal),

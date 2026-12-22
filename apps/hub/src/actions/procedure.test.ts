@@ -1,0 +1,370 @@
+import type { Database } from 'bun:sqlite';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import type { NodeIdentity } from '@handspike/api/identity.js';
+import { runPushSchema } from '@handspike/api/run.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
+import { mockProcess } from '@loomcli/testing';
+import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
+
+import Package from '../../package.json' with { type: 'json' };
+import { hub } from '../application.js';
+import { at } from '../apply/fixture.js';
+import { openDatabase } from '../database/open.js';
+import { procedureStore } from '../database/procedures.js';
+import { serveLocallyForTest } from '../local/fixture.js';
+import { procedureCheckout, readyNode, updateProcedure } from '../procedures/fixture.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
+
+// `handspike-hub procedure plan`, `run` and `status`: the real commands over the Hub's database and
+// the serving Hub's local socket, with scripted Agents that carry out each push at once.
+
+const nodeA = nodeIdentitySchema.parse('node-a');
+const nodeB = nodeIdentitySchema.parse('node-b');
+
+let path = '';
+let database: Database;
+let agents: Map<NodeIdentity, ReturnType<typeof readyNode>>;
+/** How each step ends, by its name; `completed` for one not named. */
+let endings: Record<string, 'failed'>;
+let pushes = 0;
+/** Whether each Agent only accepts a push, as one whose steps still work does. */
+let working = false;
+
+beforeEach(() => {
+  path = join(makeScratchDirectory('hub-procedure'), 'hub.db');
+  database = openDatabase(path);
+  onTestFinished(() => database.close());
+  endings = {};
+  pushes = 0;
+  working = false;
+  let time = 0;
+  const now = () => {
+    time += 10;
+    return at(time);
+  };
+  agents = new Map(
+    [nodeA, nodeB].map((node) => [
+      node,
+      readyNode(database, node, { now, version: Package.version }),
+    ]),
+  );
+});
+
+const run = async (argv: string[]) => {
+  const mock = mockProcess({ argv, env: { HANDSPIKE_HUB_DATABASE: path } });
+  const code = await hub.run({ process: mock });
+  return { code, mock, result: () => JSON.parse(mock.stdout.text), said: mock.stderr.text };
+};
+
+// Each Agent accepts a push and reports the end of every step before it answers.
+const calls = () =>
+  scriptedCalls({
+    answer: ({ body, node }) => {
+      pushes += 1;
+      const push = runPushSchema.parse(body);
+      const agent = agents.get(node)!;
+      const operations = push.operations.map(({ id }) => id);
+      const { answer } = agent.report({
+        extra: [{ kind: 'run', payload: { event: 'accepted', operations, run: push.run } }],
+      });
+      let failed = false;
+      const steps = operations.flatMap((operation) => {
+        const status = failed ? 'skipped' : (endings[operation.split('.').at(-1)!] ?? 'completed');
+        failed ||= status === 'failed';
+        return [
+          {
+            kind: 'operation' as const,
+            payload: { detail: `it ${status}`, operation, run: push.run, status },
+          },
+        ];
+      });
+      if (!working) {
+        agent.report({
+          extra: [...steps, { kind: 'run', payload: { event: 'ended', run: push.run } }],
+        });
+      }
+      const last = 'last' in answer ? answer.last : undefined;
+      return {
+        body: { entry: { ...last, log: agent.log }, outcome: 'accepted', run: push.run },
+        kind: 'answer',
+        status: 202,
+      };
+    },
+    version: Package.version,
+  });
+
+const serving = (checkout: string) => serveLocallyForTest(path, { calls: calls(), checkout });
+
+const planned = async (checkout: string, ...more: string[]): Promise<string> =>
+  (
+    await run([
+      'procedure',
+      'plan',
+      'update',
+      '--with',
+      'version=2.4.0',
+      '--fleet',
+      checkout,
+      ...more,
+    ])
+  ).result().digest;
+
+test('plan shows the stages and ends with the digest, and records and sends nothing', async () => {
+  const checkout = procedureCheckout();
+  const { code, result, said } = await run([
+    'procedure',
+    'plan',
+    'update',
+    '--with',
+    'version=2.4.0',
+    '--fleet',
+    checkout,
+  ]);
+  expect(code).toBe(0);
+  expect(said).toMatch(/version=2\.4\.0[^]*Stage server[^]*node-a[^]*Stage clients[^]*node-b/u);
+  expect(said.trimEnd().split('\n').at(-1)).toContain(result().digest);
+  expect(result()).toMatchObject({
+    from: 'server',
+    inputs: { version: '2.4.0' },
+    procedure: 'update',
+  });
+  expect(procedureStore(database).list()).toEqual([]);
+  expect(pushes).toBe(0);
+});
+
+test('a value splits on the first =, may be empty, and may not be given twice', async () => {
+  const checkout = procedureCheckout();
+  const plan = async (...values: string[]) =>
+    run([
+      'procedure',
+      'plan',
+      'update',
+      '--fleet',
+      checkout,
+      ...values.flatMap((each) => ['--with', each]),
+    ]);
+  expect((await plan('version=a=b=c')).result().inputs).toEqual({ version: 'a=b=c' });
+  expect((await plan('version=')).result().inputs).toEqual({ version: '' });
+  const twice = await plan('version=1', 'version=2');
+  expect(twice.code).toBe(2);
+  expect(twice.said).toMatch(/version.*more than once/u);
+  const bare = await plan('version');
+  expect(bare.code).not.toBe(0);
+  expect(bare.said).toContain('name=value');
+});
+
+test('a refusal of the plan exits with its reason', async () => {
+  const checkout = procedureCheckout();
+  const missing = await run(['procedure', 'plan', 'update', '--fleet', checkout]);
+  expect(missing.code).toBe(EX_DATAERR);
+  expect(missing.said).toContain('its input version has no value');
+  const unknown = await run(['procedure', 'plan', 'nothing', '--fleet', checkout]);
+  expect(unknown.said).toContain('Known procedures: update');
+});
+
+test('run starts the approved plan, prints each stage as it ends, and exits 0 when it completes', async () => {
+  const checkout = procedureCheckout();
+  serving(checkout);
+  const digest = await planned(checkout);
+  const { code, result, said } = await run([
+    'procedure',
+    'run',
+    'update',
+    '--with',
+    'version=2.4.0',
+    '--digest',
+    digest,
+  ]);
+  expect(said).toMatch(/Stage server: completed[^]*Stage clients: completed/u);
+  expect(code).toBe(0);
+  expect(result()).toMatchObject({
+    outcome: 'completed',
+    run: {
+      inputs: { version: '2.4.0' },
+      stages: [
+        {
+          name: 'server',
+          nodes: [
+            {
+              node: 'node-a',
+              outcome: 'completed',
+              steps: [
+                { action: false, detail: 'it completed', name: 'install', status: 'completed' },
+                { action: true, name: 'migrate', status: 'completed' },
+              ],
+            },
+          ],
+          state: 'completed',
+        },
+        { state: 'completed' },
+      ],
+      state: 'completed',
+    },
+  });
+  expect(pushes).toBe(2);
+});
+
+test('run fails when the procedure stops, says why, and --from finishes it', async () => {
+  const checkout = procedureCheckout();
+  serving(checkout);
+  endings = { migrate: 'failed' };
+  const digest = await planned(checkout);
+  const argv = ['procedure', 'run', 'update', '--with', 'version=2.4.0'];
+  const stopped = await run([...argv, '--digest', digest]);
+  expect(stopped.code).toBe(EX_DATAERR);
+  expect(stopped.said).toMatch(/action migrate failed on node-a: it failed/u);
+  expect(stopped.result()).toMatchObject({
+    outcome: 'stopped',
+    run: {
+      stages: [
+        { nodes: [{ outcome: 'failed' }], state: 'stopped' },
+        { nodes: [{ outcome: 'not-started', steps: [{ status: 'pending' }] }], state: 'pending' },
+      ],
+    },
+  });
+  // The digest binds the stage to start from, so the earlier approval does not cover this run.
+  const reused = await run([...argv, '--from', 'clients', '--digest', digest]);
+  expect(reused.code).toBe(EX_TEMPFAIL);
+  expect(reused.said).toMatch(/not the plan you reviewed.*procedure plan update/u);
+  const from = await planned(checkout, '--from', 'clients');
+  const finished = await run([...argv, '--from', 'clients', '--digest', from]);
+  expect(finished.code).toBe(0);
+  expect(finished.result().run).toMatchObject({ from: 'clients', stages: [{ name: 'clients' }] });
+});
+
+test('an interrupted run stops the following only, and the procedure goes on', async () => {
+  const checkout = procedureCheckout();
+  serving(checkout);
+  working = true;
+  const digest = await planned(checkout);
+  const mock = mockProcess({
+    argv: ['procedure', 'run', 'update', '--with', 'version=2.4.0', '--digest', digest],
+    env: { HANDSPIKE_HUB_DATABASE: path },
+  });
+  const ran = hub.run({ process: mock });
+  await expect.poll(() => mock.stderr.text).toContain('Started update');
+  mock.signals.raise('SIGTERM');
+  // Loom ends a run its signal stopped with the signal's exit code.
+  expect(await ran).toBe(143);
+  expect(mock.stderr.text).toContain('Stopped following update; it goes on.');
+  expect(JSON.parse(mock.stdout.text).outcome).toBe('running');
+  expect(procedureStore(database).latest('update')?.state).toBe('running');
+});
+
+test('run needs a digest, and refuses to start when a Node fails a check', async () => {
+  const checkout = procedureCheckout();
+  serving(checkout);
+  const argv = ['procedure', 'run', 'update', '--with', 'version=2.4.0'];
+  expect((await run(argv)).said).toContain('--digest');
+  const digest = await planned(checkout);
+  agents.get(nodeB)!.disconnect();
+  const refused = await run([...argv, '--digest', digest]);
+  expect(refused.code).toBe(EX_TEMPFAIL);
+  expect(refused.said).toMatch(/did not start.*node-b is not Ready/u);
+  expect(refused.result()).toMatchObject({
+    outcome: 'refused',
+    problems: [expect.stringContaining('node-b is not Ready')],
+  });
+  expect(pushes).toBe(0);
+});
+
+test('run exits with the plan’s own refusal when the folder no longer reads', async () => {
+  const checkout = procedureCheckout();
+  serving(checkout);
+  const digest = await planned(checkout);
+  writeFileSync(join(checkout, 'fleet/procedures/update.yaml'), 'stages: 1\n');
+  const { code, said } = await run([
+    'procedure',
+    'run',
+    'update',
+    '--with',
+    'version=2.4.0',
+    '--digest',
+    digest,
+  ]);
+  expect(code).toBe(EX_DATAERR);
+  expect(said).toContain('fleet/procedures/update.yaml is invalid');
+});
+
+test('run needs a serving Hub', async () => {
+  const { code, said } = await run([
+    'procedure',
+    'run',
+    'update',
+    '--with',
+    'version=1',
+    '--digest',
+    'd'.repeat(64),
+  ]);
+  expect(code).toBe(EX_UNAVAILABLE);
+  expect(said).toContain('No Hub serves the database');
+});
+
+test('status lists each procedure that has run, and shows the latest run of one, without a serving Hub', async () => {
+  const none = await run(['procedure', 'status']);
+  expect(none.code).toBe(0);
+  expect(none.result()).toEqual([]);
+  expect(none.said).toContain('No procedure has run');
+  const checkout = procedureCheckout();
+  const local = serving(checkout);
+  const digest = await planned(checkout);
+  await run(['procedure', 'run', 'update', '--with', 'version=2.4.0', '--digest', digest]);
+  await local.stop();
+  const all = await run(['procedure', 'status']);
+  expect(all.result()).toEqual([
+    {
+      endedAt: expect.any(String),
+      procedure: 'update',
+      startedAt: expect.any(String),
+      state: 'completed',
+    },
+  ]);
+  expect(all.said).toContain('update: completed');
+  const one = await run(['procedure', 'status', 'update']);
+  expect(one.code).toBe(0);
+  expect(one.result()).toMatchObject({ inputs: { version: '2.4.0' }, procedure: 'update' });
+  expect(one.said).toMatch(
+    /version=2\.4\.0[^]*Stage server: completed[^]*node-a: completed[^]*migrate \(action\): completed/u,
+  );
+  const unknown = await run(['procedure', 'status', 'backup']);
+  expect(unknown.code).toBe(EX_DATAERR);
+  expect(unknown.said).toContain('backup has not run');
+});
+
+test('a sensitive input value appears in no output and no record', async () => {
+  const secret = 'plain-words-9317';
+  const checkout = procedureCheckout({
+    'fleet/procedures/update.yaml': updateProcedure
+      .replace('inputs: [version]', 'inputs: [api-token]')
+      .replaceAll(`\${version}`, `\${api-token}`),
+  });
+  serving(checkout);
+  const plan = await run([
+    'procedure',
+    'plan',
+    'update',
+    '--with',
+    `api-token=${secret}`,
+    '--fleet',
+    checkout,
+  ]);
+  const ran = await run([
+    'procedure',
+    'run',
+    'update',
+    '--with',
+    `api-token=${secret}`,
+    '--digest',
+    plan.result().digest,
+  ]);
+  expect(ran.code).toBe(0);
+  const status = await run(['procedure', 'status', 'update']);
+  for (const { mock } of [plan, ran, status]) {
+    expect(mock.stdout.text + mock.stderr.text).not.toContain(secret);
+  }
+  expect(status.result().inputs['api-token']).toMatch(/^<redacted/u);
+});

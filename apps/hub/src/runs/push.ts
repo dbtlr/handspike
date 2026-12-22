@@ -9,6 +9,7 @@ import type { AgentCalls } from '@handspike/service/hub-connections.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
+import type { ProcedureStageRef } from '../database/procedures.js';
 import { runStore } from '../database/runs.js';
 import type { RunChange, RunOutcome } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
@@ -86,6 +87,8 @@ export type PushOptions = {
   readonly authorized?: boolean;
   /** The changes the run carries out, logged with the run when it is recorded. */
   readonly changes?: readonly RunChange[];
+  /** The stage of a procedure run whose work on the Node this run is, recorded with it. */
+  readonly procedure?: ProcedureStageRef;
   /**
    * Called with the run's identity once the push is found ready and before the run is recorded
    * pending, so a caller can record that the Node is behind before any run of the push exists.
@@ -360,6 +363,7 @@ export function runPusher({
         now(),
         push.sudoPassword !== undefined || options.authorized === true,
         options.changes,
+        options.procedure,
       );
       const outcome = unreached ?? (await pushToAgent(target, push));
       switch (outcome.kind) {

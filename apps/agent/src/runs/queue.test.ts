@@ -31,7 +31,7 @@ import type { LocalLog, LogEntry } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
 import { agentActivity } from './activity.js';
 import { settleRunsAtStart } from './at-start.js';
-import { startRunQueue } from './queue.js';
+import { endedByHubDetail, startRunQueue } from './queue.js';
 import type { KeptWriter, RunQueue, RunQueueOptions, RunsLoop } from './queue.js';
 
 const platform = process.platform;
@@ -71,6 +71,8 @@ function fakeHub() {
   const held = new Map<string, ReportEntry[]>();
   const scripted: ReportOutcome[] = [];
   const hub = {
+    // The runs every recorded answer ends, as a Hub that gave up on them names them.
+    ending: [] as RunIdentity[],
     held,
     // The last sequence the Hub holds of the log `identity`.
     last: (identity: string): number => held.get(identity)?.at(-1)?.sequence ?? 0,
@@ -93,9 +95,11 @@ function fakeHub() {
         }
       }
       const last = kept.at(-1);
-      return last === undefined
-        ? { kind: 'recorded' }
-        : { kind: 'recorded', last: { digest: last.digest, sequence: last.sequence } };
+      return {
+        ...(hub.ending.length > 0 && { endRuns: hub.ending }),
+        kind: 'recorded',
+        ...(last && { last: { digest: last.digest, sequence: last.sequence } }),
+      };
     },
   };
   return hub;
@@ -389,6 +393,58 @@ test('an operation starts only once the Hub holds its working entry', async () =
     .find((entry) => (entry.payload as { status?: unknown }).status === 'working');
   expect(steps.heldAtProbe.get('a')).toBeGreaterThanOrEqual(working?.sequence ?? Infinity);
   expect(steps.applied).toEqual(['a']);
+});
+
+test('a run the Hub ended while the Node was away starts no further operation, and ends', async () => {
+  const { hub, loop: running, queue: runs, steps } = start();
+  const run = newRunIdentity();
+  const release = steps.hold('a');
+  push(running, runs, run, [
+    step('a'),
+    step('b', { requires: ['a'] }),
+    step('c', { requires: ['b'] }),
+  ]);
+  await expect.poll(() => steps.applied).toEqual(['a']);
+  await running.idle();
+  // The Node goes away while `a` works. The Agent finishes it and waits to start `b`.
+  hub.offline = true;
+  release();
+  await expect.poll(() => story(running.log(), run).at(-1)).toBe('test.step:b working');
+  await running.idle();
+  hub.offline = false;
+  hub.ending = [run];
+  running.reportNow();
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  expect(steps.applied).toEqual(['a']);
+  expect(story(running.log(), run).slice(2)).toEqual([
+    'test.step:a completed',
+    'test.step:b working',
+    'test.step:b skipped',
+    'test.step:c skipped',
+    'run ended',
+  ]);
+  const skipped = running.log().runEntries(run).at(-2)?.payload;
+  expect(skipped).toMatchObject({ detail: endedByHubDetail });
+  // The Agent goes on with work of its own.
+  const next = newRunIdentity();
+  push(running, runs, next, [step('d')]);
+  await expect.poll(() => ended(running.log(), next)).toBeDefined();
+  expect(steps.applied).toEqual(['a', 'd']);
+});
+
+test('a run the Hub ended before the Agent began it starts nothing', async () => {
+  const { hub, loop: running, queue: runs, steps } = start();
+  hub.offline = true;
+  const run = newRunIdentity();
+  push(running, runs, run, [step('a'), step('b')]);
+  await expect.poll(() => story(running.log(), run).at(-1)).toBe('test.step:a working');
+  await running.idle();
+  hub.offline = false;
+  hub.ending = [run];
+  running.reportNow();
+  await expect.poll(() => ended(running.log(), run)).toBeDefined();
+  expect(steps.applied).toEqual([]);
+  expect(steps.heldAtProbe.size).toBe(0);
 });
 
 test('each status is logged as it lands, and the run ends after a capture that follows its last one', async () => {

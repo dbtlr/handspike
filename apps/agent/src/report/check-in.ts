@@ -1,5 +1,5 @@
 import type { DriftSnapshot } from '@handspike/api/drift.js';
-import type { AttemptIdentity, LogIdentity } from '@handspike/api/identity.js';
+import type { AttemptIdentity, LogIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { maxEntriesPerReport, maxReportBytes, reportSchema } from '@handspike/api/report.js';
 import type { CaptureScope, HeldEntry, Report, ReportEntry } from '@handspike/api/report.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
@@ -37,9 +37,9 @@ import type { scriptChecks } from './scripts.js';
 // fails, in a capture's logging or, through `fail`, in the run queue: what the log holds is then
 // the record, and the next start settles from it.
 //
-// Runs hang on the loop in three places: `untilHeld`, the gate an operation waits at
-// until an answer shows the Hub holds its `working` entry; `checkInLogged`, the capture a run's
-// end waits for; and `onMovedAside`, which tells the runs to let go when the log moves aside. A
+// Runs hang on the loop in four places: `untilHeld`, the gate an operation waits at
+// until an answer shows the Hub holds its `working` entry; `onEndRuns`, the runs an answer ends;
+// `checkInLogged`, the capture a run's end waits for; and `onMovedAside`, which tells the runs to let go when the log moves aside. A
 // move aside rejects every wait on the old log before the new log's capture starts.
 //
 // Drift: after its capture, and only when no run is held, a check-in re-checks
@@ -167,6 +167,11 @@ export type CheckInLoop = {
    */
   readonly onMovedAside: (listener: () => void) => void;
   /**
+   * Calls `listener` with the runs a recorded answer ends, before that answer lets any wait on
+   * `untilHeld` go on, so no operation of such a run starts on its word.
+   */
+  readonly onEndRuns: (listener: (runs: readonly RunIdentity[]) => void) => void;
+  /**
    * Drops a drift snapshot not yet recorded, and one a pass in progress would give: the run queue
    * calls it as it accepts a run, which may change what the pass found.
    */
@@ -250,6 +255,7 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
   let heldWaiters: HeldWaiter[] = [];
   const captureWaiters: (Settler & { refresh?: boolean })[] = [];
   const movedAsideListeners: (() => void)[] = [];
+  const endRunsListeners: ((runs: readonly RunIdentity[]) => void)[] = [];
   // The snapshot the reports of the check-in in progress carry, until one carrying it is recorded.
   let drift: DriftSnapshot | undefined;
   // Counts the drops, so a pass that a drop overtook gives nothing.
@@ -635,6 +641,9 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
         }
         stand =
           outcome.last === undefined ? { kind: 'known' } : { kind: 'known', last: outcome.last };
+        for (const listener of outcome.endRuns === undefined ? [] : endRunsListeners) {
+          listener(outcome.endRuns ?? []);
+        }
         releaseHeld(outcome.last);
         if (
           outcome.captureScope !== undefined &&
@@ -757,6 +766,9 @@ export function startCheckIns(options: CheckInOptions): CheckInLoop {
       await draining;
     },
     log: () => log,
+    onEndRuns: (listener) => {
+      endRunsListeners.push(listener);
+    },
     onMovedAside: (listener) => {
       movedAsideListeners.push(listener);
     },

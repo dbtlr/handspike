@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { authorizationHeader, credentialHash, newCredential } from '@handspike/api/credential.js';
 import type { CredentialHash } from '@handspike/api/credential.js';
 import { healthAnswerSchema } from '@handspike/api/health.js';
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import {
   noPairingRequestCode,
   pairingAnchorAnswerSchema,
@@ -65,10 +65,12 @@ afterEach(() => {
   database.close();
   fleetFor = undefined;
   recordedHook = undefined;
+  toEnd = undefined;
 });
 
 let fleetFor: HubAppSettings['fleetAnswerFor'];
 let recordedHook: HubAppSettings['reportRecorded'];
+let toEnd: HubAppSettings['runsToEnd'];
 
 const hubApp = (settings: Omit<HubAppSettings, 'authenticate' | 'recordReport'>) =>
   makeHubApp({
@@ -76,6 +78,7 @@ const hubApp = (settings: Omit<HubAppSettings, 'authenticate' | 'recordReport'>)
     recordReport: reportRecorder(database, () => '2026-12-02T12:00:00.000Z'),
     ...(fleetFor === undefined ? {} : { fleetAnswerFor: fleetFor }),
     ...(recordedHook === undefined ? {} : { reportRecorded: recordedHook }),
+    ...(toEnd === undefined ? {} : { runsToEnd: toEnd }),
     ...settings,
   });
 
@@ -269,6 +272,17 @@ test('a recorded answer names the capture scope and check-in interval the Hub ha
   expect(conflictBody).not.toHaveProperty('captureScope');
   expect(conflictBody).not.toHaveProperty('checkInInterval');
   expect(asked).toEqual([nodeA]);
+});
+
+test('a recorded answer names the runs the Node must end, and says nothing when there is none', async () => {
+  const run = newRunIdentity();
+  let ends = [run];
+  toEnd = (node) => (node === nodeA ? ends : []);
+  const body = JSON.stringify(reportBody());
+  const named = await (await sendReport(body)).json();
+  expect(reportRecordedSchema.parse(named).endRuns).toEqual([run]);
+  ends = [];
+  expect(await (await sendReport(body)).json()).not.toHaveProperty('endRuns');
 });
 
 test('a recorded answer names null for a Node whose file sets no check-in interval', async () => {

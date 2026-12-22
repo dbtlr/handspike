@@ -48,11 +48,42 @@ another apply.** Attended work waits for an operator. A report from a settled
 Node can reveal drift without starting an apply.
 [Both cases](../apps/agent/src/runs/scripts-round-trip.test.ts)
 
+## A procedure orders work across Nodes
+
+A procedure is the one place where work on one Node waits for work on
+another. The Hub alone holds that order. An Agent receives each stage as an
+ordinary run for its own Node and learns nothing about the other Nodes.
+
+One approval covers a whole procedure run. It binds the procedure, its input
+values, the Nodes of each stage and each step as its Node will receive it.
+The Hub compares the folder with the approval again before each stage and
+stops at a difference. It never follows an edit made after the approval, and
+it never asks for a second approval part way.
+[What the digest binds](../apps/hub/src/procedures/plan.test.ts)
+
+A stage starts only after the stage before it has succeeded on every one of
+its Nodes. A failure, a Node that stays away or an outcome the Hub cannot
+establish stops the procedure. It starts no later stage, and nothing
+resumes it but a new approval.
+[Stages and stops](../apps/hub/src/procedures/runner.test.ts)
+
+A procedure's step is work of one procedure run, never a declaration of a
+Node's state. No check-in monitors it, no catch-up delivers it, and a report
+never starts it. An action runs at most once in a procedure run: when its
+outcome is unknown, neither the Agent nor the Hub runs it again.
+[Actions and restarts](../apps/agent/src/runs/procedures-round-trip.test.ts)
+
+The Hub records a procedure's progress before it acts on it, so that a
+restarted Hub settles what it already sent before it sends anything more.
+A step's outputs stay on its Node.
+[Restarts of the Hub](../apps/hub/src/procedures/runner.test.ts) · [Across two Nodes](../packages/test-rig/src/procedures.rig.test.ts)
+
 ## Permission has a scope and a lifetime
 
 Pairing identifies a specific Agent. A CLI request speaks for its own Node,
 and the Hub checks its grant to apply. The operator on the Hub can target
-other Nodes. A new way to ask for work must preserve those distinctions.
+other Nodes, and only the operator on the Hub starts a procedure. A new way
+to ask for work must preserve those distinctions.
 [Request checks](../apps/handspike/src/hub/requests.test.ts)
 
 The Agent works as the managed account. Discovering a need for sudo grants
@@ -62,7 +93,9 @@ One-run sudo authorization expires with the run. An operator who gives the
 managed account full passwordless sudo has granted standing permission: work
 that needs root then runs without a password in applies, catch-up, scheduled
 upgrades and drift checks. An operator still starts every change to a
-scheduled job, and approves a job for another account and a network change. The Hub plans from the Agent's latest reading of
+scheduled job, and approves a job for another account and a network change. The
+approval of a procedure run is that approval for the network changes its
+steps declare, and the proof of a fresh connection still follows each one. The Hub plans from the Agent's latest reading of
 sudo's rules. Before acting, the Agent reads them again or leaves the refusal to
 sudo itself. An answer it cannot establish grants nothing. Independent work, such as
 scheduled package upgrades, stays within the permission the Node actually

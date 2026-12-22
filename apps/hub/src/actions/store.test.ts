@@ -21,6 +21,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
 import { readKeyFile, storeKeyPath } from '../store/key-file.js';
 import { nextKeyPath } from '../store/state.js';
 import { hubStore } from '../store/store.js';
@@ -311,6 +312,34 @@ test('a Hub rebuilt with no recovery key is reset, then held until the restore i
   expect(confirmed.err).toContain('node-a: paired at');
   expect(confirmed.err).toContain('with no Hub credential');
   expect((await run('node', 'list', '--fleet', anyCheckout())).code).toBe(0);
+});
+
+test('confirm-restore stops a procedure that the copy says still runs, so nothing of it runs again', async () => {
+  seed();
+  const procedure = newProcedureRunIdentity();
+  const before = openDatabase(path);
+  procedureStore(before).record(
+    {
+      digest: 'd'.repeat(64),
+      from: undefined,
+      identity: procedure,
+      inputs: {},
+      procedure: 'update',
+      stages: [{ name: 'only', nodes: [{ node: nodeA, steps: [] }] }],
+    },
+    at(3),
+  );
+  before.close();
+  rmSync(trustFilePath(path));
+  const confirmed = await run('store', 'confirm-restore');
+  expect(confirmed.code).toBe(0);
+  const database = openDatabase(path);
+  try {
+    expect(procedureStore(database).running()).toEqual([]);
+    expect(procedureStore(database).get(procedure)?.reason).toContain('restored from a copy');
+  } finally {
+    database.close();
+  }
 });
 
 test('confirm-restore on a Hub that is not held changes nothing', async () => {

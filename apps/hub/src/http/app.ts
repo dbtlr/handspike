@@ -6,7 +6,7 @@ import {
   credentialHash,
   unauthenticated,
 } from '@handspike/api/credential.js';
-import type { NodeIdentity } from '@handspike/api/identity.js';
+import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { inventorySequenceHeader, publicationSchema } from '@handspike/api/inventory.js';
 import {
   noPairingRequestCode,
@@ -80,6 +80,8 @@ export type HubAppSettings = {
    * records the report.
    */
   readonly fleetAnswerFor?: (node: NodeIdentity) => Promise<FleetAnswer>;
+  /** The runs the Hub gave up on that the Node's Agent has yet to end, which the answer names. */
+  readonly runsToEnd?: (node: NodeIdentity) => readonly RunIdentity[];
   /**
    * Told of each report the Hub recorded, so the Hub can finish an apply for the Node.
    * It is called only after the answer is returned, so none of its work delays the answer, and is
@@ -179,6 +181,7 @@ export function hubApp({
   recordReport,
   recordInventory,
   fleetAnswerFor,
+  runsToEnd,
   reportRecorded,
   requests,
   pairing,
@@ -345,7 +348,11 @@ export function hubApp({
         })();
       }, 0);
     }
-    return context.json({ ...answer, ...fromFleet }, reportAnswerStatuses.recorded);
+    const endRuns = runsToEnd?.(node) ?? [];
+    return context.json(
+      { ...answer, ...fromFleet, ...(endRuns.length > 0 && { endRuns }) },
+      reportAnswerStatuses.recorded,
+    );
   });
   app.all(`${apiPrefix}/*`, notFound);
 

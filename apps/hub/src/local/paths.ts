@@ -28,5 +28,11 @@ export type LocalWork = 'plan' | 'apply' | 'update' | 'inventory' | 'verify-netw
 /** The route of each work, with the Node as its `node` parameter. */
 export const localRoute = (work: LocalWork): string => `/nodes/:node/${work}`;
 
+/** The route that starts a run of the procedure its `procedure` parameter names. */
+export const localProcedureRoute = '/procedures/:procedure/run';
+
+export const localProcedurePath = (procedure: string): string =>
+  localProcedureRoute.replace(':procedure', procedure);
+
 /** The path of `work` for `node`. */
 export const localPath = (node: NodeIdentity, work: LocalWork): string => `/nodes/${node}/${work}`;

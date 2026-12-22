@@ -35,6 +35,10 @@ items:
   - {manager: apt, name: example-route, version: latest, changesNetwork: true}
 ```
 
+A [procedure's](procedures.md) step takes the same marker. The digest of the
+procedure's plan is then the approval, and the checks below follow the change. A
+failed one stops the procedure and leaves the hold.
+
 The Hub automatically marks [selected VPN and firewall packages](packages.md#declare-packages)
 by name, even if the recipe sets `changesNetwork: false`. Mark any additional
 network effects you know about. A marked or automatically recognized item

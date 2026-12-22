@@ -7,6 +7,7 @@ import type { NetworkChecks, OperationPayload, RunPayload } from '@handspike/api
 
 import { recordNetworkHold } from './activity.js';
 import { behindStore } from './behind.js';
+import { isProcedureRun } from './procedures.js';
 
 type Phase = 'changing' | 'checking' | 'verifying' | 'passed' | 'failed' | 'verified';
 export type NetworkHold = NetworkBarrier & {
@@ -29,10 +30,14 @@ export function networkDetail(hold: NetworkHold) {
   return `${hold.detail} ${recoveryAdvice(hold.node)}${hold.checks === 'access' ? ' Supply --identity-file FILE on the Hub.' : ''}`;
 }
 
+// A Node is behind on its own configuration. A procedure's step is no part of it, so neither its
+// hold nor its success says anything about the Node being behind.
 function mark(database: Database, hold: NetworkHold, event: 'held' | 'hold-changed', at: string) {
   const { node, run, detail } = hold;
   recordNetworkHold(database, node, run, event, detail, at);
-  behindStore(database).mark(node, 'held', networkDetail(hold), run, at);
+  if (!isProcedureRun(database, run)) {
+    behindStore(database).mark(node, 'held', networkDetail(hold), run, at);
+  }
 }
 
 // A late callback must never change a later barrier or replace a failure with success.
@@ -97,7 +102,7 @@ export function clearBarrier(database: Database, hold: NetworkHold, at: string) 
           : 'Network checks passed and a fresh plan was approved.',
         at,
       );
-      if (phase === 'passed') {
+      if (phase === 'passed' && !isProcedureRun(database, run)) {
         behindStore(database).mark(node, 'applying', 'Network checks passed.', run, at);
       }
       return true;

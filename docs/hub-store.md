@@ -1,6 +1,6 @@
 # Keep and recover the Hub's store
 
-The Hub keeps each secret it holds as an encrypted entry in its database. Today those are the Hub credential of every Node and the Hub's trust anchor, which `serve` makes at its first start.
+The Hub keeps each secret it holds as an encrypted entry in its database. Today those are the Hub credential of every Node, the Hub's trust anchor, which `serve` makes at its first start, and the input values of each [procedure](procedures.md) that is still running, which it deletes when the run ends.
 
 Three files sit together in the Hub's state folder:
 
@@ -41,7 +41,7 @@ A copy of the database opens only with the store key of the time it was made. No
    handspike-hub store confirm-restore
    ```
 
-   The command lists every Node the restored database holds as paired or revoked.
+   The command lists every Node the restored database holds as paired or revoked. A [procedure](procedures.md) that was running when the copy was made is recorded as stopped, because the Hub does not know what ran after it. Check its Nodes before you start it again.
 5. Revoke each Node that was revoked after the copy was made:
 
    ```sh
@@ -76,7 +76,7 @@ When the store key file and every recovery key are lost, no entry can be opened.
 handspike-hub store reset --yes
 ```
 
-The command deletes every entry and makes a new key. It refuses while a store key file is in place. The trust anchor goes with the entries, and the Hub makes a new one when it next serves. Every Agent and CLI then refuses the Hub, because the anchor it holds did not sign the Hub's new certificates. `node list` shows each Node as `to pair again`. Pair each Node again, with no `--replace`, as [Pair a Node with the Hub](pairing.md#pair-again-after-a-store-reset) describes. Export a recovery key when the reset is done.
+The command deletes every entry and makes a new key. It refuses while a store key file is in place. A procedure that was running stops before its next stage, because its input values are gone. The trust anchor goes with the entries, and the Hub makes a new one when it next serves. Every Agent and CLI then refuses the Hub, because the anchor it holds did not sign the Hub's new certificates. `node list` shows each Node as `to pair again`. Pair each Node again, with no `--replace`, as [Pair a Node with the Hub](pairing.md#pair-again-after-a-store-reset) describes. Export a recovery key when the reset is done.
 
 On a rebuilt machine, confirm the restore after the reset.
 

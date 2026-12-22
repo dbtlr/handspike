@@ -7,6 +7,10 @@ An agent that writes the configuration can learn the recipe format from the
 `handspike-recipes` skill. Run `handspike skills install --project` in the
 checkout to install it for Claude Code and for agents that read `.agents/skills/`.
 
+Work that must happen in order across Nodes, such as updating a server before
+its clients, goes in a [procedure](procedures.md). A procedure's steps are
+run when an operator starts it, and are not part of any Node's configuration.
+
 Keep [additional accounts and SSH device keys](server-access.md) in a separate
 server recipe. The Hub reads it only when an operator selects it with
 `handspike-hub node access`. Ordinary applies never distribute these keys.
@@ -86,7 +90,10 @@ Fleet variables work in rendered JSON and TOML values, file modes and link
 targets, shared setting values, standalone and repeated step inputs, and
 [repeat entry](#repeat-steps-for-each-entry) values. They also work in the
 `with` text of a top-level [recipe use](#use-a-recipe) and its additions.
-Inside a named recipe, `${name}` names a recipe input. After substitution the
+Inside a named recipe, `${name}` names a recipe input. In a
+[procedure](procedures.md) step's environment input, `${name}` names a
+procedure input, or a fleet variable when the procedure declares no input of
+that name. After substitution the
 normal rules for that field still apply. Names, selectors, grants, and Bash
 source stay literal. So do destination paths, except in a named recipe, where
 a destination can name a recipe input. There are no conditional expressions.
@@ -347,8 +354,9 @@ On such a Node, work that needs root waits for nobody:
   of root.
 
 The Hub asks the Agent at check-in whether the Node has full passwordless sudo
-when the Node's configuration has work that needs root, when a system schedule
-is installed there, and when earlier work was found to need sudo. The Agent answers from
+when the Node's configuration has work that needs root, when a
+[procedure](procedures.md) that selects the Node has an elevated step, when a
+system schedule is installed there, and when earlier work was found to need sudo. The Agent answers from
 sudo's own list of rules, without a prompt and without running anything as
 root. `handspike-hub node inventory node-a` shows the answer as
 `fullPasswordlessSudo`: `allowed`, `password-required`, `denied` or `unknown`.
@@ -405,7 +413,9 @@ expand here. Use only public single-line values. They travel in the Agent's
 capture scope and can appear in local process listings and sudo logs.
 A step can list up to 16 commands and 16 KiB of JSON. If the combined list
 of distinct checks for a Node exceeds either limit, the Hub warns and
-withdraws those checks while continuing ordinary inventory.
+withdraws those checks while continuing ordinary inventory. The commands that
+[procedures](procedures.md) list for the Node join that list only when they fit
+in it, so they never withdraw the checks of its own configuration.
 
 The paired Agent asks system sudo to list policy without a prompt or cached
 authorization. Listing never executes the named command. The Hub plans

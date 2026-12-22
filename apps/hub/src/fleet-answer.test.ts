@@ -415,3 +415,50 @@ test('excess sudo checks leave the rest of the capture scope intact', async () =
   expect(answer.captureScope).toEqual({ ...defaultScope, needsFacts: ['git'] });
   expect(answer.reasons.passwordlessSudo).toBeDefined();
 });
+
+const procedure = (steps: string, on = '{node: node-a}') =>
+  `stages: [{name: only, on: ${on}, steps: [${steps}]}]`;
+const listed = (name: string, count = 1) =>
+  `{name: ${name}, elevation: sudo, apply: x, passwordlessSudo: [${Array.from({ length: count }, (_, index) => `{command: /bin/${name}, args: ["${String(index)}"]}`).join(', ')}]}`;
+
+const scopeFor = async (text: string) =>
+  (await nodeFleetAnswer('node-a', checkout({ ...nodeA, 'fleet/procedures/update.yaml': text })))
+    .captureScope;
+
+test('a Node a procedure selects is asked for its sudo rules, though its own configuration needs none', async () => {
+  expect(await scopeFor(procedure('{name: go, apply: x}'))).toEqual(defaultScope);
+  expect(await scopeFor(procedure('{name: go, elevation: root, apply: x}'))).toEqual({
+    ...defaultScope,
+    fullPasswordlessSudo: true,
+  });
+  expect(await scopeFor(procedure(listed('tool')))).toMatchObject({
+    fullPasswordlessSudo: true,
+    passwordlessSudo: [{ args: ['0'], command: '/bin/tool' }],
+  });
+  expect(
+    await scopeFor(procedure('{name: go, elevation: root, apply: x}', '{tag: other}')),
+  ).toEqual(defaultScope);
+});
+
+test('a procedure that does not read leaves the Node’s own capture scope as it is', async () => {
+  const dir = checkout({ ...nodeA, 'fleet/procedures/update.yaml': 'stages: 1\n' });
+  expect(await nodeFleetAnswer('node-a', dir)).toEqual({
+    captureScope: defaultScope,
+    checkInInterval: null,
+    reasons: {},
+  });
+});
+
+test('procedures that would pass the limit of sudo checks withdraw only their own', async () => {
+  const dir = checkout({
+    ...nodeA,
+    'fleet/procedures/update.yaml': procedure(listed('tool', 16)),
+    'layers/base/scripts.yaml':
+      'own: {check: x, apply: y, passwordlessSudo: [{command: /bin/own, args: []}]}\n',
+  });
+  const { captureScope, reasons } = await nodeFleetAnswer('node-a', dir);
+  expect(captureScope?.passwordlessSudo).toEqual([{ args: [], command: '/bin/own' }]);
+  expect(captureScope?.fullPasswordlessSudo).toBe(true);
+  expect(reasons.passwordlessSudo).toBeUndefined();
+  expect(reasons.procedureSudo).toContain('16');
+});

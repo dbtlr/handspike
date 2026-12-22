@@ -6,6 +6,7 @@ import { pushLockFolder } from '../apply/push-lock.js';
 import { openDatabase } from '../database/open.js';
 import { inventoryRefresher } from '../inventory/refresh.js';
 import type { Recovery } from '../network/recovery.js';
+import { procedureRunner } from '../procedures/runner.js';
 import { requestHandlers } from '../requests/requests.js';
 import type { ServedRequests } from '../requests/requests.js';
 import { runPusher } from '../runs/push.js';
@@ -60,12 +61,24 @@ export function serveLocallyForTest(
   const warn = (message: string) => {
     warnings.push(message);
   };
+  const pushLocks = pushLockFolder(databasePath);
+  const pusher = runPusher({ calls, database, now, version });
+  const procedures = procedureRunner({
+    checkout: settings.checkout,
+    database,
+    now,
+    pollMs: 5,
+    pushLocks,
+    pusher,
+    version,
+    warn,
+  });
   const requests = requestHandlers({
     checkout: settings.checkout,
     database,
     now,
-    pushLocks: pushLockFolder(databasePath),
-    pusher: runPusher({ calls, database, now, version }),
+    pushLocks,
+    pusher,
     recovery: settings.recovery,
     warn,
   });
@@ -77,6 +90,7 @@ export function serveLocallyForTest(
     localApp({
       inventory: inventoryRefresher(database, calls),
       requests: requests.operator,
+      startProcedure: procedures.start,
       update: operatorUpdate(database, runner, version),
       verify: settings.verify,
       version,
@@ -89,7 +103,7 @@ export function serveLocallyForTest(
       return;
     }
     stopped = true;
-    await requests.stop();
+    await Promise.all([requests.stop(), procedures.stop()]);
     await listener.close();
     database.close();
     claimed.release();

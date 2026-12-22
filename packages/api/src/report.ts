@@ -8,7 +8,12 @@ import { z } from 'zod';
 
 import { activityPayloadSchema } from './activity.js';
 import { driftSnapshotSchema } from './drift.js';
-import { attemptIdentitySchema, instanceIdentitySchema, logIdentitySchema } from './identity.js';
+import {
+  attemptIdentitySchema,
+  instanceIdentitySchema,
+  logIdentitySchema,
+  runIdentitySchema,
+} from './identity.js';
 import { instantSchema } from './instant.js';
 import { canonicalJson } from './json.js';
 import type { JsonValue } from './json.js';
@@ -396,6 +401,12 @@ export const reportRecordedSchema = z.object({
    * interval it runs at, it replaces the wait under way and sends a prompt report.
    */
   checkInInterval: checkInIntervalSchema.nullable().optional(),
+  /**
+   * The runs of a stopped procedure that the Hub gave up on while the Node was away: the Agent
+   * starts no further operation of one and ends it. Read before `last`, which lets a waiting
+   * operation start.
+   */
+  endRuns: z.array(runIdentitySchema).optional(),
   /** The last entry the Hub holds from `log`, or absent when it holds none. */
   last: answeredEntrySchema.optional(),
   log: logIdentitySchema,

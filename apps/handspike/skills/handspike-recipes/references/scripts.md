@@ -2,6 +2,8 @@
 
 Read this when no lane or primitive holds the state you need, and you write a Bash `check` and `apply`.
 
+For ordered work that an operator starts, on one Node or across several, write the steps in [a procedure](procedures.md) instead.
+
 For a change to connectivity, use `changesNetwork: true` and follow
 [the network approval and recovery steps](../SKILL.md#mark-changes-to-connectivity).
 

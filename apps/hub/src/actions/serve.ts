@@ -23,6 +23,7 @@ import { inventoryRecorder } from '../database/inventory.js';
 import { nodesToPairAgain } from '../database/node-list.js';
 import { databaseReadiness, openDatabase } from '../database/open.js';
 import { pairingRequests } from '../database/pairing-requests.js';
+import { runsToEnd } from '../database/procedures.js';
 import { reportRecorder } from '../database/reports.js';
 import { fleetAnswerSource } from '../fleet-answer.js';
 import { hubApp } from '../http/app.js';
@@ -32,6 +33,7 @@ import { claimServeFolder, listenLocally } from '../local/listener.js';
 import type { LocalListener } from '../local/listener.js';
 import { networkRecovery } from '../network/recovery.js';
 import { recoveryLogin } from '../network/ssh.js';
+import { procedureRunner } from '../procedures/runner.js';
 import { requestHandlers } from '../requests/requests.js';
 import { afterOpenForCalls, agentLinks } from '../runs/links.js';
 import { runPusher } from '../runs/push.js';
@@ -219,9 +221,10 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
  * bounds of `--update-call-bound` and `--reinstall-bound`: for a Node whose recorded report shows
  * either program at another version, or whose connection names another version, and, for every
  * Node not known to be at its version, at start, on an interval, and when its connection becomes
- * open for calls. It serves the work of `node apply`, `node update`, and `node inventory
- * --refresh` on a Unix socket in the `serve` folder: the operator's plan and apply, the
- * update steps as the operator's ask on the same update runner, and the inventory refresh.
+ * open for calls. It runs procedures, and goes on with each one a Hub that stopped left going. It
+ * serves the work of `node apply`, `node update`, `node inventory --refresh` and `procedure run` on
+ * a Unix socket in the `serve` folder: the operator's plan and apply, the update steps as the
+ * operator's ask on the same update runner, the inventory refresh, and the start of a procedure.
  * Stopping takes no new connection, on either listener, and
  * waits for the apply work in flight, for a bound shorter than Loom's shutdown budget, letting open
  * connections finish meanwhile and for 50 ms more, then closes the rest and the database, so a
@@ -362,6 +365,18 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         void out.warn(message);
       },
     });
+    // The runs of procedures. One a Hub that stopped left going goes on once this one listens.
+    const procedures = procedureRunner({
+      checkout,
+      database,
+      now,
+      pushLocks,
+      pusher,
+      version: Package.version,
+      warn: (message) => {
+        void out.warn(message);
+      },
+    });
     // The trust anchor, made the first time the Hub serves and kept in its store, signs
     // every serving certificate. Pairing requests are signed over its hash.
     const openssl = opensslThrough(host);
@@ -390,6 +405,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         await finisher?.afterReport(node, report);
       },
       requests,
+      runsToEnd: runsToEnd(database),
       ...(checkout === undefined
         ? {}
         : {
@@ -414,6 +430,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       localApp({
         inventory: inventoryRefresher(database, links),
         requests: requests.operator,
+        startProcedure: procedures.start,
         update: operatorUpdate(database, runner, Package.version),
         verify: recovery.verify,
         version: Package.version,
@@ -457,6 +474,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       throw error;
     }
     updates.start();
+    procedures.resume();
     try {
       const fleet = checkout === undefined ? '' : `, Fleet configuration ${checkout}`;
       await out.info(
@@ -469,7 +487,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
       // database; each `stop` waits for its own only so long. A short wait lets the last answers
       // finish sending before every connection left is closed.
       const graceful = Promise.all([server?.stop(false), local.drain()]);
-      await Promise.all([requests.stop(), finisher?.stop(), updates.stop()]);
+      await Promise.all([requests.stop(), finisher?.stop(), procedures.stop(), updates.stop()]);
       await Promise.race([graceful, Bun.sleep(50)]);
       await Promise.all([listening.stop(), local.close()]);
       connections.closeAll(now());

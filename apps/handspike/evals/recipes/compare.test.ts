@@ -6,6 +6,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { differences } from './compare.js';
 import { effectiveRecipes } from './effective.js';
+import { effectiveProcedures, procedureDifferences } from './procedures.js';
 import { reuseProblems } from './reuse.js';
 
 const scenarios = join(import.meta.dirname, 'scenarios');
@@ -23,6 +24,8 @@ test.each(readdirSync(scenarios))(
   async (scenario) => {
     const recipes = await effectiveRecipes(reference(scenario));
     expect(differences(recipes, recipes)).toEqual([]);
+    const procedures = await effectiveProcedures(reference(scenario));
+    expect(procedureDifferences(procedures, procedures)).toEqual([]);
   },
 );
 
@@ -513,4 +516,102 @@ test('a project that gets another part in place of its own does not share steps 
 
 test('a step shared through a repeat or through a named recipe is shared either way', async () => {
   expect(await reuse('workspaces', workspacesAsNamedRecipes())).toEqual([]);
+});
+
+const procedureFile = 'fleet/procedures/update-notes.yaml';
+
+/** What the grader finds when the reference's procedure is changed by `edit`. */
+async function procedureFindings(edit: (text: string) => string): Promise<string[]> {
+  const checkout = copyOf('ordered-update');
+  const file = join(checkout, procedureFile);
+  const text = readFileSync(file, 'utf8');
+  const changed = edit(text);
+  // An edit that no longer matches the reference would prove nothing.
+  expect(changed).not.toBe(text);
+  writeFileSync(file, changed);
+  const want = await effectiveProcedures(reference('ordered-update'));
+  return procedureDifferences(want, await effectiveProcedures(checkout)).map(
+    (line) => line.split('\n')[0]!,
+  );
+}
+
+test('a procedure with other stage, step and Bash names for the same work agrees', async () => {
+  expect(
+    await procedureFindings((text) =>
+      text
+        .replace(
+          'name: export\n    on: { node: node-a }',
+          'name: copy\n    on: { tag: notes-server }',
+        )
+        .replace('- name: migrate', '- name: bring-up-to-date')
+        .replaceAll('current=', 'now=')
+        .replaceAll('"$current"', '"$now"')
+        .replace(`{ FILE: '\${exports}/before`, "{ TARGET: '/srv/exports/before")
+        .replace('"$FILE"', '"$TARGET"'),
+    ),
+  ).toEqual([]);
+});
+
+test('a missing procedure is a difference, and so is one the reference does not have', async () => {
+  const checkout = copyOf('ordered-update');
+  rmSync(join(checkout, procedureFile));
+  const want = await effectiveProcedures(reference('ordered-update'));
+  const got = await effectiveProcedures(checkout);
+  expect(procedureDifferences(want, got)).toEqual([
+    'procedure update-notes: only the reference declares it',
+  ]);
+  expect(procedureDifferences(got, want)).toEqual([
+    'procedure update-notes: only the candidate declares it',
+  ]);
+});
+
+const migrateCheck = /( {6}- name: migrate\n) {8}check: \|\n(?: {10}.*\n)+/u;
+const clients = / {2}- name: clients\n[^]*$/u;
+
+test.each([
+  ['drops a stage', (text: string) => text.replace(clients, ''), 'stages differ'],
+  [
+    'joins the copy and the update in one stage',
+    (text: string) => text.replace('  - name: server\n    on: { node: node-a }\n    steps:\n', ''),
+    'stages differ',
+  ],
+  [
+    'turns a checked step into an action',
+    (text: string) => text.replace(migrateCheck, '$1'),
+    'stage 2 differs',
+  ],
+  [
+    'checks for the copy, so an old one would stand in for it',
+    (text: string) =>
+      text.replace(
+        "        apply: '/usr/local/bin/notes-server export",
+        '        check: test -f "$FILE" || exit 1\n        apply: \'/usr/local/bin/notes-server export',
+      ),
+    'stage 1 differs',
+  ],
+  [
+    'updates one client only',
+    (text: string) => text.replace('{ tag: notes-client }', '{ node: node-b }'),
+    'stage 3 differs',
+  ],
+  [
+    'updates the clients first',
+    (text: string) => {
+      const last = clients.exec(text)![0];
+      return text.replace(last, '').replace('stages:\n', `stages:\n${last}`);
+    },
+    'stage 1 differs',
+  ],
+  [
+    'writes the version in the file',
+    (text: string) => text.replaceAll(`'\${version}'`, "'3.2.0'"),
+    'stage 2 differs',
+  ],
+  [
+    'asks for another input',
+    (text: string) => text.replace('[version]', '[version, folder]'),
+    'inputs differ',
+  ],
+])('a procedure that %s is a difference', async (_what, edit, found) => {
+  expect(await procedureFindings(edit)).toContain(`procedure update-notes: ${found}`);
 });

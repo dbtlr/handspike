@@ -1,0 +1,31 @@
+inputs: [version]
+stages:
+  - name: export
+    on: { node: node-a }
+    steps:
+      - name: export
+        inputs: { FILE: '${exports}/before-${version}.db' }
+        apply: '/usr/local/bin/notes-server export "$FILE"'
+  - name: server
+    on: { node: node-a }
+    steps:
+      - name: install
+        inputs: { VERSION: '${version}' }
+        check: |
+          current=$(/usr/local/bin/notes-server version) || exit 3
+          test "$current" = "$VERSION" || exit 2
+        apply: '/usr/local/bin/notes-install "$VERSION"'
+      - name: migrate
+        check: |
+          pending=$(/usr/local/bin/notes-server pending) || exit 3
+          test -z "$pending" || exit 2
+        apply: /usr/local/bin/notes-server migrate
+  - name: clients
+    on: { tag: notes-client }
+    steps:
+      - name: install
+        inputs: { VERSION: '${version}' }
+        check: |
+          current=$(/usr/local/bin/notes-client version) || exit 3
+          test "$current" = "$VERSION" || exit 2
+        apply: '/usr/local/bin/notes-install "$VERSION"'

@@ -1,0 +1,89 @@
+import { planDigestSchema } from '@handspike/api/requests.js';
+import { procedureNameSchema } from '@handspike/engine/fleet/procedures.js';
+import { Command, optionSet } from '@loomcli/core';
+import { json } from '@loomcli/plugins/format/views';
+import { z } from 'zod';
+
+import { planForProcedure, runProcedure, showProcedures } from '../actions/procedure.js';
+import type { ProcedureRunResult, ProcedureStatusResult } from '../actions/procedure.js';
+import type { ProcedurePlan } from '../procedures/plan.js';
+import { databaseOption } from './database-option.js';
+import { fleetOption } from './fleet-option.js';
+
+const procedureArgument = {
+  description: "The procedure's name, which is its file's under fleet/procedures.",
+  required: true,
+  validate: procedureNameSchema,
+} as const;
+
+// A value keeps every `=` after the first, and may be empty.
+const inputValue = z.string().transform((given, context) => {
+  const split = given.indexOf('=');
+  if (split < 1) {
+    context.addIssue({ code: 'custom', message: 'Give each input as name=value.' });
+    return z.NEVER;
+  }
+  return { name: given.slice(0, split), value: given.slice(split + 1) };
+});
+
+/** What an operator says of a run, on its plan and on its start alike. */
+const requestOptions = optionSet({
+  from: {
+    description:
+      'The stage to start from. The run leaves the stages before it alone, and the digest covers only this stage and those after it.',
+    type: 'string',
+    validate: procedureNameSchema,
+  },
+  with: {
+    description:
+      'The value of one input, as name=value. Give it once for each input the procedure declares. Values are shown in the plan and the status, so keep secrets out of them.',
+    multiple: true,
+    type: 'string',
+    validate: inputValue,
+  },
+});
+
+export const procedurePlanCommand = new Command('plan', {
+  description:
+    'Show what a run of a procedure would do: every stage in order, the Nodes it selects, each step it would run there, and the digest that approves the run. Marks each action and each network change with the checks that follow it, and warns of what may stop the run. Plan sends nothing and records nothing. The plan is written to stdout as JSON.',
+})
+  .argument('procedure', procedureArgument)
+  .options(requestOptions)
+  .options(fleetOption)
+  .options(databaseOption)
+  .result<ProcedurePlan>({ views: { json: json() } })
+  .action(planForProcedure);
+
+export const procedureRunCommand = new Command('run', {
+  description:
+    'Run a procedure under the digest of its reviewed plan, and follow it until it ends. The Hub serving the database (handspike-hub serve) plans from its Fleet configuration checkout (serve --fleet) and runs it, so it must be running. The digest approves the whole run, network changes included. Interrupting the command leaves the procedure running. Exits 0 when the procedure completes, and with a failure status when it stops or does not start. What the run did is written to stdout as JSON.',
+})
+  .argument('procedure', procedureArgument)
+  .option('digest', {
+    description: 'The digest of the plan you reviewed, with the same inputs and --from.',
+    required: true,
+    type: 'string',
+    validate: planDigestSchema,
+  })
+  .options(requestOptions)
+  .options(databaseOption)
+  .result<ProcedureRunResult>({ views: { json: json() } })
+  .action(runProcedure);
+
+export const procedureStatusCommand = new Command('status', {
+  description:
+    'Show what procedures did. Without a name, list each procedure that has run with the state of its latest run. With one, show its latest run: the inputs, each stage with its Nodes, the status of each step on each Node, and why it stopped. Reads the Hub database, so it works while the Hub is not serving. The result is written to stdout as JSON.',
+})
+  .argument('procedure', { ...procedureArgument, required: false })
+  .options(databaseOption)
+  .result<ProcedureStatusResult>({ views: { json: json() } })
+  .action(showProcedures);
+
+/** Only the operator on the Hub starts a procedure, so a Node's CLI has no such command. */
+export const procedureCommand = new Command('procedure', {
+  description:
+    'Plan, run and read procedures: ordered work across Nodes that the Fleet configuration declares under fleet/procedures.',
+})
+  .command(procedurePlanCommand)
+  .command(procedureRunCommand)
+  .command(procedureStatusCommand);

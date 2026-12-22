@@ -20,6 +20,7 @@ import {
 } from './activity.js';
 import type { PlannedChange } from './activity.js';
 import { recordBarrier, settleBarrier } from './network-hold.js';
+import type { ProcedureStageRef } from './procedures.js';
 import { readJson } from './stores.js';
 
 // The Hub's record of each run it pushes: the run and the outcome of its call, each
@@ -95,7 +96,8 @@ export type RunChange = PlannedChange & { readonly operation: string };
 export type RunStore = {
   /**
    * Records `run`, pushed under `log`, with every operation pending, before the call, and logs in
-   * the same transaction each of `changes`, which the run carries out.
+   * the same transaction each of `changes`, which the run carries out. `procedure` names the stage
+   * whose work on the Node the run is.
    */
   recordPending: (
     node: NodeIdentity,
@@ -105,6 +107,7 @@ export type RunStore = {
     at: string,
     authorized?: boolean,
     changes?: readonly RunChange[],
+    procedure?: ProcedureStageRef,
   ) => void;
   /**
    * Records an acceptance that the answer to a push or a withdrawal named. The place is kept for
@@ -152,7 +155,8 @@ export type RunStore = {
   /**
    * The run of `node` whose end the Hub recorded last, a pushed run or one the Hub carries out
    * itself, with when the Hub recorded the end and how many of its operations failed or were
-   * skipped; `undefined` when no run of the Node has ended. A lost run's end counts.
+   * skipped; `undefined` when no run of the Node has ended. A lost run's end counts. A
+   * procedure's run does not: it is no attempt at the Node's configuration.
    */
   lastEnded: (
     node: NodeIdentity,
@@ -361,7 +365,8 @@ export function isRetirement(operation: { formula: string; inputs: unknown }) {
 }
 
 // Derive the mark in push order from the folded history. Replay and restart
-// use the same rows. A late report for older work cannot undo a newer decision.
+// use the same rows. A late report for older work cannot undo a newer decision. A procedure's step
+// is no part of the Node's configuration, so its need is no need of the Node.
 export function discoveredNeeds(database: Database, node: NodeIdentity) {
   const rows = database
     .query<{ operation: string; formula: string }, [string]>(`
@@ -369,7 +374,7 @@ export function discoveredNeeds(database: Database, node: NodeIdentity) {
         SELECT operation, formula, reason,
           row_number() OVER (PARTITION BY formula, operation ORDER BY recorded DESC) AS position
         FROM run_operation JOIN run ON run.identity = run_operation.run
-        WHERE node = ? AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
+        WHERE node = ? AND procedure_run IS NULL AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
       ) WHERE position = 1 AND reason = 'needs-sudo'`)
     .all(node);
   return new Map(rows.map((row) => [row.operation, row.formula]));
@@ -379,8 +384,9 @@ export function runStore(database: Database): RunStore {
   const statements = runStatements(database);
   const { findRun, heldDigest, keepPlace, markAccepted, markOutcome, skipUndecided } = statements;
   const insertRun = database.query(
-    `INSERT INTO run (identity, node, log, outcome, refusal, recorded_at, recorded)
-     VALUES (?, ?, ?, 'pending', NULL, ?, (SELECT COALESCE(MAX(recorded), 0) + 1 FROM run))`,
+    `INSERT INTO run (identity, node, log, outcome, refusal, recorded_at, recorded,
+       procedure_run, procedure_stage)
+     VALUES (?, ?, ?, 'pending', NULL, ?, (SELECT COALESCE(MAX(recorded), 0) + 1 FROM run), ?, ?)`,
   );
   const insertOperation = database.query(
     `INSERT INTO run_operation (run, position, operation, formula, formula_version, requires,
@@ -407,7 +413,7 @@ export function runStore(database: Database): RunStore {
   >(
     `SELECT identity, ended_at, (SELECT COUNT(*) FROM run_operation
        WHERE run = run.identity AND status IN ('failed', 'skipped')) AS lacking
-     FROM run WHERE node = ?1 AND ended_at IS NOT NULL
+     FROM run WHERE node = ?1 AND ended_at IS NOT NULL AND procedure_run IS NULL
      UNION ALL
      SELECT identity, ended_at, (SELECT COUNT(*) FROM hub_run_operation
        WHERE run = hub_run.identity AND status IN ('failed', 'skipped')) AS lacking
@@ -457,8 +463,9 @@ export function runStore(database: Database): RunStore {
       at: string,
       authorized = false,
       changes: readonly RunChange[] = [],
+      procedure?: ProcedureStageRef,
     ) => {
-      insertRun.run(run, node, log, at);
+      insertRun.run(run, node, log, at, procedure?.run ?? null, procedure?.stage ?? null);
       recordPlannedChanges(database, node, run, changes, at);
       for (const [position, operation] of operations.entries()) {
         insertOperation.run(
@@ -629,9 +636,9 @@ export function runStore(database: Database): RunStore {
       assertInstant('at', at);
       return recordAccepted.immediate(node, run, place, answerTo, at);
     },
-    recordPending: (node, run, log, operations, at, authorized, changes) => {
+    recordPending: (node, run, log, operations, at, authorized, changes, procedure) => {
       assertInstant('at', at);
-      recordPending.immediate(node, run, log, operations, at, authorized, changes);
+      recordPending.immediate(node, run, log, operations, at, authorized, changes, procedure);
     },
     recordRefused: (run, refusal, detail, at) => {
       assertInstant('at', at);

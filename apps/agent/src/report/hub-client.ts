@@ -1,4 +1,5 @@
 import { authorizationHeader, authorizationHeaderName } from '@handspike/api/credential.js';
+import type { RunIdentity } from '@handspike/api/identity.js';
 import { reportPath } from '@handspike/api/paths.js';
 import {
   reportAnswerStatuses,
@@ -31,6 +32,8 @@ export type ReportOutcome =
        * none. Absent when the Hub named nothing about it.
        */
       readonly checkInInterval?: number | null;
+      /** The runs the Agent must start no further operation of, absent when there is none. */
+      readonly endRuns?: readonly RunIdentity[];
     }
   | { readonly kind: 'conflict' }
   | {
@@ -116,11 +119,12 @@ function readAnswer(status: number, body: unknown, log: string): ReportOutcome {
   if (!('outcome' in parsed.data)) {
     return { kind: 'conflict' };
   }
-  const { captureScope, checkInInterval, last } = parsed.data;
+  const { captureScope, checkInInterval, endRuns, last } = parsed.data;
   return {
     kind: 'recorded',
     ...(last === undefined ? {} : { last }),
     ...(captureScope === undefined ? {} : { captureScope }),
     ...(checkInInterval === undefined ? {} : { checkInInterval }),
+    ...(endRuns === undefined ? {} : { endRuns }),
   };
 }

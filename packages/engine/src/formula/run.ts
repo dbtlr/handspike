@@ -8,6 +8,17 @@ import { keep } from './drift.js';
 import type { Kept } from './drift.js';
 import type { Applied, Formula, FormulaContext, Operation, OperationResult } from './formula.js';
 
+/**
+ * Thrown from `RunContext.starting` to end the run: the operation about to start and every one not
+ * yet started are skipped, each with this message as its detail.
+ */
+export class RunEndedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RunEndedError';
+  }
+}
+
 export type RunContext = {
   previous?: FormulaContext['previous'];
   executor: Executor;
@@ -23,7 +34,7 @@ export type RunContext = {
   /**
    * Called before each operation starts, with its id, its redacted description, and its index in
    * the list given, so the operator sees long installs progress. A call that throws fails that
-   * operation, and the run carries on.
+   * operation, and the run carries on, except that a `RunEndedError` ends the run.
    */
   starting(id: string, description: string, index: number): Promise<void>;
   /** A network barrier surrounds the write and its verification, never an already satisfied probe. */
@@ -113,6 +124,7 @@ export function formulaPass(ctx: Pick<RunContext, 'executor' | 'backupDir' | 'pr
  * - Stopping: when an attended operation or a barrier fails, for any reason, every operation not
  *   yet started is skipped, naming it. Such an operation is never batched with others,
  *   so its failure is its own.
+ * - Ending: a `RunEndedError` from `starting` skips that operation and every one not yet started.
  * - Reporting: `starting` is called as an operation starts, and `ended` with its result once it is
  *   decided. An operation that fails or is skipped before it starts gets `ended` only.
  * - Keeping: `ended` is handed what a completed operation keeps, `keep` of its parsed
@@ -143,6 +155,8 @@ export async function runOperations(
   };
   // The id of the attended operation or barrier whose failure stopped the run, once one has.
   let stoppedBy: string | undefined;
+  // Why the caller ended the run, once it has.
+  let endedBy: string | undefined;
   const resolve = (
     index: number,
     prepared: Prepared,
@@ -175,9 +189,10 @@ export async function runOperations(
   const pending = () => ops.flatMap((op, index) => (results.has(index) ? [] : [{ op, index }]));
 
   for (let left = pending(); left.length > 0; left = pending()) {
-    if (stoppedBy !== undefined) {
+    if (endedBy !== undefined || stoppedBy !== undefined) {
+      const why = endedBy ?? `the run stopped when ${String(stoppedBy)} failed`;
       for (const { op, index } of left) {
-        resolve(index, unstarted(op), 'skipped', `the run stopped when ${stoppedBy} failed`);
+        resolve(index, unstarted(op), 'skipped', why);
       }
       await report();
       break;
@@ -265,6 +280,11 @@ export async function runOperations(
           toApply.push({ index, prepared, inputs, found: probed.found });
         }
       } catch (error) {
+        if (error instanceof RunEndedError) {
+          endedBy = error.message;
+          resolve(index, prepared, 'skipped', error.message);
+          break;
+        }
         resolve(index, prepared, 'failed', messageOf(error), undefined, error);
       } finally {
         // In `finally`, so an operation decided before a `continue` is handed over too; a throw
