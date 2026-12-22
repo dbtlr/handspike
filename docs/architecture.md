@@ -56,9 +56,9 @@ another. The Hub alone holds that order. An Agent receives each stage as an
 ordinary run for its own Node and learns nothing about the other Nodes.
 
 One approval covers a whole procedure run. It binds the procedure, its input
-values, the Nodes of each stage, each step as its Node will receive it,
-each listed declaration as its Node composes it and each part that a stage's
-last release recorded and the Node no longer declares.
+values, the Nodes of each stage, each step as its Node will receive it, with
+its down, each listed declaration as its Node composes it and each part that
+a stage's last release recorded and the Node no longer declares.
 The Hub compares the folder with the approval again before each stage and
 stops at a difference. It never follows an edit made after the approval, and
 it never asks for a second approval part way.
@@ -86,9 +86,18 @@ never starts it. An action runs at most once in a procedure run: when its
 outcome is unknown, neither the Agent nor the Hub runs it again.
 [Actions and restarts](../apps/agent/src/runs/procedures-round-trip.test.ts)
 
+A rollback takes back only what its attempt applied, and only under an approval
+that binds each down. A failed step is the one stop that rolls back without
+another command, and only when the Hub knows how every step of its stage
+ended. After any other stop, the operator plans and approves the rollback. A
+down whose outcome is unknown is never run again without a new approval. A
+rollback never withdraws a release and never writes to the Fleet
+configuration: the operator restores an earlier declaration.
+[What rolls back and what stops it](../apps/hub/src/procedures/rollback.test.ts) · [Downs on a Node](../apps/agent/src/runs/rollback-round-trip.test.ts) · [Across two Nodes](../packages/test-rig/src/rollback.rig.test.ts)
+
 The Hub records a procedure's progress before it acts on it, so that a
 restarted Hub settles what it already sent before it sends anything more.
-A step's outputs stay on its Node.
+A step's outputs stay on its Node, and nothing keeps them for a down.
 [Restarts of the Hub](../apps/hub/src/procedures/runner.test.ts) · [Across two Nodes](../packages/test-rig/src/procedures.rig.test.ts)
 
 ## Permission has a scope and a lifetime

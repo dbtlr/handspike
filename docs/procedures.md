@@ -4,7 +4,8 @@ A procedure runs work on several Nodes in an order the fleet chooses, such as
 backing up a server, updating it, and then updating its clients. Each stage
 starts only after the stage before it has succeeded on every one of its Nodes.
 An operator starts a procedure on the Hub. Nothing starts one automatically,
-and a Node's CLI cannot.
+and a Node's CLI cannot. When a step fails, a procedure can
+[roll back](#roll-back) what it changed.
 
 Use a procedure for work that happens once per occasion and in order. Keep the
 state a Node should always have in its
@@ -49,11 +50,14 @@ stages:
         apply: '/usr/local/bin/service-client-install "$VERSION"'
 ```
 
-A procedure holds two fields:
+A procedure holds three fields:
 
 - `inputs` lists the names of the values the operator supplies at each start.
   A name uses only ASCII letters, digits, `-` and `_`, and appears once. Omit
   the field when the procedure takes none.
+- `onFailure` says what a failed step does: `rollback` or `stop`.
+  [Choose what a failed step does](#choose-what-a-failed-step-does) gives its
+  default.
 - `stages` lists the stages in the order they run. A procedure has at least
   one. Stage names follow the rule for a procedure's name and are unique in
   the procedure.
@@ -74,8 +78,9 @@ A stage holds three fields: its name, its Nodes and its work.
 
 A step takes the fields of a step in
 [`scripts.yaml`](fleet-configuration.md#run-script-steps): `inputs`,
-`outputs`, `check`, `apply`, `elevation`, `checkAs`, `passwordlessSudo`,
-`changesNetwork`, `checkTimeoutSeconds` and `changeTimeoutSeconds`. It runs
+`outputs`, `check`, `apply`, `down`, `elevation`, `checkAs`,
+`passwordlessSudo`, `changesNetwork`, `checkTimeoutSeconds` and
+`changeTimeoutSeconds`. It runs
 the same way: as the managed account by default, from its home folder, with
 its declared environment inputs. A procedure's step differs in these ways:
 
@@ -94,10 +99,13 @@ its declared environment inputs. A procedure's step differs in these ways:
 - **A step is never monitored for drift.** It is work of one procedure run,
   not a declaration of the Node's state. A check-in never runs it again, and
   a Node that was away does not catch up on it.
-- **A step has no `state`, no `down` and no `needsFacts`.** Planning refuses
-  each. A Node's check-ins collect the facts its own configuration needs,
-  and a procedure's steps are not part of it. Test what a step needs in its
-  check or at the top of its apply.
+- **A step has no `state` and no `needsFacts`.** Planning refuses each. A
+  Node's check-ins collect the facts its own configuration needs, and a
+  procedure's steps are not part of it. Test what a step needs in its check
+  or at the top of its apply.
+- **A `down` takes the step's work back when the procedure rolls back.** It
+  never runs for any other reason: a procedure's step cannot be declared
+  absent. [Roll back](#roll-back) describes it.
 
 In an environment input, `${name}` inserts one of the procedure's inputs, or
 a [fleet variable](fleet-configuration.md#share-values) with the value the
@@ -337,11 +345,12 @@ Run the plan on the Hub. Give each input with `--with`.
 handspike-hub procedure plan update-service --with version=2.4.0 --fleet "$checkout"
 ```
 
-The plan pushes nothing and records nothing. It shows, for every stage in
-order, the Nodes the stage selects and each step it would run there. It marks
-each action. It marks each step that sets `changesNetwork: true` and names
-the connection checks that follow it, because this plan is the only review
-that change gets. For a rollout stage it shows each Node's listed
+The plan pushes nothing and records nothing. It says what a failed step
+does: `rollback` or `stop`. It shows, for every stage in order, the Nodes the
+stage selects and each step it would run there. It marks each action and
+each step that declares a down. It marks each step that sets
+`changesNetwork: true` and names the connection checks that follow it,
+because this plan is the only review that change gets. For a rollout stage it shows each Node's listed
 declarations and the changes they would make, as
 [How a rollout stage runs](#how-a-rollout-stage-runs) describes. It shows the
 input values. It ends with a digest. For the
@@ -351,6 +360,7 @@ prints this:
 ```text
 update-service: 3 stage(s), from backup.
 Inputs: version=2.4.0
+On failure: stop
 Stage backup:
   node-a
     run snapshot once (user) [action: every run that reaches it repeats it]
@@ -403,9 +413,11 @@ Input values appear in the plan and in the Hub's record of the run, which
 log names the procedure and the stage, and never an input value.
 The plan and the record hide a value under a sensitive name, such as
 `api-token`, and one shaped like a known credential. The
-[redaction](activity.md#read-what-a-run-changed) can miss others. To continue
-after a restart, the Hub keeps the values as given, encrypted in
-[its store](hub-store.md), until the run ends.
+[redaction](activity.md#read-what-a-run-changed) can miss others. The Hub
+keeps the values as given, encrypted in [its store](hub-store.md), to
+continue after a restart and to fill the downs of a
+[rollback](#roll-back). It keeps the values of an attempt's latest run until
+the attempt is rolled back or a run starts a new attempt.
 
 The plan warns about these, and the operator may still go ahead:
 
@@ -420,6 +432,16 @@ The plan warns about these, and the operator may still go ahead:
   answered yet, and the step fails as needing sudo when the Node's rules ask
   for a password.
 - A Node that the run's start would refuse, as the next section describes.
+- A step that declares a `down` in a stage before a rollout stage, as
+  [Rollout stages are not rolled back](#rollout-stages-are-not-rolled-back)
+  describes.
+
+When the run would continue an attempt, the plan also lists each step that
+earlier runs left [in place](#what-a-rollback-covers), by stage and Node,
+with the down a rollback would run for it. It marks a step whose outcome is
+unknown, and it names a step that a rollback would leave in place. It warns
+when the input values differ from those of the run before, because a
+rollback fills every down with the values of the latest run.
 
 ## Run it
 
@@ -433,9 +455,12 @@ handspike-hub procedure run update-service --with version=2.4.0 --digest "$diges
 The digest is the approval, and it is the only one a procedure asks for. It
 covers every stage of the run, including each step that sets
 `changesNetwork: true`. It
-binds the procedure's name, the input values, the stage the run starts from,
+binds the procedure's name, the input values, what a failed step does, the
+stage the run starts from,
 the Nodes each stage it covers selects, each of their steps as the Node
-will receive it, with its inputs filled in, each listed declaration of a
+will receive it, with its inputs filled in and its down, each step that
+earlier runs of the attempt left in place, with the down a rollback would
+run for it, each listed declaration of a
 rollout stage as each of its Nodes composes it, and each part that the
 stage's last release recorded and the Node no longer declares. When any of
 those differs from the plan you reviewed, the run is refused and you review a
@@ -450,8 +475,8 @@ covers. If any check fails, the run does not start and nothing changes.
   [that stage can finish without them](#how-a-rollout-stage-runs).
 - The Node has no
   [network recovery hold](network-recovery.md#recover-a-failed-check).
-- The Node is in no other procedure run that is still going. Two procedures
-  can run at the same time when they share no Node.
+- The Node is in no other procedure run or rollback that is still going. Two
+  procedures can run at the same time when they share no Node.
 - The Hub has settled every run an earlier procedure run sent the Node. A
   Node that went away during a stopped procedure is refused until it has
   reported what it did.
@@ -508,7 +533,7 @@ update-service completed.
 | Exit | What happened |
 | --- | --- |
 | 0 | The procedure completed. |
-| 65 | The procedure stopped, or it cannot run as written or as you asked for it. |
+| 65 | The procedure stopped, whether or not it rolled back, or it cannot run as written or as you asked for it. |
 | 69 | No Hub serves the database. |
 | 75 | Nothing started: a Node failed a check, or the digest is not the plan the Hub makes now. |
 | 78 | The Hub serves without a Fleet configuration: start it with `serve --fleet`. |
@@ -526,6 +551,9 @@ as usual, and the next stage waits for it as step 2 describes.
 A stopped procedure starts no further stage. Whatever stops it, the other
 Nodes of the stage finish their steps first. Its result names each stage and
 Node that completed, each that did not, and each whose outcome is unknown.
+A failed step can then start a rollback, as
+[When a failed step rolls back](#when-a-failed-step-rolls-back) describes. No
+other stop does.
 
 - **A step fails.** The rest of that Node's steps in the stage are skipped.
 - **A Node goes away.** A Node that disconnects during its stage has 10
@@ -560,7 +588,9 @@ when the Hub serves.
 ### Start again after a stop
 
 Fix the cause, then plan and run the procedure again. The new run needs its
-own plan and digest.
+own plan and digest. It continues the [attempt](#what-a-rollback-covers), so
+a later rollback still covers what the runs before it left in place. To take
+the work back instead, [roll back by command](#roll-back-by-command).
 
 - From the start, every stage runs again. Steps whose checks hold are settled
   without running their apply. **Actions run again.**
@@ -569,12 +599,327 @@ own plan and digest.
   repeating. The run leaves the stages before it alone: the plan, the digest,
   the checks before the start and the comparison with the folder cover only
   the named stage and the stages after it. The whole file must still be
-  valid. `--from` needs no earlier run.
+  valid. `--from` needs no earlier run. A rollback is the exception: it
+  reaches the steps that earlier runs left in place in the skipped stages,
+  and the plan and the digest cover those.
 
 ```sh
 handspike-hub procedure plan update-service --with version=2.4.0 --from clients --fleet "$checkout"
 handspike-hub procedure run update-service --with version=2.4.0 --from clients --digest "$digest"
 ```
+
+## Roll back
+
+A step can declare a `down`, which takes the step's work back. A rollback
+runs the downs of the steps that a procedure applied, in reverse order. A
+failed step starts a rollback when the procedure asks for one, and
+`handspike-hub procedure rollback` starts one when you ask for it.
+
+### Give a step a down
+
+```yaml
+# fleet/procedures/update-service.yaml
+inputs: [version, previous]
+stages:
+  - name: backup
+    on: {node: node-a}
+    steps:
+      - name: snapshot
+        inputs: {TARGET: "${backups}/before-${version}.tar"}
+        apply: '/usr/local/bin/service-backup "$TARGET"'
+  - name: server
+    on: {node: node-a}
+    steps:
+      - name: install
+        inputs: {VERSION: "${version}", PREVIOUS: "${previous}"}
+        check: |
+          current=$(/usr/local/bin/service --version) || exit 3
+          test "$current" = "$VERSION" || exit 2
+        apply: '/usr/local/bin/service-install "$VERSION"'
+        down: '/usr/local/bin/service-install "$PREVIOUS"'
+      - name: migrate
+        inputs: {BACKUP: "${backups}/before-${version}.tar"}
+        apply: /usr/local/bin/service migrate
+        down: '/usr/local/bin/service-restore "$BACKUP"'
+```
+
+A down is Bash, as an apply is. It runs as the step's apply runs: as the same
+account, with the same elevation, from the home folder and within
+`changeTimeoutSeconds`. `changesNetwork: true` on a step marks its down as
+well as its apply. A step with or without a check can declare a down, and a
+step without one is left as it is when the procedure rolls back.
+
+A down gets these values, and nothing else from the run that applied the
+step:
+
+- **The step's environment inputs**, with each `${name}` filled in as the plan
+  of the rollback shows it.
+- **The step's own outputs, when the step has a check.** The check runs just
+  before the down. Each declared output that the check writes reaches the
+  down under the output's name, as it does for
+  [the down of an absent step](fleet-configuration.md#pass-a-result-to-another-step),
+  and the same rules for those names apply. An output that the check did not
+  write is not set.
+- **An output of a step above, when an input takes one.** The rollback runs
+  that step's check again to read the output. The check never changes the
+  Node. When the check does not write the output, the down fails. Planning
+  refuses a step with a `down` that takes an output from an action, because
+  nothing can read an action's output a second time.
+
+Nothing is kept for a down. The Agent keeps no output after a stage's run,
+and the Hub never holds one. When the down needs a value that only the apply
+learned, such as an id that a service returned, have the apply write it to a
+file that the down reads:
+
+```yaml
+- name: window
+  apply: '/usr/local/bin/monitor open service > "$HOME/service-window"'
+  down: '/usr/local/bin/monitor close "$(cat "$HOME/service-window")"'
+```
+
+A down runs in one of two ways:
+
+- **For a step with a check**, the check runs first. When it exits 0, 1 or 2,
+  the down runs. Any other exit fails the down without running it. After the
+  down exits 0, the check runs again and must exit 1 or 2: a step that still
+  holds was not rolled back.
+- **For an action**, the down runs alone and succeeds when it exits 0.
+
+Write a down that is safe to run after an apply that failed part way, because
+a rollback runs the failed step's own down.
+
+### Choose what a failed step does
+
+`onFailure` in the procedure file takes `rollback` or `stop`:
+
+```yaml
+# fleet/procedures/update-service.yaml
+onFailure: stop
+```
+
+Without the field, a procedure rolls back when at least one of its steps
+declares a `down`, and stops otherwise. `--on-failure rollback` or
+`--on-failure stop` chooses for one run. Give it to both `procedure plan` and
+`procedure run`, because the digest binds the choice.
+
+### What a rollback covers
+
+A rollback covers an **attempt**, not one run. An attempt is every run of a
+procedure from a first start until the procedure completes or is rolled back.
+A run that starts after a stop continues the attempt, whether it starts from
+the first stage or with `--from`. A run that starts after the procedure
+completed, or after a rollback completed, starts a new attempt.
+
+A step's work is **in place** on a Node when a run of the attempt started the
+step's apply there and no down of that step has completed since. An apply
+that failed counts, and so does one whose outcome is unknown. A step that
+each run settled by its check is not in place, because the attempt did not
+make it so. Neither is a step whose check failed before its apply.
+
+A rollback runs the down of every step that is in place, on every Node, once.
+It reaches the stages that a `--from` run skipped, and a Node that a stage no
+longer selects. It runs the downs that the procedure file declares when the
+rollback is approved, because the Hub keeps no step's Bash. It fills each
+`${name}` with the input values of the attempt's latest run.
+
+A rollback leaves these in place and names each one:
+
+- A step that declares no `down`.
+- A step that the procedure file no longer declares under the same stage and
+  name.
+- What a rollout stage released, as
+  [Rollout stages are not rolled back](#rollout-stages-are-not-rolled-back)
+  describes.
+
+### When a failed step rolls back
+
+A procedure rolls back without another command in one case: its failure
+choice is `rollback`, a step failed in a stage that runs steps, and the Hub
+knows how every step of that stage ended on every one of its Nodes. A step
+fails when its check fails, when its apply fails, or when its check does not
+hold after its apply. The other Nodes of the stage finish their steps first.
+
+Every other stop leaves the work in place and waits for you:
+
+- The failure choice is `stop`.
+- A stage could not be sent.
+- A Node went away, or an Agent's restart interrupted a step, so an outcome
+  in the stage is unknown.
+- A network check failed.
+- A rollout stage did not succeed.
+
+After one of these, check the Nodes, and then start the procedure again or
+[roll back by command](#roll-back-by-command).
+
+A rollback runs in this order:
+
+1. The Hub reads the folder again, as it does before a stage. If anything
+   that the digest binds has changed since the approval, nothing rolls back,
+   and the result says what changed.
+2. The stages roll back in reverse order, from the stage that failed to the
+   first stage of the procedure. A stage with nothing in place is passed
+   over, and so is a rollout stage.
+3. For each stage, the Hub waits until every Node with work in place in that
+   stage is Ready and has no other run in progress. It waits at most 10
+   minutes. Then it sends those Nodes their downs at the same time. On each
+   Node the downs run in the reverse of the order written, so the failed
+   step's own down runs first.
+4. A stage is rolled back when every down completed on every Node. Only then
+   does the stage before it roll back.
+
+The approval of the run covers this rollback. The digest binds the failure
+choice, each step's down, and each step that earlier runs of the attempt left
+in place. It covers each down of a step that sets `changesNetwork: true`, and
+the connection checks follow that down as they follow an apply.
+
+`procedure run` prints each stage as it is rolled back, and exits 65: the
+procedure stopped.
+
+```text
+Stage server: stopped
+  node-a: did not complete
+    install: completed, apply exited 0
+    migrate (action): failed, apply exited 1. Check the script in scripts.yaml, package setup or the procedure, its inputs and the managed account’s local sudo policy.
+Rolling back.
+Stage server: rolled back
+  node-a: rolled back
+    migrate (action): rolled back, down exited 0
+    install: rolled back, down exited 0
+Stage backup: left in place
+  node-a: left in place
+    snapshot (action): left in place, it declares no down
+update-service stopped and was rolled back.
+```
+
+### Roll back by command
+
+Plan the rollback on the Hub, then start it with the digest of the plan you
+reviewed.
+
+```sh
+handspike-hub procedure plan update-service --rollback --fleet "$checkout"
+handspike-hub procedure rollback update-service --digest "$digest"
+```
+
+The command rolls back the procedure's latest attempt, whether its last run
+stopped or completed, until a run starts a new attempt. It takes no `--with`,
+`--from` or `--on-failure`. The Hub must be serving.
+
+The plan pushes nothing and records nothing. It says when the attempt's
+latest run ended and how. Then it shows the stages in the order they would
+roll back, each Node with work in place, and each down with its inputs
+filled in. It marks each down that changes the network. It names what the
+rollback would leave in place, and it ends with a digest.
+
+```text
+update-service: rollback of the attempt that stopped 2026-12-22T19:04:02.514Z.
+Inputs: version=2.4.0, previous=2.3.1
+Stage server:
+  node-a
+    run the down of migrate (user) [outcome unknown: its apply may not have run]
+      BACKUP=/srv/backups/before-2.4.0.tar
+    run the down of install (user, check as user)
+      VERSION=2.4.0
+      PREVIOUS=2.3.1
+Left in place:
+  Stage backup, node-a: snapshot declares no down.
+Digest: 5d0c1f0e6c1b7d6a8b1b5a8f3f6f1f2f0a4d0a6c7b8e9f00112233445566778
+```
+
+A step whose outcome is unknown is marked, as `migrate` is here. Its apply
+may have done all of its work, part of it or none, and its down runs all the
+same. Check the Node before you approve.
+
+The plan warns about these, and you may still go ahead:
+
+- A Node that the start would refuse.
+- A down with `elevation: sudo` or `elevation: root` on a Node whose sudo
+  rules are not known to allow it without a password, as for a step.
+- The attempt's latest run completed. The plan cannot show what has changed
+  on the Nodes since.
+
+The plan refuses a rollback it cannot run, and changes nothing: a procedure
+that has never run, an attempt with no step in place that declares a down, a
+run or a rollback of the procedure that is still going, and a procedure with
+inputs whose values the [Hub's store](hub-store.md) no longer holds.
+
+The digest binds the procedure's name, the input values, and each down as its
+Node will receive it. Before anything runs, the Hub checks every Node with
+work in place as it does [before a run](#run-it): the Node is Ready, has no
+network recovery hold, is in no other procedure run or rollback that is still
+going, and has reported what earlier runs sent it. If a check fails, nothing
+starts.
+
+The rollback then runs in [the order above](#when-a-failed-step-rolls-back),
+from the last stage of the procedure that has work in place. The command
+follows it and prints each stage as it ends. Interrupting the command leaves
+the rollback running.
+
+| Exit | What happened |
+| --- | --- |
+| 0 | The attempt was rolled back. |
+| 65 | The rollback stopped, or it cannot run as written or as you asked for it. |
+| 69 | No Hub serves the database. |
+| 75 | Nothing started: a Node failed a check, or the digest is not the plan the Hub makes now. |
+| 78 | The Hub serves without a Fleet configuration: start it with `serve --fleet`. |
+| 130, 143 | A signal interrupted the command, such as Ctrl-C. The rollback goes on. |
+
+### What stops a rollback
+
+A stopped rollback rolls back no further stage. Whatever stops it, the other
+Nodes of the stage finish their downs first. Its result names each step that
+was rolled back, each that is still in place, and each down whose outcome is
+unknown.
+
+- **A down fails.** The rest of that Node's downs in the stage are skipped.
+- **A down's outcome is unknown.** An Agent's restart interrupted it, or its
+  Node went away and did not return within 10 minutes. Neither the Agent nor
+  the Hub runs it again without a new approval.
+- **A stage's downs cannot be sent.** A Node is not Ready and free of other
+  runs within 10 minutes, a Node has a network recovery hold, or a down now
+  needs the operator's identity file.
+- **The folder changed** since the approval, in something that the digest
+  binds.
+- **A network check fails** after a down that changes the network. The Node
+  keeps its network recovery hold.
+- **The Hub's store no longer holds the input values.**
+
+After a Hub restart, the Hub settles the downs it already sent and then
+continues under the same approval, as it does for a stage.
+
+To finish a stopped rollback, fix the cause, plan the rollback again and run
+it. The new rollback covers what is still in place. A down that completed
+does not run again. A down whose outcome is unknown is marked in the plan,
+and it runs again when you approve that plan.
+
+You can also start the procedure again in place of finishing the rollback.
+That run continues the attempt, and a later rollback covers whatever is in
+place then.
+
+### Rollout stages are not rolled back
+
+A rollback passes over a rollout stage. What the stage released stays
+released, its Nodes keep the declarations, and a Node that was away still
+catches up to them. The Hub never writes to the Fleet configuration, so it
+has no earlier text to put back. The result names each rollout stage that
+released as delivered and not rolled back.
+
+To take a released change back, restore the earlier text in the folder and
+run the procedure again. That edit is held like any other edit to a listed
+declaration until its stage releases it.
+
+A down in a stage before a rollout stage still runs. The plan warns when a
+procedure has one, for two reasons. After the rollback, the Nodes hold the
+released declarations beside whatever the downs restored, such as old data
+under new software. And when a down changes something that a released
+declaration manages, the Node's next apply or check-in repairs it back.
+
+### After a rollback
+
+A rollback that completes ends the attempt, and `procedure status` shows the
+procedure as rolled back. The next run starts a new attempt from nothing in
+place. The steps that a rollback left in place stay as they are, and no later
+rollback covers them.
 
 ## Read what happened
 
@@ -584,12 +929,16 @@ handspike-hub procedure status update-service
 ```
 
 Without a name, the command lists each procedure that has run, with the
-state of its latest run: running, completed or stopped. With a name, it shows
+state of its latest run: running, completed or stopped. A procedure whose
+attempt has a rollback shows that too: rolling back, rolled back, or the
+rollback stopped. With a name, it shows
 that procedure's latest run: its input values, the stage it started from,
 each stage with its Nodes, the
 [operation status](activity.md#follow-an-attempt) of each step or listed
 declaration on each Node, the Nodes that still have to catch up, and why it
-stopped. A report that arrives after the procedure stopped still updates the
+stopped. When a rollback followed, it then shows the latest rollback of the
+attempt: each stage in the order it rolled back, each Node, each down, what
+was left in place and why, and why the rollback stopped. A report that arrives after the procedure stopped still updates the
 statuses of the steps it settles. The command reads the Hub's database, so it
 works while the Hub is not serving.
 
@@ -631,6 +980,12 @@ Still to catch up: node-c.
 A step that an Agent's restart interrupted shows as `interrupted`. The command
 exits 0 whatever the run came to, and 65 for a procedure that has not run.
 
+In a rollback, a down shows as `rolled back`, `down failed`, `interrupted`,
+`skipped` or `pending`, and a step that the rollback does not touch shows as
+`left in place` with the reason. A rollout stage that released shows as
+`delivered, not rolled back`.
+
 Each stage's work on a Node is a run in that Node's
-[activity audit log](activity.md), with the procedure and the stage named.
+[activity audit log](activity.md), with the procedure and the stage named. So
+is each stage's rollback, which the log names as a rollback.
 Step outputs are never recorded.
