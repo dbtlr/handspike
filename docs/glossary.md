@@ -363,7 +363,7 @@ One start of a procedure, from the operator’s approval to the stage where it c
 _Avoid_: Execution, job
 
 **Attempt**:
-The runs of one procedure from a first start until the procedure completes or is rolled back. A run that starts after a stop continues the attempt.
+The runs of one procedure, with every rollback of them, from a first start until the procedure completes or is rolled back. A run that starts after a run or a rollback stopped continues the attempt.
 _Avoid_: Session, transaction
 
 **Rollback**:

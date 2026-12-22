@@ -41,7 +41,7 @@ A copy of the database opens only with the store key of the time it was made. No
    handspike-hub store confirm-restore
    ```
 
-   The command lists every Node the restored database holds as paired or revoked. A [procedure](procedures.md) that was running when the copy was made is recorded as stopped, because the Hub does not know what ran after it. Check its Nodes before you start it again.
+   The command lists every Node the restored database holds as paired or revoked. A [procedure](procedures.md) that was running when the copy was made is recorded as stopped, and so is a rollback that was running, because the Hub does not know what ran after it. Check its Nodes before you start it again.
 5. Revoke each Node that was revoked after the copy was made:
 
    ```sh
