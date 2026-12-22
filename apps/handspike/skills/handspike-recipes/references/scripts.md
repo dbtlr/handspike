@@ -151,7 +151,7 @@ checkout:
 | `sudo` | The managed account, which calls `sudo -k -A` for single commands | The managed account |
 | `root` | Root | Root, or the managed account with `checkAs: user` |
 
-Use `sudo` when the program needs the account's own files and only some commands need privilege. Use `root` only when the whole step does. Give a `root` step `checkAs: user` whenever the account can read the result, because a root check cannot run at a scheduled check-in on a Node that asks for a password. There, a `sudo` or `root` step waits for a person to authorize one apply.
+Use `sudo` when the program needs the account's own files and only some commands need privilege. Use `root` only when the whole step does. Give a `root` step `checkAs: user` whenever the account can read the result, because a root check cannot run at a scheduled check-in on a Node that asks for a password. There, a `root` step waits for a person to authorize one apply. So does a `sudo` step, unless it [lists every command it runs through sudo](#check-a-standing-permission) and the Node allows them all without a password.
 
 On a Node with full passwordless sudo, a `sudo` or `root` step runs without a person, including when the Node catches up after being away. A root check then runs as root at every check-in, so it must change nothing. Write the step the same way for both kinds of Node: `sudo -k -A` works on each. Do not add or ask for a sudo rule to avoid a hold. That choice is the operator's.
 
