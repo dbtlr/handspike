@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
 import { attemptIdentitySchema, nodeIdentitySchema } from '@handspike/api/identity.js';
-import type { AttemptIdentity, NodeIdentity } from '@handspike/api/identity.js';
+import type { AttemptIdentity, InstanceIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
 // The Hub's record of bringing each Node to its version (migration 11): where
@@ -21,6 +21,9 @@ export type UpdateCause = 'report' | 'schedule' | 'operator';
 /** How an attempt ended. */
 export type AttemptOutcome = 'succeeded' | 'failed' | 'unreached' | 'stopped';
 
+/** An update an Agent accepted, to restart into the new build. */
+export type AcceptedUpdate = { readonly version: string; readonly at: string };
+
 /** Where a Node stands in being brought to a version. */
 export type NodeUpdate = {
   readonly node: NodeIdentity;
@@ -33,6 +36,12 @@ export type NodeUpdate = {
   readonly step1Failure: string | undefined;
   /** How the last attempt at step 2 failed since the Hub started over, in one sentence. */
   readonly step2Failure: string | undefined;
+  /**
+   * The last update the Node's Agent accepted, while the Hub has heard no report since from another
+   * instance than the one that accepted it: the Agent has not come back from its restart. It can be
+   * of an earlier version than `version`.
+   */
+  readonly notBack: AcceptedUpdate | undefined;
   /** When the Hub last started over at step 1. */
   readonly since: string;
   readonly recordedAt: string;
@@ -46,6 +55,8 @@ export type UpdateAttempt = {
   readonly step: UpdateStep;
   readonly cause: UpdateCause;
   readonly startedAt: string;
+  /** When the Hub heard that the Agent accepted the attempt and would restart into the new build. */
+  readonly acceptedAt: string | undefined;
   readonly ended:
     | { readonly at: string; readonly outcome: AttemptOutcome; readonly detail: string }
     | undefined;
@@ -87,6 +98,10 @@ export type UpdateStore = {
     state: Exclude<UpdateState, 'step-1' | 'step-2'> | undefined,
     at: string,
   ) => void;
+  /** Records that `instance` accepted the update call of `attempt` and restarts into the new build. */
+  recordAccepted: (attempt: AttemptIdentity, instance: InstanceIdentity, at: string) => void;
+  /** Records `node` as at `version` with no step, as when its Agent came back after its steps ended. */
+  settle: (node: NodeIdentity, version: string, at: string) => void;
   attempt: (attempt: AttemptIdentity) => UpdateAttempt | undefined;
   /** The attempts at `node`'s steps, oldest first. */
   attempts: (node: NodeIdentity) => readonly UpdateAttempt[];
@@ -112,12 +127,14 @@ type AttemptRow = {
   step: UpdateStep;
   cause: UpdateCause;
   started_at: string;
+  accepted_at: string | null;
   ended_at: string | null;
   outcome: AttemptOutcome | null;
   detail: string | null;
 };
 
 const attemptOf = (row: AttemptRow): UpdateAttempt => ({
+  acceptedAt: row.accepted_at ?? undefined,
   attempt: attemptIdentitySchema.parse(row.attempt),
   cause: row.cause,
   ended:
@@ -152,6 +169,21 @@ export function updateStore(database: Database): UpdateStore {
   const toStep2 = database.query(
     `UPDATE node_update SET state = 'step-2', attempt = ?, recorded_at = ? WHERE node = ? AND version = ?`,
   );
+  const accept = database.query(
+    'UPDATE update_attempt SET accepted_at = ?, accepted_by = ? WHERE attempt = ?',
+  );
+  const lastNotBack = database.query<AcceptedUpdate, [string]>(
+    `SELECT version, accepted_at AS at FROM (
+       SELECT * FROM update_attempt WHERE node = ? AND accepted_at IS NOT NULL
+       ORDER BY accepted_at DESC, rowid DESC LIMIT 1
+     ) AS last
+     WHERE NOT EXISTS (SELECT 1 FROM node_report AS report WHERE report.node = last.node
+       AND report.heard_at > last.accepted_at AND report.instance <> last.accepted_by)`,
+  );
+  const toCurrent = database.query(
+    `UPDATE node_update SET state = 'current', version = ?, recorded_at = ?
+     WHERE node = ? AND attempt IS NULL`,
+  );
   const settle = database.query(
     `UPDATE node_update SET state = ?, attempt = NULL, recorded_at = ?,
        step_1_failure = CASE WHEN ? THEN ? ELSE step_1_failure END,
@@ -181,6 +213,7 @@ export function updateStore(database: Database): UpdateStore {
       : {
           attempt: row.attempt === null ? undefined : attemptIdentitySchema.parse(row.attempt),
           node,
+          notBack: lastNotBack.get(node) ?? undefined,
           recordedAt: row.recorded_at,
           since: row.since,
           state: row.state,
@@ -253,9 +286,17 @@ export function updateStore(database: Database): UpdateStore {
     },
     get,
     nodes: () => every.all().map((row) => nodeIdentitySchema.parse(row.node)),
+    recordAccepted: (attempt, instance, at) => {
+      assertInstant('at', at);
+      accept.run(at, instance, attempt);
+    },
     recordTarget: (node, target, source, at) => {
       assertInstant('at', at);
       writeTarget.run(node, target, source, at);
+    },
+    settle: (node, version, at) => {
+      assertInstant('at', at);
+      toCurrent.run(version, at, node);
     },
     startStep: (node, version, step, attempt, cause, at) => {
       assertInstant('at', at);

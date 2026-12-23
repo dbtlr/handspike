@@ -1,6 +1,11 @@
 import { join } from 'node:path';
 
-import { logIdentitySchema, nodeIdentitySchema } from '@handspike/api/identity.js';
+import {
+  logIdentitySchema,
+  newAttemptIdentity,
+  newInstanceIdentity,
+  nodeIdentitySchema,
+} from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { reportSchema } from '@handspike/api/report.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -11,8 +16,9 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
+import { updateStore } from '../database/updates.js';
 import type { UpdateCause } from '../database/updates.js';
-import type { UpdateRunner } from './runner.js';
+import type { BringOutcome, UpdateRunner } from './runner.js';
 import { updateScheduler } from './schedule.js';
 
 // When the Hub starts the steps on its own, over a stand-in runner that records each ask.
@@ -40,7 +46,7 @@ const reportAt = (agent: string, cli?: string) =>
 // The version each Node's Agent connection names, when it has one.
 const connected = new Map<NodeIdentity, string>();
 
-function harness() {
+function harness(outcome: BringOutcome = { kind: 'current', step: 1 }) {
   connected.clear();
   const database = openDatabase(join(makeScratchDirectory('update-schedule-'), 'hub.db'));
   const asked: [NodeIdentity, UpdateCause][] = [];
@@ -50,7 +56,7 @@ function harness() {
     bring: async (node, cause) => {
       asked.push([node, cause]);
       await release.promise;
-      return { kind: 'current', step: 1 };
+      return outcome;
     },
     stop: () => {
       stopped = true;
@@ -121,4 +127,28 @@ test('a sweep asks for every paired Node, neither revoked nor to pair again, and
   expect(h.stopped()).toBe(true);
   h.scheduler.afterReport(nodeA, reportAt('0.4.0'));
   expect(h.asked).toHaveLength(1);
+});
+
+test('a report at the version still asks for a Node whose last steps left it to the operator', () => {
+  const h = harness();
+  const updates = updateStore(h.database);
+  updates.startStep(nodeA, '0.5.2', 1, newAttemptIdentity(), 'schedule', at);
+  updates.endStep(nodeA, 'failed', 'x', 'operator', at);
+  h.scheduler.afterReport(nodeA, reportAt('0.5.2', '0.5.2'));
+  expect(h.asked).toEqual([[nodeA, 'report']]);
+});
+
+test('the warning for a failed update says how to recover once, for an Agent that never came back too', async () => {
+  const h = harness({ failures: ['It failed.', 'Put it back.'], kind: 'operator' });
+  h.release.resolve(undefined);
+  await h.scheduler.afterOpenForCalls(nodeA);
+  const attempt = newAttemptIdentity();
+  const updates = updateStore(h.database);
+  updates.startStep(nodeA, '0.5.2', 1, attempt, 'schedule', at);
+  updates.recordAccepted(attempt, newInstanceIdentity(), at);
+  await h.scheduler.afterOpenForCalls(nodeA);
+  expect(h.warnings).toEqual([
+    'The steps to bring node-a to 0.5.2 failed: It failed. Put it back. Recover it, then run handspike-hub node update node-a.',
+    'The steps to bring node-a to 0.5.2 failed: It failed. Put it back.',
+  ]);
 });

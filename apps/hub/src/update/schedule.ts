@@ -8,6 +8,7 @@ import type { AgentCalls } from '@handspike/service/hub-connections.js';
 import { within } from '../apply/finisher.js';
 import { pairingSummaries } from '../database/node-list.js';
 import { lastReports } from '../database/stores.js';
+import { updateStore } from '../database/updates.js';
 import type { UpdateCause } from '../database/updates.js';
 import { knownAtVersion } from './runner.js';
 import type { UpdateRunner } from './runner.js';
@@ -18,8 +19,9 @@ import type { UpdateRunner } from './runner.js';
 // connection names another version. The Hub starts the steps for such a Node when it records a
 // report, when the Node's connection becomes open for calls, and, for every paired Node neither
 // revoked nor to pair again, when it starts and on an interval, since a Node it cannot reach tells
-// it nothing. The runner decides whether a Node gets a step; the scheduler only asks, once at a
-// time per Node.
+// it nothing. It also asks for a Node at the version whose last steps ended without success, so that
+// a late return clears that. The runner decides whether a Node gets a step; the scheduler only asks,
+// once at a time per Node.
 
 /** How often the Hub looks for Nodes not known to be at its version: every 10 minutes. */
 export const defaultSweepMs = 10 * 60 * 1000;
@@ -42,7 +44,7 @@ export type UpdateSchedulerSettings = {
 export type UpdateScheduler = {
   /**
    * Starts the steps for `node` when `report` shows either program at another version, or its
-   * connection names another version.
+   * connection names another version, or its last steps ended without success.
    */
   readonly afterReport: (node: NodeIdentity, report: Report) => void;
   /**
@@ -67,6 +69,12 @@ export function updateScheduler(settings: UpdateSchedulerSettings): UpdateSchedu
   const reports = lastReports(database);
   const atVersion = (node: NodeIdentity, versions = reports.get(node)?.versions): boolean =>
     knownAtVersion(versions, calls.agentVersion(node), version);
+  const updates = updateStore(database);
+  // Whether the runner has nothing to do for a Node: it is at the version, and its record says so.
+  const settled = (node: NodeIdentity, versions?: Report['versions']): boolean => {
+    const state = updates.get(node)?.state;
+    return atVersion(node, versions) && state !== 'operator' && state !== 'offline';
+  };
   let timer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
 
@@ -79,8 +87,17 @@ export function updateScheduler(settings: UpdateSchedulerSettings): UpdateSchedu
       try {
         const outcome = await runner.bring(node, cause);
         if (outcome.kind === 'operator') {
+          // The failures of an Agent that has not come back already say how to recover it.
+          const advice =
+            updates.get(node)?.notBack === undefined
+              ? [`Recover it, then run handspike-hub node update ${node}.`]
+              : [];
           warn(
-            `The steps to bring ${node} to ${version} failed: ${outcome.failures.join(' ')} Recover it, then run handspike-hub node update ${node}.`,
+            [
+              `The steps to bring ${node} to ${version} failed:`,
+              ...outcome.failures,
+              ...advice,
+            ].join(' '),
           );
         }
       } catch (error) {
@@ -105,12 +122,12 @@ export function updateScheduler(settings: UpdateSchedulerSettings): UpdateSchedu
 
   return {
     afterOpenForCalls: async (node) => {
-      if (!atVersion(node)) {
+      if (!settled(node)) {
         await bring(node, 'schedule');
       }
     },
     afterReport: (node, report) => {
-      if (!atVersion(node, report.versions)) {
+      if (!settled(node, report.versions)) {
         void bring(node, 'report');
       }
     },

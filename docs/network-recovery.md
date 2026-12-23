@@ -106,8 +106,9 @@ leaves delegated upgrades enabled.
 2. If the versions differ, run `handspike-hub node update node-a` on the Hub.
    Only the update call is available across versions. Automatic updates
    and SSH reinstall stay paused. A downgrade is refused during the hold.
-   If necessary, restore a matching Hub or install a compatible Agent by
-   hand, keeping the state folder.
+   If necessary, restore a matching Hub or
+   [install a compatible Agent by hand](agent-updates.md#put-a-working-agent-back-by-hand),
+   keeping the state folder.
 3. After the Agent reports the interrupted run's end, run
    `handspike-hub node verify-network node-a`. Add
    `--identity-file "$identity"` for an administrator access route.

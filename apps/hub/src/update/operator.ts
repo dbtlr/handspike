@@ -67,6 +67,9 @@ const notStarted = (node: NodeIdentity, outcome: BringOutcome): string | undefin
     case 'under-way': {
       return `The steps that bring ${node} to the Hub's version are under way; wait for them to end.`;
     }
+    case 'run-under-way': {
+      return `${node} is working on a run, and an update would restart its Agent part way. Try again once the run has ended: handspike-hub node activity ${node} shows it.`;
+    }
     case 'push-under-way': {
       return `A push to ${node} is under way; try again once it has ended.`;
     }

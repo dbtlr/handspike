@@ -112,6 +112,11 @@ pairing can still work while another request is pending.
 | `ready` | The Agent reported under this pairing and answered the connection probe. Check the report time and whether the Node is behind. |
 | `revoked` or `pair-again` | Establish why trust ended before pairing again. |
 
+Read `update` too. It is `null` when no update is under way or left over. It
+can also be `null` while an update waits for a run to end.
+`offline` means the Hub retries by itself. `operator` means the Node needs
+you: follow [Recover an Agent after an update](#recover-an-agent-after-an-update).
+
 Confirm a live round trip with `handspike-hub node inventory node-a --refresh`
 on the Hub. On the machine, run `handspike state` to confirm the CLI reaches
 the intended Hub and the report covers this Node. Inventory and recipe
@@ -227,7 +232,9 @@ alone never clears this hold. See [network recovery](../../../docs/network-recov
 ## Recover access
 
 For a network hold, follow [Verify a network change](#verify-a-network-change)
-above. For an ordinary outage, use the steps below.
+above. When `node list` shows `update.state` as `operator`, follow
+[Recover an Agent after an update](#recover-an-agent-after-an-update). For an
+ordinary outage, use the steps below.
 
 1. Record the last report time, state, behind flag and relevant run ID.
    Check the Hub service, the route from the machine, the origin and
@@ -244,6 +251,40 @@ above. For an ordinary outage, use the steps below.
 4. If still stuck, report the failing stage, last confirmed result and
    next check. If verification fails, check the Hub's certificate and
    trust anchor. Never disable TLS or reset the store to fix connectivity.
+
+### Recover an Agent after an update
+
+The Hub updates each Agent to its own version. An Agent that accepted an
+update and has not reported since shows `update.state` as `operator`, and the
+Hub's log has a warning. The machine may be asleep, or the new build may not
+start. The Hub cannot tell which.
+
+1. Read `update.detail` in `node list`. If it names another failure, such as a
+   refused call or a missing build, correct that, then go to step 5.
+2. Check whether the machine is on, awake and has a route to the Hub. If it was
+   away, bring it back and wait for a report. The Hub then clears the state by
+   itself. A macOS login agent also needs a desktop session.
+3. If the machine is up and `handspike-agent service status` fails, or the
+   service keeps stopping, the build does not start. Through the console or the
+   operator's own SSH access, as the managed account, put a working build in
+   place and restart the service. Get approval first if you do not hold it.
+
+   ```sh
+   ./handspike-agent --version
+   install -m 755 handspike-agent "$HOME/.local/bin/handspike-agent"
+   "$HOME/.local/bin/handspike-agent" service restart
+   ```
+
+   A LaunchDaemon needs root for the restart. Keep the Agent's state folder
+   and pairing. Never pair again to fix a build.
+4. Wait for `ready` in `node list`. An older working version keeps the
+   `operator` state, so that the Hub does not send the failed build again. A Hub
+   upgraded since the Agent accepted the update sends its own version instead.
+5. Once the Hub has a build that starts, run `handspike-hub node update node-a`
+   and check that `update` is `null`. The command refuses while the Agent works
+   on a run. Wait for the run to end.
+
+See [Check an update and recover an Agent](../../../docs/agent-updates.md).
 
 ### Replace a pairing
 

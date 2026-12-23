@@ -46,23 +46,34 @@ import type { RigScriptResult, RigShell } from '../ssh/rig.js';
 // update call. On the same database, the compiled Hub at the next version brings both programs
 // to that version through the update call and a restart
 // (step 1); then, with the Agent's service stopped so that no update call reaches it, `node update`
-// brings the Node back through the reinstall over SSH (step 2). The tests of a machine run in
+// brings the Node back through the reinstall over SSH (step 2). Last, a Hub at the version after that
+// has an Agent build that cannot start and no SSH route to the machine: the Node waits for the
+// operator, a working Agent put back by hand reports under the same pairing, and `node update` brings
+// it to the version once the Hub has a build that starts. The tests of a machine run in
 // order, each from where the one before left it, and the file removes what it made when it ends.
 // Run the rig test files one at a time.
 
 vi.setConfig({ hookTimeout: 900_000, testTimeout: 900_000 });
 
-/** The version after the checkout's, which the second Hub and its builds are at. */
-const nextVersion = (() => {
+// The version `count` patches after the checkout's.
+const versionAfter = (count: number): string => {
   const [major = '0', minor = '0', patch = '0'] = Package.version.split(/[.+-]/u);
-  return `${major}.${minor}.${String(Number(patch) + 1)}`;
-})();
+  return `${major}.${minor}.${String(Number(patch) + count)}`;
+};
+
+/** The version after the checkout's, which the second Hub and its builds are at. */
+const nextVersion = versionAfter(1);
+
+/** The version of the last Hub, whose Agent build cannot start at first. */
+const brokenVersion = versionAfter(2);
 
 const older = rigBuilds();
 const newer = rigBuilds(nextVersion);
+const broken = rigBuilds(brokenVersion);
 afterAll(() => {
   older.remove();
   newer.remove();
+  broken.remove();
 });
 
 // The SHA-256 of a binary, compared in place of its bytes, which a deep comparison walks slowly.
@@ -226,6 +237,9 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       newer.build('darwin-arm64', 'hub'),
       newer.build(target, 'agent'),
       newer.build(target, 'cli'),
+      broken.build('darwin-arm64', 'hub'),
+      broken.build(target, 'agent'),
+      broken.build(target, 'cli'),
     ]);
     mkdirSync(home, { recursive: true });
   });
@@ -333,5 +347,81 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     expect(
       await until('the Agent answers its health call', () => rigAgentAnswers(rig), Boolean, 60_000),
     ).toBe(true);
+  });
+
+  test('an Agent build that cannot start leaves the Node to the operator, who puts a working Agent back by hand', async () => {
+    const shellOf = await theShell();
+    // The operator's working build, kept on the machine, since the Hub gets no SSH route to it.
+    const kept = '"$HOME/handspike-agent.working"';
+    const installed = '"$HOME/.local/bin/handspike-agent"';
+    const saved = await shellOf.run('login', `cp ${installed} ${kept}`);
+    expect(saved.code, saved.stderr).toBe(0);
+    await stopHub();
+    fromHub((opened) => opened.run('DELETE FROM ssh_route WHERE node = ?', [node]));
+    const build = await broken.build(target, 'agent');
+    const working = await Bun.file(build).bytes();
+    writeFileSync(build, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const brokenHub = await broken.build('darwin-arm64', 'hub');
+    const before = fromHub((opened) => lastReports(opened).get(node));
+    await startHub(brokenHub, broken.folder(), ['--update-call-bound', '60']);
+
+    // The Node is marked, with a warning and the way back, on every surface the operator reads.
+    const standing = () => fromHub((opened) => updateStore(opened).get(node));
+    const failed = await until(
+      'the Hub asks for the operator',
+      standing,
+      (seen) => seen?.version === brokenVersion && seen.state === 'operator',
+    );
+    expect(failed?.notBack).toMatchObject({ version: brokenVersion });
+    expect(readFileSync(log, 'utf8')).toMatch(
+      /accepted the update to .* keep the Agent's state folder/u,
+    );
+    const fleet = join(scratch, 'fleet');
+    mkdirSync(join(fleet, 'fleet', 'hosts'), { recursive: true });
+    writeFileSync(
+      join(fleet, 'fleet', 'hosts', `${node}.yaml`),
+      `name: ${node}\nos: ${rig.kind === 'linux' ? 'debian' : 'darwin'}\n`,
+    );
+    const listed = await hubCommand(brokenHub, hubEnv(home, database), [
+      'node',
+      'list',
+      '--fleet',
+      fleet,
+    ]);
+    expect(listed.code, listed.stderr).toBe(0);
+    expect(JSON.parse(listed.stdout)).toMatchObject([{ node, update: { state: 'operator' } }]);
+
+    // By hand, as the guide says: replace the binary, keep the state folder, restart the service.
+    const replaced = await shellOf.run('login', `install -m 755 ${kept} ${installed}; rm ${kept}`);
+    expect(replaced.code, replaced.stderr).toBe(0);
+    const restarted = await shellOf.run(
+      rig.kind === 'linux' ? 'login' : 'root',
+      rig.kind === 'linux'
+        ? `XDG_RUNTIME_DIR=/run/user/$(id -u) ${installed} service restart`
+        : `/Users/${rig.user}/.local/bin/handspike-agent service restart`,
+    );
+    expect(restarted.code, restarted.stderr).toBe(0);
+    const back = await until(
+      'the working Agent reports under the same pairing',
+      () => fromHub((opened) => lastReports(opened).get(node)),
+      (seen) => seen !== undefined && seen.instance !== before?.instance,
+    );
+    expect(back?.versions.agent).toBe(nextVersion);
+    // The Hub does not send the build that failed again by itself.
+    expect(standing()).toMatchObject({ notBack: undefined, state: 'operator' });
+    expect(
+      fromHub((opened) => updateStore(opened).attempts(node)).filter(
+        (each) => each.version === brokenVersion,
+      ),
+    ).toHaveLength(1);
+
+    writeFileSync(build, working, { mode: 0o755 });
+    const ran = await hubCommand(brokenHub, hubEnv(home, database), ['node', 'update', node]);
+    expect(ran.code, `${ran.stderr}\n${readFileSync(log, 'utf8')}`).toBe(0);
+    expect(nodeUpdateResultSchema.parse(JSON.parse(ran.stdout))).toMatchObject({
+      attempts: [{ outcome: 'succeeded', step: 1 }],
+      state: 'current',
+      version: brokenVersion,
+    });
   });
 });

@@ -21,6 +21,7 @@ import { runPusher } from '@handspike/hub/src/runs/push.js';
 import { hubBuilds } from '@handspike/hub/src/update/builds.js';
 import { updateRunner } from '@handspike/hub/src/update/runner.js';
 import { updateScheduler } from '@handspike/hub/src/update/schedule.js';
+import type { UpdateScheduler } from '@handspike/hub/src/update/schedule.js';
 import { connectAgent } from '@handspike/service/agent-connection.js';
 import type { ConnectionData } from '@handspike/service/hub-connections.js';
 import { issueServingCertificate, makeTrustAnchor } from '@handspike/service/hub-identity.js';
@@ -98,12 +99,16 @@ type RoundTripOptions = {
   /** How long step 1 waits for a connection open for calls. */
   readonly connectionWaitMs?: number;
   /**
-   * The Hub starts the steps for a Node once its connection is open for calls, as `serve` does;
-   * otherwise only the test starts them.
+   * The Hub starts the steps for a Node once its connection is open for calls and after each report,
+   * as `serve` does; otherwise only the test starts them.
    */
   readonly bringOnOpen?: boolean;
   /** The Agent starts at once; otherwise the test starts it. */
   readonly started?: boolean;
+  /** Whether the build an update placed starts; otherwise the Agent stays down until the test starts it. */
+  readonly newBuildStarts?: boolean;
+  /** The bound of step 1. */
+  readonly updateCallBoundMs?: number;
 };
 
 /**
@@ -114,7 +119,9 @@ async function roundTrip({
   bringOnOpen = false,
   connectionWaitMs = 5000,
   hubCredentialHash,
+  newBuildStarts = true,
   started = true,
+  updateCallBoundMs = 10_000,
 }: RoundTripOptions = {}) {
   anchor ??= makeTrustAnchor(runOpenssl);
   const hubAnchor = await anchor;
@@ -130,6 +137,7 @@ async function roundTrip({
   const issued = pairOnHub(database, node, now());
   const builds = hubBuilds(join(scratch, 'builds'), hubVersion);
   const opened: { handle?: (opening: typeof node) => void } = {};
+  const reported: { handle?: UpdateScheduler['afterReport'] } = {};
   const links = agentLinks({
     database,
     now,
@@ -141,6 +149,7 @@ async function roundTrip({
     builds,
     readiness: () => undefined,
     recordReport: reportRecorder(database, now),
+    reportRecorded: async (from, report) => reported.handle?.(from, report),
     version: hubVersion,
   });
   const server = Bun.serve<ConnectionData>({
@@ -166,7 +175,7 @@ async function roundTrip({
     pollMs: 20,
     pushLocks,
     retryMs: 50,
-    updateCallBoundMs: 10_000,
+    updateCallBoundMs,
     updateLocks: join(scratch, 'update'),
     version: hubVersion,
   });
@@ -179,6 +188,7 @@ async function roundTrip({
     warn: () => {},
   });
   if (bringOnOpen) {
+    reported.handle = scheduler.afterReport;
     const handle = afterOpenForCalls({
       database,
       now,
@@ -260,7 +270,9 @@ async function roundTrip({
             seen.restarts += 1;
             connection?.stop();
             await own.placeForRestart();
-            start();
+            if (newBuildStarts) {
+              start();
+            }
           })();
         }, 0);
       },
@@ -428,4 +440,23 @@ test('an Agent that refuses the Hub’s credential at the hello fails step 1 at 
   });
   expect(seen.served).toEqual([]);
   expect(readFileSync(agentPath, 'utf8')).toBe('agent 0.5.1');
+});
+
+test('an Agent whose new build does not start waits for the operator, and its late start clears that', async () => {
+  writeFileSync(agentPath, 'agent 0.5.1');
+  writeFileSync(cliPath, 'cli 0.5.1');
+  const { database, seen, start } = await roundTrip({
+    bringOnOpen: true,
+    connectionWaitMs: 300,
+    newBuildStarts: false,
+    updateCallBoundMs: 1500,
+  });
+  const standing = () => updateStore(database).get(node);
+  await until(() => standing()?.state === 'operator', 'the Hub asks for the operator');
+  expect(readFileSync(agentPath, 'utf8')).toBe(`agent ${hubVersion}`);
+  expect(standing()?.notBack).toMatchObject({ version: hubVersion });
+  start();
+  await until(() => standing()?.state === 'current', 'the late report clears the state');
+  expect(standing()?.notBack).toBeUndefined();
+  expect(seen.served.filter((name) => name === 'update')).toHaveLength(1);
 });

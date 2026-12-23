@@ -158,6 +158,10 @@ export function describeState(state: StateAnswer): string[] {
   });
   lines.push(`Latest captures: ${captures.join('; ')}.`);
   lines.push(state.behind === null ? `${node} is not behind.` : describeBehind(state.behind));
+  // A Node behind for its version already names the update in why it is behind.
+  if (state.update !== undefined && state.behind?.detail.includes(state.update.detail) !== true) {
+    lines.push(`Update: ${state.update.detail}`);
+  }
   lines.push(...describeDrift(state.drift));
   lines.push(...describePackages(state.packages));
   if (state.runs.length > 0) {

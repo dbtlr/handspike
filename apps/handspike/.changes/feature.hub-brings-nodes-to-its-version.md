@@ -2,6 +2,9 @@
 - Add `--builds` to `handspike-hub serve`, `node adopt`, and `node update`: the folder that holds `<version>/handspike-agent-<target>` and `<version>/handspike-<target>` for each build target, `builds` beside the database by default.
 - Add `--update-call-bound` and `--reinstall-bound` to `handspike-hub serve` and `node update`: how many seconds the update call and the reinstall each have, 900 and 600 by default.
 - Change `handspike-hub node adopt` to refuse while the Hub reinstalls the same Node or machine over SSH, as it refuses while another adoption of it runs; the reinstall likewise fails while an adoption runs there.
-- Add `handspike-hub node update <node>`, which runs the steps again for a Node whose steps both failed, once an operator has recovered it, and writes each attempt's outcome as JSON.
+- Add `handspike-hub node update <node>`, which runs the steps again for a Node that needs the operator, once an operator has recovered it, and writes each attempt's outcome as JSON.
 - Change the Node's CLI to be placed by the Hub at `~/.local/bin/handspike`, beside the Agent's binary. Nothing puts it on `PATH`.
 - Change `node apply` and `apply` to push no run while a step that brings the Node to the Hub's version is under way; a Node behind for its version names the step, the version, and how each step failed.
+- Mark a Node as needing the operator when its Agent accepted an update and no report from the new build arrives within the bound, with a warning that says how to put a working Agent back by hand. A late report clears the mark. An Agent that accepted no update stays offline, and the Hub retries it.
+- Wait to update an Agent while it works on a run, such as a stage of a procedure, because the update restarts it. `handspike-hub node update` refuses until the run ends.
+- Add `update` to `handspike-hub node list` and `handspike state`: where an unfinished update stands, and what to do about it.

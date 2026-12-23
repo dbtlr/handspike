@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import type { Exchange } from '@handspike/api/connection.js';
 import { authorizationHeader } from '@handspike/api/credential.js';
-import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newAttemptIdentity, newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { applyPath, hubRunPath, planPath, statePath } from '@handspike/api/paths.js';
 import {
   applyAnswerSchema,
@@ -25,6 +25,7 @@ import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import type { TestPairing } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
+import { updateStore } from '../database/updates.js';
 import { hubApp } from '../http/app.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
@@ -453,6 +454,22 @@ test('state for a Node that never reported has no last report and every capture 
   );
   expect(answer).toMatchObject({ behind: null, lastReport: null, node: 'node-b', runs: [] });
   expect(answer.providers.every(({ outcome }) => outcome === 'missing')).toBe(true);
+});
+
+test('state names an update that needs the operator, and nothing once the Node is at the version', async () => {
+  const app = appFor(undefined);
+  const update = async () =>
+    stateAnswerSchema.parse(await (await send(app, 'GET', statePath)).json()).update;
+  expect(await update()).toBeUndefined();
+  const updates = updateStore(database);
+  updates.startStep(nodeA, version, 1, newAttemptIdentity(), 'schedule', now());
+  updates.endStep(nodeA, 'failed', 'It failed.', 'operator', now());
+  expect(await update()).toMatchObject({
+    detail: expect.stringContaining('It failed.'),
+    state: 'operator',
+  });
+  updates.settle(nodeA, version, now());
+  expect(await update()).toBeUndefined();
 });
 
 test('state answers the Node’s latest drift snapshot, and leaves it out when there is none', async () => {

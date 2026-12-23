@@ -991,6 +991,18 @@ export const migrations: readonly Migration[] = [
         CHECK (apply_started IN (0, 1));
     `,
   },
+  {
+    name: 'Accepted Agent updates',
+    number: 26,
+    // `accepted_at` is when the Hub heard that the Agent accepted an attempt's update call and would
+    // restart into the new build, and `accepted_by` the instance that did. Both are NULL for an
+    // attempt no Agent accepted, one that staged the CLI alone, and one made before this.
+    sql: `
+      ALTER TABLE update_attempt ADD COLUMN ${optionalInstant('accepted_at')};
+      ALTER TABLE update_attempt ADD COLUMN accepted_by TEXT
+        CHECK (accepted_by IS NULL OR length(accepted_by) = 36);
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */
