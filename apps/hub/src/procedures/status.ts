@@ -22,7 +22,7 @@ import { isPaired } from '../rollouts/missed.js';
 // stopped still completes the picture.
 
 /** How a stage's work on one Node ended, or where it stands. */
-type NodeOutcome =
+export type NodeOutcome =
   /** The stage has not reached the Node. */
   | 'not-started'
   | 'running'
@@ -79,13 +79,12 @@ export type ProcedureStatus = {
   readonly catchUp: readonly NodeIdentity[];
 };
 
-/** The latest run of one procedure, as the list of procedures shows it. */
-export type ProcedureSummary = Pick<
-  ProcedureStatus,
-  'procedure' | 'state' | 'startedAt' | 'endedAt'
->;
+/** The latest run of one procedure, or the rollback that followed it, as the list of procedures shows it. */
+export type ProcedureSummary = Pick<ProcedureStatus, 'procedure' | 'startedAt' | 'endedAt'> & {
+  readonly state: ProcedureRunState | 'rolling-back' | 'rolled-back' | 'rollback-stopped';
+};
 
-function outcomeOf(run: RunRecord | undefined, givenUp: boolean): NodeOutcome {
+export function outcomeOf(run: RunRecord | undefined, givenUp: boolean): NodeOutcome {
   if (run === undefined || run.outcome === 'refused' || run.outcome === 'withdrawn') {
     return 'not-started';
   }
@@ -99,7 +98,7 @@ function outcomeOf(run: RunRecord | undefined, givenUp: boolean): NodeOutcome {
 }
 
 // The status of an operation, with one an Agent's stop cut short told apart.
-const statusOf = ({ detail, neverRan, outcomeUnknown, status }: RecordedOperation) => ({
+export const statusOf = ({ detail, neverRan, outcomeUnknown, status }: RecordedOperation) => ({
   ...(detail !== undefined && { detail }),
   status: outcomeUnknown || neverRan ? ('interrupted' as const) : status,
 });
@@ -240,13 +239,22 @@ export const summaryOf = ({
   state,
 });
 
+const summaryWords: Readonly<Record<ProcedureSummary['state'], string>> = {
+  completed: 'completed',
+  'rollback-stopped': 'rollback stopped',
+  'rolled-back': 'rolled back',
+  'rolling-back': 'rolling back',
+  running: 'running',
+  stopped: 'stopped',
+};
+
 export const describeSummary = ({
   endedAt,
   procedure,
   startedAt,
   state,
 }: ProcedureSummary): string =>
-  `${procedure}: ${state}, started ${startedAt}${endedAt === undefined ? '' : `, ended ${endedAt}`}.`;
+  `${procedure}: ${summaryWords[state]}, started ${startedAt}${endedAt === undefined ? '' : `, ended ${endedAt}`}.`;
 
 const outcomeWords: Readonly<Record<NodeOutcome, string>> = {
   'caught-up': 'caught up',
@@ -258,7 +266,7 @@ const outcomeWords: Readonly<Record<NodeOutcome, string>> = {
   'to-catch-up': 'still has to catch up',
   unknown: 'outcome unknown',
 };
-const stageWords: Readonly<Record<StageState, string>> = {
+export const stageWords: Readonly<Record<StageState, string>> = {
   completed: 'completed',
   pending: 'not started',
   running: 'running',

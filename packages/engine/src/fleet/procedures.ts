@@ -53,12 +53,32 @@ export type Stage = StepStage | RolloutStage;
 
 export const isRollout = (stage: Stage): stage is RolloutStage => 'rollout' in stage;
 
+/** What a failed step does: roll back what the procedure applied, or leave it in place. */
+export const failureChoiceSchema = z.enum(['rollback', 'stop']);
+export type FailureChoice = z.infer<typeof failureChoiceSchema>;
+
 export type Procedure = {
   readonly name: string;
   /** The names of the values an operator supplies at each start. */
   readonly inputs: readonly string[];
+  /** What the file says a failed step does. `failureChoice` gives the choice when it says nothing. */
+  readonly onFailure?: FailureChoice;
   readonly stages: readonly Stage[];
 };
+
+/**
+ * What a failed step of `procedure` does: what the operator chose for the run, then what the file
+ * says, and otherwise a rollback when any step declares a down.
+ */
+export function failureChoice(
+  { onFailure, stages }: Pick<Procedure, 'onFailure' | 'stages'>,
+  chosen?: FailureChoice,
+): FailureChoice {
+  const declaresDown = stages.some(
+    (stage) => !isRollout(stage) && stage.steps.some(({ down }) => down !== undefined),
+  );
+  return chosen ?? onFailure ?? (declaresDown ? 'rollback' : 'stop');
+}
 
 export class ProcedureNotFoundError extends FatalError {
   static override readonly code = 'procedure-not-found';
@@ -82,6 +102,7 @@ const inputName = z
   );
 const document = z.strictObject({
   inputs: z.array(inputName).default([]),
+  onFailure: failureChoiceSchema.optional(),
   stages: z.array(z.unknown()).min(1),
 });
 const stageFields = z.strictObject({
@@ -153,6 +174,35 @@ function checkReferences(steps: readonly ProcedureStep[], where: (step: string) 
   }
 }
 
+// A rollback reads a step's output again through its check, and an action has none. So a step with a
+// down takes no output that comes from an action, whether directly or through the steps above it.
+// The references have been checked, so every producer is above the step that takes its output.
+function checkDowns(steps: readonly ProcedureStep[], where: (step: string) => string) {
+  // The action that each step's outputs lead back to, for the steps that have one.
+  const actions = new Map<string, string>();
+  for (const step of steps) {
+    for (const input of Object.values(step.inputs)) {
+      const action = typeof input === 'string' ? undefined : actions.get(input.step);
+      if (typeof input === 'string' || action === undefined) {
+        continue;
+      }
+      if (step.down !== undefined) {
+        const source =
+          input.step === action
+            ? `action ${action}`
+            : `step ${input.step}, whose own inputs lead back to action ${action}`;
+        throw new Error(
+          `${where(step.name)}a step with a down cannot take output ${input.output} from ${source}, because a rollback cannot read an action's output again. Have ${action} write the value to a file that the down reads`,
+        );
+      }
+      actions.set(step.name, action);
+    }
+    if (step.check === undefined) {
+      actions.set(step.name, step.name);
+    }
+  }
+}
+
 // The name as the plan has it on the Node, so that one spelled another way cannot miss it.
 function entryName(kind: RolloutEntry['kind'], name: string): string {
   if (name.includes('${')) {
@@ -221,19 +271,20 @@ function readStage(value: unknown, position: number): Stage {
     (step) => `${stageAt}: step ${step}`,
   );
   checkReferences(steps, where);
+  checkDowns(steps, where);
   return { name, on, steps };
 }
 
 function readProcedure(name: string, raw: unknown): Procedure {
   read(procedureNameSchema, name, `the file name "${name}": `);
-  const { inputs, stages: declared } = read(document, raw ?? {});
+  const { inputs, onFailure, stages: declared } = read(document, raw ?? {});
   refuseRepeats(inputs, (input) => `input ${input}`);
   const stages = declared.map(readStage);
   refuseRepeats(
     stages.map((stage) => stage.name),
     (stage) => `stage ${stage}`,
   );
-  return { inputs, name, stages };
+  return { inputs, name, stages, ...(onFailure !== undefined && { onFailure }) };
 }
 
 /** The names of the fleet's procedure files, sorted, valid or not. */

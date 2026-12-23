@@ -30,7 +30,7 @@ wrong, so follow `position` even when the times go backwards.
 
 | Source | Match entries by | What happened |
 | --- | --- | --- |
-| `operator` | Node, `run` and `subject` | The Hub pushed an apply, continued one after a report, or sent a stage of a procedure. A `planned` entry names a change the run carries out ([Read what a run changed](#read-what-a-run-changed)). The Agent logs `working` before waiting for the Hub's acknowledgment. It can only start the operation after that acknowledgment. |
+| `operator` | Node, `run` and `subject` | The Hub pushed an apply, continued one after a report, or sent a stage of a procedure or of its rollback. A `planned` entry names a change the run carries out ([Read what a run changed](#read-what-a-run-changed)). The Agent logs `working` before waiting for the Hub's acknowledgment. It can only start the operation after that acknowledgment. |
 | `agent` | Node, `log` and `attempt` | The Agent logged `started` locally. The start's sequence in its state-shift log identifies the attempt. It has no Hub run. |
 | `job` | Node and the `name`, `installation` and `scheduledAt` in `occurrence` | The Node's scheduler handled a due time. Follow the occurrence across Agent restarts and log changes. |
 
@@ -93,6 +93,14 @@ that names the stage and the procedure. Every entry of a step has a subject such
 `procedures.step:update-service.server.install`: the procedure, the stage and the
 step. When a Node comes back after the procedure stopped, each step it had not
 started is `skipped`, and the step it was running keeps its own outcome.
+
+A stage's [rollback](procedures.md#roll-back) on a Node is a run as well. Each
+down gets a `planned` entry with the provider `procedures`, the action `run`,
+and a `detail` that starts with the rollback, the stage and the procedure, such
+as `rollback of stage server of procedure update-service: run the down of
+install (user, check as user)`. Every entry of a down has a subject such as
+`procedures.down:update-service.server.install`, so a step's apply and its down
+are told apart by the subject.
 
 A stage that rolls out declarations logs the changes an apply would, with the
 same subjects and providers. The `detail` of each `planned` entry starts with

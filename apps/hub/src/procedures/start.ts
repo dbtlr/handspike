@@ -1,10 +1,12 @@
 import { planDigestSchema } from '@handspike/api/requests.js';
+import { failureChoiceSchema } from '@handspike/engine/fleet/procedures.js';
 import { z } from 'zod';
 
 import { procedureRunIdentitySchema } from '../database/procedures.js';
 import type { ProcedureRequest } from './plan.js';
 
-// Starting a run: what `procedure run` hands the serving Hub, and how the Hub answers it.
+// Starting a run or a rollback: what `procedure run` and `procedure rollback` hand the serving Hub, and
+// how the Hub answers them.
 
 /** A run under the approval `digest`. */
 export type StartRequest = ProcedureRequest & { readonly digest: string };
@@ -14,7 +16,14 @@ export const startRequestSchema = z.strictObject({
   digest: planDigestSchema,
   from: z.string().optional(),
   inputs: z.record(z.string(), z.string()),
+  onFailure: failureChoiceSchema.optional(),
 });
+
+/** The rollback of the latest attempt of `procedure` under the approval `digest`. */
+export type RollbackRequest = { readonly digest: string; readonly procedure: string };
+
+/** The body of a rollback's start. The Hub has the input values, so it takes none. */
+export const rollbackRequestSchema = z.strictObject({ digest: planDigestSchema });
 
 const problems = z.array(z.string());
 

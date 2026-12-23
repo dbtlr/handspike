@@ -5,7 +5,13 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { composeNodeVariables } from '../layers/compose.js';
-import { loadProcedure, procedureNames, stageNodes, stageSteps } from './procedures.js';
+import {
+  failureChoice,
+  loadProcedure,
+  procedureNames,
+  stageNodes,
+  stageSteps,
+} from './procedures.js';
 import type { StageSelector, StepStage } from './procedures.js';
 import { findHost, loadFleet } from './repo.js';
 
@@ -190,7 +196,34 @@ test.each([
   ['a step named twice', stage('{name: s, apply: x}, {name: s, apply: y}'), /step s .*twice/u],
   ['a step without an apply', stage('{name: s, check: x}'), /step s.*apply/u],
   ['a step with a state', stage('{name: s, apply: x, state: present}'), /step s.*no state/u],
-  ['a step with a down', stage('{name: s, apply: x, down: y}'), /step s.*no down/u],
+  ['an empty down', stage("{name: s, apply: x, down: ' '}"), /step s.*down/u],
+  [
+    'a down and an output with a reserved name',
+    stage('{name: s, check: x, apply: x, down: y, outputs: [HOME]}'),
+    /step s.*output HOME/u,
+  ],
+  [
+    'an unknown failure choice',
+    `onFailure: retry\n${stage('{name: s, apply: x}')}`,
+    /onFailure.*rollback.*stop/u,
+  ],
+  [
+    'a down that takes an output from an action',
+    stage(
+      '{name: open, apply: x, outputs: [id]}, {name: use, apply: x, down: y, inputs: {ID: {step: open, output: id}}}',
+    ),
+    /stage only, step use: .*output id.*action open.*Have open write the value to a file/u,
+  ],
+  [
+    'a down that takes an output that leads back to an action through a chain',
+    stage(
+      `{name: open, apply: x, outputs: [id]},
+       {name: read, check: x, apply: x, outputs: [a], inputs: {ID: {step: open, output: id}}},
+       {name: again, check: x, apply: x, outputs: [b], inputs: {A: {step: read, output: a}}},
+       {name: use, check: x, apply: x, down: y, inputs: {FIRST: text, B: {step: again, output: b}}}`,
+    ),
+    /stage only, step use: .*output b.*step again.*action open.*Have open write the value to a file/u,
+  ],
   [
     'a step with needsFacts',
     stage('{name: s, apply: x, needsFacts: []}'),
@@ -226,6 +259,37 @@ test.each([
   const failed = load(text);
   await expect(failed).rejects.toThrow('fleet/procedures/update.yaml is invalid');
   await expect(failed).rejects.toThrow(message);
+});
+
+test('a step reads its down, which may take outputs of checked steps', async () => {
+  const { stages } = await load(
+    stage(
+      `{name: a, check: x, apply: x, outputs: [o]},
+       {name: b, check: x, apply: x, outputs: [HOME], inputs: {O: {step: a, output: o}}},
+       {name: c, apply: x, down: "undo c", inputs: {O: {step: b, output: HOME}}}`,
+    ),
+  );
+  expect((stages as StepStage[])[0]?.steps.map(({ down }) => down)).toEqual([
+    undefined,
+    undefined,
+    'undo c',
+  ]);
+});
+
+test('a failed step does what the operator chose, then the file, then what the downs call for', async () => {
+  const plain = stage('{name: s, apply: x}');
+  // The down is in a later stage than the first.
+  const withDown = `stages:
+  - {name: a, on: {node: n}, rollout: [{use: x}]}
+  - {name: b, on: {node: n}, steps: [{name: s, apply: x}, {name: t, apply: x, down: y}]}`;
+  expect(failureChoice(await load(plain))).toBe('stop');
+  expect(failureChoice(await load(withDown))).toBe('rollback');
+  const stops = await load(`onFailure: stop\n${withDown}`);
+  expect(stops.onFailure).toBe('stop');
+  expect(failureChoice(stops)).toBe('stop');
+  expect(failureChoice(await load(`onFailure: rollback\n${plain}`))).toBe('rollback');
+  expect(failureChoice(stops, 'rollback')).toBe('rollback');
+  expect(failureChoice(await load(withDown), 'stop')).toBe('stop');
 });
 
 test('a reference to a step of another stage is refused', async () => {

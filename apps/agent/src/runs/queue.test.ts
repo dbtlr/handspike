@@ -432,6 +432,48 @@ test('a run the Hub ended while the Node was away starts no further operation, a
   expect(steps.applied).toEqual(['a', 'd']);
 });
 
+test('an ended operation says whether its apply started, which a check that holds or fails never does', async () => {
+  const { formula } = stepFormula(fakeHub());
+  const checked: Formula<{ name: string }, boolean> = {
+    ...formula,
+    name: 'test.checked',
+    probe: async (_context, { name }) => {
+      if (name === 'broken') {
+        throw new Error('check exited 3');
+      }
+      return { found: name === 'holds', known: true };
+    },
+  };
+  const { loop: running, queue: runs } = start({ formulas: [checked] });
+  const run = newRunIdentity();
+  const probed = (name: string): RunOperation => ({
+    ...step(name),
+    formula: 'test.checked',
+    id: `test.checked:${name}`,
+  });
+  push(running, runs, run, [
+    step('applies'),
+    step('fail-apply'),
+    probed('holds'),
+    probed('broken'),
+    probed('still-fails'),
+  ]);
+  await runs.idle();
+  const endings = running
+    .log()
+    .runEntries(run)
+    .map(({ payload }) => payload as Record<string, unknown>)
+    .filter(({ status }) => status === 'completed' || status === 'failed')
+    .map(({ applyStarted, operation, status }) => [operation, status, applyStarted]);
+  expect(endings).toEqual([
+    ['test.step:applies', 'completed', true],
+    ['test.step:fail-apply', 'failed', true],
+    ['test.checked:holds', 'completed', undefined],
+    ['test.checked:broken', 'failed', undefined],
+    ['test.checked:still-fails', 'failed', true],
+  ]);
+});
+
 test('a run the Hub ended before the Agent began it starts nothing', async () => {
   const { hub, loop: running, queue: runs, steps } = start();
   hub.offline = true;

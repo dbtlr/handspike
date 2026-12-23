@@ -44,6 +44,7 @@ const newRun = (over: Partial<NewProcedureRun> = {}): NewProcedureRun => ({
   from: undefined,
   identity: newProcedureRunIdentity(),
   inputs: { version: '2.4.0' },
+  onFailure: 'stop',
   procedure: 'update',
   stages: [
     {
@@ -62,7 +63,7 @@ const step: RunOperation = {
   attended: false,
   barrier: false,
   formula: 'procedures.step',
-  formulaVersion: 1,
+  formulaVersion: 2,
   id: 'procedures.step:update.server.install',
   inputs: {},
   requires: [],
@@ -96,11 +97,16 @@ test('a procedure run is recorded with its stages, their Nodes and steps, before
   const run = newRun();
   store.record(run, at(1));
   expect(store.get(run.identity)).toEqual({
+    attempt: run.identity,
     digest: run.digest,
+    earlier: [],
     endedAt: undefined,
     from: undefined,
     identity: run.identity,
     inputs: { version: '2.4.0' },
+    onFailure: 'stop',
+    onFailureGiven: false,
+    order: [],
     procedure: 'update',
     reason: undefined,
     stages: [
@@ -159,7 +165,7 @@ test('the latest run of each procedure is listed by name', () => {
   expect(store.list().map(({ identity }) => identity)).toEqual([backup.identity, latest.identity]);
 });
 
-test('an input value is kept redacted, and its true value only encrypted, until the run ends', () => {
+test('an input value is kept redacted, and its true value only encrypted', () => {
   const run = newRun({ inputs: { 'api-token': 'plain-words-9317', version: '2.4.0' } });
   store.record(run, at(1));
   expect(store.get(run.identity)?.inputs).toEqual({
@@ -171,8 +177,6 @@ test('an input value is kept redacted, and its true value only encrypted, until 
   const scan = scanFolder(folder, 'plain-words-9317');
   expect(scan.scanned).toContain('copy.db');
   expect(scan.holding).toEqual([]);
-  store.stop(run.identity, 'x', at(2));
-  expect(store.sealedInputs(run.identity)).toBeUndefined();
 });
 
 test('a Node is busy in a procedure that still runs, in any of its stages', () => {

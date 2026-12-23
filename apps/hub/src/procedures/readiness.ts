@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { ListedStage } from '@handspike/engine/fleet/rollouts.js';
-import { procedureStep } from '@handspike/engine/formulas/procedures.js';
+import { procedureDown, procedureStep } from '@handspike/engine/formulas/procedures.js';
 import { packageObservation } from '@handspike/engine/packages/schema.js';
 import { selectionDigest } from '@handspike/engine/packages/selection.js';
 import { observed } from '@handspike/engine/plan/types.js';
@@ -26,10 +26,12 @@ function agentProblem({ database, version }: Context, node: NodeIdentity): strin
   if (report !== undefined && report.versions.agent !== version) {
     return `${node}'s Agent is at version ${report.versions.agent} and the Hub at ${version}, so it cannot run a procedure's steps. ${update}`;
   }
-  const holds = report?.formulas.some(
-    ({ name, version: at }) => name === procedureStep.name && at === procedureStep.version,
+  const holds = [procedureStep, procedureDown].every((formula) =>
+    report?.formulas.some(
+      ({ name, version: at }) => name === formula.name && at === formula.version,
+    ),
   );
-  return holds === true ? undefined : `${node}'s Agent cannot run a procedure's steps. ${update}`;
+  return holds ? undefined : `${node}'s Agent cannot run a procedure's steps. ${update}`;
 }
 
 /** Says that `node` is not Ready, and what it is, or `undefined` when it is Ready. */
@@ -42,6 +44,18 @@ export function notReady(
   return state === 'ready'
     ? undefined
     : `${node} is not Ready: it is ${state === 'pair-again' ? 'to pair again' : state}`;
+}
+
+/**
+ * Says that a run or a rollback of `procedure` is still going, which keeps another from starting, on
+ * whatever Nodes: both would work on the one attempt.
+ */
+export function stillGoing(database: Database, procedure: string): string | undefined {
+  const kind = procedureStore(database).going(procedure);
+  return (
+    kind &&
+    `A ${kind} of ${procedure} is still going. handspike-hub procedure status ${procedure} shows it.`
+  );
 }
 
 /**

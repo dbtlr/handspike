@@ -7,6 +7,7 @@ import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import { runPushSchema } from '@handspike/api/run.js';
 import type { RunPush } from '@handspike/api/run.js';
+import type { FailureChoice } from '@handspike/engine/fleet/procedures.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
@@ -26,7 +27,13 @@ import { failedNetworkChange } from '../network/fixture.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 import type { SentCall } from '../runs/scripted-calls.js';
-import { procedureCheckout, readyNode, updateProcedure } from './fixture.js';
+import {
+  procedureCheckout,
+  procedureFormulas,
+  readyNode,
+  stoppedRun,
+  updateProcedure,
+} from './fixture.js';
 import { composeProcedure } from './plan.js';
 import { procedureRunner } from './runner.js';
 import type { ProcedureRunner } from './runner.js';
@@ -157,9 +164,17 @@ function serve(checkout: string | undefined) {
   return runner;
 }
 
-const request = (over: { from?: string; version?: string; procedure?: string } = {}) => ({
+const request = (
+  over: {
+    from?: string;
+    onFailure?: FailureChoice;
+    version?: string;
+    procedure?: string;
+  } = {},
+) => ({
   from: over.from,
   inputs: new Map([['version', over.version ?? '2.4.0']]),
+  onFailure: over.onFailure,
   procedure: over.procedure ?? 'update',
 });
 
@@ -216,7 +231,8 @@ function finish(
         return end ? [entry({ detail: 'not tried', operation, run, status })] : [];
       }
       default: {
-        return [working, entry({ detail: `${status} it`, operation, run, status })];
+        const payload = { applyStarted: true, detail: `${status} it`, operation, run, status };
+        return [working, entry(payload)];
       }
     }
   });
@@ -348,15 +364,13 @@ test('one Node that fails a check of the start keeps the whole run from starting
   expect(await start(checkout)).toMatchObject({
     problems: [expect.stringContaining('handspike-hub node update node-b')],
   });
-  agents
-    .get(nodeB)!
-    .report({ formulas: [{ name: 'procedures.step', version: 1 }], version: '0.3.0' });
+  agents.get(nodeB)!.report({ formulas: procedureFormulas, version: '0.3.0' });
   expect(await start(checkout)).toMatchObject({
     problems: [expect.stringMatching(/version 0\.3\.0.*node update node-b/u)],
   });
   expect(pushes).toEqual([]);
   // The stages before the one the run starts from are left alone.
-  agents.get(nodeB)!.report({ formulas: [{ name: 'procedures.step', version: 1 }] });
+  agents.get(nodeB)!.report({ formulas: procedureFormulas });
   goAway(nodeA);
   expect((await start(checkout, { from: 'clients' })).outcome).toBe('started');
 });
@@ -1175,4 +1189,95 @@ test('an apply is refused while the Node works on a stage, and the stage’s end
   });
   finish(nodeA);
   expect(runStore(database).inProgress(nodeA)).toBeUndefined();
+});
+
+const procedureFile = 'fleet/procedures/update.yaml';
+const withDown = updateProcedure.replace(
+  'apply: touch installed',
+  'apply: touch installed\n        down: rm installed',
+);
+
+test('a run records its failure choice and what earlier runs left in place, and goes on although its own work is in place too', async () => {
+  addNode(nodeA);
+  addNode(nodeB);
+  const checkout = procedureCheckout({ [procedureFile]: withDown });
+  const first = stoppedRun(database, nodeA, agents.get(nodeA)!, {
+    applied: ['install'],
+    stage: 'server',
+  });
+  serve(checkout);
+  const run = started(await start(checkout));
+  expect(record(run)).toMatchObject({
+    attempt: first,
+    earlier: [{ down: expect.any(String), node: nodeA, stage: 'server', step: 'install' }],
+    onFailure: 'rollback',
+    onFailureGiven: false,
+  });
+  await reached(1);
+  finish(nodeA);
+  await reached(2);
+  finish(nodeB);
+  expect((await ended(run)).state).toBe('completed');
+  expect(procedureStore(database).sealedInputs(run)).toBeDefined();
+});
+
+test('an edit to the down of a step in place in a skipped stage stops the run before its next stage', async () => {
+  addNode(nodeA);
+  addNode(nodeB);
+  const checkout = procedureCheckout({ [procedureFile]: withDown });
+  stoppedRun(database, nodeA, agents.get(nodeA)!, { applied: ['install'], stage: 'server' });
+  serve(checkout);
+  const { digest } = await composeProcedure({ checkout, database }, request({ from: 'clients' }));
+  writeFileSync(join(checkout, procedureFile), withDown.replace('rm installed', 'rm other'));
+  expect(await runner.start({ ...request({ from: 'clients' }), digest })).toEqual({
+    outcome: 'plan-changed',
+  });
+  const three = `${withDown}  - {name: last, on: {node: node-b}, steps: [{name: end, apply: x}]}\n`;
+  writeFileSync(join(checkout, procedureFile), three);
+  const run = started(await start(checkout, { from: 'clients' }));
+  await reached(1);
+  writeFileSync(join(checkout, procedureFile), three.replace('rm installed', 'rm other'));
+  finish(nodeB);
+  expect((await ended(run)).reason).toMatch(
+    /changed since the approval: the down of step install of stage server.*in place on node-a, changed/u,
+  );
+  expect(pushes).toHaveLength(1);
+});
+
+test('an edit to what a failed step does stops the run, unless the operator chose it for the run', async () => {
+  addNode(nodeA);
+  addNode(nodeB);
+  const checkout = procedureCheckout();
+  serve(checkout);
+  const edited = async (over: Parameters<typeof request>[0]) => {
+    writeFileSync(join(checkout, procedureFile), updateProcedure);
+    const before = pushes.length;
+    const run = started(await start(checkout, over));
+    await reached(before + 1);
+    writeFileSync(join(checkout, procedureFile), `onFailure: rollback\n${updateProcedure}`);
+    finish(nodeA);
+    return run;
+  };
+  const chosen = await edited({ onFailure: 'stop' });
+  await reached(2);
+  finish(nodeB);
+  expect((await ended(chosen)).state).toBe('completed');
+  const run = await edited({});
+  expect((await ended(run)).reason).toMatch(/a failed step now means rollback, and meant stop/u);
+});
+
+test('a run that would roll back is refused while a Node with work in place cannot be reached', async () => {
+  addNode(nodeA);
+  addNode(nodeB);
+  const checkout = procedureCheckout({ [procedureFile]: withDown });
+  stoppedRun(database, nodeA, agents.get(nodeA)!, { applied: ['install'], stage: 'server' });
+  serve(checkout);
+  goAway(nodeA);
+  expect(await start(checkout, { from: 'clients' })).toEqual({
+    outcome: 'refused',
+    problems: [expect.stringMatching(/^node-a is not Ready/u)],
+  });
+  expect(await start(checkout, { from: 'clients', onFailure: 'stop' })).toMatchObject({
+    outcome: 'started',
+  });
 });

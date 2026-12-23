@@ -22,15 +22,22 @@ import { inventoryRefreshAnswerSchema } from '../inventory/refresh.js';
 import type { InventoryRefreshAnswer } from '../inventory/refresh.js';
 import { verifyAnswer } from '../network/recovery.js';
 import { startAnswerSchema } from '../procedures/start.js';
-import type { startRequestSchema } from '../procedures/start.js';
+import type { rollbackRequestSchema, startRequestSchema } from '../procedures/start.js';
 import { operatorUpdateAnswerSchema } from '../update/operator.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
-import { localPath, localProcedurePath, serveFolder, serveSocketFile } from './paths.js';
+import {
+  localPath,
+  localProcedurePath,
+  localProcedureRoute,
+  localRollbackRoute,
+  serveFolder,
+  serveSocketFile,
+} from './paths.js';
 import type { LocalWork } from './paths.js';
 
 // A Hub command's side of the serving Hub's local socket: `node apply`, `node update`,
-// `node inventory --refresh` and `procedure run` hand their work to the Hub serving their database, and read its
-// answer by its schema.
+// `node inventory --refresh`, `procedure run` and `procedure rollback` hand their work to the Hub serving
+// their database, and read its answer by its schema.
 
 /** No Hub serves the database: the socket is missing, nothing answers on it, or the Hub is stopping. */
 export class HubNotServingError extends FatalError {
@@ -91,6 +98,11 @@ export type LocalHub = {
   readonly startProcedure: (
     procedure: string,
     request: z.input<typeof startRequestSchema>,
+  ) => Promise<z.output<typeof startAnswerSchema>>;
+  /** Starts a rollback of the latest attempt of `procedure`, and answers the same way. */
+  readonly startRollback: (
+    procedure: string,
+    request: z.input<typeof rollbackRequestSchema>,
   ) => Promise<z.output<typeof startAnswerSchema>>;
   /** The update steps for `node`, as an operator's ask; answers once they end. */
   readonly update: (node: NodeIdentity, signal?: AbortSignal) => Promise<OperatorUpdateAnswer>;
@@ -180,7 +192,19 @@ export function localHub(databasePath: string, version: string): LocalHub {
       send(node, 'inventory', {}, inventoryRefreshAnswerSchema, signal),
     plan: async (node, request) => send(node, 'plan', request, planAnswerSchema),
     startProcedure: async (procedure, request) =>
-      post(localProcedurePath(procedure), `the start of ${procedure}`, request, startAnswerSchema),
+      post(
+        localProcedurePath(procedure, localProcedureRoute),
+        `the start of ${procedure}`,
+        request,
+        startAnswerSchema,
+      ),
+    startRollback: async (procedure, request) =>
+      post(
+        localProcedurePath(procedure, localRollbackRoute),
+        `the start of the rollback of ${procedure}`,
+        request,
+        startAnswerSchema,
+      ),
     update: async (node, signal) => send(node, 'update', {}, operatorUpdateAnswerSchema, signal),
     verify: async (node, identity, signal) =>
       send(node, 'verify-network', { identity }, verifyAnswer, signal),

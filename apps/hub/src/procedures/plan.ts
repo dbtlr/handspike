@@ -3,42 +3,56 @@ import type { Database } from 'bun:sqlite';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
-import { maxRunBytes, maxRunOperations, runOperationSchema } from '@handspike/api/run.js';
-import type { NetworkChecks, RunOperation } from '@handspike/api/run.js';
+import type { NetworkChecks } from '@handspike/api/run.js';
 import { redactText, redactValue } from '@handspike/engine/capture/redact.js';
 import {
+  failureChoice,
   isRollout,
   loadProcedure,
   selects,
   stageNodes,
   stageSteps,
 } from '@handspike/engine/fleet/procedures.js';
+import type { FailureChoice, Procedure } from '@handspike/engine/fleet/procedures.js';
 import { loadFleet } from '@handspike/engine/fleet/repo.js';
 import { readRollouts } from '@handspike/engine/fleet/rollouts.js';
 import type { ListedStage } from '@handspike/engine/fleet/rollouts.js';
 import { operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
-import { procedureStep, procedureThing } from '@handspike/engine/formulas/procedures.js';
+import { procedureDown, procedureStep } from '@handspike/engine/formulas/procedures.js';
 import { composeNodeVariables } from '@handspike/engine/layers/compose.js';
-import type { ProcedureStepInputs } from '@handspike/engine/layers/scripts.js';
-import type { Variables } from '@handspike/engine/layers/variables.js';
-import { EX_DATAERR, escapeControlCharacters, FatalError } from '@loomcli/core';
+import type { ProcedureDownInputs, ProcedureStepInputs } from '@handspike/engine/layers/scripts.js';
+import { escapeControlCharacters } from '@loomcli/core';
+import { z } from 'zod';
 
-import { networkChecksFor, networkChecksProblem } from '../apply/plan.js';
+import { networkChecksFor } from '../apply/plan.js';
+import { attemptToContinue, latestRecorded, stepsInPlace } from '../database/attempts.js';
+import type { ProcedureRunIdentity } from '../database/attempts.js';
+import { procedureStore } from '../database/procedures.js';
+import type { ProcedureRunRecord, RecordedEarlier } from '../database/procedures.js';
 import { releaseStore } from '../database/releases.js';
-import type { RunChange } from '../database/runs.js';
 import { listedThings, sameStage } from '../rollouts/gate.js';
 import type { ListedThing } from '../rollouts/gate.js';
 import { isPaired } from '../rollouts/missed.js';
+import { composeDowns, redactedByName } from './downs.js';
+import type { ComposedDowns, LeftStep } from './downs.js';
 import { describeListed, listedNetworkProblem, missingSudo, previewPart } from './listed.js';
 import type { ShownListed } from './listed.js';
-import { notReady, startProblems } from './readiness.js';
+import {
+  networkProblem,
+  ProcedureRefusedError,
+  sizeProblem,
+  stageOperations,
+} from './operations.js';
+import { notReady, startProblems, stillGoing } from './readiness.js';
 import { describeInputs } from './status.js';
 
 // The plan of a procedure run: the stages it covers, the Nodes each selects and each step as its
-// Node receives it. The digest binds only what the folder and the operator say, and what a rollout
-// stage released last, so nothing the Hub observes of a Node changes it.
+// Node receives it. The digest binds only what the folder and the operator say, what a rollout stage
+// released last, what earlier runs of the attempt left in place, and the run or rollback of the
+// procedure recorded last, so an approval is good for one start. Nothing else the Hub observes of a
+// Node changes it.
 
 export type ProcedureRequest = {
   readonly procedure: string;
@@ -46,18 +60,9 @@ export type ProcedureRequest = {
   readonly inputs: ReadonlyMap<string, string>;
   /** The stage to start from; the first when `undefined`. */
   readonly from: string | undefined;
+  /** What the operator chose that a failed step does; the procedure's file says it when absent. */
+  readonly onFailure?: FailureChoice | undefined;
 };
-
-/** The procedure cannot run as the operator asked for it. */
-export class ProcedureRefusedError extends FatalError {
-  static override readonly code = 'procedure-refused';
-  static override readonly exitCode = EX_DATAERR;
-
-  constructor(message: string) {
-    super(message);
-    this.name = 'ProcedureRefusedError';
-  }
-}
 
 type NodeSteps = {
   readonly node: NodeIdentity;
@@ -73,6 +78,8 @@ type NodeSteps = {
 export type ComposedProcedure = {
   readonly digest: string;
   readonly from: string;
+  /** Every stage of the procedure in the order written, those the run skips included. */
+  readonly order: readonly string[];
   readonly stages: readonly {
     readonly name: string;
     readonly nodes: readonly NodeSteps[];
@@ -81,19 +88,76 @@ export type ComposedProcedure = {
     /** The Nodes a stage before it selects, one the run skips included. */
     readonly follows: ReadonlySet<string>;
   }[];
+  /** What a failed step does. */
+  readonly onFailure: FailureChoice;
+  /** The attempt that the run continues, or `undefined` when it starts a new one. */
+  readonly continues: ProcedureRunIdentity | undefined;
+  /** The run or rollback of the procedure recorded last before this run, which the digest binds. */
+  readonly after: ProcedureRunIdentity | undefined;
+  /** What a rollback would do with the steps that earlier runs of the attempt left in place. */
+  readonly earlier: ComposedDowns;
+  /** The steps with a down that a rollback could run, in a stage before a rollout stage. */
+  readonly beforeRollout: readonly { readonly stage: string; readonly step: string }[];
   /** Every rollout stage of the fleet, as this reading of the folder has them. */
   readonly rollouts: readonly ListedStage[];
 };
 
-const sha256 = (value: unknown): string =>
+const inputValues = z.record(z.string(), z.string());
+
+export const sha256 = (value: unknown): string =>
   new Bun.CryptoHasher('sha256').update(canonicalJson(value)).digest('hex');
 
-/** Identifies one step as its Node receives it, to say later which one changed. */
-export const stepDigest = (step: ProcedureStepInputs): string => sha256(step);
+/** Identifies one step, or one down, as its Node receives it, to say later which one changed. */
+export const stepDigest = (step: ProcedureStepInputs | ProcedureDownInputs): string => sha256(step);
 
-/** Values by name, a sensitive one redacted, to show. */
-const redactedByName = (values: Variables): Map<string, string> =>
-  new Map([...values].map(([name, value]) => [name, String(redactValue(String(value), name))]));
+/** The steps that earlier runs left in place, as the approval of a run binds them. */
+export const earlierSteps = ({ left, stages }: ComposedDowns): RecordedEarlier[] => [
+  ...stages.flatMap(({ name: stage, nodes }) =>
+    nodes.flatMap(({ downs, node }) =>
+      downs.map(({ inputs, unknown }) => ({
+        ...(unknown !== undefined && { unknown }),
+        action: inputs.check === undefined,
+        down: stepDigest(inputs),
+        node,
+        stage,
+        step: inputs.name,
+      })),
+    ),
+  ),
+  ...left.map((each) => ({ ...each, down: null })),
+];
+
+/** The downs as a digest binds them: each as its Node receives it, with the mark the plan shows. */
+export const boundDowns = (stages: ComposedDowns['stages']) =>
+  stages.map(({ name, nodes }) => ({
+    name,
+    nodes: nodes.map(({ downs, node }) => ({
+      downs: downs.map(({ inputs, unknown = null }) => ({ inputs, unknown })),
+      node,
+    })),
+  }));
+
+// A rollback leaves what a rollout stage released, whatever it takes back in the stages before it.
+function downsBeforeRollout(
+  { stages }: Procedure,
+  start: number,
+  earlier: ComposedDowns,
+): ComposedProcedure['beforeRollout'] {
+  const last = stages.findLastIndex(isRollout);
+  const inPlace = new Set(
+    earlier.stages.flatMap(({ name, nodes }) =>
+      nodes.flatMap(({ downs }) => downs.map(({ inputs }) => `${name}.${inputs.name}`)),
+    ),
+  );
+  return stages.slice(0, Math.max(last, 0)).flatMap((stage, index) =>
+    isRollout(stage)
+      ? []
+      : stage.steps
+          .filter(({ down }) => down !== undefined)
+          .filter(({ name }) => index >= start || inPlace.has(`${stage.name}.${name}`))
+          .map(({ name }) => ({ stage: stage.name, step: name })),
+  );
+}
 
 function checkInputs(declared: readonly string[], { inputs, procedure }: ProcedureRequest) {
   const problems = [
@@ -131,13 +195,20 @@ function composeRollout(
 /**
  * Reads the procedure from the folder and fills in the stages the run covers for each Node they
  * select. Checks the whole file, but selects Nodes and fills in steps only from the stage the run
- * starts at. Throws for whatever makes the procedure impossible to run as written.
+ * starts at. Composes the downs of the steps that earlier runs of the attempt left in place, for a
+ * run started now, or for `recorded` as its approval had them. Throws for whatever makes the
+ * procedure impossible to run as written.
  */
 export async function composeProcedure(
   { checkout, database }: Pick<PlanSettings, 'checkout' | 'database'>,
   request: ProcedureRequest,
+  recorded?: Pick<ProcedureRunRecord, 'earlier' | 'identity'>,
 ): Promise<ComposedProcedure> {
   const { from, inputs, procedure: name } = request;
+  const continues = attemptToContinue(database, name);
+  const after = latestRecorded(database, name, recorded?.identity);
+  const inPlace =
+    recorded?.earlier ?? (continues === undefined ? [] : stepsInPlace(database, continues));
   const procedure = await loadProcedure(checkout, name);
   checkInputs(procedure.inputs, request);
   const names = procedure.stages.map((stage) => stage.name);
@@ -181,9 +252,18 @@ export async function composeProcedure(
           };
     }),
   );
+  const onFailure = failureChoice(procedure, request.onFailure);
+  const downs = await composeDowns({ checkout, fleet, inputs, procedure }, inPlace);
   const digest = sha256({
+    // Absent when nothing of the procedure is recorded.
+    ...(after !== undefined && { after }),
+    earlier: {
+      downs: boundDowns(downs.stages),
+      left: downs.left.map(({ node, stage, step }) => ({ node, stage, step })),
+    },
     from: first.name,
     inputs: Object.fromEntries(inputs),
+    onFailure,
     procedure: name,
     stages: stages.map((stage) => ({
       name: stage.name,
@@ -194,68 +274,19 @@ export async function composeProcedure(
       ),
     })),
   });
-  return { digest, from: first.name, rollouts, stages };
+  return {
+    after,
+    beforeRollout: downsBeforeRollout(procedure, start, downs),
+    continues,
+    digest,
+    earlier: downs,
+    from: first.name,
+    onFailure,
+    order: names,
+    rollouts,
+    stages,
+  };
 }
-
-/**
- * Why a stage that changes the network cannot be sent to `node`, or `undefined` when it can: the
- * check that follows needs something the Hub does not have.
- */
-export function networkProblem(
-  database: Database,
-  node: NodeIdentity,
-  steps: readonly ProcedureStepInputs[],
-): string | undefined {
-  const step = steps.find((each) => each.changesNetwork === true);
-  if (step === undefined) {
-    return undefined;
-  }
-  const lacks = networkChecksProblem(database, node, networkChecksFor(database, node));
-  return (
-    lacks &&
-    `step ${step.name} of stage ${step.stage} changes the network of ${node}, whose connection check needs ${lacks}`
-  );
-}
-
-/**
- * The run a stage is on `node`: one operation for each step, each waiting for the one above it. A
- * step that changes the network is an attended barrier followed by the Node's connection checks.
- */
-export function stageOperations(
-  database: Database,
-  node: NodeIdentity,
-  steps: readonly ProcedureStepInputs[],
-): RunOperation[] {
-  return steps.map((step, index) => {
-    const above = steps[index - 1];
-    const network = step.changesNetwork === true;
-    const parsed = runOperationSchema.safeParse({
-      ...operation(procedureStep, step, above === undefined ? [] : [procedureThing(above)]),
-      attended: network,
-      barrier: network,
-      ...(network && { network: networkChecksFor(database, node) }),
-    });
-    if (!parsed.success) {
-      throw new ProcedureRefusedError(
-        `step ${step.name} of stage ${step.stage} cannot be sent: ${parsed.error.issues.map(({ message }) => message).join('; ')}`,
-      );
-    }
-    return parsed.data;
-  });
-}
-
-/** What the activity audit log says of each step a stage's run carries out: never an input value. */
-export const plannedChanges = (steps: readonly ProcedureStepInputs[]): RunChange[] =>
-  steps.map((step) => ({
-    action: 'run',
-    detail: `stage ${step.stage} of procedure ${step.procedure}: ${describeOperation(builtInFormulas, operation(procedureStep, step))}`,
-    item: step.name,
-    operation: procedureThing(step),
-    provider: 'procedures',
-  }));
-
-// Room for what a push carries beside its operations.
-const pushMargin = 4096;
 
 function checkStage(
   database: Database,
@@ -267,25 +298,19 @@ function checkStage(
     if (problem !== undefined) {
       throw new ProcedureRefusedError(`${problem}.`);
     }
-    if (steps.length > maxRunOperations) {
-      throw new ProcedureRefusedError(
-        `stage ${name} has ${String(steps.length)} steps, and one run carries at most ${String(maxRunOperations)}.`,
-      );
-    }
-    const bytes = Buffer.byteLength(JSON.stringify(stageOperations(database, node, steps)));
-    if (bytes > maxRunBytes - pushMargin) {
-      throw new ProcedureRefusedError(
-        `stage ${name} is ${String(bytes)} bytes for ${node}, and one run carries at most ${String(maxRunBytes - pushMargin)}.`,
-      );
+    const large = sizeProblem(`stage ${name}`, node, stageOperations(database, node, steps));
+    if (large !== undefined) {
+      throw new ProcedureRefusedError(`${large}.`);
     }
   }
 }
 
-// What a step needs of the Node's sudo rules that the Hub does not know the Node to allow.
-function sudoProblems(
+/** What each step, or its down, needs of the Node's sudo rules that the Hub does not know it to allow. */
+export function sudoProblems(
   database: Database,
   node: NodeIdentity,
   steps: readonly ProcedureStepInputs[],
+  what: 'step' | 'down' = 'step',
 ): string[] {
   if (!steps.some((step) => step.elevation !== undefined || step.passwordlessSudo !== undefined)) {
     return [];
@@ -301,7 +326,7 @@ function sudoProblems(
     return missing === undefined
       ? []
       : [
-          `${node}: step ${step.name} of stage ${step.stage} needs ${missing}. A procedure carries no password, so the step fails if sudo asks for one.`,
+          `${node}: ${what === 'down' ? 'the down of ' : ''}step ${step.name} of stage ${step.stage} needs ${missing}. A procedure carries no password, so the ${what} fails if sudo asks for one.`,
         ];
   });
 }
@@ -317,6 +342,23 @@ export type ShownStep = {
   readonly inputs: ProcedureStepInputs['inputs'];
   readonly check?: string;
   readonly apply: string;
+  /** What a rollback runs to take the step's work back. */
+  readonly down?: string;
+};
+
+/** The down that a rollback would run for a step that earlier runs left in place. */
+export type ShownDown = Omit<ShownStep, 'apply' | 'down'> & {
+  readonly down: string;
+  /** The checks of the steps above that the down reads outputs from, in the order they run. */
+  readonly reads?: readonly { readonly name: string; readonly check: string }[];
+  /** Set when the Hub does not know how the step's apply, or an earlier try of its down, ended. */
+  readonly unknown?: 'apply' | 'down';
+};
+
+/** The downs of one stage, by Node, each in the order it runs. */
+export type ShownDowns = {
+  readonly name: string;
+  readonly nodes: readonly { readonly node: NodeIdentity; readonly downs: readonly ShownDown[] }[];
 };
 
 /** A procedure's plan as `procedure plan` shows it: no sensitive input value is in it. */
@@ -325,6 +367,15 @@ export type ProcedurePlan = {
   /** The stage the run starts from. */
   readonly from: string;
   readonly inputs: Readonly<Record<string, string>>;
+  /** What a failed step does. */
+  readonly onFailure: FailureChoice;
+  /** What earlier runs of the attempt left in place, when the run continues one that left any. */
+  readonly inPlace?: {
+    /** In the order they roll back. */
+    readonly stages: readonly ShownDowns[];
+    /** The steps that a rollback would leave in place. */
+    readonly left: readonly LeftStep[];
+  };
   readonly stages: readonly {
     readonly name: string;
     readonly nodes: readonly {
@@ -338,13 +389,15 @@ export type ProcedurePlan = {
   readonly digest: string;
 };
 
-function showStep(database: Database, node: NodeIdentity, step: ProcedureStepInputs): ShownStep {
-  const { apply, changesNetwork, check, inputs, name } = step;
+// What a step and its down show alike.
+function showCommon(
+  database: Database,
+  node: NodeIdentity,
+  { changesNetwork, check, inputs, name }: ProcedureStepInputs,
+): Pick<ShownStep, 'action' | 'check' | 'inputs' | 'name' | 'network'> {
   return {
     action: check === undefined,
-    apply: redactText(apply),
     ...(check !== undefined && { check: redactText(check) }),
-    description: describeOperation(builtInFormulas, operation(procedureStep, step)),
     inputs: Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [
         key,
@@ -356,7 +409,39 @@ function showStep(database: Database, node: NodeIdentity, step: ProcedureStepInp
   };
 }
 
-type PlanSettings = {
+const showStep = (
+  database: Database,
+  node: NodeIdentity,
+  step: ProcedureStepInputs,
+): ShownStep => ({
+  ...showCommon(database, node, step),
+  apply: redactText(step.apply),
+  description: describeOperation(builtInFormulas, operation(procedureStep, step)),
+  ...(step.down !== undefined && { down: redactText(step.down) }),
+});
+
+/** The composed downs of each stage, to show. */
+export const showDowns = (
+  database: Database,
+  stages: ComposedDowns['stages'],
+): readonly ShownDowns[] =>
+  stages.map(({ name, nodes }) => ({
+    name,
+    nodes: nodes.map(({ downs, node }) => ({
+      downs: downs.map(({ shown, unknown }) => ({
+        ...showCommon(database, node, shown),
+        description: describeOperation(builtInFormulas, operation(procedureDown, shown)),
+        down: redactText(shown.down),
+        ...(shown.reads.length > 0 && {
+          reads: shown.reads.map((read) => ({ check: redactText(read.check), name: read.name })),
+        }),
+        ...(unknown !== undefined && { unknown }),
+      })),
+      node,
+    })),
+  }));
+
+export type PlanSettings = {
   readonly checkout: string;
   readonly database: Database;
   readonly version: string;
@@ -373,7 +458,7 @@ export function checkStages(database: Database, { stages }: ComposedProcedure): 
  * The Nodes a run can finish without: those that only its last stage selects, when that stage rolls
  * out declarations. What they miss reaches them through catch-up.
  */
-export function mayMiss({ stages }: ComposedProcedure): ReadonlySet<NodeIdentity> {
+function mayMiss({ stages }: ComposedProcedure): ReadonlySet<NodeIdentity> {
   const last = stages.at(-1);
   const needed = new Set(
     stages.flatMap((stage) =>
@@ -383,15 +468,64 @@ export function mayMiss({ stages }: ComposedProcedure): ReadonlySet<NodeIdentity
   return new Set(last?.nodes.flatMap(({ node }) => (needed.has(node) ? [] : [node])));
 }
 
+/**
+ * The Nodes that the checks before a start cover: those of every stage and, when a failed step rolls
+ * back, those where the rollback would run a down for a step that earlier runs left in place. A Node
+ * that a rollback would reach is needed even where the last stage could finish without it.
+ */
+export function startChecks(composed: ComposedProcedure): {
+  readonly nodes: readonly NodeIdentity[];
+  readonly mayMiss: ReadonlySet<NodeIdentity>;
+} {
+  const reached =
+    composed.onFailure === 'rollback'
+      ? composed.earlier.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node))
+      : [];
+  return {
+    mayMiss: new Set([...mayMiss(composed)].filter((node) => !reached.includes(node))),
+    nodes: [...composed.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node)), ...reached],
+  };
+}
+
+// The record keeps the values of the run before redacted, and a redacted value still tells another
+// value apart, so this works after the store lost the true ones.
+function changedInputs(
+  database: Database,
+  { inputs, procedure }: ProcedureRequest,
+  { continues }: ComposedProcedure,
+): string[] {
+  const before = continues && procedureStore(database).latest(procedure)?.inputs;
+  if (before === undefined) {
+    return [];
+  }
+  const now = inputValues.parse(redactValue(Object.fromEntries(inputs)));
+  const names = [...new Set([...Object.keys(now), ...Object.keys(before)])]
+    .filter((name) => now[name] !== before[name])
+    .toSorted();
+  return names.length === 0
+    ? []
+    : [
+        `The input values differ from those of the run before: ${names.join(', ')}. A rollback fills every down with the values of the latest run, also for the steps that earlier runs left in place.`,
+      ];
+}
+
+const beforeRolloutWarnings = ({ beforeRollout }: ComposedProcedure): string[] =>
+  beforeRollout.length === 0
+    ? []
+    : [
+        `A rollback does not take back what a rollout stage released, and these steps before one declare a down: ${beforeRollout.map(({ stage, step }) => `${step} of stage ${stage}`).join(', ')}. After a rollback, the Nodes hold the released declarations beside whatever the downs restored, such as old data under new software. When a down changes something that a released declaration manages, the Node's next check-in reports it as drift, and its next apply or catch-up repairs it back.`,
+      ];
+
 /** The plan to show of a procedure composed from the folder, or the refusal of one that cannot run. */
 async function viewProcedure(
   { checkout, database, version }: PlanSettings,
-  { inputs, procedure }: ProcedureRequest,
+  request: ProcedureRequest,
   composed: ComposedProcedure,
 ): Promise<ProcedurePlan> {
   checkStages(database, composed);
   const each = composed.stages.flatMap(({ nodes }) => nodes);
-  const absent = mayMiss(composed);
+  const { mayMiss: absent, nodes: checked } = startChecks(composed);
+  const { left, stages: downs } = composed.earlier;
   const away = [...absent].flatMap((node) => {
     const problem = notReady(database, node);
     const later = isPaired(database, node)
@@ -412,11 +546,16 @@ async function viewProcedure(
       );
     }),
   );
+  const going = stillGoing(database, request.procedure);
   return {
     digest: composed.digest,
     from: composed.from,
-    inputs: Object.fromEntries(redactedByName(inputs)),
-    procedure,
+    ...((left.length > 0 || downs.length > 0) && {
+      inPlace: { left, stages: showDowns(database, downs) },
+    }),
+    inputs: Object.fromEntries(redactedByName(request.inputs)),
+    onFailure: composed.onFailure,
+    procedure: request.procedure,
     stages: composed.stages.map(({ name, nodes }, index) => ({
       name,
       nodes: nodes.map(({ node, shown }, position) => {
@@ -429,14 +568,13 @@ async function viewProcedure(
       }),
     })),
     warnings: [
-      ...startProblems(
-        { database, version },
-        each.map(({ node }) => node),
-        absent,
-      ),
+      ...(going === undefined ? [] : [going]),
+      ...startProblems({ database, version }, checked, absent),
       ...away,
       ...each.flatMap(({ node, steps }) => sudoProblems(database, node, steps)),
       ...previews.flat().flatMap((preview) => preview?.warnings ?? []),
+      ...beforeRolloutWarnings(composed),
+      ...changedInputs(database, request, composed),
     ],
   };
 }
@@ -455,9 +593,17 @@ const networkText: Readonly<Record<NetworkChecks, string>> = {
   agent: 'a fresh Agent connection and a successful Hub call',
 };
 
-function describeStep({ action, description, inputs, network }: ShownStep): string[] {
+const unknownText: Readonly<Record<NonNullable<ShownDown['unknown']>, string>> = {
+  apply: 'its apply may not have run',
+  down: 'its down may have run already',
+};
+
+function describeWork(
+  { description, inputs, network }: Pick<ShownStep, 'description' | 'inputs' | 'network'>,
+  marks: readonly string[],
+): string[] {
   return [
-    `    ${description}${action ? ' [action: every run that reaches it repeats it]' : ''}`,
+    `    ${[description, ...marks.map((mark) => `[${mark}]`)].join(' ')}`,
     ...Object.entries(inputs).map(([key, value]) =>
       typeof value === 'string'
         ? `      ${key}=${escapeControlCharacters(value)}`
@@ -469,11 +615,63 @@ function describeStep({ action, description, inputs, network }: ShownStep): stri
   ];
 }
 
+const describeStep = (step: ShownStep): string[] =>
+  describeWork(step, [
+    ...(step.action ? ['action: every run that reaches it repeats it'] : []),
+    ...(step.down === undefined ? [] : ['down: a rollback takes it back']),
+  ]);
+
+/** The downs of each stage as lines for a person. */
+export const describeDowns = (stages: readonly ShownDowns[]): string[] =>
+  stages.flatMap(({ name, nodes }) => [
+    `Stage ${name}:`,
+    ...nodes.flatMap(({ downs, node }) => [
+      `  ${node}`,
+      ...downs.flatMap((down) =>
+        describeWork(
+          down,
+          down.unknown === undefined ? [] : [`outcome unknown: ${unknownText[down.unknown]}`],
+        ),
+      ),
+    ]),
+  ]);
+
+/** Says where a step a rollback would leave in place is, and why. */
+export function describeLeft({ node, stage, step, why }: LeftStep): string {
+  const reasons: Readonly<Record<LeftStep['why'], string>> = {
+    'no-down': `${step} declares no down`,
+    'node-undeclared': `${step} stays, because the Fleet configuration no longer declares ${node}`,
+    'step-undeclared': `the procedure no longer declares ${step}`,
+  };
+  return `Stage ${stage}, ${node}: ${reasons[why]}.`;
+}
+
+const describeInPlace = ({ left, stages }: NonNullable<ProcedurePlan['inPlace']>): string[] => [
+  ...(stages.length === 0
+    ? []
+    : [
+        'In place from earlier runs, with the down a rollback would run:',
+        ...describeDowns(stages).map((line) => `  ${line}`),
+      ]),
+  ...(left.length === 0
+    ? []
+    : [
+        'In place from earlier runs, and left there by a rollback:',
+        ...left.map((each) => `  ${describeLeft(each)}`),
+      ]),
+];
+
+export const describeWarnings = (warnings: readonly string[]): string[] =>
+  warnings.length === 0
+    ? []
+    : [`Warnings (${String(warnings.length)}):`, ...warnings.map((warning) => `  ${warning}`)];
+
 /** The plan as lines for a person, the digest last. */
 export function describeProcedurePlan(plan: ProcedurePlan): string[] {
   return [
     `${plan.procedure}: ${String(plan.stages.length)} stage(s), from ${plan.from}.`,
     ...describeInputs(plan.inputs),
+    `On failure: ${plan.onFailure}`,
     ...plan.stages.flatMap(({ name, nodes }) => [
       `Stage ${name}:`,
       ...nodes.flatMap(({ listed = [], node, steps }) => [
@@ -482,12 +680,8 @@ export function describeProcedurePlan(plan: ProcedurePlan): string[] {
         ...listed.flatMap((each) => describeListed(each, networkText)),
       ]),
     ]),
-    ...(plan.warnings.length === 0
-      ? []
-      : [
-          `Warnings (${String(plan.warnings.length)}):`,
-          ...plan.warnings.map((warning) => `  ${warning}`),
-        ]),
+    ...(plan.inPlace === undefined ? [] : describeInPlace(plan.inPlace)),
+    ...describeWarnings(plan.warnings),
     `Digest: ${plan.digest}`,
   ];
 }

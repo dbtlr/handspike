@@ -8,6 +8,7 @@ import type { NetworkChecks, OperationPayload, RunPayload } from '@handspike/api
 import { recordNetworkHold } from './activity.js';
 import { behindStore } from './behind.js';
 import { isProcedureRun } from './procedures.js';
+import type { RunRecord } from './runs.js';
 
 type Phase = 'changing' | 'checking' | 'verifying' | 'passed' | 'failed' | 'verified';
 export type NetworkHold = NetworkBarrier & {
@@ -176,6 +177,28 @@ export function settleBarrier(
       at,
     );
   }
+}
+
+/**
+ * Whether `operation` of `run` got as far as its connection checks, which follow a change that did
+ * what it was to do. The hold itself no longer tells once the operator repaired the network.
+ */
+export function reachedNetworkCheck(
+  database: Database,
+  { log, node, run }: Pick<RunRecord, 'log' | 'node' | 'run'>,
+  operation: string,
+): boolean {
+  return (
+    database
+      .query(
+        `SELECT 1 FROM state_shift WHERE node = ? AND log = ? AND kind = 'run'
+           AND json_extract(payload, '$.event') = 'network'
+           AND json_extract(payload, '$.phase') = 'checking'
+           AND json_extract(payload, '$.run') = ? AND json_extract(payload, '$.operation') = ?
+         LIMIT 1`,
+      )
+      .get(node, log, run, operation) !== null
+  );
 }
 
 export function plannedRecovery(database: Database, node: NodeIdentity) {

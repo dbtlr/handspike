@@ -1,40 +1,55 @@
 import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { canonicalJson } from '@handspike/api/json.js';
+import type { RunOperation } from '@handspike/api/run.js';
+import type { ProcedureStepInputs } from '@handspike/engine/layers/scripts.js';
 import type { ExclusiveLock } from '@handspike/service/exclusive-lock.js';
 
 import { settleRuns } from '../apply/apply.js';
 import { defaultStopBoundMs, within } from '../apply/finisher.js';
 import { takePushLock } from '../apply/push-lock.js';
 import { agentConnections } from '../database/agent-connections.js';
+import { latestRecorded, stepsInPlace } from '../database/attempts.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
 import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
-import type { ProcedureRunIdentity, ProcedureRunRecord } from '../database/procedures.js';
+import type {
+  ProcedureRunIdentity,
+  ProcedureRunRecord,
+  RecordedStep,
+  RollbackRecord,
+} from '../database/procedures.js';
 import { runStore } from '../database/runs.js';
-import type { RunRecord } from '../database/runs.js';
+import type { RunChange, RunRecord } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import type { RunPusher } from '../runs/push.js';
 import {
   describeChange,
+  describeDownChange,
+  describeDownFailure,
   describeNodeFailure,
   describePartFailure,
   withoutSource,
 } from './describe.js';
+import { downsOf } from './downs.js';
 import { listedNetworkProblem } from './listed.js';
-import { finishWithout, recordRelease, sendPart } from './part.js';
-import type { RolloutReading } from './part.js';
 import {
-  checkStages,
-  composeProcedure,
-  mayMiss,
+  downOperations,
   networkProblem,
   plannedChanges,
+  plannedDowns,
+  rollbackSizeProblem,
   stageOperations,
-  stepDigest,
-} from './plan.js';
+} from './operations.js';
+import { finishWithout, recordRelease, sendPart } from './part.js';
+import type { RolloutReading } from './part.js';
+import { checkStages, composeProcedure, earlierSteps, startChecks, stepDigest } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
-import { oldPackageCapture, startProblems, waitsFor } from './readiness.js';
-import type { StartAnswer, StartRequest } from './start.js';
+import { oldPackageCapture, startProblems, stillGoing, waitsFor } from './readiness.js';
+import { checkRollback, composeRollback, rollbackStartProblems } from './rollback-plan.js';
+import type { ComposedRollback } from './rollback-plan.js';
+import { hasDowns, readDowns, rollbackAfter } from './rollback.js';
+import type { RollbackRequest, StartAnswer, StartRequest } from './start.js';
 
 // Running procedures in the serving Hub. The database says how far each run got, and is written
 // before the Hub acts on it, so this only ever decides the next move from what it reads there: it
@@ -44,6 +59,9 @@ import type { StartAnswer, StartRequest } from './start.js';
 // Node of the stage is Ready and idle, and then, holding the push lock of each, records the stage as
 // running and sends it to all of them at once. A running stage is settled from the runs it sent:
 // their statuses come from the Agents' reports, never from here.
+//
+// A rollback goes the same way, from its own record: its stages are in the order they roll back, and
+// what it sends of each are downs in place of steps.
 
 /** How long the Hub waits for a Node, before a stage starts and while one runs. */
 export const defaultNodeLimitMs = 10 * 60_000;
@@ -71,15 +89,52 @@ export type ProcedureRunnerSettings = {
 export type ProcedureRunner = {
   /** Starts a run under the approval `digest`, and answers before any of it runs. */
   readonly start: (request: StartRequest) => Promise<StartAnswer>;
+  /** Starts a rollback of the latest attempt under the approval `digest`, and answers the same way. */
+  readonly startRollback: (request: RollbackRequest) => Promise<StartAnswer>;
   /** Goes on with every run a Hub that stopped left going. */
   readonly resume: () => void;
   /** Starts and sends nothing more, and waits a bounded time for the pushes in flight. */
   readonly stop: () => Promise<void>;
 };
 
-type StageNodes = ComposedProcedure['stages'][number]['nodes'];
+/** One stage's work for a Node, as the folder has it now. */
+type NodeWork = {
+  readonly node: NodeIdentity;
+  /** The steps, or the downs, of the stage on the Node. */
+  readonly steps: readonly ProcedureStepInputs[];
+  readonly listed: ComposedProcedure['stages'][number]['nodes'][number]['listed'];
+  /** What the Node is sent. A rollout stage plans its part when it sends it, and does not use this. */
+  readonly work: () => {
+    readonly changes: readonly RunChange[];
+    readonly operations: readonly RunOperation[];
+  };
+};
 /** A stage as the folder has it now. */
-type StageReading = { readonly nodes: StageNodes; readonly rollout?: RolloutReading };
+type StageReading = { readonly nodes: readonly NodeWork[]; readonly rollout?: RolloutReading };
+type Unreadable = { readonly reason: string };
+
+type RecordedNodes = ProcedureRunRecord['stages'][number]['nodes'];
+type SentNode = Pick<RecordedNodes[number], 'listed' | 'missed' | 'node' | 'part' | 'run'>;
+
+/** The stage of a run or of a rollback that the Hub works on, and what differs between the two. */
+type Stage = {
+  readonly identity: ProcedureRunIdentity;
+  readonly procedure: string;
+  readonly index: number;
+  readonly name: string;
+  /** Whether it is a rollout stage with none after it, which goes on without a Node that is away. */
+  readonly last: boolean;
+  /** Its Nodes and work as the folder has them now, or why it cannot be sent. */
+  readonly read: () => Promise<StageReading | Unreadable>;
+  /** The Nodes it has work for, as the database has them now. */
+  readonly nodes: () => readonly SentNode[];
+  /** Why its work on a Node, which ended, did not complete. */
+  readonly describeFailure: (node: NodeIdentity, run: RunRecord) => string;
+  /** Says that none of it was sent. */
+  readonly notStarted: string;
+  /** Says that it did not succeed. */
+  readonly failed: string;
+};
 
 /** How a move on a stage ended: go on from what the database says now, or stop for a reason. */
 type Move = { readonly kind: 'go-on' } | { readonly kind: 'stop'; readonly reason: string };
@@ -93,11 +148,30 @@ const sentence = (...clauses: readonly string[]): string =>
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** The folder can no longer make the plan that was approved. */
+const unplannable = (error: unknown): Unreadable => ({
+  reason: `The Fleet configuration changed since the approval, and the procedure can no longer be planned: ${withoutSource(messageOf(error))}`,
+});
+
 const releaseAll = (locks: ReadonlyMap<NodeIdentity, ExclusiveLock>): void => {
   for (const lock of locks.values()) {
     lock.release();
   }
 };
+
+/** The steps of a stage on one Node as the record names them, each with the down a rollback would run. */
+function recordedSteps(steps: readonly ProcedureStepInputs[]): RecordedStep[] {
+  const downs = downsOf(steps);
+  return steps.map((step) => {
+    const down = downs.get(step.name);
+    return {
+      action: step.check === undefined,
+      digest: stepDigest(step),
+      ...(down !== undefined && { down: stepDigest(down) }),
+      name: step.name,
+    };
+  });
+}
 
 /** Nothing of these runs was carried out: the push was refused, never arrived or was withdrawn. */
 const neverRan = (run: RunRecord | undefined): boolean =>
@@ -137,52 +211,176 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   async function readStage(
     record: ProcedureRunRecord,
     index: number,
-  ): Promise<StageReading | { readonly reason: string }> {
+  ): Promise<StageReading | Unreadable> {
+    const composed = await readApproved(record);
+    if ('reason' in composed) {
+      return composed;
+    }
+    const stage = composed.stages[index];
+    if (stage === undefined) {
+      return { reason: describeChange(record, composed) };
+    }
+    return {
+      nodes: stage.nodes.map(({ listed, node, steps }) => ({
+        listed,
+        node,
+        steps,
+        work: () => ({
+          changes: plannedChanges(steps),
+          operations: stageOperations(database, node, steps),
+        }),
+      })),
+      ...(stage.rollout !== undefined && {
+        rollout: { follows: stage.follows, stage: stage.rollout, stages: composed.rollouts },
+      }),
+    };
+  }
+
+  // What the Hub reads the folder with, or why it cannot compare it with an approval.
+  function sources(
+    identity: ProcedureRunIdentity,
+  ): { readonly checkout: string; readonly inputs: ReadonlyMap<string, string> } | Unreadable {
     if (checkout === undefined) {
       return {
         reason:
           'The Hub serves without a Fleet configuration, so it cannot compare it with the approval',
       };
     }
-    const inputs = store.sealedInputs(record.identity);
-    if (inputs === undefined) {
-      return {
-        reason: 'The Hub’s store no longer holds the input values, as after a reset of the store',
-      };
+    const inputs = store.sealedInputs(identity);
+    return inputs === undefined
+      ? {
+          reason: 'The Hub’s store no longer holds the input values, as after a reset of the store',
+        }
+      : { checkout, inputs };
+  }
+
+  // The procedure of `record` as the folder has it now, or what differs from the approval.
+  async function readApproved(record: ProcedureRunRecord): Promise<ComposedProcedure | Unreadable> {
+    const from = sources(record.identity);
+    if ('reason' in from) {
+      return from;
     }
+    const { inputs } = from;
     let composed: ComposedProcedure;
     try {
       composed = await composeProcedure(
-        { checkout, database },
+        { checkout: from.checkout, database },
         {
           from: record.from,
           inputs,
+          // What the file says may have changed since the approval, but not what the operator chose.
+          onFailure: record.onFailureGiven ? record.onFailure : undefined,
           procedure: record.procedure,
         },
+        // The run's own work is in place by now too, which its approval binds as its steps.
+        record,
       );
     } catch (error) {
-      const problem = withoutSource(messageOf(error));
-      return {
-        reason: `The Fleet configuration changed since the approval, and the procedure can no longer be planned: ${problem}`,
-      };
+      return unplannable(error);
     }
-    const stage = composed.stages[index];
-    return composed.digest === record.digest && stage !== undefined
-      ? {
-          nodes: stage.nodes,
-          ...(stage.rollout !== undefined && {
-            rollout: {
-              follows: stage.follows,
-              stage: stage.rollout,
-              stages: composed.rollouts,
-            },
-          }),
-        }
+    return composed.digest === record.digest
+      ? composed
       : { reason: describeChange(record, composed) };
   }
 
+  // The downs of a stage as the folder has them now, or why the rollback stops there. A rollback under
+  // the approval of a run stops for anything that approval binds, and each for a change of its downs.
+  async function readRollbackStage(
+    record: RollbackRecord,
+    index: number,
+  ): Promise<StageReading | Unreadable> {
+    const from = sources(record.identity);
+    if ('reason' in from) {
+      return from;
+    }
+    const approval = store.approvedBy(record.identity);
+    const approved = approval && (await readApproved(approval));
+    if (approved !== undefined && 'reason' in approved) {
+      return approved;
+    }
+    let composed: Awaited<ReturnType<typeof readDowns>>;
+    try {
+      composed = await readDowns(from.checkout, record, from.inputs);
+    } catch (error) {
+      return unplannable(error);
+    }
+    const changed = describeDownChange(record, composed);
+    if (changed !== undefined) {
+      return { reason: changed };
+    }
+    const { name, nodes } = record.stages[index]!;
+    const found = composed.stages.find((stage) => stage.name === name)!;
+    const work = nodes
+      .filter(({ downs }) => downs.length > 0)
+      .map(({ downs, node }) => {
+        const { downs: composedDowns } = found.nodes.find((each) => each.node === node)!;
+        // In the order approved, which the record and the operations sent share.
+        const steps = downs.map(
+          (down) => composedDowns.find(({ inputs }) => inputs.name === down.name)!.inputs,
+        );
+        const operations = downOperations(database, node, steps);
+        return {
+          large: rollbackSizeProblem(name, node, operations),
+          listed: [],
+          node,
+          steps,
+          work: () => ({ changes: plannedDowns(steps), operations }),
+        };
+      });
+    const large = work.flatMap((each) => each.large ?? []);
+    return large.length > 0 ? { reason: large.join('; ') } : { nodes: work };
+  }
+
+  const stageOfRun = (record: ProcedureRunRecord, index: number): Stage => {
+    const { identity, procedure, stages } = record;
+    const { name, nodes, rollout = false } = stages[index]!;
+    const recorded = new Map(nodes.map((each) => [each.node, each]));
+    return {
+      describeFailure: (node, run) => {
+        const { listed, steps } = recorded.get(node)!;
+        const hold = networkHold(database, node);
+        return listed === undefined
+          ? describeNodeFailure(steps, run, hold)
+          : describePartFailure(listed, run, hold);
+      },
+      failed: `Stage ${name} did not succeed`,
+      identity,
+      index,
+      last: rollout && index === stages.length - 1,
+      name,
+      nodes: () => store.get(identity)!.stages[index]!.nodes,
+      notStarted: `Stage ${name} did not start`,
+      procedure,
+      read: async () => readStage(record, index),
+    };
+  };
+
+  const stageOfRollback = (record: RollbackRecord, index: number): Stage => {
+    const { identity, procedure, stages } = record;
+    const { name, nodes } = stages[index]!;
+    const downs = new Map(nodes.map((each) => [each.node, each.downs]));
+    return {
+      describeFailure: (node, run) =>
+        describeDownFailure(downs.get(node)!, run, networkHold(database, node)),
+      failed: `Stage ${name} was not rolled back`,
+      identity,
+      index,
+      last: false,
+      name,
+      // The rollback has nothing for a Node where it leaves every step in place.
+      nodes: () =>
+        store
+          .getRollback(identity)!
+          .stages[index]!.nodes.filter((each) => each.downs.length > 0)
+          .map(({ node, run }) => ({ node, run })),
+      notStarted: `Stage ${name} was not rolled back, and none of its downs was sent`,
+      procedure,
+      read: async () => readRollbackStage(record, index),
+    };
+  };
+
   // Why `node` can never be sent the stage, so that waiting for it would serve nothing.
-  function cannotSend({ listed, node, steps }: StageNodes[number], stage: string) {
+  function cannotSend({ listed, node, steps }: NodeWork, stage: string) {
     const hold = networkHold(database, node);
     // The hold of a change still at work ends with its run, which the stage waits for.
     if (hold !== null && hold.run !== runs.inProgress(node)?.run) {
@@ -248,23 +446,23 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
 
   // Sends the stage to `nodes` at once, each under its push lock, which this releases.
   async function send(
-    record: ProcedureRunRecord,
-    index: number,
+    { identity, index }: Stage,
     { nodes, rollout }: StageReading,
     locks: ReadonlyMap<NodeIdentity, ExclusiveLock>,
   ): Promise<void> {
-    const at = { run: record.identity, stage: index };
+    const at = { run: identity, stage: index };
     const sent = await Promise.allSettled(
-      nodes.map(async ({ node, steps }) => {
+      nodes.map(async ({ node, work }) => {
         try {
           if (rollout !== undefined && checkout !== undefined) {
             const admit = () => !stopped;
             await sendPart({ admit, checkout, database, now, pusher }, at, rollout, node);
             return;
           }
-          await pusher.pushRun(node, stageOperations(database, node, steps), {
+          const { changes, operations } = work();
+          await pusher.pushRun(node, operations, {
             admit: () => !stopped,
-            changes: plannedChanges(steps),
+            changes,
             procedure: at,
           });
         } finally {
@@ -284,15 +482,14 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   // approval binds. A Node whose package capture that reading makes old is not Ready for the stage:
   // the last stage goes on without it, as without its other Nodes, and another releases nothing yet.
   async function rollOut(
-    record: ProcedureRunRecord,
-    index: number,
+    stage: Stage,
     locks: ReadonlyMap<NodeIdentity, ExclusiveLock>,
-    last: boolean,
   ): Promise<{ readonly reason: string } | { readonly old: ReadonlyMap<NodeIdentity, string> }> {
-    let read: Awaited<ReturnType<typeof readStage>>;
+    const { identity, index, last } = stage;
+    let read: StageReading | Unreadable;
     const old = new Map<NodeIdentity, string>();
     try {
-      read = await readStage(record, index);
+      read = await stage.read();
       if (!('reason' in read) && read.rollout !== undefined && !isStopped()) {
         for (const node of locks.keys()) {
           const problem = oldPackageCapture(context, node, read.rollout.stage);
@@ -307,7 +504,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         const without = read.nodes
           .map(({ node }) => node)
           .filter((node) => !locks.has(node) || old.has(node));
-        const at = { run: record.identity, stage: index };
+        const at = { run: identity, stage: index };
         recordRelease({ database, now }, at, read.rollout.stage, without);
       }
     } catch (error) {
@@ -322,7 +519,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       locks.get(node)?.release();
     }
     const nodes = read.nodes.filter(({ node }) => locks.has(node) && !old.has(node));
-    await send(record, index, { ...read, nodes }, locks);
+    await send(stage, { ...read, nodes }, locks);
     return { old: new Map() };
   }
 
@@ -342,17 +539,15 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
 
   // Opens a stage: compares, waits, and sends it to all of its Nodes. Until the stage is recorded as
   // running, none of it has reached any Node.
-  async function open(record: ProcedureRunRecord, index: number): Promise<Move> {
-    store.advance(record.identity, index, 'waiting');
-    const { name } = record.stages[index]!;
-    const notStarted = (reason: string) =>
-      stopFor(`Stage ${name} did not start. ${sentence(reason)}`);
-    const read = await readStage(record, index);
+  async function open(stage: Stage): Promise<Move> {
+    const { identity, index, last, name } = stage;
+    store.advance(identity, index, 'waiting');
+    const notStarted = (reason: string) => stopFor(`${stage.notStarted}. ${sentence(reason)}`);
+    const read = await stage.read();
     if ('reason' in read) {
       return notStarted(read.reason);
     }
     const identities = read.nodes.map(({ node }) => node);
-    const last = read.rollout !== undefined && index === record.stages.length - 1;
     const began = elapsed();
     // The Nodes whose package capture was old, each until the Hub hears from it again.
     const old = new Map<NodeIdentity, { heardAt: string | undefined; problem: string }>();
@@ -372,7 +567,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       const locks = lockFor(identities, last, waiting.length === 0, time - began >= limitMs);
       if (locks !== undefined && read.rollout !== undefined) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
-        const rolled = await rollOut(record, index, locks, last);
+        const rolled = await rollOut(stage, locks);
         if ('reason' in rolled) {
           return notStarted(rolled.reason);
         }
@@ -387,9 +582,9 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         continue;
       }
       if (locks !== undefined) {
-        store.advance(record.identity, index, 'running');
+        store.advance(identity, index, 'running');
         // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
-        await send(record, index, read, locks);
+        await send(stage, read, locks);
         return goOn;
       }
       if (time - began >= limitMs) {
@@ -408,9 +603,8 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   // Settles a running stage from the runs it sent, and sends it to a Node that nothing of it ever
   // reached, as when the Hub died between two pushes. What it remembers here is only how long it has
   // waited, so each wait starts again when the Hub does.
-  async function settle(record: ProcedureRunRecord, index: number): Promise<Move> {
-    const { name, rollout = false } = record.stages[index]!;
-    const last = rollout && index === record.stages.length - 1;
+  async function settle(stage: Stage): Promise<Move> {
+    const { identity, index, last, name } = stage;
     const away = new Map<RunIdentity, { heardAt: string | undefined; since: number }>();
     const tries = new Map<NodeIdentity, { count: number; next: number }>();
     const began = elapsed();
@@ -420,8 +614,8 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
 
     // The last stage leaves a Node it did not reach, or that stayed away, to catch up when it returns.
     const leaveOut = (node: NodeIdentity): void => {
-      const stage = { procedure: record.procedure, stage: name };
-      finishWithout({ database, now }, { run: record.identity, stage: index }, stage, node);
+      const named = { procedure: stage.procedure, stage: name };
+      finishWithout({ database, now }, { run: identity, stage: index }, named, node);
     };
 
     // A Node away longer than the limit is given up on, unless the Hub heard from it since.
@@ -444,7 +638,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       canLeaveOut: boolean,
     ): Promise<void> => {
       if (reading === undefined) {
-        const found = await readStage(record, index);
+        const found = await stage.read();
         if ('reason' in found) {
           unsendable.set(node, found.reason);
         } else {
@@ -470,7 +664,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       const locks = time >= tried.next && notYet === undefined ? lockAll([node]) : undefined;
       if (locks !== undefined) {
         tries.set(node, { count: tried.count + 1, next: time + pollMs * 2 ** tried.count });
-        await send(record, index, planned, locks);
+        await send(stage, planned, locks);
       } else if (time - began >= limitMs && canLeaveOut) {
         leaveOut(node);
       } else if (time - began >= limitMs) {
@@ -483,7 +677,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
 
     while (!isStopped()) {
       const time = elapsed();
-      const { nodes } = store.get(record.identity)!.stages[index]!;
+      const nodes = stage.nodes();
       const failures: string[] = [];
       const unsent: NodeIdentity[] = [];
       const stuck = new Set<NodeIdentity>();
@@ -496,7 +690,6 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       for (const each of nodes) {
         const { node } = each;
         const run = each.run === undefined ? undefined : runs.get(each.run);
-        const hold = networkHold(database, node);
         const problems = (each.part?.problems ?? []).map(({ detail, name: what }) =>
           what === undefined ? detail : `${what} cannot be delivered to ${node}: ${detail}`,
         );
@@ -531,11 +724,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
             problems.length > 0 ||
             run.operations.some(({ status }) => status === 'failed');
         } else if (run.operations.some(({ status }) => status !== 'completed')) {
-          failures.push(
-            each.listed === undefined
-              ? describeNodeFailure(each.steps, run, hold)
-              : describePartFailure(each.listed, run, hold),
-          );
+          failures.push(stage.describeFailure(node, run));
         } else {
           failures.push(...problems);
         }
@@ -559,9 +748,9 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
               leaveOut(node);
             }
           }
-          return stopFor(`Stage ${name} did not succeed: ${sentence(...reasons)}`);
+          return stopFor(`${stage.failed}: ${sentence(...reasons)}`);
         }
-        store.advance(record.identity, index, 'completed');
+        store.advance(identity, index, 'completed');
         return goOn;
       }
       // oxlint-disable-next-line eslint/no-await-in-loop -- one look after another.
@@ -577,25 +766,66 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     return goOn;
   }
 
+  // Records that the run of `record` stopped in its stage `index`, with the rollback a failed step
+  // starts, and goes on with that.
+  function stopRun(record: ProcedureRunRecord, index: number, reason: string): void {
+    // The stage as it ended, with the runs it sent.
+    const rollback = rollbackAfter(database, store.get(record.identity)!, index);
+    if (rollback === undefined) {
+      store.stop(record.identity, reason, now());
+      return;
+    }
+    store.stopAndRollBack(record.identity, reason, rollback, now());
+    launch(rollback.identity);
+  }
+
+  /** A run or a rollback still going, with what its stages are and what its stop comes to. */
+  function goingOn(identity: ProcedureRunIdentity) {
+    const run = store.get(identity);
+    if (run !== undefined) {
+      return {
+        record: run,
+        stageAt: (index: number) => stageOfRun(run, index),
+        stop: (index: number, reason: string) => stopRun(run, index, reason),
+      };
+    }
+    const rollback = store.getRollback(identity);
+    return (
+      rollback && {
+        record: rollback,
+        // A rollback passes over a stage where it has no down to run.
+        stageAt: (index: number) =>
+          hasDowns(rollback.stages[index]!) ? stageOfRollback(rollback, index) : undefined,
+        stop: (_index: number, reason: string) => store.stop(identity, reason, now()),
+      }
+    );
+  }
+
   async function drive(identity: ProcedureRunIdentity): Promise<void> {
     while (!isStopped()) {
-      const record = store.get(identity);
-      if (record?.state !== 'running') {
+      const going = goingOn(identity);
+      if (going?.record.state !== 'running') {
         return;
       }
-      const index = record.stages.findIndex(({ state }) => state !== 'completed');
+      const { stages } = going.record;
+      const index = stages.findIndex(({ state }) => state !== 'completed');
       if (index === -1) {
         store.complete(identity, now());
         return;
       }
+      const stage = going.stageAt(index);
+      if (stage === undefined) {
+        store.advance(identity, index, 'completed');
+        continue;
+      }
       const move =
-        record.stages[index]!.state === 'running'
+        stages[index]!.state === 'running'
           ? // oxlint-disable-next-line eslint/no-await-in-loop -- one stage after another.
-            await settle(record, index)
+            await settle(stage)
           : // oxlint-disable-next-line eslint/no-await-in-loop -- one stage after another.
-            await open(record, index);
+            await open(stage);
       if (move.kind === 'stop') {
-        store.stop(identity, move.reason, now());
+        going.stop(index, move.reason);
         return;
       }
     }
@@ -631,6 +861,12 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     inFlight.add(work);
   }
 
+  // The answer to a start while a run or a rollback of the same procedure is still going.
+  function refusedWhileGoing(procedure: string): StartAnswer | undefined {
+    const going = stillGoing(database, procedure);
+    return going === undefined ? undefined : { outcome: 'refused', problems: [going] };
+  }
+
   return {
     resume: () => {
       for (const identity of store.running()) {
@@ -643,6 +879,11 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       }
       if (checkout === undefined) {
         return { outcome: 'no-fleet' };
+      }
+      // Before the plan, which what is still going keeps changing.
+      const going = refusedWhileGoing(request.procedure);
+      if (going !== undefined) {
+        return going;
       }
       let composed: ComposedProcedure;
       try {
@@ -657,13 +898,18 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       if (isStopped()) {
         return { outcome: 'stopping' };
       }
-      // The checks and the record are one step with no wait between them, so of two starts that
-      // share a Node only one passes.
-      const problems = startProblems(
-        context,
-        composed.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node)),
-        mayMiss(composed),
-      );
+      // The checks and the record are one step with no wait between them, so of two starts of one
+      // procedure, or that share a Node, only one passes.
+      const since = refusedWhileGoing(request.procedure);
+      if (since !== undefined) {
+        return since;
+      }
+      // Another run can come and go while the folder is read.
+      if (latestRecorded(database, request.procedure) !== composed.after) {
+        return { outcome: 'plan-changed' };
+      }
+      const { mayMiss, nodes: checked } = startChecks(composed);
+      const problems = startProblems(context, checked, mayMiss);
       if (problems.length > 0) {
         return { outcome: 'refused', problems };
       }
@@ -671,26 +917,72 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       store.record(
         {
           digest,
+          earlier: earlierSteps(composed.earlier),
           from: request.from,
           identity,
           inputs: Object.fromEntries(request.inputs),
+          onFailure: composed.onFailure,
+          onFailureGiven: request.onFailure !== undefined,
+          order: composed.order,
           procedure: request.procedure,
           stages: composed.stages.map(({ name, nodes, rollout }) => ({
             name,
             nodes: nodes.map(({ listed, node, steps }) => ({
               listed: listed.map(({ name: what, text, thing }) => ({ name: what, text, thing })),
               node,
-              steps: steps.map((step) => ({
-                action: step.check === undefined,
-                digest: stepDigest(step),
-                name: step.name,
-              })),
+              steps: recordedSteps(steps),
             })),
             rollout: rollout !== undefined,
           })),
         },
         now(),
       );
+      launch(identity);
+      return { outcome: 'started', run: identity };
+    },
+    startRollback: async ({ digest, procedure }) => {
+      if (isStopped()) {
+        return { outcome: 'stopping' };
+      }
+      if (checkout === undefined) {
+        return { outcome: 'no-fleet' };
+      }
+      const going = refusedWhileGoing(procedure);
+      if (going !== undefined) {
+        return going;
+      }
+      let composed: ComposedRollback;
+      try {
+        composed = await composeRollback({ checkout, database }, procedure);
+        if (composed.digest !== digest) {
+          return { outcome: 'plan-changed' };
+        }
+        checkRollback(database, composed);
+      } catch (error) {
+        return { detail: messageOf(error), outcome: 'invalid' };
+      }
+      if (isStopped()) {
+        return { outcome: 'stopping' };
+      }
+      // As for a run, nothing waits between the checks and the record.
+      const since = refusedWhileGoing(procedure);
+      if (since !== undefined) {
+        return since;
+      }
+      // A report can settle a down, or a run or rollback can come and go, while the folder is read.
+      const { after, attempt, inPlace, stages } = composed;
+      if (
+        latestRecorded(database, procedure) !== after ||
+        canonicalJson(stepsInPlace(database, attempt)) !== canonicalJson(inPlace)
+      ) {
+        return { outcome: 'plan-changed' };
+      }
+      const problems = rollbackStartProblems(context, composed);
+      if (problems.length > 0) {
+        return { outcome: 'refused', problems };
+      }
+      const identity = newProcedureRunIdentity();
+      store.recordRollback({ attempt, digest, identity, stages }, now());
       launch(identity);
       return { outcome: 'started', run: identity };
     },

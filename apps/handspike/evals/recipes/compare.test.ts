@@ -552,15 +552,20 @@ test('a step shared through a repeat or through a named recipe is shared either 
 const procedureFile = 'fleet/procedures/update-notes.yaml';
 
 /** What the grader finds when the reference's procedure is changed by `edit`. */
-async function procedureFindings(edit: (text: string) => string): Promise<string[]> {
+async function procedureFindings(
+  edit: (text: string) => string,
+  // Made to the reference as well, for a field that its procedure does not have.
+  both: (text: string) => string = (text) => text,
+): Promise<string[]> {
   const checkout = copyOf('ordered-update');
   const file = join(checkout, procedureFile);
-  const text = readFileSync(file, 'utf8');
+  const text = both(readFileSync(file, 'utf8'));
+  writeFileSync(file, text);
+  const want = await effectiveProcedures(checkout);
   const changed = edit(text);
   // An edit that no longer matches the reference would prove nothing.
   expect(changed).not.toBe(text);
   writeFileSync(file, changed);
-  const want = await effectiveProcedures(reference('ordered-update'));
   return procedureDifferences(want, await effectiveProcedures(checkout)).map(
     (line) => line.split('\n')[0]!,
   );
@@ -645,6 +650,26 @@ test.each([
   ],
 ])('a procedure that %s is a difference', async (_what, edit, found) => {
   expect(await procedureFindings(edit)).toContain(`procedure update-notes: ${found}`);
+});
+
+const migrateApply = '        apply: /usr/local/bin/notes-server migrate\n';
+const migrateDown = '        down: /usr/local/bin/notes-server restore\n';
+const withDown = (text: string) => text.replace(migrateApply, `${migrateApply}${migrateDown}`);
+
+test('a procedure that drops a down is a difference, whatever a failed step does', async () => {
+  const both = (text: string) => `onFailure: stop\n${withDown(text)}`;
+  expect(await procedureFindings((text) => text.replace(migrateDown, ''), both)).toEqual([
+    'procedure update-notes: stage 2 differs',
+  ]);
+  // The Bash of a down is the writer's, as that of an apply is.
+  expect(await procedureFindings((text) => text.replace('restore', 'revert'), both)).toEqual([]);
+});
+
+test('a procedure with another failure choice is a difference, and one that writes the default is not', async () => {
+  expect(await procedureFindings((text) => `onFailure: stop\n${text}`, withDown)).toEqual([
+    'procedure update-notes: what a failed step does differs',
+  ]);
+  expect(await procedureFindings((text) => `onFailure: rollback\n${text}`, withDown)).toEqual([]);
 });
 
 const rolloutFile = 'fleet/procedures/roll-out-feed.yaml';

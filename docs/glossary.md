@@ -335,7 +335,7 @@ A value declared once in the Fleet configuration and named from other declaratio
 _Avoid_: Parameter, setting
 
 **Step**:
-A named piece of work in a recipe or a procedure, with an apply and, except for an action, a check.
+A named piece of work in a recipe or a procedure, with an apply, an optional down and, except for an action, a check.
 _Avoid_: Task, job
 
 **Procedure**:
@@ -361,6 +361,14 @@ _Avoid_: Version, deployment, rollout
 **Procedure run**:
 One start of a procedure, from the operator’s approval to the stage where it completes or stops. Each stage’s work on a Node is a run.
 _Avoid_: Execution, job
+
+**Attempt**:
+The runs of one procedure, with every rollback of them, from a first start until the procedure completes or is rolled back. A run that starts after a run or a rollback stopped continues the attempt.
+_Avoid_: Session, transaction
+
+**Rollback**:
+The taking back of an attempt’s work: the downs of the steps it applied, run in reverse order. A released declaration is not part of it.
+_Avoid_: Revert, undo, restore
 
 **Repeat**:
 A named group of steps declared once and placed once for each of its entries.
@@ -395,7 +403,7 @@ To declare something absent, so that Handspike takes it off the Node. A script s
 _Avoid_: Withdraw, retire
 
 **Down**:
-The part of a script step that removes what the step manages when its absence is declared.
+The part of a step that takes its work back. A recipe step’s down removes what the step manages when its absence is declared, and a procedure step’s down runs in a rollback.
 _Avoid_: Rollback script, undo
 
 **Pattern**:

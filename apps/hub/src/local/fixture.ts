@@ -91,6 +91,7 @@ export function serveLocallyForTest(
       inventory: inventoryRefresher(database, calls),
       requests: requests.operator,
       startProcedure: procedures.start,
+      startRollback: procedures.startRollback,
       update: operatorUpdate(database, runner, version),
       verify: settings.verify,
       version,

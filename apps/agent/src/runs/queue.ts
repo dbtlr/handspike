@@ -350,6 +350,8 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
     // The operation, by its index in the run, whose gate did not open: it never started, so its
     // result is not logged.
     let gated: number | undefined;
+    // The operations, by their index in the run, that went on from their check to their apply.
+    const applying = new Set<number>();
     const validated =
       run.sudoPassword === undefined
         ? { executor: discoveryExecutor(options.executor) }
@@ -413,6 +415,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
                 }
                 await gate.before(run.run, op.id, run.access.signal);
               }
+              applying.add(index);
             },
             // The runner redacts the identities it reports, so each is named by its index instead.
             ended: (result, index, kept) => {
@@ -478,6 +481,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
                 'operation',
                 operationPayload(
                   {
+                    ...(applying.has(index) && { applyStarted: true }),
                     operation,
                     run: run.run,
                     status: result.status,

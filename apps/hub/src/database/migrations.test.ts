@@ -8,10 +8,12 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { nodeReporter } from '../apply/fixture.js';
 import { readActivity } from './activity.js';
+import { attemptToContinue, stepsInPlace } from './attempts.js';
 import { behindStore } from './behind.js';
 import { nodeCredentials } from './credentials.js';
 import { migrations } from './migrations.js';
 import { openDatabase } from './open.js';
+import { newProcedureRunIdentity, procedureStore } from './procedures.js';
 import { stateShiftLog } from './stores.js';
 
 let directory = '';
@@ -34,7 +36,7 @@ test('each migration number equals its position', () => {
 
 test('a fresh database migrates to the latest version', () => {
   expect(migrate(database, migrations)).toEqual([
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
   ]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
@@ -103,7 +105,7 @@ function databaseWithRowsAtMigration2(): void {
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
   expect(migrate(database, migrations)).toEqual([
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
   ]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
@@ -178,7 +180,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
   expect(migrate(database, migrations)).toEqual([
-    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
   ]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
@@ -273,7 +275,7 @@ function databaseWithABundlePairingAtMigration15(): void {
 
 test('migration 16 ends every pairing a bundle made, keeping each Node, its history, and the trust count', () => {
   databaseWithABundlePairingAtMigration15();
-  expect(migrate(database, migrations)).toEqual([16, 17, 18, 19, 20, 21, 22, 23, 24]);
+  expect(migrate(database, migrations)).toEqual([16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
   expect(database.query('SELECT * FROM credential').all()).toEqual([]);
   expect(database.query('SELECT name FROM store_entry ORDER BY name').all()).toEqual([
     { name: 'tls-anchor' },
@@ -308,7 +310,7 @@ function databaseWithNodesAtMigration16(): void {
 
 test('migration 17 drops the Agent address of every Node, keeping every row and every other column', () => {
   databaseWithNodesAtMigration16();
-  expect(migrate(database, migrations)).toEqual([17, 18, 19, 20, 21, 22, 23, 24]);
+  expect(migrate(database, migrations)).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25]);
   expect(
     database
       .query<{ name: string }, []>("SELECT name FROM pragma_table_info('node')")
@@ -336,7 +338,7 @@ test('the Hub opens a database that held Agent addresses, and reads each Node', 
   database.close();
   const opened = openDatabase(join(directory, 'hub.db'));
   try {
-    expect(userVersion(opened)).toBe(24);
+    expect(userVersion(opened)).toBe(25);
     expect(nodeCredentials(opened).node(nodeIdentitySchema.parse('node-a'))).toMatchObject({
       pairedAt: t(0),
       revokedAt: undefined,
@@ -376,11 +378,14 @@ test('after migration 16, an approved pairing request holds its hash and proof, 
 test('migration 18 preserves a reported log and resumes from its digest without inventing earlier activity', () => {
   migrate(database, migrations.slice(0, 17));
   const node = nodeIdentitySchema.parse('node-a');
+  // The recorder writes a column of a later migration, which stands in only while it records here.
+  database.run('ALTER TABLE run_operation ADD COLUMN apply_started INTEGER');
   const reporter = nodeReporter(database, node);
   reporter.report();
+  database.run('ALTER TABLE run_operation DROP COLUMN apply_started');
   const previous = stateShiftLog(database).list(node);
   expect(previous.length).toBeGreaterThan(0);
-  expect(migrate(database, migrations)).toEqual([18, 19, 20, 21, 22, 23, 24]);
+  expect(migrate(database, migrations)).toEqual([18, 19, 20, 21, 22, 23, 24, 25]);
   expect(stateShiftLog(database).list(node)).toEqual(previous);
   expect(readActivity(database, node)).toEqual([]);
   const { answer } = reporter.report({
@@ -423,7 +428,7 @@ test('migration 19 keeps audit positions and appends job evidence after existing
     [node, t(0), t(0)],
   );
   const prior = readActivity(database, node);
-  expect(migrate(database, migrations)).toEqual([19, 20, 21, 22, 23, 24]);
+  expect(migrate(database, migrations)).toEqual([19, 20, 21, 22, 23, 24, 25]);
   const reporter = nodeReporter(database, node);
   reporter.report({
     extra: [
@@ -451,4 +456,49 @@ test('migration 24 keeps a Node that was behind owed whatever a stage comes to h
   expect(behind.owes(node, ['files.file:~/tool'])).toBe(true);
   behind.mark(node, 'held', 'Held.', undefined, t(1), false, { owed: [], staged: [] });
   expect(behind.owes(node, ['files.file:~/tool'])).toBe(false);
+});
+
+test('migration 25 keeps each procedure run readable, as an ended attempt of its own', () => {
+  migrate(database, migrations.slice(0, 24));
+  const runs = [newProcedureRunIdentity(), newProcedureRunIdentity()];
+  for (const [index, run] of runs.entries()) {
+    database.run(
+      `INSERT INTO procedure_run (identity, recorded, procedure, digest, inputs, state, reason,
+         started_at, ended_at)
+       VALUES (?, ?, 'update', ?, '{"version":"2.4.0"}', 'stopped', 'It stopped.', ?, ?)`,
+      [run, index + 1, 'd'.repeat(64), t(0), t(1)],
+    );
+    database.run(
+      "INSERT INTO procedure_stage (procedure_run, stage, name, state) VALUES (?, 0, 'server', 'stopped')",
+      [run],
+    );
+  }
+  const [first, last] = runs;
+  // Its Agent restarted while the step ran, so it may have applied.
+  database.run("INSERT INTO node (identity, paired_at) VALUES ('node-a', ?)", [t(0)]);
+  database.run(
+    `INSERT INTO run (identity, node, log, outcome, recorded_at, recorded, procedure_run, procedure_stage)
+     VALUES ('run', 'node-a', 'log', 'pending', ?, 1, ?, 0)`,
+    [t(0), last!],
+  );
+  database.run(
+    `INSERT INTO run_operation (run, position, operation, formula, formula_version, requires,
+       attended, barrier, status, detail, outcome_unknown, status_at)
+     VALUES ('run', 0, 'procedures.step:update.server.go', 'procedures.step', 1, '[]', 0, 0,
+       'failed', 'stopped', 1, ?)`,
+    [t(0)],
+  );
+  migrate(database, migrations);
+  const store = procedureStore(database);
+  expect(store.get(first!)).toMatchObject({
+    attempt: first,
+    inputs: { version: '2.4.0' },
+    onFailure: undefined,
+    reason: 'It stopped.',
+    stages: [{ name: 'server', state: 'stopped' }],
+    state: 'stopped',
+  });
+  expect(store.latest('update')).toMatchObject({ attempt: last, identity: last });
+  expect(attemptToContinue(database, 'update')).toBeUndefined();
+  expect(stepsInPlace(database, last!)).toEqual([]);
 });

@@ -133,15 +133,19 @@ export const scriptInputs = fields.extend({ name: body }).superRefine((step, ctx
   }
 });
 
-// A procedure's step is one run's work, never a declaration of state, so it has no state to declare,
-// nothing to undo, and no check-in that could collect facts for it. Without a check it is an action.
-const procedureFields = fields.omit({ down: true, state: true }).extend({
+// A procedure's step is one run's work, never a declaration of state, so it has no state to declare
+// and no check-in that could collect facts for it. Its down runs only when the procedure rolls back.
+// Without a check it is an action.
+const procedureFields = fields.omit({ state: true }).extend({
   apply: body,
   check: body.optional(),
   name: body,
 });
 function checkProcedureStep(
-  step: Pick<z.output<typeof procedureFields>, 'checkAs' | 'elevation' | 'inputs' | 'outputs'>,
+  step: Pick<
+    z.output<typeof procedureFields>,
+    'checkAs' | 'down' | 'elevation' | 'inputs' | 'outputs'
+  >,
   ctx: z.RefinementCtx,
 ) {
   if (!validOverride(step)) {
@@ -151,7 +155,7 @@ function checkProcedureStep(
     ctx.addIssue({ code: 'custom', message: 'duplicate output name' });
   }
   for (const key of step.outputs) {
-    if (Object.hasOwn(step.inputs, key)) {
+    if (Object.hasOwn(step.inputs, key) || (step.down && reserved.has(key))) {
       ctx.addIssue({ code: 'custom', message: `output ${key} collides with an environment input` });
     }
   }
@@ -163,6 +167,23 @@ export const procedureStepInputs = procedureFields
   .extend({ procedure: body, stage: body })
   .superRefine(checkProcedureStep);
 export type ProcedureStepInputs = z.output<typeof procedureStepInputs>;
+/**
+ * A procedure's step whose down its Node runs. `reads` holds the steps above it whose checks supply
+ * the outputs it takes, each after the steps it takes outputs from itself.
+ */
+export const procedureDownInputs = procedureFields
+  .extend({
+    down: body,
+    procedure: body,
+    reads: z.array(
+      procedureFields
+        .extend({ check: body, procedure: body, stage: body })
+        .superRefine(checkProcedureStep),
+    ),
+    stage: body,
+  })
+  .superRefine(checkProcedureStep);
+export type ProcedureDownInputs = z.output<typeof procedureDownInputs>;
 
 // The Hub plans with `prerequisites`, the steps a reference made this one wait for, and
 // `packagePrerequisites`, the packages it made it wait for, each by its key on the Node, such as
@@ -237,7 +258,7 @@ const { state: _state, ...procedureDefaults } = scriptDefaults;
 
 /** Reads one step of a procedure's stage. `where` names it in an error. */
 export function procedureStep(where: string, value: unknown): ProcedureStep {
-  for (const field of ['state', 'down', 'needsFacts']) {
+  for (const field of ['state', 'needsFacts']) {
     if (isMap(value) && Object.hasOwn(value, field)) {
       throw new Error(`${where}a procedure's step has no ${field}`);
     }

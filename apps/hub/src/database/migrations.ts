@@ -959,6 +959,38 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE node_behind ADD COLUMN owed TEXT CHECK (owed IS NULL OR json_valid(owed));
     `,
   },
+  {
+    name: 'Procedure attempts and rollbacks',
+    number: 25,
+    // Each row of `procedure_run` is a run of a procedure or a rollback, and belongs to an attempt,
+    // named by the attempt's first run. `on_failure` is what a failed step of a run does, and
+    // `on_failure_given` whether the operator chose it for that run rather than the procedure's file.
+    // `on_failure` is NULL for a rollback, and for a run recorded before attempts were: each of those
+    // is an ended attempt of its own. `earlier` holds what the approval of a run bound of the work
+    // that earlier runs of its attempt left in place, and `stage_order` names every stage of the
+    // procedure at that approval, in the order written. In a rollback, a stage's `steps` on a Node are
+    // the downs to run, in their order, and `left_in_place` is what it leaves there and why.
+    // `apply_started` marks an operation that went on from its check to its apply.
+    sql: `
+      ALTER TABLE procedure_run ADD COLUMN kind TEXT NOT NULL DEFAULT 'run'
+        CHECK (kind IN ('run', 'rollback'));
+      ALTER TABLE procedure_run ADD COLUMN attempt TEXT REFERENCES procedure_run (identity);
+      UPDATE procedure_run SET attempt = identity;
+      ALTER TABLE procedure_run ADD COLUMN on_failure TEXT
+        CHECK (on_failure IN ('rollback', 'stop'));
+      ALTER TABLE procedure_run ADD COLUMN on_failure_given INTEGER NOT NULL DEFAULT 0
+        CHECK (on_failure_given IN (0, 1));
+      ALTER TABLE procedure_run ADD COLUMN earlier TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(earlier));
+      ALTER TABLE procedure_run ADD COLUMN stage_order TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(stage_order));
+      CREATE INDEX procedure_run_of_attempt ON procedure_run (attempt, recorded);
+      ALTER TABLE procedure_stage_node ADD COLUMN left_in_place TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(left_in_place));
+      ALTER TABLE run_operation ADD COLUMN apply_started INTEGER NOT NULL DEFAULT 0
+        CHECK (apply_started IN (0, 1));
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -12,10 +12,17 @@ import { accessFixture } from '../access/fixture.js';
 import { at } from '../apply/fixture.js';
 import { recordAccessRoute } from '../database/access-routes.js';
 import { openDatabase } from '../database/open.js';
+import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { failedNetworkChange } from '../network/fixture.js';
 import { guideBlock } from '../rollouts/fixture.js';
-import { procedureCheckout, readyNode, updateProcedure } from './fixture.js';
+import {
+  procedureCheckout,
+  procedureFormulas,
+  readyNode,
+  stoppedRun,
+  updateProcedure,
+} from './fixture.js';
 import { composeProcedure, describeProcedurePlan, planProcedure } from './plan.js';
 import type { ProcedureRequest } from './plan.js';
 
@@ -24,6 +31,7 @@ import type { ProcedureRequest } from './plan.js';
 const version = '0.4.0';
 const nodeA = nodeIdentitySchema.parse('node-a');
 const nodeB = nodeIdentitySchema.parse('node-b');
+const nodeC = nodeIdentitySchema.parse('node-c');
 
 let database: Database;
 
@@ -68,6 +76,7 @@ test('the plan shows each stage in order with its Nodes and steps, and marks eac
     digest: expect.stringMatching(/^[0-9a-f]{64}$/u),
     from: 'server',
     inputs: { version: '2.4.0' },
+    onFailure: 'stop',
     procedure: 'update',
     stages: [
       {
@@ -149,7 +158,7 @@ test('a stage that selects no Node is refused, but not one before the stage the 
 
 test('with a stage to start from, the whole file must still be valid', async () => {
   const checkout = procedureCheckout({
-    'fleet/procedures/update.yaml': updateProcedure.replace('apply: migrate', 'down: migrate'),
+    'fleet/procedures/update.yaml': updateProcedure.replace('apply: migrate', 'state: absent'),
   });
   await expect(plan(checkout, { from: 'clients' })).rejects.toThrow(/stage server, step migrate/u);
 });
@@ -233,6 +242,215 @@ test('with a stage to start from, the digest does not bind the stages before it'
   expect(await digest(checkout, { from: 'clients' })).not.toBe(before);
 });
 
+const digestWith = async (down: string) =>
+  digest(oneStage(`{name: go, inputs: {VERSION: "\${version}"}, apply: go${down}}`));
+
+test('the digest binds the down of each step', async () => {
+  const without = await digestWith('');
+  const first = await digestWith(', down: undo');
+  expect(first).not.toBe(without);
+  expect(await digestWith(', down: undo')).toBe(first);
+  expect(await digestWith(', down: undo again')).not.toBe(first);
+});
+
+test('the plan says what a failed step does, marks each step that declares a down, and the digest binds the choice', async () => {
+  const checkout = oneStage('{name: go, apply: go, down: undo}, {name: plain, apply: x}');
+  const planned = await plan(checkout);
+  expect(planned.onFailure).toBe('rollback');
+  expect(planned.stages[0]?.nodes[0]?.steps.map(({ down }) => down)).toEqual(['undo', undefined]);
+  const lines = describeProcedurePlan(planned);
+  expect(lines.slice(1, 3)).toEqual(['Inputs: version=2.4.0', 'On failure: rollback']);
+  expect(lines.filter((line) => line.includes('[down: a rollback takes it back]'))).toEqual([
+    expect.stringContaining('run go once'),
+  ]);
+  const stop = await plan(checkout, { onFailure: 'stop' });
+  expect(describeProcedurePlan(stop)).toContain('On failure: stop');
+  expect(stop.digest).not.toBe(planned.digest);
+  // Choosing what the file says already is the same approval.
+  expect(await digest(checkout, { onFailure: 'rollback' })).toBe(planned.digest);
+});
+
+/** `server` on node-a, whose steps `install`, `migrate` and `note` can be left in place. */
+const attempted = `inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps:
+      - {name: find, outputs: [place], check: find it, apply: x}
+      - name: install
+        inputs: {VERSION: "\${version}", PLACE: {step: find, output: place}}
+        check: test installed
+        apply: install
+        down: uninstall
+      - {name: migrate, inputs: {PORT: "\${port}"}, apply: migrate, down: unmigrate}
+      - {name: note, apply: note}
+  - name: clients
+    on: {tag: client}
+    steps: [{name: go, apply: go}]
+`;
+const attemptedCheckout = (text = attempted) =>
+  procedureCheckout({ 'fleet/procedures/update.yaml': text });
+const inServer = { applied: ['install', 'note'], interrupted: 'migrate', stage: 'server' };
+
+test('a run that continues an attempt shows what earlier runs left in place, with the down a rollback would run', async () => {
+  stoppedRun(database, nodeA, readyNode(database, nodeA), inServer);
+  readyNode(database, nodeB);
+  const planned = await plan(attemptedCheckout(), { from: 'clients', onFailure: 'rollback' });
+  expect(planned.inPlace).toEqual({
+    left: [{ action: true, node: 'node-a', stage: 'server', step: 'note', why: 'no-down' }],
+    stages: [
+      {
+        name: 'server',
+        nodes: [
+          {
+            downs: [
+              {
+                action: true,
+                description: 'run the down of migrate (user)',
+                down: 'unmigrate',
+                inputs: { PORT: '8080' },
+                name: 'migrate',
+                unknown: 'apply',
+              },
+              {
+                action: false,
+                check: 'test installed',
+                description: 'run the down of install (user, check as user)',
+                down: 'uninstall',
+                inputs: { PLACE: { output: 'place', step: 'find' }, VERSION: '2.4.0' },
+                name: 'install',
+                reads: [{ check: 'find it', name: 'find' }],
+              },
+            ],
+            node: 'node-a',
+          },
+        ],
+      },
+    ],
+  });
+  expect(planned.warnings).toEqual([]);
+  const lines = describeProcedurePlan(planned);
+  expect(
+    lines.slice(
+      lines.findIndex((line) => line.startsWith('In place')),
+      -1,
+    ),
+  ).toEqual([
+    'In place from earlier runs, with the down a rollback would run:',
+    '  Stage server:',
+    '    node-a',
+    '      run the down of migrate (user) [outcome unknown: its apply may not have run]',
+    '        PORT=8080',
+    '      run the down of install (user, check as user)',
+    '        VERSION=2.4.0',
+    '        PLACE from output place of step find',
+    'In place from earlier runs, and left there by a rollback:',
+    '  Stage server, node-a: note declares no down.',
+  ]);
+});
+
+test('a run that starts a new attempt shows nothing in place', async () => {
+  const run = stoppedRun(database, nodeA, readyNode(database, nodeA), inServer);
+  const store = procedureStore(database);
+  const rollback = newProcedureRunIdentity();
+  store.recordRollback(
+    { attempt: run, digest: 'd'.repeat(64), identity: rollback, stages: [] },
+    at(3),
+  );
+  store.complete(rollback, at(4));
+  expect(await plan(attemptedCheckout())).not.toHaveProperty('inPlace');
+});
+
+test('a step the folder no longer declares, or on a Node it no longer declares, is named as left in place', async () => {
+  const [a, b] = [readyNode(database, nodeA), readyNode(database, nodeB)];
+  stoppedRun(database, nodeA, a, { applied: ['install'], stage: 'server' });
+  stoppedRun(database, nodeA, a, { applied: ['gone'], stage: 'server' });
+  stoppedRun(database, nodeA, a, { applied: ['go'], stage: 'removed' });
+  stoppedRun(database, nodeB, b, { applied: ['go'], stage: 'clients' });
+  const checkout = attemptedCheckout(attempted.replace('{tag: client}', '{node: node-a}'));
+  rmSync(join(checkout, 'fleet/hosts/node-b.yaml'));
+  const planned = await plan(checkout);
+  expect(planned.inPlace?.left).toEqual([
+    { action: true, node: 'node-b', stage: 'clients', step: 'go', why: 'node-undeclared' },
+    { node: 'node-a', stage: 'server', step: 'gone', why: 'step-undeclared' },
+    { node: 'node-a', stage: 'removed', step: 'go', why: 'step-undeclared' },
+  ]);
+  expect(describeProcedurePlan(planned)).toEqual(
+    expect.arrayContaining([
+      '  Stage clients, node-b: go stays, because the Fleet configuration no longer declares node-b.',
+      '  Stage removed, node-a: the procedure no longer declares go.',
+    ]),
+  );
+});
+
+test('the digest binds each down of work in place, also in a skipped stage, and not what that stage selects', async () => {
+  const from = { from: 'clients' };
+  const fresh = await digest(attemptedCheckout(), from);
+  stoppedRun(database, nodeA, readyNode(database, nodeA), inServer);
+  const before = await digest(attemptedCheckout(), from);
+  expect(before).not.toBe(fresh);
+  const edited = async (was: string, is: string) =>
+    digest(attemptedCheckout(attempted.replace(was, is)), from);
+  expect(await edited('down: unmigrate', 'down: other')).not.toBe(before);
+  // The check that supplies an output the down takes is part of what the Node receives.
+  expect(await edited('check: find it', 'check: find other')).not.toBe(before);
+  expect(await edited('on: {node: node-a}', 'on: {tag: client}')).toBe(before);
+  // Nothing of an earlier run's step that has no down reaches a Node.
+  expect(await edited('apply: note', 'apply: other')).toBe(before);
+});
+
+test('input values other than those of the run before are a warning that names the inputs', async () => {
+  const agent = readyNode(database, nodeA);
+  readyNode(database, nodeB);
+  stoppedRun(database, nodeA, agent, inServer);
+  expect((await plan(attemptedCheckout())).warnings).toEqual([]);
+  const { warnings } = await plan(attemptedCheckout(), { inputs: { version: '2.5.0' } });
+  expect(warnings).toEqual([
+    expect.stringMatching(/^The input values differ from those of the run before: version\. /u),
+  ]);
+});
+
+test('when a failed step rolls back, a Node with work in place that the run skips is checked too', async () => {
+  const agent = readyNode(database, nodeA);
+  readyNode(database, nodeB);
+  stoppedRun(database, nodeA, agent, inServer);
+  agent.disconnect();
+  const skipping = { from: 'clients' };
+  const rollback = await plan(attemptedCheckout(), { ...skipping, onFailure: 'rollback' });
+  expect(rollback.warnings).toEqual([expect.stringMatching(/^node-a is not Ready/u)]);
+  const stop = await plan(attemptedCheckout(), { ...skipping, onFailure: 'stop' });
+  expect(stop.warnings).toEqual([]);
+});
+
+/** `server` runs a step with `down`, and `clients` after it rolls out a file. */
+const beforeRollout = (down: string) => `stages:
+  - {name: server, on: {node: node-a}, steps: [{name: go, apply: go${down}}]}
+  - {name: clients, on: {tag: client}, rollout: [{file: ~/tool}]}
+  - {name: after, on: {node: node-a}, steps: [{name: last, apply: go, down: undo}]}
+`;
+
+const rolloutWarnings = async (down: string, from?: string) => {
+  const checkout = procedureCheckout({
+    'fleet/procedures/update.yaml': beforeRollout(down),
+    'layers/base/files/tool': 'v1',
+  });
+  const { warnings } = await plan(checkout, { from, inputs: {} });
+  return warnings.filter((warning) => warning.includes('rollout stage released'));
+};
+
+test('a down in a stage before a rollout stage is a warning', async () => {
+  expect(await rolloutWarnings('')).toEqual([]);
+  expect(await rolloutWarnings(', down: undo')).toEqual([
+    expect.stringMatching(
+      /declare a down: go of stage server\..*old data under new software.*drift/u,
+    ),
+  ]);
+  // A skipped stage counts only once it holds work a rollback would take back.
+  expect(await rolloutWarnings(', down: undo', 'clients')).toEqual([]);
+  stoppedRun(database, nodeA, readyNode(database, nodeA), { applied: ['go'], stage: 'server' });
+  expect(await rolloutWarnings(', down: undo', 'clients')).toHaveLength(1);
+});
+
 const route = '{name: route, changesNetwork: true, apply: route}';
 
 test('a step that changes the network is marked with the checks that follow it', async () => {
@@ -309,6 +527,18 @@ test('a Node that the start would refuse is a warning', async () => {
     expect.stringMatching(/^node-a.*cannot run a procedure's steps.*node update node-a/u),
     expect.stringMatching(/^node-b.*not Ready/u),
   ]);
+  // An Agent runs a procedure's steps only when it can take them back too.
+  const agent = readyNode(database, nodeC, { formulas: [{ name: 'procedures.step', version: 2 }] });
+  const onC = procedureCheckout({
+    'fleet/hosts/node-c.yaml': 'name: node-c\nos: debian\n',
+    'fleet/procedures/update.yaml':
+      'stages: [{name: only, on: {node: node-c}, steps: [{name: go, apply: x}]}]',
+  });
+  expect((await plan(onC, { inputs: {} })).warnings).toEqual([
+    expect.stringMatching(/^node-c.*cannot run a procedure's steps/u),
+  ]);
+  agent.report({ formulas: procedureFormulas });
+  expect((await plan(onC, { inputs: {} })).warnings).toEqual([]);
   failedNetworkChange(database, nodeA, at(2));
   expect((await plan(procedureCheckout())).warnings.join('\n')).toMatch(
     /node-a.*network recovery hold/u,

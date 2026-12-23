@@ -10,6 +10,7 @@ import { canonicalJson } from '@handspike/api/json.js';
 import type { ReportEntry } from '@handspike/api/report.js';
 import { operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js';
 import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
+import { procedureDown } from '@handspike/engine/formulas/procedures.js';
 import { scriptMove, scriptMoveNames, scriptThing } from '@handspike/engine/formulas/scripts.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
@@ -19,6 +20,7 @@ import {
   recordStoppedActivity,
 } from './activity.js';
 import type { PlannedChange } from './activity.js';
+import { forgetRolledBackInputs, procedureOf } from './attempts.js';
 import { recordBarrier, settleBarrier } from './network-hold.js';
 import type { ProcedureStageRef } from './procedures.js';
 import { readJson } from './stores.js';
@@ -372,7 +374,7 @@ export function isRetirement(operation: { formula: string; inputs: unknown }) {
 
 // Derive the mark in push order from the folded history. Replay and restart
 // use the same rows. A late report for older work cannot undo a newer decision. A procedure's step
-// is no part of the Node's configuration, so its need is no need of the Node.
+// or its down is no part of the Node's configuration, so its need is no need of the Node.
 export function discoveredNeeds(database: Database, node: NodeIdentity) {
   const rows = database
     .query<{ operation: string; formula: string }, [string]>(`
@@ -380,7 +382,7 @@ export function discoveredNeeds(database: Database, node: NodeIdentity) {
         SELECT operation, formula, reason,
           row_number() OVER (PARTITION BY formula, operation ORDER BY recorded DESC) AS position
         FROM run_operation JOIN run ON run.identity = run_operation.run
-        WHERE node = ? AND formula <> 'procedures.step' AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
+        WHERE node = ? AND formula NOT IN ('procedures.step', 'procedures.down') AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
       ) WHERE position = 1 AND reason = 'needs-sudo'`)
     .all(node);
   return new Map(rows.map((row) => [row.operation, row.formula]));
@@ -723,8 +725,8 @@ export function runFolder(database: Database): RunFolder {
   );
   const markEndedStatus = database.query(
     `UPDATE run_operation
-     SET status = ?, detail = ?, reason=?, outcome_unknown = ?, never_ran = ?, status_at = ?,
-       status_occurred_at = ?
+     SET status = ?, detail = ?, reason=?, outcome_unknown = ?, never_ran = ?,
+       apply_started = ?, status_at = ?, status_occurred_at = ?
      WHERE run = ? AND operation = ?`,
   );
 
@@ -831,11 +833,20 @@ export function runFolder(database: Database): RunFolder {
         'reason' in payload ? (payload.reason ?? null) : null,
         interrupted && !neverRan ? 1 : 0,
         neverRan ? 1 : 0,
+        payload.status !== 'skipped' && payload.applyStarted === true ? 1 : 0,
         at,
         entry.occurredAt,
         payload.run,
         payload.operation,
       );
+      // The last down that a stopped rollback waited for ends its attempt.
+      const procedure =
+        payload.status === 'completed' && recorded.formula === procedureDown.name
+          ? procedureOf(database, payload.run)
+          : undefined;
+      if (procedure !== undefined) {
+        forgetRolledBackInputs(database, procedure);
+      }
       const move =
         payload.status === 'completed' && recorded.formula === scriptMove.name
           ? scriptMoveNames(payload.operation)

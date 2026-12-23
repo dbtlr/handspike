@@ -12,14 +12,15 @@ import { z } from 'zod';
 
 import type { InventoryRefreshAnswer } from '../inventory/refresh.js';
 import type { Recovery } from '../network/recovery.js';
-import { startRequestSchema } from '../procedures/start.js';
-import type { StartAnswer, StartRequest } from '../procedures/start.js';
+import { rollbackRequestSchema, startRequestSchema } from '../procedures/start.js';
+import type { RollbackRequest, StartAnswer, StartRequest } from '../procedures/start.js';
 import type { OperatorRequests } from '../requests/requests.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
-import { localProcedureRoute, localRoute } from './paths.js';
+import { localProcedureRoute, localRollbackRoute, localRoute } from './paths.js';
 
 // What the serving Hub serves on its local socket: the work of `node apply`,
-// `node update`, `node inventory --refresh` and `procedure run`, each through code the serving Hub already runs.
+// `node update`, `node inventory --refresh`, `procedure run` and `procedure rollback`, each through code
+// the serving Hub already runs.
 
 /** The work the local socket hands the serving Hub. */
 export type LocalAppSettings = {
@@ -34,6 +35,8 @@ export type LocalAppSettings = {
   readonly inventory: (node: NodeIdentity) => Promise<InventoryRefreshAnswer>;
   /** Starts a procedure; answers before any of it runs. */
   readonly startProcedure: (request: StartRequest) => Promise<StartAnswer>;
+  /** Starts a rollback of a procedure's latest attempt; answers before any of it runs. */
+  readonly startRollback: (request: RollbackRequest) => Promise<StartAnswer>;
   /** Warns the Hub's operator, as of work that failed. */
   readonly warn: (message: string) => void;
 };
@@ -113,43 +116,66 @@ export function localApp(settings: LocalAppSettings): Hono {
     localRoute('inventory'),
     forNode(async (node, context) => context.json(await settings.inventory(node))),
   );
-  app.post(localProcedureRoute, limited, async (context) => {
-    const body: unknown = await context.req.json().catch(() => null);
-    const request = startRequestSchema.safeParse(body);
-    const procedure = procedureNameSchema.safeParse(context.req.param('procedure'));
-    if (!procedure.success) {
-      return notFound(context);
-    }
-    if (!request.success) {
-      return context.json({ code: 'malformed' } as const, 400);
-    }
-    try {
-      const { digest, from, inputs } = request.data;
-      const answer = await settings.startProcedure({
-        digest,
-        from,
-        inputs: new Map(Object.entries(inputs)),
-        procedure: procedure.data,
-      });
-      switch (answer.outcome) {
-        case 'no-fleet': {
-          return context.json({ code: 'no_fleet_configuration' } as const, 503);
-        }
-        case 'stopping': {
-          return context.json({ code: 'stopping' } satisfies Stopping, 503);
-        }
-        default: {
-          return context.json(answer);
-        }
+  // Serves a start of the route's procedure, `what` for the warning, with a body of `schema`.
+  const forProcedure =
+    <Body extends z.ZodType>(
+      what: string,
+      schema: Body,
+      start: (procedure: string, body: z.output<Body>) => Promise<StartAnswer>,
+    ) =>
+    async (context: Context): Promise<Response> => {
+      const body = schema.safeParse(await context.req.json().catch(() => null));
+      const procedure = procedureNameSchema.safeParse(context.req.param('procedure'));
+      if (!procedure.success) {
+        return notFound(context);
       }
-    } catch (error) {
-      // The warning names the procedure and the error, never the input values.
-      settings.warn(
-        `The Hub failed to start the procedure ${procedure.data}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return context.json({ code: 'failed' } as const, 500);
-    }
-  });
+      if (!body.success) {
+        return context.json({ code: 'malformed' } as const, 400);
+      }
+      try {
+        const answer = await start(procedure.data, body.data);
+        switch (answer.outcome) {
+          case 'no-fleet': {
+            return context.json({ code: 'no_fleet_configuration' } as const, 503);
+          }
+          case 'stopping': {
+            return context.json({ code: 'stopping' } satisfies Stopping, 503);
+          }
+          default: {
+            return context.json(answer);
+          }
+        }
+      } catch (error) {
+        // The warning names the procedure and the error, never the input values.
+        settings.warn(
+          `The Hub failed to start ${what} ${procedure.data}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return context.json({ code: 'failed' } as const, 500);
+      }
+    };
+  app.post(
+    localProcedureRoute,
+    limited,
+    forProcedure(
+      'the procedure',
+      startRequestSchema,
+      async (procedure, { digest, from, inputs, onFailure }) =>
+        settings.startProcedure({
+          digest,
+          from,
+          inputs: new Map(Object.entries(inputs)),
+          onFailure,
+          procedure,
+        }),
+    ),
+  );
+  app.post(
+    localRollbackRoute,
+    limited,
+    forProcedure('the rollback of', rollbackRequestSchema, async (procedure, { digest }) =>
+      settings.startRollback({ digest, procedure }),
+    ),
+  );
   if (settings.verify) {
     const verify = settings.verify;
     app.post(
