@@ -231,7 +231,8 @@ function finish(
         return end ? [entry({ detail: 'not tried', operation, run, status })] : [];
       }
       default: {
-        return [working, entry({ detail: `${status} it`, operation, run, status })];
+        const payload = { applyStarted: true, detail: `${status} it`, operation, run, status };
+        return [working, entry(payload)];
       }
     }
   });
